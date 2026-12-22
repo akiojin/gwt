@@ -1,3 +1,4 @@
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
@@ -58,8 +59,8 @@ test("gwtd opens a Project and places its Agent in the live Kanban", async ({ pa
     const storage = join(checkHome!, ".gwt", "projects", key);
     const preferences = join(storage, "project-state");
     await mkdir(preferences, { recursive: true });
+    seedFixturePm(preferences);
     await Promise.all([
-      writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: { auto_start: false } })),
       writeFile(join(preferences, "issue-monitor.json"), JSON.stringify({ enabled: false, max_active_agents: 1, priority_order: [] })),
       writeFile(join(storage, "workspace.json"), JSON.stringify({
         windows: [

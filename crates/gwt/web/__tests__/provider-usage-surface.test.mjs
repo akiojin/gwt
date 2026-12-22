@@ -4,10 +4,18 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
+import { mountIsland } from "../react/islands.js";
 import { accountRows } from "../execution-environments.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const componentsCss = readFileSync(resolve(here, "../styles/components.css"), "utf8");
+
+const cards = new WeakMap();
+function showUsage(surface, container, provider) {
+  const props = surface.getAccountUsage(provider) || {};
+  if (cards.has(container)) cards.get(container).update(props);
+  else cards.set(container, mountIsland("provider-usage", container, props));
+}
 
 // Issue #7648: the account card is drawn on demand into the Execution
 // environments account detail, so each read renders the current snapshot.
@@ -18,7 +26,7 @@ function usageCard(surface, document, provider) {
     container.id = "usage-slot";
     document.body.appendChild(container);
   }
-  surface.renderAccountUsage(container, provider);
+  showUsage(surface, container, provider);
   return container.querySelector(".op-usage-card");
 }
 
@@ -620,7 +628,7 @@ test("Usage snapshot owns its data and batches Workspace refreshes per frame", a
     // A caller changing the received payload must not change model data.
     payload.accounts[0].windows[0].used_percent = 70;
     const slot = document.getElementById("slot");
-    surface.renderAccountUsage(slot, "codex");
+    showUsage(surface, slot, "codex");
     assert.match(slot.textContent, /Weekly\s*10%/);
 
     surface.applyProviderUsageUi({ ...payload, accounts: [] });
@@ -628,10 +636,42 @@ test("Usage snapshot owns its data and batches Workspace refreshes per frame", a
     assert.equal(frames.size, 1, "burst updates share one frame");
     flush();
     assert.equal(workspaceRefreshes, 2);
-    surface.renderAccountUsage(slot, "codex");
+    showUsage(surface, slot, "codex");
     assert.match(slot.textContent, /Weekly\s*70%/);
   } finally {
     flush();
+    Object.assign(globalThis, previous);
+  }
+});
+
+// SPEC #7347 FR-004 / AC-3: a card is named and labelled from the backend's
+// provider list, and its credits and windows are drawn from the fields the
+// row carries, so a provider the display has never heard of draws as-is.
+test("Account card draws any listed provider from its descriptor and fields", async () => {
+  const { createProviderUsageSurface } = await import(pathToFileURL(resolve(here, "../provider-usage-surface.js")).href);
+  const { document, window } = parseHTML("<html><body></body></html>");
+  const previous = { document: globalThis.document, window: globalThis.window,
+    CustomEvent: globalThis.CustomEvent, requestAnimationFrame: globalThis.requestAnimationFrame };
+  Object.assign(globalThis, { document, window, CustomEvent: window.CustomEvent,
+    requestAnimationFrame: callback => callback() });
+  try {
+    const surface = createProviderUsageSurface({ renderWorkspaceWindows() {} });
+    surface.applyProviderUsageUi({
+      providers: [
+        { provider: "codex", display_name: "Codex", short_label: "CX", acquisition: "cli_output", default_account_id: "codex" },
+        { provider: "test_dummy", display_name: "Test Dummy", short_label: "TD", acquisition: "api", default_account_id: "dummy" },
+      ],
+      accounts: [{ provider: "test_dummy", pool_account_id: "dummy", state: { kind: "ok" }, limit_reached: false,
+        windows: [{ kind: "five_hour", used_percent: 41, resets_at: null }],
+        credits: { has_credits: true, unlimited: false, balance: 7 } }],
+      sessions: [], consumption: [],
+    });
+    const card = usageCard(surface, document, "test_dummy");
+    assert.equal(card.querySelector(".op-usage-card__name").textContent, "Test Dummy");
+    assert.equal(card.querySelector(".op-usage-card__icon").textContent, "TD");
+    assert.match(card.textContent, /Balance: 7 credits/);
+    assert.equal(card.querySelectorAll(".op-usage-win").length, 1);
+  } finally {
     Object.assign(globalThis, previous);
   }
 });

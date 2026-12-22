@@ -1,4 +1,63 @@
 use super::ClientScope;
+use crate::app_runtime::ProjectContext;
+
+#[test]
+fn owner_inventory_only_dispatches_changed_panes() {
+    let _env = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _, id) = owner_browser_input_fixture(temp.path());
+    let context = runtime.test_context();
+
+    runtime.queue_owner_inventory(&context, Some(1), None, None);
+    let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+        panic!("queued fixture");
+    };
+    drain_queued_blocking_tasks(&Arc::clone(tasks));
+    let AppEventProxy::Stub(recorded) = &runtime.proxy else {
+        panic!("stub fixture");
+    };
+    let mut completion = recorded
+        .lock()
+        .unwrap()
+        .drain(..)
+        .find_map(|event| match event {
+            UserEvent::RemoteOwnerInventoryComplete(completion) => Some(*completion),
+            _ => None,
+        })
+        .expect("inventory completion");
+
+    runtime.handle_remote_owner_inventory_complete(completion.clone());
+    assert!(runtime
+        .handle_remote_owner_inventory_complete(completion.clone())
+        .is_empty());
+
+    completion.result.as_mut().unwrap()[0].0.purpose_title = Some("Changed purpose".into());
+    let events = runtime.handle_remote_owner_inventory_complete(completion.clone());
+    assert!(events
+        .iter()
+        .any(|event| matches!(event.event, BackendEvent::WorkspaceState { .. })));
+    assert_eq!(
+        runtime
+            .tab(&context.tab_id)
+            .unwrap()
+            .workspace
+            .window("agent")
+            .unwrap()
+            .purpose_title
+            .as_deref(),
+        Some("Changed purpose")
+    );
+    assert!(!events.iter().any(|event| matches!(
+        &event.event,
+        BackendEvent::TerminalSnapshot { id: pane, .. } if pane == &id
+    )));
+    assert!(runtime
+        .handle_remote_owner_inventory_complete(completion)
+        .is_empty());
+}
 
 #[test]
 fn remote_operation_failure_preserves_lifecycle_and_recovers_after_reattach() {
@@ -470,7 +529,7 @@ fn project_aggregate_counts_hidden_agents_and_scopes_changes() {
     );
     assert!(aggregate.unread);
     assert!(runtime.refresh_project_aggregates().is_empty());
-    let tray = runtime.tray_snapshot();
+    let tray = runtime.tray_snapshot_after_aggregate_refresh();
     assert_eq!(
         tray.projects
             .iter()
@@ -479,6 +538,38 @@ fn project_aggregate_counts_hidden_agents_and_scopes_changes() {
             .error_count,
         1
     );
+}
+
+#[test]
+fn project_aggregate_status_reader_respects_registered_addresses_and_first_duplicate() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let context = runtime.project_context("a").unwrap();
+    let id = "a::agent";
+    runtime.window_pty_statuses.remove(id);
+    runtime.window_hook_states.remove(id);
+    let tab = runtime.tab_mut("a").unwrap();
+    let mut stored = tab.workspace.persisted().clone();
+    stored.windows.insert(
+        0,
+        sample_window("agent", WindowPreset::Shell, WindowProcessStatus::Error),
+    );
+    tab.workspace = gwt::WindowRegistry::from_persisted(stored);
+
+    let statuses = runtime.project_agent_statuses(&context);
+    assert_eq!(statuses.get(id), Some(&WindowProcessStatus::Error));
+    let address = runtime.window_lookup.get_mut(id).unwrap();
+    address.tab_id = "b".into();
+    address.raw_id = "agent".into();
+    let redirected = runtime.window_status(id).unwrap();
+    assert_ne!(redirected, WindowProcessStatus::Error);
+    assert_eq!(
+        runtime.project_agent_statuses(&context).get(id),
+        Some(&redirected)
+    );
+    runtime.window_lookup.remove(id);
+    assert!(!runtime.project_agent_statuses(&context).contains_key(id));
 }
 
 #[test]
@@ -689,6 +780,7 @@ fn project_notification_monitor_replay_is_suppressed_and_close_revokes_native() 
     let event = OutboundEvent::project(
         context.project_key.clone(),
         BackendEvent::IssueMonitorToast {
+            host_notice: false,
             notification_transition: Some(
                 gwt::issue_monitor::MonitorNotificationTransition::NeedsHuman,
             ),
@@ -756,6 +848,12 @@ fn project_notification_silent_process_install_does_not_infer_agent_running() {
         Instant::now() + Duration::from_secs(300),
     );
     let intents = runtime.notification_coordinator.drain_intents();
+    runtime.window_lookup.remove(id);
+    assert_eq!(
+        runtime.project_agent_statuses(&context).get(id),
+        Some(&WindowProcessStatus::Starting),
+        "a live runtime remains authoritative while its window address is absent"
+    );
     owner_fixture_block_on(owner.shutdown());
     assert!(intents.is_empty(), "PTY liveness is not Agent Running");
 }
@@ -1257,4 +1355,203 @@ fn wedged_owner_restart_requires_current_project_observation_and_confirmation() 
         1,
         "only the exact confirmed project starts recovery"
     );
+}
+
+/// Issue #5016 AC-016: a repair snapshot is captured before the output that
+/// streams while it is in flight. Dropping that output forced a follow-up
+/// full-scrollback snapshot per round trip for as long as the pane kept
+/// writing (about one per second under host load).
+fn remote_repair_fixture(
+    root: &Path,
+) -> (
+    AppRuntime,
+    ProjectContext,
+    gwt::daemon_subscriber::ProjectOwnerIdentity,
+) {
+    let mut runtime = aggregate_test_runtime(root);
+    let a = runtime.project_context("a").unwrap();
+    let identity = gwt::daemon_subscriber::ProjectOwnerIdentity {
+        pid: 42,
+        host_started_at: 100,
+        host_instance_id: "owner-a".into(),
+    };
+    let accepted = runtime.project_state_mut(&a).unwrap();
+    accepted.project_owner_connection_id = 2;
+    accepted.project_owner_identity = Some(identity.clone());
+    let mut endpoint = gwt_core::daemon::DaemonEndpoint::new(
+        gwt_core::daemon::RuntimeScope::new(
+            a.project_key.as_str(),
+            "fixture",
+            a.project_root.clone(),
+            gwt_core::daemon::RuntimeTarget::Host,
+        )
+        .unwrap(),
+        identity.pid,
+        "fixture".into(),
+        "private-fixture".into(),
+        "fixture".into(),
+    );
+    endpoint.project_transport_url = Some("http://127.0.0.1:1".into());
+    runtime.runtimes.insert(
+        "a::agent".into(),
+        WindowRuntime::remote(
+            "owner-pane-a".into(),
+            7,
+            100,
+            gwt::project_runtime::client::ProjectRuntimeClient::new(&endpoint).unwrap(),
+            identity.clone(),
+        ),
+    );
+    runtime.runtimes.get_mut("a::agent").unwrap().output_seq = 4;
+    runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+    (runtime, a, identity)
+}
+
+fn repair_output(
+    seq: u64,
+    previous_seq: u64,
+    data: &[u8],
+) -> gwt::project_runtime::events::OwnerEvent {
+    gwt::project_runtime::events::OwnerEvent::Output {
+        id: "owner-pane-a".into(),
+        incarnation: 7,
+        data: data.to_vec(),
+        seq,
+        previous_seq: Some(previous_seq),
+        screen: format!("screen {seq}"),
+        screen_ansi: format!("ansi {seq}").into_bytes(),
+        screen_seq: seq,
+    }
+}
+
+fn repair_snapshot(
+    context: &ProjectContext,
+    identity: &gwt::daemon_subscriber::ProjectOwnerIdentity,
+    screen_seq: u64,
+) -> super::RemoteOwnerSnapshotCompletion {
+    super::RemoteOwnerSnapshotCompletion {
+        context: context.clone(),
+        connection_id: 2,
+        identity: identity.clone(),
+        id: "a::agent".into(),
+        incarnation: 7,
+        status_revision: 0,
+        client_id: None,
+        result: Ok(super::RemoteRuntimeSnapshot {
+            has_unsent_user_input: false,
+            input_observation: None,
+            id: "owner-pane-a".into(),
+            incarnation: 7,
+            screen: format!("snapshot {screen_seq}"),
+            screen_ansi: format!("snapshot ansi {screen_seq}").into_bytes(),
+            screen_seq,
+            child_pid: Some(43),
+            started_at_ms: 100,
+            raw_status: WindowProcessStatus::Running,
+            status: WindowProcessStatus::Running,
+            detail: None,
+            exit_confirmed: false,
+            exit_code: None,
+            session_id: None,
+            pm_registration: None,
+            agent_id: None,
+            agent_name: None,
+            display_name: None,
+            purpose_title: None,
+            branch: None,
+            worktree_path: None,
+            closing: false,
+            runtime_target: None,
+        }),
+    }
+}
+
+fn queued_snapshot_requests(runtime: &AppRuntime) -> usize {
+    let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+        unreachable!()
+    };
+    tasks.lock().unwrap().len()
+}
+
+fn forwarded_outputs(events: &[OutboundEvent]) -> Vec<(u64, Vec<u8>)> {
+    events
+        .iter()
+        .filter_map(|event| match &event.event {
+            BackendEvent::TerminalOutput { data_base64, .. } => Some((
+                event.terminal_stream_seq.unwrap(),
+                base64::engine::general_purpose::STANDARD
+                    .decode(data_base64)
+                    .unwrap(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn repair_snapshot_forwards_output_held_while_it_was_in_flight() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, a, identity) = remote_repair_fixture(temp.path());
+    // Output 5 was lost, so 6 starts a repair.
+    let gap = runtime.handle_project_owner_event(&a, 2, &identity, repair_output(6, 5, b"six"));
+    assert!(forwarded_outputs(&gap).is_empty());
+    assert_eq!(queued_snapshot_requests(&runtime), 1);
+    // The pane keeps writing while the snapshot (captured at 6) is in flight.
+    for (seq, data) in [(7, &b"seven"[..]), (8, &b"eight"[..])] {
+        let held = runtime.handle_project_owner_event(&a, 2, &identity, repair_output(seq, seq - 1, data));
+        assert!(forwarded_outputs(&held).is_empty(), "output stays behind the pending snapshot");
+    }
+    assert_eq!(queued_snapshot_requests(&runtime), 1, "one shared repair request");
+    let repaired = runtime.handle_project_owner_snapshot(repair_snapshot(&a, &identity, 6));
+    let snapshot_at = repaired
+        .iter()
+        .position(|event| matches!(event.event, BackendEvent::TerminalSnapshot { .. }))
+        .expect("the snapshot is delivered");
+    assert_eq!(repaired[snapshot_at].terminal_stream_seq, Some(6));
+    let output_at = repaired
+        .iter()
+        .position(|event| matches!(event.event, BackendEvent::TerminalOutput { .. }))
+        .expect("held output follows the snapshot");
+    assert!(snapshot_at < output_at, "held output never overtakes the snapshot");
+    let forwarded: Vec<u8> = forwarded_outputs(&repaired)
+        .into_iter()
+        .flat_map(|(_, data)| data)
+        .collect();
+    assert_eq!(forwarded, b"seveneight");
+    assert_eq!(
+        queued_snapshot_requests(&runtime),
+        1,
+        "contiguous held output converges without a follow-up snapshot"
+    );
+    assert_eq!(runtime.runtimes["a::agent"].output_seq, 8);
+    assert!(runtime.runtimes["a::agent"].pending_snapshot.is_none());
+    let next = runtime.handle_project_owner_event(&a, 2, &identity, repair_output(9, 8, b"nine"));
+    assert_eq!(forwarded_outputs(&next), vec![(9, b"nine".to_vec())]);
+}
+
+#[test]
+fn repair_snapshot_still_follows_up_when_held_output_cannot_continue_it() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    // A held chain with its own gap cannot continue the snapshot.
+    let (mut runtime, a, identity) = remote_repair_fixture(temp.path());
+    runtime.handle_project_owner_event(&a, 2, &identity, repair_output(6, 5, b"six"));
+    runtime.handle_project_owner_event(&a, 2, &identity, repair_output(8, 7, b"eight"));
+    let repaired = runtime.handle_project_owner_snapshot(repair_snapshot(&a, &identity, 6));
+    assert!(repaired
+        .iter()
+        .any(|event| matches!(event.event, BackendEvent::TerminalSnapshot { .. })));
+    assert!(forwarded_outputs(&repaired).is_empty());
+    assert_eq!(queued_snapshot_requests(&runtime), 2, "a broken chain repairs again");
+
+    // Held output beyond one PTY batch is not retained; the repair follows up.
+    let (mut runtime, a, identity) = remote_repair_fixture(temp.path());
+    runtime.handle_project_owner_event(&a, 2, &identity, repair_output(6, 5, b"six"));
+    let large = vec![b'x'; gwt::pane_runtime::OUTPUT_BATCH_MAX_BYTES];
+    runtime.handle_project_owner_event(&a, 2, &identity, repair_output(7, 6, &large));
+    runtime.handle_project_owner_event(&a, 2, &identity, repair_output(8, 7, b"eight"));
+    let repaired = runtime.handle_project_owner_snapshot(repair_snapshot(&a, &identity, 6));
+    assert!(forwarded_outputs(&repaired).is_empty());
+    assert_eq!(queued_snapshot_requests(&runtime), 2, "overflow repairs again");
 }

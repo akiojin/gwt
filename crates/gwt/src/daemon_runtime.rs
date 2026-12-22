@@ -1,3 +1,7 @@
+// Issue #8141: `print!`-family macros panic when the agent window has already
+// closed the stream. Use `cli::hook::diagnostics::stderr_line` for diagnostics.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
@@ -115,6 +119,9 @@ impl AgentBridgeFailureReason {
     }
 }
 
+const WORKSPACE_BRIDGE_UNREACHABLE: &str =
+    "Host workspace bridge is unreachable; the update was not delivered and no local fallback was attempted";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AgentBridgeFailure {
     reason: AgentBridgeFailureReason,
@@ -183,6 +190,13 @@ impl AgentBridgeFailure {
             exact_workspace_ensure_required,
             message,
         }
+    }
+
+    /// A connection that was never established cannot have delivered the update,
+    /// so no Host publication can appear for its operation id (#7330).
+    pub(crate) fn request_never_delivered(&self) -> bool {
+        self.reason == AgentBridgeFailureReason::TransportFailure
+            && self.message == WORKSPACE_BRIDGE_UNREACHABLE
     }
 
     pub(crate) fn reason(&self) -> AgentBridgeFailureReason {
@@ -553,8 +567,8 @@ impl std::fmt::Display for AgentBridgeRequestError {
 
 impl HookForwardTarget {
     pub fn from_env() -> Option<Self> {
-        let url = std::env::var(GWT_HOOK_FORWARD_URL_ENV).ok()?;
-        let token = std::env::var(GWT_HOOK_FORWARD_TOKEN_ENV).ok()?;
+        let url = gwt_core::env::var(GWT_HOOK_FORWARD_URL_ENV).ok()?;
+        let token = gwt_core::env::var(GWT_HOOK_FORWARD_TOKEN_ENV).ok()?;
         let url = url.trim().to_string();
         let token = token.trim().to_string();
         if url.is_empty() || token.is_empty() {
@@ -564,8 +578,8 @@ impl HookForwardTarget {
     }
 
     pub fn from_env_strict() -> Result<Option<Self>, String> {
-        let url = std::env::var(GWT_HOOK_FORWARD_URL_ENV);
-        let token = std::env::var(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let url = gwt_core::env::var(GWT_HOOK_FORWARD_URL_ENV);
+        let token = gwt_core::env::var(GWT_HOOK_FORWARD_TOKEN_ENV);
         match (url, token) {
             (Err(std::env::VarError::NotPresent), Err(std::env::VarError::NotPresent)) => Ok(None),
             (Ok(url), Ok(token)) => {
@@ -776,8 +790,8 @@ struct HostBridgeObservation {
 
 impl HostBridgeObservation {
     fn begin(kind: gwt_agent::HostBridgeKind) -> Self {
-        let observation = std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
-            .zip(std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok())
+        let observation = gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+            .zip(gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok())
             .and_then(|(path, session_id)| {
                 match gwt_agent::SessionBridgeObservation::capture(std::path::Path::new(&path), &session_id) {
                     Ok(observation) => observation,
@@ -794,7 +808,9 @@ impl HostBridgeObservation {
         if let Some(observation) = &self.observation {
             if let Err(error) = observation.record(self.kind, transport_failed) {
                 tracing::error!(%error, "could not persist launch bridge diagnostic receipt");
-                eprintln!("gwt: launch bridge diagnostic receipt could not be persisted: {error}");
+                crate::cli::hook::diagnostics::stderr_line(format_args!(
+                    "gwt: launch bridge diagnostic receipt could not be persisted: {error}"
+                ));
             }
         }
     }
@@ -1070,13 +1086,16 @@ pub(crate) fn send_workspace_update_via_agent_bridge_with_operation_id(
             if let Some(id) = operation_id {
                 post = post.header(crate::workspace_update_receipt::OPERATION_HEADER, id);
             }
-            let response = post.send()
-        .map_err(|_| {
-            AgentBridgeFailure::new(
-                AgentBridgeFailureReason::TransportFailure,
-                "Host workspace bridge response is unavailable; no update retry or local fallback was attempted",
-            )
-        })?;
+            let response = post.send().map_err(|error| {
+                AgentBridgeFailure::new(
+                    AgentBridgeFailureReason::TransportFailure,
+                    if error.is_connect() {
+                        WORKSPACE_BRIDGE_UNREACHABLE
+                    } else {
+                        "Host workspace bridge response is unavailable; no update retry or local fallback was attempted"
+                    },
+                )
+            })?;
             let status = response.status();
             if status.is_success() {
                 break response;
@@ -1574,7 +1593,7 @@ pub(crate) fn handle_runtime_state_prepared(
     event: &str,
     input: &str,
 ) -> Result<Option<Session>, HookError> {
-    if std::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV).is_none() {
+    if gwt_core::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV).is_none() {
         return Ok(None);
     }
     let session = runtime_state::handle_with_input_prepared(event, input)?;
@@ -1650,7 +1669,7 @@ pub(crate) fn handle_blocked_stop_runtime_state_owned(
 }
 
 pub fn handle_blocked_stop_runtime_state(input: &str) -> Result<(), HookError> {
-    if std::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV).is_none() {
+    if gwt_core::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV).is_none() {
         return Ok(());
     }
     runtime_state::record_blocked_stop_from_env()?;
@@ -1753,8 +1772,8 @@ impl RuntimeHookEvent {
         Self {
             kind,
             source_event: source_event.map(str::to_string),
-            gwt_session_id: std::env::var(GWT_SESSION_ID_ENV).ok(),
-            continuation_readiness_nonce: std::env::var(
+            gwt_session_id: gwt_core::env::var(GWT_SESSION_ID_ENV).ok(),
+            continuation_readiness_nonce: gwt_core::env::var(
                 gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV,
             )
             .ok(),
@@ -1795,12 +1814,12 @@ fn live_event_agent_session_id(
                 .is_none()
             {
                 let gwt_session_id =
-                    std::env::var(GWT_SESSION_ID_ENV).unwrap_or_else(|_| "-".to_string());
+                    gwt_core::env::var(GWT_SESSION_ID_ENV).unwrap_or_else(|_| "-".to_string());
                 let source_event = source_event.unwrap_or("-");
                 let tool_name = hook_event.and_then(RawHookEvent::tool_name).unwrap_or("-");
-                eprintln!(
+                crate::cli::hook::diagnostics::stderr_line(format_args!(
                     "gwtd hook live event: missing Codex hook session_id kind={kind:?} source_event={source_event} gwt_session_id={gwt_session_id} persisted_agent_session_id=- tool_name={tool_name}"
-                );
+                ));
             }
         }
         HookAgentSessionId::MissingOptional => {}
@@ -1856,9 +1875,9 @@ fn emit_live_event_fail_open(diagnostic_event: Option<&str>, event: RuntimeHookE
     let report_target = linked_issue
         .map(|number| format!("Board/Issue #{number}"))
         .unwrap_or_else(|| "Board/owning Issue".to_string());
-    eprintln!(
+    crate::cli::hook::diagnostics::stderr_line(format_args!(
         "gwtd hook live event: {source_event}/{handler} failed (fail-open): {detail} | diagnostic={diagnostic} report_status=not_sent report_target={report_target}"
-    );
+    ));
 }
 
 fn emit_live_event(event: &RuntimeHookEvent) -> Result<(), String> {
@@ -1868,7 +1887,7 @@ fn emit_live_event(event: &RuntimeHookEvent) -> Result<(), String> {
     let send = |event: &RuntimeHookEvent| {
         emit_live_event_with_policy(event, &target, HookLiveRetryPolicy::production())
     };
-    match std::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV) {
+    match gwt_core::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV) {
         Some(path) => hook_delivery::deliver(&PathBuf::from(path), event, send),
         None => send(event),
     }
@@ -2214,7 +2233,7 @@ fn parse_hook_event_best_effort(input: &str) -> Option<RawHookEvent> {
 }
 
 fn current_session_from_env() -> Option<Session> {
-    let session_id = std::env::var_os(GWT_SESSION_ID_ENV)?;
+    let session_id = gwt_core::env::var_os(GWT_SESSION_ID_ENV)?;
     let sessions_dir =
         session_dir_from_runtime_path_env().unwrap_or_else(gwt_core::paths::gwt_sessions_dir);
     let path = sessions_dir.join(format!("{}.toml", session_id.to_string_lossy()));
@@ -2224,17 +2243,17 @@ fn current_session_from_env() -> Option<Session> {
     match Session::load_and_migrate(&path) {
         Ok(session) => Some(session),
         Err(error) => {
-            eprintln!(
+            crate::cli::hook::diagnostics::stderr_line(format_args!(
                 "gwtd hook live event: failed to load session metadata {}: {error}",
                 path.display()
-            );
+            ));
             None
         }
     }
 }
 
 fn session_dir_from_runtime_path_env() -> Option<PathBuf> {
-    let runtime_path = PathBuf::from(std::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV)?);
+    let runtime_path = PathBuf::from(gwt_core::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV)?);
     gwt_agent::sessions_dir_from_runtime_path(&runtime_path)
 }
 
@@ -2280,7 +2299,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::ScopedEnvOverride;
     use tokio::{net::TcpListener, runtime::Runtime, sync::oneshot};
 
     #[derive(Clone)]
@@ -2290,7 +2309,8 @@ mod tests {
     }
 
     struct HookLiveTestServer {
-        runtime: Runtime,
+        // Owns the server task; dropping it stops the fixture.
+        _runtime: Runtime,
         shutdown_tx: Option<oneshot::Sender<()>>,
         attempts: Arc<AtomicUsize>,
         forward_url: String,
@@ -2336,7 +2356,7 @@ mod tests {
                     .expect("hook live test server");
             });
             Self {
-                runtime,
+                _runtime: runtime,
                 shutdown_tx: Some(shutdown_tx),
                 attempts,
                 forward_url: format!("http://127.0.0.1:{}/internal/hook-live", address.port()),
@@ -2360,8 +2380,6 @@ mod tests {
             if let Some(shutdown_tx) = self.shutdown_tx.take() {
                 let _ = shutdown_tx.send(());
             }
-            self.runtime
-                .block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
         }
     }
 
@@ -2426,8 +2444,8 @@ mod tests {
         let _lock = env_test_lock();
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let _url = ScopedEnvVar::set(GWT_HOOK_FORWARD_URL_ENV, "unsupported://local");
-        let _token = ScopedEnvVar::set(GWT_HOOK_FORWARD_TOKEN_ENV, "test-token");
+        let _url = ScopedEnvOverride::set(GWT_HOOK_FORWARD_URL_ENV, "unsupported://local");
+        let _token = ScopedEnvOverride::set(GWT_HOOK_FORWARD_TOKEN_ENV, "test-token");
         let mut event = hook_live_test_event("Stop", None);
         event.project_root = None;
 
@@ -2453,6 +2471,7 @@ mod tests {
         HookLiveRetryPolicy {
             per_attempt_timeout: Duration::from_secs(2),
             overall_deadline: Duration::from_secs(5),
+            // test-hygiene: allow-short-duration Retry delay the client under test consumes; the scripted server responses decide.
             retry_delay: Duration::from_millis(5),
         }
     }
@@ -2610,7 +2629,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("profile.jsonl");
-        let _profile = ScopedEnvVar::set("GWT_HOOK_PROFILE_PATH", &path);
+        let _profile = ScopedEnvOverride::set("GWT_HOOK_PROFILE_PATH", &path);
         let server = HookLiveTestServer::start(vec![(Duration::ZERO, StatusCode::NO_CONTENT)]);
         let event = hook_live_test_event("PreToolUse", Some("private-readiness-nonce"));
         emit_live_event_with_policy(
@@ -2873,7 +2892,8 @@ mod tests {
     }
 
     struct BindingProbeServer {
-        runtime: Runtime,
+        // Owns the server task; dropping it stops the fixture.
+        _runtime: Runtime,
         shutdown_tx: Option<oneshot::Sender<()>>,
         rx: mpsc::Receiver<(HeaderMap, serde_json::Value)>,
         redirect_rx: mpsc::Receiver<HeaderMap>,
@@ -3041,7 +3061,7 @@ mod tests {
                     .expect("binding probe server");
             });
             Self {
-                runtime,
+                _runtime: runtime,
                 shutdown_tx: Some(shutdown_tx),
                 rx,
                 redirect_rx,
@@ -3069,8 +3089,6 @@ mod tests {
             if let Some(shutdown_tx) = self.shutdown_tx.take() {
                 let _ = shutdown_tx.send(());
             }
-            self.runtime
-                .block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
         }
     }
 
@@ -3183,7 +3201,7 @@ mod tests {
     #[test]
     fn runtime_hook_event_captures_continue_work_readiness_only_for_internal_delivery() {
         let _env_lock = env_test_lock();
-        let _nonce = ScopedEnvVar::set(
+        let _nonce = ScopedEnvOverride::set(
             gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV,
             "continue-ready-private",
         );
@@ -3239,8 +3257,8 @@ mod tests {
     #[test]
     fn execution_continuation_never_follows_redirects_or_forwards_its_bearer() {
         let _env_lock = env_test_lock();
-        let _url = ScopedEnvVar::unset(GWT_HOOK_FORWARD_URL_ENV);
-        let _token = ScopedEnvVar::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _url = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_URL_ENV);
+        let _token = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
         let server = BindingProbeServer::start_redirect();
         let target = HookForwardTarget {
             url: server.forward_url.clone(),
@@ -3270,11 +3288,11 @@ mod tests {
     #[test]
     fn strict_agent_bridge_env_rejects_partial_pair_without_fallback() {
         let _env_lock = env_test_lock();
-        let _url = ScopedEnvVar::set(
+        let _url = ScopedEnvOverride::set(
             GWT_HOOK_FORWARD_URL_ENV,
             "http://127.0.0.1:8787/internal/hook-live",
         );
-        let _token = ScopedEnvVar::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _token = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
 
         let error = HookForwardTarget::from_env_strict()
             .expect_err("partial agent bridge environment must fail closed");
@@ -3390,8 +3408,8 @@ mod tests {
     #[test]
     fn execution_continuation_preserves_bounded_safe_rejection_diagnostics() {
         let _env_lock = env_test_lock();
-        let _url = ScopedEnvVar::unset(GWT_HOOK_FORWARD_URL_ENV);
-        let _token = ScopedEnvVar::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _url = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_URL_ENV);
+        let _token = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
         let server = BindingProbeServer::start(
             StatusCode::CONFLICT,
             serde_json::json!({
@@ -3476,6 +3494,10 @@ mod tests {
 
     #[test]
     fn work_materialization_probe_preserves_host_wire_rejection_code() {
+        // SPEC #4740: the verdict is the typed rejection, not the reply latency.
+        let _probe_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &WORK_MATERIALIZATION_PROBE_BUDGET,
+        );
         let server = BindingProbeServer::start(
             StatusCode::CONFLICT,
             serde_json::json!({
@@ -3550,8 +3572,8 @@ mod tests {
             101,
         );
         runtime.save(&path).unwrap();
-        let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
-        let _path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &path);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
+        let _path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &path);
         let request = crate::AgentWorkspaceUpdateRequest {
             primary_provider_session_id: None,
             schema_version: crate::AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
@@ -3614,8 +3636,8 @@ mod tests {
     #[test]
     fn operation_local_bridge_failures_have_stable_reason_codes() {
         let _env_lock = env_test_lock();
-        let _url = ScopedEnvVar::unset(GWT_HOOK_FORWARD_URL_ENV);
-        let _token = ScopedEnvVar::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _url = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_URL_ENV);
+        let _token = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
         let request = crate::AgentWorkspaceUpdateRequest {
             primary_provider_session_id: None,
             schema_version: crate::AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
@@ -4113,10 +4135,10 @@ mod tests {
             .join("runtime")
             .join("42")
             .join("session-1.json");
-        let _session_id = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "session-1");
-        let _runtime_path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-        let _forward_url = ScopedEnvVar::unset(GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-1");
+        let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _forward_url = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
 
         handle_forward("{}").expect("forward hook remains fail-open");
     }

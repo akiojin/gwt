@@ -1,7 +1,7 @@
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Page, TestInfo } from "@playwright/test";
+import { expect, type Page, type TestInfo } from "@playwright/test";
 
 type LiveGwtOptions = {
   enableTestBridge?: boolean;
@@ -116,13 +116,12 @@ export async function installLiveGwtInitScript(
       (window as any).__gwtPlaywrightMessages = [];
       (window as any).__gwtPlaywrightMessageSequence = 0;
       const NativeWebSocket = window.WebSocket;
-      window.WebSocket = new Proxy(NativeWebSocket, {
-        construct(Target, args) {
-          const socket = new Target(...args as ConstructorParameters<typeof WebSocket>);
-          ((window as any).__gwtPlaywrightSockets ??= []).push(socket);
-          socket.addEventListener("message", (event) => {
+      // Issue #8121: a spliced projection frame arrives as binary; the page
+      // rebuilds its text and reports it here.
+      const record = (data: unknown) => {
+            if (typeof data !== "string") return;
             try {
-              const payload = JSON.parse(String(event.data));
+              const payload = JSON.parse(data);
               const sequence = ((window as any).__gwtPlaywrightMessageSequence as number) + 1;
               (window as any).__gwtPlaywrightMessageSequence = sequence;
               const messages = (window as any).__gwtPlaywrightMessages as Array<{
@@ -130,11 +129,20 @@ export async function installLiveGwtInitScript(
                 payload: unknown;
               }>;
               messages.push({ sequence, payload });
+              // The buffer below is bounded, so a burst of terminal frames can
+              // evict the newest workspace snapshot; keep it addressable.
+              if (payload?.kind === "workspace_state") (window as any).__gwtPlaywrightWorkspaceState = payload;
               if (messages.length > 256) messages.splice(0, messages.length - 256);
             } catch {
               /* non-JSON backend frames are irrelevant to the test bridge */
             }
-          });
+      };
+      (window as any).__gwtPlaywrightRecordFrame = record;
+      window.WebSocket = new Proxy(NativeWebSocket, {
+        construct(Target, args) {
+          const socket = new Target(...args as ConstructorParameters<typeof WebSocket>);
+          ((window as any).__gwtPlaywrightSockets ??= []).push(socket);
+          socket.addEventListener("message", (event) => record(event.data));
           return socket;
         },
       });
@@ -326,6 +334,39 @@ export async function sendLiveGwtEvent(page: Page, payload: unknown): Promise<vo
   await page.evaluate((detail) => {
     window.dispatchEvent(new CustomEvent("__gwt_test_send", { detail }));
   }, payload);
+}
+
+// Issue #8553: the Hub creates the device's dedicated PM. Reopening setup
+// must reuse it across projects and must never promote a regular worker.
+export async function openLiveDedicatedPm(page: Page, name: string): Promise<string> {
+  const hub = await page.context().newPage();
+  const errors: string[] = [];
+  hub.on("pageerror", error => errors.push(error.message));
+  hub.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  try {
+    await hub.goto(new URL("/?view=setup&step=pm", page.url()).href);
+    const setup = hub.locator("[data-setup]");
+    await expect(setup.locator("[data-setup-pm]")).toBeVisible();
+    await expect(setup.locator(".gwt-setup__status")).toBeEmpty();
+    const field = setup.locator("[data-setup-pm-name]");
+    if (await field.isVisible()) {
+      await field.fill(name);
+      await setup.locator("[data-setup-next]").click();
+      await expect(setup.locator("[data-setup-open-folder]")).toBeVisible();
+    }
+  } finally {
+    await hub.close();
+  }
+  expect(errors).toEqual([]);
+  await sendLiveGwtEvent(page, { kind: "agent_roster", action: { kind: "read" } });
+  const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
+  const pm = surface.locator(".roster-fixed-pm .roster-row");
+  await expect(pm).toHaveCount(1);
+  await pm.click();
+  await expect(surface.locator('[data-action="select-pm"]')).toHaveCount(0);
+  await expect(surface.locator('[data-member-tuning-field="reasoning"]')).toHaveCount(0);
+  await expect(surface.locator("[data-pm-badge]")).toBeVisible();
+  return (await pm.getAttribute("data-member-id"))!;
 }
 
 /**

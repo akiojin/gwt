@@ -36,10 +36,11 @@ const readyState = {
 test("home leads with the decisions waiting and a plain-language summary", () => {
   const { container, root } = mount(readyState);
   const text = container.textContent;
+  assert.ok(container.querySelector(".task-home__hero").hasAttribute("data-decision-waiting"));
   assert.match(text, /2 decisions need your attention/);
-  assert.match(text, /Create task/);
-  assert.match(text, /Tasks in progress/);
-  assert.match(text, /Tasks queued/);
+  assert.match(text, /Create theme/);
+  assert.match(text, /Themes in progress/);
+  assert.match(text, /Themes queued/);
   // Issue #7643 AC-2: what was completed today belongs to the Themes screen.
   assert.doesNotMatch(text, /Completed today|Unknown/);
   root.unmount();
@@ -51,8 +52,8 @@ test("counts come from the overview totals, never from the visible rows", () => 
   assert.ok(counts, "counts block exists");
   // 2 unfinished non-queued rows are visible, but the summary must say
   // 2 in progress (in_progress + waiting), 2 queued (pending + intake).
-  assert.match(counts.textContent, /2\s*Tasks in progress/);
-  assert.match(counts.textContent, /2\s*Tasks queued/);
+  assert.match(counts.textContent, /2\s*Themes in progress/);
+  assert.match(counts.textContent, /2\s*Themes queued/);
   root.unmount();
 });
 
@@ -78,13 +79,14 @@ test("unknown state is never rendered as zero decisions", () => {
 
 test("no decisions waiting is stated plainly when the count is known zero", () => {
   const { container, root } = mount({ ...readyState, decisionsWaiting: 0 });
+  assert.equal(container.querySelector(".task-home__hero").hasAttribute("data-decision-waiting"), false);
   assert.match(container.textContent, /No decisions waiting/);
   root.unmount();
 });
 
 test("absent overview says no tasks recorded yet", () => {
   const { container, root } = mount({ overview: { state: "absent", total: 0, pending_intake: 0, tasks: [] }, decisionsWaiting: 0 });
-  assert.match(container.textContent, /No request tasks have been recorded yet/);
+  assert.match(container.textContent, /No themes have been recorded yet/);
   root.unmount();
 });
 
@@ -103,7 +105,7 @@ test("create task and decision actions reach the host callbacks", () => {
     onReviewDecisions: () => calls.push("decide"),
   });
   const buttons = [...container.querySelectorAll("button")];
-  buttons.find(button => button.textContent.includes("Create task")).click();
+  buttons.find(button => button.textContent.includes("Create theme")).click();
   buttons.find(button => button.textContent.includes("Review 2 decisions")).click();
   assert.deepEqual(calls, ["create", "decide"]);
   root.unmount();
@@ -117,5 +119,31 @@ test("store updates re-render the home summary on the next frame", async () => {
   // existing WorkspaceStateNotice: wait for the scheduled frame to flush.
   await new Promise(resolve => setTimeout(resolve, 250));
   assert.match(container.textContent, /1 decision needs your attention/);
+  root.unmount();
+});
+
+test("a new task state never becomes a raw chip or an invented stage", () => {
+  const { container, root } = mount({ ...readyState, overview: { ...readyState.overview,
+    tasks: [{ key: "internal_task_key", title: "Compare results", status: "awaiting_private_check", assignee: "Maya" }] } });
+  const card = container.querySelector(".task-home__card");
+  assert.match(card.textContent, /Compare results/);
+  assert.match(card.textContent, /Maya/);
+  assert.doesNotMatch(card.textContent, /awaiting_private_check|In progress|Unknown/);
+  root.unmount();
+});
+
+test("Home Tasks keeps the selection key private and omits unrecognized status codes", async () => {
+  const { HomeTasks } = await import("../src/surfaces/HomeTasks.jsx");
+  const { document } = parseHTML("<html><body></body></html>");
+  const key = "0123456789abcdef";
+  const store = createUiStateStore({ projectKey: key, window: { loaded: true, requestTasks: {
+    state: "ready", total: 1, tasks: [{ key: "a", title: "Check release", status: "pending_external_check" }],
+  } } });
+  const root = createRoot(document.body);
+  flushSync(() => root.render(createElement(HomeTasks, { store, projects: [{ project_key: key, title: key }], actions: {} })));
+  assert.equal(document.querySelector("option").value, key);
+  assert.equal(document.querySelector("article button").getAttribute("aria-label"), "View theme details: Check release");
+  assert.match(document.body.textContent, /Untitled project.*Check release/);
+  assert.doesNotMatch(document.body.textContent, /0123456789abcdef|pending_external_check/);
   root.unmount();
 });

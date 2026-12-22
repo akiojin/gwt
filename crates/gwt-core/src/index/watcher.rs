@@ -17,7 +17,8 @@ use std::{
 
 use notify::RecursiveMode;
 use notify_debouncer_mini::{
-    new_debouncer_opt, Config as DebouncerConfig, DebounceEventResult, Debouncer,
+    new_debouncer_opt, Config as DebouncerConfig, DebounceEventResult, DebouncedEventBatch,
+    Debouncer,
 };
 use tokio::sync::mpsc;
 
@@ -61,6 +62,9 @@ impl Default for WatcherConfig {
 #[derive(Debug, Clone)]
 pub struct WatcherBatch {
     pub changed_paths: Vec<PathBuf>,
+    /// The OS dropped events, so any path under the root may have changed.
+    /// The consumer must rescan the whole worktree; `changed_paths` is empty.
+    pub rescan: bool,
 }
 
 /// Handle returned from `start_watcher`. Drop or call `shutdown()` to stop.
@@ -77,9 +81,7 @@ enum WatcherGuard {
         _debouncer: Debouncer<NativeWatcher>,
     },
     #[cfg(feature = "test-support")]
-    Fixture {
-        _debouncer: Debouncer<fixture::FixtureWatcher>,
-    },
+    Fixture { _debouncer: Box<dyn Send + Sync> },
 }
 
 impl WatcherHandle {
@@ -131,17 +133,20 @@ fn start_watcher_with<W: notify::Watcher>(
     let policy = default_index_path_policy();
     let ignore_matcher = build_gitignore(worktree_path);
 
-    // Bridge sync notify callback → tokio mpsc.
-    let (raw_tx, raw_rx) = std::sync::mpsc::channel::<Vec<PathBuf>>();
+    // Bridge sync notify callback → tokio mpsc. `None` asks for a full rescan.
+    let (raw_tx, raw_rx) = std::sync::mpsc::channel::<Option<Vec<PathBuf>>>();
     let mut debouncer: Debouncer<W> = new_debouncer_opt(
         DebouncerConfig::default().with_timeout(cfg.debounce),
         move |res: DebounceEventResult| {
-            if let Ok(events) = res {
-                let paths: Vec<PathBuf> = events.into_iter().map(|e| e.path).collect();
-                if !paths.is_empty() {
-                    let _ = raw_tx.send(paths);
+            let change = match res {
+                Ok(DebouncedEventBatch::Events(events)) => {
+                    Some(events.into_iter().map(|e| e.path).collect())
                 }
-            }
+                // An unknown future batch kind gets the safe answer too.
+                Ok(_) => None,
+                Err(_) => return,
+            };
+            let _ = raw_tx.send(change);
         },
     )
     .map_err(|e| GwtError::Other(format!("debouncer init: {e}")))?;
@@ -165,9 +170,24 @@ fn start_watcher_with<W: notify::Watcher>(
             }
 
             let mut accumulated: Vec<PathBuf> = Vec::new();
+            let mut rescan = false;
             // Drain everything currently in the sync channel non-blockingly.
-            while let Ok(paths) = raw_rx.try_recv() {
-                accumulated.extend(paths);
+            while let Ok(change) = raw_rx.try_recv() {
+                match change {
+                    Some(paths) => accumulated.extend(paths),
+                    None => rescan = true,
+                }
+            }
+            if rescan {
+                // The rescan covers every path drained with it.
+                let batch = WatcherBatch {
+                    changed_paths: Vec::new(),
+                    rescan: true,
+                };
+                if tx.send(batch).await.is_err() {
+                    return;
+                }
+                continue;
             }
             if accumulated.is_empty() {
                 continue;
@@ -202,6 +222,7 @@ fn start_watcher_with<W: notify::Watcher>(
 fn split_batches(paths: &[PathBuf], batch_limit: usize) -> impl Iterator<Item = WatcherBatch> + '_ {
     paths.chunks(batch_limit).map(|chunk| WatcherBatch {
         changed_paths: chunk.to_vec(),
+        rescan: false,
     })
 }
 

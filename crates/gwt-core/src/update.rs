@@ -17,6 +17,7 @@ use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, USER_AGENT};
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -30,7 +31,7 @@ mod http_date;
 mod windows_msi;
 
 pub fn is_ci() -> bool {
-    std::env::var("CI")
+    crate::env::var("CI")
         .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
         .unwrap_or(false)
 }
@@ -116,12 +117,64 @@ struct GitHubRelease {
     body: Option<String>,
     #[serde(default)]
     assets: Vec<GitHubAsset>,
+    /// Only the release list carries drafts (to an authenticated caller).
+    #[serde(default)]
+    draft: bool,
+}
+
+/// Which releases the update check may offer (Issue #8213, FR-RC1).
+///
+/// `Stable` asks GitHub for the latest release, which never is a prerelease.
+/// `Rc` reads the release list and offers the newest published version,
+/// prerelease or not, so an RC build moves to the next RC and to the formal
+/// release promoted from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateChannel {
+    Stable,
+    Rc,
+}
+
+impl UpdateChannel {
+    /// `update_channel` in `config.toml` wins. Without it a build follows the
+    /// channel it came from: a prerelease build stays on RC, a formal build
+    /// stays on formal releases. An unknown value is ignored rather than
+    /// moving the installation to a channel the operator did not name.
+    pub fn resolve(configured: Option<&str>, current: &Version) -> Self {
+        match configured.map(str::trim) {
+            Some("rc") => Self::Rc,
+            Some("stable") => Self::Stable,
+            _ if current.pre.is_empty() => Self::Stable,
+            _ => Self::Rc,
+        }
+    }
+}
+
+fn configured_update_channel() -> Option<String> {
+    let path = crate::paths::gwt_config_path();
+    if !path.try_exists().unwrap_or(false) {
+        return None;
+    }
+    gwt_config::Settings::load_from_path(&path)
+        .ok()?
+        .update_channel
+}
+
+/// The newest published version in a release list. Drafts and tags that are
+/// not versions are skipped.
+fn newest_published_release(releases: Vec<GitHubRelease>) -> Option<GitHubRelease> {
+    releases
+        .into_iter()
+        .filter(|release| !release.draft)
+        .filter_map(|release| parse_tag_version(&release.tag_name).map(|v| (v, release)))
+        .max_by(|(left, _), (right, _)| left.cmp(right))
+        .map(|(_, release)| release)
 }
 
 #[derive(Debug, Deserialize, Clone)]
 struct GitHubAsset {
     name: String,
     browser_download_url: String,
+    digest: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,9 +226,35 @@ pub struct PendingUpdateManifest {
     /// their existing automatic-apply behavior.
     #[serde(default)]
     pub auto_apply_deferred: bool,
+    /// Executable that staged this payload and that applying it replaces
+    /// (Issue #8213, FR-RC3). A launch of any other executable neither
+    /// applies nor discards the payload. Manifests written before the field
+    /// existed carry no target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_exe: Option<PathBuf>,
+}
+
+/// How a staged payload relates to the executable that is starting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingUpdateTarget {
+    /// Staged for this executable.
+    ThisExecutable,
+    /// Staged for another executable; this launch leaves it alone.
+    AnotherExecutable,
+    /// Written before targets were recorded; never applied at startup.
+    Unrecorded,
 }
 
 impl PendingUpdateManifest {
+    pub fn target_for(&self, exe: &Path) -> PendingUpdateTarget {
+        let resolve = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        match self.target_exe.as_deref() {
+            None => PendingUpdateTarget::Unrecorded,
+            Some(target) if resolve(target) == resolve(exe) => PendingUpdateTarget::ThisExecutable,
+            Some(_) => PendingUpdateTarget::AnotherExecutable,
+        }
+    }
+
     /// Explicit operator defer wins over either staging origin. Only automatic
     /// payloads depend on current Auto-apply/Autonomous and elevation policy.
     pub fn permits_startup_apply(&self, automatic_enabled: bool, requires_elevation: bool) -> bool {
@@ -212,10 +291,7 @@ pub fn persist_pending_update_manifest_in(
     dir: &Path,
     manifest: &PendingUpdateManifest,
 ) -> Result<(), String> {
-    let lock = open_pending_update_manifest_lock(dir)?;
-    fs2::FileExt::lock_exclusive(&lock)
-        .map_err(|e| format!("Failed to lock pending-update manifest for staging: {e}"))?;
-    let _lock = PendingUpdateManifestLock { file: lock };
+    let _lock = wait_for_pending_update_manifest_lock(dir)?;
     let mut staged = manifest.clone();
     if let Some(current) =
         load_pending_update_manifest_in(dir).filter(|current| current.version == staged.version)
@@ -262,6 +338,13 @@ pub fn pending_update_manifest_lock(dir: &Path) -> Result<PendingUpdateManifestL
     let lock = open_pending_update_manifest_lock(dir)?;
     fs2::FileExt::try_lock_exclusive(&lock)
         .map_err(|e| format!("Pending-update manifest is busy or cannot be locked: {e}"))?;
+    Ok(PendingUpdateManifestLock { file: lock })
+}
+
+fn wait_for_pending_update_manifest_lock(dir: &Path) -> Result<PendingUpdateManifestLock, String> {
+    let lock = open_pending_update_manifest_lock(dir)?;
+    fs2::FileExt::lock_exclusive(&lock)
+        .map_err(|e| format!("Failed to lock pending-update manifest: {e}"))?;
     Ok(PendingUpdateManifestLock { file: lock })
 }
 
@@ -444,9 +527,9 @@ pub struct UpdateResumeProject {
     pub update_drain: bool,
 }
 
-/// Issue #4038 (AC-3): what the GUI was doing right before it quit to apply an
-/// update, written to `~/.gwt/update-resume/marker.json` before the helper is
-/// spawned and consumed by the next bootstrap. Its presence is the only
+/// What the application was doing right before it quit to apply an update,
+/// written to `~/.gwt/update-resume/marker.json` before the helper is spawned
+/// and consumed by the next bootstrap. Its presence is the only
 /// signal that a launch is the tail of an apply rather than a cold start.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateResumeMarker {
@@ -465,6 +548,9 @@ pub struct UpdateResumeMarker {
     /// How many restarts have tried to settle this marker (starts at 1).
     #[serde(default = "default_update_resume_attempt")]
     pub attempt: u32,
+    /// The CLI parent during handoff, then the helper until the payload is applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper_pid: Option<u32>,
 }
 
 fn default_update_resume_attempt() -> u32 {
@@ -540,6 +626,21 @@ pub struct UpdateApplyResult {
     pub recorded_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The CLI settled the marker before the GUI could report the outcome.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notify_on_gui_startup: bool,
+}
+
+impl UpdateApplyResult {
+    pub fn notice(&self) -> String {
+        match self.outcome {
+            UpdateApplyOutcome::Success => format!("Updated to v{}", self.to_version),
+            UpdateApplyOutcome::Failure => format!(
+                "Update to v{} failed: still running v{} (attempt {}). Click the version label to open Release Notes and retry.",
+                self.to_version, self.observed_version, self.attempt
+            ),
+        }
+    }
 }
 
 /// `~/.gwt/updates/apply-result.json`.
@@ -703,14 +804,10 @@ impl UpdateResumeSettlement {
     /// Human-readable notification-center line for this settle.
     pub fn notice(&self) -> String {
         match &self.outcome {
-            UpdateResumeOutcome::Applied => format!(
-                "Updated to v{}; execution resumed",
-                self.marker.to_version
-            ),
-            UpdateResumeOutcome::VersionMismatch { observed_version } => format!(
-                "Update to v{} failed: still running v{} (attempt {}); execution resumed without the update",
-                self.marker.to_version, observed_version, self.marker.attempt
-            ),
+            UpdateResumeOutcome::Applied => {
+                format!("Updated to v{}; execution resumed", self.marker.to_version)
+            }
+            UpdateResumeOutcome::VersionMismatch { .. } => self.result.notice(),
         }
     }
 }
@@ -722,12 +819,35 @@ pub fn settle_update_resume_marker(
     current_version: &str,
     now: UtcTimestamp,
 ) -> Option<UpdateResumeSettlement> {
-    let settlement = settle_update_resume_marker_in(
-        &update_resume_dir(),
-        &crate::paths::gwt_updates_dir(),
-        current_version,
-        now,
-    )?;
+    settle_update_resume_at_startup(current_version, now, false)
+}
+
+/// The restarted update command can settle only a CLI attempt. The GUI owns
+/// the drain holds and session restore information in its own markers.
+pub fn settle_cli_update_resume_marker(
+    current_version: &str,
+    now: UtcTimestamp,
+) -> Option<UpdateResumeSettlement> {
+    settle_update_resume_at_startup(current_version, now, true)
+}
+
+fn settle_update_resume_at_startup(
+    current_version: &str,
+    now: UtcTimestamp,
+    cli_startup: bool,
+) -> Option<UpdateResumeSettlement> {
+    let resume_dir = update_resume_dir();
+    load_update_resume_marker_in(&resume_dir)?;
+    let settlement = {
+        let _lock = wait_for_pending_update_manifest_lock(&pending_update_dir()).ok()?;
+        settle_update_resume_marker_for_startup(
+            &resume_dir,
+            &crate::paths::gwt_updates_dir(),
+            current_version,
+            now,
+            cli_startup,
+        )?
+    };
     if matches!(
         settlement.outcome,
         UpdateResumeOutcome::VersionMismatch { .. }
@@ -742,6 +862,22 @@ pub fn settle_update_resume_marker(
     Some(settlement)
 }
 
+/// Consume a result notification when the CLI already settled its marker.
+pub fn take_cli_update_resume_notice() -> Option<UpdateApplyResult> {
+    let result = load_update_apply_result()?;
+    if !result.notify_on_gui_startup {
+        return None;
+    }
+    let _lock = wait_for_pending_update_manifest_lock(&pending_update_dir()).ok()?;
+    let mut result = load_update_apply_result()?;
+    if !result.notify_on_gui_startup {
+        return None;
+    }
+    result.notify_on_gui_startup = false;
+    persist_update_apply_result(&result).ok()?;
+    Some(result)
+}
+
 /// Test-friendly variant of [`settle_update_resume_marker`].
 pub fn settle_update_resume_marker_in(
     resume_dir: &Path,
@@ -749,7 +885,27 @@ pub fn settle_update_resume_marker_in(
     current_version: &str,
     now: UtcTimestamp,
 ) -> Option<UpdateResumeSettlement> {
+    settle_update_resume_marker_for_startup(resume_dir, updates_dir, current_version, now, false)
+}
+
+fn settle_update_resume_marker_for_startup(
+    resume_dir: &Path,
+    updates_dir: &Path,
+    current_version: &str,
+    now: UtcTimestamp,
+    cli_startup: bool,
+) -> Option<UpdateResumeSettlement> {
     let marker = load_update_resume_marker_in(resume_dir)?;
+    if cli_startup && !is_cli_update_restart(&marker.restart_args) {
+        return None;
+    }
+    if marker.helper_pid.is_some_and(|pid| {
+        SystemProcessExecutor
+            .run(process_probe_request(pid, cfg!(windows)))
+            .map_or(true, |output| output.success)
+    }) {
+        return None;
+    }
     let normalize = |v: &str| v.trim().trim_start_matches('v').to_string();
     let observed_version = normalize(current_version);
     let applied = observed_version == normalize(&marker.to_version);
@@ -764,6 +920,7 @@ pub fn settle_update_resume_marker_in(
                 attempt: marker.attempt,
                 recorded_at: now.to_rfc3339(),
                 message: None,
+                notify_on_gui_startup: cli_startup,
             },
         )
     } else {
@@ -782,6 +939,7 @@ pub fn settle_update_resume_marker_in(
                     "expected v{} after restart but the running binary is v{observed_version}",
                     normalize(&marker.to_version)
                 )),
+                notify_on_gui_startup: cli_startup,
             },
         )
     };
@@ -790,6 +948,7 @@ pub fn settle_update_resume_marker_in(
             "fail",
             &[("stage", "record_apply_result"), ("reason", &err)],
         );
+        return None;
     }
     let marker_write = clear_update_resume_marker_in(resume_dir);
     if let Err(err) = marker_write {
@@ -928,6 +1087,44 @@ pub fn log_update_event(stage: &str, fields: &[(&str, &str)]) {
 /// strictly newer than `current`. Refuses to act on unparseable input on
 /// either side so a malformed manifest cannot silently authorize an apply
 /// (CodeRabbit review on PR #2630).
+/// Issue #3807 (AC-1): `CFBundleShortVersionString` of the `.app` bundle that
+/// contains `exe`. A running process keeps its compiled version after the
+/// bundle on disk has been replaced, so update decisions read the bundle.
+pub fn installed_bundle_version(exe: &Path) -> Option<Version> {
+    let plist = app_bundle_from_executable(exe)?
+        .join("Contents")
+        .join("Info.plist");
+    let plist = fs::read_to_string(plist).ok()?;
+    let value = plist
+        .split("<key>CFBundleShortVersionString</key>")
+        .nth(1)?
+        .trim_start()
+        .strip_prefix("<string>")?
+        .split("</string>")
+        .next()?;
+    parse_tag_version(value)
+}
+
+/// Issue #3807 (AC-1): the newer of the compiled version and the version of
+/// the installed bundle that contains `exe`.
+pub fn effective_current_version_for(compiled: &str, exe: Option<&Path>) -> String {
+    let installed = exe.and_then(installed_bundle_version);
+    match (parse_tag_version(compiled), installed) {
+        (Some(compiled), Some(installed)) if installed > compiled => installed.to_string(),
+        (Some(compiled), _) => compiled.to_string(),
+        (None, Some(installed)) => installed.to_string(),
+        (None, None) => compiled.trim().trim_start_matches('v').to_string(),
+    }
+}
+
+/// [`effective_current_version_for`] for this process.
+pub fn effective_current_version() -> String {
+    effective_current_version_for(
+        env!("CARGO_PKG_VERSION"),
+        std::env::current_exe().ok().as_deref(),
+    )
+}
+
 pub fn pending_version_is_newer(candidate: &str, current: &str) -> bool {
     let trim = |v: &str| v.trim().trim_start_matches('v').to_string();
     let candidate_trim = trim(candidate);
@@ -1026,13 +1223,14 @@ fn docker_linux_bundle_asset_name(arch: &str) -> Result<String, String> {
 #[derive(Debug, Clone)]
 pub struct UpdateManager {
     current_version: Version,
+    channel: UpdateChannel,
     owner: String,
     repo: String,
     ttl: Duration,
     api_base_url: String,
     cache_path: PathBuf,
     updates_dir: PathBuf,
-    client: Client,
+    client: reqwest::Client,
     release_client: Client,
 }
 
@@ -1154,7 +1352,7 @@ impl UpdateManager {
     /// Create a new update manager for the current running version.
     pub fn new() -> Self {
         let current_version =
-            Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or_else(|_| Version::new(0, 0, 0));
+            Version::parse(&effective_current_version()).unwrap_or_else(|_| Version::new(0, 0, 0));
 
         let cache_path = crate::paths::gwt_update_cache_path();
         let updates_dir = crate::paths::gwt_updates_dir();
@@ -1177,25 +1375,29 @@ impl UpdateManager {
             .timeout(REQUEST_TIMEOUT)
             .build()
             .expect("valid release HTTP client configuration");
-        let client = Client::builder()
+        let client = reqwest::Client::builder()
             .default_headers(headers)
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .build()
-            .unwrap_or_else(|_| Client::new());
+            .unwrap_or_else(|_| reqwest::Client::new());
 
         // SPEC-2041 Phase 19 (T-137 enabler): allow Gate 2 mock smokes to
         // redirect the update API to a local fixture by setting
         // `GWT_UPDATE_API_BASE_URL`. Empty values fall back to the default so
         // an accidental `export GWT_UPDATE_API_BASE_URL=` does not break
         // production updates.
-        let api_base_url = std::env::var("GWT_UPDATE_API_BASE_URL")
+        let api_base_url = crate::env::var("GWT_UPDATE_API_BASE_URL")
             .ok()
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_API_BASE_URL.to_string());
 
+        let channel =
+            UpdateChannel::resolve(configured_update_channel().as_deref(), &current_version);
+
         Self {
             current_version,
+            channel,
             owner: DEFAULT_OWNER.to_string(),
             repo: DEFAULT_REPO.to_string(),
             ttl: DEFAULT_TTL,
@@ -1214,8 +1416,24 @@ impl UpdateManager {
     }
 
     #[cfg(test)]
+    fn with_channel(mut self, channel: UpdateChannel) -> Self {
+        self.channel = channel;
+        self
+    }
+
+    #[cfg(test)]
     fn with_cache_path(mut self, path: PathBuf) -> Self {
         self.cache_path = path;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_current_exe(mut self, exe: &Path) -> Self {
+        self.current_version = parse_tag_version(&effective_current_version_for(
+            env!("CARGO_PKG_VERSION"),
+            Some(exe),
+        ))
+        .unwrap_or_else(|| Version::new(0, 0, 0));
         self
     }
 
@@ -1351,6 +1569,22 @@ impl UpdateManager {
         asset_url: &str,
         progress: &mut dyn FnMut(u64, Option<u64>),
     ) -> Result<PreparedPayload, String> {
+        self.prepare_update_cancellable(latest, asset_url, progress, None)
+    }
+
+    pub fn prepare_update_cancellable(
+        &self,
+        latest: &str,
+        asset_url: &str,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+        cancelled: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<PreparedPayload, String> {
+        let release = self.fetch_release_by_tag(latest)?;
+        let asset = release
+            .assets
+            .iter()
+            .find(|asset| asset.browser_download_url == asset_url)
+            .ok_or_else(|| format!("Release {latest} does not list the selected update asset"))?;
         let update_dir = self
             .updates_dir
             .join(format!("v{}", latest.trim().trim_start_matches('v')));
@@ -1359,7 +1593,7 @@ impl UpdateManager {
         let asset_name = asset_name_from_url(asset_url).unwrap_or_else(|| "gwt-update".to_string());
         let dest = update_dir.join(&asset_name);
 
-        self.download_asset_with_progress(asset_url, &dest, progress)?;
+        self.download_asset_with_progress(asset, &dest, progress, cancelled)?;
 
         let dest_str = dest.to_string_lossy().to_string();
         if dest_str.ends_with(".tar.gz") || dest_str.ends_with(".zip") {
@@ -1419,11 +1653,10 @@ impl UpdateManager {
             })?
             .to_string();
         let asset_name = docker_linux_bundle_asset_name(target_arch)?;
-        let asset_url = release
+        let asset = release
             .assets
             .iter()
             .find(|asset| asset.name == asset_name)
-            .map(|asset| asset.browser_download_url.as_str())
             .ok_or_else(|| {
                 format!(
                     "Latest release {} does not include required Docker bundle asset {}",
@@ -1431,20 +1664,13 @@ impl UpdateManager {
                 )
             })?;
 
-        self.install_docker_linux_bundle_from_url(
-            &version,
-            &asset_name,
-            asset_url,
-            target_gwt,
-            target_gwtd,
-        )
+        self.install_docker_linux_bundle(&version, asset, target_gwt, target_gwtd)
     }
 
-    fn install_docker_linux_bundle_from_url(
+    fn install_docker_linux_bundle(
         &self,
         version: &str,
-        asset_name: &str,
-        asset_url: &str,
+        asset: &GitHubAsset,
         target_gwt: &Path,
         target_gwtd: &Path,
     ) -> Result<InstalledDockerLinuxBundle, String> {
@@ -1454,8 +1680,8 @@ impl UpdateManager {
             .join(format!("v{}", version.trim().trim_start_matches('v')));
         fs::create_dir_all(&update_dir).map_err(|e| format!("Failed to create update dir: {e}"))?;
 
-        let dest = update_dir.join(asset_name);
-        self.download_asset(asset_url, &dest)?;
+        let dest = update_dir.join(&asset.name);
+        self.download_asset_with_progress(asset, &dest, &mut |_, _| {}, None)?;
 
         let extract_dir = update_dir.join("extract");
         let _ = fs::remove_dir_all(&extract_dir);
@@ -1478,13 +1704,6 @@ impl UpdateManager {
         })
     }
 
-    fn download_asset(&self, asset_url: &str, dest: &Path) -> Result<(), String> {
-        // Phase 19 backward-compat: callers that don't need byte-level
-        // progress (Docker bundle install, legacy CLI flow) tunnel through
-        // the chunked downloader with a no-op callback.
-        self.download_asset_with_progress(asset_url, dest, &mut |_, _| {})
-    }
-
     /// SPEC-2041 Phase 19 (FR-054): chunked downloader that drives a progress
     /// callback. Reads the response in 64 KiB chunks so the callback fires
     /// frequently enough to render a smooth progress bar without overwhelming
@@ -1494,53 +1713,86 @@ impl UpdateManager {
     /// before any bytes arrive.
     fn download_asset_with_progress(
         &self,
-        asset_url: &str,
+        asset: &GitHubAsset,
         dest: &Path,
         progress: &mut dyn FnMut(u64, Option<u64>),
+        cancelled: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<(), String> {
-        use std::io::{Read, Write};
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("Failed to create payload dir: {e}"))?;
-        }
+        use std::io::Write;
+        let expected = asset
+            .digest
+            .as_deref()
+            .and_then(|digest| digest.strip_prefix("sha256:"))
+            .filter(|digest| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| {
+                let error = format!("Missing or invalid SHA-256 digest for {}", asset.name);
+                log_update_event("payload_integrity_failed", &[("reason", &error)]);
+                error
+            })?;
 
-        let res = self
-            .client
-            .get(asset_url)
-            .send()
-            .map_err(|e| format!("Download failed: {e}"))?;
-        if !res.status().is_success() {
-            return Err(format!("Download failed with status {}", res.status()));
-        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("Failed to create download runtime: {e}"))?;
+        let file = runtime.block_on(async {
+            let transfer = async {
+                let mut response = self
+                    .client
+                    .get(&asset.browser_download_url)
+                    .send().await
+                    .map_err(|e| format!("Download failed: {e}"))?;
+                if !response.status().is_success() {
+                    return Err(format!("Download failed with status {}", response.status()));
+                }
 
-        let total = res.content_length();
-        progress(0, total);
+                let total = response.content_length();
+                progress(0, total);
 
-        let mut file =
-            fs::File::create(dest).map_err(|e| format!("Failed to create payload file: {e}"))?;
-        let mut reader = res;
-        let mut buffer = [0u8; 64 * 1024];
-        let mut downloaded: u64 = 0;
-        loop {
-            let n = reader
-                .read(&mut buffer)
-                .map_err(|e| format!("Failed to read payload chunk: {e}"))?;
-            if n == 0 {
-                break;
+                let parent = dest.parent().ok_or("Invalid payload path")?;
+                let mut file = tempfile::NamedTempFile::new_in(parent)
+                    .map_err(|e| format!("Failed to create temporary payload file: {e}"))?;
+                let mut hasher = Sha256::new();
+                let mut downloaded: u64 = 0;
+                while let Some(chunk) = response
+                    .chunk()
+                    .await
+                    .map_err(|e| format!("Failed to read payload chunk: {e}"))?
+                {
+                    file.write_all(&chunk)
+                        .map_err(|e| format!("Failed to write payload: {e}"))?;
+                    hasher.update(&chunk);
+                    downloaded = downloaded.saturating_add(chunk.len() as u64);
+                    progress(downloaded, total);
+                }
+                // Ensure the final progress tick reflects the actual on-disk size,
+                // even when the server omitted Content-Length.
+                progress(downloaded, total.or(Some(downloaded)));
+
+                if downloaded == 0 {
+                    return Err("Downloaded payload is empty".to_string());
+                }
+                let actual = format!("{:x}", hasher.finalize());
+                if !expected.eq_ignore_ascii_case(&actual) {
+                    let error = format!(
+                        "SHA-256 checksum mismatch for {}: expected {expected}, got {actual}",
+                        asset.name
+                    );
+                    log_update_event("payload_integrity_failed", &[("reason", &error)]);
+                    return Err(error);
+                }
+                Ok(file)
+            };
+            match cancelled {
+                Some(mut cancelled) => tokio::select! {
+                    biased;
+                    _ = cancelled.wait_for(|cancelled| *cancelled) => Err("Update download cancelled".to_string()),
+                    result = transfer => result,
+                },
+                None => transfer.await,
             }
-            file.write_all(&buffer[..n])
-                .map_err(|e| format!("Failed to write payload: {e}"))?;
-            downloaded = downloaded.saturating_add(n as u64);
-            progress(downloaded, total);
-        }
-        // Ensure the final progress tick reflects the actual on-disk size,
-        // even when the server omitted Content-Length.
-        progress(downloaded, total.or(Some(downloaded)));
-
-        let size = fs::metadata(dest).map(|m| m.len()).unwrap_or_default();
-        if size == 0 {
-            let _ = fs::remove_file(dest);
-            return Err("Downloaded payload is empty".to_string());
-        }
+        })?;
+        file.persist(dest)
+            .map_err(|e| format!("Failed to stage verified payload: {e}"))?;
         Ok(())
     }
 
@@ -1592,7 +1844,7 @@ impl UpdateManager {
         target_exe: &Path,
         new_exe: &Path,
         args_file: &Path,
-    ) -> Result<(), String> {
+    ) -> Result<u32, String> {
         self.spawn_internal_apply_update_with_executor(
             helper_exe,
             old_pid,
@@ -1600,7 +1852,8 @@ impl UpdateManager {
             new_exe,
             args_file,
             &SystemProcessExecutor,
-        )
+        )?
+        .ok_or_else(|| "Update helper spawn did not return a process ID".to_string())
     }
 
     /// SPEC-3014 FR-002: executor-injectable variant of
@@ -1613,7 +1866,7 @@ impl UpdateManager {
         new_exe: &Path,
         args_file: &Path,
         executor: &dyn ProcessExecutor,
-    ) -> Result<(), String> {
+    ) -> Result<Option<u32>, String> {
         let request = ProcessRequest::new(helper_exe)
             .arg("__internal")
             .arg("apply-update")
@@ -1628,8 +1881,8 @@ impl UpdateManager {
             .mode(ExecutionMode::Spawn);
         executor
             .run(request)
-            .map_err(|e| format!("Failed to spawn update helper: {e}"))?;
-        Ok(())
+            .map(|output| output.spawned_pid)
+            .map_err(|e| format!("Failed to spawn update helper: {e}"))
     }
 
     pub fn spawn_internal_run_installer(
@@ -1640,7 +1893,7 @@ impl UpdateManager {
         installer: &Path,
         installer_kind: InstallerKind,
         args_file: &Path,
-    ) -> Result<(), String> {
+    ) -> Result<u32, String> {
         self.spawn_internal_run_installer_with_executor(
             helper_exe,
             old_pid,
@@ -1649,7 +1902,8 @@ impl UpdateManager {
             installer_kind,
             args_file,
             &SystemProcessExecutor,
-        )
+        )?
+        .ok_or_else(|| "Installer helper spawn did not return a process ID".to_string())
     }
 
     /// SPEC-3014 FR-002: executor-injectable variant of
@@ -1664,7 +1918,7 @@ impl UpdateManager {
         installer_kind: InstallerKind,
         args_file: &Path,
         executor: &dyn ProcessExecutor,
-    ) -> Result<(), String> {
+    ) -> Result<Option<u32>, String> {
         let request = ProcessRequest::new(helper_exe)
             .arg("__internal")
             .arg("run-installer")
@@ -1685,8 +1939,8 @@ impl UpdateManager {
             .mode(ExecutionMode::Spawn);
         executor
             .run(request)
-            .map_err(|e| format!("Failed to spawn installer helper: {e}"))?;
-        Ok(())
+            .map(|output| output.spawned_pid)
+            .map_err(|e| format!("Failed to spawn installer helper: {e}"))
     }
 
     pub fn make_helper_copy(&self, current_exe: &Path, latest: &str) -> Result<PathBuf, String> {
@@ -1715,8 +1969,14 @@ impl UpdateManager {
     }
 
     fn fetch_latest_release(&self) -> Result<GitHubRelease, ReleaseFetchError> {
+        // The list is newest-first by creation; one page covers every RC
+        // of the cycle in progress and the formal release before it.
+        let endpoint = match self.channel {
+            UpdateChannel::Stable => "releases/latest",
+            UpdateChannel::Rc => "releases?per_page=30",
+        };
         let url = format!(
-            "{}/repos/{}/{}/releases/latest",
+            "{}/repos/{}/{}/{endpoint}",
             self.api_base_url.trim_end_matches('/'),
             self.owner,
             self.repo
@@ -1732,7 +1992,18 @@ impl UpdateManager {
             .or_default()
             .clone();
         let result = flight
-            .get_or_init(|| self.fetch_release(&url, "latest release"))
+            .get_or_init(|| match self.channel {
+                UpdateChannel::Stable => self.fetch_release(&url, "latest release"),
+                UpdateChannel::Rc => self
+                    .fetch_release_json::<Vec<GitHubRelease>>(&url, "release list")
+                    .and_then(|releases| {
+                        newest_published_release(releases).ok_or_else(|| {
+                            "Failed to fetch release list: no published release"
+                                .to_string()
+                                .into()
+                        })
+                    }),
+            })
             .clone();
         let mut flights = flights
             .lock()
@@ -1817,6 +2088,14 @@ impl UpdateManager {
     }
 
     fn fetch_release(&self, url: &str, label: &str) -> Result<GitHubRelease, ReleaseFetchError> {
+        self.fetch_release_json(url, label)
+    }
+
+    fn fetch_release_json<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+        label: &str,
+    ) -> Result<T, ReleaseFetchError> {
         let res = self
             .release_request(url, release_token)
             .send()
@@ -1841,7 +2120,7 @@ impl UpdateManager {
                 retry_at,
             });
         }
-        res.json::<GitHubRelease>()
+        res.json::<T>()
             .map_err(|e| format!("Failed to parse GitHub release JSON: {e}").into())
     }
 
@@ -1990,9 +2269,58 @@ pub fn internal_apply_update_with_executor(
     args_file: &Path,
     executor: &dyn ProcessExecutor,
 ) -> Result<(), String> {
+    log_helper_stages("apply-update", target_exe, || {
+        internal_apply_update_stages(old_pid, target_exe, source_exe, args_file, executor)
+    })
+}
+
+/// Issue #3807 (AC-2): the detached helper's outcome is otherwise invisible,
+/// so every helper run records `apply_start`, and either the swap stages
+/// written by `run` or `fail` with the reason, in the update log.
+fn log_helper_stages(
+    helper: &str,
+    target_exe: &Path,
+    run: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let target = target_exe.to_string_lossy();
+    log_update_event("apply_start", &[("helper", helper), ("target", &target)]);
+    let result = run();
+    if let Err(reason) = &result {
+        log_update_event(
+            "fail",
+            &[
+                ("phase", "helper_apply"),
+                ("helper", helper),
+                ("reason", reason),
+            ],
+        );
+    }
+    result
+}
+
+/// Wrap the irreversible replacement in `swap_start` / `swap_complete`.
+fn log_swap<T>(target_exe: &Path, swap: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let target = target_exe.to_string_lossy();
+    log_update_event("swap_start", &[("target", &target)]);
+    let value = swap()?;
+    log_update_event("swap_complete", &[("target", &target)]);
+    Ok(value)
+}
+
+fn internal_apply_update_stages(
+    old_pid: u32,
+    target_exe: &Path,
+    source_exe: &Path,
+    args_file: &Path,
+    executor: &dyn ProcessExecutor,
+) -> Result<(), String> {
     wait_for_pid_exit(old_pid, Duration::from_secs(300), executor)?;
     let args = UpdateManager::read_restart_args_file(args_file)?;
-    replace_bundle_executables(target_exe, source_exe)?;
+    let cli_marker = owned_cli_update_marker(&args)?;
+    log_swap(target_exe, || {
+        replace_bundle_executables(target_exe, source_exe)
+    })?;
+    finish_cli_update_apply(cli_marker)?;
 
     executor
         .run(
@@ -2031,11 +2359,32 @@ pub fn internal_run_installer_with_executor(
     args_file: &Path,
     executor: &dyn ProcessExecutor,
 ) -> Result<(), String> {
+    log_helper_stages("run-installer", target_exe, || {
+        internal_run_installer_stages(
+            old_pid,
+            target_exe,
+            installer,
+            installer_kind,
+            args_file,
+            executor,
+        )
+    })
+}
+
+fn internal_run_installer_stages(
+    old_pid: u32,
+    target_exe: &Path,
+    installer: &Path,
+    installer_kind: InstallerKind,
+    args_file: &Path,
+    executor: &dyn ProcessExecutor,
+) -> Result<(), String> {
     wait_for_pid_exit(old_pid, Duration::from_secs(300), executor)?;
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let restart = UpdateManager::read_restart_args_file_config(args_file)?;
+        let cli_marker = owned_cli_update_marker(&restart.args)?;
         let automatic_refusal = prepared_payload_automatic_apply_refusal(
             &PreparedPayload::Installer {
                 path: installer.to_path_buf(),
@@ -2050,56 +2399,63 @@ pub fn internal_run_installer_with_executor(
                 ));
             }
         }
-        let restart_exe = match installer_kind {
-            InstallerKind::MacDmg => {
-                #[cfg(target_os = "macos")]
-                {
-                    let target_app = run_macos_dmg_installer_with_privileges(
-                        installer,
-                        target_exe,
-                        restart.allow_elevation,
-                        executor,
-                    )?;
-                    app_bundle_executable_path(&target_app, target_exe)
-                        .unwrap_or_else(|| target_exe.to_path_buf())
+        let restart_exe = log_swap(target_exe, || -> Result<PathBuf, String> {
+            Ok(match installer_kind {
+                InstallerKind::MacDmg => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let target_app = run_macos_dmg_installer_with_privileges(
+                            installer,
+                            target_exe,
+                            restart.allow_elevation,
+                            executor,
+                        )?;
+                        app_bundle_executable_path(&target_app, target_exe)
+                            .unwrap_or_else(|| target_exe.to_path_buf())
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        return Err("mac_dmg installer can only run on macOS".to_string());
+                    }
                 }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    return Err("mac_dmg installer can only run on macOS".to_string());
+                InstallerKind::MacPkg => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        run_macos_pkg_installer_with_privileges(installer, executor)?;
+                        resolve_macos_restart_executable(
+                            Path::new("/Applications"),
+                            target_exe,
+                            None,
+                        )
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        return Err("mac_pkg installer can only run on macOS".to_string());
+                    }
                 }
-            }
-            InstallerKind::MacPkg => {
-                #[cfg(target_os = "macos")]
-                {
-                    run_macos_pkg_installer_with_privileges(installer, executor)?;
-                    resolve_macos_restart_executable(Path::new("/Applications"), target_exe, None)
+                InstallerKind::WindowsMsi => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        // Recheck after the parent exits. Automatic apply must never
+                        // opt into UAC or the explicit legacy migration path.
+                        run_windows_msi_with_eligibility(
+                            installer,
+                            restart.allow_elevation,
+                            automatic_refusal.map_or(Ok(()), Err),
+                            executor,
+                        )?;
+                        resolve_windows_restart_executable(target_exe)
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        return Err("windows_msi installer can only run on Windows".to_string());
+                    }
                 }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    return Err("mac_pkg installer can only run on macOS".to_string());
-                }
-            }
-            InstallerKind::WindowsMsi => {
-                #[cfg(target_os = "windows")]
-                {
-                    // Recheck after the parent exits. Automatic apply must never
-                    // opt into UAC or the explicit legacy migration path.
-                    run_windows_msi_with_eligibility(
-                        installer,
-                        restart.allow_elevation,
-                        automatic_refusal.map_or(Ok(()), Err),
-                        executor,
-                    )?;
-                    resolve_windows_restart_executable(target_exe)
-                }
-                #[cfg(not(target_os = "windows"))]
-                {
-                    return Err("windows_msi installer can only run on Windows".to_string());
-                }
-            }
-        };
+            })
+        })?;
 
         let restart_exe = fs::canonicalize(&restart_exe).unwrap_or(restart_exe);
+        finish_cli_update_apply(cli_marker)?;
         executor
             .run(
                 ProcessRequest::new(&restart_exe)
@@ -2115,6 +2471,38 @@ pub fn internal_run_installer_with_executor(
         let _ = (target_exe, installer, installer_kind, args_file);
         Err("installer updates are not supported on this platform".to_string())
     }
+}
+
+fn is_cli_update_restart(args: &[String]) -> bool {
+    args.first().map(String::as_str) == Some("update")
+}
+
+fn owned_cli_update_marker(args: &[String]) -> Result<Option<UpdateResumeMarker>, String> {
+    if !is_cli_update_restart(args) {
+        return Ok(None);
+    }
+    // The helper waits for its parent to exit before reading the marker.
+    // If the parent could not save our PID, stop before touching the payload.
+    load_update_resume_marker()
+        .filter(|marker| {
+            is_cli_update_restart(&marker.restart_args)
+                && marker.helper_pid == Some(std::process::id())
+        })
+        .map(Some)
+        .ok_or_else(|| "The CLI update helper does not own the resume marker".to_string())
+}
+
+fn finish_cli_update_apply(marker: Option<UpdateResumeMarker>) -> Result<(), String> {
+    let Some(mut marker) = marker else {
+        return Ok(());
+    };
+    let _lock = wait_for_pending_update_manifest_lock(&pending_update_dir())?;
+    if load_update_resume_marker().as_ref() != Some(&marker) {
+        return Err("The CLI update resume marker changed while applying the payload".to_string());
+    }
+    // The restarted binary can now settle even if this helper is still exiting.
+    marker.helper_pid = None;
+    persist_update_resume_marker(&marker)
 }
 
 /// File name for the self-copy spawned to apply an update (#3018).
@@ -2329,7 +2717,7 @@ fn windows_paths_equal(lhs: &Path, rhs: &Path) -> bool {
 
 fn windows_per_user_install_executable(target_exe: &Path) -> Option<PathBuf> {
     let file_name = target_exe.file_name()?;
-    std::env::var_os("LOCALAPPDATA").map(|root| {
+    crate::env::var_os("LOCALAPPDATA").map(|root| {
         PathBuf::from(root)
             .join("Programs")
             .join("GWT")
@@ -3192,6 +3580,7 @@ mod tests {
     use std::time::Duration as StdDuration;
 
     #[cfg(test)]
+    #[cfg(target_os = "windows")]
     static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
     fn serve_once(path: &str, status: &str, content_type: &str, body: Vec<u8>) -> String {
@@ -3214,6 +3603,148 @@ mod tests {
             stream.write_all(&body).expect("write body");
         });
         format!("http://{addr}/{path}")
+    }
+
+    /// Like [`serve_once`], but the base URL carries no path and the request
+    /// target the manager asked for is reported back.
+    fn serve_once_recording(body: Vec<u8>) -> (String, std::sync::mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buffer = [0u8; 2048];
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..read]);
+            let target = request.split_whitespace().nth(1).unwrap_or_default();
+            let _ = sender.send(target.to_string());
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream
+                .write_all(response.as_bytes())
+                .expect("write response");
+            stream.write_all(&body).expect("write body");
+        });
+        (format!("http://{addr}"), receiver)
+    }
+
+    fn release_json(tag: &str, extra: &str) -> String {
+        format!(
+            r#"{{"tag_name":"{tag}","html_url":"https://github.com/akiojin/gwt/releases/tag/{tag}","assets":[]{extra}}}"#
+        )
+    }
+
+    /// Issue #8213 AC-3 (FR-RC1 / AC-118): the RC channel offers the newest
+    /// published release of the list, which `/releases/latest` never returns.
+    #[test]
+    fn issue_8213_rc_channel_offers_the_newest_prerelease() {
+        let temp = tempfile::tempdir().unwrap();
+        let list = format!(
+            "[{},{},{},{}]",
+            release_json("v100.0.0", r#","draft":true"#),
+            release_json("v99.1.0-rc.1", r#","prerelease":true"#),
+            release_json("v99.1.0-rc.2", r#","prerelease":true"#),
+            release_json("v99.0.0", ""),
+        );
+        let (base_url, requested) = serve_once_recording(list.into_bytes());
+        let mgr = UpdateManager::new()
+            .with_channel(UpdateChannel::Rc)
+            .with_api_base_url(base_url)
+            .with_cache_path(temp.path().join("update-check.json"))
+            .with_updates_dir(temp.path().join("updates"));
+
+        match mgr.check(true) {
+            UpdateState::Available { latest, .. } => assert_eq!(latest, "99.1.0-rc.2"),
+            other => panic!("expected the newest RC, got {other:?}"),
+        }
+        assert_eq!(
+            requested.recv().unwrap(),
+            "/repos/akiojin/gwt/releases?per_page=30"
+        );
+    }
+
+    /// Issue #8213 (release-flow AC-017): the formal channel keeps asking for
+    /// the latest release, so a prerelease is never its candidate.
+    #[test]
+    fn issue_8213_stable_channel_asks_only_for_the_latest_release() {
+        let temp = tempfile::tempdir().unwrap();
+        let (base_url, requested) = serve_once_recording(release_json("v99.0.0", "").into_bytes());
+        let mgr = UpdateManager::new()
+            .with_channel(UpdateChannel::Stable)
+            .with_api_base_url(base_url)
+            .with_cache_path(temp.path().join("update-check.json"))
+            .with_updates_dir(temp.path().join("updates"));
+
+        match mgr.check(true) {
+            UpdateState::Available { latest, .. } => assert_eq!(latest, "99.0.0"),
+            other => panic!("expected the formal release, got {other:?}"),
+        }
+        assert_eq!(
+            requested.recv().unwrap(),
+            "/repos/akiojin/gwt/releases/latest"
+        );
+    }
+
+    /// Issue #8213 AC-5 (FR-RC3): only the executable a payload was staged
+    /// for may apply it at startup.
+    #[test]
+    fn issue_8213_pending_payload_names_the_executable_it_was_staged_for() {
+        let temp = tempfile::tempdir().unwrap();
+        let installed = temp.path().join("installed-gwt");
+        let checkout = temp.path().join("checkout-gwt");
+        fs::write(&installed, "installed").unwrap();
+        fs::write(&checkout, "checkout").unwrap();
+        let mut manifest = PendingUpdateManifest {
+            version: "9.187.0".to_string(),
+            asset_url: "https://example.invalid/update".to_string(),
+            payload: PreparedPayload::PortableBinary {
+                path: temp.path().join("payload"),
+            },
+            downloaded_at: "2026-12-10T00:00:00Z".to_string(),
+            origin: PendingUpdateOrigin::ManualLater,
+            auto_apply_deferred: false,
+            target_exe: Some(installed.clone()),
+        };
+        assert_eq!(
+            manifest.target_for(&installed),
+            PendingUpdateTarget::ThisExecutable
+        );
+        assert_eq!(
+            manifest.target_for(&checkout),
+            PendingUpdateTarget::AnotherExecutable
+        );
+
+        // A manifest written before targets were recorded keeps loading.
+        manifest.target_exe = None;
+        let legacy = serde_json::to_string(&manifest).unwrap();
+        assert!(!legacy.contains("target_exe"));
+        let legacy: PendingUpdateManifest = serde_json::from_str(&legacy).unwrap();
+        assert_eq!(
+            legacy.target_for(&installed),
+            PendingUpdateTarget::Unrecorded
+        );
+    }
+
+    #[test]
+    fn issue_8213_update_channel_follows_the_setting_then_the_running_build() {
+        let formal = Version::parse("9.187.0").unwrap();
+        let rc = Version::parse("9.187.0-rc.3").unwrap();
+        assert_eq!(UpdateChannel::resolve(None, &formal), UpdateChannel::Stable);
+        assert_eq!(UpdateChannel::resolve(None, &rc), UpdateChannel::Rc);
+        assert_eq!(
+            UpdateChannel::resolve(Some("rc"), &formal),
+            UpdateChannel::Rc
+        );
+        assert_eq!(
+            UpdateChannel::resolve(Some("stable"), &rc),
+            UpdateChannel::Stable
+        );
+        assert_eq!(
+            UpdateChannel::resolve(Some("nightly"), &formal),
+            UpdateChannel::Stable
+        );
     }
 
     fn zip_body(file_name: &str, contents: &[u8]) -> Vec<u8> {
@@ -3301,6 +3832,67 @@ mod tests {
         }
     }
 
+    fn fake_app_bundle(root: &Path, version: &str) -> PathBuf {
+        let contents = root.join("GWT.app").join("Contents");
+        fs::create_dir_all(contents.join("MacOS")).unwrap();
+        fs::write(
+            contents.join("Info.plist"),
+            format!(
+                "<?xml version=\"1.0\"?>\n<plist version=\"1.0\">\n<dict>\n  \
+                 <key>CFBundleShortVersionString</key>\n  <string>{version}</string>\n\
+                 </dict>\n</plist>\n"
+            ),
+        )
+        .unwrap();
+        contents.join("MacOS").join("gwt")
+    }
+
+    #[test]
+    fn issue_3807_installed_bundle_version_reads_info_plist() {
+        let temp = tempfile::tempdir().unwrap();
+        let exe = fake_app_bundle(temp.path(), "9.200.1");
+        assert_eq!(
+            installed_bundle_version(&exe),
+            Some(Version::new(9, 200, 1))
+        );
+        assert_eq!(installed_bundle_version(&temp.path().join("gwt")), None);
+    }
+
+    #[test]
+    fn issue_3807_effective_version_prefers_a_newer_installed_bundle() {
+        let temp = tempfile::tempdir().unwrap();
+        let exe = fake_app_bundle(temp.path(), "9.2.0");
+        assert_eq!(effective_current_version_for("9.1.0", Some(&exe)), "9.2.0");
+        assert_eq!(effective_current_version_for("9.3.0", Some(&exe)), "9.3.0");
+        assert_eq!(effective_current_version_for("9.1.0", None), "9.1.0");
+    }
+
+    #[test]
+    fn issue_3807_installed_newer_bundle_suppresses_the_update_cta() {
+        let temp = tempfile::tempdir().unwrap();
+        let exe = fake_app_bundle(temp.path(), "999.0.0");
+        let mgr = UpdateManager::new()
+            .with_api_base_url("http://127.0.0.1:9")
+            .with_cache_path(temp.path().join("update-check.json"))
+            .with_updates_dir(temp.path().join("updates"))
+            .with_current_exe(&exe);
+        let cache = UpdateCacheFile {
+            checked_at: UtcTimestamp::now(),
+            latest_version: Some("999.0.0".to_string()),
+            release_url: Some("https://example.com/release".to_string()),
+            portable_asset_url: None,
+            installer_asset_url: None,
+            asset_url: Some("https://example.com/asset".to_string()),
+        };
+        write_cache(mgr.cache_path(), &cache).unwrap();
+
+        let state = mgr.check(false);
+        assert!(
+            matches!(state, UpdateState::UpToDate { .. }),
+            "an already-installed release must not be offered again: {state:?}"
+        );
+    }
+
     #[test]
     fn force_check_bypasses_cache_and_can_fail() {
         let temp = tempfile::tempdir().unwrap();
@@ -3355,6 +3947,7 @@ mod tests {
             attempt: 1,
             recorded_at: UtcTimestamp::now().to_rfc3339(),
             message: Some("version mismatch".to_string()),
+            notify_on_gui_startup: false,
         })
         .unwrap();
 
@@ -3426,6 +4019,7 @@ mod tests {
             attempt: 1,
             recorded_at: UtcTimestamp::now().to_rfc3339(),
             message: Some("version mismatch".to_string()),
+            notify_on_gui_startup: false,
         })
         .unwrap();
         let periodic = manager.clone();
@@ -3688,13 +4282,73 @@ mod tests {
     }
 
     #[test]
+    fn prepare_update_rejects_checksum_mismatch_before_staging() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::ScopedGwtHome::set(temp.path());
+        let asset_url = serve_once(
+            "/gwt.pkg",
+            "200 OK",
+            "application/octet-stream",
+            b"changed payload".to_vec(),
+        );
+        let mgr = UpdateManager::new()
+            .with_api_base_url(serve_payload_metadata(&asset_url, b"published payload"))
+            .with_updates_dir(temp.path().to_path_buf());
+
+        let err = mgr.prepare_update("99.0.0", &asset_url).unwrap_err();
+        assert!(
+            err.contains("SHA-256 checksum mismatch for gwt.pkg"),
+            "{err}"
+        );
+        assert!(!temp.path().join("v99.0.0").join("gwt.pkg").exists());
+        let log = fs::read_to_string(update_log_path()).unwrap();
+        assert!(log.lines().any(|line| {
+            let entry: serde_json::Value = serde_json::from_str(line).unwrap();
+            entry["stage"] == "payload_integrity_failed" && entry["reason"] == err.as_str()
+        }));
+    }
+
+    fn serve_payload_metadata(asset_url: &str, bytes: &[u8]) -> String {
+        let release = serde_json::json!({
+            "tag_name": "v99.0.0",
+            "html_url": "https://example.invalid/release",
+            "assets": [{
+                "name": asset_url.rsplit('/').next().unwrap(),
+                "browser_download_url": asset_url,
+                "digest": format!("sha256:{:x}", Sha256::digest(bytes)),
+            }]
+        });
+        serve_once(
+            "/",
+            "200 OK",
+            "application/json",
+            serde_json::to_vec(&release).unwrap(),
+        )
+        .trim_end_matches('/')
+        .to_owned()
+    }
+
+    fn serve_update_payload(
+        mgr: &mut UpdateManager,
+        path: &str,
+        status: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> String {
+        let url = serve_once(path, status, content_type, body.clone());
+        mgr.api_base_url = serve_payload_metadata(&url, &body);
+        url
+    }
+
+    #[test]
     fn prepare_update_handles_direct_binary_archives_installers_and_errors() {
         let temp = tempfile::tempdir().unwrap();
-        let mgr = UpdateManager::new()
+        let mut mgr = UpdateManager::new()
             .with_cache_path(temp.path().join("update-check.json"))
             .with_updates_dir(temp.path().join("updates"));
 
-        let direct_url = serve_once(
+        let direct_url = serve_update_payload(
+            &mut mgr,
             "/gwt.bin",
             "200 OK",
             "application/octet-stream",
@@ -3711,7 +4365,8 @@ mod tests {
         }
 
         let binary_name = Platform::detect().binary_name();
-        let archive_url = serve_once(
+        let archive_url = serve_update_payload(
+            &mut mgr,
             "/gwt.zip",
             "200 OK",
             "application/zip",
@@ -3729,7 +4384,8 @@ mod tests {
             other => panic!("expected extracted archive payload, got {other:?}"),
         }
 
-        let installer_url = serve_once(
+        let installer_url = serve_update_payload(
+            &mut mgr,
             "/gwt.pkg",
             "200 OK",
             "application/octet-stream",
@@ -3746,7 +4402,8 @@ mod tests {
             }
         );
 
-        let empty_url = serve_once(
+        let empty_url = serve_update_payload(
+            &mut mgr,
             "/empty.bin",
             "200 OK",
             "application/octet-stream",
@@ -3755,7 +4412,8 @@ mod tests {
         let empty_err = mgr.prepare_update("99.0.3", &empty_url).unwrap_err();
         assert!(empty_err.contains("Downloaded payload is empty"));
 
-        let status_err_url = serve_once(
+        let status_err_url = serve_update_payload(
+            &mut mgr,
             "/missing.bin",
             "404 Not Found",
             "text/plain",
@@ -3990,7 +4648,7 @@ mod tests {
         let mock = MockProcessExecutor::new();
         mock.set_default_response(ProcessOutput::succeeded());
 
-        let err = wait_for_pid_exit(4242, Duration::from_millis(0), &mock).unwrap_err();
+        let err = wait_for_pid_exit(4242, Duration::ZERO, &mock).unwrap_err();
         assert!(
             err.contains("Timed out waiting for process 4242"),
             "got: {err}"
@@ -4370,8 +5028,15 @@ mod tests {
     #[test]
     fn internal_apply_update_with_executor_replaces_binaries_and_restarts() {
         let temp = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::ScopedGwtHome::set(temp.path());
+        let marker = UpdateResumeMarker {
+            restart_args: vec!["update".to_string()],
+            helper_pid: Some(std::process::id()),
+            ..sample_resume_marker()
+        };
+        persist_update_resume_marker(&marker).unwrap();
         let target_dir = temp.path().join("install");
-        let source_dir = temp.path().join("staged");
+        let source_dir = crate::paths::gwt_updates_dir().join(format!("v{}", marker.to_version));
         fs::create_dir_all(&target_dir).unwrap();
         fs::create_dir_all(&source_dir).unwrap();
         let target_exe = target_dir.join("gwt");
@@ -4387,12 +5052,17 @@ mod tests {
         write_json_atomic(
             &args_file,
             &RestartArgsFile {
-                args: vec!["--restored".to_string()],
+                args: marker.restart_args.clone(),
                 cwd: String::new(),
                 allow_elevation: true,
             },
         )
         .unwrap();
+
+        // A concurrent GUI launch must not delete the CLI helper's payload.
+        assert!(settle_update_resume_marker(&marker.from_version, UtcTimestamp::now()).is_none());
+        assert_eq!(load_update_resume_marker(), Some(marker.clone()));
+        assert!(source_exe.exists());
 
         let mock = MockProcessExecutor::new();
         // PID probe: report "already exited" for either platform's probe.
@@ -4406,10 +5076,63 @@ mod tests {
 
         assert_eq!(fs::read(&target_exe).unwrap(), b"new-gwt");
         assert_eq!(fs::read(&target_daemon).unwrap(), b"new-gwtd");
+        assert_eq!(load_update_resume_marker().unwrap().helper_pid, None);
         let restart = mock.requests().into_iter().last().expect("restart spawn");
         assert_eq!(restart.program, target_exe.as_os_str());
         assert_eq!(restart.mode, ExecutionMode::Spawn);
-        assert_eq!(restart.args_lossy(), vec!["--restored"]);
+        assert_eq!(restart.args_lossy(), vec!["update"]);
+        let log = fs::read_to_string(update_log_path()).unwrap();
+        let stages: Vec<String> = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|entry| entry["stage"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(stages, ["apply_start", "swap_start", "swap_complete"]);
+    }
+
+    #[test]
+    fn issue_3807_internal_apply_failure_is_recorded_in_the_update_log() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::ScopedGwtHome::set(temp.path());
+        let target_exe = temp.path().join("install").join("gwt");
+        fs::create_dir_all(target_exe.parent().unwrap()).unwrap();
+        fs::write(&target_exe, b"old-gwt").unwrap();
+        let args_file = temp.path().join("restart-args.json");
+        write_json_atomic(
+            &args_file,
+            &RestartArgsFile {
+                args: vec!["--no-tray".to_string()],
+                cwd: String::new(),
+                allow_elevation: true,
+            },
+        )
+        .unwrap();
+        let mock = MockProcessExecutor::new();
+        mock.push_program_response("kill", ProcessOutput::failed(1));
+        mock.push_program_response("powershell", ProcessOutput::failed(1));
+
+        let missing_source = temp.path().join("missing").join("gwt");
+        let err = internal_apply_update_with_executor(
+            4242,
+            &target_exe,
+            &missing_source,
+            &args_file,
+            &mock,
+        )
+        .expect_err("missing payload must fail");
+
+        assert_eq!(fs::read(&target_exe).unwrap(), b"old-gwt");
+        let log = fs::read_to_string(update_log_path()).unwrap();
+        let entries: Vec<serde_json::Value> = log
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let stages: Vec<&str> = entries
+            .iter()
+            .filter_map(|entry| entry["stage"].as_str())
+            .collect();
+        assert_eq!(stages, ["apply_start", "swap_start", "fail"]);
+        assert_eq!(entries[2]["reason"], err.as_str());
     }
 
     #[test]
@@ -4573,16 +5296,13 @@ mod tests {
 
     #[test]
     fn choose_apply_plan_prefers_installer_for_windows_per_user_msi_install() {
-        let _guard = ENV_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
         let local_app_data = temp.path().join("AppData").join("Local");
         let current_exe = local_app_data.join("Programs").join("GWT").join("gwt.exe");
         fs::create_dir_all(current_exe.parent().unwrap()).unwrap();
 
-        let old_local_app_data = std::env::var_os("LOCALAPPDATA");
-        std::env::set_var("LOCALAPPDATA", &local_app_data);
+        let _local_app_data =
+            crate::test_support::ScopedEnvOverride::set("LOCALAPPDATA", &local_app_data);
 
         let plan = choose_apply_plan(
             &Platform {
@@ -4593,11 +5313,6 @@ mod tests {
             Some("https://example.com/gwt-windows-x86_64.zip"),
             Some("https://example.com/gwt-windows-x86_64.msi"),
         );
-
-        match old_local_app_data {
-            Some(value) => std::env::set_var("LOCALAPPDATA", value),
-            None => std::env::remove_var("LOCALAPPDATA"),
-        }
 
         assert_eq!(
             plan,
@@ -4611,16 +5326,13 @@ mod tests {
     #[test]
     fn choose_apply_plan_windows_installer_preference_falls_back_to_portable_when_installer_url_is_unsupported(
     ) {
-        let _guard = ENV_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
         let local_app_data = temp.path().join("AppData").join("Local");
         let current_exe = local_app_data.join("Programs").join("GWT").join("gwt.exe");
         fs::create_dir_all(current_exe.parent().unwrap()).unwrap();
 
-        let old_local_app_data = std::env::var_os("LOCALAPPDATA");
-        std::env::set_var("LOCALAPPDATA", &local_app_data);
+        let _local_app_data =
+            crate::test_support::ScopedEnvOverride::set("LOCALAPPDATA", &local_app_data);
 
         let plan = choose_apply_plan(
             &Platform {
@@ -4631,11 +5343,6 @@ mod tests {
             Some("https://example.com/gwt-windows-x86_64.zip"),
             Some("https://example.com/gwt_7.1.0_aarch64.dmg"),
         );
-
-        match old_local_app_data {
-            Some(value) => std::env::set_var("LOCALAPPDATA", value),
-            None => std::env::remove_var("LOCALAPPDATA"),
-        }
 
         assert_eq!(
             plan,
@@ -4693,17 +5400,14 @@ mod tests {
 
     #[test]
     fn resolve_windows_restart_executable_prefers_per_user_install_after_migration() {
-        let _guard = ENV_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
         let local_app_data = temp.path().join("AppData").join("Local");
         let migrated_exe = local_app_data.join("Programs").join("GWT").join("gwt.exe");
         fs::create_dir_all(migrated_exe.parent().unwrap()).unwrap();
         fs::write(&migrated_exe, b"new-binary").unwrap();
 
-        let old_local_app_data = std::env::var_os("LOCALAPPDATA");
-        std::env::set_var("LOCALAPPDATA", &local_app_data);
+        let _local_app_data =
+            crate::test_support::ScopedEnvOverride::set("LOCALAPPDATA", &local_app_data);
 
         let restart_exe = resolve_windows_restart_executable(
             &temp
@@ -4712,11 +5416,6 @@ mod tests {
                 .join("GWT")
                 .join("gwt.exe"),
         );
-
-        match old_local_app_data {
-            Some(value) => std::env::set_var("LOCALAPPDATA", value),
-            None => std::env::remove_var("LOCALAPPDATA"),
-        }
 
         assert_eq!(restart_exe, migrated_exe);
     }
@@ -4759,14 +5458,17 @@ mod tests {
             GitHubAsset {
                 name: "gwt_7.1.0_x64_en-US.msi".to_string(),
                 browser_download_url: "https://example.com/tauri.msi".to_string(),
+                digest: None,
             },
             GitHubAsset {
                 name: "gwt-wix-windows-x86_64.msi".to_string(),
                 browser_download_url: "https://example.com/wix.msi".to_string(),
+                digest: None,
             },
             GitHubAsset {
                 name: "gwt-windows-x86_64.msi".to_string(),
                 browser_download_url: "https://example.com/current.msi".to_string(),
+                digest: None,
             },
         ];
 
@@ -4784,10 +5486,12 @@ mod tests {
             GitHubAsset {
                 name: "gwt_7.1.0_x64.dmg".to_string(),
                 browser_download_url: "https://example.com/macos-x64.dmg".to_string(),
+                digest: None,
             },
             GitHubAsset {
                 name: "gwt_7.1.0_aarch64.dmg".to_string(),
                 browser_download_url: "https://example.com/macos-arm64.dmg".to_string(),
+                digest: None,
             },
         ];
 
@@ -4805,14 +5509,17 @@ mod tests {
             GitHubAsset {
                 name: "gwt-macos-universal.dmg".to_string(),
                 browser_download_url: "https://example.com/universal.dmg".to_string(),
+                digest: None,
             },
             GitHubAsset {
                 name: "gwt-macos-x86_64.dmg".to_string(),
                 browser_download_url: "https://example.com/x86_64.dmg".to_string(),
+                digest: None,
             },
             GitHubAsset {
                 name: "gwt-macos-arm64.dmg".to_string(),
                 browser_download_url: "https://example.com/arm64.dmg".to_string(),
+                digest: None,
             },
         ];
 
@@ -4829,6 +5536,7 @@ mod tests {
         let assets = vec![GitHubAsset {
             name: "gwt-macos-x86_64.dmg".to_string(),
             browser_download_url: "https://example.com/x86_64.dmg".to_string(),
+            digest: None,
         }];
 
         assert!(find_installer_asset_url(&platform, &assets).is_none());
@@ -5079,6 +5787,7 @@ mod tests {
         let mac_assets = vec![GitHubAsset {
             name: "gwt-macos-x86_64.pkg".to_string(),
             browser_download_url: "https://example.com/macos.pkg".to_string(),
+            digest: None,
         }];
         assert_eq!(
             find_installer_asset_url(&macos, &mac_assets).as_deref(),
@@ -5092,6 +5801,7 @@ mod tests {
         let windows_assets = vec![GitHubAsset {
             name: "gwt-windows-x86_64.msi".to_string(),
             browser_download_url: "https://example.com/windows.msi".to_string(),
+            digest: None,
         }];
         assert_eq!(
             find_installer_asset_url(&windows, &windows_assets).as_deref(),
@@ -5203,7 +5913,7 @@ mod tests {
     #[test]
     fn prepare_update_handles_tarballs_and_empty_payloads() {
         let temp = tempfile::tempdir().unwrap();
-        let mgr = UpdateManager::new()
+        let mut mgr = UpdateManager::new()
             .with_cache_path(temp.path().join("update-check.json"))
             .with_updates_dir(temp.path().join("updates"));
 
@@ -5238,7 +5948,8 @@ mod tests {
             archive.into_inner().unwrap().finish().unwrap();
         }
 
-        let tarball_url = serve_once(
+        let tarball_url = serve_update_payload(
+            &mut mgr,
             "/gwt.tar.gz",
             "200 OK",
             "application/gzip",
@@ -5254,9 +5965,65 @@ mod tests {
             other => panic!("expected tarball portable payload, got {other:?}"),
         }
 
-        let empty_url = serve_once("/empty.bin", "200 OK", "application/octet-stream", vec![]);
+        let empty_url = serve_update_payload(
+            &mut mgr,
+            "/empty.bin",
+            "200 OK",
+            "application/octet-stream",
+            vec![],
+        );
         let err = mgr.prepare_update("99.0.6", &empty_url).unwrap_err();
         assert!(err.contains("Downloaded payload is empty"));
+    }
+
+    #[test]
+    fn cancel_update_stops_a_stalled_asset_transfer() {
+        let temp = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let asset_url = format!("http://{}/update.bin", listener.local_addr().unwrap());
+        let (cancel, cancelled) = tokio::sync::watch::channel(false);
+        let (received, wait_for_chunk) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut buffer = [0u8; 2048];
+            assert!(stream.read(&mut buffer).unwrap() > 0);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nab")
+                .unwrap();
+            wait_for_chunk.recv().unwrap();
+            cancel.send_replace(true);
+            assert_eq!(
+                stream.read(&mut buffer).unwrap(),
+                0,
+                "transfer must close the connection"
+            );
+        });
+        let mgr = UpdateManager::new()
+            .with_updates_dir(temp.path().to_path_buf())
+            .with_api_base_url(serve_payload_metadata(&asset_url, b"abcd"));
+        let error = {
+            let mut received = Some(received);
+            mgr.prepare_update_cancellable(
+                "99.0.0",
+                &asset_url,
+                &mut |downloaded, _| {
+                    if downloaded > 0 {
+                        received.take().unwrap().send(()).unwrap();
+                    }
+                },
+                Some(cancelled),
+            )
+            .unwrap_err()
+        };
+        server.join().unwrap();
+        assert_eq!(error, "Update download cancelled");
+        assert_eq!(
+            fs::read_dir(temp.path().join("v99.0.0")).unwrap().count(),
+            0
+        );
     }
 
     // SPEC-2041 Phase 19 (T-125 / FR-054): progress callback fires monotonically
@@ -5264,7 +6031,7 @@ mod tests {
     #[test]
     fn prepare_update_with_progress_invokes_callback_monotonically() {
         let temp = tempfile::tempdir().unwrap();
-        let mgr = UpdateManager::new()
+        let mut mgr = UpdateManager::new()
             .with_cache_path(temp.path().join("update-check.json"))
             .with_updates_dir(temp.path().join("updates"));
 
@@ -5303,7 +6070,13 @@ mod tests {
 
         let body = fs::read(&archive_path).unwrap();
         let expected_len = body.len() as u64;
-        let tarball_url = serve_once("/progress.tar.gz", "200 OK", "application/gzip", body);
+        let tarball_url = serve_update_payload(
+            &mut mgr,
+            "/progress.tar.gz",
+            "200 OK",
+            "application/gzip",
+            body,
+        );
 
         let mut ticks: Vec<(u64, Option<u64>)> = Vec::new();
         mgr.prepare_update_with_progress("99.0.7", &tarball_url, &mut |downloaded, total| {
@@ -5338,11 +6111,13 @@ mod tests {
     #[test]
     fn install_latest_docker_linux_bundle_downloads_release_tarball_to_cache_paths() {
         let temp = tempfile::tempdir().unwrap();
+        let body = tar_gz_bundle_body(b"docker-gwt", b"docker-gwtd");
+        let digest = Sha256::digest(&body);
         let tarball_url = serve_once(
             "/downloads/gwt-linux-x86_64.tar.gz",
             "200 OK",
             "application/gzip",
-            tar_gz_bundle_body(b"docker-gwt", b"docker-gwtd"),
+            body,
         );
         let release_body = format!(
             r#"{{
@@ -5351,7 +6126,8 @@ mod tests {
   "assets": [
     {{
       "name": "gwt-linux-x86_64.tar.gz",
-      "browser_download_url": "{tarball_url}"
+      "browser_download_url": "{tarball_url}",
+      "digest": "sha256:{digest:x}"
     }}
   ]
 }}"#
@@ -5384,11 +6160,13 @@ mod tests {
             "application/gzip",
             tar_gz_bundle_body(b"x64-gwt", b"x64-gwtd"),
         );
+        let arm64_body = tar_gz_bundle_body(b"arm64-gwt", b"arm64-gwtd");
+        let arm64_digest = Sha256::digest(&arm64_body);
         let arm64_url = serve_once(
             "/downloads/gwt-linux-aarch64.tar.gz",
             "200 OK",
             "application/gzip",
-            tar_gz_bundle_body(b"arm64-gwt", b"arm64-gwtd"),
+            arm64_body,
         );
         let release_body = format!(
             r#"{{
@@ -5401,7 +6179,8 @@ mod tests {
     }},
     {{
       "name": "gwt-linux-aarch64.tar.gz",
-      "browser_download_url": "{arm64_url}"
+      "browser_download_url": "{arm64_url}",
+      "digest": "sha256:{arm64_digest:x}"
     }}
   ]
 }}"#
@@ -5658,6 +6437,7 @@ mod tests {
             downloaded_at: "2026-05-10T13:00:00Z".to_string(),
             origin: PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
 
         // Persist + load returns the same manifest.
@@ -5685,6 +6465,7 @@ mod tests {
             downloaded_at: "2026-10-16T00:00:00Z".into(),
             origin: PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: true,
+            target_exe: None,
         };
         persist_pending_update_manifest_in(dir.path(), &manifest).unwrap();
         assert!(resume_pending_update_in(dir.path(), "other-version").is_err());
@@ -5716,6 +6497,7 @@ mod tests {
             downloaded_at: "2026-10-01T00:00:00Z".into(),
             origin: PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         persist_pending_update_manifest_in(dir.path(), &manifest).unwrap();
         let before = fs::read(dir.path().join("manifest.json")).unwrap();
@@ -5737,7 +6519,11 @@ mod tests {
                 .unwrap();
         });
         started_rx.recv().unwrap();
+        // A thread blocked in the kernel file lock raises no event, so silence
+        // is the only observation. Load can only delay the stager, which keeps
+        // the silence, so this second cannot fail a correct implementation.
         assert!(matches!(
+            // test-hygiene: allow-wall-clock-deadline Observation window for a blocked kernel lock wait; host load lengthens the silence and cannot break it.
             finished_rx.recv_timeout(std::time::Duration::from_secs(1)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         ));
@@ -5791,6 +6577,7 @@ mod tests {
             downloaded_at: "2026-10-01T00:00:00Z".into(),
             origin: PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         persist_pending_update_manifest_in(dir.path(), &stale).unwrap();
         let snapshot = load_pending_update_manifest_in(dir.path()).unwrap();
@@ -5819,6 +6606,7 @@ mod tests {
             downloaded_at: "2026-05-10T13:00:00Z".to_string(),
             origin: PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         persist_pending_update_manifest_in(dir.path(), &manifest).expect("persist");
         // Stale manifest (payload not on disk) is treated as absent so the
@@ -6126,6 +6914,7 @@ mod tests {
                 update_drain: true,
             }],
             attempt: 1,
+            helper_pid: None,
         }
     }
 
@@ -6245,6 +7034,7 @@ mod tests {
             downloaded_at: UtcTimestamp::now().to_rfc3339(),
             origin: PendingUpdateOrigin::Automatic,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         persist_pending_update_manifest(&manifest).unwrap();
         let marker = UpdateResumeMarker {
@@ -6253,6 +7043,8 @@ mod tests {
         };
         persist_update_resume_marker(&marker).unwrap();
         let now = UtcTimestamp::now();
+        assert!(settle_cli_update_resume_marker(env!("CARGO_PKG_VERSION"), now).is_none());
+        assert_eq!(load_update_resume_marker(), Some(marker));
         let result = settle_update_resume_marker(env!("CARGO_PKG_VERSION"), now).unwrap();
         assert!(matches!(
             result.outcome,

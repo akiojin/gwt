@@ -301,7 +301,8 @@ mod tests {
             Some(8),
             worker.started + WINDOW,
         );
-        let deadline = Instant::now() + Duration::from_secs(15);
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the row the worker wrote decides the verdict.
+        let deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
         let row: serde_json::Value = loop {
             let row = std::fs::read_dir(gwt_logs_dir().join("perf"))
                 .unwrap()
@@ -312,6 +313,7 @@ mod tests {
                 break row;
             }
             assert!(
+                // test-hygiene: allow-wall-clock-deadline Hang guard only; the row the worker wrote decides the verdict.
                 Instant::now() < deadline,
                 "dispatch worker did not write its private perf sink"
             );

@@ -9,6 +9,7 @@ import { renderCustomAgentEnvEditor } from "../custom-agent-env-editor.js";
 import * as uiContent from "../ui-content.js";
 import { renderHookCenterPanel, hookRepairUnavailableReason } from "../hook-center-panel.js";
 import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "../first-run-setup.js";
+import { shortIdentifier } from "../time-format.js";
 
 const source = readFileSync(new URL("../settings-surface.js", import.meta.url), "utf8");
 const candidateChoices = {
@@ -43,7 +44,7 @@ function selectValue(control, value) {
   option.selected = true;
 }
 function load(name, bindings = {}) {
-  bindings = { setControlExplanation, createRepositoryLabelChip: uiContent.createRepositoryLabelChip, ...(name === "renderAgentsSettingsPanel" ? { renderMemberTuningControls: load("renderMemberTuningControls") } : {}), ...bindings };
+  bindings = { setControlExplanation, shortIdentifier, createRepositoryLabelChip: uiContent.createRepositoryLabelChip, ...(name === "renderAgentsSettingsPanel" ? { renderMemberTuningControls: load("renderMemberTuningControls") } : {}), ...bindings };
   const start = source.indexOf(`function ${name}(`);
   assert.notEqual(start, -1, `missing ${name}`);
   const open = source.indexOf("{", source.indexOf(")", start));
@@ -123,6 +124,7 @@ test("Issues Settings keeps labels and values together and sends existing projec
       terminal_queue_auto_refill_limit: 3, allowed_labels: ["auto-merge"] },
     catalog: { loaded: true, labels: [{ name: "auto-merge", color: "008800" }, { name: "bug", color: "ff0000" }] },
     send: message => sent.push(message),
+    autonomyControl: { element: Object.assign(document.createElement("span"), { textContent: "Running" }) },
   });
   assert.match(panel.textContent, /Project settings.*Project A/);
   assert.deepEqual([...panel.querySelectorAll("legend")].map(el => el.textContent), ["Launch control", "Refill", "Target"]);
@@ -133,7 +135,10 @@ test("Issues Settings keeps labels and values together and sends existing projec
   assert.equal(panel.querySelector(".settings-issues-capacity"), null);
   assert.equal(panel.querySelector('[aria-label="Auto-refill"]').closest("fieldset").querySelector("legend").textContent, "Refill");
   assert.equal(panel.querySelector('[aria-label="Allowed labels"]').closest("fieldset").querySelector("legend").textContent, "Target");
-  assert.deepEqual([...panel.querySelector("fieldset").querySelectorAll(".settings-field > :first-child")].map(el => el.textContent), ["Autonomous", "Monitoring"]);
+  assert.deepEqual([...panel.querySelector("fieldset").querySelectorAll(".settings-field > :first-child")].map(el => el.textContent), ["Project", "Autonomous"]);
+  // Issue #7728 AC-2: monitoring has no switch of its own; the project stop/start replaces it.
+  assert.equal(panel.querySelector('[aria-label="Monitoring"]'), null);
+  assert.match(panel.querySelector('[data-settings-launch-action="project-autonomy"] > span:last-child').getAttribute("aria-description") || "", /Stopping halts new Issue assignments and the Project Manager patrol together/);
   const change = (name, value) => {
     const control = panel.querySelector(`[aria-label="${name}"]`);
     assert.ok(control, name);
@@ -143,18 +148,17 @@ test("Issues Settings keeps labels and values together and sends existing projec
   };
   change("Auto-refill", true);
   change("Refill limit", "5");
+  assert.ok(!panel.querySelector('[aria-label="auto-merge"]'));
   change("bug", true);
   assert.deepEqual(sent, [
     { kind: "set_issue_monitor_auto_refill", enabled: true, limit: 3 },
     { kind: "set_issue_monitor_auto_refill", enabled: true, limit: 5 },
-    { kind: "set_issue_monitor_allowed_labels", allowed_labels: ["auto-merge", "bug"] },
+    { kind: "set_issue_monitor_allowed_labels", allowed_labels: ["bug"] },
   ]);
   change("Autonomous", true);
   assert.equal(panel.querySelector('[aria-label="Autonomous"]').checked, false, "wait for the confirmed server status");
-  change("Monitoring", false);
-  assert.deepEqual(sent.slice(-2), [
+  assert.deepEqual(sent.slice(-1), [
     { kind: "set_issue_monitor_autonomous_mode", enabled: true },
-    { kind: "set_issue_monitor_enabled", enabled: false },
   ], "Settings owns independent controls connected to the same project model");
 });
 
@@ -166,10 +170,10 @@ test("Settings launch controls retain their nodes and save once across status re
   render(panel, options);
   const launchControls = [...panel.querySelectorAll('[data-action]')];
   render(panel, { ...options, launchControls });
-  assert.equal(panel.querySelector('[aria-label="Monitoring"]'), launchControls[1]);
-  launchControls[1].checked = false;
-  launchControls[1].dispatchEvent(new Event("change"));
-  assert.deepEqual(sent, [{ kind: "set_issue_monitor_enabled", enabled: false }]);
+  assert.equal(panel.querySelector('[aria-label="Autonomous"]'), launchControls[0]);
+  launchControls[0].checked = true;
+  launchControls[0].dispatchEvent(new Event("change"));
+  assert.deepEqual(sent, [{ kind: "set_issue_monitor_autonomous_mode", enabled: true }]);
   const css = readFileSync(new URL("../styles/components.css", import.meta.url), "utf8");
   assert.match(css, /\[data-settings-issues-controls\] \.settings-field\s*\{[^}]*grid-template-columns:\s*140px minmax\(0, 1fr\)/);
 });
@@ -200,7 +204,8 @@ test("Project settings never writes capacity when opened, remounted or updated",
       launchControls: [...panel.querySelectorAll("[data-action]")] });
     assert.equal(panel.querySelectorAll('[aria-label^="Max active"], [aria-label="Apply Max active"], .settings-issues-capacity').length, 0);
     assert.doesNotMatch(panel.textContent, /This project allocation|Measuring capacity|All projects on this machine/);
-    assert.equal(panel.querySelectorAll('[data-action="monitor-autonomous"], [data-action="monitor-toggle"]').length, 2);
+    assert.equal(panel.querySelectorAll('[data-action="monitor-autonomous"]').length, 1);
+    assert.equal(panel.querySelectorAll('[data-action="monitor-toggle"]').length, 0);
   }
   assert.deepEqual(sent, []);
 });
@@ -213,7 +218,7 @@ test("AC-6: Issues Settings exposes explanations for launch, refill and targetin
   load("renderIssuesSettingsPanel")(panel, { project: { project_root: "/A" },
     status: { max_active_agents: 4, max_active_agents_override: null }, send: message => sent.push(message) });
   for (const [name, meaning] of [
-    ["Autonomous", /human approval.*structured gwt feedback.*without.*dialog.*free text.*capacity.*GH_TOKEN.*GitHub CLI.*unsent/i], ["Monitoring", /monitoring/i],
+    ["Autonomous", /human approval.*structured gwt feedback.*without.*dialog.*free text.*capacity.*GH_TOKEN.*GitHub CLI.*unsent/i],
     ["Auto-refill", /automatically.*queue/i], ["Refill limit", /0.*default limit of 3/i],
     ["Allowed labels", /matching issues/i],
   ]) {
@@ -442,6 +447,26 @@ test("Candidates follow the shared roster and retain dirty or focused controls",
     mountIssues(_windowData, host) { host.innerHTML = '<div class="issue-bridge-root"><div class="knowledge-monitor-bar"></div><div class="workspace-toolbar"></div><button data-action="monitor-settings"></button></div>'; },
   });
   surface.renderSettingsWindow(document.querySelector("main"), { id: "settings" });
+  const limit = document.querySelector('[data-settings-panel="system"] [data-action="monitor-limit"]');
+  const auto = document.querySelector('[data-action="monitor-limit-auto"]');
+  assert.ok(limit.disabled && auto.disabled);
+  const status = {agent_roster_capacity:2, max_active_agents:2, max_active_agents_override:8};
+  surface.applyIssueSettingsStatus(status,"/A"); flush();
+  assert.equal(limit.value,"8");
+  limit.value="5";
+  limit.dispatchEvent(new Event("input"));
+  surface.applyIssueSettingsStatus(status,"/A"); flush();
+  assert.equal(limit.value,"5");
+  limit.dispatchEvent(new Event("change"));
+  assert.deepEqual(sent.at(-1),{kind:"set_issue_monitor_max_active_agents",max_active_agents:5});
+  assert.equal(limit.value,"8");
+  auto.click();
+  assert.deepEqual(sent.at(-1),{kind:"set_issue_monitor_max_active_agents",max_active_agents:null});
+  assert.equal(auto.disabled,false);
+  surface.applyIssueSettingsStatus({...status,max_active_agents_override:null},"/A"); flush();
+  assert.equal(auto.disabled,true);
+  assert.equal(limit.disabled,false);
+
   surface.applyIssueMonitorProfiles({ project_root: "/A", profiles: [{ agent_member_id: "m-claude", agent_id: "claude" }], choices: candidateChoices });
   const panel = document.querySelector("[data-settings-candidates]");
   assert.equal(panel.querySelector('[data-profile-field="new"]').disabled, true);
@@ -481,7 +506,7 @@ test("Candidates follow the shared roster and retain dirty or focused controls",
   surface.applyIssueSettingsStatus({ enabled: false, autonomous_mode: false }, "/A");
   assert.equal(document.querySelector('[aria-label="bug"]').checked, false, "server status replaces an unconfirmed selection");
   assert.equal(document.querySelector('[aria-label="Autonomous"]').checked, false);
-  assert.equal(document.querySelector('[aria-label="Monitoring"]').checked, false);
+  assert.equal(document.querySelector('[aria-label="Monitoring"]'), null);
   const rosterReads = () => sent.filter(message => message.kind === "agent_roster");
   const beforeProfileAck = rosterReads().length;
   const ack = { project_root: "/A", request_id: 701, profiles: [{ agent_member_id: "m-claude", agent_id: "claude" }], choices: candidateChoices };
@@ -717,14 +742,15 @@ test("Agents Settings binds registered members and keeps tool choices fixed", ()
   assert.equal(sent.at(-1).profiles[1].agent_id, "codex");
 });
 
-test("Agents Settings preserves unavailable and resting members without provider substitution", () => {
+test("Agents Settings preserves unavailable and legacy members without provider substitution", () => {
   const { document } = parseHTML("<section></section>");
   const panel = document.querySelector("section");
   load("renderAgentsSettingsPanel")(panel, { choices: candidateChoices,
-    availableMembers: [{ member_id: "rest", name: "Resting member", agent_id: "codex", enabled: false }],
+    availableMembers: [{ member_id: "rest", name: "Legacy member", agent_id: "codex", enabled: false }],
     profiles: [{ agent_member_id: "rest", agent_id: "codex" }, { agent_member_id: "missing", agent_id: "claude", model: "saved-model" }],
     send: () => assert.fail("rendering must not substitute a member") });
-  assert.match(panel.querySelector('[data-agent-member-id="rest"]').textContent, /Resting/);
+  assert.match(panel.querySelector('[data-agent-member-id="rest"]').textContent, /Legacy member/);
+  assert.doesNotMatch(panel.querySelector('[data-agent-member-id="rest"]').textContent, /Resting/);
   assert.match(panel.querySelector('[data-agent-member-id="missing"]').textContent, /unavailable/i);
   assert.equal(panel.querySelector('[data-agent-member-id="missing"] [data-profile-field="agent_member_id"]').value, "missing");
   assert.equal(panel.querySelector('[data-agent-member-id="missing"] [data-member-tuning-field="model"]').disabled, true);
@@ -801,7 +827,9 @@ test("shared member tuning preserves custom values and target revision without c
   model.value = 'unlisted'; model.dispatchEvent(new Event('input'));
   assert.deepEqual(edits[0], [{ model: 'unlisted' }, { composing: false }]);
   assert.equal(panel.querySelector('[data-profile-field]'), null);
-  assert.match(panel.textContent, /exact-token/);
+  // Issue #8515: the revision is shortened; the exact token stays on hover.
+  assert.equal(panel.querySelector('[data-member-tuning-revision]').title, 'exact-token');
+  assert.doesNotMatch(panel.textContent, /exact-token/);
 });
 
 test("implementation execution controls preserve inheritance and offer only supported permission skipping", () => {

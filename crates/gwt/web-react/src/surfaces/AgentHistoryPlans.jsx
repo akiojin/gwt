@@ -1,4 +1,7 @@
+import { memo } from "react";
+import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { MemberPlans } from "./MemberPlans.jsx";
 
 // Issue #7649 (SPEC #7007 T-031, design items 25 and 169): the project's
 // agent history and planned assignments. History lists every member's
@@ -63,7 +66,7 @@ export function plannedAssignments({ members = [], pmMemberIds = [], rosterRevis
   return { status: "", rows };
 }
 
-export function AgentHistoryPlans({ store }) {
+function HistoryPlans({ store }) {
   const model = useStoreSelector(store, selectModel) || {};
   const history = historyRows(model.members);
   const plan = plannedAssignments(model);
@@ -129,5 +132,219 @@ export function AgentHistoryPlans({ store }) {
         )}
       </section>
     </section>
+  );
+}
+
+const MemoHistoryPlans = memo(HistoryPlans);
+
+function ReviewRow({ target, glyph, implementers, disabled, onOpen }) {
+  const name = target.agent_name || "Reviewer";
+  const purpose = target.issue_number ? `Review · Issue #${target.issue_number}` : "Review";
+  return (
+    <article className="roster-row roster-review" role="listitem" data-review-session-id={target.session_id}
+      data-window-id={target.window_id} data-runtime-incarnation={target.runtime_incarnation}>
+      <span className="roster-avatar" aria-hidden="true">{glyph}</span>
+      <div className="roster-who">
+        <h3>{name}</h3>
+        <button type="button" className="roster-purpose" title={purpose} aria-label={`Open ${name} review terminal`}
+          disabled={disabled} onClick={() => onOpen(target)}>{purpose}</button>
+        <small className="roster-implementers">{implementers.length ? `Implemented by ${implementers.join(", ")}` : "Implementer unknown"}</small>
+      </div>
+      <span className="roster-state">{target.issue_number ? `Reviewing #${target.issue_number}` : "Reviewing"}</span>
+    </article>
+  );
+}
+
+function TeamCapacity({ summaryHost, scaleHost, memberCount, available, recommended, registered, busy, format }) {
+  const scale = Math.max(memberCount, recommended || 0, available || 0, 1) * 1.25;
+  const hasLimit = Number.isFinite(recommended);
+  return (
+    <>
+      {createPortal(<>
+        <b className="roster-count">{memberCount}</b>
+        <span> registered members<br />Members available for implementation <b className="roster-capacity-value">{format(available)}</b></span>
+        <small className="settings-help roster-capacity-help">Registered members enabled for implementation work. It is not a limit on how many run at once.</small>
+      </>, summaryHost)}
+      {createPortal(<>
+        <div className="roster-capacity-bar" role="meter" aria-label="Registered members"
+          aria-valuemin={0} aria-valuemax={scale} aria-valuenow={memberCount}>
+          <span className="roster-capacity-fill" style={{ width: `${memberCount / scale * 100}%` }} />
+          <span className="roster-capacity-limit" hidden={!hasLimit} style={{ left: `${(recommended || 0) / scale * 100}%` }} />
+        </div>
+        <small className="roster-capacity-note">
+          Registered {format(registered)} · Busy {format(busy)} / Team {memberCount} · Recommended capacity {format(recommended)}
+          {hasLimit && memberCount > recommended ? " · Above recommended capacity" : ""}
+        </small>
+      </>, scaleHost)}
+    </>
+  );
+}
+
+const hours = value => `${Math.round(value / 3600 * 10) / 10}h`;
+// Issue #8513: a statistic that was never measured is not a zero.
+const measured = (value, format) => Number.isFinite(value) ? format(value) : "Not measured";
+
+function MemberStats({ member, number }) {
+  const stats = [
+    ["Assigned issues", measured(member.issue_count, number)],
+    ["Landed", measured(member.landed_count, number)],
+    ["Active time", measured(member.active_seconds, hours)],
+    ["Tokens", measured(member.tokens, number)],
+  ];
+  return stats.map(([label, value]) => (
+    <div key={label} className="roster-stat"><b>{value}</b><span>{label}</span></div>
+  ));
+}
+
+const PAST_COLUMNS = ["Agent", "Kind", "Issues", "Period (UTC)", "Posts"];
+
+function PastContributors({ contributors, complete, date, number }) {
+  const stats = [
+    ["Contributors", contributors.length],
+    ["Implementation", contributors.filter(item => item.kind === "implementation").length],
+    ["Review", contributors.filter(item => item.kind === "review").length],
+    ["Posts", contributors.every(item => Number.isFinite(item.post_count))
+      ? contributors.reduce((total, item) => total + item.post_count, 0) : null],
+  ];
+  return (
+    <>
+      <div className="roster-past-kpis">
+        {stats.map(([label, value]) => (
+          <div key={label} className="roster-stat"><b>{number(complete === false ? null : value)}</b><span>{label}</span></div>
+        ))}
+      </div>
+      <p className="roster-description">Previous contributors recorded in sessions and Board. Periods are shown in UTC.</p>
+      <table>
+        <thead><tr>{PAST_COLUMNS.map(label => <th key={label}>{label}</th>)}</tr></thead>
+        <tbody>
+          {contributors.map((item, index) => {
+            const kind = { implementation: "Implementation", review: "Review" }[item.kind] || item.kind || "—";
+            const values = [
+              item.name || "—", kind,
+              item.issue_numbers?.length ? item.issue_numbers.map(n => `#${n}`).join(", ") : "—",
+              `${date(item.first_posted_at)} – ${date(item.last_posted_at)}`, number(item.post_count),
+            ];
+            return (
+              <tr key={item.session_id ?? index}>
+                {PAST_COLUMNS.map((label, i) => <td key={label} data-label={label}>{values[i]}</td>)}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <p className="roster-past-empty" hidden={contributors.length > 0}>
+        {complete === false ? "Previous contributor data is unavailable." : "No previous contributors are recorded."}
+      </p>
+    </>
+  );
+}
+
+function CurrentWork({ member, current, title, onOpen, date, recordedConfig, recordedRole }) {
+  const record = member.history?.find(item => item.session_id === current.session_id);
+  const started = date(record?.started_at);
+  return (
+    <>
+      <h4>Current work</h4>
+      <ol>
+        <li className="roster-now">
+          <small>Now</small>
+          <button type="button" onClick={onOpen}>{current.issue_number ? `#${current.issue_number}` : "—"} {title}</button>
+          <small className="roster-current-start">{started === "—" ? "Started: —" : `Started: ${started} UTC`}</small>
+          <small className="roster-current-config">{recordedConfig(record)}</small>
+          <small className="roster-current-role">{recordedRole(record)}</small>
+          <span>Current work</span>
+        </li>
+      </ol>
+    </>
+  );
+}
+
+function AssignmentHistory({ member, current, date, recordedConfig, recordedRole }) {
+  const timestamp = item => Date.parse(item.ended_at || item.started_at) || 0;
+  const entries = (member.history || [])
+    .filter(item => !current || item.session_id !== current.session_id)
+    .sort((a, b) => timestamp(b) - timestamp(a));
+  return (
+    <>
+      <h4>Assignment history</h4>
+      <ol>
+        {entries.length === 0 && <li>No assignment history yet.</li>}
+        {entries.map(item => (
+          <li key={item.session_id}>
+            <small>{date(item.started_at)} – {date(item.ended_at)} UTC</small>
+            <span>{item.issue_number ? `#${item.issue_number}` : "—"} {item.title || "—"}</span>
+            <small className="roster-history-config">{recordedConfig(item)}</small>
+            <small className="roster-history-role">{recordedRole(item)}</small>
+            <small>{item.result || "—"}</small>
+          </li>
+        ))}
+      </ol>
+    </>
+  );
+}
+
+function ProjectAssignments({ summaries, projectKey, currentSession, onOpen }) {
+  return summaries.map(summary => {
+    const project = summary.project_name || "Unknown project";
+    const title = summary.project_key === projectKey
+      ? currentSession === summary.session_id ? "Open current work in Works" : "Select this member"
+      : `Open project ${project}`;
+    return (
+      <button key={JSON.stringify([summary.project_key, summary.session_id])} type="button"
+        className="roster-assignment" data-assignment-project={summary.project_key}
+        title={title} onClick={() => onOpen(summary)}>
+        {project} · {summary.issue_number ? `#${summary.issue_number}` : "No issue"} · {summary.state || "Unknown"}
+      </button>
+    );
+  });
+}
+
+function PmIdentity({ name, reason, onOpenWork, onOpenTerminal }) {
+  return (
+    <>
+      <button type="button" className="roster-pm-name" disabled={!onOpenWork}
+        aria-label={onOpenWork ? `View ${name} in Works` : undefined} onClick={onOpenWork}>{name}</button>
+      <span className="roster-pm-wait" hidden={!reason}>{reason ? `Waiting for input · ${reason}` : ""}</span>
+      <span className="window-role-badge">PM</span>
+      <button type="button" className="wizard-button" data-action="pm-terminal" onClick={onOpenTerminal}>Open PM terminal</button>
+    </>
+  );
+}
+
+export function AgentHistoryPlans({ store, pmIdentity, projectAssignments = [], capacity, assignment, past, reviewHost, reviews, disabled, onOpenReview }) {
+  return (
+    <>
+      <MemoHistoryPlans store={store} />
+      {pmIdentity && createPortal(<PmIdentity {...pmIdentity} />, pmIdentity.host)}
+      {projectAssignments.map(({ host, memberId, ...props }) =>
+        createPortal(<ProjectAssignments {...props} />, host, `assignments:${memberId}`))}
+      {assignment && createPortal(<MemberPlans {...assignment.plans} />, assignment.plansHost, assignment.plans.resetKey)}
+      {assignment && createPortal(
+        <>
+          <h3>{assignment.member.name}</h3>
+          <p>Member since {assignment.date(assignment.member.created_at)} UTC</p>
+          <p className="roster-member-id" title={assignment.shortId.title}>Member ID: {assignment.shortId.text}</p>
+        </>, assignment.identityHost)}
+      {assignment && createPortal(
+        <p className="settings-help" data-effective-reasoning="" hidden={!assignment.isConfiguredPm}>
+          {assignment.isConfiguredPm && (assignment.member.traits?.reasoning_level
+            ? `Reasoning at launch: ${assignment.reasoningLabel}, from Traits.`
+            : "Reasoning at launch: tool default.")}
+        </p>, assignment.reasoningHost)}
+      {assignment && createPortal(<MemberStats {...assignment} />, assignment.statsHost)}
+      {assignment?.current && createPortal(<CurrentWork {...assignment} />, assignment.currentHost, assignment.detailKey)}
+      {assignment?.current && createPortal(
+        <button type="button" className="roster-open" onClick={assignment.onOpen}>Open terminal in Works</button>,
+        assignment.actionsHost, `terminal:${assignment.detailKey}`)}
+      {assignment?.activityUnavailable && createPortal(
+        <p className="roster-description">Activity unavailable</p>, assignment.activityHost)}
+      {assignment && createPortal(<AssignmentHistory {...assignment} />, assignment.host, assignment.member.member_id)}
+      {past && createPortal(<PastContributors {...past} />, past.host)}
+      {capacity && <TeamCapacity {...capacity} />}
+      {reviewHost && createPortal(reviews.map(({ target, glyph, implementers }) => (
+        <ReviewRow key={JSON.stringify([target.hostId, target.projectKey, target.window_id, target.session_id, target.runtime_incarnation])}
+          target={target} glyph={glyph} implementers={implementers} disabled={disabled} onOpen={onOpenReview} />
+      )), reviewHost)}
+    </>
   );
 }

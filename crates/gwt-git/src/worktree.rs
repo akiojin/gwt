@@ -1411,7 +1411,10 @@ impl WorktreeManager {
     /// The function is idempotent against missing worktrees, missing
     /// branches, and orphaned worktree metadata: a `git worktree prune`
     /// fallback handles entries whose on-disk path has already vanished.
-    pub fn cleanup_branch(&self, branch: &str) -> Result<()> {
+    ///
+    /// Returns the rescue ref that preserves uncommitted work when the
+    /// removed worktree was dirty (Issue #3649).
+    pub fn cleanup_branch(&self, branch: &str) -> Result<Option<String>> {
         self.cleanup_branch_with_force_filesystem_delete(branch, false)
     }
 
@@ -1426,7 +1429,7 @@ impl WorktreeManager {
         &self,
         branch: &str,
         force_filesystem_delete: bool,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let worktree_path = self
             .list()?
             .into_iter()
@@ -1451,7 +1454,7 @@ impl WorktreeManager {
         branch: &str,
         expected_path: &Path,
         force_filesystem_delete: bool,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let current_path = self
             .list()?
             .into_iter()
@@ -1492,8 +1495,14 @@ impl WorktreeManager {
         branch: &str,
         worktree_path: Option<&Path>,
         force_filesystem_delete: bool,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
+        let mut rescue_ref = None;
         if let Some(path) = worktree_path {
+            // Issue #3649: fail closed — never force-remove a worktree whose
+            // uncommitted work could not be preserved first.
+            if path.exists() {
+                rescue_ref = self.rescue_uncommitted_work(path, branch)?;
+            }
             let remove_result = if force_filesystem_delete {
                 self.remove_force_twice(path)
             } else {
@@ -1515,14 +1524,86 @@ impl WorktreeManager {
         }
 
         crate::branch::delete_local_branch(&self.repo_path, branch, true)?;
-        Ok(())
+        Ok(rescue_ref)
+    }
+
+    /// Snapshot the uncommitted work of the worktree at `path` (tracked
+    /// edits, staged files and untracked non-ignored files) into a commit
+    /// whose parent is the worktree HEAD, and point
+    /// `refs/gwt/rescue/<branch>/<UTC timestamp>-<short sha>` at it
+    /// (Issue #3649). The worktree, its index and the branch are untouched.
+    /// Returns `None` when the worktree has nothing uncommitted.
+    pub fn rescue_uncommitted_work(&self, path: &Path, branch: &str) -> Result<Option<String>> {
+        if !self.is_worktree_dirty(path)? {
+            return Ok(None);
+        }
+        let git = |args: &[&str], index: Option<&Path>| -> Result<String> {
+            let mut command = gwt_core::process::hidden_command("git");
+            command.args(args).current_dir(path);
+            if let Some(index) = index {
+                command.env("GIT_INDEX_FILE", index);
+            }
+            let output = command
+                .output()
+                .map_err(|e| GwtError::Git(format!("rescue git {args:?}: {e}")))?;
+            if !output.status.success() {
+                return Err(GwtError::Git(format!(
+                    "rescue git {args:?} in {}: {}",
+                    path.display(),
+                    command_stderr(&output)
+                )));
+            }
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        };
+
+        let head = git(&["rev-parse", "--verify", "--quiet", "HEAD"], None).ok();
+        let git_dir = PathBuf::from(git(&["rev-parse", "--absolute-git-dir"], None)?);
+        let index = git_dir.join("gwt-rescue-index");
+        let _ = std::fs::remove_file(&index);
+        let snapshot = (|| {
+            if head.is_some() {
+                git(&["read-tree", "HEAD"], Some(&index))?;
+            }
+            git(&["add", "-A", "--", "."], Some(&index))?;
+            git(&["write-tree"], Some(&index))
+        })();
+        let _ = std::fs::remove_file(&index);
+        let tree = snapshot?;
+
+        let message = format!("gwt rescue: uncommitted work of {branch}");
+        let mut commit_args = vec!["commit-tree", tree.as_str(), "-m", message.as_str()];
+        if let Some(head) = head.as_deref() {
+            commit_args.extend(["-p", head]);
+        }
+        let commit = git(&commit_args, None)?;
+        let timestamp = time::OffsetDateTime::now_utc()
+            .format(time::macros::format_description!(
+                "[year][month][day]T[hour][minute][second]Z"
+            ))
+            .map_err(|e| GwtError::Git(format!("rescue timestamp: {e}")))?;
+        let short = commit.get(..12).unwrap_or(commit.as_str());
+        let rescue_ref = format!(
+            "refs/gwt/rescue/{}/{timestamp}-{short}",
+            branch.trim_matches('/')
+        );
+        git(
+            &["update-ref", rescue_ref.as_str(), commit.as_str(), ""],
+            None,
+        )?;
+        tracing::warn!(
+            branch,
+            worktree = %path.display(),
+            rescue_ref,
+            "saved uncommitted worktree changes before removal"
+        );
+        Ok(Some(rescue_ref))
     }
 }
 
 fn push_args_with_github_token_helper(push_refspec: &str) -> Vec<String> {
-    let token_env = if std::env::var_os("GH_TOKEN").is_some() {
+    let token_env = if gwt_core::env::var_os("GH_TOKEN").is_some() {
         Some("GH_TOKEN")
-    } else if std::env::var_os("GITHUB_TOKEN").is_some() {
+    } else if gwt_core::env::var_os("GITHUB_TOKEN").is_some() {
         Some("GITHUB_TOKEN")
     } else {
         None
@@ -1968,6 +2049,17 @@ fn first_child_bare_repository(repo_path: &Path) -> Option<PathBuf> {
 /// caller's subsequent git call reports the real failure.
 pub fn effective_repo_root(repo_path: &Path) -> PathBuf {
     if gwt_core::paths::git_repository_discovery_possible(repo_path) {
+        // An ancestor .git is only a discovery hint. In a Workspace Home it
+        // can send ref and blob reads to the parent instead of the repository
+        // whose worktrees we enumerated. Keep explicit and direct roots intact.
+        if gwt_core::env::var_os("GIT_DIR").is_none()
+            && matches!(repo_path.join(".git").try_exists(), Ok(false))
+            && gwt_core::repo_hash::resolve_git_dir(repo_path).is_none()
+        {
+            if let Some(child) = gwt_core::repo_hash::repository_common_dir(repo_path) {
+                return normalize_windows_child_process_path(&child);
+            }
+        }
         return repo_path.to_path_buf();
     }
     main_worktree_root(repo_path).unwrap_or_else(|_| repo_path.to_path_buf())
@@ -2512,14 +2604,16 @@ mod tests {
         );
     }
 
+    /// Outlives any timeout a test hands it, so the timeout — never the
+    /// command's own exit — ends the run however late the caller is scheduled.
     fn slow_command() -> std::process::Command {
         if cfg!(windows) {
             let mut command = gwt_core::process::hidden_command("powershell");
-            command.args(["-NoProfile", "-Command", "Start-Sleep -Milliseconds 250"]);
+            command.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"]);
             command
         } else {
             let mut command = gwt_core::process::hidden_command("sh");
-            command.args(["-c", "sleep 0.25"]);
+            command.args(["-c", "sleep 30"]);
             command
         }
     }
@@ -2927,6 +3021,35 @@ prunable gitdir file points to non-existent location
             before,
             "workspace-home resolution must not spawn git (Issue #3629)"
         );
+    }
+
+    #[test]
+    fn effective_repo_root_uses_the_workspace_bare_repo_despite_an_ancestor_gitfile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path());
+        let workspace = tmp.path().join("project");
+        let bare = workspace.join("project.git");
+        std::fs::write(tmp.path().join(".git"), "not a gitdir file").unwrap();
+        init_bare_git_repo(&bare);
+
+        let before = gwt_core::process::thread_git_spawn_count();
+        let resolved = effective_repo_root(&workspace);
+        assert_eq!(gwt_core::process::thread_git_spawn_count(), before);
+        assert_eq!(
+            comparable_path(&resolved),
+            comparable_path(&std::fs::canonicalize(&bare).unwrap())
+        );
+        assert!(crate::refs::list_origin_refs_with_commit(&workspace)
+            .unwrap()
+            .is_empty());
+
+        let marker = workspace.join(".git");
+        std::fs::create_dir(&marker).unwrap();
+        assert_eq!(effective_repo_root(&workspace), workspace);
+        std::fs::remove_dir(marker).unwrap();
+        // A second repository must not cause an arbitrary child selection.
+        init_bare_git_repo(&workspace.join("second.git"));
+        assert_eq!(effective_repo_root(&workspace), workspace);
     }
 
     #[test]
@@ -3615,6 +3738,93 @@ prunable gitdir file points to non-existent location
         assert!(!worktree_path.exists());
     }
 
+    fn git_stdout(path: &Path, args: &[&str]) -> String {
+        let output = gwt_core::process::run_git_logged(args, Some(path)).unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn cleanup_branch_rescues_uncommitted_work_before_removing_worktree() {
+        // Issue #3649: Branch Cleanup force-removes the worktree and deletes
+        // the branch, so a dirty worktree must be snapshotted to a rescue ref
+        // first (tracked edits, staged files, untracked files, branch commits).
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_path = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo_path).unwrap();
+        init_git_repo(&repo_path);
+        std::fs::write(repo_path.join("tracked.txt"), "base\n").unwrap();
+        gwt_core::process::run_git_logged(&["add", "tracked.txt"], Some(&repo_path)).unwrap();
+        git_commit_allow_empty(&repo_path, "initial commit");
+
+        let manager = WorktreeManager::new(&repo_path);
+        let worktree_path = sibling_worktree_path(&repo_path, "work/rescue");
+        manager
+            .create_from_base("main", "work/rescue", &worktree_path)
+            .or_else(|_| manager.create_from_base("master", "work/rescue", &worktree_path))
+            .unwrap();
+        git_commit_allow_empty(&worktree_path, "unpushed branch commit");
+        let branch_head = git_stdout(&worktree_path, &["rev-parse", "HEAD"]);
+
+        std::fs::write(worktree_path.join("tracked.txt"), "edited\n").unwrap();
+        std::fs::write(worktree_path.join("staged.txt"), "staged\n").unwrap();
+        gwt_core::process::run_git_logged(&["add", "staged.txt"], Some(&worktree_path)).unwrap();
+        std::fs::write(worktree_path.join("untracked.txt"), "untracked\n").unwrap();
+
+        let rescue_ref = manager
+            .cleanup_branch("work/rescue")
+            .unwrap()
+            .expect("a dirty worktree must produce a rescue ref");
+
+        assert!(!worktree_path.exists());
+        assert!(
+            rescue_ref.starts_with("refs/gwt/rescue/work/rescue/"),
+            "unexpected rescue ref: {rescue_ref}"
+        );
+        assert_eq!(
+            git_stdout(&repo_path, &["rev-parse", &format!("{rescue_ref}^")]),
+            branch_head,
+            "the rescue commit must keep the deleted branch's commits reachable"
+        );
+        for (file, content) in [
+            ("tracked.txt", "edited"),
+            ("staged.txt", "staged"),
+            ("untracked.txt", "untracked"),
+        ] {
+            assert_eq!(
+                git_stdout(&repo_path, &["show", &format!("{rescue_ref}:{file}")]),
+                content
+            );
+        }
+    }
+
+    #[test]
+    fn cleanup_branch_does_not_create_rescue_ref_for_clean_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_path = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo_path).unwrap();
+        init_git_repo(&repo_path);
+        git_commit_allow_empty(&repo_path, "initial commit");
+
+        let manager = WorktreeManager::new(&repo_path);
+        let worktree_path = sibling_worktree_path(&repo_path, "work/clean");
+        manager
+            .create_from_base("main", "work/clean", &worktree_path)
+            .or_else(|_| manager.create_from_base("master", "work/clean", &worktree_path))
+            .unwrap();
+
+        assert_eq!(manager.cleanup_branch("work/clean").unwrap(), None);
+        assert!(!worktree_path.exists());
+        assert_eq!(
+            git_stdout(&repo_path, &["for-each-ref", "refs/gwt/rescue/"]),
+            ""
+        );
+    }
+
     #[test]
     fn cleanup_branch_force_filesystem_mode_removes_locked_worktree() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3978,7 +4188,7 @@ prunable gitdir file points to non-existent location
         let err = run_command_with_timeout(
             &mut command,
             "git push origin --delete feature/slow",
-            std::time::Duration::from_millis(10),
+            std::time::Duration::from_millis(100),
         )
         .unwrap_err();
 
@@ -4025,6 +4235,7 @@ prunable gitdir file points to non-existent location
         // before the descendant could have released its pipe handles proves
         // the timeout path did not wait for them.
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a path that waits for the pipe handles cannot return before the descendant's 60s; no event exposes which happened.
             elapsed < Duration::from_secs(LINGERING_DESCENDANT_SECS),
             "timeout path waited for descendant pipe handles for {elapsed:?}"
         );

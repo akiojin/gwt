@@ -83,6 +83,18 @@ impl DeadlineBudget {
     pub fn env_var(&self) -> String {
         format!("GWT_TEST_BUDGET_{}_MS", self.name)
     }
+
+    /// The value a test chose for this budget — a thread pin or the
+    /// process-wide override — or `None` when the test left it alone.
+    ///
+    /// For a fixture that carries a budget to threads of its own: a pin does
+    /// not cross threads, so the fixture hands over what the test chose and
+    /// states its own value when the test chose nothing. Resolving instead
+    /// would hand load mode's spent budget to an outcome fixture.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pinned(&self) -> Option<Duration> {
+        test_hooks::pinned(self)
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -98,7 +110,7 @@ mod test_hooks {
         static PINS: RefCell<Vec<(&'static str, Duration)>> = const { RefCell::new(Vec::new()) };
     }
 
-    pub(super) fn resolve(budget: &DeadlineBudget) -> Option<Duration> {
+    pub(super) fn pinned(budget: &DeadlineBudget) -> Option<Duration> {
         let pinned = PINS.with(|pins| {
             pins.borrow()
                 .iter()
@@ -109,12 +121,16 @@ mod test_hooks {
         if pinned.is_some() {
             return pinned;
         }
-        if let Some(ms) = std::env::var_os(budget.env_var())
+        crate::env::var_os(&budget.env_var())
             .and_then(|value| value.to_string_lossy().trim().parse::<u64>().ok())
-        {
-            return Some(Duration::from_millis(ms));
+            .map(Duration::from_millis)
+    }
+
+    pub(super) fn resolve(budget: &DeadlineBudget) -> Option<Duration> {
+        if let Some(value) = pinned(budget) {
+            return Some(value);
         }
-        if std::env::var_os(LOAD_MODE_ENV).is_some_and(|value| value == "1") {
+        if crate::env::var_os(LOAD_MODE_ENV).is_some_and(|value| value == "1") {
             return Some(LOAD_MODE_BUDGET);
         }
         None
@@ -159,29 +175,30 @@ mod test_hooks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{env_lock, ScopedEnvVar};
+    use crate::test_support::ScopedEnvOverride;
 
     const BUDGET: DeadlineBudget =
         DeadlineBudget::new("DEADLINE_BUDGET_SELF_TEST", Duration::from_millis(250));
+    const BUDGET_ENV: &str = "GWT_TEST_BUDGET_DEADLINE_BUDGET_SELF_TEST_MS";
 
     #[test]
     fn unpinned_budget_resolves_the_production_default() {
-        let _env = env_lock().lock().unwrap();
-        let _load = ScopedEnvVar::unset(LOAD_MODE_ENV);
+        let _budget = ScopedEnvOverride::unset(BUDGET_ENV);
+        let _load = ScopedEnvOverride::unset(LOAD_MODE_ENV);
         assert_eq!(BUDGET.resolve(), Duration::from_millis(250));
     }
 
     #[test]
     fn load_mode_shrinks_an_unpinned_budget() {
-        let _env = env_lock().lock().unwrap();
-        let _load = ScopedEnvVar::set(LOAD_MODE_ENV, "1");
+        let _budget = ScopedEnvOverride::unset(BUDGET_ENV);
+        let _load = ScopedEnvOverride::set(LOAD_MODE_ENV, "1");
         assert_eq!(BUDGET.resolve(), LOAD_MODE_BUDGET);
     }
 
     #[test]
     fn thread_pin_wins_over_load_mode_and_is_released_on_drop() {
-        let _env = env_lock().lock().unwrap();
-        let _load = ScopedEnvVar::set(LOAD_MODE_ENV, "1");
+        let _budget = ScopedEnvOverride::unset(BUDGET_ENV);
+        let _load = ScopedEnvOverride::set(LOAD_MODE_ENV, "1");
         {
             let _outer = ScopedDeadlineBudget::hang_guard(&BUDGET);
             assert_eq!(BUDGET.resolve(), HANG_GUARD);
@@ -195,20 +212,55 @@ mod tests {
     }
 
     #[test]
+    fn pinned_reports_only_what_a_test_chose() {
+        let _load = ScopedEnvOverride::set(LOAD_MODE_ENV, "1");
+        {
+            let _budget = ScopedEnvOverride::unset(BUDGET_ENV);
+            assert_eq!(BUDGET.pinned(), None, "load mode is not a choice");
+            let _pin = ScopedDeadlineBudget::pin(&BUDGET, Duration::from_millis(150));
+            assert_eq!(BUDGET.pinned(), Some(Duration::from_millis(150)));
+        }
+        let _budget = ScopedEnvOverride::set(BUDGET_ENV, "175");
+        assert_eq!(BUDGET.pinned(), Some(Duration::from_millis(175)));
+    }
+
+    #[test]
     fn thread_pin_does_not_leak_to_other_threads() {
-        let _env = env_lock().lock().unwrap();
-        let _load = ScopedEnvVar::unset(LOAD_MODE_ENV);
         let _pin = ScopedDeadlineBudget::hang_guard(&BUDGET);
-        let other = std::thread::spawn(|| BUDGET.resolve()).join().unwrap();
+        let other = std::thread::spawn(|| {
+            let _budget = ScopedEnvOverride::unset(BUDGET_ENV);
+            let _load = ScopedEnvOverride::unset(LOAD_MODE_ENV);
+            BUDGET.resolve()
+        })
+        .join()
+        .unwrap();
         assert_eq!(other, Duration::from_millis(250));
     }
 
     #[test]
     fn env_pin_reaches_other_threads_and_wins_over_load_mode() {
-        let _env = env_lock().lock().unwrap();
-        let _load = ScopedEnvVar::set(LOAD_MODE_ENV, "1");
-        let _pin = ScopedEnvVar::set("GWT_TEST_BUDGET_DEADLINE_BUDGET_SELF_TEST_MS", "2000");
-        let other = std::thread::spawn(|| BUDGET.resolve()).join().unwrap();
-        assert_eq!(other, Duration::from_millis(2000));
+        const CHILD: &str = "GWT_DEADLINE_BUDGET_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let other = std::thread::spawn(|| BUDGET.resolve()).join().unwrap();
+            assert_eq!(other, Duration::from_millis(2000));
+            return;
+        }
+
+        let output = crate::process::hidden_command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "deadline_budget::tests::env_pin_reaches_other_threads_and_wins_over_load_mode",
+            ])
+            .env(CHILD, "1")
+            .env(LOAD_MODE_ENV, "1")
+            .env(BUDGET_ENV, "2000")
+            .output()
+            .expect("run deadline budget child test");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
     }
 }

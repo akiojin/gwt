@@ -14,8 +14,7 @@ fn paused_pm_retains_needs_human_and_fatal_deltas_for_one_resume_wake() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _) = pm_wake_fixture(&temp);
     seed_quiet_standing_supervision(&repo);
     let monitor_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
@@ -65,8 +64,7 @@ fn paused_pm_blocks_queued_and_pending_wakes_but_accepts_direct_input() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, window_id) = pm_wake_fixture(&temp);
     seed_quiet_standing_supervision(&repo);
     let _pane = attach_live_pm_pane(&mut runtime, &window_id);
@@ -110,8 +108,7 @@ fn paused_pm_retains_agent_idle_edges_until_resume() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_id) = pm_wake_fixture(&temp);
     seed_quiet_standing_supervision(&repo);
     let stale_wake = runtime
@@ -160,8 +157,7 @@ fn resumed_pm_reconciles_fatal_only_monitor_work_after_restart() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _) = pm_wake_fixture(&temp);
     let mut monitor = test_monitor_with_prefs(
         gwt::IssueMonitorConfig::default(),
@@ -191,8 +187,7 @@ fn agent_idle_wake_rechecks_a_pm_turn_started_before_physical_delivery() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_id) = pm_wake_fixture(&temp);
     let _pane = attach_live_pm_pane(&mut runtime, &pm_id);
     runtime.handle_runtime_hook_event(runtime_hook_state("running", "other-session"));
@@ -247,8 +242,7 @@ fn agent_idle_wake_does_not_treat_session_start_as_a_finished_turn() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _) = pm_wake_fixture(&temp);
     runtime.handle_runtime_hook_event(runtime_hook_state_for_event(
         "idle",
@@ -269,8 +263,7 @@ fn agent_idle_wake_delivery_excludes_other_wakes_until_completion() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_id) = pm_wake_fixture(&temp);
     seed_quiet_standing_supervision(&repo);
     let _pane = attach_live_pm_pane(&mut runtime, &pm_id);
@@ -307,8 +300,7 @@ fn agent_idle_wake_completion_ignores_a_replaced_pm_pane() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_id) = pm_wake_fixture(&temp);
     let _pane = attach_live_pm_pane(&mut runtime, &pm_id);
     runtime.handle_runtime_hook_event(runtime_hook_state("running", "other-session"));
@@ -359,8 +351,7 @@ fn agent_idle_wake_is_immediate_and_rearms_only_after_running() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_id) = pm_wake_fixture(&temp);
     let agent_id = "tab-1::other-window";
     runtime
@@ -416,8 +407,7 @@ fn codex_capacity_wait_notifies_pm_once_with_its_reason() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_id) = pm_wake_fixture(&temp);
     let id = "tab-1::other-window";
     let screen = "■ Selected model is at capacity. Please try again later.\n› ";
@@ -467,8 +457,7 @@ fn codex_capacity_wake_waits_for_pm_but_drops_a_recovered_pane() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _) = pm_wake_fixture(&temp);
     let id = "tab-1::other-window";
     let screen = "■ Selected model is at capacity";
@@ -510,8 +499,7 @@ fn agent_idle_wake_excludes_waiting_and_waiting_release() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _) = pm_wake_fixture(&temp);
     let id = "tab-1::other-window";
     runtime.handle_runtime_hook_event(runtime_hook_state("running", "other-session"));
@@ -577,8 +565,7 @@ fn agent_idle_wake_survives_busy_pm_and_recent_loop_clock() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_id) = pm_wake_fixture(&temp);
     let loop_path = gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo);
     gwt::pm_registry::save_pm_loop_state(
@@ -629,8 +616,7 @@ fn agent_idle_wake_holds_composer_and_bounds_the_delivered_prompt() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_id) = pm_wake_fixture(&temp);
     let _pane = attach_live_pm_pane(&mut runtime, &pm_id);
     runtime
@@ -669,8 +655,7 @@ fn pm_wake_targets_only_the_registered_pm_pane_on_new_needs_human() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
 
     // Parked long ago: budget exhausted, last continuation stale.
@@ -739,8 +724,7 @@ fn pm_wake_suppression_during_active_loop_retries_on_the_next_snapshot() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
 
     let loop_path = gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo);
@@ -786,8 +770,7 @@ fn pm_wake_holds_the_delta_while_the_pm_pane_is_busy_and_fires_once_idle() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
     let loop_path = gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo);
     gwt::pm_registry::save_pm_loop_state(
@@ -854,8 +837,7 @@ fn periodic_wake_holds_while_the_pm_pane_is_busy_and_fires_once_idle() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
     seed_quiet_standing_supervision(&repo);
     // Quiet for the 60s interval, but well inside the busy-deferral bound.
@@ -905,8 +887,7 @@ fn pm_wake_busy_deferral_is_bounded_for_running_but_not_for_waiting() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
     // Last loop activity an hour ago: far past the deferral bound.
     seed_quiet_standing_supervision(&repo);
@@ -985,8 +966,7 @@ fn pm_wake_next_decision_reloads_updated_loop_interval() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
     let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
     gwt::pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
@@ -1054,8 +1034,7 @@ fn pm_wake_never_fires_without_a_live_registered_pm_or_with_monitor_off() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
 
     assert!(
@@ -1120,8 +1099,7 @@ fn explicit_pm_open_bypasses_the_crash_backoff_floor() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -1181,8 +1159,7 @@ fn pm_wake_defers_to_an_active_human_conversation() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
 
     let loop_path = gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo);
@@ -1222,8 +1199,7 @@ fn malformed_or_old_quiet_timestamps_can_select_a_prompt_but_never_refresh_head(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
     let origin = temp.path().join("wake-origin.git");
@@ -1307,8 +1283,7 @@ fn pm_spawn_prepares_the_worktree_for_a_bare_layout_project() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let canonical_home = fs::canonicalize(temp.path()).expect("canonical test home");
-    let _home = ScopedEnvVar::set("HOME", &canonical_home);
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", &canonical_home);
+    let _home = ScopedGwtHome::set(&canonical_home);
     let _gwt_home = ScopedGwtHome::set(canonical_home.join(".gwt"));
 
     // A seed repository with one commit, cloned bare into the layout the
@@ -1362,8 +1337,7 @@ fn periodic_wake_rearms_a_quiet_pm_with_standing_work() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
 
     // Standing supervision work: one launched issue in the durable prefs.
@@ -1424,8 +1398,7 @@ fn periodic_wake_rearms_a_quiet_pm_with_an_unresolved_concern() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
 
     gwt_core::concern::ConcernStore::for_repo(&repo)
@@ -1478,8 +1451,7 @@ fn periodic_wake_remains_eligible_when_the_concern_store_is_unreadable() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
 
     let repo_hash = detect_repo_hash(&repo).expect("repo hash");
@@ -1516,8 +1488,7 @@ fn periodic_wake_uses_the_scheduled_snapshot_for_queue_only_work() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
     let monitor_prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
     let mut monitor = test_monitor_with_prefs(
@@ -1581,8 +1552,7 @@ fn scheduled_completion_rearms_periodic_wake_for_needs_human_work() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
     let mut monitor = test_monitor_with_prefs(
@@ -1645,8 +1615,7 @@ fn both_wake_prompts_carry_the_open_escalation_bodies() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
     let entry_id = seed_open_escalation(
         &repo,
@@ -1701,8 +1670,7 @@ fn a_resolved_escalation_leaves_the_wake_prompts_unchanged() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
     let entry_id = seed_open_escalation(
         &repo,
@@ -1736,8 +1704,7 @@ fn wake_prompts_ask_for_a_report_only_when_the_cycle_changed_something() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
 
     // Standing supervision work so the periodic wake is eligible on its own.
@@ -1796,8 +1763,7 @@ fn delta_and_periodic_wakes_do_not_double_fire_in_one_window() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
 
     // Standing work so the periodic wake would be eligible on its own.
@@ -1868,8 +1834,7 @@ fn periodic_wake_does_not_inject_while_pm_pane_has_unsent_input() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
     seed_quiet_standing_supervision(&repo);
     let _pm_pane = attach_live_pm_pane(&mut runtime, &pm_window_id);
@@ -1906,8 +1871,7 @@ fn issue_monitor_activity_wake_does_not_inject_while_pm_pane_has_unsent_input() 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
     seed_quiet_standing_supervision(&repo);
     let _pm_pane = attach_live_pm_pane(&mut runtime, &pm_window_id);
@@ -1924,6 +1888,43 @@ fn issue_monitor_activity_wake_does_not_inject_while_pm_pane_has_unsent_input() 
     assert_pm_pane_is_not_in_protected_inject(&runtime, &pm_window_id);
 }
 
+/// The daemon repeats an unchanged inbox only occasionally. Its status still
+/// arrives on every tick and drives the PM wake check with the inbox held.
+#[test]
+fn daemon_status_runs_the_pm_wake_check_with_the_inbox_already_held() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, _) = pm_wake_fixture(&temp);
+    let inbox = vec![pm_wake_inbox_item(41, gwt::MonitorInboxState::Queued)];
+    runtime.replace_knowledge_monitor_snapshot(&repo, &inbox);
+    let context = runtime.test_context();
+    let checked = |runtime: &AppRuntime| {
+        runtime
+            .project_state(&context)
+            .expect("project state")
+            .pm_wake_seen
+            .contains_key(&repo)
+    };
+    assert!(!checked(&runtime), "holding an inbox is not a wake check");
+
+    let status = gwt::IssueMonitorState::new(gwt::IssueMonitorConfig::default()).status_view();
+    runtime.issue_monitor_daemon_status_events(&repo, Box::new(status));
+
+    assert!(checked(&runtime));
+    assert_eq!(
+        runtime
+            .project_state(&context)
+            .expect("project state")
+            .issue_monitor_inbox_cache
+            .borrow()
+            .as_deref(),
+        Some(inbox.as_slice())
+    );
+}
+
 /// Issue #3702 AC-4: an idle composer still receives the tick immediately.
 #[test]
 fn periodic_wake_injects_immediately_when_the_pm_composer_is_empty() {
@@ -1931,8 +1932,7 @@ fn periodic_wake_injects_immediately_when_the_pm_composer_is_empty() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
     seed_quiet_standing_supervision(&repo);
     let _pm_pane = attach_live_pm_pane(&mut runtime, &pm_window_id);
@@ -1955,8 +1955,7 @@ fn held_supervision_tick_is_discarded_until_a_full_interval_after_submit() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
     seed_quiet_standing_supervision(&repo);
     let _pm_pane = attach_live_pm_pane(&mut runtime, &pm_window_id);
@@ -2030,8 +2029,7 @@ fn held_supervision_tick_is_discarded_until_the_current_interval_after_clear() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
     seed_quiet_standing_supervision(&repo);
     let _pm_pane = attach_live_pm_pane(&mut runtime, &pm_window_id);
@@ -2067,10 +2065,10 @@ fn held_supervision_tick_is_discarded_until_the_current_interval_after_clear() {
         "Ctrl+C must not deliver a skipped tick"
     );
     let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
-    let mut prefs: serde_json::Value =
-        serde_json::from_slice(&fs::read(&prefs_path).unwrap()).unwrap();
-    prefs["settings"]["loop_interval_secs"] = 120.into();
-    fs::write(prefs_path, serde_json::to_vec(&prefs).unwrap()).unwrap();
+    gwt::pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
+        prefs.settings.loop_interval_secs = 120;
+    })
+    .expect("update the machine-wide PM interval");
     let _clock =
         gwt_core::operation_deadline::ScopedOperationClock::set(start + Duration::from_secs(29));
     owner_fixture_block_on(owner.set_operation_clock(Some(start + Duration::from_secs(29))))
@@ -2130,14 +2128,13 @@ fn scheduled_tick_scans_enabled_projects_and_skips_disabled_ones() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let _gh_lock = fake_gh_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo");
     init_repo_with_initial_commit(&repo);
@@ -2231,8 +2228,7 @@ fn agent_idle_wake_arms_from_the_owner_status_projection() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_id) = pm_wake_fixture(&temp);
     let context = runtime.project_context_for_root(&repo).unwrap();
     let identity = gwt::daemon_subscriber::ProjectOwnerIdentity {

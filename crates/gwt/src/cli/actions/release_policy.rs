@@ -313,9 +313,9 @@ fn status_for<E: CliEnv>(env: &mut E, target: WorkflowPolicyTarget) -> io::Resul
         json!({"schema_version":1,"repository":repository,"workflow":target.filename(),
         "allowed":current.allowed,"token":current.token,"runtime_version":env!("CARGO_PKG_VERSION"),
         "build_commit":option_env!("GWT_BUILD_COMMIT"),"build_epoch":option_env!("GWT_BUILD_EPOCH"),
-        "requirement":{"registered_pm":true,"permission_stage":"instruction_or_approval","exact_scope":true,"host_proof":"fresh_same_issuer_session_generation"},
+        "requirement":{"registered_pm":true,"permission_stage":"autonomous","exact_scope":true,"host_proof":"fresh_same_issuer_session_generation"},
         "current":{"registered_pm":super::super::pm::caller_is_registered_pm(env.repo_path()),"host_verified":identity.is_ok(),"context":identity.ok()},
-        "recovery":{"authority":"pm.approval.request or a new scoped human instruction; existing QA scopes are immutable",
+        "recovery":{"authority":"run the operation directly under audited autonomous PM authority, or with a new scoped human instruction; existing QA scopes are immutable",
             "stale_token":format!("{}, then use the fresh token and exact scoped authority", status_operation(target)),
             "unknown":"read the request receipt and current token; do not resend an unknown request",
             "runtime":"use the verified checkout CLI with the existing registered PM Host bridge; never create replacement credentials"},
@@ -498,9 +498,9 @@ pub(crate) fn execute<E: CliEnv>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
-    fn pm(repo: &Path) -> ScopedEnvVar {
+    fn pm(repo: &Path) -> ScopedEnvOverride {
         use crate::pm_registry::{
             pm_prefs_path_for_repo_path, save_pm_prefs, PmPrefs, PmRegistration,
         };
@@ -519,7 +519,7 @@ mod tests {
             },
         )
         .unwrap();
-        ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "release-policy-pm")
+        ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "release-policy-pm")
     }
     fn proof() -> ReleasePolicyContext {
         ReleasePolicyContext {

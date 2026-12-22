@@ -49,7 +49,7 @@ pub(super) fn run<E: CliEnv>(
 }
 
 fn current_session_id() -> Result<String, SpecOpsError> {
-    std::env::var(GWT_SESSION_ID_ENV)
+    gwt_core::env::var(GWT_SESSION_ID_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| {

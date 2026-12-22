@@ -71,6 +71,10 @@ test.describe("Agent history and planned assignments", () => {
     await expect(header(page)).toHaveAttribute("aria-current", "page");
     await expect(rail(page)).toHaveAttribute("aria-pressed", "false");
     await expect(surface(page).getByRole("list", { name: "Team members" }).locator(".roster-row")).toHaveCount(3);
+    const assignment = surface(page).locator('[data-member-id="m2"] [data-assignment-project="other"]');
+    await expect(assignment).toBeVisible();
+    await expect(assignment).toHaveText("Beta · #42 · Recorded Waiting");
+    await expect(assignment).toHaveAttribute("title", "Open project Beta");
     for (const hidden of [".agent-history-plans", ".roster-tabs", ".roster-past", ".roster-plans",
       ".roster-detail > .roster-history"]) {
       await expect(surface(page).locator(hidden).first(), hidden).toBeHidden();
@@ -111,7 +115,9 @@ async function installRosterBackend(page: Page) {
             issue_number: 7048, title: "Shared state model", result: "WaitingInput" }),
           session("s0", "implementation", "codex", "2026-11-19T10:00:00Z", { issue_number: 7047, ended_at: "2026-11-19T12:00:00Z" }),
         ] }),
-        member("m2", "Himeno"),
+        member("m2", "Himeno", { active_assignments: [
+          { project_key: "other", project_name: "Beta", session_id: "other-1", issue_number: 42, state: "Recorded Waiting" },
+        ] }),
       ],
     };
     let scheduleRevision = 7;

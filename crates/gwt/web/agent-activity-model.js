@@ -1,7 +1,60 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createLaunchOperationId } from "./launch-pending-controller.js";
+import { createProjectOperationId } from "./project-execution-policy-model.js";
 
 const unknownActivity = () => ({ snapshot: null, agents: [], byIssue: {}, count: null, issueCount: 0, pmCount: 0 });
+
+// The host reports remaining lifetime; subtract the whole round trip so no
+// agreement between the host and browser wall clocks is required.
+export function createLandedMetricModel({ projectKey, send,
+  now = () => performance.now(), wallNow = () => Date.now(),
+  requestId = createProjectOperationId,
+  setTimer = (callback, delay) => setTimeout(callback, delay),
+  clearTimer = timer => clearTimeout(timer) }) {
+  const model = createUiStateStore({ count: null });
+  let pending = null, sample = null, timer = null;
+  function clearSample() {
+    sample = null;
+    if (timer !== null) clearTimer(timer);
+    timer = null;
+    model.update(() => ({ count: null }));
+  }
+  function clear() { pending = null; clearSample(); }
+  function request() {
+    let id;
+    try { id = requestId(); } catch { clear(); return false; }
+    const key = projectKey();
+    if (!key || typeof id !== "string" || !id) { clear(); return false; }
+    if (sample && sample.key !== key) clear();
+    const start = now(), wallStart = wallNow();
+    if (!Number.isFinite(start) || !Number.isFinite(wallStart)) { clear(); return false; }
+    pending = { key, id, start, wallStart };
+    try {
+      if (send({ kind: "load_landed_metric", request_id: id }) !== "sent") { clear(); return false; }
+    } catch { clear(); return false; }
+    return true;
+  }
+  function apply(event) {
+    const current = pending;
+    if (!current || event?.request_id !== current.id || event?.project_key !== current.key) return false;
+    if (projectKey() !== current.key) { clear(); return false; }
+    pending = null;
+    const mono = now(), wall = wallNow(), elapsed = mono - current.start, wallElapsed = wall - current.wallStart;
+    if (!Number.isFinite(elapsed) || !Number.isFinite(wallElapsed) || elapsed < 0 || wallElapsed < 0 ||
+        Math.abs(elapsed - wallElapsed) > 1000 || !Number.isSafeInteger(event.count) || event.count < 0 ||
+        !Number.isSafeInteger(event.valid_for_ms) || event.valid_for_ms <= 0 || event.valid_for_ms > 120000) {
+      clear(); return false;
+    }
+    const remaining = event.valid_for_ms - Math.ceil(Math.max(elapsed, wallElapsed));
+    if (remaining <= 0) { clear(); return false; }
+    if (timer !== null) clearTimer(timer);
+    const accepted = { key: current.key }; sample = accepted;
+    model.update(() => ({ count: event.count }));
+    timer = setTimer(() => { if (sample === accepted) clearSample(); }, remaining);
+    return true;
+  }
+  return { model, request, apply, clear };
+}
 
 export function createAgentScheduleModel(projectKey) {
   const empty = () => ({ snapshot: null, error: null, pending: false });
@@ -40,7 +93,7 @@ export function createAgentScheduleModel(projectKey) {
     clearAgentSchedule: () => { pendingMutationRevision = null; model.update(empty); } };
 }
 
-const switchStages = ["requested", "checkpointing", "checkpoint_verified", "stopping_current", "launching_next", "completed", "cancelled", "failed", "unknown"];
+const switchStages = ["requested", "checkpointing", "checkpoint_verified", "stopping_current", "launching_next", "returned", "resuming", "completed", "cancelled", "failed", "unknown"];
 const switchTerminal = stage => ["completed", "cancelled", "failed"].includes(stage);
 
 export function createAgentSwitchModel(projectKey) {
@@ -62,7 +115,7 @@ export function createAgentSwitchModel(projectKey) {
       currentOperations.set(action.member_id, action.operation_id);
     } else if (action?.kind === "cancel") {
       const intent = state.intents.find(intent => intent.operation_id === action.operation_id);
-      if (!intent || !["requested", "checkpointing", "checkpoint_verified"].includes(intent.stage)) return false;
+      if (!intent || intent.disposition === "save_and_return" || !["requested", "checkpointing", "checkpoint_verified"].includes(intent.stage)) return false;
     } else return false;
     pendingRead = null;
     model.update(current => ({ ...current, pending: action, error: null, notice: null }));
@@ -95,14 +148,15 @@ export function createAgentSwitchModel(projectKey) {
       const intents = state.intents.filter(intent => !absent || intent.operation_id !== state.pending.operation_id);
       for (const intent of Object.values(byMember)) {
         const index = intents.findIndex(current => current.member_id === intent.member_id), previous = intents[index];
+        const retryReturn = intent.disposition === "save_and_return" && previous?.stage === "resuming" && intent.stage === "returned";
         if (previous?.operation_id === intent.operation_id && (switchTerminal(previous.stage) ||
             previous.stage === "unknown" && intent.stage !== "unknown" && !switchTerminal(intent.stage) ||
-            previous.stage !== "unknown" && intent.stage !== "unknown" && switchStages.indexOf(intent.stage) < switchStages.indexOf(previous.stage))) continue;
+            !retryReturn && previous.stage !== "unknown" && intent.stage !== "unknown" && switchStages.indexOf(intent.stage) < switchStages.indexOf(previous.stage))) continue;
         currentOperations.set(intent.member_id, intent.operation_id);
         if (index < 0) intents.push(intent); else intents[index] = intent;
       }
       const receipt = intents.find(intent => intent.operation_id === state.pending?.operation_id);
-      const acknowledged = receipt && (state.pending.kind === "request" || switchTerminal(receipt.stage) || ["stopping_current", "launching_next"].includes(receipt.stage));
+      const acknowledged = receipt && (state.pending.kind === "request" || switchTerminal(receipt.stage) || ["stopping_current", "launching_next", "returned", "resuming"].includes(receipt.stage));
       return { snapshot, intents, pending: acknowledged || absent ? null : state.pending, error: null,
         disconnected: !absent && state.pending && !acknowledged ? state.disconnected : false,
         notice: absent ? { member_id: absentMember, message: "No saved request was observed. Request again to recheck the current member." } : state.notice };
@@ -140,7 +194,7 @@ export function createAgentRosterModel(projectKey, { onRename = () => {}, schedu
     const name = value.trim();
     if (!name) return "Enter a display name.";
     if (state.members.some(member => member.member_id !== memberId && member.name.trim().toLowerCase() === name.toLowerCase())) {
-      return "This name is already registered, including resting members.";
+      return "This name is already registered.";
     }
     return "";
   }
@@ -207,7 +261,7 @@ export function createAgentRosterModel(projectKey, { onRename = () => {}, schedu
     if (request.action?.kind === "read") {
       latestRead = { request_id: request.request_id, error: model.read().error }; return true;
     }
-    if (!["add", "rest", "activate", "resize", "set_pm_eligibility", "select_pm", "move", "remove", "set_traits"].includes(request.action?.kind)) return false;
+    if (!["add", "resize", "select_pm", "move", "remove", "set_traits", "set_avatar"].includes(request.action?.kind)) return false;
     latestRead = null;
     if (latestSnapshot) latestSnapshot = { ...latestSnapshot, error: null };
     model.update(state => ({ ...state, error: null, pending_roster: { request_id: request.request_id, action: request.action } }));
@@ -276,7 +330,10 @@ export function createAgentRosterModel(projectKey, { onRename = () => {}, schedu
       message: "Connection lost. Reload members, review the current state and retry." });
   }
   function applyAgentRosterUsage(sessions, projectRoot) {
-    memberUsage = selectWorksTelemetry({ sessions, projectRoot }).by_member;
+    const next = selectWorksTelemetry({ sessions, projectRoot }).by_member;
+    // SPEC 5016 AC-16: an equal usage push must not re-render roster views.
+    if (samePlainData(memberUsage, next)) return;
+    memberUsage = next;
     if (latestSnapshot) applyAgentRosterSnapshot(latestSnapshot);
   }
   // Receipts only commit data. Continue queued transport on the store's
@@ -285,6 +342,18 @@ export function createAgentRosterModel(projectKey, { onRename = () => {}, schedu
     : Object.values(state.name_edits).find(edit => edit.status === "queued"), sendNextName);
   return { model, applyAgentRosterSnapshot, applyAgentRosterError, applyAgentRosterUsage,
     editAgentMemberName, retryAgentMemberName, clearAgentRosterRename, beginAgentRosterRequest };
+}
+
+function samePlainData(left, right) {
+  if (Object.is(left, right)) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object" || Array.isArray(left) !== Array.isArray(right)) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every(key => Object.hasOwn(right, key) && samePlainData(left[key], right[key]));
+}
+
+// SPEC 5016 AC-16: keep the rendered Works telemetry when a push selects equal values.
+export function retainWorksTelemetry(previous, next) {
+  return samePlainData(previous, next) ? previous : next;
 }
 
 // A target keeps its own draft and in-flight CAS. Both roles use this state;

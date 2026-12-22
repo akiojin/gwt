@@ -1775,6 +1775,87 @@ fn startup_retries_aborted_fresh_execution_candidate_cleanup() {
     executor.block_on(owner.shutdown());
 }
 
+/// Issue #7274 AC-2: a Prepared fresh launch retained across a Host restart
+/// (not the pre-Session Manual cancellation) is reconciled only through its
+/// exact receipt identity; another project's identical shape is untouched.
+#[test]
+fn startup_reconciles_retained_prepared_fresh_launch_by_exact_identity_only() {
+    let _env_guard = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut fixture = pending_fresh_execution_fixture(temp.path(), "fresh-retained-prepared");
+    let candidate_path = fixture
+        .runtime
+        .sessions_dir
+        .join(format!("{}.toml", fixture.candidate_session_id));
+    assert!(candidate_path.exists());
+    let foreign_repo = temp.path().join("foreign-prepared-project");
+    fs::create_dir_all(&foreign_repo).expect("foreign project");
+    init_repo_with_initial_commit(&foreign_repo);
+    let foreign = pending_fresh_execution_fixture_in_worktree(
+        temp.path(),
+        "foreign-retained-prepared",
+        gwt::cli::execution_state::ExecutionOwnerKind::Issue,
+        false,
+        foreign_repo.clone(),
+        2359,
+    );
+    let foreign_path = foreign
+        .runtime
+        .sessions_dir
+        .join(format!("{}.toml", foreign.candidate_session_id));
+    let foreign_before = fs::read(&foreign_path).expect("foreign candidate bytes");
+    let foreign_authority =
+        snapshot_optional_files(&current_generation_authority_artifacts(&foreign_repo));
+    let attempt = |repo: &Path, owner, operation_id: &str| {
+        gwt::cli::execution_state::continuation_attempt_for_operation(repo, owner, operation_id)
+            .expect("read attempt")
+            .expect("attempt")
+            .status
+    };
+    assert_eq!(
+        attempt(&fixture.repo, fixture.owner, &fixture.operation_id),
+        gwt::cli::execution_state::ContinuationAttemptStatus::Prepared,
+    );
+
+    reconcile_fixture_launches(&mut fixture.runtime, &fixture.repo);
+
+    assert!(
+        !candidate_path.exists(),
+        "the exact retained Prepared candidate Session is reconciled"
+    );
+    assert!(!durable_launch_recovery_exists(
+        &fixture.runtime.sessions_dir,
+        &fixture.candidate_session_id,
+    )
+    .unwrap());
+    assert_eq!(
+        attempt(&fixture.repo, fixture.owner, &fixture.operation_id),
+        gwt::cli::execution_state::ContinuationAttemptStatus::Aborted,
+    );
+    assert_eq!(
+        gwt::cli::execution_state::current_execution_binding(&fixture.repo, fixture.owner)
+            .expect("read preserved predecessor"),
+        Some(fixture.predecessor_binding.clone()),
+    );
+    assert_eq!(
+        fs::read(&foreign_path).expect("foreign Session retained"),
+        foreign_before
+    );
+    assert!(durable_launch_recovery_exists(
+        &foreign.runtime.sessions_dir,
+        &foreign.candidate_session_id
+    )
+    .unwrap());
+    assert_optional_files_unchanged(&foreign_authority);
+    assert_eq!(
+        attempt(&foreign_repo, foreign.owner, &foreign.operation_id),
+        gwt::cli::execution_state::ContinuationAttemptStatus::Prepared,
+    );
+}
+
 #[test]
 fn startup_retains_aborted_cleanup_after_io_failure_and_retries_successfully() {
     let _env_guard = env_test_lock()
@@ -2152,7 +2233,7 @@ fn continue_work_authenticated_session_start_commits_stale_takeover_without_new_
         "powershell -NoProfile -Command \"[Console]::TreatControlCAsInput = $true; while ($null -ne [Console]::ReadLine()) {}\"\r\n",
     )).expect("live provider");
     let codex_home = temp.path().join("codex-home");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     persist_owner_continue_conversation(&repo, &codex_home, predecessor_session_id, &project_root);
     let executor = tokio::runtime::Runtime::new().expect("fixture executor");
     executor.block_on(async {
@@ -2473,6 +2554,7 @@ No viable candidates found in PATH \
             issue_monitor_autonomous_handoff: None,
             issue_monitor_autonomous_submit_started: false,
             issue_monitor_review_dispatch: false,
+            pending_review_dispatch: None,
         },
     );
     let events = runtime.apply_owner_terminal_launch_projection(
@@ -2570,6 +2652,7 @@ No viable candidates found in PATH \
             issue_monitor_autonomous_handoff: None,
             issue_monitor_autonomous_submit_started: false,
             issue_monitor_review_dispatch: false,
+            pending_review_dispatch: None,
         },
     );
     let events = runtime.apply_owner_terminal_launch_projection(
@@ -2660,8 +2743,12 @@ fn app_runtime_issue_monitor_git_auth_launch_failure_is_actionable() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
+    let fake_git = write_owner_monitor_git_auth_fixture(temp.path());
+    let _path =
+        gwt_core::test_support::ScopedEnvOverride::set("PATH", path_with_tool_parent(&fake_git));
     let (root, owner, delivery) =
         owner_monitor_fixture(temp.path(), 42, true, &["pane-contract-fixture"]);
+    fs::write(fake_git.with_file_name("deny-fetch"), "").expect("enable auth rejection");
     let raw = owner_monitor_git_auth_failure(&root, &owner, 42, delivery);
     assert!(raw.contains("could not read Username"), "{raw}");
     let monitor = owner_monitor_read(&root, 42);
@@ -2762,8 +2849,6 @@ fn app_runtime_close_finalizer_completes_while_a_live_pty_reader_is_attached() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    let _process_home = ScopedEnvVar::set("HOME", temp.path());
-    let _process_userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -3369,8 +3454,7 @@ fn app_runtime_launch_wizard_submit_emits_agent_window_launching_status() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3450,8 +3534,7 @@ fn app_runtime_launch_complete_missing_wizard_window_surfaces_open_error() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3522,7 +3605,7 @@ fn app_runtime_start_work_launch_completion_registers_unassigned_agent() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let worktree = temp.path().join("repo-work-20260504-1234");
     fs::create_dir_all(&repo).expect("create repo");
@@ -3580,7 +3663,7 @@ fn app_runtime_non_work_launch_registers_unassigned_agent() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut active = sample_active_agent_session("tab-1", &combined_window_id("tab-1", "agent-1"));
@@ -3726,7 +3809,7 @@ fn app_runtime_workspace_resume_launch_completion_carries_context_to_projection(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let worktree = temp.path().join("repo-work-20260507-0001");
     fs::create_dir_all(&repo).expect("create repo");
@@ -4163,7 +4246,7 @@ fn runtime_hook_agent_failure_enqueue_error_does_not_commit_local_fallback() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // State outcomes use the existing SPEC #4740 worker budget seam.
-    let _prefs_budget = ScopedEnvVar::set(
+    let _prefs_budget = ScopedEnvOverride::set(
         "GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS",
         gwt_core::deadline_budget::HANG_GUARD
             .as_millis()

@@ -35,8 +35,11 @@ function makeStubManager(initialPref = "auto", initialEff = "light") {
   };
 }
 
-function bootDom() {
+function bootDom(manager = makeStubManager()) {
   const { document, window } = parseHTML(indexHtml);
+  globalThis.window = window;
+  globalThis.document = document;
+  wireThemeToggle({ doc: document, themeManager: manager });
   // linkedom does not track document.activeElement on focus(); shim it so the
   // segmented toggle handler can read the focused option deterministically.
   let active = null;
@@ -69,9 +72,9 @@ function keydown(doc, target, key) {
   target.dispatchEvent(ev);
 }
 
-test("index.html exposes a segmented theme toggle (radiogroup with auto/dark/light)", () => {
+test("React island exposes a segmented theme toggle (radiogroup with auto/dark/light)", () => {
   const { doc } = bootDom();
-  const root = doc.getElementById("op-theme-toggle");
+  const root = doc.querySelector("#theme-toggle-island > #op-theme-toggle");
   assert.ok(root, "#op-theme-toggle root must exist");
   assert.equal(root.getAttribute("role"), "radiogroup", "root must be radiogroup");
   const buttons = root.querySelectorAll("[data-theme-value]");
@@ -85,9 +88,8 @@ test("index.html exposes a segmented theme toggle (radiogroup with auto/dark/lig
 });
 
 test("wireThemeToggle marks the active preference exclusively via aria-checked", () => {
-  const { doc } = bootDom();
   const mgr = makeStubManager("auto");
-  wireThemeToggle({ doc, themeManager: mgr });
+  const { doc } = bootDom(mgr);
 
   const buttons = Array.from(doc.querySelectorAll("#op-theme-toggle [data-theme-value]"));
   const checked = buttons.filter((b) => b.getAttribute("aria-checked") === "true");
@@ -96,9 +98,8 @@ test("wireThemeToggle marks the active preference exclusively via aria-checked",
 });
 
 test("clicking a segmented option calls setTheme(value) and updates aria-checked", () => {
-  const { doc } = bootDom();
   const mgr = makeStubManager("auto");
-  wireThemeToggle({ doc, themeManager: mgr });
+  const { doc } = bootDom(mgr);
 
   const lightBtn = doc.querySelector('#op-theme-toggle [data-theme-value="light"]');
   click(doc, lightBtn);
@@ -110,9 +111,8 @@ test("clicking a segmented option calls setTheme(value) and updates aria-checked
 });
 
 test("AUTO can be re-selected after a manual override (no dead-end cycle)", () => {
-  const { doc } = bootDom();
   const mgr = makeStubManager("auto");
-  wireThemeToggle({ doc, themeManager: mgr });
+  const { doc } = bootDom(mgr);
 
   const dark = doc.querySelector('#op-theme-toggle [data-theme-value="dark"]');
   click(doc, dark);
@@ -124,9 +124,8 @@ test("AUTO can be re-selected after a manual override (no dead-end cycle)", () =
 });
 
 test("Arrow keys move roving tabindex across segmented options", () => {
-  const { doc } = bootDom();
   const mgr = makeStubManager("auto");
-  wireThemeToggle({ doc, themeManager: mgr });
+  const { doc } = bootDom(mgr);
 
   const buttons = Array.from(doc.querySelectorAll("#op-theme-toggle [data-theme-value]"));
   // Active option (auto) carries tabindex=0; others carry tabindex=-1.
@@ -143,9 +142,8 @@ test("Arrow keys move roving tabindex across segmented options", () => {
 });
 
 test("Enter on a focused option commits that preference", () => {
-  const { doc } = bootDom();
   const mgr = makeStubManager("auto");
-  wireThemeToggle({ doc, themeManager: mgr });
+  const { doc } = bootDom(mgr);
 
   const dark = doc.querySelector('#op-theme-toggle [data-theme-value="dark"]');
   dark.focus();
@@ -154,14 +152,16 @@ test("Enter on a focused option commits that preference", () => {
 });
 
 test("AUTO option exposes an effective indicator that follows getEffective()", () => {
-  const { doc } = bootDom();
   const mgr = makeStubManager("auto", "light");
-  wireThemeToggle({ doc, themeManager: mgr });
+  const { doc } = bootDom(mgr);
 
   const indicator = doc.getElementById("op-theme-effective-indicator");
   assert.ok(indicator, "AUTO option must expose an effective indicator span");
   assert.equal(indicator.textContent, "▯", "light effective renders the unfilled glyph");
 
+  const group = doc.getElementById("op-theme-toggle");
+  assert.equal(group.getAttribute("aria-label"), "Theme: auto (currently light)");
   mgr._setEffective("dark");
+  assert.equal(group.getAttribute("aria-label"), "Theme: auto (currently dark)");
   assert.equal(indicator.textContent, "▮", "dark effective renders the filled glyph");
 });

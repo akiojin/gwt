@@ -1,4 +1,5 @@
 use super::*;
+use gwt_core::test_support::ScopedEnvOverride;
 
 #[test]
 fn continue_work_operation_binding_cannot_be_poisoned_by_another_work() {
@@ -129,10 +130,11 @@ fn continue_work_provider_preflight_distinguishes_present_missing_and_foreign_co
     let temp = tempdir().expect("tempdir");
     let worktree = temp.path().join("worktree");
     fs::create_dir_all(&worktree).expect("create worktree");
-    let claude_home = temp.path().join("claude-home");
+    let _home = ScopedGwtHome::set(temp.path());
+    let claude_home = temp.path().join(".claude");
     let project_store = claude_home.join("projects").join("encoded-project");
     fs::create_dir_all(&project_store).expect("create Claude project store");
-    let _claude_home = ScopedEnvVar::set("CLAUDE_CONFIG_DIR", &claude_home);
+    let _ambient = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", temp.path().join("other-account"));
 
     let mut session =
         gwt_agent::Session::new(&worktree, "work/issue-2359", gwt_agent::AgentId::ClaudeCode);
@@ -145,6 +147,26 @@ fn continue_work_provider_preflight_distinguishes_present_missing_and_foreign_co
         ),
     )
     .expect("write present transcript");
+    let mut unknown = super::super::launch_config_from_persisted_session(&session);
+    assert_eq!(
+        super::super::continuation::configure_provider_continuation(&mut unknown, &session),
+        gwt::ContinueWorkOutcomeKind::StartedWithHandoff
+    );
+    assert!(!unknown
+        .args
+        .iter()
+        .any(|arg| arg == "--resume" || arg == "conversation-present"));
+    fs::write(
+        temp.path().join(".claude.json"),
+        r#"{"oauthAccount":{"accountUuid":"fixture-account"}}"#,
+    )
+    .expect("write Claude profile");
+    session.execution_account = Some(gwt_agent::ExecutionAccount {
+        account_id: "claude".into(),
+        env_key: "CLAUDE_CONFIG_DIR".into(),
+        credential_home: None,
+        owner_identity: gwt_core::usage::claude::read_profile_account_identity(&claude_home),
+    });
     assert_eq!(
         super::super::continuation::provider_conversation_availability(&session),
         super::super::continuation::ProviderConversationAvailability::Present
@@ -243,7 +265,7 @@ fn continue_work_provider_preflight_recognizes_grok_session_storage() {
         .to_string(),
     )
     .expect("write Grok summary");
-    let _grok_home = ScopedEnvVar::set("GROK_HOME", &grok_home);
+    let _grok_home = ScopedEnvOverride::set("GROK_HOME", &grok_home);
     let mut session =
         gwt_agent::Session::new(&worktree, "work/issue-3716", gwt_agent::AgentId::GrokBuild);
     session.agent_session_id = Some(conversation_id.to_string());
@@ -294,9 +316,10 @@ fn continue_work_grok_preflight_uses_the_active_profile_environment() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _wrong_process_home = ScopedEnvVar::set("GROK_HOME", temp.path().join("wrong-store"));
+    let _home = ScopedGwtHome::set(temp.path());
+    let ambient_grok_home = temp.path().join("wrong-store");
+    let _ambient_grok_home = ScopedEnvOverride::set("GROK_HOME", &ambient_grok_home);
+    assert_eq!(gwt_core::usage::grok::grok_home(), Some(ambient_grok_home));
     let worktree = temp.path().join("worktree");
     fs::create_dir_all(&worktree).expect("create worktree");
     let tab = sample_project_tab("tab-1", "Repo", worktree.clone(), ProjectKind::Git, &[]);
@@ -434,7 +457,7 @@ fn continue_work_without_durable_session_starts_projection_only_handoff() {
     let _home = ScopedGwtHome::set(temp.path());
     let codex_home = temp.path().join(".codex");
     fs::create_dir_all(&codex_home).unwrap();
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     let fake_codex = write_fake_codex(temp.path());
     let _path = prepend_tool_parent_to_path(&fake_codex);
     let (mut runtime, repo, owner, work_id) = projection_only_continue_runtime(
@@ -1468,7 +1491,7 @@ fn projection_only_continue_spawn_failure_aborts_without_committing_candidate_st
     let _home = ScopedGwtHome::set(temp.path());
     let codex_home = temp.path().join(".codex");
     fs::create_dir_all(&codex_home).unwrap();
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     let (_runtime, repo, authority, work_id) =
         owner_continuation_seed(temp.path(), "projection-only-spawn-failure");
     let child_environment = gwt_agent::LaunchEnvironment::from_active_profile(
@@ -3212,7 +3235,7 @@ fn continue_work_authenticated_session_start_commits_successor_and_work_exactly_
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
     let codex_home = temp.path().join("codex-home");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     let (_runtime, repo, owner_key, work_id) =
         owner_continuation_seed(temp.path(), "continue-owner-exactly-once");
     persist_owner_continue_conversation(&repo, &codex_home, "historical-session", &repo);

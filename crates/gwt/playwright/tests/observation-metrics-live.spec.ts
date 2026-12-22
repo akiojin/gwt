@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
+import { openWorks } from "./_helpers/works-entry";
 
 const base = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 
@@ -15,7 +16,7 @@ test("Issue #7524 displays measured verification slots and only connected Works 
     const marker = JSON.parse(await readFile(join(home, "issue-7524-isolated.json"), "utf8"));
     expect(new URL(marker.url).origin).toBe(new URL(base).origin);
     const state = join(home, ".gwt/projects", marker.repo_hash, "project-state");
-    expect(JSON.parse(await readFile(join(state, "pm.json"), "utf8")).settings.auto_start).toBe(false);
+    expect(JSON.parse(await readFile(join(home, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
     expect(JSON.parse(await readFile(join(state, "issue-monitor.json"), "utf8")).enabled).toBe(false);
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -42,12 +43,14 @@ test("Issue #7524 displays measured verification slots and only connected Works 
         === `${slots.running} of ${slots.capacity} · ${slots.available} available`;
     })).toBe(true);
     await page.screenshot({ path: info.outputPath(`verification-${theme}.png`) });
-    await page.getByRole("button", { name: "Works", exact: true }).click();
+    await openWorks(page);
     const today = page.locator(".works-surface:not(.works-surface--preview) .works-today");
     await expect(today).toBeVisible();
     await expect(today).toContainText("Tokens");
-    await expect(today).not.toContainText(/Cost|Landed PRs/);
-    await expect(today.locator('[data-metric="today-cost"], [data-metric="today-landed"], .works-source-note')).toHaveCount(0);
+    await expect(today).not.toContainText("Cost");
+    await expect(today.locator('[data-metric="today-cost"], .works-source-note')).toHaveCount(0);
+    await expect(today).toContainText("Landed PRs");
+    await expect(today.locator('[data-metric="today-landed"]')).toHaveText("—");
     await page.screenshot({ path: info.outputPath(`works-${theme}.png`) });
     expect(errors, "zero console/page errors").toEqual([]);
   });

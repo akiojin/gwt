@@ -190,6 +190,7 @@ pub(crate) fn finalize_exact_close_with_restore_policy(
         window_id,
         desired_restore_on_startup,
         exit_receipt,
+        false,
         |_| Ok(true),
     )
 }
@@ -204,6 +205,7 @@ pub(crate) fn finalize_exact_close_if(
     window_id: &str,
     desired_restore_on_startup: Option<bool>,
     exit_receipt: Option<&gwt_agent::SessionExitReceipt>,
+    settled_auto_close: bool,
     can_close: impl FnOnce(&gwt_agent::SessionRuntimeState) -> std::io::Result<bool>,
 ) -> std::io::Result<Option<()>> {
     let proof = gwt_agent::ManualLaunchRuntimeProof {
@@ -242,6 +244,9 @@ pub(crate) fn finalize_exact_close_if(
                 return Err(std::io::Error::other(
                     "captured runtime process identity changed before close",
                 ));
+            }
+            if settled_auto_close && child_running {
+                pty.record_finalizer_stop();
             }
             if !kill_and_reap(pty, window_id)? {
                 return Err(std::io::Error::other(
@@ -622,7 +627,11 @@ pub fn persist_terminal_after_exit(
         incarnation,
         window_id,
     };
+    // The finalizer resolves the same home as its caller, so it installs the
+    // caller's environment overrides (SPEC #4072; none in production).
+    let env_overrides = gwt_core::env::overrides();
     thread::spawn(move || {
+        let _env_overrides = env_overrides.install();
         let started = Instant::now();
         let mut last_failure = None;
         let mut exited = false;

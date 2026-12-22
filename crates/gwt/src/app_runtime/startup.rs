@@ -247,6 +247,7 @@ impl RestoreRefusal {
             "needs_human" => Self::MonitorHold("needs_human"),
             "failure_hold" => Self::MonitorHold("failure_hold"),
             "launch_revoked" => Self::MonitorHold("launch_revoked"),
+            "no_monitor_row" => Self::MonitorHold("no_monitor_row"),
             "execution_blocked" => Self::MonitorHold("execution_blocked"),
             "session_unreadable" => Self::TerminalFactsUnreadable("session_unreadable"),
             "monitor_unreadable" => Self::TerminalFactsUnreadable("monitor_unreadable"),
@@ -458,83 +459,6 @@ fn spawn_startup_orphan_intake_prune(plans: Vec<(PathBuf, OrphanIntakePrunePlan)
     });
 }
 
-pub(super) fn self_heal_managed_hooks_in_worktrees<'a>(
-    worktrees: impl IntoIterator<Item = &'a Path>,
-) {
-    let expected_hook_bin = std::env::var("GWT_HOOK_BIN")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            gwt::managed_assets::resolve_public_gwt_bin_path()
-                .ok()
-                .map(|path| path.to_string_lossy().into_owned())
-        });
-    self_heal_managed_hooks_in_worktrees_with_expected(worktrees, expected_hook_bin.as_deref());
-}
-
-pub(super) fn self_heal_managed_hooks_in_worktrees_with_expected<'a>(
-    worktrees: impl IntoIterator<Item = &'a Path>,
-    expected_hook_bin: Option<&str>,
-) {
-    // Issue #3808: the host error ledger is read once per sweep, not once per
-    // worktree.
-    let failures = gwt::cli::hook::health::ManagedHookFailureSnapshot::read();
-    let started = std::time::Instant::now();
-    let mut seen = HashSet::new();
-    for worktree in worktrees {
-        let canonical = dunce::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
-        if !seen.insert(canonical.clone()) {
-            continue;
-        }
-        let mut input = gwt::cli::hook::health::ManagedHookHealthInput::new(&canonical);
-        input.runtime_state_path = None;
-        if let Some(expected_hook_bin) = expected_hook_bin {
-            input.expected_hook_bin = Some(expected_hook_bin.to_string());
-        }
-        let health = failures.read_health(&input);
-        let needs_repair = matches!(
-            health.status,
-            gwt::cli::hook::health::ManagedHookHealthStatus::NeedsAttention
-                | gwt::cli::hook::health::ManagedHookHealthStatus::Degraded
-        );
-        let only_current_binary_is_missing = expected_hook_bin.is_some()
-            && !health.issues.is_empty()
-            && health
-                .issues
-                .iter()
-                .all(|issue| issue.starts_with("managed hook binary missing:"));
-        if only_current_binary_is_missing {
-            continue;
-        }
-        if !needs_repair {
-            continue;
-        }
-        if let Err(error) =
-            gwt::managed_assets::regenerate_existing_managed_hook_configs(&canonical)
-        {
-            tracing::warn!(
-                worktree = %canonical.display(),
-                %error,
-                "managed hook startup self-heal failed"
-            );
-        } else if needs_repair {
-            if let Err(error) = gwt::cli::hook::health::record_managed_hook_self_healed(&canonical)
-            {
-                tracing::warn!(
-                    worktree = %canonical.display(),
-                    %error,
-                    "managed hook self-heal marker failed"
-                );
-            }
-        }
-    }
-    tracing::info!(
-        worktrees = seen.len(),
-        elapsed_ms = started.elapsed().as_millis() as u64,
-        "managed hook startup self-heal completed"
-    );
-}
-
 fn session_project_scope_hash(session: &gwt_agent::Session) -> Option<String> {
     session
         .repo_hash
@@ -704,7 +628,7 @@ pub(super) fn ensure_codex_recommended_config_at_startup(config_path: &Path) {
 }
 
 pub(super) fn codex_config_path_for_startup() -> PathBuf {
-    codex_home_for_startup(std::env::var_os("CODEX_HOME")).join("config.toml")
+    codex_home_for_startup(gwt_core::env::var_os("CODEX_HOME")).join("config.toml")
 }
 
 /// Issue #4229: the `features` schema of the `codex` on `PATH`, which is not
@@ -800,6 +724,17 @@ impl AppRuntime {
         let _phase = gwt::perf::startup::PhaseTimer::start(
             gwt::perf::startup::StartupPhase::ProjectStateLoad,
         );
+        // Issue #8111 AC-1: how much of the startup project-state load was
+        // Work projection I/O on this thread.
+        let _projection_io =
+            gwt::perf::ProjectionIoPhases::for_route(gwt::perf::PerfRoute::Startup);
+        if let Err(error) = self.blocking_tasks.try_spawn(|| {
+            if let Err(error) = gwt::execution_environments::adopt_signed_in_accounts() {
+                tracing::warn!(%error, "Could not import signed-in execution accounts");
+            }
+        }) {
+            tracing::warn!(%error, "Execution account import could not be scheduled");
+        }
         // Issue #4378 AC-1: list each project's worktrees once. The startup
         // ingest, its reconcile and the orphan intake prune plan reuse this
         // inventory instead of listing again (one `git worktree list` is
@@ -838,17 +773,8 @@ impl AppRuntime {
             .collect::<Vec<_>>();
         let startup_inventories = startup_worktree_inventories.clone();
         self.startup_worktree_inventories = startup_worktree_inventories;
-        // Issue #3808 AC-4: this sweep audited every worktree of the repo
-        // (235 here) for 191 s on the startup path, ahead of the embedded
-        // server bind. Launches refresh the managed assets of the worktree
-        // they start in, so the sweep is a repair rather than a launch
-        // precondition and runs on the blocking worker.
-        let self_heal_worktrees = startup_worktrees.clone();
-        if let Err(error) = self.blocking_tasks.try_spawn(move || {
-            self_heal_managed_hooks_in_worktrees(self_heal_worktrees.iter().map(PathBuf::as_path));
-        }) {
-            tracing::warn!(%error, "managed hook startup self-heal could not be scheduled");
-        }
+        // #8653: keep the inventory for reconciliation and generation cleanup.
+        // Hook preparation belongs to the resolved launch, including restores.
 
         // Issue #4075: managed Codex config keys, fail-open. Issue #4229: the
         // pass probes `codex --version` (~0.6s), so it runs off the startup
@@ -1373,6 +1299,7 @@ impl AppRuntime {
         self.pending_startup_auto_resume_sessions
             .iter()
             .map(|pending| pending.session.id.clone())
+            .chain(self.startup_admission_session_ids.iter().cloned())
             .chain(self.restore_launch_windows.values().flatten().cloned())
             .collect()
     }
@@ -1674,7 +1601,7 @@ impl AppRuntime {
             }
         }
 
-        if self.startup_auto_resume_admission_in_flight {
+        if !self.startup_admission_session_ids.is_empty() {
             // A newly accepted view can supersede the worker's policy facts.
             // Retain one notification until its deferred Sessions are requeued.
             self.startup_auto_resume_ready_pending = true;
@@ -1685,6 +1612,10 @@ impl AppRuntime {
             events.extend(self.startup_auto_resume_admitted_events(Vec::new()));
             return events;
         }
+        // Keep the same protection while the worker owns the queue. Otherwise
+        // a concurrent scan can settle these sessions before admission (#8121).
+        self.startup_admission_session_ids =
+            pending.iter().map(|item| item.session.id.clone()).collect();
         // Issue #5379: Project admission reads the policy, the Work items and
         // the Session lineage from disk for every queued Session, and a
         // policy-deferred Session is re-evaluated on every surface-ready round
@@ -1701,7 +1632,6 @@ impl AppRuntime {
         let candidates = std::sync::Arc::new(std::sync::Mutex::new(Some(candidates)));
         let worker_candidates = std::sync::Arc::clone(&candidates);
         let proxy = self.proxy.clone();
-        self.startup_auto_resume_admission_in_flight = true;
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             let Some(candidates) = worker_candidates
                 .lock()
@@ -1739,7 +1669,7 @@ impl AppRuntime {
         &mut self,
         prepared: StartupAutoResumeAdmissionPrepared,
     ) -> Vec<OutboundEvent> {
-        self.startup_auto_resume_admission_in_flight = false;
+        self.startup_admission_session_ids.clear();
         let ready_pending = std::mem::take(&mut self.startup_auto_resume_ready_pending);
         if self.agent_maintenance.busy {
             // Maintenance started while the worker ran; the deferred
@@ -1756,8 +1686,85 @@ impl AppRuntime {
         events
     }
 
-    /// Spawn the admitted restores, requeue the policy-deferred ones, then run
-    /// the PM ensure and Issues tails that must follow the restores.
+    /// #8552 D-6: give the resident PM first use of its project. A decided
+    /// Issue may continue after the same 30 s budget as daemon startup.
+    /// A second surface-ready notification must not extend the deadline.
+    fn defer_issue_restore_for_pm(
+        &mut self,
+        tab_id: &str,
+        session: &gwt_agent::Session,
+        opening: bool,
+    ) -> bool {
+        let Some(issue) = session.linked_issue_number else {
+            return false;
+        };
+        if session.launch_route != gwt_agent::LaunchRoute::Autonomous {
+            return false;
+        }
+        let Some(context) = self.project_context(tab_id) else {
+            return false;
+        };
+        if self
+            .pm_session_for_root(&context.project_root)
+            .and_then(|session| self.live_pm_window_id(session))
+            .is_some()
+        {
+            return false;
+        }
+        let starting = opening || self.pending_startup_pm_tabs.iter().any(|tab| tab == tab_id);
+        let state = self.project_state_mut(&context).expect("current project");
+        if !starting && state.startup_pm_wait_until.is_none() {
+            return false;
+        }
+        state.startup_pm_wait_issues.insert(issue);
+        if state.startup_pm_wait_until.is_some() {
+            return true;
+        }
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        state.startup_pm_wait_until = Some(deadline);
+        #[cfg(not(test))]
+        let super::BlockingTaskSpawner::Tokio(handle) = &self.blocking_tasks;
+        #[cfg(test)]
+        let super::BlockingTaskSpawner::Tokio(handle) = &self.blocking_tasks
+        else {
+            return true;
+        };
+        let proxy = self.proxy.clone();
+        handle.spawn(async move {
+            tokio::time::sleep_until(deadline.into()).await;
+            proxy.send(crate::UserEvent::GuiSliceContinue);
+        });
+        true
+    }
+
+    pub(crate) fn retry_startup_pm_waits(&mut self, now: Instant) -> Vec<OutboundEvent> {
+        let ready = self
+            .project_states
+            .values()
+            .filter_map(|state| {
+                let deadline = state.startup_pm_wait_until?;
+                let live = state
+                    .pm_sessions
+                    .get(&state.context.project_root)
+                    .and_then(|session| self.live_pm_window_id(session))
+                    .is_some();
+                (live || now >= deadline).then(|| state.context.clone())
+            })
+            .collect::<Vec<_>>();
+        if ready.is_empty() {
+            return Vec::new();
+        }
+        for context in ready {
+            if let Some(state) = self.project_state_mut(&context) {
+                state.startup_pm_wait_until = None;
+            }
+        }
+        // Recheck project consent, session lineage and maintenance policy.
+        self.startup_auto_resume_ready_events()
+    }
+
+    /// PM sessions go through restore before ensure so the singleton gate
+    /// sees the existing launch. Issue sessions follow after PM readiness.
     fn startup_auto_resume_admitted_events(
         &mut self,
         pending: Vec<(PendingStartupAutoResumeSession, bool)>,
@@ -1793,10 +1800,34 @@ impl AppRuntime {
                     .push(pending_session);
                 continue;
             }
+            // Keep the per-Issue delivery fence until admission succeeds.
+            // No delivery may overtake the pending source restore.
+            let released = pending_session
+                .session
+                .linked_issue_number
+                .is_some_and(|issue| {
+                    self.project_context(&pending_session.tab_id)
+                        .and_then(|context| self.project_state_mut(&context))
+                        .is_some_and(|state| {
+                            state.startup_pm_wait_issues.remove(&issue)
+                                && state.startup_pm_wait_until.is_none()
+                        })
+                });
             if !pending_session.session.worktree_path.is_dir() {
                 summary
                     .admission
                     .refuse(&pending_session.session.id, RestoreRefusal::WorktreeMissing);
+                continue;
+            }
+            if !released
+                && self.defer_issue_restore_for_pm(
+                    &pending_session.tab_id,
+                    &pending_session.session,
+                    false,
+                )
+            {
+                self.pending_startup_auto_resume_sessions
+                    .push(pending_session);
                 continue;
             }
             let session_id = pending_session.session.id.clone();
@@ -2127,6 +2158,7 @@ impl AppRuntime {
         if let Some(context) = self.project_context(tab_id) {
             let event = if origin == RestoreOrigin::Automatic {
                 gwt::BackendEvent::IssueMonitorToast {
+                    host_notice: false,
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "error".into(),
@@ -2154,26 +2186,28 @@ impl AppRuntime {
     /// startup window restore uses ([`Self::spawn_restored_agent_session`]),
     /// which removes the paused placeholder and re-spawns the agent into the
     /// reused window id, preserving the window and appending to its prior
-    /// output. Returns an empty event list when the window has no resumable
-    /// Session (e.g. a never-launched placeholder) so the kill-switch UI can
-    /// surface "nothing to restart" instead of spawning a blank agent.
+    /// output. A window that cannot be restarted returns the reason instead
+    /// of spawning a blank agent (SPEC #3340 FR-012).
     pub(crate) fn restart_agent_window_in_place(
         &mut self,
         tab_id: &str,
         raw_id: &str,
-    ) -> Vec<OutboundEvent> {
+    ) -> Result<Vec<OutboundEvent>, &'static str> {
         let Some(session_id) = self
             .tab(tab_id)
             .and_then(|tab| tab.workspace.window(raw_id))
             .and_then(|window| window.session_id.clone())
         else {
-            return Vec::new();
+            return Err("This window has no saved agent session to restart.");
         };
         let Some(session) =
             gwt_agent::session_ledger::load_session_candidate(&self.sessions_dir, &session_id)
         else {
-            return Vec::new();
+            return Err("The saved agent session could not be read.");
         };
+        if !session.worktree_path.is_dir() {
+            return Err("The agent worktree no longer exists.");
+        }
         let project_state_root = session
             .project_state_root
             .as_deref()
@@ -2188,13 +2222,23 @@ impl AppRuntime {
             .map(|context| self.workspace_state_broadcast(&context))
             .into_iter()
             .collect::<Vec<_>>();
-        events.append(&mut self.spawn_restored_agent_session(
+        let spawned = self.spawn_restored_agent_session(
             tab_id,
             session,
             workspace_resume_context,
             RestoreOrigin::UserRequested,
-        ));
-        events
+        );
+        // An admitted restart reserves this window for the Session, and a
+        // failed launch reports its own Error status. Neither means the
+        // Session is being restored somewhere else.
+        let window_id = combined_window_id(tab_id, raw_id);
+        if spawned.is_empty()
+            && self.pending_auto_resume_sources.get(&window_id) != Some(&session_id)
+        {
+            return Err("The agent session is already being restored.");
+        }
+        events.extend(spawned);
+        Ok(events)
     }
 
     /// Restore every process window the user did not explicitly close in a
@@ -2272,6 +2316,16 @@ impl AppRuntime {
                     }
                     if self.restore_source_is_reserved(&session) {
                         admission.refuse(&session.id, RestoreRefusal::WorktreeAlreadyRestoring);
+                        continue;
+                    }
+                    if self.defer_issue_restore_for_pm(tab_id, &session, true) {
+                        self.pending_startup_auto_resume_sessions.push(
+                            PendingStartupAutoResumeSession {
+                                tab_id: tab_id.to_string(),
+                                session: *session,
+                                workspace_resume_context,
+                            },
+                        );
                         continue;
                     }
                     let session_id = session.id.clone();
@@ -2442,6 +2496,13 @@ impl AppRuntime {
         let Some(settlement) =
             gwt_core::update::settle_update_resume_marker(env!("CARGO_PKG_VERSION"), now)
         else {
+            if let Some(result) = gwt_core::update::take_cli_update_resume_notice() {
+                let level = match result.outcome {
+                    gwt_core::update::UpdateApplyOutcome::Success => "info",
+                    gwt_core::update::UpdateApplyOutcome::Failure => "error",
+                };
+                self.pending_update_resume_notice = Some((level.to_string(), result.notice()));
+            }
             return;
         };
         let marker_projects = settlement

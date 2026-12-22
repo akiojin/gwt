@@ -686,7 +686,7 @@ pub(super) use gwt::project_runtime::workspace::{
 mod tests {
     use super::*;
     use fs2::FileExt;
-    use gwt_core::test_support::{env_lock, ScopedEnvVar};
+    use gwt_core::test_support::env_lock;
 
     #[test]
     fn cleanup_completion_does_not_recreate_projection_deleted_while_waiting_for_lock() {
@@ -696,7 +696,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let home = temp.path().join("home");
         std::fs::create_dir_all(&home).expect("create home");
-        let _home = ScopedEnvVar::set("HOME", &home);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(&home);
         let project_root = temp.path().join("repo");
         std::fs::create_dir_all(&project_root).expect("create project root");
 
@@ -722,7 +722,9 @@ mod tests {
         lock.lock_exclusive().expect("lock project state");
 
         let root_for_cleanup = project_root.clone();
+        let fixture_env = gwt_core::env::overrides();
         let handle = std::thread::spawn(move || {
+            let _env = fixture_env.install();
             clear_workspace_cleanup_git_details_event(&root_for_cleanup)
         });
         std::thread::sleep(std::time::Duration::from_millis(100));

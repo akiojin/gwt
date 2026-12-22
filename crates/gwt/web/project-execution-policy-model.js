@@ -1,4 +1,5 @@
 import { createUiStateStore } from './ui-state-store.js';
+import { formatObservedTime } from './time-format.js';
 
 // LAN HTTP origins expose getRandomValues even when randomUUID is unavailable.
 export function createProjectOperationId() {
@@ -45,6 +46,22 @@ const labels = { running: 'Running', waiting: 'Waiting', stopped: 'Stopped', sto
   selection_pending: 'Selection pending', unknown: 'Unknown' };
 
 // Hub, Agents and the shared PM editor consume this same project-owned snapshot.
+// Issue #8515: the reason a project is in its state, as a sentence.
+const START_REASONS = {
+  user_continue: 'Continued by you', user_stop: 'Stopped by you', authorized_resume: 'Resumed after a restart',
+  drain_pending: 'Stopping after current work finishes', drain_unconfirmed: 'Stop not yet confirmed',
+  window_open: 'A project window is open', view_disconnected: 'The project view disconnected',
+  actual_view_required: 'Open the project to choose', shutdown_requested: 'Shutdown requested',
+  gui_quit: 'The app was closed', gui_presence_expired: 'The app stopped responding',
+  policy_unreadable: 'The saved choice could not be read', runtime_observation_unavailable: 'Not observed yet',
+  runtime_observation_unreadable: 'The runtime state could not be read', runtime_observation_revoked: 'Observation ended',
+  runtime_status_unavailable: 'The runtime status is unavailable', private: 'Not shared',
+};
+function startReasonText(reason) {
+  if (!reason) return 'Observation unavailable';
+  return START_REASONS[reason] || (reason.startsWith('runtime_unavailable') ? 'The runtime is unavailable' : 'Other reason');
+}
+
 export function mountProjectExecutionStatus(container, model, { projectTitle = '', onSettings } = {}) {
   const doc = container.ownerDocument;
   const line = doc.createElement('p'); line.className = 'settings-status';
@@ -55,13 +72,23 @@ export function mountProjectExecutionStatus(container, model, { projectTitle = '
     const title = typeof projectTitle === 'function' ? projectTitle() : projectTitle;
     const stateLabel = labels[snapshot?.effective_state] || 'Unknown';
     const unknown = state.disconnected || !snapshot || snapshot.degraded || snapshot.effective_state === 'unknown';
-    const known = state.lastKnown;
-    const current = unknown ? `Unknown${known ? ` · Last known: ${labels[known.effective_state] || 'Unknown'} (${known.observed_at || 'Unobserved'})` : ''}` : stateLabel;
+    const observed = formatObservedTime(snapshot?.observed_at);
+    const known = unknown ? state.lastKnown : null;
+    const last = known && known.observed_at !== snapshot?.observed_at ? formatObservedTime(known.observed_at) : null;
+    let current = unknown ? 'Unknown' : stateLabel;
+    if (known) current += ` · Last known: ${labels[known.effective_state] || 'Unknown'}`;
+    if (last) current += ` · ${last.text}`;
     const choice = snapshot?.choice === 'continue' ? 'Continue' : snapshot?.choice === 'stop' ? 'Stop' : !snapshot || snapshot.degraded ? 'Unknown' : 'None';
-    const reason = snapshot?.start_reason?.replaceAll('_', ' ') || 'Observation unavailable';
-    const time = snapshot?.observed_at || 'Unobserved';
-    line.textContent = `Project${title ? ` · ${title}` : ''}: ${current} · Saved choice: ${choice} · ${reason} · ${time}${snapshot?.degraded ? ' · Degraded' : ''}`;
+    const reason = startReasonText(snapshot?.start_reason);
+    line.title = last?.title
+      ? `Last known: ${last.title}` + (observed.title ? `\nObserved: ${observed.title}` : '')
+      : observed.title;
+    line.textContent = `Project${title ? ` · ${title}` : ''}: ${current} · Saved choice: ${choice} · ${reason} · Observed ${observed.text}${snapshot?.degraded ? ' · Degraded' : ''}`;
     line.dataset.state = unknown ? 'unknown' : snapshot.effective_state;
+    if (state.disconnected || (snapshot && unknown)) {
+      const problem = state.disconnected ? 'Connection lost.' : 'Project activity could not be verified.';
+      line.textContent += ` · ${problem} The status may be out of date. Reload the project to check it.`;
+    }
   });
   if (onSettings) {
     const button = doc.createElement('button'); button.type = 'button'; button.className = 'text-button';

@@ -39,7 +39,7 @@ pub fn handle_delivery_acknowledgement(worktree: &Path, input: &str) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(input) else {
         return;
     };
-    let Some(target_session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let Some(target_session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .filter(|session_id| !session_id.trim().is_empty())
     else {
@@ -125,7 +125,7 @@ pub fn handle_grok_delivery_acceptance(worktree: &Path, event: &str, input: &str
     if value.get("promptId").is_none() {
         return;
     }
-    let Ok(session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV) else {
+    let Ok(session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV) else {
         return;
     };
     let Some(session) = delivery_hook_session(&session_id)
@@ -153,7 +153,9 @@ fn refresh_at_safe_boundary(worktree: &Path) -> io::Result<Option<String>> {
     let previous_freshness = worktree
         .parent()
         .and_then(Path::parent)
-        .and_then(|project| pm_registry::load_pm_prefs(&project.join("project-state/pm.json")).ok())
+        .and_then(|project| {
+            pm_registry::load_pm_prefs(&project.join("project-state/agents.json")).ok()
+        })
         .and_then(|prefs| prefs.worktree_freshness);
     let refreshed = pm_registry::refresh_pm_worktree_at_safe_boundary(worktree);
     match refreshed {
@@ -413,7 +415,7 @@ pub fn handle_user_prompt_submit(worktree: &Path) -> io::Result<Option<String>> 
             return Some(context);
         }
         Some(
-            match pm_registry::load_pm_prefs(&project.join("project-state/pm.json")) {
+            match pm_registry::load_pm_prefs(&project.join("project-state/agents.json")) {
                 Ok(prefs) => match prefs.worktree_freshness {
                     Some(freshness) => format!(
                         "Resident PM worktree last recorded freshness: state={:?}, checked_at={}, \
@@ -534,7 +536,7 @@ fn handle_at(
     if stop_hook_active && !state.pending_own_block {
         return HookOutput::Silent;
     }
-    let pm_prefs_path = project_state.join("pm.json");
+    let pm_prefs_path = project_state.join("agents.json");
     // End only this activation's own chain. Pause or a newer wake owns the
     // durable state and must not be overwritten by the old Stop snapshot.
     let end_own_chain = |observed: &PmLoopState| {
@@ -666,6 +668,7 @@ fn handle_at(
          start over. Give the directive through `board.post` with a mention or `pm.message.send`; \
          close it only once you have read why it is idle and that reason makes the window \
          unusable. \
+         For each unconfirmed ruling from the previous cycle, check whether the target pane resumed. \
          Submit only material changes through `pm.report.post` `submission` under the shared \
          conditional-reporting clause below. \
          Reconcile every unresolved wait in every cycle; report new or materially changed state \
@@ -744,7 +747,7 @@ fn pm_cycle_snapshot_fingerprint(status: &crate::IssueMonitorAgentStatus) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
     /// The Session the fixture's PM is registered as. It is passed directly
     /// to `handle_at`; no process-global session environment is needed.
@@ -768,7 +771,7 @@ mod tests {
             gwt_git::WorktreeManager::new(&repo).list().unwrap();
         }
         let project = worktree.parent().unwrap().parent().unwrap();
-        let prefs_path = project.join("project-state/pm.json");
+        let prefs_path = project.join("project-state/agents.json");
         let prefs = serde_json::from_value(serde_json::json!({
             "worktree_freshness": {
                 "state": "fresh", "base_ref": "origin/develop",
@@ -1110,7 +1113,7 @@ mod tests {
             .expect("gwt project dir")
             .join("project-state");
         crate::pm_registry::save_pm_prefs(
-            &project_state.join("pm.json"),
+            &project_state.join("agents.json"),
             &crate::pm_registry::PmPrefs {
                 registration: Some(crate::pm_registry::PmRegistration {
                     session_id: FIXTURE_PM_SESSION.to_string(),
@@ -1154,7 +1157,7 @@ mod tests {
             .and_then(Path::parent)
             .expect("gwt project dir")
             .join("project-state");
-        crate::pm_registry::deregister_pm(&project_state.join("pm.json"), FIXTURE_PM_SESSION)
+        crate::pm_registry::deregister_pm(&project_state.join("agents.json"), FIXTURE_PM_SESSION)
             .expect("deregister");
 
         let output = handle_at(
@@ -1466,6 +1469,7 @@ mod tests {
             // Issue #3767 AC-2 / AC-3: the running launches are steered
             // through the ruling channels before the no-change judgment.
             "Steer every running launch before you judge the cycle unchanged",
+            "For each unconfirmed ruling from the previous cycle, check whether the target pane resumed",
             "more than twice the monitor scan interval",
             "drifting outside its owner Issue's scope",
             "waiting for its next action",
@@ -1515,7 +1519,7 @@ mod tests {
         let project = gwt_core::paths::gwt_projects_dir().join("snapshot-only");
         let worktree = project.join("pm/worktree");
         std::fs::create_dir_all(&worktree).expect("PM directory");
-        let prefs_path = project.join("project-state/pm.json");
+        let prefs_path = project.join("project-state/agents.json");
         std::fs::create_dir_all(prefs_path.parent().unwrap()).unwrap();
         let prefs = pm_registry::PmPrefs {
             worktree_freshness: Some(pm_registry::PmWorktreeFreshness {
@@ -1536,7 +1540,7 @@ mod tests {
         let refresh_lock =
             std::fs::File::create(project.join("project-state/pm-refresh.lock")).unwrap();
         FileExt::lock_exclusive(&refresh_lock).unwrap();
-        let prefs_lock = std::fs::File::open(prefs_path.with_extension("lock")).unwrap();
+        let prefs_lock = std::fs::File::open(prefs_path.with_file_name("pm.lock")).unwrap();
         FileExt::lock_exclusive(&prefs_lock).unwrap();
         let _deadline =
             gwt_core::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now());
@@ -1670,7 +1674,7 @@ mod tests {
             .and_then(Path::parent)
             .expect("project dir")
             .join("project-state");
-        let freshness = crate::pm_registry::load_pm_prefs(&project_state.join("pm.json"))
+        let freshness = crate::pm_registry::load_pm_prefs(&project_state.join("agents.json"))
             .expect("load PM prefs")
             .worktree_freshness
             .expect("managed asset failure freshness");
@@ -1872,7 +1876,7 @@ mod tests {
         let source_env = hermes_source.join(".env");
         std::fs::write(&source_env, b"HERMES_API_KEY=secret\n").expect("Hermes credential");
         let (_env_lock, _fixture_home, _repo, worktree, _target) = pm_refresh_fixture();
-        let _hermes_guard = ScopedEnvVar::set("HERMES_HOME", &hermes_source);
+        let _hermes_guard = ScopedEnvOverride::set("HERMES_HOME", &hermes_source);
 
         refresh_at_safe_boundary(&worktree).expect("initial managed asset refresh");
         let runtime =
@@ -1955,7 +1959,7 @@ mod tests {
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo");
         let _gwt_home = set_fixture_gwt_home(&home);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "target-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "target-session");
         let operation_id = "72fc3cd4-ad49-43e3-bf3d-d791357643a3";
         let body = "report exact status";
         let body_sha256 = pm_registry::pm_delivery_prompt_sha256(body);
@@ -2006,7 +2010,7 @@ mod tests {
             gwt_agent::Session::new(&repo, "work/issue-3706", gwt_agent::AgentId::GrokBuild);
         session.agent_session_id = Some("grok-native-session".into());
         session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
         let operation_id = "72fc3cd4-ad49-43e3-bf3d-d79135763706";
         let body = "report exact Grok status";
         let receipt_path = pm_registry::pm_delivery_receipts_path_for_repo_path(&repo);
@@ -2196,11 +2200,24 @@ mod tests {
             "prompt": format!("{body} [gwt-delivery:{operation_id}:{body_sha256}]")
         })
         .to_string();
+        // Issue #7785: the provider's paste envelope must not hide the marker.
+        let pasted = serde_json::json!({
+            "prompt": format!(
+                "\n\n<pasted_content id=\"c676\">\n{body} [gwt-delivery:{operation_id}:{body_sha256}]\n</pasted_content id=\"c676\">\n"
+            )
+        })
+        .to_string();
         {
-            let _wrong_session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "wrong-session");
+            let _wrong_session = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                "wrong-session",
+            );
             handle_delivery_acknowledgement(&repo, &input);
         }
-        let _target_session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "target-session");
+        let _target_session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "target-session",
+        );
         let forged = serde_json::json!({
             "prompt": format!("tampered [gwt-delivery:{operation_id}:{body_sha256}]")
         })
@@ -2211,6 +2228,16 @@ mod tests {
             .expect("load receipt")
             .iter()
             .any(|receipt| receipt.status == pm_registry::PmDeliveryReceiptStatus::Verified));
+
+        handle_delivery_acknowledgement(&repo, &pasted);
+        assert_eq!(
+            pm_registry::pm_delivery_receipt_for_operation(&receipt_path, operation_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            pm_registry::PmDeliveryReceiptStatus::Verified,
+            "a pasted delivery acknowledges its exact operation"
+        );
     }
 
     /// The brakes: a floor between continuations and a cap without user
@@ -2302,7 +2329,7 @@ mod tests {
             .expect("loop state path")
             .parent()
             .expect("project state")
-            .join("pm.json");
+            .join("agents.json");
         pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
             prefs.settings.loop_interval_secs = 10;
         })

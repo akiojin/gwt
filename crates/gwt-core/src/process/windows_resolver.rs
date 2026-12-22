@@ -350,7 +350,10 @@ fn effective_env_value(request: &ProcessPlanRequest, key: &str) -> Option<OsStri
     {
         return None;
     }
-    std::env::vars_os()
+    // Through the shared reader, so a caller's thread-local pin (SPEC #4072;
+    // none in production) is resolved exactly as the child will receive it.
+    crate::env::vars_os()
+        .into_iter()
         .find(|(candidate, _)| os_eq_ignore_ascii_case(candidate, key))
         .map(|(_, value)| value)
 }
@@ -916,5 +919,28 @@ mod cmd_expression_tests {
             build_cmd_command_expression(ordinary, &args)
         );
         assert!(build_cmd_command_expression(verbatim, &args).ends_with(r#""\\?\C:\input""#));
+    }
+
+    // SPEC #4072: a fixture pins PATH for its own thread; the resolver must
+    // see that pin, not only the process environment.
+    #[test]
+    fn inherited_environment_honours_the_callers_thread_local_override() {
+        const KEY: &str = "GWT_SPEC_4072_RESOLVER_PROBE";
+        let request = ProcessPlanRequest::new("runner");
+        assert_eq!(effective_env_value(&request, KEY), None);
+
+        let _pinned = crate::env::ScopedEnvOverride::set(KEY, "pinned");
+        assert_eq!(
+            effective_env_value(&request, KEY),
+            Some(OsString::from("pinned"))
+        );
+        assert_eq!(
+            effective_env_value(&request.clone().inherit_env(false), KEY),
+            None,
+            "a request that does not inherit must not see the pin either"
+        );
+
+        let _hidden = crate::env::ScopedEnvOverride::unset("PATH");
+        assert_eq!(effective_env_value(&request, "Path"), None);
     }
 }

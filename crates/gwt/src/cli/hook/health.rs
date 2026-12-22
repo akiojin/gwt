@@ -81,10 +81,10 @@ impl ManagedHookHealthInput {
     pub fn new(worktree_root: impl AsRef<Path>) -> Self {
         Self {
             worktree_root: worktree_root.as_ref().to_path_buf(),
-            runtime_state_path: std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+            runtime_state_path: gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
                 .map(PathBuf::from),
             profile_path: None,
-            expected_hook_bin: std::env::var("GWT_HOOK_BIN")
+            expected_hook_bin: gwt_core::env::var("GWT_HOOK_BIN")
                 .ok()
                 .filter(|value| !value.is_empty()),
         }
@@ -161,7 +161,7 @@ pub fn read_hook_configuration_audit(input: &ManagedHookHealthInput) -> HookConf
             .into_iter()
             .map(|path| observe_hook_config("codex", path)),
     );
-    let nonempty_env = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    let nonempty_env = |name| gwt_core::env::var_os(name).filter(|value| !value.is_empty());
     HookConfigurationAudit {
         asset_root,
         gwt_bin_path: nonempty_env("GWT_BIN_PATH")
@@ -766,6 +766,7 @@ fn read_managed_hook_health_with(
     input: &ManagedHookHealthInput,
     failures: &ManagedHookFailureSnapshot,
 ) -> ManagedHookHealth {
+    gwt_skills::observe_hook_operation("health", &input.worktree_root);
     let mut health = ManagedHookHealth {
         status: ManagedHookHealthStatus::Ready,
         last_event: None,
@@ -1003,6 +1004,13 @@ const SURFACE_AUDIT_ENV: &[&str] = &["PATH", "GWT_BIN_PATH", "HOME", "USERPROFIL
 /// picked up the next time any watched file changes.
 static SURFACE_AUDITS: OnceLock<Mutex<HashMap<SurfaceAuditKey, CachedSurfaceAudit>>> =
     OnceLock::new();
+static SURFACE_AUDIT_DEPENDENCY_REVISION: AtomicUsize = AtomicUsize::new(0);
+
+/// Changes when an audit discovers a different dependency path list.
+#[doc(hidden)]
+pub fn managed_hook_health_dependency_revision() -> usize {
+    SURFACE_AUDIT_DEPENDENCY_REVISION.load(Ordering::Acquire)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct SurfaceAuditKey {
@@ -1099,7 +1107,12 @@ fn cached_surface_audit(
         external_skill_conflicts: scratch.external_skill_conflicts,
     };
     counters.refreshed.fetch_add(1, Ordering::Relaxed);
-    cache.lock().unwrap_or_else(PoisonError::into_inner).insert(
+    let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    let dependencies_changed = match cache.get(&key) {
+        Some(previous) => previous.dependencies != dependencies,
+        None => !dependencies.is_empty(),
+    };
+    cache.insert(
         key,
         CachedSurfaceAudit {
             fingerprint,
@@ -1107,16 +1120,26 @@ fn cached_surface_audit(
             audit: audit.clone(),
         },
     );
+    if dependencies_changed {
+        SURFACE_AUDIT_DEPENDENCY_REVISION.fetch_add(1, Ordering::Release);
+    }
     audit
 }
 
 /// File inputs for the Work projection's hook health snapshot. Runtime state
 /// and the error ledger are fingerprinted separately by the projection.
-pub fn managed_hook_health_dependency_paths(worktree: &Path) -> Vec<PathBuf> {
+///
+/// `scope_hash` is `worktree`'s project scope hash
+/// ([`gwt_core::paths::project_scope_hash`]). The projection resolves it once
+/// per worktree and shares it, instead of resolving the identity again here.
+pub fn managed_hook_health_dependency_paths(
+    worktree: &Path,
+    scope_hash: &gwt_core::repo_hash::RepoHash,
+) -> Vec<PathBuf> {
     let mut paths = watched_surface_paths(worktree);
     paths.extend([
         worktree.join(SELF_HEALED_MARKER),
-        gwt_core::paths::gwt_work_notes_discussions_path(worktree),
+        gwt_core::paths::gwt_work_notes_discussions_path_for_hash(scope_hash),
         worktree.join(crate::discussion_resume::CANONICAL_DISCUSSIONS_DISPLAY_PATH),
         worktree.join(crate::discussion_resume::DISCUSSION_RELATIVE_PATH),
     ]);
@@ -1162,7 +1185,10 @@ fn watched_surface_paths(worktree: &Path) -> Vec<PathBuf> {
 
 fn surface_fingerprint(surface: &[PathBuf], dependencies: &[PathBuf]) -> SurfaceFingerprint {
     SurfaceFingerprint {
-        env: SURFACE_AUDIT_ENV.iter().map(std::env::var_os).collect(),
+        env: SURFACE_AUDIT_ENV
+            .iter()
+            .map(|key| gwt_core::env::var_os(key))
+            .collect(),
         files: surface
             .iter()
             .chain(dependencies)
@@ -1551,7 +1577,7 @@ fn audit_hook_binary(
 /// PATH-independent resolver, and only accept a hit that actually names the
 /// binary the hook asks for.
 fn resolve_bare_hook_binary(actual: &str) -> Option<PathBuf> {
-    if let Ok(resolved) = which::which(actual) {
+    if let Some(resolved) = crate::cli::gwtd_resolver::hook_binary_on_path(actual) {
         return Some(resolved);
     }
     crate::cli::gwtd_resolver::resolve_gwtd_path()
@@ -1587,9 +1613,8 @@ fn codex_root_of(hooks_path: &Path) -> PathBuf {
 /// `GWT_BIN_PATH`, no `gwtd` on PATH) failed every hook with
 /// `command not found`. The current POSIX template guards the call with
 /// `command -v`, and the PowerShell template wraps it in `try`/`catch`. A
-/// missing guard is its own issue class so the startup self-heal loop breaker —
-/// which skips a worktree whose issues are *only* `managed hook binary
-/// missing:` — can never strand a legacy config (root cause 3).
+/// missing guard is diagnosed separately from a missing binary so legacy
+/// commands remain visible until launch preparation or explicit repair.
 fn has_runtime_guard(command: &str) -> bool {
     command.contains("command -v ") || command.contains("catch {")
 }
@@ -1614,6 +1639,7 @@ fn hook_commands_for_event(root: &Value, event: &str) -> Vec<String> {
 
 fn is_managed_event_command(command: &str, event: &str) -> bool {
     command.contains(&format!("hook event {event}"))
+        && !gwt_skills::settings_local::prints_hook_example(command)
 }
 
 /// Diagnostic parsing also accepts legacy compound prefixes. The audit only
@@ -1925,7 +1951,7 @@ pub(super) mod browser_preflight_tests {
     };
     use gwt_core::{
         error_ledger::{ErrorKind, ErrorRecord, ErrorTarget},
-        test_support::{ScopedEnvVar, ScopedGwtHome},
+        test_support::{ScopedEnvOverride, ScopedGwtHome},
     };
 
     pub(crate) fn with_source(
@@ -2003,8 +2029,8 @@ pub(super) mod browser_preflight_tests {
         runtime.last_completed_hook_outcome = Some(Normal);
         let path = gwt_agent::runtime_state_path(&sessions, &session.id);
         runtime.save(&path).unwrap();
-        let _sid = ScopedEnvVar::set("GWT_SESSION_ID", &session.id);
-        let _runtime = ScopedEnvVar::set("GWT_SESSION_RUNTIME_PATH", &path);
+        let _sid = ScopedEnvOverride::set("GWT_SESSION_ID", &session.id);
+        let _runtime = ScopedEnvOverride::set("GWT_SESSION_RUNTIME_PATH", &path);
         let bin = std::env::current_exe().unwrap();
         let _bin = gwt_skills::settings_local::ScopedHookBin::set(&bin);
         gwt_skills::generate_settings_local(&worktree).unwrap();
@@ -2283,7 +2309,7 @@ pub(super) mod browser_preflight_tests {
             let arbitrary = input.worktree_root.join("arbitrary-runtime.json");
             runtime.save(&arbitrary).unwrap();
             {
-                let _path = ScopedEnvVar::set("GWT_SESSION_RUNTIME_PATH", &arbitrary);
+                let _path = ScopedEnvOverride::set("GWT_SESSION_RUNTIME_PATH", &arbitrary);
                 assert_eq!(
                     read_managed_browser_preflight(input).context,
                     PreflightContext::Foreign
@@ -2462,7 +2488,11 @@ pub(super) mod browser_preflight_tests {
                 PreflightConvergence::Blocked
             );
             let codex = tempfile::tempdir().unwrap();
-            let _codex = ScopedEnvVar::set("CODEX_HOME", codex.path());
+            let _codex = ScopedEnvOverride::set("CODEX_HOME", codex.path());
+            assert_eq!(
+                super::super::default_codex_config_path(),
+                Some(codex.path().join("config.toml"))
+            );
             gwt_skills::generate_codex_hooks(&input.worktree_root).unwrap();
             assert_eq!(
                 read_managed_browser_preflight(input).convergence,

@@ -119,7 +119,7 @@ async function requireFixture(): Promise<MonitorFixture> {
   expect(new URL(BASE).origin).toBe(new URL(servedUrl).origin);
   const stateRoot = join(checkHome, ".gwt/projects", fixture.repo_hash, "project-state");
   const monitor = JSON.parse(await readFile(join(stateRoot, "issue-monitor.json"), "utf8"));
-  const pm = JSON.parse(await readFile(join(stateRoot, "pm.json"), "utf8"));
+  const pm = JSON.parse(await readFile(join(checkHome, ".gwt/machine-state/pm-settings.json"), "utf8"));
   expect(monitor.enabled).toBe(false);
   expect(pm.settings.auto_start).toBe(false);
   return fixture;

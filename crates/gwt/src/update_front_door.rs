@@ -427,6 +427,7 @@ impl UpdateApplyOps for RealUpdateApplyOps {
     ) -> Result<(), String> {
         self.mgr
             .spawn_internal_apply_update(helper_exe, old_pid, current_exe, payload, args_file)
+            .map(|_| ())
     }
 
     fn spawn_internal_run_installer(
@@ -438,14 +439,16 @@ impl UpdateApplyOps for RealUpdateApplyOps {
         kind: gwt_core::update::InstallerKind,
         args_file: &Path,
     ) -> Result<(), String> {
-        self.mgr.spawn_internal_run_installer(
-            helper_exe,
-            old_pid,
-            current_exe,
-            installer,
-            kind,
-            args_file,
-        )
+        self.mgr
+            .spawn_internal_run_installer(
+                helper_exe,
+                old_pid,
+                current_exe,
+                installer,
+                kind,
+                args_file,
+            )
+            .map(|_| ())
     }
 }
 
@@ -488,16 +491,17 @@ impl PreparedUpdate {
 pub fn prepare_update_payload(
     state: gwt_core::update::UpdateState,
 ) -> Result<PreparedUpdate, String> {
-    prepare_update_payload_with_progress(state, &mut |_, _| {})
+    prepare_update_payload_cancellable(state, &mut |_, _| {}, None)
 }
 
 /// SPEC-2041 Phase 19 (FR-054): like [`prepare_update_payload`] but routes
 /// download chunk progress to `progress`. The closure must be cheap because
-/// it fires once per 64 KiB of payload; callers that broadcast progress over
+/// it fires once per chunk; callers that broadcast progress over
 /// WebSocket should throttle inside the closure (e.g. by `Instant::elapsed`).
-pub fn prepare_update_payload_with_progress(
+pub fn prepare_update_payload_cancellable(
     state: gwt_core::update::UpdateState,
     progress: &mut dyn FnMut(u64, Option<u64>),
+    cancelled: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<PreparedUpdate, String> {
     let (latest, asset_url) = match state {
         gwt_core::update::UpdateState::Available {
@@ -517,7 +521,7 @@ pub fn prepare_update_payload_with_progress(
     };
     let mgr = gwt_core::update::UpdateManager::new();
     let payload = mgr
-        .prepare_update_with_progress(&latest, &asset_url, progress)
+        .prepare_update_cancellable(&latest, &asset_url, progress, cancelled)
         .map_err(|err| format!("Failed to prepare update payload: {err}"))?;
     Ok(PreparedUpdate {
         latest,
@@ -542,6 +546,7 @@ pub fn prepare_and_persist_pending_update(
         downloaded_at: UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: false,
+        target_exe: std::env::current_exe().ok(),
     };
     gwt_core::update::persist_pending_update_manifest(&manifest)?;
     Ok(manifest)
@@ -673,6 +678,9 @@ fn stage_graceful_update_apply_with_ops<T>(
         let _lock = gwt_core::update::pending_update_manifest_lock(
             &gwt_core::update::pending_update_dir(),
         )?;
+        if gwt_core::update::load_update_resume_marker().is_some() {
+            return Err("An update is already awaiting restart.".to_string());
+        }
         if respect_defer {
             let current = gwt_core::update::load_pending_update_manifest().ok_or_else(|| {
                 "Pending update with a valid payload is no longer staged.".to_string()
@@ -728,6 +736,7 @@ fn stage_graceful_update_apply_with_ops<T>(
                 attempt: marker.attempt,
                 recorded_at: UtcTimestamp::now().to_rfc3339(),
                 message: Some(err.clone()),
+                notify_on_gui_startup: false,
             };
             if let Err(error) = gwt_core::update::persist_update_apply_result(&result) {
                 gwt_core::update::log_update_event(
@@ -822,6 +831,7 @@ fn apply_pending_manifest_and_exit(
         restart_args: current_restart_args(),
         projects: Vec::new(),
         attempt: 1,
+        helper_pid: None,
     };
     stage_graceful_update_apply(manifest, &marker, true, || {
         retirement.retire(|| {}, || false)
@@ -843,17 +853,50 @@ pub fn try_apply_pending_update_at_bootstrap(startup_dir: &Path) -> bool {
         Some(m) => m,
         None => return false,
     };
-    let current_version = env!("CARGO_PKG_VERSION");
-    if !should_apply_pending_at_bootstrap(&manifest.version, current_version) {
+    // Issue #8213 (FR-RC3): the payload belongs to the executable that staged
+    // it. Launching another executable (a checkout or measurement build)
+    // starts that executable as it is and leaves the payload for its owner.
+    let target = std::env::current_exe()
+        .map_or(gwt_core::update::PendingUpdateTarget::Unrecorded, |exe| {
+            manifest.target_for(&exe)
+        });
+    if target == gwt_core::update::PendingUpdateTarget::AnotherExecutable {
+        gwt_core::update::log_update_event(
+            "pending_for_another_executable",
+            &[("level", "info"), ("version", &manifest.version)],
+        );
+        return false;
+    }
+    // Issue #3807 (AC-1): compare against the installed bundle, not only the
+    // compiled version of this process.
+    let current_version = gwt_core::update::effective_current_version();
+    if !should_apply_pending_at_bootstrap(&manifest.version, &current_version) {
         // The pending payload is for our current (or older) version. Drop it
         // unless the operator explicitly deferred it. Preserve that existing
         // hold even for a stale version, and preserve concurrent replacements.
-        if !manifest.auto_apply_deferred {
-            let _ = gwt_core::update::clear_pending_update_manifest_if_unchanged_in(
-                &gwt_core::update::pending_update_dir(),
-                &manifest,
+        if !manifest.auto_apply_deferred
+            && matches!(
+                gwt_core::update::clear_pending_update_manifest_if_unchanged_in(
+                    &gwt_core::update::pending_update_dir(),
+                    &manifest,
+                ),
+                Ok(true)
+            )
+        {
+            // Issue #3807 (AC-4): a stale discard is expected, not a failure.
+            gwt_core::update::log_update_event(
+                "stale_pending_discarded",
+                &[
+                    ("level", "info"),
+                    ("version", &manifest.version),
+                    ("current_version", &current_version),
+                ],
             );
         }
+        return false;
+    }
+    if target != gwt_core::update::PendingUpdateTarget::ThisExecutable {
+        // No recorded target: keep it staged for an explicit apply.
         return false;
     }
     let requires_elevation = std::env::current_exe().map_or(true, |exe| {
@@ -1145,6 +1188,7 @@ mod poll_state_tests {
                 downloaded_at: "2026-05-10T12:00:00Z".to_string(),
                 origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
                 auto_apply_deferred: false,
+                target_exe: None,
             }
         }
     }
@@ -1306,6 +1350,46 @@ mod poll_state_tests {
         );
     }
 
+    /// Issue #8213 AC-5 (FR-RC3 / AC-120): a launch of an executable other
+    /// than the one the payload was staged for starts as it is. It neither
+    /// applies nor discards the payload. The staged version equals the
+    /// running one so a regression takes the discard branch instead of
+    /// spawning a helper and exiting the test process.
+    #[test]
+    fn issue_8213_bootstrap_leaves_a_payload_staged_for_another_executable() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let payload = home.path().join("prepared-binary");
+        std::fs::write(&payload, "prepared payload").unwrap();
+        let installed = home.path().join("installed").join("gwt");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, "installed gwt").unwrap();
+        let manifest = gwt_core::update::PendingUpdateManifest {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            asset_url: "https://example.invalid/update".to_string(),
+            payload: gwt_core::update::PreparedPayload::PortableBinary {
+                path: payload.clone(),
+            },
+            downloaded_at: "2026-12-10T00:00:00Z".to_string(),
+            origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
+            auto_apply_deferred: false,
+            target_exe: Some(installed),
+        };
+        gwt_core::update::persist_pending_update_manifest(&manifest).unwrap();
+        let before = std::fs::read(gwt_core::update::pending_update_manifest_path()).unwrap();
+
+        assert!(!super::try_apply_pending_update_at_bootstrap(home.path()));
+
+        assert_eq!(
+            std::fs::read(gwt_core::update::pending_update_manifest_path()).unwrap(),
+            before
+        );
+        assert_eq!(
+            std::fs::read_to_string(payload).unwrap(),
+            "prepared payload"
+        );
+    }
+
     #[test]
     fn bootstrap_clears_stale_manifest_in_tempdir() {
         // Stage a stale manifest pointing at a real on-disk payload so
@@ -1325,6 +1409,7 @@ mod poll_state_tests {
             downloaded_at: "2026-05-10T12:00:00Z".to_string(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         gwt_core::update::persist_pending_update_manifest_in(tempdir.path(), &manifest)
             .expect("persist");
@@ -1356,6 +1441,7 @@ mod poll_state_tests {
             downloaded_at: "2026-09-07T00:00:00Z".to_string(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         gwt_core::update::persist_pending_update_manifest(&manifest).expect("persist manifest");
         manifest
@@ -1372,6 +1458,7 @@ mod poll_state_tests {
                 update_drain: false,
             }],
             attempt: 1,
+            helper_pid: None,
         }
     }
 
@@ -1683,6 +1770,76 @@ mod poll_state_tests {
             gwt_core::update::load_pending_update_manifest().is_none(),
             "the pending manifest is consumed after the helper is spawned"
         );
+    }
+
+    #[test]
+    fn issue_3807_stale_pending_manifest_is_discarded_with_an_info_record() {
+        let home = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut manifest = staged_manifest_in(home.path());
+        manifest.version = "0.0.1".to_string();
+        gwt_core::update::persist_pending_update_manifest(&manifest).unwrap();
+
+        assert!(!super::try_apply_pending_update_at_bootstrap(home.path()));
+
+        assert!(gwt_core::update::load_pending_update_manifest().is_none());
+        let log = std::fs::read_to_string(gwt_core::update::update_log_path()).unwrap();
+        let entry: serde_json::Value = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|entry| entry["stage"] == "stale_pending_discarded")
+            .expect("stale pending discard is recorded");
+        assert_eq!(entry["level"], "info");
+        assert_eq!(entry["version"], "0.0.1");
+    }
+
+    #[test]
+    fn graceful_installer_apply_settles_against_the_restarted_version() {
+        use gwt_core::update::UpdateApplyOutcome;
+
+        for (observed_version, expected_outcome) in [
+            ("9.31.0", UpdateApplyOutcome::Success),
+            ("9.30.0", UpdateApplyOutcome::Failure),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            let mut manifest = staged_manifest_in(home.path());
+            let path = home.path().join("gwt.dmg");
+            std::fs::write(&path, b"installer fixture").unwrap();
+            manifest.payload = PreparedPayload::Installer {
+                path: path.clone(),
+                kind: InstallerKind::MacDmg,
+            };
+            gwt_core::update::persist_pending_update_manifest(&manifest).unwrap();
+            let mut ops = FakeUpdateApplyOps::portable(path);
+            let marker = sample_resume_marker();
+            super::stage_graceful_update_apply_with_ops(
+                &mut ops,
+                manifest,
+                &marker,
+                Path::new("/Applications/GWT.app/Contents/MacOS/gwt"),
+                Vec::new(),
+                42,
+                false,
+                true,
+                || Ok(()),
+            )
+            .unwrap();
+            assert!(ops.spawned_installer);
+            assert!(!ops.spawned_portable);
+            let settlement = gwt_core::update::settle_update_resume_marker(
+                observed_version,
+                UtcTimestamp::now(),
+            )
+            .expect("installer apply marker");
+            assert_eq!(settlement.marker, marker);
+            assert_eq!(settlement.result.outcome, expected_outcome);
+            assert_eq!(settlement.result.observed_version, observed_version);
+            assert_eq!(
+                settlement.result,
+                gwt_core::update::load_update_apply_result().unwrap()
+            );
+        }
     }
 
     #[test]

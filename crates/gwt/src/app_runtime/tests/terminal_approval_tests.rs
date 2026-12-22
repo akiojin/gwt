@@ -6,8 +6,7 @@ fn app_runtime_row_cleanup_candidate_exposes_merged_workspace_without_live_agent
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     record_legacy_workspace_work_event_for_test(&repo, {
@@ -62,8 +61,7 @@ fn app_runtime_row_cleanup_candidate_hides_grouped_live_agent_branch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     record_legacy_workspace_work_event_for_test(&repo, {
@@ -141,8 +139,7 @@ fn app_runtime_row_cleanup_candidate_hides_workspace_with_live_cwd_process() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let worktree = repo.join("work/20260616-0203");
     fs::create_dir_all(&worktree).expect("create worktree");
@@ -572,8 +569,7 @@ fn app_runtime_runtime_hook_stopped_keeps_active_agent_window_for_host_close() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let tab = sample_project_tab_with_window(
         "tab-1",
         "codex-1",
@@ -610,8 +606,7 @@ fn late_runtime_hook_stop_preserves_same_session_successor_generation() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let tab = sample_project_tab_with_window(
         "tab-1",
         "codex-1",
@@ -949,6 +944,45 @@ fn assert_pm_status_changed_case(current_claim: bool, registered_pm: bool, shoul
         )
     });
     drop(completed);
+    if should_refresh {
+        // Issue #8121: the notification also follows every PM title-activity
+        // record. Only a PM status write Active Work has not been rebuilt for
+        // requests another build.
+        let mut rebuilds_on_notification = |runtime: &mut AppRuntime| {
+            let requested = runtime.active_work_projection_requested_generation(&root);
+            owner_fixture_block_on(async {
+                before.runtime_hook(&event).await.unwrap();
+                owner.command(OwnerCommand::Health).await.unwrap();
+            });
+            relay_approval_owner_events(runtime, &id, &mut source);
+            runtime.active_work_projection_requested_generation(&root) != requested
+        };
+        assert!(
+            !rebuilds_on_notification(&mut runtime),
+            "a notification without a PM status write does not rebuild Work"
+        );
+        let status_path = gwt_core::pm_status::status_path(&root);
+        fs::create_dir_all(status_path.parent().unwrap()).unwrap();
+        fs::write(&status_path, b"{}\n").unwrap();
+        assert!(
+            rebuilds_on_notification(&mut runtime),
+            "a PM status write still rebuilds Work"
+        );
+        let requested = runtime.active_work_projection_requested_generation(&root);
+        runtime.refresh_active_work_projection_for_pm_status_file(&root);
+        assert_eq!(
+            runtime.active_work_projection_requested_generation(&root),
+            requested,
+            "the watcher's report of the same write does not rebuild again"
+        );
+        fs::write(&status_path, b"{}\n{}\n").unwrap();
+        runtime.refresh_active_work_projection_for_pm_status_file(&root);
+        assert_ne!(
+            runtime.active_work_projection_requested_generation(&root),
+            requested,
+            "a write only the watcher reported rebuilds Work"
+        );
+    }
     close_test_owner_runtime(&mut runtime, &id);
 
     assert_eq!(status_after, status_before);
@@ -2733,75 +2767,6 @@ fn log_entry_events_send_global_to_consumers_and_project_only_to_owner() {
     ));
 }
 
-// SPEC-2356 安心 Addendum (FR-042): StopAllWindows stops every running agent
-// window's runtime while keeping all windows on the canvas.
-#[test]
-fn stop_all_windows_events_stops_every_runtime_keeping_windows() {
-    let temp = tempdir().expect("tempdir");
-    let _gwt_home = ScopedGwtHome::set(temp.path());
-    let repo = temp.path().join("repo");
-    fs::create_dir_all(&repo).expect("create repo");
-    let tab = sample_project_tab(
-        "tab-1",
-        "Repo",
-        repo,
-        ProjectKind::NonRepo,
-        &[WindowPreset::Claude, WindowPreset::Codex],
-    );
-    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
-    let raw_ids: Vec<_> = runtime.tabs[0]
-        .workspace
-        .persisted()
-        .windows
-        .iter()
-        .map(|window| window.id.clone())
-        .collect();
-    for raw in &raw_ids {
-        let window_id = combined_window_id("tab-1", raw);
-        runtime.register_window("tab-1", raw);
-        insert_test_pane_runtime(&mut runtime, &window_id);
-        runtime
-            .window_pty_statuses
-            .insert(window_id.clone(), WindowProcessStatus::Running);
-    }
-    let window_id = combined_window_id("tab-1", &raw_ids[0]);
-    let owner = project_owner_fixture(&mut runtime, &window_id);
-    let before = raw_ids
-        .iter()
-        .map(|raw| owner_runtime_probe(&runtime, &combined_window_id("tab-1", raw)))
-        .collect::<Vec<_>>();
-    let context = runtime.test_context();
-    let state = runtime.project_state_mut(&context).unwrap();
-    state.project_owner_connection_id = 1;
-    state.project_owner_identity = owner.client().identity().cloned();
-    runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
-
-    runtime.stop_all_windows_events(&runtime.test_context());
-    drain_browser_owner_input(&mut runtime);
-
-    for (raw, probe) in raw_ids.iter().zip(before) {
-        let window_id = combined_window_id("tab-1", raw);
-        assert!(
-            owner_fixture_block_on(owner.probe(&probe.id, probe.incarnation)).is_err(),
-            "every agent runtime must be torn down"
-        );
-        assert!(probe.pty.tree_exit_confirmed());
-        assert!(!probe
-            .writer
-            .unwrap()
-            .current
-            .load(std::sync::atomic::Ordering::Acquire));
-        assert!(
-            runtime.tabs[0].workspace.window(raw).is_some(),
-            "StopAllWindows must keep all windows on the canvas"
-        );
-        assert_eq!(
-            runtime.window_status(&window_id),
-            Some(WindowProcessStatus::Stopped)
-        );
-    }
-}
-
 // SPEC-2356 安心 Addendum (FR-044): RestartWindow relaunches a stopped process
 // preset in place, preserving the window id and re-registering its runtime.
 #[test]
@@ -2829,7 +2794,7 @@ fn restart_window_events_relaunches_stopped_process_window_in_place() {
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
 
-    let mut events = runtime.restart_window_events(&window_id);
+    let mut events = runtime.restart_window_events("client-1", &window_id);
     events.extend(drain_owner_launch_fixtures(&mut runtime, &tasks));
 
     // Same window id, freshly-running runtime + PTY writer registered.
@@ -2929,7 +2894,7 @@ fn natural_process_exit_keeps_terminal_status_available_to_restart_guard() {
         "natural teardown must leave the stored terminal status readable"
     );
 
-    let mut events = runtime.restart_window_events(&window_id);
+    let mut events = runtime.restart_window_events("client-1", &window_id);
     events.extend(drain_owner_launch_fixtures(&mut runtime, &tasks));
 
     assert!(
@@ -2972,7 +2937,7 @@ fn restart_window_events_is_noop_when_window_already_running() {
         .insert(window_id.clone(), WindowProcessStatus::Running);
     let original_pane = Arc::as_ptr(&owner_runtime_probe(&runtime, &window_id).pane) as usize;
 
-    let events = runtime.restart_window_events(&window_id);
+    let events = runtime.restart_window_events("client-1", &window_id);
 
     assert!(events.is_empty(), "restarting a running window is a no-op");
     let after_pane = Arc::as_ptr(&owner_runtime_probe(&runtime, &window_id).pane) as usize;
@@ -2982,6 +2947,80 @@ fn restart_window_events_is_noop_when_window_already_running() {
     );
 
     runtime.stop_window_runtime(&window_id);
+}
+
+// SPEC #3340 FR-012 / AS-08: a refused Restart is never silent. Each refusal
+// reaches only the requesting client with the concrete reason, and leaves the
+// stopped window as it was.
+#[test]
+fn restart_window_events_reports_each_refusal_to_the_requesting_client() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo,
+        WindowPreset::Agent,
+        WindowProcessStatus::Stopped,
+    );
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let window_id = combined_window_id("tab-1", "agent-1");
+    runtime.register_window("tab-1", "agent-1");
+    let refusal = |runtime: &mut AppRuntime| {
+        let events = runtime.restart_window_events("client-1", &window_id);
+        assert_eq!(events.len(), 1, "one refusal per refused Restart");
+        match (&events[0].target, &events[0].event) {
+            (
+                DispatchTarget::Client(client),
+                BackendEvent::WindowCommandError {
+                    id,
+                    operation,
+                    message,
+                },
+            ) if client == "client-1" && id == &window_id && operation == "restart" => {
+                message.clone()
+            }
+            other => panic!("expected an origin-scoped restart refusal, got {other:?}"),
+        }
+    };
+
+    assert_eq!(
+        refusal(&mut runtime),
+        "This window has no saved agent session to restart."
+    );
+
+    assert!(runtime.tabs[0]
+        .workspace
+        .set_session_id("agent-1", Some("missing-session".into())));
+    assert_eq!(
+        refusal(&mut runtime),
+        "The saved agent session could not be read."
+    );
+
+    let mut session = gwt_agent::Session::new(
+        temp.path().join("removed-worktree"),
+        "feature/demo",
+        gwt_agent::AgentId::Codex,
+    );
+    session.id = "session-1".into();
+    session
+        .save(&runtime.sessions_dir)
+        .expect("save the stopped Session");
+    assert!(runtime.tabs[0]
+        .workspace
+        .set_session_id("agent-1", Some("session-1".into())));
+    assert_eq!(
+        refusal(&mut runtime),
+        "The agent worktree no longer exists."
+    );
+
+    assert_eq!(
+        runtime.window_status(&window_id),
+        Some(WindowProcessStatus::Stopped)
+    );
+    assert!(runtime.pending_auto_resume_sources.is_empty());
 }
 
 #[test]
@@ -3082,8 +3121,7 @@ fn a_settled_screen_refusal_holds_even_while_usage_reads_healthy() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (mut runtime, window_id) = quota_live_runtime(temp.path(), "codex");
     runtime.set_provider_usage_accounts(vec![codex_usage_account(26.0, false)]);
 

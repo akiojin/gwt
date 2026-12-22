@@ -47,6 +47,39 @@ fn windows_cold_restart_restores_operational_binaries_after_cargo_tests() {
     );
 }
 
+/// Issue #5170: each theme of the shared machine slot check spends most of its
+/// time waiting on the Monitor's own retry, in a fixture with its own HOME and
+/// ports. The two themes therefore run side by side; the cold restart check,
+/// which measures startup itself, stays serial.
+#[test]
+fn windows_shared_slot_check_runs_both_themes_side_by_side() {
+    let document = workflow("test.yml");
+    let steps = document["jobs"]["test-windows-agent-launch-e2e"]["steps"]
+        .as_sequence()
+        .unwrap();
+    let step = |name: &str| steps.iter().find(|step| step["name"] == name).unwrap();
+    let shared = step("Verify shared machine slot return across two projects in both themes");
+    assert!(shared["if"].is_null());
+    assert!(shared["continue-on-error"].is_null());
+    assert_eq!(shared["env"]["GWT_PLAYWRIGHT_QUEUE_LAUNCH"], "1");
+    let run = shared["run"].as_str().unwrap();
+    for argument in [
+        "issue-queue-launch-live.spec.ts",
+        "--grep 'Issue #7451 shared HOME returns one machine slot'",
+        "--project=chromium-dark --project=chromium-light --workers=2 --retries=0 --headed --trace=on",
+        "headed_e2e_reporter.cjs",
+        "chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: \"passed\"",
+    ] {
+        assert!(run.contains(argument), "missing {argument}");
+    }
+    let cold = step("Verify Windows Works cold restart in both themes")["run"]
+        .as_str()
+        .unwrap();
+    assert!(cold.contains(
+        "--project=chromium-dark --project=chromium-light --workers=1 --retries=0 --headed --trace=on"
+    ));
+}
+
 #[test]
 fn exact_head_home_guards_skip_unavailable_pre_feature_helpers() {
     for (file, jobs) in [
@@ -103,8 +136,15 @@ fn pr_coverage_and_lint_run_independently_under_stable_check_names() {
         .get("continue-on-error")
         .is_none());
     assert_eq!(coverage["jobs"]["rust-coverage"]["name"], "Rust Coverage");
-    assert_eq!(coverage["jobs"]["rust-coverage"]["needs"], "coverage-shard");
-    assert_eq!(coverage["jobs"]["rust-coverage"]["if"], "${{ always() }}");
+    // Issue #5170: a specs-only change is the one case that skips it.
+    assert_eq!(
+        coverage["jobs"]["rust-coverage"]["needs"],
+        serde_yaml::from_str::<Value>("[coverage-shard, specs-only]").unwrap()
+    );
+    assert_eq!(
+        coverage["jobs"]["rust-coverage"]["if"],
+        "${{ always() && needs.specs-only.outputs.specs_only != 'true' }}"
+    );
     assert!(coverage["jobs"]["rust-coverage"]
         .get("continue-on-error")
         .is_none());
@@ -139,7 +179,7 @@ fn coverage_measures_the_requested_source_without_cancelling_its_caller() {
         .iter()
         .any(|s| s["run"].as_str() == Some("test \"$COVERAGE_SHARDS_RESULT\" = success")));
     assert!(steps.iter().any(|s| s["run"].as_str()
-        == Some("python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 6")));
+        == Some("python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 2")));
     let checkout = steps
         .iter()
         .find(|s| {
@@ -283,7 +323,7 @@ fn coverage_caches_instrumented_builds_and_runs_the_full_inventory_with_nextest(
     assert_eq!(shard["strategy"]["fail-fast"], false);
     assert_eq!(
         shard["strategy"]["matrix"]["shard"],
-        serde_yaml::from_str::<Value>("[1, 2, 3, 4, 5, 6]").unwrap()
+        serde_yaml::from_str::<Value>("[1, 2]").unwrap()
     );
     assert_eq!(coverage["env"]["CARGO_PROFILE_DEV_DEBUG"], "0");
     assert_eq!(coverage["env"]["CARGO_PROFILE_TEST_DEBUG"], "0");
@@ -369,7 +409,7 @@ fn coverage_caches_instrumented_builds_and_runs_the_full_inventory_with_nextest(
         concat!(
             "GWT_COVERAGE_REVISION=\"$(git rev-parse HEAD)\"\n",
             "export GWT_COVERAGE_REVISION\n",
-            "node scripts/coverage-summary.mjs --nextest --partition slice:${{ matrix.shard }}/6 --export-dir target/coverage-export -- --workspace --all-features\n"
+            "node scripts/coverage-summary.mjs --nextest --partition slice:${{ matrix.shard }}/2 --export-dir target/coverage-export -- --workspace --all-features\n"
         )
     );
     assert_eq!(summary["env"]["LLVM_PROFILE_FILE_NAME"], "gwt-%8m.profraw");
@@ -404,11 +444,20 @@ fn unused_dependency_check_blocks_the_required_lint_job() {
         .iter()
         .find(|step| step["run"].as_str() == Some("cargo machete --with-metadata crates"))
         .expect("check unused dependencies with Cargo metadata");
-    for entry in [job, install, check] {
-        assert!(
-            entry.get("if").is_none(),
-            "the dependency gate must always run"
+    assert!(
+        job.get("if").is_none(),
+        "the required lint job must always run"
+    );
+    // Issue #5170: a change whose files are all spec Markdown cannot change a
+    // dependency, so that exact decision is the one condition allowed.
+    for step in [install, check] {
+        assert_eq!(
+            step["if"].as_str(),
+            Some("${{ steps.specs.outputs.specs_only != 'true' }}"),
+            "the dependency gate must run for every change but a specs-only one"
         );
+    }
+    for entry in [job, install, check] {
         assert!(
             entry.get("continue-on-error").is_none(),
             "unused dependencies must fail the required lint job"

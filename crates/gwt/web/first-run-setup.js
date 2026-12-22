@@ -12,8 +12,7 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 // Two gates, both enforced again by the backend:
 // - Tools: without a registered tool the setup does not go further, and the
 //   screen says why.
-// - Project Manager: one row chooses who it is — an agent already in the
-//   ledger or a new agent — and nothing goes further until one is chosen.
+// - Project Manager: a dedicated member is created before the first project.
 
 const SETUP_STEPS = Object.freeze(["welcome", "tools", "pm", "project", "done"]);
 // Steps Settings links to (design item 203).
@@ -24,8 +23,6 @@ export const SETUP_REVIEW_STEPS = Object.freeze([
   { step: "project", label: "Open a project" },
 ]);
 export const firstRunSetupUrlPath = step => `/?view=setup&step=${step}`;
-
-const NEW_AGENT = "new";
 
 const COPY = {
   heading: "First-run setup",
@@ -39,7 +36,7 @@ const COPY = {
     group: "What you will set up",
     rows: [
       { title: "A tool (required)", detail: "At least one agent tool is registered, so agents can run on this machine." },
-      { title: "The Project Manager (required)", detail: "You choose the agent who serves as Project Manager." },
+      { title: "The Project Manager (required)", detail: "Name the dedicated Project Manager for this machine." },
       { title: "A project (optional)", detail: "Open your first project now, or any time later." },
     ],
     next: "Start — Tools",
@@ -56,18 +53,16 @@ const COPY = {
     blocked: "Next is unavailable because no tool is registered on this machine.",
   },
   pm: {
-    title: "Choose the Project Manager",
-    lead: "One agent serves as Project Manager. You can reassign it later in the agent ledger.",
+    title: "Project Manager",
+    lead: "One dedicated Project Manager serves every project on this machine.",
     row: "Project Manager",
-    rowDetail: "Choose an agent already in the ledger, or a new agent.",
-    newAgent: "A new agent",
+    rowDetail: "Enter a name for the Project Manager.",
     name: "Name of the new agent",
     namePlaceholder: "Name",
     next: "Next — Project",
     saving: "Saving…",
-    needChoice: "Next becomes available once a Project Manager is chosen.",
     needName: "Next becomes available once the new agent has a name.",
-    joins: "A new agent joins the ledger when the Project Manager first starts in a project.",
+    joins: "Setup also creates four team members for implementation, bug fixing, design and verification.",
   },
   project: {
     title: "Open a project",
@@ -91,8 +86,7 @@ const COPY = {
 
 const EMPTY_STATE = Object.freeze({
   step: "welcome", loaded: false, connected: false, view: null, error: "",
-  // The choice on the Project Manager row: a member id, NEW_AGENT, or "".
-  choice: "", name: "", touched: false, saving: false,
+  name: "", pending: null,
 });
 
 function installedTools(state) {
@@ -110,30 +104,24 @@ function reachable(state, step) {
   return step;
 }
 
-// What the backend's snapshot changes. The row keeps what the person chose on
-// this screen; before that it shows the saved designation.
+// Retain the draft name until a save succeeds.
 function withSnapshot(state, view) {
-  const saved = state.saving && Boolean(view.pm);
-  const next = { ...state, loaded: true, view, error: "", saving: false, touched: state.touched && !saved };
+  const saved = state.pending === "save" && Boolean(view.pm);
+  const next = { ...state, loaded: true, view, error: "", pending: null, name: saved ? "" : state.name };
   // A saved Project Manager opens the step after it.
   next.step = reachable(next, saved && state.step === "pm" ? "project" : state.step);
-  if (next.touched) return next;
-  const members = view.members || [];
-  if (view.pm?.member_id) return { ...next, choice: view.pm.member_id, name: "" };
-  if (view.pm) return { ...next, choice: NEW_AGENT, name: view.pm.name };
-  // With nobody in the ledger the only possible Project Manager is a new agent.
-  return { ...next, choice: members.length ? "" : NEW_AGENT, name: "" };
+  return next;
 }
 
 // The model the React surface renders, derived from the setup state.
 function firstRunSetupView(state) {
   const tools = state.view?.tools || [];
-  const members = state.view?.members || [];
   const toolRegistered = installedTools(state).length > 0;
   const reached = state.step;
   const index = SETUP_STEPS.indexOf(reached);
   const name = state.name.trim();
-  const chosen = state.choice === NEW_AGENT ? Boolean(name) : Boolean(state.choice);
+  const pm = state.view?.pm;
+  const chosen = Boolean(pm || name);
   return {
     heading: COPY.heading,
     lead: COPY.lead,
@@ -158,18 +146,14 @@ function firstRunSetupView(state) {
     },
     pm: {
       ...COPY.pm,
-      options: [
-        ...members.map(member => ({ value: member.member_id, label: member.name })),
-        { value: NEW_AGENT, label: COPY.pm.newAgent },
-      ],
-      choice: state.choice,
-      naming: state.choice === NEW_AGENT,
+      rowDetail: pm?.name || COPY.pm.rowDetail,
+      naming: !pm,
       nameValue: state.name,
       nameMax: state.view?.name_max_chars || 40,
-      note: state.choice === NEW_AGENT ? COPY.pm.joins : "",
-      canSave: chosen && !state.saving && state.connected,
-      next: state.saving ? COPY.pm.saving : COPY.pm.next,
-      reason: chosen ? "" : state.choice === NEW_AGENT ? COPY.pm.needName : COPY.pm.needChoice,
+      note: !pm && !state.view?.members?.length ? COPY.pm.joins : "",
+      canSave: chosen && !state.pending && state.connected,
+      next: state.pending === "save" ? COPY.pm.saving : COPY.pm.next,
+      reason: chosen ? "" : COPY.pm.needName,
     },
     project: COPY.project,
     done: {
@@ -192,8 +176,12 @@ export function createFirstRunSetup({ document, send, onOpenFolder, onClone, onH
     if (needed !== null) onRequired(needed);
   });
   const set = patch => state.update(current => ({ ...current, ...patch }));
-  // `refresh` has the backend detect the installed tools again.
-  const request = (refresh = false) => send(refresh ? { kind: "get_first_run_setup", refresh: true } : { kind: "get_first_run_setup" });
+  // Reads and saves share one reply type. Keep only one request outstanding
+  // per Hub connection so a late tool refresh can never complete a save.
+  const request = (refresh = false) => {
+    if (state.read().pending) return;
+    if (send({ kind: "get_first_run_setup", ...(refresh && { refresh }) }) !== "unavailable") set({ pending: "read" });
+  };
   const goTo = step => {
     if (SETUP_STEPS.includes(step)) state.update(current => ({ ...current, step: reachable(current, step), error: "" }));
   };
@@ -204,16 +192,14 @@ export function createFirstRunSetup({ document, send, onOpenFolder, onClone, onH
     actions: {
       goTo,
       retry: () => request(true),
-      choose: choice => set({ choice, touched: true, error: "" }),
-      rename: name => set({ name, touched: true, error: "" }),
+      rename: name => set({ name, error: "" }),
       save: () => {
         const current = state.read();
         if (!model.read().pm.canSave) return;
-        const message = current.choice === NEW_AGENT
-          ? { kind: "save_first_run_setup", pm_name: current.name.trim() }
-          : { kind: "save_first_run_setup", pm_member_id: current.choice };
+        if (current.view.pm) return goTo("project");
+        const message = { kind: "save_first_run_setup", pm_name: current.name.trim() };
         if (send(message) === "unavailable") return;
-        set({ saving: true, error: "" });
+        set({ pending: "save", error: "" });
       },
       openFolder: () => onOpenFolder(),
       clone: () => onClone(),
@@ -228,17 +214,17 @@ export function createFirstRunSetup({ document, send, onOpenFolder, onClone, onH
 
   // A save in flight has no answer coming; the next snapshot tells.
   function connectionLost() {
-    set({ connected: false, saving: false });
+    set({ connected: false, pending: null });
   }
 
   // Returns true when the event belonged to the setup.
   function receive(event) {
     if (event?.kind === "first_run_setup") {
-      state.update(current => withSnapshot(current, event.view || {}));
+      if (state.read().pending) state.update(current => withSnapshot(current, event.view || {}));
       return true;
     }
     if (event?.kind === "first_run_setup_error") {
-      state.update(current => ({ ...current, saving: false, error: event.message || "Setup could not be saved." }));
+      if (state.read().pending) set({ pending: null, error: event.message || "Setup could not be saved." });
       return true;
     }
     return false;

@@ -1,14 +1,41 @@
+import { WorkTerminalHeader, WorksOverview } from "../surfaces/WorksOverview.jsx";
+import { BoardToolbar } from "../surfaces/BoardToolbar.jsx";
+import { LogsWindow } from "../surfaces/LogEntries.jsx";
+import { BoardComposer } from "../surfaces/BoardComposer.jsx";
+import { BoardTimeline } from "../surfaces/BoardTimeline.jsx";
+import { PmSettingsPanel } from "../surfaces/PmSettingsPanel.jsx";
+import { UpdateModal } from "../surfaces/UpdateModal.jsx";
+export { ensureUpdateShell, setUpdateDetailVisibility, removeLegacyUpdateSurfaces } from "../hosts/update.js";
+import { ManualUpdateCheck } from "../surfaces/ManualUpdateCheck.jsx";
+import { UpdateCta } from "../surfaces/UpdateCta.jsx";
+import { ProviderUsage, UsageSettings } from "../surfaces/ProviderUsage.jsx";
+import { NotificationCenter } from "../surfaces/NotificationCenter.jsx";
+import { ToastStack } from "../surfaces/ToastStack.jsx";
+import { CustomAgentEnvEditor } from "../surfaces/CustomAgentEnvEditor.jsx";
+import { HookCenter } from "../surfaces/HookCenter.jsx";
+import { IndexSettings } from "../surfaces/IndexSettings.jsx";
+export { createFocusTrap } from "../hosts/createFocusTrap.js";
+export { renderUiContent } from "../hosts/renderUiContent.js";
+export { focusWithoutScroll, revealNotification } from "../hosts/focus.js";
+import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
+import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
+import { WorkspaceResumePicker } from "../surfaces/WorkspaceResumePicker.jsx";
+import { BranchCleanupModal } from "../surfaces/BranchCleanupModal.jsx";
+import { MigrationModal } from "../surfaces/MigrationModal.jsx";
 // React islands: mount points that let unmigrated imperative surfaces host a
 // React surface during the staged migration (SPEC #6943 FR-004).
 import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-export { createIslandContainer, createDetachedIslandContainer } from "../hosts/island-container.js";
+export { createToastRegion, createIslandContainer, createDetachedIslandContainer, removeIslandContainer } from "../hosts/island-container.js";
 import { WorkspaceStateNotice } from "../surfaces/WorkspaceStateNotice.jsx";
-import { TaskHome } from "../surfaces/TaskHome.jsx";
-import { TaskDecisions } from "../surfaces/TaskDecisions.jsx";
-import { TaskProgress } from "../surfaces/TaskProgress.jsx";
-import { TaskLog } from "../surfaces/TaskLog.jsx";
+import { PmChat } from "../surfaces/PmChat.jsx";
+export { createPmChatHost } from "../hosts/pm-chat.js";
+import { ThemeToggle } from "../surfaces/ThemeToggle.jsx";
+import { ConnectionOverlay } from "../surfaces/ConnectionOverlay.jsx";
+import { RenderDegradationBanner } from "../surfaces/RenderDegradationBanner.jsx";
+import { HomeTasks } from "../surfaces/HomeTasks.jsx";
+import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
 import { AppFooter, AppFooterPm, AppHeader, AppHeaderNav } from "../surfaces/AppChrome.jsx";
 import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
@@ -16,13 +43,35 @@ import { HomeConversation } from "../surfaces/HomeConversation.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
 import { AgentHistoryPlans } from "../surfaces/AgentHistoryPlans.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
+import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
+import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 
 const islands = Object.freeze({
+  "update-modal": UpdateModal,
+  "manual-update-check": ManualUpdateCheck,
+  "update-cta": UpdateCta,
+  "provider-usage": ProviderUsage,
+  "usage-settings": UsageSettings,
+  "notification-center": NotificationCenter,
+  "toast-stack": ToastStack,
+  "pm-settings": PmSettingsPanel,
+  "custom-agent-env-editor": CustomAgentEnvEditor,
+  "hook-center": HookCenter,
+  "index-settings": IndexSettings,
+  "release-notes": ReleaseNotesWindow,
   "workspace-state-notice": WorkspaceStateNotice,
-  "task-home": TaskHome,
-  "task-decisions": TaskDecisions,
-  "task-progress": TaskProgress,
-  "task-log": TaskLog,
+  "logs-window": LogsWindow,
+  "works-overview": WorksOverview,
+  "work-terminal-header": WorkTerminalHeader,
+  "board-toolbar": BoardToolbar,
+  "board-composer": BoardComposer,
+  "board-timeline": BoardTimeline,
+  "pm-chat": PmChat,
+  "theme-toggle": ThemeToggle,
+  "connection-overlay": ConnectionOverlay,
+  "render-degradation-banner": RenderDegradationBanner,
+  "home-tasks": HomeTasks,
+  "tool-navigation": ToolNavigation,
   "execution-environments": ExecutionEnvironments,
   "app-header": AppHeader,
   "app-header-nav": AppHeaderNav,
@@ -34,6 +83,12 @@ const islands = Object.freeze({
   "project-themes": ProjectThemes,
   "agent-history-plans": AgentHistoryPlans,
   "first-run-setup": FirstRunSetup,
+  "project-autonomy": ProjectAutonomy,
+  "workspace-resume-picker": WorkspaceResumePicker,
+  "branch-cleanup-modal": BranchCleanupModal,
+  "project-clone-modal": ProjectCloneModal,
+  "migration-modal": MigrationModal,
+  "close-project-modal": CloseProjectModal,
 });
 
 export function mountIsland(name, container, props) {

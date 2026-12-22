@@ -1,6 +1,13 @@
 use super::*;
 
 fn completed_pm_request_task_fixture(repo: &Path) -> gwt_core::pm_request_tasks::TaskStore {
+    pm_request_task_fixture(repo, false)
+}
+
+fn pm_request_task_fixture(
+    repo: &Path,
+    capture_only: bool,
+) -> gwt_core::pm_request_tasks::TaskStore {
     use gwt_core::pm_request_tasks::{
         Action, Actor, ActorKind, IntakeSource, Request, TaskDraft, TaskStore,
     };
@@ -68,7 +75,10 @@ fn completed_pm_request_task_fixture(repo: &Path) -> gwt_core::pm_request_tasks:
                     action,
                 },
             )
-            .expect("seed completed request task");
+            .expect("seed request task");
+        if capture_only {
+            break;
+        }
     }
     store
 }
@@ -830,8 +840,6 @@ fn pm_process_refresh_replaces_prior_fresh_when_git_root_inspection_fails() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("not-a-git-repository");
     fs::create_dir_all(&repo).expect("non-Git project directory");
@@ -882,8 +890,7 @@ fn pm_ensure_fresh_spawn_rejects_symlinked_scratch_dir() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -972,8 +979,7 @@ fn pm_ensure_fresh_spawn_rejects_symlinked_project_state_dir() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -1026,7 +1032,7 @@ fn pm_ensure_fresh_spawn_rejects_symlinked_project_state_dir() {
 /// auto-start is opted out. `auto_start` governs the automatic ensure on
 /// project open (FR-002); it is not a lock on the user's own actions, and
 /// treating it as one leaves the launcher and the Restart button silently
-/// dead with no way back short of editing pm.json by hand.
+/// dead with no way back short of editing agents.json by hand.
 #[test]
 fn explicit_pm_actions_start_the_pm_even_when_auto_start_is_opted_out() {
     let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
@@ -1034,8 +1040,7 @@ fn explicit_pm_actions_start_the_pm_even_when_auto_start_is_opted_out() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -1115,8 +1120,7 @@ fn pm_process_launch_isolates_discovery_and_keeps_project_data_readable() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let fake_codex = write_fake_codex(temp.path());
     let _path = prepend_tool_parent_to_path(&fake_codex);
@@ -1385,8 +1389,7 @@ fn set_pm_launch_profile_accepts_grok_and_persists_model_and_reasoning() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -1448,8 +1451,7 @@ fn pm_status_projects_configured_and_running_agent_model_and_reasoning() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab_with_window_at(
@@ -1605,8 +1607,7 @@ fn pm_ensure_resumes_stale_registration_conversation() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -1654,7 +1655,7 @@ fn pm_ensure_resumes_stale_registration_conversation() {
 /// call, immediately after `spawn_restored_agent_session` returned. Once that
 /// resume waits on an off-loop worktree preparation there is no pane to mark at
 /// that moment, so the marking has to travel with the continuation — otherwise
-/// launch completion never rewrites `pm.json` and it keeps naming the dead
+/// launch completion never rewrites `agents.json` and it keeps naming the dead
 /// session.
 #[test]
 fn pm_ensure_resume_inside_the_pm_worktree_still_tracks_its_launch() {
@@ -1663,8 +1664,7 @@ fn pm_ensure_resume_inside_the_pm_worktree_still_tracks_its_launch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -1726,8 +1726,7 @@ fn pm_bootstrap_ensures_pm_for_open_git_tabs() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -1780,8 +1779,7 @@ fn pm_bootstrap_respects_opt_out() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -1816,8 +1814,7 @@ fn pm_open_project_skips_migration_pending_repo() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let project = temp.path().join("project");
     fs::create_dir_all(&project).expect("project dir");
     init_repo(&project);
@@ -1853,8 +1850,6 @@ fn pm_close_window_deregisters_pm() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, window_id) = pm_wake_fixture(&temp);
     // Replace the wake-only fixture's known registration with an actual owner
@@ -2049,6 +2044,7 @@ fn concurrent_pm_close_completions_keep_counted_fence_and_successor_cache() {
         .pm_sessions
         .insert(repo.clone(), "pm-successor".to_string());
     let stale_status = BackendEvent::IssueMonitorToast {
+        host_notice: false,
         notification_transition: None,
         notification_transition_id: None,
         level: "error".to_string(),
@@ -2111,8 +2107,7 @@ fn non_pm_pane_close_does_not_count_the_pm_close_fence() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -2177,8 +2172,7 @@ fn pm_pane_close_counts_the_pm_close_fence() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -2259,8 +2253,6 @@ fn pm_crash_records_backoff_and_respawns() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2412,8 +2404,6 @@ fn pm_crash_with_unreadable_registration_preserves_durable_state() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2530,8 +2520,6 @@ fn pm_close_reaps_clean_and_migrated_legacy_scratch_but_keeps_unknown_files() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2610,8 +2598,6 @@ fn pm_close_records_scratch_migration_failure_and_preserves_files() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2672,8 +2658,6 @@ fn pm_close_reaps_worktree_with_only_generated_hook_config() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2705,8 +2689,6 @@ fn pm_close_keeps_generated_hook_config_with_user_content() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2758,8 +2740,7 @@ fn workspace_view_marks_only_the_registered_pm_window() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -2854,7 +2835,7 @@ fn workspace_view_marks_only_the_registered_pm_window() {
     );
 
     let native_home = temp.path().join("claude-home");
-    let _claude_home = ScopedEnvVar::set("CLAUDE_CONFIG_DIR", &native_home);
+    let _claude_home = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &native_home);
     let native_dir = native_home.join("projects/project");
     fs::create_dir_all(&native_dir).expect("native transcript directory");
     fs::write(
@@ -2959,8 +2940,7 @@ fn workspace_view_carries_the_runtime_start_time_for_live_agent_windows() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3051,8 +3031,7 @@ fn open_pm_agent_event_routes_to_the_active_tab_ensure() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -3094,8 +3073,7 @@ fn set_pm_auto_start_and_pause_resume_preserve_live_pm_and_monitor() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab_with_window_at(
@@ -3224,8 +3202,7 @@ fn set_pm_loop_interval_rejects_below_floor_without_mutation_or_status() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab_with_window_at(
@@ -3260,7 +3237,7 @@ fn set_pm_loop_interval_rejects_below_floor_without_mutation_or_status() {
         assert_eq!(
             fs::read(&prefs_path).expect("read rejected prefs"),
             before,
-            "a rejected backend value must leave pm.json byte-identical"
+            "a rejected backend value must leave agents.json byte-identical"
         );
         assert!(
             events
@@ -3281,8 +3258,7 @@ fn set_pm_loop_interval_accepts_minimum_and_preserves_live_pm() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab_with_window_at(
@@ -3403,7 +3379,11 @@ fn set_pm_loop_interval_accepts_minimum_and_preserves_live_pm() {
     assert!(
         state_files.iter().all(|name| matches!(
             name.as_str(),
-            "pm.json" | "pm.lock" | "project-window-runtime.json" | "project-window-runtime.lock"
+            "agents.json"
+                | "agents.lock"
+                | "pm.lock"
+                | "project-window-runtime.json"
+                | "project-window-runtime.lock"
         )),
         "the shared durable prefs writer must clean up scratch files: {state_files:?}"
     );
@@ -3420,8 +3400,7 @@ fn set_pm_launch_profile_rejects_an_unsupported_agent() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab_with_window_at(
@@ -3531,8 +3510,7 @@ fn a_failed_pm_launch_is_reported_as_a_restartable_pm_start_block() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab_with_window_at(
@@ -3542,7 +3520,7 @@ fn a_failed_pm_launch_is_reported_as_a_restartable_pm_start_block() {
         WindowPreset::Agent,
         WindowProcessStatus::Running,
     );
-    let (runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
     let context = runtime.project_context("tab-1").expect("project context");
 
     assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", "the launch was refused"));
@@ -3563,17 +3541,395 @@ fn a_failed_pm_launch_is_reported_as_a_restartable_pm_start_block() {
     assert!(block.required_operation.contains("Restart Project Manager"));
 }
 
+/// Issue #7664: right after an update the machine Agent capacity observation
+/// is briefly unavailable. A PM launch refused for that reason must be retried
+/// on the scheduled tick instead of leaving the project without a PM; a
+/// non-transient refusal keeps waiting for the operator.
+#[test]
+fn a_transient_capacity_refusal_retries_the_pm_on_the_scheduled_tick() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Running,
+    );
+    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").expect("project context");
+
+    assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", "the launch was refused"));
+    runtime.retry_transient_pm_launch_failures();
+    assert!(
+        runtime.pending_startup_pm_tabs.is_empty(),
+        "a non-transient refusal is not retried automatically"
+    );
+
+    for detail in [
+        "Machine Agent capacity observation is unavailable; wait for the next fresh measurement",
+        "Machine Agent census is uncertain; wait for its next observation",
+    ] {
+        runtime.pending_startup_pm_tabs.clear();
+        assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", detail));
+        assert!(
+            runtime.pending_startup_pm_tabs.is_empty(),
+            "the retry waits for the scheduled tick"
+        );
+        runtime.retry_transient_pm_launch_failures();
+        assert_eq!(runtime.pending_startup_pm_tabs, vec!["tab-1".to_string()]);
+    }
+
+    // A closed tab is not retried.
+    runtime.pending_startup_pm_tabs.clear();
+    assert!(runtime.record_pm_launch_failure(
+        &context,
+        "tab-1::pm",
+        "Machine Agent census is uncertain; wait for its next observation",
+    ));
+    runtime.tabs.clear();
+    runtime.retry_transient_pm_launch_failures();
+    assert!(runtime.pending_startup_pm_tabs.is_empty());
+}
+
+/// Issue #7696 AC-2/AC-4: after the 9.175.1 update restart the PM restore was
+/// refused for a transient capacity reason, but the failed pane stayed as an
+/// Error window and kept its `pending_pm_launches` entry. The retry read that
+/// entry as a launch still in flight and deferred itself on every tick, so the
+/// project stayed without a PM until a human touched it (27 minutes).
+#[test]
+fn issue_7696_failed_pm_launch_does_not_block_its_transient_retry() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Running,
+    );
+    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").expect("project context");
+    // Production only reports a PM launch failure for a tracked PM launch.
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .pending_pm_launches
+        .insert("tab-1::pm".into(), context.project_root.clone());
+
+    assert!(runtime.record_pm_launch_failure(
+        &context,
+        "tab-1::pm",
+        "Machine Agent capacity observation is unavailable; wait for the next fresh measurement",
+    ));
+    runtime.retry_transient_pm_launch_failures();
+
+    assert_eq!(
+        runtime.pending_startup_pm_tabs,
+        vec!["tab-1".to_string()],
+        "the failed launch is no longer in flight; the scheduled tick must retry the PM"
+    );
+}
+
+#[test]
+fn restart_pm_agent_carries_only_the_exact_conversation_into_a_new_launch() {
+    let temp = tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let worktree = temp.path().join("pm");
+    let mut source = gwt_agent::Session::new(worktree.clone(), "work", gwt_agent::AgentId::Codex);
+    source.agent_session_id = Some("old-conversation".into());
+    source.save(temp.path()).unwrap();
+    let mut profile = gwt::pm_registry::PmLaunchProfile::default_profile();
+    profile.agent_id = "codex".into();
+    let restart = Some((temp.path(), source.id.as_str()));
+    let (config, reason) = AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart);
+    assert!(reason.is_none());
+    assert!(config
+        .args
+        .windows(2)
+        .any(|pair| pair == ["resume", "old-conversation"]));
+    assert_eq!(config.session_mode, gwt_agent::SessionMode::Resume);
+    assert_eq!(
+        config.resume_session_id.as_deref(),
+        Some("old-conversation")
+    );
+    assert_eq!(
+        config.predecessor_session_id.as_deref(),
+        Some(source.id.as_str())
+    );
+    assert!(!config.env_vars.contains_key("GWT_AGENT_RESERVATION_ID"));
+
+    profile.agent_id = "claude".into();
+    let (changed, reason) = AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart);
+    assert!(reason.is_some());
+    assert_eq!(changed.session_mode, gwt_agent::SessionMode::Normal);
+    assert!(changed.resume_session_id.is_none());
+}
+
 #[test]
 fn restart_pm_agent_keeps_the_worktree_and_respawns() {
+    check_pm_restart(false, false, false, None);
+}
+
+#[test]
+fn restart_pm_agent_defaults_to_resume_and_retries_a_refusal_once() {
+    check_pm_restart(true, true, false, Some(RestartFailure::Cleaned));
+}
+
+#[test]
+fn restart_pm_agent_does_not_retry_before_cleanup() {
+    check_pm_restart(true, true, false, Some(RestartFailure::CleanupPending));
+}
+
+#[test]
+fn restart_pm_agent_announces_registered_resume_after_cleanup() {
+    check_pm_restart(true, true, false, Some(RestartFailure::Registered));
+}
+
+#[test]
+fn restart_pm_agent_explicit_new_skips_the_saved_conversation() {
+    check_pm_restart(true, true, true, None);
+}
+
+#[test]
+fn restart_pm_agent_without_native_handle_starts_a_new_conversation() {
+    check_pm_restart(true, false, false, None);
+}
+
+/// Issue #8623: the owner refused to resume the registered PM for a reason a
+/// retry cannot change (here: the saved Session lost its restore mark). The
+/// registration must not stay behind to be refused again on every automatic
+/// start; the PM takes the same path as Restart instead.
+#[test]
+fn unresumable_registered_pm_is_restarted_instead_of_retried() {
+    check_refused_automatic_pm_resume(false, true, false);
+}
+
+/// Issue #8623 (6th): the saved conversation never recorded its Claude
+/// account, so it cannot resume under any account. The restart goes straight
+/// to a new conversation instead of a resume the launch would refuse.
+#[test]
+fn registered_pm_without_a_conversation_account_restarts_in_a_new_conversation() {
+    check_refused_automatic_pm_resume(false, false, false);
+}
+
+/// A refusal the owner marks retryable keeps the registration: the next
+/// automatic start retries the same conversation.
+#[test]
+fn retryable_registered_pm_resume_refusal_keeps_the_registration() {
+    check_refused_automatic_pm_resume(true, true, false);
+}
+
+#[test]
+fn unregistered_pm_restore_returns_to_automatic_ensure() {
+    check_refused_automatic_pm_resume(false, true, true);
+}
+
+fn check_refused_automatic_pm_resume(retryable: bool, recorded_account: bool, unregistered: bool) {
     let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
+    let pm_worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    fs::create_dir_all(pm_worktree.parent().expect("parent")).expect("pm dir");
+    run_git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            pm_worktree.to_str().expect("pm worktree path"),
+        ],
+    );
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Stopped,
+    );
+    let (mut runtime, recorded_events) =
+        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let window_id = "tab-1::agent-1".to_string();
+    let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    gwt::pm_registry::try_register_pm(
+        &prefs_path,
+        pm_registration_fixture("pm-session-live", &pm_worktree),
+        |_| false,
+    )
+    .expect("seed registration");
+    let config = AppRuntime::pm_new_launch_config(&repo, &pm_worktree).unwrap();
+    let mut previous = gwt_agent::Session::new(&pm_worktree, "", config.agent_id);
+    previous.id = "pm-session-live".into();
+    previous.agent_member_id = config.env_vars.get("GWT_PM_EXPECTED_MEMBER_ID").cloned();
+    previous.agent_session_id = Some("previous-conversation".into());
+    previous.execution_account = recorded_account.then(|| resumable_claude_account(temp.path()));
+    assert!(!previous.restore_window_on_startup);
+    previous.save(&runtime.sessions_dir).unwrap();
+
+    // The automatic resume of the registered PM is in flight on this window.
+    let context = runtime.test_context();
+    runtime
+        .project_state_mut(&context)
+        .expect("project state")
+        .pending_pm_launches
+        .insert(window_id.clone(), repo.clone());
+    let generation = 7;
+    runtime
+        .window_lifecycle_generations
+        .lock()
+        .unwrap()
+        .insert(window_id.clone(), generation);
+    let client_cell: super::super::RemoteLaunchClientCell = Arc::new(Mutex::new(None));
+    let cancel_ack = Arc::new(tokio::sync::Mutex::new(
+        super::super::RemoteLaunchCancellation::acknowledged_for_test(),
+    ));
+    runtime.pending_launch_completions.insert(
+        window_id.clone(),
+        super::super::launch::PendingLaunchCompletion {
+            generation,
+            context: Some(context.clone()),
+            current: Arc::new(AtomicBool::new(true)),
+            launch_in_flight: true,
+            operation_id: "op-resume".into(),
+            owner_pane_id: "owner-resume".into(),
+            client_cell: client_cell.clone(),
+            cancel_ack: cancel_ack.clone(),
+            pm_restart_resume: false,
+            manual_request: None,
+            manual_wizard: None,
+        },
+    );
+    if unregistered {
+        gwt::pm_registry::deregister_pm(&prefs_path, "pm-session-live").unwrap();
+    }
+    let message = "The saved Session is no longer marked for restore".to_string();
+    let events =
+        runtime.handle_remote_owner_launch_complete(super::super::RemoteOwnerLaunchComplete {
+            context,
+            window_id,
+            generation,
+            owner_pane_id: "owner-resume".into(),
+            operation_id: "op-resume".into(),
+            client_cell,
+            cancel_ack,
+            restore_refusal: Some(super::super::RemoteRestoreRefusal {
+                message: message.clone(),
+                code: if unregistered {
+                    "unregistered_pm"
+                } else {
+                    "window_closed"
+                }
+                .into(),
+                remove_placeholder: false,
+                source_session_id: "pm-session-live".into(),
+                retryable,
+                canonical_rows: None,
+            }),
+            restore_feedback: Some(super::super::RestoreLaunchFeedback {
+                source: None,
+                source_session_id: "pm-session-live".into(),
+                origin: super::super::startup::RestoreOrigin::Automatic,
+                placeholder_existed: true,
+                placeholders: Vec::new(),
+            }),
+            result: Err(message),
+        });
+
+    let prefs = gwt::pm_registry::load_pm_prefs(&prefs_path).unwrap();
+    if retryable {
+        assert_eq!(
+            prefs
+                .registration
+                .map(|registration| registration.session_id),
+            Some("pm-session-live".to_string()),
+            "a retryable refusal keeps the registered conversation"
+        );
+        return;
+    }
+    assert!(
+        prefs.registration.is_none(),
+        "a refusal that cannot change must release the registration instead of keeping it for the next refusal"
+    );
+    assert!(
+        prefs.start_block.is_none(),
+        "the PM is starting again, so no start block may remain"
+    );
+    assert!(!events.is_empty(), "the restart must produce events");
+    let events = drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+    let pending: Vec<_> = runtime
+        .pending_launch_completions
+        .values()
+        .map(|pending| pending.pm_restart_resume)
+        .collect();
+    assert_eq!(
+        pending,
+        vec![recorded_account && !unregistered],
+        "a resumable conversation resumes through the Restart path; one without its account starts a new conversation"
+    );
+    assert_eq!(
+        events.iter().any(|event| matches!(&event.event,
+            BackendEvent::IssueMonitorToast { message, .. }
+                if message.contains("original conversation account") && message.contains("new conversation")
+        )),
+        !recorded_account,
+        "starting a new conversation must say why the saved one was not resumed"
+    );
+}
+
+/// The account a resumable Claude Code conversation records (Issue #8623).
+fn resumable_claude_account(home: &Path) -> gwt_agent::ExecutionAccount {
+    gwt_agent::ExecutionAccount {
+        account_id: "claude-1".into(),
+        env_key: "CLAUDE_CONFIG_DIR".into(),
+        credential_home: Some(home.join("claude-1").display().to_string()),
+        owner_identity: None,
+    }
+}
+
+enum RestartFailure {
+    Cleaned,
+    CleanupPending,
+    Registered,
+}
+
+fn check_pm_restart(
+    saved: bool,
+    native_handle: bool,
+    new_conversation: bool,
+    failure_mode: Option<RestartFailure>,
+) {
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+
+    let pending_request = failure_mode.as_ref().map(|_| {
+        let snapshot = pm_request_task_fixture(&repo, true)
+            .read()
+            .unwrap()
+            .unwrap();
+        assert!(snapshot.pending.contains("synthetic-source"));
+        snapshot
+    });
 
     let pm_worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
     fs::create_dir_all(pm_worktree.parent().expect("parent")).expect("pm dir");
@@ -3587,21 +3943,28 @@ fn restart_pm_agent_keeps_the_worktree_and_respawns() {
         ],
     );
 
-    let tab = sample_project_tab_with_window_at(
-        "tab-1",
-        "agent-1",
-        repo.clone(),
-        WindowPreset::Agent,
-        WindowProcessStatus::Running,
-    );
+    let stopped = saved && (new_conversation || !native_handle);
+    let tab = if stopped {
+        sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[])
+    } else {
+        sample_project_tab_with_window_at(
+            "tab-1",
+            "agent-1",
+            repo.clone(),
+            WindowPreset::Agent,
+            WindowProcessStatus::Running,
+        )
+    };
     let (mut runtime, recorded_events) =
         sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
     let window_id = "tab-1::agent-1".to_string();
     let mut session = sample_active_agent_session("tab-1", &window_id);
     session.session_id = "pm-session-live".to_string();
-    runtime
-        .active_agent_sessions
-        .insert(window_id.clone(), session);
+    if !stopped {
+        runtime
+            .active_agent_sessions
+            .insert(window_id.clone(), session);
+    }
     let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
     gwt::pm_registry::try_register_pm(
         &prefs_path,
@@ -3610,10 +3973,64 @@ fn restart_pm_agent_keeps_the_worktree_and_respawns() {
     )
     .expect("seed registration");
 
-    runtime.handle_frontend_event("client-1".to_string(), FrontendEvent::RestartPmAgent);
-
+    if saved {
+        let config = AppRuntime::pm_new_launch_config(&repo, &pm_worktree).unwrap();
+        let mut previous = gwt_agent::Session::new(&pm_worktree, "", config.agent_id);
+        previous.id = "pm-session-live".into();
+        previous.agent_member_id = config.env_vars.get("GWT_PM_EXPECTED_MEMBER_ID").cloned();
+        previous.agent_session_id = native_handle.then(|| "previous-conversation".into());
+        previous.execution_account = Some(resumable_claude_account(temp.path()));
+        assert!(!previous.restore_window_on_startup);
+        previous.save(&runtime.sessions_dir).unwrap();
+    }
+    if stopped {
+        assert!(runtime.live_pm_window_id("pm-session-live").is_none());
+        runtime.record_pm_launch_failure(
+            &runtime.test_context(),
+            &window_id,
+            if native_handle {
+                "The saved Session is no longer marked for restore"
+            } else {
+                "The saved Session has no native conversation handle"
+            },
+        );
+    }
+    let request = if new_conversation {
+        serde_json::json!({"kind":"restart_pm_agent", "new_conversation":true})
+    } else {
+        serde_json::json!({"kind":"restart_pm_agent"})
+    };
+    runtime.handle_frontend_event(
+        "client-1".to_string(),
+        serde_json::from_value(request).unwrap(),
+    );
+    let check_duplicate = |runtime: &mut AppRuntime| {
+        if native_handle && !new_conversation {
+            let rejected = runtime.handle_frontend_event(
+                "client-1".into(),
+                FrontendEvent::RestartPmAgent {
+                    new_conversation: true,
+                },
+            );
+            assert!(rejected.iter().any(|event| matches!((&event.target, &event.event),
+                (DispatchTarget::Client(client), BackendEvent::PmRestartRejected { message, .. })
+                    if client == "client-1" && message.contains("Restart request declined")
+            )));
+        }
+    };
+    // The first request has cleared registration. Both the queued
+    // preparation and its subsequent owner launch still own the choice.
+    check_duplicate(&mut runtime);
     let events = drain_pm_worktree_preparation(&mut runtime, &recorded_events);
-
+    check_duplicate(&mut runtime);
+    assert_eq!(
+        events.iter().any(|event| matches!(&event.event,
+            BackendEvent::IssueMonitorToast { message, .. }
+                if message.contains("could not resume") && message.contains("new conversation")
+        )),
+        !native_handle && !new_conversation,
+        "Restart must explain why the previous conversation could not be resumed"
+    );
     assert!(!events.is_empty(), "restart must produce events");
     assert!(
         pm_worktree.exists(),
@@ -3661,6 +4078,83 @@ fn restart_pm_agent_keeps_the_worktree_and_respawns() {
             .any(|outbound| matches!(outbound.event, BackendEvent::PmStatus { .. })),
         "the restart must broadcast pm_status"
     );
+    let id = crate::runtime_support::combined_window_id("tab-1", &windows[0].id);
+    let pending = &runtime.pending_launch_completions[&id];
+    assert_eq!(
+        pending.pm_restart_resume,
+        native_handle && !new_conversation
+    );
+    assert!(gwt::pm_registry::load_pm_prefs(&prefs_path)
+        .unwrap()
+        .start_block
+        .is_none());
+    if stopped {
+        assert!(
+            gwt_agent::Session::load(&runtime.sessions_dir.join("pm-session-live.toml")).is_ok()
+        );
+    }
+    if let Some(mode) = failure_mode {
+        if !matches!(mode, RestartFailure::Cleaned) {
+            gwt::pm_registry::try_register_pm(
+                &prefs_path,
+                pm_registration_fixture("pm-session-live", &pm_worktree),
+                |_| false,
+            )
+            .unwrap();
+        }
+        let mut cancellation = super::super::RemoteLaunchCancellation::acknowledged_for_test();
+        let detail = if matches!(mode, RestartFailure::CleanupPending) {
+            cancellation.acknowledgement = Some(Err("cleanup pending".into()));
+            "Machine Agent capacity observation is unavailable; exact owner cleanup remains pending: cleanup pending"
+        } else {
+            "Original account unavailable"
+        };
+        let failure = super::super::RemoteOwnerLaunchComplete {
+            context: runtime.test_context(),
+            window_id: id,
+            generation: pending.generation,
+            owner_pane_id: pending.owner_pane_id.clone(),
+            operation_id: pending.operation_id.clone(),
+            client_cell: pending.client_cell.clone(),
+            cancel_ack: std::sync::Arc::new(tokio::sync::Mutex::new(cancellation)),
+            restore_refusal: None,
+            restore_feedback: None,
+            result: Err(detail.into()),
+        };
+        let events = runtime.handle_remote_owner_launch_complete(failure);
+        if matches!(mode, RestartFailure::CleanupPending) {
+            let state = runtime.project_state(&runtime.test_context()).unwrap();
+            assert!(state.pending_pm_worktree_preparations.is_empty());
+            assert!(state.pending_pm_launches.is_empty());
+            assert!(runtime.pending_pm_launch_retry_tabs.is_empty());
+            assert!(events.iter().any(|event| matches!(
+                &event.event,
+                BackendEvent::PmStatus {
+                    start_block: Some(_),
+                    ..
+                }
+            )));
+        } else if matches!(mode, RestartFailure::Registered) {
+            assert!(events.iter().any(|event| matches!(&event.event,
+                BackendEvent::IssueMonitorToast { message, .. }
+                    if message.contains("Original account unavailable") && message.contains("Resuming the registered conversation")
+            )));
+        } else {
+            assert!(events.iter().any(|event| matches!(&event.event,
+                BackendEvent::IssueMonitorToast { message, .. }
+                    if message.contains("Original account unavailable") && message.contains("new conversation")
+            )));
+            drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+            let pending = &runtime.pending_launch_completions;
+            assert_eq!(pending.len(), 1);
+            assert!(!pending.values().next().unwrap().pm_restart_resume);
+        }
+        let before = pending_request.expect("pending request before failed restart");
+        let recovered = gwt_core::pm_request_tasks::TaskStore::for_repo(&repo)
+            .read()
+            .unwrap();
+        assert_eq!(recovered.as_ref(), Some(&before));
+    }
 }
 
 #[test]
@@ -3670,8 +4164,7 @@ fn unqualified_pm_profile_write_returns_visible_refusal_without_creating_prefs()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -3691,8 +4184,7 @@ fn unreadable_pm_status_never_fabricates_a_default_profile_or_token() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -3715,8 +4207,7 @@ fn shared_roster_watcher_broadcasts_without_mutation_and_rejects_retired_context
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -3868,8 +4359,7 @@ fn ordinary_roster_read_refreshes_pm_profile_after_unavailable_retry() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -3905,7 +4395,10 @@ fn ordinary_roster_read_refreshes_pm_profile_after_unavailable_retry() {
     assert_ne!(selected.agent_member_id, member.agent_member_id);
     let context = runtime.project_contexts()[0].clone();
     let path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
-    fs::write(&path, b"unreadable PM profile").unwrap();
+    // Leave the shared roster generation readable while the PM profile is invalid.
+    let mut project: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    project["settings"] = serde_json::json!("unreadable PM profile");
+    fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();
     for (id, available, action) in [
         (
             "unknown-read",
@@ -4344,5 +4837,245 @@ fn ordinary_roster_read_refreshes_pm_profile_after_unavailable_retry() {
     assert!(
         !runtime.project_context_is_current(&context),
         "the prepared roster dispatch guard drops this completion after project retirement"
+    );
+}
+
+#[test]
+fn pm_repair_rejects_a_request_for_another_project_before_store_access() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let before = fs::read(&path).ok();
+    for request in [
+        serde_json::json!({"kind":"get_pm_repair","project_key":"another"}),
+        serde_json::json!({"kind":"repair_pm_registration","project_key":"another","revision":"1","session_id":null}),
+    ] {
+        let events = runtime
+            .handle_frontend_event("client-1".into(), serde_json::from_value(request).unwrap());
+        assert!(events.iter().any(|out| {
+            let event = serde_json::to_value(&out.event).unwrap();
+            event["kind"] == "pm_repair" && event["saved"] == false && event["error"].is_string()
+        }));
+    }
+    assert_eq!(before, fs::read(path).ok());
+}
+
+#[test]
+fn pm_request_task_browser_update_accepts_selected_key_without_exposing_id() {
+    use sha2::{Digest, Sha256};
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path().join(".gwt"));
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let store = completed_pm_request_task_fixture(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo,
+        WindowPreset::Agent,
+        WindowProcessStatus::Stopped,
+    );
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.test_context();
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let key = format!("{:x}", Sha256::digest(b"synthetic-task"));
+    let ambiguous = pm_request_task_browser_reply(
+        &mut runtime,
+        &context,
+        &tasks,
+        &recorded,
+        "browser-a",
+        serde_json::json!({"kind":"update_pm_request_task", "id":"tab-1::agent-1", "request_id":9,
+            "task_key": key, "request": { "operation_id":"ambiguous-update", "expected_revision":3,
+                "reason":"Correct the title", "task": {"id":"synthetic-task", "title":"Wrong", "purpose":"Purpose",
+                    "completion_conditions":["Outcome"], "issue_numbers":[], "goal_ids":[], "assignee":null} }}),
+    );
+    assert_eq!(ambiguous["code"], "invalid_request");
+    assert_eq!(store.read().unwrap().unwrap().revision, 3);
+    let result = pm_request_task_browser_reply(
+        &mut runtime,
+        &context,
+        &tasks,
+        &recorded,
+        "browser-a",
+        serde_json::json!({"kind":"update_pm_request_task", "id":"tab-1::agent-1", "request_id":1,
+            "task_key": key, "request": { "operation_id":"fixture-update", "expected_revision":3,
+                "reason":"Correct the title", "task": {"id":"", "title":"Corrected", "purpose":"Exercise only the browser adapter",
+                    "completion_conditions":["Synthetic fixture outcome"], "issue_numbers":[], "goal_ids":[], "assignee":null} }}),
+    );
+    assert_eq!(result["state"], "ready");
+    assert_eq!(result["receipt"]["actor"]["kind"], "user");
+    assert_eq!(
+        store.read().unwrap().unwrap().tasks["synthetic-task"]
+            .draft
+            .title,
+        "Corrected"
+    );
+}
+
+#[test]
+fn issue_8530_restart_replies_to_stale_context_and_preserves_foreign_session() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let mut stale = runtime.test_context();
+    stale.generation += 1;
+    let refused =
+        |events: Vec<OutboundEvent>, reason: &str| {
+            let delivered = events.iter().any(|out| matches!((&out.target, &out.event),
+            (DispatchTarget::Client(client), BackendEvent::PmRestartRejected { message, .. })
+                if client == "client-1" && message.contains(reason)
+        ));
+            assert!(delivered, "missing restart refusal: {reason}");
+        };
+    let path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    let mut foreign = gwt_agent::Session::new(&worktree, "gwt/pm", gwt_agent::AgentId::ClaudeCode);
+    foreign.repo_hash = Some("aaaaaaaaaaaaaaaa".into());
+    foreign.save(&runtime.sessions_dir).unwrap();
+    let registration = pm_registration_fixture(&foreign.id, &worktree);
+    gwt::pm_registry::try_register_pm(&path, registration.clone(), |_| false).unwrap();
+    for new_conversation in [false, true] {
+        let events = runtime.handle_frontend_event(
+            "client-1".into(),
+            FrontendEvent::RestartPmAgent { new_conversation },
+        );
+        assert_eq!(
+            gwt::pm_registry::load_pm_prefs(&path)
+                .unwrap()
+                .registration
+                .as_ref(),
+            Some(&registration)
+        );
+        refused(events, "Repair PM registration");
+    }
+    // A failed read is not an empty registration and must not start a new PM.
+    fs::write(&path, b"{").unwrap();
+    refused(
+        runtime.handle_frontend_event(
+            "client-1".into(),
+            FrontendEvent::RestartPmAgent {
+                new_conversation: true,
+            },
+        ),
+        "Cannot read PM settings",
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"{");
+    refused(
+        runtime.handle_frontend_event_for_project(
+            &stale,
+            "client-1".into(),
+            FrontendEvent::RestartPmAgent {
+                new_conversation: false,
+            },
+        ),
+        "project",
+    );
+}
+
+#[test]
+fn issue_8530_automatic_restore_never_resumes_a_foreign_pm() {
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let other = temp.path().join("other/repo");
+    init_git_clone_with_origin(&other);
+    let mut session = gwt_agent::Session::new(&other, "work", gwt_agent::AgentId::ClaudeCode);
+    session.update_status(gwt_agent::AgentStatus::Stopped);
+    session.restore_window_on_startup = true;
+    session.save(&runtime.sessions_dir).unwrap();
+    let path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    gwt::pm_registry::try_register_pm(&path, pm_registration_fixture(&session.id, &other), |_| {
+        false
+    })
+    .unwrap();
+    runtime.ensure_pm_agent_for_tab("tab-1", super::super::pm::PmEnsureTrigger::Automatic);
+    assert!(runtime
+        .tab("tab-1")
+        .unwrap()
+        .workspace
+        .persisted()
+        .windows
+        .is_empty());
+    let prefs = gwt::pm_registry::load_pm_prefs(&path).unwrap();
+    assert!(prefs.start_block.unwrap().reason.contains("worktree_path"));
+    assert_eq!(prefs.registration.unwrap().session_id, session.id);
+}
+
+#[test]
+fn issue_8530_foreign_live_window_is_not_this_projects_pm() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let other = temp.path().join("other/repo");
+    init_git_clone_with_origin(&other);
+    let tabs = vec![
+        sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]),
+        sample_project_tab_with_window_at(
+            "tab-2",
+            "agent-1",
+            other,
+            WindowPreset::Agent,
+            WindowProcessStatus::Running,
+        ),
+    ];
+    let mut runtime = sample_runtime(temp.path(), tabs, Some("tab-1"));
+    let window = "tab-2::agent-1";
+    let mut active = sample_active_agent_session("tab-2", window);
+    active.session_id = "foreign-pm".into();
+    runtime.active_agent_sessions.insert(window.into(), active);
+    let path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let registration = pm_registration_fixture(
+        "foreign-pm",
+        &gwt::pm_registry::pm_worktree_path_for_repo_path(&repo),
+    );
+    gwt::pm_registry::try_register_pm(&path, registration.clone(), |_| false).unwrap();
+    let context = runtime.project_context("tab-1").unwrap();
+    assert!(runtime
+        .pm_status_read_capture(&context)
+        .unwrap()
+        .1
+        .is_none());
+    assert!(matches!(
+        runtime.pm_status_event(&context),
+        BackendEvent::PmStatus {
+            is_running: false,
+            ..
+        }
+    ));
+    runtime.restart_pm_agent_events(&context, &"client-1".into(), true);
+    assert_eq!(
+        runtime.live_pm_window_id("foreign-pm").as_deref(),
+        Some(window)
+    );
+    assert_eq!(
+        gwt::pm_registry::load_pm_prefs(&path).unwrap().registration,
+        Some(registration)
     );
 }

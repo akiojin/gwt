@@ -9,6 +9,16 @@ pub mod coordination_guidance;
 pub mod distribute;
 pub mod git_exclude;
 pub mod git_hooks;
+#[cfg(feature = "test-support")]
+pub mod hook_probe;
+
+/// Observe real hook I/O in a test process, including calls from other crates.
+#[doc(hidden)]
+#[inline]
+pub fn observe_hook_operation(_kind: &'static str, _path: &std::path::Path) {
+    #[cfg(feature = "test-support")]
+    hook_probe::record(_kind, _path);
+}
 mod guidance;
 pub mod hooks;
 pub mod inspection_guidance;
@@ -575,10 +585,6 @@ mod tests {
             })
             .collect();
         assert!(
-            dirs.contains(&"gwt-fix-issue"),
-            "missing gwt-fix-issue skill dir"
-        );
-        assert!(
             dirs.contains(&"gwt-register-issue"),
             "missing gwt-register-issue skill dir"
         );
@@ -595,18 +601,10 @@ mod tests {
             "missing gwt-execute skill dir"
         );
         assert!(
-            dirs.contains(&"gwt-build-spec"),
-            "missing gwt-build-spec skill dir"
-        );
-        assert!(
             dirs.contains(&"gwt-arch-review"),
             "missing gwt-arch-review skill dir"
         );
         assert!(dirs.contains(&"gwt-search"), "missing gwt-search skill dir");
-        assert!(
-            dirs.contains(&"gwt-memory-search"),
-            "missing gwt-memory-search skill dir"
-        );
         assert!(dirs.contains(&"gwt-agent"), "missing gwt-agent skill dir");
         assert!(
             dirs.contains(&"gwt-manage-pr"),
@@ -640,10 +638,6 @@ mod tests {
             })
             .collect();
         assert!(
-            files.contains(&"gwt-fix-issue.md"),
-            "missing gwt-fix-issue.md command"
-        );
-        assert!(
             files.contains(&"gwt-register-issue.md"),
             "missing gwt-register-issue.md command"
         );
@@ -660,20 +654,12 @@ mod tests {
             "missing gwt-execute.md command"
         );
         assert!(
-            files.contains(&"gwt-build-spec.md"),
-            "missing gwt-build-spec.md command"
-        );
-        assert!(
             files.contains(&"gwt-arch-review.md"),
             "missing gwt-arch-review.md command"
         );
         assert!(
             files.contains(&"gwt-search.md"),
             "missing gwt-search.md command"
-        );
-        assert!(
-            files.contains(&"gwt-memory-search.md"),
-            "missing gwt-memory-search.md command"
         );
         assert!(
             files.contains(&"gwt-agent.md"),
@@ -733,12 +719,24 @@ mod tests {
     fn repo_does_not_keep_unmanaged_local_search_assets() {
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
 
-        for relative in [
-            ".claude/commands/gwt-file-search.md",
-            ".claude/commands/gwt-issue-search.md",
-            ".claude/skills/gwt-file-search",
-            ".codex/skills/gwt-file-search",
+        // Issue #4741: scope-only search skills are folded into gwt-search.
+        let mut retired = vec![
+            ".claude/commands/gwt-file-search.md".to_string(),
+            ".claude/skills/gwt-file-search".to_string(),
+            ".codex/skills/gwt-file-search".to_string(),
+        ];
+        for skill in [
+            "gwt-spec-search",
+            "gwt-issue-search",
+            "gwt-project-search",
+            "gwt-memory-search",
+            "gwt-project-index",
         ] {
+            retired.push(format!(".claude/commands/{skill}.md"));
+            retired.push(format!(".claude/skills/{skill}"));
+            retired.push(format!(".codex/skills/{skill}"));
+        }
+        for relative in &retired {
             assert!(
                 std::fs::symlink_metadata(workspace_root.join(relative)).is_err(),
                 "unexpected unmanaged local asset {relative}"
@@ -752,31 +750,30 @@ mod tests {
         assert_no_gwt_hook_scripts(&workspace_root, ".codex");
     }
 
+    // Issue #4741 AC-4: gwt-search is the single search entrypoint, so its
+    // always-loaded description must name every corpus scope.
     #[test]
-    fn search_commands_route_issue_queries_through_unified_gwt_search() {
-        for command in [
-            include_str!("../../../.claude/commands/gwt-project-index.md"),
-            include_str!("../../../.claude/commands/gwt-project-search.md"),
-            include_str!("../../../.claude/commands/gwt-spec-search.md"),
+    fn gwt_search_description_names_each_search_scope() {
+        for skill in [
+            include_str!("../../../.claude/skills/gwt-search/SKILL.md"),
+            include_str!("../../../.codex/skills/gwt-search/SKILL.md"),
         ] {
-            assert!(
-                command.contains("/gwt:gwt-search {\"query\":\"...\",\"scopes\":[\"issues\"]}"),
-                "expected unified issue-search routing through JSON-scoped gwt-search"
-            );
-            assert!(
-                !command.contains("/gwt:gwt-issue-search"),
-                "unexpected legacy gwt-issue-search command reference"
-            );
+            let description = skill
+                .lines()
+                .find_map(|line| line.strip_prefix("description: "))
+                .expect("gwt-search description");
+            for scope in ["`specs`", "`issues`", "`files`", "`files_docs`", "`memory`"] {
+                assert!(
+                    description.contains(scope),
+                    "gwt-search description must name scope {scope}: {description}"
+                );
+            }
         }
     }
 
-    // SPEC #3245 FR-006 / AC-3: the registration template produces
-    // autonomous-eligible Issues by default — a mandatory `- [ ] AC-N:`
-    // checkbox structure plus the `auto-merge` label applied by default with
-    // an explicit opt-out. The `issue.create` operation itself stays neutral
-    // (labels optional, no unconditional default).
+    // Issue #8630: acceptance criteria remain mandatory, queue admission is separate.
     #[test]
-    fn registration_template_defaults_to_autonomous_eligible_issues() {
+    fn registration_template_separates_readiness_from_queue_admission() {
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
 
         for relative in [
@@ -809,12 +806,12 @@ mod tests {
                 );
             }
             assert!(
-                issue_skill.contains("\"labels\":[\"auto-merge\"]"),
-                "expected the auto-merge label applied by default at issue.create: {relative}"
+                !issue_skill.contains("\"labels\":[\"auto-merge\"]"),
+                "registration must not authorize unattended work: {relative}"
             );
             assert!(
-                issue_skill.contains("opt-out") || issue_skill.contains("opt out"),
-                "expected an explicit auto-merge opt-out path: {relative}"
+                issue_skill.contains("local launch queue"),
+                "missing queue admission guidance: {relative}"
             );
             assert!(
                 issue_skill.contains("Issues"),
@@ -864,8 +861,7 @@ mod tests {
                 "expected duplicate-search-first guidance in {relative}"
             );
             for required in [
-                "design-required tag",
-                "gwt-spec",
+                "SPEC body header",
                 "issue.spec.create",
                 "issue.spec.edit",
                 "roundtrip",
@@ -889,19 +885,6 @@ mod tests {
             );
         }
 
-        for relative in [
-            ".claude/skills/gwt-register-spec/SKILL.md",
-            ".codex/skills/gwt-register-spec/SKILL.md",
-        ] {
-            let register_spec = read_asset_contract(workspace_root.join(relative))
-                .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
-            assert!(
-                register_spec.contains("Transition alias")
-                    && register_spec.contains("gwt-register-issue"),
-                "expected gwt-register-spec to route through gwt-register-issue: {relative}"
-            );
-        }
-
         let issue_command =
             std::fs::read_to_string(workspace_root.join(".claude/commands/gwt-register-issue.md"))
                 .unwrap_or_else(|err| panic!("failed to read gwt-register-issue command: {err}"));
@@ -911,44 +894,6 @@ mod tests {
                 && issue_command.contains("SPEC"),
             "expected gwt-register-issue command to describe duplicate-search-first routing"
         );
-
-        for relative in [
-            ".claude/skills/gwt-fix-issue/SKILL.md",
-            ".codex/skills/gwt-fix-issue/SKILL.md",
-        ] {
-            let issue_skill = read_asset_contract(workspace_root.join(relative))
-                .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
-            assert!(
-                issue_skill.contains("JSON operations `issue.view` and `issue.comments`"),
-                "expected canonical issue.view/comments JSON guidance in {relative}"
-            );
-            assert!(
-                issue_skill.contains("JSON operation `issue.comment`"),
-                "expected canonical issue.comment JSON guidance in {relative}"
-            );
-            assert!(
-                issue_skill.contains("inspect_issue.py"),
-                "expected inspect_issue helper guidance in {relative}"
-            );
-            assert!(
-                issue_skill.contains("gwt-build-spec") && issue_skill.contains("gwt-discussion"),
-                "expected visible build/discussion handoff guidance in {relative}"
-            );
-            for required in ["push-only", "not completion", "gwt-manage-pr", "PR URL"] {
-                assert!(
-                    issue_skill.contains(required),
-                    "{relative} must prevent push-only false completion claims: {required}"
-                );
-            }
-            assert!(
-                issue_skill.contains("current user's language"),
-                "expected language contract in {relative}"
-            );
-            assert!(
-                !issue_skill.contains("Load `.claude/skills/gwt-issue/SKILL.md`"),
-                "unexpected retired gwt-issue dependency in {relative}"
-            );
-        }
 
         for relative in [
             ".claude/skills/gwt-execute/SKILL.md",
@@ -1027,32 +972,6 @@ mod tests {
                 && execute_command.contains(".claude/skills/gwt-execute/SKILL.md"),
             "expected gwt-execute command wrapper to load the canonical execute skill"
         );
-
-        for relative in [
-            ".claude/skills/gwt-build-spec/SKILL.md",
-            ".codex/skills/gwt-build-spec/SKILL.md",
-            ".claude/skills/gwt-fix-issue/SKILL.md",
-            ".codex/skills/gwt-fix-issue/SKILL.md",
-        ] {
-            let alias_skill = read_asset_contract(workspace_root.join(relative))
-                .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
-            assert!(
-                alias_skill.contains("Transition alias") && alias_skill.contains("gwt-execute"),
-                "expected legacy execute skill to route through gwt-execute: {relative}"
-            );
-        }
-
-        for relative in [
-            ".claude/commands/gwt-build-spec.md",
-            ".claude/commands/gwt-fix-issue.md",
-        ] {
-            let alias_command = read_asset_contract(workspace_root.join(relative))
-                .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
-            assert!(
-                alias_command.contains("/gwt:gwt-execute"),
-                "expected legacy execute command to point users at gwt-execute: {relative}"
-            );
-        }
 
         for relative in [
             ".claude/skills/gwt-discussion/SKILL.md",
@@ -1152,13 +1071,13 @@ mod tests {
                 "expected discussion skill to describe optional subagent-based objective review in {relative}"
             );
             assert!(
-                !discussion_skill.contains("gh issue list --label gwt-spec --state open"),
+                !discussion_skill.contains("gh issue list --label"),
                 "unexpected direct gh issue list guidance in {relative}"
             );
             assert!(
                 discussion_skill.contains("`gwt-plan-spec`")
                     && discussion_skill.contains("`gwt-register-issue`")
-                    && discussion_skill.contains("`gwt-build-spec`"),
+                    && discussion_skill.contains("`gwt-execute #N`"),
                 "expected discussion skill to hand off through visible task entrypoints in {relative}"
             );
             assert!(
@@ -1171,8 +1090,8 @@ mod tests {
         }
 
         for relative in [
-            ".claude/skills/gwt-issue-search/SKILL.md",
-            ".codex/skills/gwt-issue-search/SKILL.md",
+            ".claude/skills/gwt-search/SKILL.md",
+            ".codex/skills/gwt-search/SKILL.md",
         ] {
             let issue_search_skill = read_asset_contract(workspace_root.join(relative))
                 .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
@@ -1522,18 +1441,6 @@ mod tests {
             pr_command.contains("conflicting") || pr_command.contains("behind"),
             "expected gwt-manage-pr command wrapper to mention conflict/behind fix routing"
         );
-
-        for relative in [
-            ".claude/skills/gwt-fix-issue/scripts/inspect_issue.py",
-            ".codex/skills/gwt-fix-issue/scripts/inspect_issue.py",
-        ] {
-            let inspect_issue_script = read_asset_contract(workspace_root.join(relative))
-                .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
-            assert!(
-                !inspect_issue_script.contains("Fetch issue metadata via gh issue view."),
-                "unexpected direct gh issue view docstring in {relative}"
-            );
-        }
     }
 
     #[test]
@@ -1580,6 +1487,139 @@ mod tests {
             execute_mirrors.push(execute);
         }
         assert_eq!(execute_mirrors[0], execute_mirrors[1]);
+    }
+
+    /// Issue #8828 (skill-system-and-hooks AC-911, AC-916): gwt-execute
+    /// carries one behavior-preserving branch shared by all three modes, the
+    /// Codex mirror matches it, and AGENTS.md does not require RED for the
+    /// promised parts.
+    #[test]
+    fn gwt_execute_documents_behavior_preserving_branch() {
+        let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let claude =
+            read_asset_contract(workspace_root.join(".claude/skills/gwt-execute/SKILL.md"))
+                .unwrap();
+        let codex =
+            read_asset_contract(workspace_root.join(".codex/skills/gwt-execute/SKILL.md")).unwrap();
+        assert_eq!(claude, codex, "Claude and Codex gwt-execute must match");
+        assert_eq!(claude.matches("## Behavior-preserving branch").count(), 1);
+        let prose = claude.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(
+            prose
+                .matches("promised behavior through the behavior-preserving branch")
+                .count(),
+            3,
+            "each mode must route promised behavior to the shared branch"
+        );
+        for required in [
+            "What behavior does this change promise not to change?",
+            "Pass the existing tests that observe it on the pre-change version",
+            "same tests with the same expectations",
+            "keep RED → GREEN",
+            "A pass on the pre-change version is not a RED",
+            "Once the diff is settled",
+            // FR-223: the settled-diff review runs for every answer, so a
+            // "no promise" answer skips only the preservation steps.
+            "With no promise, skip steps 2 and 3 only",
+            "Step 5 is required for every answer in every mode",
+            "including when the answer was \"no promise\"",
+        ] {
+            assert!(prose.contains(required), "gwt-execute missing: {required}");
+        }
+        assert_eq!(
+            prose.matches("and always run its step 5 review").count(),
+            3,
+            "each mode must run the settled-diff review even without a promise"
+        );
+        assert!(
+            !prose.contains("skip this branch"),
+            "a \"no promise\" answer must not skip the settled-diff review"
+        );
+        let agents = std::fs::read_to_string(workspace_root.join("AGENTS.md")).unwrap();
+        assert!(
+            agents.contains("変えないと約束した振る舞いの部分は RED を求めず")
+                && agents.contains("behavior-preserving branch"),
+            "AGENTS.md must agree with gwt-execute on promised behavior"
+        );
+    }
+
+    /// #8840 / AC-920: the guidance belongs in steps 1 and 5, even when
+    /// another reference in the packaged skill mentions the same concepts.
+    #[test]
+    fn gwt_execute_documents_scoped_preliminary_research() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let modes = |host: &str| {
+            read_asset_contract(
+                root.join(host)
+                    .join("skills/gwt-execute/references/modes.md"),
+            )
+            .unwrap()
+        };
+        let claude = modes(".claude");
+        assert_eq!(claude, modes(".codex"), "gwt-execute modes.md must match");
+        let branch = claude
+            .split_once("## Behavior-preserving branch\n")
+            .expect("shared branch")
+            .1
+            .split("\n## ")
+            .next()
+            .unwrap();
+        let mut missing = Vec::new();
+        let mut check_step = |step: u8, required: &[&str]| {
+            let start = format!("\n{step}. ");
+            let end = format!("\n{}. ", step + 1);
+            let prose = branch
+                .split_once(&start)
+                .and_then(|(_, rest)| rest.split_once(&end))
+                .unwrap_or_else(|| panic!("missing boundaries for step {step}"))
+                .0
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            for phrase in required {
+                if !prose.contains(phrase) {
+                    missing.push(format!("step {step}: {phrase}"));
+                }
+            }
+        };
+        check_step(
+            1,
+            &[
+                "consider prior research and project semantic search via `gwt-search`",
+                "neither running a search nor logging whether you searched is required",
+                "even with no promise",
+                "evidence for the target revision",
+                "no further search or tracing is needed",
+                "for one operation, consider tracing only the unresolved segment",
+                "search misses do not prove absence",
+                "mark unsupported claims as unverified here and in step 5",
+                "process, filesystem, and network boundaries",
+                "safe, authorized, low-cost reads to inspect actual output when available",
+                "defer writes and outbound requests to verification",
+                "distinguish predictions from observations",
+                "do not edit during research",
+                "never automatically rewrite the spec to match the implementation",
+                "handle clear in-scope discrepancies through normal changes and verification",
+                "if authoritative sources disagree on acceptance",
+                "defer only the affected decision to the owner issue",
+                "check existing issues for out-of-scope problems. if none covers the problem",
+                "file a new issue only if tracking is needed and authorized",
+            ],
+        );
+        check_step(
+            5,
+            &[
+                "reuse the evidence from step 1",
+                "output, errors, and side effects of every changed existing path",
+                "including when the answer was \"no promise\"",
+            ],
+        );
+        assert!(
+            missing.is_empty(),
+            "modes.md missing:\n{}",
+            missing.join("\n")
+        );
     }
 
     #[test]
@@ -1671,6 +1711,8 @@ mod tests {
             "`pr.*`",
             "`board.*`",
             "`GWT_BIN_PATH`",
+            // Issue #7335 (#6252): identity precedes the bootstrap build.
+            "`pane.name` \u{2192} `workspace.ensure` \u{2192} `cargo build -p gwt --bin gwtd`",
         ];
         for relative in [
             ".claude/skills/gwt-verify/SKILL.md",
@@ -1727,13 +1769,11 @@ mod tests {
             .unwrap_or_else(|err| panic!("failed to read AGENTS.md: {err}"));
         for needle in [
             "gwt-register-issue",
-            "gwt-fix-issue",
+            "gwt-execute",
             "gwt-discussion",
             "gwt-plan-spec",
-            "gwt-build-spec",
             "gwt-arch-review",
             "gwt-search",
-            "gwt-memory-search",
             "gwt-agent",
             "gwt-manage-pr",
         ] {
@@ -1801,7 +1841,7 @@ mod tests {
             let content = read_asset_contract(workspace_root.join(relative))
                 .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
             assert!(
-                content.contains("gwt-plan-spec") && content.contains("gwt-build-spec"),
+                content.contains("gwt-plan-spec") && content.contains("gwt-execute"),
                 "expected current plan/build chain guidance in {relative}"
             );
             assert!(
@@ -1865,7 +1905,9 @@ mod tests {
                     && content.contains("autonomous_mode=true")
                     && content.contains("including the registered PM")
                     && content.contains("next scan")
-                    && content.contains("params.targets")
+                    && content.contains("params.mentions")
+                    && content.contains("params.broadcast:true")
+                    && !content.contains("params.targets")
                     && content.contains("handoff")
                     && content.contains("request"),
                 "expected agent Board coordination and JSON pane contract in {relative}"
@@ -1990,16 +2032,15 @@ mod tests {
             ".claude/skills/gwt-discussion/references/registration.md",
             ".claude/skills/gwt-plan-spec/SKILL.md",
             ".codex/skills/gwt-plan-spec/SKILL.md",
-            ".claude/skills/gwt-build-spec/SKILL.md",
-            ".codex/skills/gwt-build-spec/SKILL.md",
-            ".claude/skills/gwt-build-spec/references/completion-gate.md",
+            ".claude/skills/gwt-execute/SKILL.md",
+            ".codex/skills/gwt-execute/SKILL.md",
             ".claude/skills/gwt-plan-spec/references/quality-gate.md",
         ] {
             let content = read_asset_contract(workspace_root.join(relative))
                 .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
             assert!(
                 content.contains("current user's language"),
-                "expected gwt-spec language contract in {relative}"
+                "expected SPEC language contract in {relative}"
             );
         }
 
@@ -2110,12 +2151,12 @@ mod tests {
 
         // Verify all distribution targets exist
         assert!(wt.join(".claude/skills/gwt-manage-pr/SKILL.md").exists());
-        assert!(wt.join(".claude/skills/gwt-fix-issue/SKILL.md").exists());
+        assert!(wt.join(".claude/skills/gwt-execute/SKILL.md").exists());
         assert!(wt.join(".codex/skills/gwt-manage-pr/SKILL.md").exists());
-        assert!(wt.join(".codex/skills/gwt-fix-issue/SKILL.md").exists());
+        assert!(wt.join(".codex/skills/gwt-execute/SKILL.md").exists());
         assert!(!wt.join(".agents/skills/gwt-manage-pr/SKILL.md").exists());
         assert!(wt.join(".claude/commands/gwt-manage-pr.md").exists());
-        assert!(wt.join(".claude/commands/gwt-fix-issue.md").exists());
+        assert!(wt.join(".claude/commands/gwt-execute.md").exists());
         for retired in [
             ".claude/skills/gwt-pr/SKILL.md",
             ".codex/skills/gwt-pr/SKILL.md",
@@ -2427,6 +2468,33 @@ mod tests {
     }
 
     #[test]
+    fn materialized_verify_plan_guidance_separates_derivation_from_explicit_commands() {
+        let materialized = tempfile::tempdir().unwrap();
+        distribute_to_worktree(materialized.path()).unwrap();
+        for provider in [".claude", ".codex"] {
+            let content = std::fs::read_to_string(
+                materialized
+                    .path()
+                    .join(provider)
+                    .join("skills/gwt-verify/references/contract-modes.md"),
+            )
+            .unwrap();
+            let examples: Vec<_> = content
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter(|example| example["operation"] == "verify.plan")
+                .collect();
+            let pre_pr = examples
+                .iter()
+                .find(|example| example["params"]["mode"] == "pre-pr")
+                .expect("expected a pre-pr verify.plan example");
+            assert_eq!(pre_pr["params"]["derive"], true);
+            assert!(pre_pr["params"].get("commands").is_none());
+            assert!(content.contains("register the complete list with `params.commands` alone"));
+        }
+    }
+
+    #[test]
     fn gwt_verify_references_are_bundled() {
         use crate::assets::CLAUDE_SKILLS;
 
@@ -2463,12 +2531,12 @@ mod tests {
     }
 
     #[test]
-    fn build_spec_delegates_verification_to_gwt_verify() {
+    fn execute_delegates_verification_to_gwt_verify() {
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
 
         for relative in [
-            ".claude/skills/gwt-build-spec/SKILL.md",
-            ".codex/skills/gwt-build-spec/SKILL.md",
+            ".claude/skills/gwt-execute/SKILL.md",
+            ".codex/skills/gwt-execute/SKILL.md",
         ] {
             let content = read_asset_contract(workspace_root.join(relative))
                 .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
@@ -2634,12 +2702,6 @@ mod tests {
             ".codex/skills/gwt-manage-pr/references/deliver-flow.md",
             ".claude/skills/gwt-execute/SKILL.md",
             ".codex/skills/gwt-execute/SKILL.md",
-            ".claude/skills/gwt-build-spec/SKILL.md",
-            ".codex/skills/gwt-build-spec/SKILL.md",
-            ".claude/skills/gwt-build-spec/references/completion-gate.md",
-            ".codex/skills/gwt-build-spec/references/completion-gate.md",
-            ".claude/skills/gwt-fix-issue/SKILL.md",
-            ".codex/skills/gwt-fix-issue/SKILL.md",
         ] {
             let content = read_asset_contract(workspace_root.join(relative))
                 .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
@@ -2713,12 +2775,6 @@ mod tests {
             ".codex/skills/gwt-manage-pr/SKILL.md",
             ".claude/skills/gwt-manage-pr/references/deliver-flow.md",
             ".codex/skills/gwt-manage-pr/references/deliver-flow.md",
-            ".claude/skills/gwt-build-spec/SKILL.md",
-            ".codex/skills/gwt-build-spec/SKILL.md",
-            ".claude/skills/gwt-build-spec/references/completion-gate.md",
-            ".codex/skills/gwt-build-spec/references/completion-gate.md",
-            ".claude/skills/gwt-fix-issue/SKILL.md",
-            ".codex/skills/gwt-fix-issue/SKILL.md",
         ] {
             let content = read_asset_contract(workspace_root.join(relative))
                 .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
@@ -2913,11 +2969,11 @@ mod tests {
     }
 
     #[test]
-    fn build_spec_phase_3_requires_user_verification_only_on_owner_request() {
+    fn execute_requires_user_verification_only_on_owner_request() {
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         for relative in [
-            ".claude/skills/gwt-build-spec/SKILL.md",
-            ".codex/skills/gwt-build-spec/SKILL.md",
+            ".claude/skills/gwt-execute/SKILL.md",
+            ".codex/skills/gwt-execute/SKILL.md",
         ] {
             let content = read_asset_contract(workspace_root.join(relative))
                 .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
@@ -2952,16 +3008,12 @@ mod tests {
 
         let agents = std::fs::read_to_string(workspace_root.join("AGENTS.md"))
             .unwrap_or_else(|err| panic!("failed to read AGENTS.md: {err}"));
-        // `Ready PR 禁止` used to be required here. That phrase encoded the
-        // retired rule "incomplete work may only be a Draft PR"; keeping it
-        // would pin AGENTS.md to a policy this repository no longer has.
-        // The gate still exists — it moved from "Ready vs Draft" to
-        // "PR vs no PR" — so assert the phrase that carries it now.
         for required in [
             "Ready PR Gate",
-            "Draft PR",
+            "PR は原則 Ready で作成",
+            "作成時に auto-merge を有効化",
+            "マージを止める手段は Draft 化のみ",
             "単独で配信可能",
-            "Draft PR を作成しない",
             "User Verification Result` は任意",
         ] {
             assert!(
@@ -2981,8 +3033,10 @@ mod tests {
                 "Draft PR",
                 "releaseable slice",
                 "Ready for review",
+                "enable auto-merge at creation",
                 "known blockers",
-                "Draft PRs are prohibited",
+                "Use Draft only to pause merging",
+                "explicit instruction to resume",
                 "User Verification Result is optional",
             ] {
                 assert!(
@@ -2992,6 +3046,7 @@ mod tests {
             }
             for retired in [
                 "pr.draft",
+                "Draft PRs are prohibited",
                 "Draft PR is the only allowed PR state",
                 "params.draft:true",
                 "Draft PR creation stays available",
@@ -3063,7 +3118,7 @@ mod tests {
                     "Before Ready PR creation or enabling auto-merge",
                     "fresh `verify.run` evidence",
                     "only proven AC checkboxes through `issue.edit`",
-                    "`issue.spec.edit` for a `gwt-spec` owner",
+                    "`issue.spec.edit` for a SPEC owner",
                     "read the owner back",
                     "Leave unproven criteria unchecked",
                     "same launch active through merge and post-merge settlement",
@@ -3121,17 +3176,17 @@ mod tests {
     }
 
     #[test]
-    fn build_spec_does_not_treat_draft_pr_as_completion() {
+    fn execute_does_not_treat_draft_pr_as_completion() {
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         for relative in [
-            ".claude/skills/gwt-build-spec/SKILL.md",
-            ".codex/skills/gwt-build-spec/SKILL.md",
+            ".claude/skills/gwt-execute/SKILL.md",
+            ".codex/skills/gwt-execute/SKILL.md",
         ] {
             let content = read_asset_contract(workspace_root.join(relative))
                 .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
             for required in [
-                "Draft PR",
-                "does not satisfy",
+                "Use Draft only to pause merging",
+                "explicit instruction to resume",
                 "Ready PR Gate",
                 "releaseable slice",
             ] {
@@ -3254,7 +3309,8 @@ mod tests {
                 // Issue #4396: gwtd cannot merge; `pr.ready` hands the PR to
                 // the repository's merge automation, which must exist.
                 "gwtd has no merge operation",
-                "`pr.ready` hands the PR to that automation",
+                "explicit instruction to resume",
+                "before calling `pr.ready`",
                 "Confirm the PR has merge automation",
                 // Merged-state watch surface and completion signal.
                 "pr.view",

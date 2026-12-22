@@ -62,7 +62,7 @@ pub enum LintCode {
     /// An Amendment supersedes a reference whose definition carries no inline
     /// note pointing at the Amendment.
     SupersedeAnnotationMissing,
-    /// The `gwt-spec` header or `sections:` marker disagrees with the
+    /// The SPEC header or `sections:` marker disagrees with the
     /// sections actually present.
     SectionMarkerBroken,
     /// A written section did not read back byte-identical.
@@ -599,7 +599,7 @@ fn definition_block(content: &str, line: usize) -> bool {
     false
 }
 
-/// AC-2: the `gwt-spec` header and `sections:` marker must describe exactly
+/// AC-2: the SPEC header and `sections:` marker must describe exactly
 /// the sections that exist, and must not be truncated mid-comment.
 fn check_section_markers(input: &ArtifactInput, out: &mut Vec<RawFinding>) {
     let Some(header) = input.marker_header.as_deref() else {

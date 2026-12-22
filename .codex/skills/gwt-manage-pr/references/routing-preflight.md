@@ -85,7 +85,7 @@ On invocation, run Shared Preflight, then route:
    PR Gate pass, continuing through the existing CI auto-merge path until merged.
 4. **Auto-detect for manual launches** (no explicit mode) — use the
    commit-count-first decision from Preflight Step 7. Manual auto-detect never
-   selects **deliver**; enabling auto-merge requires an explicit user request:
+   selects **deliver**. Creation still enables auto-merge for `akiojin` PRs.
    - open PR + `mergeable: CONFLICTING|DIRTY|BEHIND` → **fix**
    - `N > 0` + no open PR → **create**
    - `N > 0` + open PR + clean merge state → **create** (push-only + post-push fix)

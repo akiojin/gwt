@@ -136,14 +136,16 @@ test("AC-23: the Issues summary carries only status, counts and frequent control
   const pill = bar.querySelector(".knowledge-monitor-pill");
 
   assert.equal(pill.textContent, "Stopped");
-  assert.equal(bar.querySelector('[data-action="monitor-toggle"]').textContent, "Start");
+  // Issue #7728 AC-2: no Start/Stop here; monitoring follows the project stop/start.
+  assert.equal(bar.querySelector('[data-action="monitor-toggle"]'), null);
+  assert.equal(bar.querySelector('[data-role="monitor-state"]').textContent, "Not assigning");
 
   surface.applyIssueMonitorStatus(STATUS);
   assert.equal(pill.textContent, "Running");
   assert.equal(pill.dataset.tone, "active");
   assert.equal(bar.querySelector('[data-metric="active"]').textContent, "Active —", "no runtime census has been received");
   assert.equal(bar.querySelector('[data-metric="queue"]').textContent, "Queue 3");
-  assert.equal(bar.querySelector('[data-action="monitor-toggle"]').textContent, "Stop");
+  assert.equal(bar.querySelector('[data-role="monitor-state"]').textContent, "Assigning");
   assert.ok(bar.querySelector('[data-action="monitor-autonomous"][role="switch"]'));
   for (const selector of [".knowledge-monitor-max-active", '[data-action="monitor-auto-apply"]', ".knowledge-monitor-labels", ".knowledge-monitor-pool"]) {
     assert.equal(body.querySelector(selector), null, `${selector} belongs to Settings`);
@@ -218,7 +220,7 @@ test("Issue #5321: four states distinguish current failures, waiting and stopped
     assert.equal(pill.textContent, label);
     assert.equal(pill.dataset.tone, tone);
   }
-  assert.ok(reported.some(item => item.message === "old error"), "history remains in notifications");
+  assert.ok(reported.some(item => item.details === "old error"), "history remains in notifications");
 });
 
 // --- T-033 / AC-24 ---------------------------------------------------------
@@ -292,7 +294,8 @@ test("AC-24: a monitor error links the pill to its center item without adding a 
   assert.deepEqual(reported.at(-1), {
     key: monitorDiagnostic({ message: "issue #3785: scan failed\nstack line" }).key,
     title: "Issues",
-    message: "issue #3785: scan failed\nstack line",
+    message: "The Issues scan failed. Issue information may be out of date. Check Issues before starting more work.",
+    details: "issue #3785: scan failed\nstack line",
   });
 });
 
@@ -309,7 +312,8 @@ test("AC-24: a fleet outage is announced through the pill and the center, not a 
   assert.deepEqual(reported.at(-1), {
     key: "issue-monitor:agent_blackout",
     title: "Issues",
-    message: outage,
+    message: "No implementation agent is running. Ready issues are waiting. Check agent availability in Agents.",
+    details: outage,
   });
 
   surface.applyIssueMonitorStatus(STATUS);
@@ -343,6 +347,37 @@ test("AC-25: issueAcceptanceProgress counts only `- [ ] AC-N:` lines", async () 
   );
   assert.deepEqual(issueAcceptanceProgress(""), { items: [], done: 0, total: 0 });
   assert.deepEqual(issueAcceptanceProgress(null), { items: [], done: 0, total: 0 });
+});
+
+test("#8534 fenced AC examples cannot claim a real task's formatting", async () => {
+  const { issueAcceptanceProgress } = await importSurfaceModule();
+  const strong = { type: "strong", children: [{ type: "text", text: "actual" }] };
+  const task = { checked: false, children: [{ type: "paragraph", children: [
+    { type: "text", text: "AC-1: " }, strong,
+  ] }] };
+  const nodes = [{ type: "list", items: [task] }];
+  // A shorter run inside a longer fence must not close the example.
+  for (const [open, close] of [["```", "```"], ["~~~~md\n~~~", "~~~~"]]) {
+    const markdown = [open, "- [ ] AC-1: example", close, "", "- [ ] AC-1: **actual**"].join("\n");
+    const { items, total, done } = issueAcceptanceProgress(markdown, nodes);
+    assert.deepEqual([done, total], [0, 2]);
+    assert.deepEqual(items[0], { id: "AC-1", done: false, text: "example" });
+    assert.deepEqual(items[1].nodes[0].children.at(-1), strong);
+  }
+});
+
+test("#8354 AC summaries reuse matching task paragraphs without changing the full body", async () => {
+  const { issueAcceptanceProgress } = await importSurfaceModule();
+  const task = (label, text) => ({ checked: false, children: [{ type: "paragraph", children: [
+    { type: "text", text: label }, { type: "code", text },
+  ] }] });
+  const parent = task("AC-1: ", "one");
+  parent.children.push({ type: "list", items: [task("AC-2: ", "two")] });
+  const nodes = [{ type: "list", items: [task("Other: ", "ignored"), parent] }];
+  const progress = issueAcceptanceProgress("- [ ] AC-1: `one`\n  - [ ] AC-2: `two`\n- [x] AC-3: fallback", nodes);
+  assert.deepEqual(progress.items.map(row => row.nodes?.[0].children.at(-1).text), ["one", "two", undefined]);
+  assert.equal(parent.children[0].children[0].text, "AC-1: ");
+  assert.equal(progress.items[2].text, "fallback");
 });
 
 test("AC-25: issueDetailActionModel gives each state its FR-023 action set", async () => {
@@ -519,11 +554,10 @@ function selectDetail(state, number, extra = {}) {
   state.detail = { number, title: `Issue ${number}`, state: "open", labels: [], sections: [], related_works: [], ...extra };
 }
 
-test("Issue #7729 AC-1: the detail changes the priority and the autonomous target", async (t) => {
+test("Issue #8630: queue operations replace the autonomous label toggle", async (t) => {
   const { body, sent, surface, state } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  // The backend reports the Monitor's decision and the label that carries it.
-  const target = { autonomous_target: false, autonomous_target_label: "auto-merge" };
+  const target = { labels: ["auto-merge"] };
   state.entries = [entry(10, "queued", { queue_position: 1 }), entry(11, "queued", { queue_position: 2, ...target }), entry(12, null)];
   state.baseEntries = state.entries.slice();
   selectDetail(state, 11);
@@ -540,51 +574,18 @@ test("Issue #7729 AC-1: the detail changes the priority and the autonomous targe
   priority.querySelector('[data-action="move-up"]').click();
   assert.deepEqual(sent.at(-1), { kind: "issue_monitor_queue_move", issue_number: 11, position: 0 });
 
-  const autonomous = () => operations().querySelector('[data-operation="autonomous"]');
-  assert.match(autonomous().textContent, /Autonomous target/);
-  assert.match(autonomous().textContent, /Not included · Label: auto-merge/);
-  const include = autonomous().querySelector('[data-action="set-autonomous-target"]');
-  assert.equal(include.textContent, "Include");
-  assert.equal(include.getAttribute("aria-label"), "Include Issue #11 in autonomous runs");
-  include.click();
-  const request = sent.at(-1);
-  assert.deepEqual({ ...request, request_id: 0 }, {
-    kind: "set_issue_autonomous_target", id: "win-1", request_id: 0, issue_number: 11, enabled: true,
-  });
-  assert.equal(autonomous().querySelector("[data-action]").disabled, true, "one write at a time");
-
-  surface.applyKnowledgeReceiveEvent({
-    kind: "knowledge_bridge_phase_updated", id: "win-1", request_id: request.request_id, issue_number: 11,
-    result: { kind: "ok", fresh_entry: entry(11, "queued", { queue_position: 2, ...target, autonomous_target: true }) },
-  });
-  assert.match(autonomous().textContent, /Included · Label: auto-merge/);
-  assert.doesNotMatch(autonomous().textContent, /Not included/);
-  const exclude = autonomous().querySelector('[data-action="set-autonomous-target"]');
-  assert.equal(exclude.textContent, "Exclude");
-  assert.equal(exclude.disabled, false);
-  exclude.click();
-  assert.equal(sent.at(-1).enabled, false);
+  assert.ok(!operations().querySelector('[data-operation="autonomous"]'));
 
   // An Issue outside the queue is offered the way in, in the same place.
   selectDetail(state, 12);
   surface.renderKnowledgeBridge("win-1");
-  // A label alone is never read here: with no decision reported, nothing is offered.
-  assert.match(autonomous().textContent, /Not reported yet/);
-  assert.equal(autonomous().querySelector("[data-action]").disabled, true);
+  assert.ok(!operations().querySelector('[data-action="set-autonomous-target"]'));
   const backlog = operations().querySelector('[data-operation="priority"]');
   assert.match(backlog.textContent, /Not in the launch queue/);
   backlog.querySelector('[data-action="queue-push"]').click();
   assert.deepEqual(sent.at(-1), { kind: "issue_monitor_queue_push", issue_numbers: [12] });
 });
 
-test("Issue #7729 AC-1: the screen names no label of its own for the autonomous target", () => {
-  const source = readFileSync(resolve(here, "../knowledge-kanban-surface.js"), "utf8");
-  const operations = source.slice(source.indexOf("function renderIssueDetailOperations("),
-    source.indexOf("function syncIssuePreviewVisibility("));
-  assert.match(operations, /entry\.autonomous_target === true/);
-  assert.doesNotMatch(operations, /auto-merge/);
-  assert.doesNotMatch(operations, /issueEntryHasLabel/);
-});
 
 test("Issue #7729 AC-2: the detail opens the current terminal and reaches past sessions", async (t) => {
   const agent = { id: "agent-11", status: "running", linked_issue_number: 11, preset: "agent", session_id: "s-live" };
@@ -710,7 +711,7 @@ test("T-7a: current Issue controls explain themselves on focus and hover without
   assert.equal(sent.length, before, "reading explanations sends no control messages");
   for (const selector of [
     '.knowledge-monitor-pill', '[data-metric="active"]', '[data-metric="queue"]',
-    '[data-action="monitor-settings"]', '[data-action="monitor-toggle"]',
+    '[data-action="monitor-settings"]', '[data-role="monitor-state"]',
     '[data-action="close-issue-preview"]', '.issue-detail-provenance',
   ]) {
     assert.ok(root.querySelector(selector)?.getAttribute("aria-description"), `${selector} has an accessible explanation`);
@@ -794,7 +795,7 @@ test("T-7a: two Issue windows keep independent explanation identities and cleanu
   t.after(() => { surface.clearKnowledgeBridgeState("win-1"); surface.clearKnowledgeBridgeState("win-2"); });
   const focus = target => target.dispatchEvent(new window.Event("focusin", { bubbles: true }));
   const firstControl = body.querySelector('[data-action="monitor-autonomous"]');
-  const secondControl = second.querySelector('[data-action="monitor-toggle"]');
+  const secondControl = second.querySelector('[data-role="monitor-state"]');
   focus(firstControl);
   focus(secondControl);
   const firstId = firstControl.getAttribute("aria-describedby");
@@ -817,7 +818,8 @@ test("T-7b.2a: tier chips show only reported minimums and agent failures with at
     { issue_number: 13, recorded_landing_tier: 0, history_floor: 1, agent_failures: 1 },
   ] });
   const chips = number => [...body.querySelectorAll(`[data-issue-number="${number}"] [data-kind="tier"]`)];
-  assert.deepEqual(chips(11).map(node => node.textContent), ["Min tier 0", "2 agent failures → ≥ tier 2"]);
+  assert.deepEqual(chips(11).map(node => node.textContent), ["Min tier 0", "2 agent failures"]);
+  assert.match(chips(11)[1].getAttribute("aria-description"), /Failures do not increase reasoning effort/);
   assert.deepEqual(chips(12), [], "override and counters alone do not prove launch-attempt history");
   assert.deepEqual(chips(13).map(node => node.textContent), ["1 agent failure"], "no invented next tier or Fixed from history floor");
   for (const chip of [...chips(11), ...chips(13)]) {
@@ -928,12 +930,12 @@ test("Issues list bursts render once while controls and notifications stay synch
   assert.equal(surface.issueMonitorModel.read().status.queue_len, 49);
   assert.equal(surface.issueMonitorModel.read().inboxByIssue[11].state, "launched");
   assert.equal(before.status.queue_len, 0, "previous snapshots remain immutable");
-  assert.ok(reported.some(error => error.message === "Transient error"), "transient errors are not coalesced away");
+  assert.ok(reported.some(error => error.details === "Transient error"), "transient errors are not coalesced away");
   assert.ok(resolved.includes(monitorDiagnostic({ message: "Transient error" }).key), "error recovery stays synchronous");
   assert.equal(body.querySelector('[data-metric="queue"]').textContent, "Queue 49", "independent controls stay current");
   assert.equal(body.querySelector('[data-metric="active"]').textContent, "Active —", "inbox updates cannot prove local child liveness");
-  body.querySelector('[data-action="monitor-toggle"]').click();
-  assert.ok(sent.some(message => message.kind === "set_issue_monitor_enabled" && message.enabled === true));
+  body.querySelector('[data-action="monitor-autonomous"]').click();
+  assert.ok(sent.some(message => message.kind === "set_issue_monitor_autonomous_mode"));
   assert.equal(renders, 0, "Issues receipts wait for the shared frame before rendering the list");
   assert.equal(body.querySelector(".knowledge-row"), row);
   assert.equal(frames.size, 1);

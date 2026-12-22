@@ -8,6 +8,7 @@
 //! logic is deterministic under test. The GUI process owns the polling loop
 //! and converts [`UsageSnapshot`] into frontend protocol views.
 
+pub mod account_limits;
 pub mod api_error;
 pub mod cache;
 pub mod claude;
@@ -18,6 +19,7 @@ pub(crate) mod incremental;
 pub mod limit_notice;
 pub mod model_context;
 pub mod snapshot_store;
+pub mod source;
 pub mod state;
 pub mod types;
 
@@ -27,9 +29,13 @@ pub use limit_notice::{
     describe_provider_limit_notice, detect_provider_limit_notice, ProviderLimitNotice,
 };
 pub use snapshot_store::{ProviderUsageReading, ProviderUsageWindowReading};
+pub use source::{
+    UnknownUsageSource, UsageAcquisition, UsageContext, UsagePoll, UsageSource,
+    UsageSourceDescriptor, UsageSourceRegistry,
+};
 pub use types::{
-    CodexCredits, ProviderUsage, SessionUsage, UsageProvider, UsageSnapshot, UsageState,
-    UsageWindow, WindowKind,
+    CodexCredits, LimitObservation, ProviderUsage, SessionUsage, UsageProvider, UsageSnapshot,
+    UsageState, UsageWindow, WindowKind,
 };
 
 // Resolve the offset at this instant so local calendar operations respect

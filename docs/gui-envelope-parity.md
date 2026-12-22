@@ -31,8 +31,6 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `ProjectClientAttention` | GUI 内部 | — | 可視性・フォーカス・通知許可を現在のブラウザ接続に記録する。 |
 | `RetryWorkspaceStateLoad` | GUI 内部 | — | ワークスペース表示の初期ロードを再試行する。 |
 | `ProjectAggregateAck` | GUI 内部 | — | 集約スナップショットの受領を接続ごとに伝える。 |
-| `LoadRecoveryCenter` | GUI 内部 | — | 接続に紐づく復旧画面のスナップショットと、その行を操作するハンドルを更新する。 |
-| `OpenRecoveryCenterBoardEntry` | GUI 内部 | — | 接続限定の行ハンドルを Board への GUI ナビゲーションに解決する。 |
 | `SetClaudeAccountUsageEnabled` | 対象外 | — | Claude アカウントの使用量収集はホストの設定とプロバイダー認証に依存する。 |
 | `RefreshUsage` | 対象外 | — | 現在のホストが持つ認証済みアカウントの使用量を再取得する。 |
 | `AgentRoster` | 一部対応 | `agent.registry.status` | 登録状況の診断ができる。メンバーの追加、休止、改名、選出、設定変更は GUI の roster 編集契約に従う。 |
@@ -47,6 +45,8 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SetPmLoopInterval` | 対象外 | — | PM の起動後の定期ループ間隔は GUI 設定から編集する。 |
 | `SetPmLaunchProfile` | 対象外 | — | 次回 PM 起動のモデル等を選択中メンバーと設定 revision に紐づけて変更する。 |
 | `RestartPmAgent` | 対象外 | — | 実行中 PM を停止し、設定済みプロファイルの新しい会話で再起動する。 |
+| `GetPmRepair` | 対象外 | — | 接続中のプロジェクトで検証した PM 会話候補を Agents の確認画面に返す。 |
+| `RepairPmRegistration` | 対象外 | — | Agents で明示選択した会話の登録または誤登録の解除を、表示時の世代と照合して実行する。 |
 | `OpenProjectDialog` | GUI 内部 | — | ネイティブのフォルダー選択ダイアログを開く。 |
 | `SelectCloneProjectParent` | GUI 内部 | — | クローン先の親フォルダーをネイティブダイアログで選択する。 |
 | `GithubRepositorySearch` | 読み取り | — | クローンダイアログ用に GitHub のリポジトリ候補を検索する。 |
@@ -74,11 +74,11 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `CloseFleetPane` | 対応 | `fleet.disposition` | fleet の正確なペインと session を指定して閉じる。 |
 | `RecoverRestoredWindow` | 対応 | `pane.recover` | 復元された対象を特定し、agent transport 上で復旧操作を行う。 |
 | `StopWindow` | 対象外 | — | GUI にウィンドウと出力を残したまま実行だけ停止する。 |
-| `StopAllWindows` | 対象外 | — | GUI の一括停止は複数のペインに作用し、停止後も表示を保持する。 |
 | `RestartWindow` | 対象外 | — | 現在のウィンドウと出力履歴を保って保存済みペインを再開する。 |
 | `TerminalInput` | 一部対応 | `pane.send` | 自分のペインに一行を送信できる。GUI の対話的な端末入力はキー入力や改行をそのまま扱う。 |
 | `LoadPmConversation` | 読み取り | — | 正規 PM ペインに結び付く会話の履歴を表示用に読む。 |
 | `LoadHomeConversation` | 読み取り | — | ホームの会話に出す、開いている各プロジェクトの判断キューを読む。 |
+| `LoadDecisionCounts` | 読み取り | — | プロジェクト画面のヘッダーとステータスバーに出す、開いている各プロジェクトの判断キューの待ち件数を読む。 |
 | `HomePmSend` | 対象外 | — | ホームからプロジェクトを指定して、そのプロジェクトの登録済み PM ペインへ文を送る。宛先のセッションはホストが解決する。 |
 | `GetFirstRunSetup` | 読み取り | — | 初回セットアップに出す、登録済みのツール、台帳のエージェント、PM の指名、セットアップの要否を読む。`refresh` は導入済みツールを検出し直す。 |
 | `SaveFirstRunSetup` | 対象外 | — | この端末の PM の指名（台帳のエージェント、または新しいエージェントの名前）を保存する。初回セットアップの画面からの操作に限る（Issue #7731）。 |
@@ -112,8 +112,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SearchProjectIndex` | 対応 | `search` | プロジェクトインデックスを指定スコープで検索する。 |
 | `RequestWorkAdvisory` | 読み取り | — | Start Work で重複作業を調べるための候補を取得する。 |
 | `SelectKnowledgeBridgeEntry` | GUI 内部 | — | Knowledge ウィンドウ内の選択とプレビューを更新する。 |
-| `UpdateKnowledgeBridgePhase` | 一部対応 | `issue.label` | ラベルを操作できる。GUI は一覧の変更を既存フェーズラベルの置換として扱う。 |
-| `SetIssueAutonomousTarget` | 対応 | `issue.label` | 課題を自律駆動の対象に含める／外す。対象の印である `auto-merge` ラベルを付け外しする。 |
+| `EditIssueSubtask` | 一部対応 | `issue.edit` | 課題本文の子課題を追加・削除し、選択中の課題詳細を更新する。エンベロープでは本文を編集できる。 |
 | `RunBranchCleanup` | 一部対応 | `branch.prune_merged` | マージ済みブランチの削除に対応する。GUI は候補選択、作業ツリーの削除オプションと進捗も扱う。 |
 | `RunWorkspaceCleanup` | 対象外 | — | ブランチに紐づく作業ツリーの除去を、利用中のセッションと削除オプションを確認して実行する。 |
 | `SyncBranchCleanup` | GUI 内部 | — | 再接続したブラウザへ実行中のクリーンアップの履歴を再配信する。 |
@@ -139,6 +138,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `OpenActiveWorkLaunchWizard` | GUI 内部 | — | 現在の Work を再利用するウィザードの起動入力を初期化する。 |
 | `LaunchWizardAction` | 対象外 | — | 画面遷移、下書き編集、セットアップ、起動の確定は状態を持つ GUI ウィザードに紐づく。 |
 | `SetIssueMonitorEnabled` | 対応 | `issue.monitor.config.set` | Issues モニターの有効状態を切り替える。GUI は起動設定が不足している場合にウィザードを開く。 |
+| `SetProjectAutonomy` | 一部対応 | `issue.monitor.config.set`, `pm.pause`, `pm.resume` | プロジェクトの停止・開始（Issue #7728）。GUI は Issues の割り当てと PM 巡回を 1 操作で切り替える。CLI は `issue.monitor.config.set` の `enabled` と `pm.pause` / `pm.resume` を組み合わせる。 |
 | `SetIssueMonitorAutonomousMode` | 対応 | `issue.monitor.config.set` | プロジェクトの自動実行モードを切り替える。 |
 | `GetUpdateSettings` | 対応 | `update.settings.status` | 更新の適用設定と現在の状態を取得する。 |
 | `GetHookDoctor` | 対応 | `hook.doctor` | プロジェクトの hook を診断し、明示された場合に修復する。 |
@@ -147,13 +147,26 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `GetIssueMonitorProfiles` | 対応 | `issue.monitor.profiles` | 保存済みの Issues 起動プロファイルを取得する。 |
 | `IssueMonitorProfilesSet` | 対応 | `issue.monitor.profiles.set` | Issues が使う起動プロファイル群を更新する。 |
 | `LoadThemes` | 読み取り | — | テーマ画面に出す、プロジェクトのテーマ（sub-issue を持つ Issue）と今日の完了数を読む（Issue #7643）。 |
+| `LoadLandedMetric` | 読み取り | — | Works に表示する、当日にプロジェクトの実装先ブランチへマージされた PR 数を既存の観測データから読む。 |
 | `DeleteTheme` | 対象外 | — | テーマを削除する（テーマの GitHub Issue を not planned で閉じる）。テーマ画面の確認ダイアログを経る操作に限る（Issue #7643）。 |
 | `GetExecutionEnvironments` | 読み取り | — | 実行環境の定義、アカウント、開いているプロジェクトの優先度リストを取得する。 |
+| `AddPoolAccount` | 対象外 | — | 追加アカウントを登録してブラウザ専用のサインインターミナルを開く（Issue #7842）。 |
+| `SignInPoolAccount` | 対象外 | — | 既存アカウントのサインインターミナルを開く（Issue #7842）。 |
+| `SaveCopilotAccount` | 対象外 | — | 認証主体を確認して Copilot の PAT を macOS Keychain に保存する。入力値は操作ログから除外する（Issue #7842）。 |
+| `MovePoolAccount` | 対象外 | — | 同じプロバイダー内でアカウントの優先順を変更する（Issue #7842）。 |
+| `UsePoolAccount` | 対象外 | — | サインイン済みのアカウントをプールの先頭に移す（Issue #7842）。 |
+| `DeletePoolAccount` | 対象外 | — | 確認画面を経て追加アカウントをプールから削除する（Issue #7842）。 |
+| `ResumeNextPoolAccount` | 対象外 | — | 対象のセッションのターン終了後に別のアカウントで再開する（Issue #7842）。 |
+| `PoolAccountLoginInput` | 対象外 | — | 操作元のブラウザ専用サインインターミナルへ入力する（Issue #7842）。 |
+| `ClosePoolAccountLogin` | 対象外 | — | 操作元のブラウザ専用サインインターミナルを閉じる（Issue #7842）。 |
+| `GetProjectEnvironmentSet` | 読み取り | — | プロジェクト設定に表示する環境変数セットの候補名と割り当てを取得する。 |
+| `SetProjectEnvironmentSet` | 対象外 | — | プロジェクト設定から、次のエージェント起動に使う環境変数セットの割り当てを保存する（Issue #7651）。 |
 | `AddExecutionEnvironment` | 対象外 | — | アカウントと経由ツールの組をホストに登録する。実行環境の画面からの操作に限る（Issue #7741）。 |
 | `UpdateExecutionEnvironment` | 対象外 | — | 実行環境の名前と実行時指定を変更する。実行環境の画面からの操作に限る（Issue #7741）。 |
 | `DeleteExecutionEnvironment` | 対象外 | — | 実行環境を削除し、各プロジェクトのリストから外す。確認画面を経る操作に限る（Issue #7741）。 |
 | `SetProjectExecutionEnvironments` | 対象外 | — | プロジェクトの利用可能な実行環境リストを優先度順で保存する。プロジェクト設定からの操作に限る（Issue #7741）。 |
 | `SetPmExecutionEnvironments` | 対象外 | — | この端末の PM 専用の実行環境リストを優先度順で保存する。空のリストは保存側で拒否する。アプリ設定からの操作に限る（Issue #7732）。 |
+| `SetAgentExecutionEnvironments` | 対象外 | — | エージェント設定から実行環境の優先度を保存する。空のリストはプロジェクト順を使う（Issue #7846）。 |
 | `SetIssueMonitorMaxActiveAgents` | 対応 | `issue.monitor.config.set` | Issues の同時稼働エージェント上限を変更する。 |
 | `SetIssueMonitorAllowedLabels` | 対応 | `issue.monitor.config.set` | Issues の対象ラベルを変更する。 |
 | `GetRepositoryLabels` | 読み取り | — | Issues の設定候補としてリポジトリのラベルを取得する。 |
@@ -209,7 +222,6 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `UpdateSystemSettings` | 対象外 | — | 言語、hook の信頼設定、Board プロバイダー等のホスト設定を変更する。 |
 | `GetAutostartStatus` | 読み取り | — | OS のユーザー別自動起動登録の状態を取得する。 |
 | `UpdateAutostart` | 対象外 | — | OS のユーザー別自動起動登録を追加または削除する。 |
-| `WorkspaceProjectionPrune` | 対応 | `workspace.projection_prune` | 条件を満たす Workspace projection の整理をプレビューまたは適用する。 |
 | `SaveUiTrace` | GUI 内部 | — | ブラウザで採取した UI トレースをプロジェクトの診断ファイルに保存する。 |
 | `OpenReleaseNotes` | GUI 内部 | — | バンドル済み変更履歴の指定バージョンを GUI ウィンドウに表示する。 |
 | `ApplyUpdateToVersion` | 対象外 | — | 指定バージョンのプラットフォームアセットを解決し、ホストの更新フローへ進む。 |

@@ -1,6 +1,6 @@
 use super::{
-    app_js, index_html, root_js_module_assets, root_js_module_response, static_asset_response,
-    static_asset_text, static_assets, AssetBody,
+    app_js, index_html, project_route_response, root_js_module_assets, root_js_module_response,
+    static_asset_response, static_asset_text, static_assets, AssetBody,
 };
 
 fn root_js_module_source(path: &str) -> &'static str {
@@ -56,6 +56,55 @@ fn embedded_web_status_strip_has_no_runtime_completion_indicator() {
     assert!(index_html().contains("id=\"op-briefing\""));
     assert!(index_html().contains("id=\"op-strip-branches\""));
     assert!(static_asset_text("/styles/tokens.css").contains("--color-state-done"));
+}
+
+/// Issue #7633 (SPEC #7007 T-015, AC-6/AC-7): the shared status bar and the
+/// tab title read the one shared summary in plain English words. The old
+/// abbreviations and the encoded `Q9 A3/6` monitor value must not come back.
+#[test]
+fn embedded_web_status_strip_and_tab_title_use_plain_words() {
+    let html = index_html();
+    let strip_start = html
+        .find("id=\"op-status-strip\"")
+        .expect("status strip markup");
+    let strip_end = strip_start + html[strip_start..].find("</footer>").expect("strip end");
+    let strip = &html[strip_start..strip_end];
+    assert!(strip.contains("data-role=\"connection-label\">Connected</span>"));
+    for label in [
+        "Project", "Running", "Idle", "Blocked", "Work", "Auto-run", "Load",
+    ] {
+        assert!(
+            strip.contains(&format!(
+                "<span class=\"op-status-strip__label\">{label}</span>"
+            )),
+            "status strip must label `{label}` in plain words"
+        );
+    }
+    // Issue #8516: the error cell counts agents, distinct from error notifications.
+    assert!(strip.contains(">Agent errors</span>"));
+    for abbreviation in [
+        ">ONLINE<",
+        ">PROJECT<",
+        ">RUNNING<",
+        ">IDLE<",
+        ">BLOCK<",
+        ">ERROR<",
+        ">WORK<",
+        ">ISSUES<",
+        ">PERF<",
+    ] {
+        assert!(
+            !strip.contains(abbreviation),
+            "status strip must not show the abbreviation {abbreviation}"
+        );
+    }
+    let metadata = root_js_module_source("/project-page-metadata.js");
+    assert!(metadata.contains("${running} running · ${blocked} blocked"));
+    assert!(!metadata.contains("RUN ${running}"));
+    let shell = root_js_module_source("/operator-shell.js");
+    assert!(!shell.contains("Q${queue} A${active}"));
+    assert!(shell.contains("${queue} queued · ${active} of ${maxActive} active"));
+    assert!(!app_js().contains("\"ONLINE\" : \"OFFLINE\""));
 }
 
 /// SPEC-3064 Phase 3 (E3) — Project Index window surface extracted from
@@ -120,7 +169,7 @@ fn embedded_web_registers_the_browser_favicon_as_a_binary_asset() {
         "favicon must embed the packaged application icon",
     );
 
-    let response = static_asset_response(asset);
+    let response = static_asset_response(asset, &axum::http::HeaderMap::new());
     assert_eq!(
         response
             .headers()
@@ -156,6 +205,8 @@ fn frontend_bundle_source() -> &'static str {
         // moved out of app.js; bundle-level content contracts keep matching
         // against the shipped module set.
         include_str!("../web/terminal-attachments.js"),
+        "\n",
+        include_str!("../web/attachment-upload.js"),
         "\n",
         // SPEC-3064 Phase 3 (E3) — Project Index window surface moved out
         // of app.js.
@@ -311,8 +362,11 @@ fn embedded_web_issue_surface_exposes_monitor_priority_and_project_controls() {
         surface_js.contains("settings:open")
             && surface_js.contains(r#"section: "issues""#)
             && settings_js.contains("set_issue_monitor_autonomous_mode")
-            && settings_js.contains("set_issue_monitor_enabled")
-            && !settings_js.contains("set_issue_monitor_max_active_agents"),
+            && settings_js.contains("set_project_autonomy")
+            && !surface_js.contains("set_issue_monitor_enabled")
+            && !settings_js.contains("set_issue_monitor_enabled")
+            && settings_js.contains("set_issue_monitor_max_active_agents")
+            && !surface_js.contains("set_issue_monitor_max_active_agents"),
         "Issues must delegate project controls to Settings without duplicate capacity editing"
     );
     assert!(
@@ -1111,7 +1165,7 @@ fn embedded_web_static_asset_manifest_is_complete() {
     const JS: &str = "text/javascript; charset=utf-8";
     const CSS: &str = "text/css; charset=utf-8";
     const FONT: &str = "font/woff2";
-    const MUTABLE: Option<&str> = Some("no-store, max-age=0");
+    const MUTABLE: Option<&str> = Some("no-cache");
     const IMMUTABLE: Option<&str> = Some("public, max-age=31536000, immutable");
     let expected: &[(&str, &str, Option<&str>)] = &[
         ("/", "text/html; charset=utf-8", MUTABLE),
@@ -1159,7 +1213,7 @@ fn embedded_web_static_asset_manifest_is_complete() {
             asset.route,
         );
 
-        let response = static_asset_response(asset);
+        let response = static_asset_response(asset, &axum::http::HeaderMap::new());
         assert_eq!(
             response.headers().get(header::CONTENT_TYPE).unwrap(),
             asset.content_type,
@@ -1182,14 +1236,96 @@ fn embedded_web_static_asset_manifest_is_complete() {
     }
 }
 
+/// Issue #8106: a Project switch is a page navigation, so every asset is
+/// requested again. Each one carries a validator and answers a matching
+/// conditional request without a body; a changed build changes the validator.
+#[test]
+fn embedded_web_assets_answer_a_matching_validator_without_a_body() {
+    use axum::http::{header, HeaderMap, StatusCode};
+
+    let app = static_assets()
+        .iter()
+        .find(|asset| asset.route == "/app.js")
+        .unwrap();
+    let module = root_js_module_assets()[0];
+    type Respond<'a> = Box<dyn Fn(&HeaderMap) -> axum::response::Response + 'a>;
+    let responses: [(&str, Respond<'_>); 3] = [
+        (
+            "/app.js",
+            Box::new(|headers| static_asset_response(app, headers)),
+        ),
+        (
+            module.path,
+            Box::new(move |headers| root_js_module_response(module, headers)),
+        ),
+        (
+            "/p/<key>",
+            Box::new(|headers| project_route_response("0123456789abcdef", headers)),
+        ),
+    ];
+    for (route, respond) in responses {
+        let fresh = respond(&HeaderMap::new());
+        assert_eq!(fresh.status(), StatusCode::OK, "{route}");
+        assert_eq!(
+            fresh.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache",
+            "{route}"
+        );
+        let etag = fresh
+            .headers()
+            .get(header::ETAG)
+            .expect("validator")
+            .clone();
+
+        let mut matching = HeaderMap::new();
+        matching.insert(header::IF_NONE_MATCH, etag.clone());
+        let not_modified = respond(&matching);
+        assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED, "{route}");
+        assert_eq!(
+            not_modified.headers().get(header::ETAG).unwrap(),
+            &etag,
+            "{route}"
+        );
+        assert_eq!(
+            not_modified.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache",
+            "{route}"
+        );
+        assert!(
+            not_modified.headers().get(header::CONTENT_LENGTH).is_none(),
+            "{route}"
+        );
+
+        let mut stale = HeaderMap::new();
+        stale.insert(header::IF_NONE_MATCH, "\"another-build\"".parse().unwrap());
+        assert_eq!(respond(&stale).status(), StatusCode::OK, "{route}");
+    }
+    let etag = |route: &str| {
+        let asset = static_assets()
+            .iter()
+            .find(|asset| asset.route == route)
+            .unwrap();
+        static_asset_response(asset, &HeaderMap::new())
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .clone()
+    };
+    assert_ne!(
+        etag("/app.js"),
+        etag("/styles/app.css"),
+        "the validator follows the content"
+    );
+}
+
 /// Root JS modules are first-party sources: always JavaScript content
-/// type and never served stale from the WebView cache.
+/// type and revalidated on every use, so a new build is never served stale.
 #[test]
 fn embedded_web_root_js_modules_use_js_content_type_and_mutable_cache() {
-    use axum::{http::header, response::IntoResponse};
+    use axum::http::header;
 
     for asset in root_js_module_assets() {
-        let response = root_js_module_response(*asset).into_response();
+        let response = root_js_module_response(*asset, &axum::http::HeaderMap::new());
         assert_eq!(
             response.headers().get(header::CONTENT_TYPE).unwrap(),
             "text/javascript; charset=utf-8",
@@ -1198,7 +1334,7 @@ fn embedded_web_root_js_modules_use_js_content_type_and_mutable_cache() {
         );
         assert_eq!(
             response.headers().get(header::CACHE_CONTROL).unwrap(),
-            "no-store, max-age=0",
+            "no-cache",
             "expected {} to avoid stale WebView cache",
             asset.path,
         );
@@ -1393,13 +1529,13 @@ fn embedded_web_agent_color_is_bound_for_windows_wizard_and_board() {
             && html.contains("element.dataset.agentColor = windowData.agent_color"),
         "expected embedded bundle to bind workspace window colors from windowData.agent_color",
     );
+    let timeline = include_str!("../web-react/src/surfaces/BoardTimeline.jsx");
     assert!(
-        html.contains("card.dataset.agentColor = entry.agent_color"),
+        timeline.contains("data-agent-color={entry.agent_color || undefined}"),
         "expected embedded bundle to bind board cards from entry.agent_color",
     );
     assert!(
-        html.contains("if (entry.agent_color)")
-            && html.contains("createNode(\"span\", \"agent-dot\")"),
+        timeline.contains(r#"entry.agent_color && <span className="agent-dot" />"#),
         "expected embedded bundle to render board entry agent dots when agent_color is present",
     );
     assert!(
@@ -1486,7 +1622,15 @@ fn embedded_web_window_role_badges_identify_every_window_surface() {
         "expected a shared presetRoleLabel helper",
     );
     for label in [
-        "Shell", "Claude", "Codex", "Agent", "Branches", "Settings", "Profile", "Logs", "Issue",
+        "Shell",
+        "Claude",
+        "Codex",
+        "Agent",
+        "Branches",
+        "Settings",
+        "Environment variables",
+        "Logs",
+        "Issue",
         "Board",
     ] {
         assert!(
@@ -1587,7 +1731,7 @@ fn embedded_web_apply_status_keeps_catalog_and_badges_in_sync() {
         .next()
         .expect("applyStatus body");
     let apply_status = regex::Regex::new(
-            r#"(?s)const runtimeState = normalizeWindowRuntimeState\(status,\s*windowData\?\.preset\);.*?windowRuntimeStateMap\.set\(windowId,\s*status\);\s*publishWindowCatalogRuntime\(windowId, status\);.*?if \(!element\) \{\s*return;.*?label\.textContent = windowRuntimeLabel\(runtimeState\);"#,
+            r#"(?s)const runtimeState = normalizeWindowRuntimeState\(status,\s*windowData\?\.preset\);.*?windowRuntimeStateMap\.set\(windowId,\s*status\);.*?publishWindowCatalogRuntime\(windowId, status, runtimeState === "waiting" && effectiveDetail \|\| undefined\);.*?if \(!element\) \{\s*return;.*?label\.textContent = windowRuntimeLabel\(runtimeState\);"#,
         )
         .expect("valid regex");
 
@@ -1673,7 +1817,7 @@ fn embedded_web_socket_open_replays_frontend_ready_before_flushing_pending_messa
     // Readiness and the ephemeral attention report precede queue replay, and
     // replay must match the immutable connection scope.
     let open_flow = regex::Regex::new(
-        r#"function handleSocketOpen\(recoverSnapshots = false\)\s*\{[\s\S]*?setConnectionState\(true, recoverSnapshots\);\s*send\(\{\s*kind:\s*"frontend_ready"\s*\}\);\s*closeProjectController\.reconnect\(\);\s*if \(socketProjectKey\) projectPageMetadata\.reportAttention\(\);\s*let replayedReleaseNotesId = null;\s*let replayedRecoveryCenterId = null;\s*const replayedWorkAdvisoryIds = \[\];\s*for \(let index = 0; index < pendingMessages\.length;\) \{\s*const pending = pendingMessages\[index\];\s*if \(pending\.projectKey !== socketProjectKey\) \{\s*index \+= 1;\s*continue;\s*\}\s*pendingMessages\.splice\(index, 1\);\s*if \(recoverSnapshots === true && pending\.message\.kind === "load_knowledge_bridge"\) \{\s*const state = knowledgeBridgeStateMap\.get\(pending\.message\.id\);\s*if \(state\?\.loadQueued && state\.loadRequestId === pending\.message\.request_id\s*&& \(activeWorkspace\(\)\?\.windows \|\| \[\]\)\.some\(entry => entry\.id === pending\.message\.id\)\) continue;\s*\}\s*socket\.send\(JSON\.stringify\(pending\.message\)\);\s*if \(pending\.message\.kind === "open_release_notes"\) replayedReleaseNotesId = pending\.message\.id;\s*if \(pending\.message\.kind === "load_recovery_center"\) replayedRecoveryCenterId = pending\.message\.request_id;\s*if \(pending\.message\.kind === "request_work_advisory"\) replayedWorkAdvisoryIds\.push\(pending\.message\.request_id\);\s*\}\s*resyncWorkAdvisory\(replayedWorkAdvisoryIds\);\s*recoveryCenterController\?\.reconnect\(replayedRecoveryCenterId\);"#,
+        r#"function handleSocketOpen\(recoverSnapshots = false\)\s*\{[\s\S]*?setConnectionState\(true, recoverSnapshots\);\s*if \(socket !== earlyReadySocket\) send\(\{\s*kind:\s*"frontend_ready"\s*\}\);\s*earlyReadySocket = null;\s*closeProjectController\.reconnect\(\);\s*if \(socketProjectKey\) projectPageMetadata\.reportAttention\(\);\s*let replayedReleaseNotesId = null;\s*const replayedWorkAdvisoryIds = \[\];\s*for \(let index = 0; index < pendingMessages\.length;\) \{\s*const pending = pendingMessages\[index\];\s*if \(pending\.projectKey !== socketProjectKey\) \{\s*index \+= 1;\s*continue;\s*\}\s*pendingMessages\.splice\(index, 1\);\s*if \(recoverSnapshots === true && pending\.message\.kind === "load_knowledge_bridge"\) \{\s*const state = knowledgeBridgeStateMap\.get\(pending\.message\.id\);\s*if \(state\?\.loadQueued && state\.loadRequestId === pending\.message\.request_id\s*&& \(activeWorkspace\(\)\?\.windows \|\| \[\]\)\.some\(entry => entry\.id === pending\.message\.id\)\) continue;\s*\}\s*socket\.send\(JSON\.stringify\(pending\.message\)\);\s*if \(pending\.message\.kind === "open_release_notes"\) replayedReleaseNotesId = pending\.message\.id;\s*if \(pending\.message\.kind === "request_work_advisory"\) replayedWorkAdvisoryIds\.push\(pending\.message\.request_id\);\s*\}\s*resyncWorkAdvisory\(replayedWorkAdvisoryIds\);"#,
     )
     .expect("valid regex");
 
@@ -1682,7 +1826,7 @@ fn embedded_web_socket_open_replays_frontend_ready_before_flushing_pending_messa
         "expected socket transport bootstrap helper in embedded html",
     );
     assert!(
-            html.contains("socket = projectKey ? new WebSocket(websocketUrl(projectKey)) : hubSocket;")
+            html.contains("socket = projectKey ? new WebSocket(projectionSpliceWebSocketUrl(projectKey)) : hubSocket;")
                 && html.contains("setConnectionState(false);")
                 && html.contains("installSocketEventHandlers(socket, force === true);"),
             "expected socket bootstrap to create the websocket, reset connection state, and install handlers",
@@ -1690,6 +1834,31 @@ fn embedded_web_socket_open_replays_frontend_ready_before_flushing_pending_messa
     assert!(
         open_flow.is_match(html),
         "expected socket open flow to announce frontend readiness before replaying queued messages",
+    );
+    // Issue #8106: the page opens its Project connection and asks for the
+    // snapshot before app.js loads; app.js adopts it once and replays what it
+    // buffered through the same open and message handlers.
+    let index = index_html();
+    assert!(
+        index.contains("socket.send('{\"kind\":\"frontend_ready\"}');")
+            && index.contains("hold(\"__gwtEarlyHubSocket\", origin + \"/ws\", null);")
+            && index.contains("hold(\"__gwtEarlyProjectSocket\", origin + \"/ws?repo_hash=\" + match[1] + \"&projection_splice=2\", match[1]);")
+            // Issue #8121: the early Project connection asks for the same
+            // spliced projection frames as the one app.js would open.
+            && index.contains("if (projectKey) socket.binaryType = \"arraybuffer\";"),
+        "expected the entrypoint to open the Hub and Project connections early, in that order",
+    );
+    assert!(
+        index.contains("if (early.events.length > 2048) abandon();")
+            && index.contains("window.setTimeout(abandon, 30000);"),
+        "expected connections the app never adopts to stop buffering",
+    );
+    assert!(
+        html.contains("const early = projectKey ? takeEarlyProjectSocket(projectKey) : null;")
+            && html.contains("window.__gwtEarlyProjectSocket = null;")
+            && html.contains("handleSocketOpen(force === true);")
+            && html.contains("if (socket === early.socket) handleSocketMessage(event);"),
+        "expected the Project app to adopt the early connection exactly once",
     );
     // Phase C regression: when the WebSocket cycles, the dispatcher must
     // be recreated and old generations must be guarded so queued events
@@ -2357,9 +2526,7 @@ fn embedded_web_board_composer_textarea_keeps_scroll_surface_marker() {
     // `.board-scroll-surface` marker is now informational only but is
     // still applied to the composer textarea so any future Board-specific
     // styling can hang off it without reintroducing the whitelist.
-    // SPEC-3064 Phase 3 (E6c): the Board composer renderer moved into the
-    // extracted board & logs surface module.
-    let js = root_js_module_source("/board-logs-surface.js");
+    let js = root_js_module_source("/react/islands.js");
 
     assert!(
         js.contains("board-textarea board-scroll-surface"),
@@ -2369,6 +2536,7 @@ fn embedded_web_board_composer_textarea_keeps_scroll_surface_marker() {
 
 #[test]
 fn embedded_web_board_surface_uses_chat_first_layout() {
+    let timeline = root_js_module_source("/react/islands.js");
     let html = frontend_bundle_source();
 
     assert!(
@@ -2378,9 +2546,9 @@ fn embedded_web_board_surface_uses_chat_first_layout() {
         "expected Board scaffold to be a chat timeline with a bottom-fixed composer",
     );
     assert!(
-        html.contains("board-message user")
-            && html.contains("board-message agent")
-            && html.contains("board-message system"),
+        timeline.contains("board-message user")
+            && timeline.contains("board-message agent")
+            && timeline.contains("board-message system"),
         "expected Board entries to render through user/agent/system chat message classes",
     );
     assert!(
@@ -2391,16 +2559,17 @@ fn embedded_web_board_surface_uses_chat_first_layout() {
 
 #[test]
 fn embedded_web_board_surface_exposes_audience_reply_and_notification_ui() {
+    let timeline = root_js_module_source("/react/islands.js");
     let html = frontend_bundle_source();
 
     assert!(
         html.contains("board-for-you-filter")
-            && html.contains("board-audience-badge")
-            && html.contains("board-reply-button")
-            && html.contains("board-reply-banner")
-            && html.contains("board-reply-quote")
+            && timeline.contains("board-audience-badge")
+            && timeline.contains("board-reply-button")
+            && timeline.contains("board-reply-banner")
+            && timeline.contains("board-reply-quote")
             && html.contains("showBoardMentionNotification")
-            && html.contains("Jump to original"),
+            && timeline.contains("Jump to original"),
         "expected Board UI to expose mention audience, reply, quote, and notification affordances",
     );
 }
@@ -2576,7 +2745,7 @@ fn embedded_web_board_messages_put_user_on_right_and_agent_on_left() {
 #[test]
 fn embedded_web_board_message_body_renders_markdown_with_plaintext_fallback() {
     // SPEC-2963: the body is authored in Markdown and rendered from the
-    // server-sanitized `body_html`; only the plaintext fallback keeps
+    // host's typed Markdown tree (SPEC #5016 AC-019); only the plaintext fallback keeps
     // pre-wrap to preserve author-provided newlines.
     let html = frontend_bundle_source();
     let plaintext_block = {
@@ -2592,12 +2761,13 @@ fn embedded_web_board_message_body_renders_markdown_with_plaintext_fallback() {
         plaintext_block.contains("white-space: pre-wrap"),
         "Board plaintext fallback must preserve newlines, got: {plaintext_block}",
     );
+    let timeline = include_str!("../web-react/src/surfaces/BoardTimeline.jsx");
     assert!(
-        html.contains("renderUiContent(document, entry.content, \"board-message-body\")"),
+        timeline.contains(r#"<MarkdownTree className="board-message-body" nodes={content.nodes}"#),
         "Board body must render via the shared Markdown renderer",
     );
     assert!(
-        html.contains("createNode(\"div\", \"board-message-title\", entry.title)"),
+        timeline.contains(r#"className="board-message-title">{entry.title}"#),
         "Board card must render the optional post title",
     );
     assert!(
@@ -2609,12 +2779,7 @@ fn embedded_web_board_message_body_renders_markdown_with_plaintext_fallback() {
 #[test]
 fn embedded_web_board_composer_is_body_first_and_resets_after_post() {
     let html = frontend_bundle_source();
-    let anchor = html
-        .find("Share a Board update")
-        .expect("expected Board composer anchor copy");
-    let composer_start = anchor.saturating_sub(500);
-    let composer_end = html.len().min(anchor + 1_500);
-    let composer_snippet = &html[composer_start..composer_end];
+    let composer_snippet = include_str!("../web-react/src/surfaces/BoardComposer.jsx");
 
     assert!(
         composer_snippet.contains("Share a Board update"),
@@ -2641,19 +2806,14 @@ fn embedded_web_board_composer_is_body_first_and_resets_after_post() {
 
 #[test]
 fn embedded_web_board_composer_shift_enter_submits_without_ime_conflict() {
-    let html = frontend_bundle_source();
-    let keydown_start = html
-        .find("bodyInput.addEventListener(\"keydown\"")
-        .expect("expected Board composer textarea keydown handler");
-    let keydown_block = &html[keydown_start..html.len().min(keydown_start + 700)];
-
+    let composer = include_str!("../web-react/src/surfaces/BoardComposer.jsx");
     assert!(
-        keydown_block.contains("event.key === \"Enter\"")
-            && keydown_block.contains("event.shiftKey")
-            && keydown_block.contains("event.isComposing")
-            && keydown_block.contains("event.preventDefault()")
-            && keydown_block.contains("submitBoardEntry(windowId)"),
-        "expected Shift+Enter to submit while guarding IME composition, got: {keydown_block}",
+        composer.contains("event.key === \"Enter\"")
+            && composer.contains("event.shiftKey")
+            && composer.contains("event.nativeEvent.isComposing")
+            && composer.contains("event.preventDefault()")
+            && composer.contains("onSubmit()"),
+        "expected Shift+Enter to submit while guarding IME composition",
     );
 }
 
@@ -2703,7 +2863,7 @@ fn embedded_web_profile_surface_uses_config_backed_contract() {
         "expected Profile surface to expose selection, CRUD, active-switch, and save events",
     );
     assert!(
-        html.contains("Environment Variables")
+        html.contains("role=\"heading\" aria-level=\"2\">Environment variables")
             && html.contains("Use OS")
             && html.contains("Override")
             && html.contains("Disabled")
@@ -2740,7 +2900,7 @@ fn embedded_web_logs_surface_uses_cache_backed_contract() {
     let html = frontend_bundle_source();
 
     assert!(
-        html.contains("logs-root"),
+        root_js_module_source("/react/islands.js").contains("logs-root"),
         "expected Logs root scaffold in embedded html",
     );
     assert!(
@@ -2752,7 +2912,7 @@ fn embedded_web_logs_surface_uses_cache_backed_contract() {
         "expected Logs surface to accept both snapshot and live append events",
     );
     assert!(
-        html.contains("logs-unread-button"),
+        root_js_module_source("/react/islands.js").contains("logs-unread-button"),
         "expected Logs surface to expose an unread warning/error badge control",
     );
 }
@@ -3392,8 +3552,8 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
     let split_adopters = [
         "knowledge-split workspace-split",
         "profile-layout workspace-split",
-        "logs-layout workspace-split",
     ];
+    assert!(root_js_module_source("/react/islands.js").contains("logs-layout workspace-split"));
     for needle in split_adopters {
         assert!(
                 js.contains(needle),
@@ -3826,7 +3986,7 @@ fn embedded_web_completed_work_resume_surfaces_open_input_capable_sessions() {
 
     assert!(
         picker.contains("agent.resume_kind !== \"metadata_only\"")
-            && picker.contains("row.dataset.executionIntent = \"resume\""),
+            && root_js_module_source("/react/islands.js").contains("\"data-execution-intent\":\"resume\""),
         "expected the Work Resume picker to exclude fresh-start metadata and open sessions as plain input-capable resumes",
     );
     assert!(
@@ -4052,18 +4212,14 @@ fn embedded_web_issue_monitor_candidate_pool_contract() {
 fn embedded_web_pm_chat_is_bound_to_registered_pm_session() {
     let js = app_js();
     let pm_chat = root_js_module_source("/pm-chat.js");
-    assert!(js.contains("import { createPmChat, createPmWindowModel } from \"/pm-chat.js\""));
-    assert!(pm_chat.contains("export function createPmChat"));
+    assert!(js.contains("import { createPmWindowModel } from \"/pm-chat.js\""));
     assert!(pm_chat.contains("export function createPmWindowModel"));
-    assert!(js.contains("windowData.is_pm && presetSurface(windowData.preset) === \"terminal\""));
+    assert!(js.contains("windowData.is_pm && surface === \"terminal\""));
     assert!(pm_chat.contains("event.session_id !== previous.sessionId"));
     let render_key = js_braced_block_after(js, "function workspaceWindowsRenderKey(").unwrap();
     assert!(render_key.contains("windowData?.session_id"));
     assert!(render_key.contains("windowData?.is_pm"));
     assert!(js.contains("bindPmWindowState(windowData.id, windowData.session_id)"));
-    assert!(js.contains("view.controller.update(state)"));
-    assert!(js.contains("view.unsubscribe()"));
-    assert!(js.contains("view.controller.dispose()"));
     assert!(js.contains("requestPmReports(windowData.id, resync)"));
     assert!(js.contains("window.setInterval(requestVisiblePmReports, 5000)"));
     assert!(js.contains("case \"pm_reports\""));
@@ -4073,10 +4229,19 @@ fn embedded_web_pm_chat_is_bound_to_registered_pm_session() {
 }
 
 #[test]
+fn embedded_web_pm_windows_mount_only_the_terminal() {
+    let js = app_js();
+    assert!(!js.contains("createPmChat"));
+    assert!(js.contains("function openHomeDecisions("));
+    assert!(js.contains("HUB_DECISIONS_URL_PATH"));
+}
+
+#[test]
 fn embedded_web_pm_tasks_uses_the_shared_model_and_operator_tokens() {
     let pm_chat = root_js_module_source("/pm-chat.js");
     assert!(pm_chat.contains("requestTasks"));
-    assert!(pm_chat.contains("pm-chat__tasks"));
+    assert!(pm_chat.contains("mountIsland('pm-chat'"));
+    assert!(root_js_module_source("/react/islands.js").contains("pm-chat__tasks"));
     assert!(pm_chat.contains("showTasks"));
     let styles = styles_components_css();
     let tasks = styles.split(".pm-chat__tasks").nth(1).expect("Task styles");

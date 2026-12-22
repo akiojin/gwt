@@ -1,9 +1,8 @@
 /** Issue #7030: explicit speed selection with real backend state, without starting paid inference. */
-import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import {
   acquireLiveGwtBackendLock, clearLiveLaunchWizard, gotoLiveGwt,
-  openLiveGwtProject, sendLiveGwtEvent,
+  openLiveDedicatedPm, openLiveGwtProject, sendLiveGwtEvent,
 } from "./_helpers/live-gwt";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
@@ -123,38 +122,14 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
     await expect(speed.locator('[data-value="ultrafast"]')).toHaveAttribute("aria-checked", "true");
   });
 
-  test("PM settings save and restore explicit Codex speed without starting PM", async ({ page }, testInfo) => {
+  test("PM settings save and restore explicit Codex speed without starting PM", async ({ page }) => {
     await page.locator('.op-rail__surface[data-surface="agents"]').click();
     const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
     const detail = surface.locator(".roster-detail");
     const projectKey = new URL(page.url()).pathname.slice(3);
     expect(projectKey).toMatch(/^[a-f0-9]+$/);
     await expect.poll(() => latestPmStatus(page)).toMatchObject({ project_key: projectKey, auto_start: false, is_running: false });
-    const rosterMutation = async (kind: string, submit: () => Promise<void>) => {
-      const start = pmEditorRequests.length;
-      const after = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence);
-      await submit();
-      await expect.poll(() => pmEditorRequests.slice(start).find(request => request.kind === "agent_roster" && request.action?.kind === kind)?.request_id).toBeTruthy();
-      const request = pmEditorRequests.slice(start).find(request => request.kind === "agent_roster" && request.action?.kind === kind);
-      expect(request.project_key).toBe(projectKey);
-      const reply = await page.waitForFunction(({ after, requestId }) => ((window as any).__gwtPlaywrightMessages || []).find((entry: any) =>
-        entry.sequence > after && entry.payload.request_id === requestId && ["agent_roster", "agent_roster_error"].includes(entry.payload.kind))?.payload,
-      { after, requestId: request.request_id }).then(handle => handle.jsonValue());
-      expect(reply.kind, reply.message || reply.roster?.error).toBe("agent_roster");
-      expect(reply.roster.project_key).toBe(projectKey); expect(reply.roster.error).toBeNull();
-      return reply.roster;
-    };
-    const memberName = `PM editor speed ${testInfo.project.name}-${randomUUID().slice(0, 8)}`;
-    await surface.getByRole("textbox", { name: "Name for new member", exact: true }).fill(memberName);
-    await surface.getByRole("checkbox", { name: "PM eligible for new member", exact: true }).check();
-    const registered = await rosterMutation("add", () => surface.locator('.roster-capacity [data-action="add"]').click());
-    const member = registered.members.find((value: any) => value.name === memberName);
-    expect(member).toMatchObject({ agent_id: "codex", enabled: true, pm_eligible: true, assignment: null });
-    const memberId = member.agent_member_id;
-    expect(memberId).toMatch(/^[0-9a-f-]{36}$/i);
-    await surface.locator(`.roster-row[data-member-id="${memberId}"]`).click();
-    const selected = await rosterMutation("select_pm", () => detail.locator('[data-action="select-pm"]').click());
-    expect(selected.members.find((value: any) => value.agent_member_id === memberId)?.pm_project_key).toBe(projectKey);
+    const memberId = await openLiveDedicatedPm(page, "Desktop PM");
     await expect.poll(() => latestPmStatus(page)).toMatchObject({ project_key: projectKey, configured_member_id: memberId, is_running: false });
     let profileRevision = (await latestPmStatus(page)).profile_revision;
     expect(profileRevision).toBeTruthy();
@@ -193,14 +168,14 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
       await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
       await expect(detail.locator('[data-member-tuning-revision]')).toHaveText(`Revision: ${profileRevision}`);
     };
-    for (const [field, value] of [["agent_id", "codex"], ["model", "gpt-6-astra"], ["reasoning", "high"]]) await saveProfile(field, value);
+    for (const [field, value] of [["agent_id", "codex"], ["model", "gpt-6-astra"]]) await saveProfile(field, value);
     const speed = detail.locator('[data-member-tuning-field="speed"]');
     await expect(speed).toBeVisible();
     await expect(speed.locator("option")).toHaveText(["Agent Settings default", "Off", "Fast", "Ultrafast"]);
     for (const value of ["off", "fast", "", "off", "ultrafast"]) {
       await saveProfile("speed", value);
       await expect(speed).toHaveValue(value);
-      await expect.poll(() => latestPmStatus(page)).toMatchObject({ configured_agent_id: "codex", configured_model: "gpt-6-astra", configured_reasoning: "high", is_running: false });
+      await expect.poll(() => latestPmStatus(page)).toMatchObject({ configured_agent_id: "codex", configured_model: "gpt-6-astra", is_running: false });
     }
     const openSettings = async () => {
       await page.locator(".pm-launcher-shell").hover();
@@ -214,12 +189,12 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
     await gotoLiveGwt(page, BASE, { enableTestBridge: true });
     // Navigation needs the current project's hydrated PM identity.
     await expect.poll(() => latestPmStatus(page)).toMatchObject({ project_key: projectKey, configured_member_id: memberId,
-      profile_revision: profileRevision, configured_agent_id: "codex", configured_model: "gpt-6-astra", configured_reasoning: "high", configured_codex_speed: "ultrafast", is_running: false });
+      profile_revision: profileRevision, configured_agent_id: "codex", configured_model: "gpt-6-astra", configured_codex_speed: "ultrafast", is_running: false });
     await openSettings();
     await expect(speed).toHaveValue("ultrafast");
     await expect(detail.locator('[data-member-tuning-field="agent_id"]')).toHaveValue("codex");
     await expect(detail.locator('[data-member-tuning-field="model"]')).toHaveValue("gpt-6-astra");
-    await expect(detail.locator('[data-member-tuning-field="reasoning"]')).toHaveValue("high");
+    await expect(detail.locator('[data-trait="reasoning_level"]')).toHaveValue("high");
     await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
     // The same shared editor keeps the Codex-only tier out of Claude's choices.
     await saveProfile("agent_id", "claude");

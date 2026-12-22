@@ -682,6 +682,7 @@ pub struct PtyHandle {
     grok_prompt_readiness: AtomicU8,
     /// Published only after bounded confirmation that the captured tree exited.
     tree_exit_confirmed: AtomicBool,
+    finalizer_stop_requested: AtomicBool,
     /// Set under the process group lock after relinquishing termination authority.
     termination_disarmed: AtomicBool,
     #[cfg(target_os = "macos")]
@@ -750,9 +751,15 @@ impl PtyHandle {
             });
         }
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|error| {
-            TerminalError::PtyCreationFailed {
-                reason: describe_pty_creation_failure(format!("bind PTY start gate: {error}")),
-            }
+            let reason = describe_pty_creation_failure(format!("bind PTY start gate: {error}"));
+            // Issue #8121: gate setup failures are PTY creation failures too;
+            // log them so an exhausted descriptor budget is visible in Logs.
+            tracing::error!(
+                target: "gwt::pty",
+                reason = %reason,
+                "PTY creation failed"
+            );
+            TerminalError::PtyCreationFailed { reason }
         })?;
         listener
             .set_nonblocking(false)
@@ -897,8 +904,17 @@ impl PtyHandle {
                 pixel_width: 0,
                 pixel_height: 0,
             })
-            .map_err(|e| TerminalError::PtyCreationFailed {
-                reason: describe_pty_creation_failure(e.to_string()),
+            .map_err(|e| {
+                let reason = describe_pty_creation_failure(e.to_string());
+                // Issue #8121: an exhausted PTY pool must be findable in the
+                // daemon log; this failure previously returned silently,
+                // unlike the spawn-command failure logged below.
+                tracing::error!(
+                    target: "gwt::pty",
+                    reason = %reason,
+                    "PTY creation failed"
+                );
+                TerminalError::PtyCreationFailed { reason }
             })?;
 
         let mut cmd = CommandBuilder::new(&config.command);
@@ -984,6 +1000,7 @@ impl PtyHandle {
             transcript_overlay: AtomicBool::new(false),
             grok_prompt_readiness: AtomicU8::new(GrokPromptReadiness::Unknown as u8),
             tree_exit_confirmed: AtomicBool::new(false),
+            finalizer_stop_requested: AtomicBool::new(false),
             termination_disarmed: AtomicBool::new(false),
             #[cfg(target_os = "macos")]
             reap_requested: AtomicBool::new(false),
@@ -1483,6 +1500,15 @@ impl PtyHandle {
     /// `~/.gwt/logs/` greps) can flag Windows ConPTY hangs without having to
     /// hand-correlate the elapsed-time field.
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), TerminalError> {
+        self.resize_and_check_unchanged(cols, rows).map(|_| ())
+    }
+
+    /// True only when the live native master confirms the complete requested size.
+    pub(crate) fn resize_and_check_unchanged(
+        &self,
+        cols: u16,
+        rows: u16,
+    ) -> Result<bool, TerminalError> {
         let started = Instant::now();
         let master = self.master.lock().map_err(|e| TerminalError::PtyIoError {
             details: format!("lock poisoned: {e}"),
@@ -1492,7 +1518,7 @@ impl PtyHandle {
         // would turn every routine layout pass over a finished pane into a
         // logged failure (Issue #4142).
         let Some(master) = master.as_ref() else {
-            return Ok(());
+            return Ok(false);
         };
         let size = PtySize {
             rows,
@@ -1503,8 +1529,10 @@ impl PtyHandle {
         // ConPTY repaints even for an unchanged grid. Query the actual master
         // so external size changes are repaired and query errors still resize.
         if master.get_size().is_ok_and(|current| current == size) {
-            return Ok(());
+            return Ok(true);
         }
+        // The shared handle can resize independently of the pane's parser.
+        self.set_grok_prompt_readiness(GrokPromptReadiness::Unknown);
         let resize_started = Instant::now();
         let outcome = master.resize(size);
         let resize_elapsed_ms =
@@ -1536,7 +1564,7 @@ impl PtyHandle {
                         "PTY resize completed"
                     );
                 }
-                Ok(())
+                Ok(false)
             }
             Err(e) => {
                 let details = e.to_string();
@@ -1630,6 +1658,35 @@ impl PtyHandle {
             );
         }
         group_result
+    }
+
+    /// Record a teardown request before signalling the exact captured child.
+    pub fn record_finalizer_stop(&self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            self.finalizer_stop_requested.store(true, Ordering::Release);
+        }
+    }
+
+    /// An exit must agree with the termination requested by the finalizer.
+    pub fn stopped_by_finalizer(&self) -> bool {
+        if !self.finalizer_stop_requested.load(Ordering::Acquire) {
+            return false;
+        }
+        let Ok(Some(status)) = self.child.try_wait() else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+
+            let killed = ExitStatus::from(std::process::ExitStatus::from_raw(libc::SIGKILL));
+            status.signal() == killed.signal()
+        }
+        #[cfg(not(unix))]
+        {
+            // The Windows Job and ConPTY child killer both use exit code 1.
+            status.exit_code() == 1
+        }
     }
 
     /// Terminate the captured tree and confirm all its members have exited.
@@ -2164,12 +2221,31 @@ impl PtyInputReservation {
         self.with_quiet_ordinary_input(expected, Duration::ZERO, operation)
     }
 
+    /// Use the same commit fence while reporting the exact input facts on refusal.
+    pub fn with_unchanged_ordinary_input_diagnostics<T>(
+        &self,
+        expected: u64,
+        operation: impl FnOnce() -> Result<T, TerminalError>,
+    ) -> Result<T, TerminalError> {
+        self.with_ordinary_input_fence(expected, Duration::ZERO, true, operation)
+    }
+
     /// Keep revision, composer and quiet-time checks in the same body commit
     /// critical section. The callback must not acquire input state again.
     pub fn with_quiet_ordinary_input<T>(
         &self,
         expected: u64,
         quiet_for: Duration,
+        operation: impl FnOnce() -> Result<T, TerminalError>,
+    ) -> Result<T, TerminalError> {
+        self.with_ordinary_input_fence(expected, quiet_for, false, operation)
+    }
+
+    fn with_ordinary_input_fence<T>(
+        &self,
+        expected: u64,
+        quiet_for: Duration,
+        diagnostics: bool,
         operation: impl FnOnce() -> Result<T, TerminalError>,
     ) -> Result<T, TerminalError> {
         let state = self
@@ -2179,13 +2255,19 @@ impl PtyInputReservation {
             .map_err(|error| TerminalError::PtyIoError {
                 details: format!("input state lock poisoned: {error}"),
             })?;
-        if state.ordinary_input_revision != expected
-            || state.unsent_user_input
+        let current = state.ordinary_input_revision;
+        let unsent = state.unsent_user_input;
+        if current != expected
+            || unsent
             || (!quiet_for.is_zero() && !state.human_input_is_quiet(quiet_for))
         {
-            return Err(TerminalError::PtyIoError {
-                details: "ordinary input changed before protected body commit".into(),
-            });
+            let mut details = "ordinary input changed before protected body commit".to_string();
+            if diagnostics {
+                details.push_str(&format!(
+                    " (expected_revision={expected}, current_revision={current}, unsent_user_input={unsent})"
+                ));
+            }
+            return Err(TerminalError::PtyIoError { details });
         }
         operation()
     }
@@ -2483,7 +2565,7 @@ mod tests {
     use super::*;
     use crate::test_util::{
         answer_cursor_position_query, echo_command, env_command, lock_pty_test, program_text,
-        pwd_command, read_until_contains, read_with_timeout, sleep_command, stdin_echo_command,
+        pwd_command, read_until, read_until_contains, sleep_command, stdin_echo_command,
         success_command, TestCommand,
     };
     use tracing::{
@@ -2661,7 +2743,7 @@ mod tests {
                     thread::spawn(move || completed.send(child.wait()).unwrap())
                 })
                 .collect();
-            entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            gwt_core::test_support::recv_event(&entered_rx, "the child to enter its OS wait");
 
             let (control, control_rx) = mpsc::channel();
             let control_child = child.clone();
@@ -2672,6 +2754,7 @@ mod tests {
             });
             // The child explicitly acknowledged OS-wait entry; this probe
             // must complete before the test permits that wait to finish.
+            // test-hygiene: allow-wall-clock-deadline Contract under test: control completes while the OS wait is still blocked. A controller stuck behind that wait cannot signal anything, so only expiry reveals it; the wait is released below either way.
             let control_result = control_rx.recv_timeout(Duration::from_secs(5));
             exit.send(if fail_wait {
                 Err(std::io::Error::other("controlled wait failure"))
@@ -2684,7 +2767,10 @@ mod tests {
             assert!(!already_exited);
             controller.join().unwrap();
             for _ in 0..2 {
-                let result = completed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                let result = gwt_core::test_support::recv_event(
+                    &completed_rx,
+                    "a waiter to publish the shared wait result",
+                );
                 if fail_wait {
                     assert!(result
                         .unwrap_err()
@@ -2710,7 +2796,7 @@ mod tests {
             if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 {
                 return true;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(100));
         }
         false
     }
@@ -2752,7 +2838,7 @@ mod tests {
             if handle.try_wait().expect("try_wait").is_some() {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(100));
         }
 
         handle.release_descriptors();
@@ -2972,8 +3058,7 @@ mod tests {
         let handle = PtyHandle::spawn(echo_config("hello")).expect("spawn failed");
         answer_cursor_position_query(&handle);
         let reader = handle.reader().expect("reader failed");
-        let output =
-            read_until_contains(reader, Duration::from_secs(5), "hello").expect("read failed");
+        let output = read_until_contains(reader, "hello").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(text.contains("hello"), "Expected 'hello' in: {text}");
     }
@@ -2986,8 +3071,7 @@ mod tests {
         answer_cursor_position_query(&handle);
         let reader = handle.reader().expect("reader failed");
         handle.write_input(b"test-input\n").expect("write failed");
-        let output =
-            read_until_contains(reader, Duration::from_secs(5), "test-input").expect("read failed");
+        let output = read_until_contains(reader, "test-input").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(
             text.contains("test-input"),
@@ -3048,8 +3132,9 @@ mod tests {
         let waiter = thread::spawn(move || exited.send(waiter_handle.wait()).unwrap());
         handle.kill().expect("kill should succeed");
 
-        exited_rx
-            .recv_timeout(Duration::from_secs(5))
+        // test-hygiene: allow-wall-clock-deadline Contract under test: kill ends the wait. The sleeper exits on its own after 60 seconds, so without the bound a kill that did nothing would still pass.
+        let exited = exited_rx.recv_timeout(Duration::from_secs(5));
+        exited
             .expect("kill must release the OS waiter")
             .expect("wait after kill");
         waiter.join().unwrap();
@@ -3074,12 +3159,9 @@ mod tests {
             cwd: None,
         })
         .expect("spawn");
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // The child always writes the marker after its output, so only the
+        // marker ends the wait.
         while !ready.exists() {
-            assert!(
-                Instant::now() < deadline,
-                "child must acknowledge its output"
-            );
             thread::sleep(Duration::from_millis(100));
         }
         (handle, temp)
@@ -3103,9 +3185,11 @@ mod tests {
             unsafe { libc::fcntl(fd, libc::F_GETFL) }
         };
         handle.kill().expect("kill");
+        // test-hygiene: allow-wall-clock-deadline Contract under test: kill reaps the child despite its unread output. The sleeper exits on its own after 60 seconds, so without the bound a kill that reaped nothing would still pass.
         let deadline = Instant::now() + Duration::from_secs(2);
         while handle.try_wait().expect("try_wait").is_none() {
             assert!(
+                // test-hygiene: allow-wall-clock-deadline Reads the reap bound declared above.
                 Instant::now() < deadline,
                 "unread output must not prevent reap"
             );
@@ -3145,7 +3229,7 @@ mod tests {
         let (handle, _temp) = unread_output_handle();
         let reader = handle.reader().expect("reader");
         handle.kill().expect("kill");
-        let output = read_until_contains(reader, Duration::from_secs(2), "unread teardown output")
+        let output = read_until_contains(reader, "unread teardown output")
             .expect("teardown must leave output to the existing reader");
         assert!(String::from_utf8_lossy(&output).contains("unread teardown output"));
     }
@@ -3153,42 +3237,73 @@ mod tests {
     /// Issue #3705 AC-2: `portable-pty` waits up to ~200ms after SIGHUP before
     /// SIGKILL. A TUI that installs a SIGHUP handler (Codex at a usage-limit
     /// prompt) made that wait land on the GUI event loop and freeze pane.*.
+    ///
+    /// A kill that waits out the SIGHUP grace takes at least that long on
+    /// every attempt, while load can only make a non-blocking kill slower.
+    /// So one attempt returning inside the grace proves the kill does not
+    /// wait, and a descheduled attempt is retried instead of failing.
     #[cfg(unix)]
     #[test]
     fn kill_of_sighup_resistant_child_returns_without_blocking() {
+        const SIGHUP_GRACE: Duration = Duration::from_millis(200);
+        const ATTEMPTS: usize = 5;
+
         let _pty_guard = lock_pty_test();
-        let handle = PtyHandle::spawn(SpawnConfig {
-            command: "/bin/sh".to_string(),
-            args: vec![
-                "-c".to_string(),
-                "trap '' HUP; exec /bin/sleep 60".to_string(),
-            ],
-            cols: 80,
-            rows: 24,
-            env: HashMap::new(),
-            remove_env: Vec::new(),
-            cwd: None,
-        })
-        .expect("spawn failed");
-        std::thread::sleep(Duration::from_millis(50));
-        let started = Instant::now();
-        handle.kill().expect("kill should succeed");
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_millis(80),
-            "PtyHandle::kill blocked for {elapsed:?}; live PTY close must not wait for SIGHUP reap"
-        );
-        let mut exited = false;
-        for _ in 0..50 {
-            if let Ok(Some(_)) = handle.try_wait() {
-                exited = true;
-                break;
+        let mut observed = Vec::new();
+        for _ in 0..ATTEMPTS {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let ready = temp.path().join("ready");
+            let handle = PtyHandle::spawn(SpawnConfig {
+                command: "/bin/sh".to_string(),
+                args: vec![
+                    "-c".to_string(),
+                    "trap '' HUP; printf ready > \"$GWT_TEST_READY\"; exec /bin/sleep 60"
+                        .to_string(),
+                ],
+                cols: 80,
+                rows: 24,
+                env: HashMap::from([("GWT_TEST_READY".into(), ready.display().to_string())]),
+                remove_env: Vec::new(),
+                cwd: None,
+            })
+            .expect("spawn failed");
+            // The trap is installed before the marker is written, so the kill
+            // below always meets a child that ignores SIGHUP.
+            let mut trapped = false;
+            for _ in 0..100 {
+                if ready.exists() {
+                    trapped = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
             }
-            std::thread::sleep(Duration::from_millis(100));
+            assert!(trapped, "child must install its SIGHUP trap");
+
+            let started = Instant::now();
+            handle.kill().expect("kill should succeed");
+            let elapsed = started.elapsed();
+
+            let mut exited = false;
+            for _ in 0..50 {
+                if let Ok(Some(_)) = handle.try_wait() {
+                    exited = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(
+                exited,
+                "SIGHUP-resistant child must still be reaped after non-blocking kill"
+            );
+
+            // test-hygiene: allow-wall-clock-deadline the SIGHUP grace is the contract under test; any one attempt inside it proves kill does not wait
+            if elapsed < SIGHUP_GRACE {
+                return;
+            }
+            observed.push(elapsed);
         }
-        assert!(
-            exited,
-            "SIGHUP-resistant child must still be reaped after non-blocking kill"
+        panic!(
+            "PtyHandle::kill took {observed:?} on every attempt; live PTY close must not wait for SIGHUP reap"
         );
     }
 
@@ -3224,9 +3339,9 @@ mod tests {
         }
         assert!(reaped, "killed child must be reaped");
         handle.release_descriptors();
-        assert!(
-            done_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
-            "reader must observe EOF once the master is closed"
+        gwt_core::test_support::recv_event(
+            &done_rx,
+            "the reader to observe EOF once the master is closed",
         );
         // Issue #4142 hands a released handle an already-drained reader rather
         // than an error, so a reader thread that arrives after the release
@@ -3286,8 +3401,7 @@ mod tests {
         let handle = PtyHandle::spawn(config).expect("spawn failed");
         answer_cursor_position_query(&handle);
         let reader = handle.reader().expect("reader failed");
-        let output = read_until_contains(reader, Duration::from_secs(5), "GWT_TEST_VAR=test_value")
-            .expect("read failed");
+        let output = read_until_contains(reader, "GWT_TEST_VAR=test_value").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(
             text.contains("GWT_TEST_VAR=test_value"),
@@ -3322,7 +3436,7 @@ mod tests {
         let handle = PtyHandle::spawn(config).expect("spawn failed");
         answer_cursor_position_query(&handle);
         let reader = handle.reader().expect("reader failed");
-        let output = read_with_timeout(reader, Duration::from_secs(5), |text| {
+        let output = read_until(reader, |text| {
             cwd_output_matches(text.trim(), &canonical_temp)
         })
         .expect("read failed");
@@ -3357,7 +3471,7 @@ mod tests {
             .unwrap_or(temp)
             .display()
             .to_string();
-        let output = read_with_timeout(reader, Duration::from_secs(5), |text| {
+        let output = read_until(reader, |text| {
             cwd_output_matches(text.trim(), &canonical_temp)
         })
         .expect("read failed");
@@ -3407,9 +3521,7 @@ mod tests {
         let handle = PtyHandle::spawn(config).expect("spawn failed");
         answer_cursor_position_query(&handle);
         let reader = handle.reader().expect("reader failed");
-        let output =
-            read_until_contains(reader, Duration::from_secs(5), "GWT_REMOVE_CHECK=expected")
-                .expect("read failed");
+        let output = read_until_contains(reader, "GWT_REMOVE_CHECK=expected").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(
             text.contains("GWT_REMOVE_CHECK=expected"),
@@ -3846,15 +3958,20 @@ mod tests {
         let revision = handle.ordinary_input_revision().unwrap();
         let reservation = Arc::clone(&handle).reserve_input_transaction().unwrap();
         let mut attempted = false;
-        reservation
+        let error = reservation
             .write_input_authorized(b"automatic body", |commit| {
                 // Browser input can queue while the physical writer is reserved.
                 handle.write_input(b"human prompt\r")?;
-                reservation
-                    .with_unchanged_ordinary_input(revision, || commit(&mut || attempted = true))
+                reservation.with_unchanged_ordinary_input_diagnostics(revision, || {
+                    commit(&mut || attempted = true)
+                })
             })
             .expect_err("new ordinary input must win before body commit");
         assert!(!attempted);
+        assert!(error.to_string().contains(&format!(
+            "expected_revision={revision}, current_revision={}, unsent_user_input=false",
+            revision + 1
+        )));
     }
 
     #[test]
@@ -3931,6 +4048,7 @@ mod tests {
 
         assert!(
             invalidated_rx
+                // test-hygiene: allow-wall-clock-deadline Negative check: a blocked invalidator cannot signal that it is waiting. Load only delays a wrongly early completion, so a correct implementation never fails here.
                 .recv_timeout(Duration::from_millis(100))
                 .is_err(),
             "invalidation must wait behind an already-authorized physical write"
@@ -3940,9 +4058,10 @@ mod tests {
             .join()
             .unwrap()
             .expect("an already admitted typed write may finish");
-        invalidated_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("invalidation completes after the physical write commit point");
+        gwt_core::test_support::recv_event(
+            &invalidated_rx,
+            "invalidation to complete after the physical write commit point",
+        );
         invalidator.join().expect("invalidation thread");
 
         assert!(handle.write_input(b"late input").is_err());

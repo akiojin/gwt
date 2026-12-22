@@ -35,17 +35,12 @@ use gwt_config::{Profile, Settings};
 use gwt_core::{
     coordination::{
         coordination_events_path, load_snapshot, post_entry, AuthorKind, BoardAudienceScope,
-        BoardEntry, BoardEntryKind, BoardMention, BoardMentionTargetKind, BoardWorktreeForm,
-        CoordinationEvent,
+        BoardEntry, BoardEntryKind, BoardMention, BoardMentionTargetKind, CoordinationEvent,
     },
     logging::{current_log_file, init as init_logging, LogLevel, LoggingConfig},
     paths::gwt_cache_dir,
-    recovery::{
-        RecoveryAcknowledgement, RecoveryConflictKind, RecoveryIntent, RecoveryProvider,
-        RecoveryProviderReceipt, RecoveryState, RecoveryStore,
-    },
     repo_hash::detect_repo_hash,
-    test_support::ScopedGwtHome,
+    test_support::{fixture_git_command, ScopedEnvOverride, ScopedGwtHome},
 };
 use gwt_github::{
     ApiError, Cache, CommentId, CommentSnapshot, FakeIssueClient, FetchResult, IssueClient,
@@ -97,35 +92,18 @@ use crate::{
 };
 
 #[test]
-fn pty_start_gate_helper() {
-    gwt::project_runtime::test_support::run_pty_start_gate_helper();
+fn storing_a_work_scan_value_reports_whether_it_changed() {
+    let root = Path::new("/project");
+    let mut values = HashMap::new();
+    assert!(!super::store_work_scan_value(&mut values, root, vec!["a"]));
+    assert!(super::store_work_scan_value(&mut values, root, vec!["a"]));
+    assert!(!super::store_work_scan_value(&mut values, root, vec!["b"]));
+    assert_eq!(values[root], vec!["b"]);
 }
 
-fn recovery_center_test_intent(
-    session_id: &str,
-    recovery_id: &str,
-    entry_id: &str,
-    worktree_form: BoardWorktreeForm,
-    body: &str,
-) -> RecoveryIntent {
-    let mut entry = BoardEntry::new(
-        AuthorKind::Agent,
-        "codex",
-        BoardEntryKind::Status,
-        body,
-        Some("Recovery delivery".to_string()),
-        Some("Public recovery summary".to_string()),
-        Vec::new(),
-        Vec::new(),
-    );
-    entry.id = entry_id.to_string();
-    entry.origin_branch = Some("work/issue-1974".to_string());
-    entry.origin_session_id = Some(session_id.to_string());
-    entry.origin_agent_id = Some("codex".to_string());
-    entry.origin_worktree_form = Some(worktree_form);
-    entry.origin_recovery_id = Some(recovery_id.to_string());
-    RecoveryIntent::new(recovery_id, RecoveryProvider::Local, worktree_form, entry)
-        .expect("valid recovery intent")
+#[test]
+fn pty_start_gate_helper() {
+    gwt::project_runtime::test_support::run_pty_start_gate_helper();
 }
 
 #[derive(Debug, Clone)]
@@ -222,6 +200,40 @@ fn capture_tracing_events(run: impl FnOnce()) -> Vec<CapturedTracingEvent> {
     captured_events
 }
 
+// Start capture before the harness creates the owner and its workers.
+fn assert_monitor_startup_timeout_log(run: impl FnOnce()) {
+    let events = capture_tracing_events(run);
+    let count = events
+        .iter()
+        .filter(|event| {
+            event.level == Level::ERROR
+                && event.target == "gwt::agent_launch"
+                && event.fields.get("stage").map(String::as_str) == Some("monitor_startup_timeout")
+                && event.fields.get("message").map(String::as_str) == Some("window launch failed")
+        })
+        .count();
+    assert_eq!(count, 1, "expected one Monitor startup timeout log");
+}
+
+fn assert_monitor_startup_failure_record(issue: u64, session: &str, window: &str, prefix: &str) {
+    let failures: Vec<_> = gwt_core::error_ledger::list_since(None)
+        .unwrap()
+        .into_iter()
+        .filter(|row| {
+            row.kind == gwt_core::error_ledger::ErrorKind::LaunchFailure
+                && row.target.session_id.as_deref() == Some(session)
+        })
+        .collect();
+    assert_eq!(failures.len(), 1, "launch failures for {session}");
+    assert_eq!(failures[0].target.issue, Some(issue));
+    assert_eq!(failures[0].target.window_id.as_deref(), Some(window));
+    assert!(
+        failures[0].message.starts_with(prefix),
+        "{}",
+        failures[0].message
+    );
+}
+
 #[test]
 fn issue_5596_gui_phase_logging_waits_for_worker_dispatch() {
     let (spawner, tasks) = BlockingTaskSpawner::queued();
@@ -260,35 +272,6 @@ fn issue_5596_gui_phase_logging_waits_for_worker_dispatch() {
     assert_eq!(emitted[0].fields["phase"], "monitor_gui_context");
     assert_eq!(emitted[1].fields["phase"], "monitor_gui_freshness");
     assert_eq!(emitted[1].fields["prefs_stamp_elapsed_ms"], "0.125");
-}
-
-struct ScopedEnvVar {
-    key: &'static str,
-    previous: Option<OsString>,
-}
-
-impl ScopedEnvVar {
-    fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-
-    fn unset(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::remove_var(key);
-        Self { key, previous }
-    }
-}
-
-impl Drop for ScopedEnvVar {
-    fn drop(&mut self) {
-        if let Some(previous) = self.previous.as_ref() {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
 }
 
 fn env_test_lock() -> &'static gwt_core::test_support::EnvLock {
@@ -357,9 +340,8 @@ fn init_repo(repo_path: &Path) {
         // A few fixtures replace origin with a real local bare repository.
         ["config", "--local", "protocol.file.allow", "always"].as_slice(),
     ] {
-        let output = gwt_core::process::hidden_command("git")
+        let output = fixture_git_command(repo_path)
             .args(args)
-            .current_dir(repo_path)
             .output()
             .expect("run git");
         assert!(
@@ -446,7 +428,10 @@ fn init_workspace_home_with_child_bare(workspace_home: &Path) -> PathBuf {
         "https://github.com/example/repo-{:x}.git",
         remote_suffix(workspace_home)
     );
-    let init = gwt_core::process::hidden_command("git")
+    // Host Git configuration (for example a template that already defines
+    // `origin`) must not reach the fixture: `ScopedGwtHome` does not move a
+    // child process HOME.
+    let init = fixture_git_command(workspace_home)
         .args(["init", "--bare", bare_repo.to_str().unwrap()])
         .output()
         .expect("git init bare");
@@ -455,7 +440,7 @@ fn init_workspace_home_with_child_bare(workspace_home: &Path) -> PathBuf {
         "git init bare failed: {}",
         String::from_utf8_lossy(&init.stderr)
     );
-    let remote_add = gwt_core::process::hidden_command("git")
+    let remote_add = fixture_git_command(workspace_home)
         .args([
             "-C",
             bare_repo.to_str().unwrap(),
@@ -719,17 +704,20 @@ exit 1
     }
 }
 
-fn prepend_tool_parent_to_path(tool: &Path) -> ScopedEnvVar {
+fn path_with_tool_parent(tool: &Path) -> OsString {
     let parent = tool.parent().expect("tool parent");
     let mut paths = vec![parent.to_path_buf()];
-    if let Some(existing) = std::env::var_os("PATH") {
+    if let Some(existing) = gwt_core::env::var_os("PATH") {
         paths.extend(std::env::split_paths(&existing));
     }
-    let joined = std::env::join_paths(paths).expect("join PATH");
-    ScopedEnvVar::set("PATH", joined)
+    std::env::join_paths(paths).expect("join PATH")
 }
 
-fn prepend_fake_gh_to_path(fake_gh: &Path) -> ScopedEnvVar {
+fn prepend_tool_parent_to_path(tool: &Path) -> ScopedEnvOverride {
+    ScopedEnvOverride::set("PATH", path_with_tool_parent(tool))
+}
+
+fn prepend_fake_gh_to_path(fake_gh: &Path) -> ScopedEnvOverride {
     prepend_tool_parent_to_path(fake_gh)
 }
 
@@ -1511,6 +1499,7 @@ fn wait_for_active_work_projection(runtime: &mut AppRuntime) -> gwt::ActiveWorkP
             Instant::now() < deadline,
             "background Active Work projection did not commit before the deadline"
         );
+        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -1658,6 +1647,20 @@ fn wait_for_test_pty_stop_settlement(
     }
 }
 
+/// SPEC #4740: a fixture that runs the managed SessionStart hook in-process
+/// then waits for the owner to apply that exact event. Hook-live is fail-open,
+/// so a spent delivery deadline drops the event and leaves the fixture waiting
+/// for a status that never comes. Here the deadlines only guard a wedged owner.
+#[must_use = "the pins are released when the guards drop"]
+pub(super) fn pin_fixture_hook_live_delivery(
+) -> [gwt_core::deadline_budget::ScopedDeadlineBudget; 2] {
+    [
+        &gwt::daemon_runtime::HOOK_LIVE_ATTEMPT_BUDGET,
+        &gwt::daemon_runtime::HOOK_LIVE_READINESS_BUDGET,
+    ]
+    .map(gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard)
+}
+
 /// Synchronous tests drive the authenticated actor on a short-lived caller
 /// executor. The harness owns a separate executor for its entire fixture life.
 pub(super) fn owner_fixture_block_on<T: Send>(
@@ -1666,12 +1669,20 @@ pub(super) fn owner_fixture_block_on<T: Send>(
     let home = gwt_core::test_support::gwt_home_override();
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     let clock = gwt_core::operation_deadline::ScopedOperationClock::current();
+    let fixture_env = gwt::project_runtime::test_support::capture_owner_fixture_env();
+    let wake_budget = gwt::project_runtime::test_support::fixture_wake_budget();
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
                 let _dispatch = tracing::dispatcher::set_default(&dispatch);
                 let _home = home.as_ref().map(ScopedGwtHome::set);
                 let _clock = clock.map(gwt_core::operation_deadline::ScopedOperationClock::set);
+                let _fixture_env =
+                    gwt::project_runtime::test_support::pin_owner_fixture_env(&fixture_env);
+                let _wake_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+                    &gwt::project_runtime::pm_delivery::PM_WAKE_DELIVERY_BUDGET,
+                    wake_budget,
+                );
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -2119,6 +2130,7 @@ fn sample_runtime_with_events(
         proxy,
         blocking_tasks,
         hook_doctor_in_flight: Default::default(),
+        coalesced_reads: Default::default(),
         agent_maintenance: Default::default(),
         sessions_dir,
         launch_wizard_cache,
@@ -2128,6 +2140,7 @@ fn sample_runtime_with_events(
         initial_launch_workers: HashMap::new(),
         project_open_started: None,
         pending_startup_pm_tabs: Vec::new(),
+        pending_pm_launch_retry_tabs: Vec::new(),
         pending_frontend_ready_snapshots: Vec::new(),
         gui_slice_continue_queued: false,
         deferred_issue_monitor_launches: None,
@@ -2140,6 +2153,8 @@ fn sample_runtime_with_events(
         issue_monitor_launch_failure_causes: HashMap::new(),
         issue_monitor_launch_preparations: HashSet::new(),
         issue_monitor_launch_attempts: HashMap::new(),
+        issue_monitor_stale_retry_at: HashMap::new(),
+        issue_monitor_cleanup_retries: HashMap::new(),
         issue_monitor_launch_queue: Vec::new(),
         issue_monitor_materializer_id: "app-runtime-test-materializer".to_string(),
         // Issue #3878: own the fallback commit budget instead of inheriting
@@ -2164,13 +2179,14 @@ fn sample_runtime_with_events(
         pending_restore_summaries: Vec::new(),
         restore_launch_windows: HashMap::new(),
         pending_startup_auto_resume_sessions: Vec::new(),
-        startup_auto_resume_admission_in_flight: false,
+        startup_admission_session_ids: Default::default(),
         startup_auto_resume_ready_pending: false,
         startup_restore_drain_phase: None,
         update_resume_tab_ids: HashSet::new(),
         update_drain_released_projects: Vec::new(),
         pending_update_resume_notice: None,
         active_agent_sessions: HashMap::<String, ActiveAgentSession>::new(),
+        pool_account_logins: HashMap::new(),
         decision_answers_sent: HashSet::new(),
         decision_answers_in_flight: HashMap::new(),
         decision_answer_sequence: 0,
@@ -2195,6 +2211,7 @@ fn sample_runtime_with_events(
         active_work_projection_refresh: std::cell::RefCell::new(
             super::ActiveWorkProjectionRefreshBroker::default(),
         ),
+        roster_ledger_reads: Arc::default(),
         active_work_session_ledger_cache: Arc::new(Mutex::new(
             crate::session_ledger_cache::SessionLedgerCache::new(),
         )),
@@ -2229,6 +2246,10 @@ fn sample_runtime_with_events(
         pending_update: None,
         update_check_in_flight: false,
         update_download_in_flight: None,
+        update_download_cancel: None,
+        update_download_retry: None,
+        pending_update_version_resolutions: Default::default(),
+        last_download_manifest: None,
         deferred_update_discovery: None,
         attachment_uploads: AttachmentUploadStore::new(temp_root.join("attachment-uploads")),
         persist_dispatcher,
@@ -2514,12 +2535,23 @@ fn apply_recorded_window_close_finalized(
     )
 }
 
+/// Wait for an event the runtime must record.
+///
+/// SPEC #4740: the recorded event decides the verdict. A runtime that never
+/// records it is stopped by the shared hang guard instead of a per-call limit
+/// a loaded runner can spend before the event arrives.
 fn wait_for_recorded_event(
     label: &str,
     events: &Arc<Mutex<Vec<UserEvent>>>,
     predicate: impl Fn(&[UserEvent]) -> bool,
 ) {
-    wait_for_recorded_event_with_timeout(label, events, Duration::from_secs(20), predicate);
+    // test-hygiene: allow-wall-clock-deadline Hang guard only; the recorded event decides the verdict.
+    wait_for_recorded_event_with_timeout(
+        label,
+        events,
+        gwt_core::deadline_budget::HANG_GUARD,
+        predicate,
+    );
 }
 
 fn wait_for_recorded_event_with_timeout(
@@ -2539,6 +2571,7 @@ fn wait_for_recorded_event_with_timeout(
         if Instant::now() >= deadline {
             break;
         }
+        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
         std::thread::sleep(Duration::from_millis(25));
     }
     let snapshot = events.lock().expect("event log").clone();
@@ -2572,6 +2605,7 @@ fn wait_for_knowledge_view_dispatch(
                 }
             }
         }
+        // test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
         std::thread::sleep(Duration::from_millis(25));
     }
     let snapshot = events.lock().expect("event log").clone();
@@ -2820,6 +2854,7 @@ fn issue_monitor_autonomous_record(
         attempts,
         non_agent_attempts: 0,
         acceptance_snapshot: None,
+        review_criteria: None,
         retry_not_before: None,
         retry_hold_reason: None,
         retry_hold_provider: None,
@@ -2833,23 +2868,26 @@ fn issue_monitor_autonomous_record(
         steering: None,
         review_dispatch_hold: None,
         last_failure_message: None,
+        transient_retry_streak: 0,
         delivering_since: None,
+        deliver_fix_loops: 0,
         review_attempts: None,
+        merged_evidence_reviews: Vec::new(),
+        gate_hold: None,
         cancelled_claim_phase: None,
     }
 }
 
 fn run_git(repo: &Path, args: &[&str]) {
-    let status = gwt_core::process::hidden_command("git")
+    let status = fixture_git_command(repo)
         .args(args)
-        .current_dir(repo)
         .status()
         .expect("run git");
     assert!(status.success(), "git {args:?} failed");
 }
 
 fn run_git_with_paths(args: &[&str], paths: &[&Path]) {
-    let mut command = gwt_core::process::hidden_command("git");
+    let mut command = fixture_git_command(Path::new("."));
     command.args(args);
     for path in paths {
         command.arg(path);
@@ -2928,9 +2966,8 @@ fn init_managed_workspace_with_develop_worktree(workspace_home: &Path) -> (PathB
     run_git_with_paths(&["clone", "--bare"], &[&seed, &bare_repo]);
 
     let develop_arg = develop_worktree.to_string_lossy().to_string();
-    let output = gwt_core::process::hidden_command("git")
+    let output = fixture_git_command(&bare_repo)
         .args(["worktree", "add", "-q", &develop_arg, "develop"])
-        .current_dir(&bare_repo)
         .output()
         .expect("git worktree add develop");
     assert!(
@@ -3471,6 +3508,7 @@ fn issue_monitor_feedback(issue_number: u64) -> LaunchFeedbackContext {
         issue_monitor_autonomous_handoff: None,
         issue_monitor_autonomous_submit_started: false,
         issue_monitor_review_dispatch: false,
+        pending_review_dispatch: None,
     }
 }
 
@@ -3537,8 +3575,6 @@ fn issue_monitor_final_spawn_reads_fresh_shared_auto_capacity() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo dir");
@@ -3719,8 +3755,6 @@ fn issue_monitor_final_spawn_preserves_live_wait_and_exempts_review() {
         "restored_review",
     ] {
         let temp = tempdir().expect("tempdir");
-        let _home = ScopedEnvVar::set("HOME", temp.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
         let _gwt_home = ScopedGwtHome::set(temp.path());
         gwt::machine_agent_settings::set(
             Some(3),
@@ -3809,6 +3843,18 @@ fn issue_monitor_final_spawn_preserves_live_wait_and_exempts_review() {
         feedback.issue_monitor_project_root = Some(repo.clone());
         feedback.issue_monitor_session_mode = Some(gwt_agent::SessionMode::Normal);
         feedback.issue_monitor_review_dispatch = case == "review";
+        if case == "review" {
+            feedback.pending_review_dispatch = Some(Arc::new(gwt::AutonomousReviewDispatch {
+                issue_number: 42,
+                pr_number: 99,
+                reviewed_sha: "reviewed-head".into(),
+                required_criteria: Vec::new(),
+                diff: String::new(),
+                merged_evidence: None,
+                linked_issue_kind: gwt::LinkedIssueKind::Issue,
+                slice: None,
+            }));
+        }
         if case == "review" || case == "restored_review" {
             config
                 .env_vars
@@ -3862,6 +3908,15 @@ fn issue_monitor_final_spawn_preserves_live_wait_and_exempts_review() {
                     .contains(&combined_window_id("tab-1", &windows[0].id)));
                 assert!(runtime.pending_workspace_resume_contexts.is_empty());
             }
+            if case == "review" {
+                let snapshot = runtime
+                    .issue_monitor_window_snapshot_for_tab_cached("tab-1", &now.to_rfc3339())
+                    .unwrap();
+                assert!(
+                    snapshot.windows.is_empty(),
+                    "a pending dispatch must keep its review reservation unbound"
+                );
+            }
         }
         assert!(runtime.runtimes.is_empty());
         let prefs_after = fs::read(&prefs_path).unwrap();
@@ -3914,21 +3969,18 @@ fn issue_monitor_final_spawn_rejects_a_saturated_cap_without_delivery() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (repo, owner, _) =
         owner_monitor_fixture(temp.path(), 42, false, &["pane-contract-fixture"]);
-    let resize = |size| {
-        gwt::agent_names::mutate_project_roster(
-            &repo,
-            &gwt_core::paths::gwt_sessions_dir(),
-            gwt::agent_names::AgentRosterAction::Resize { size },
-            None,
+    let set_machine_limit = |limit| {
+        gwt::machine_agent_settings::set(
+            Some(limit),
+            gwt::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+            "2026-10-22T00:00:00Z",
         )
         .unwrap();
     };
-    resize(1);
+    set_machine_limit(1);
     let mut config = pane_control_tests::control_launch_config(&repo, 42);
     config.launch_route = gwt_agent::LaunchRoute::Autonomous;
     let held = pane_control_tests::control_owner_launch(&owner, "agent", config);
@@ -4050,7 +4102,7 @@ fn issue_monitor_final_spawn_rejects_a_saturated_cap_without_delivery() {
 
     // A same-Issue implementation still blocks duplication when another native
     // slot is available, even though this manual request has no delivery token.
-    resize(3);
+    set_machine_limit(3);
     owner_fixture_block_on(
         owner.pane_event(gwt::pane_runtime::PaneRuntimeEvent::Status {
             id: held.id.clone(),
@@ -4265,6 +4317,7 @@ fn assert_genesis_receipt_cleanup_failure(close_before_enqueue: bool, close_befo
                 owner_pane_id: captured.id.clone(),
                 client_cell,
                 cancel_ack,
+                pm_restart_resume: false,
                 manual_request: None,
                 manual_wizard: None,
             },
@@ -5691,7 +5744,16 @@ fn continue_work_heal_session_start_events(
             legacy_flat_only: false,
         },
     );
-    pin_runtime_agents(&runtime, temp_root, &[]);
+    let codex_home = temp_root.join("codex-home");
+    let _codex_home = gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", &codex_home);
+    pin_runtime_agents(
+        &runtime,
+        temp_root,
+        &[(
+            "CODEX_HOME",
+            codex_home.to_str().expect("fixture Codex home"),
+        )],
+    );
     fs::copy(
         runtime
             .profile_config_path
@@ -5720,8 +5782,6 @@ fn continue_work_heal_session_start_events(
         ":launch\r\n",
         "powershell -NoProfile -Command \"[Console]::TreatControlCAsInput = $true; while ($null -ne [Console]::ReadLine()) {}\"\r\n",
     )).expect("live provider");
-    let codex_home = temp_root.join("codex-home");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
     persist_owner_continue_conversation(&repo, &codex_home, "historical-session", &repo);
     if work_owner_text != "Issue #2359" {
         let mut changed = gwt_core::workspace_projection::WorkEvent::new(
@@ -7048,7 +7108,10 @@ fn owner_fresh_launch_fixture_in_worktree(
     let (authority, choice) =
         owner_fresh_launch_seed(&repo, operation_id, owner_kind, number, completed);
     let predecessor_binding = choice.expected_binding.clone();
-    let executor = tokio::runtime::Runtime::new().expect("fixture executor");
+    let executor = gwt::project_runtime::test_support::build_fixture_runtime(
+        &mut tokio::runtime::Builder::new_multi_thread(),
+    )
+    .expect("fixture executor");
     let (owner, captured, pending) = executor.block_on(async {
         let owner = match shared_owner {
             Some(owner) => owner,
@@ -7329,7 +7392,9 @@ pub(super) fn handle_startup_auto_resume_ready(
     let (mut events, completion) = with_inline_startup_admission(runtime, |runtime| {
         runtime.handle_frontend_event(
             client_id.to_string(),
-            FrontendEvent::StartupAutoResumeReady {},
+            FrontendEvent::StartupAutoResumeReady {
+                navigation_ms: None,
+            },
         )
     });
     events.extend(completion);
@@ -7945,7 +8010,7 @@ fn owner_monitor_fixture_with_prefs(
     (root, owner, delivery_id)
 }
 
-fn owner_monitor_issue(issue: u64) -> gwt::IssueMonitorIssue {
+pub(super) fn owner_monitor_issue(issue: u64) -> gwt::IssueMonitorIssue {
     gwt::IssueMonitorIssue {
         author_login: None,
         number: issue,
@@ -8262,13 +8327,7 @@ fn owner_monitor_fail_before_pty(
     (detail, evidence, events)
 }
 
-fn owner_monitor_git_auth_failure(
-    root: &Path,
-    owner: &gwt::project_runtime::test_support::ProjectOwnerHarness,
-    issue: u64,
-    delivery_id: Option<String>,
-) -> String {
-    use gwt::project_runtime::{events::OwnerCommand, launch_payload::OwnerLaunchMetadata};
+fn write_owner_monitor_git_auth_fixture(root: &Path) -> PathBuf {
     let real_git = which::which("git").unwrap();
     let bin = root.join("git-auth-fixture-bin");
     fs::create_dir_all(&bin).unwrap();
@@ -8276,16 +8335,21 @@ fn owner_monitor_git_auth_failure(
     {
         use std::os::unix::fs::PermissionsExt;
         let git = bin.join("git");
-        fs::write(&git, format!("#!/bin/sh\nfor arg do\nif [ \"$arg\" = fetch ]; then\nprintf \"fatal: could not read Username for 'https://github.com': terminal prompts disabled\\n\" >&2\nexit 128\nfi\ndone\nexec '{}' \"$@\"\n", real_git.display())).unwrap();
+        fs::write(&git, format!("#!/bin/sh\nfor arg do\nif [ \"$arg\" = fetch ] && [ -f \"${{0%/*}}/deny-fetch\" ]; then\nprintf \"fatal: could not read Username for 'https://github.com': terminal prompts disabled\\n\" >&2\nexit 128\nfi\ndone\nexec '{}' \"$@\"\n", real_git.display())).unwrap();
         fs::set_permissions(git, fs::Permissions::from_mode(0o755)).unwrap();
     }
     #[cfg(windows)]
-    fs::write(bin.join("git.cmd"), format!("@echo off\r\nfor %%a in (%*) do if \"%%~a\"==\"fetch\" goto denied\r\n\"{}\" %*\r\nexit /b %errorlevel%\r\n:denied\r\necho fatal: could not read Username for 'https://github.com': terminal prompts disabled 1>&2\r\nexit /b 128\r\n", real_git.display())).unwrap();
-    let mut paths = vec![bin];
-    paths.extend(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    ));
-    let _path = ScopedEnvVar::set("PATH", std::env::join_paths(paths).unwrap());
+    fs::write(bin.join("git.cmd"), format!("@echo off\r\nfor %%a in (%*) do if \"%%~a\"==\"fetch\" if exist \"%~dp0deny-fetch\" goto denied\r\n\"{}\" %*\r\nexit /b %errorlevel%\r\n:denied\r\necho fatal: could not read Username for 'https://github.com': terminal prompts disabled 1>&2\r\nexit /b 128\r\n", real_git.display())).unwrap();
+    bin.join(if cfg!(windows) { "git.cmd" } else { "git" })
+}
+
+fn owner_monitor_git_auth_failure(
+    root: &Path,
+    owner: &gwt::project_runtime::test_support::ProjectOwnerHarness,
+    issue: u64,
+    delivery_id: Option<String>,
+) -> String {
+    use gwt::project_runtime::{events::OwnerCommand, launch_payload::OwnerLaunchMetadata};
     let mut config = pane_control_tests::control_launch_config(root, issue);
     config.working_dir = None;
     config.branch = Some(format!("work/auth-failure-{issue}"));
@@ -8335,7 +8399,6 @@ pub(super) fn seed_owner_fixture_roster(project: &Path, capacity: usize) {
             agent_member_id: format!("member-{name}"),
             agent_id: None,
             name: name.into(),
-            enabled: true,
             created_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             origin_session_id: None,
             last_issue_number: None,
@@ -8343,6 +8406,7 @@ pub(super) fn seed_owner_fixture_roster(project: &Path, capacity: usize) {
             last_owner_project_key: None,
             assignment: None,
             traits: Default::default(),
+            avatar: Default::default(),
         })
         .collect(),
     });
@@ -8787,18 +8851,18 @@ fn assert_ack_preserves_failed_window_replacement(test_root: &Path, restart_exis
     use gwt::project_runtime::events::OwnerCommand;
     // This fixture verifies the committed ACK and replacement identity, not
     // whether the serialized daemon can persist it in five wall-clock seconds.
-    let _control_budget = ScopedEnvVar::set(
-        "GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS",
-        gwt_core::deadline_budget::HANG_GUARD
-            .as_millis()
-            .to_string(),
+    let _control_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+        &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
     );
-    let _home = ScopedEnvVar::set("HOME", test_root);
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", test_root);
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", test_root.join(".codex"));
-    let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _codex_home =
+        gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", test_root.join(".codex"));
+    let _session_id =
+        gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime =
+        gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = gwt_core::test_support::ScopedEnvOverride::unset(
+        gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV,
+    );
     let mut fixture = monitor_relaunch_fixture(
         test_root,
         "ack-failed-window-replacement",
@@ -9510,7 +9574,7 @@ fn monitor_relaunch_fixture_with_settlement(
     let (title, labels, owner_kind) = match linked_issue_kind {
         LinkedIssueKind::Spec => (
             "SPEC: monitor relaunch safety",
-            &["gwt-spec"],
+            &["design"],
             gwt::cli::execution_state::ExecutionOwnerKind::Spec,
         ),
         LinkedIssueKind::Issue => (
@@ -9671,7 +9735,7 @@ fn monitor_relaunch_fixture_with_settlement(
     });
 
     let codex_home = PathBuf::from(
-        std::env::var_os("CODEX_HOME").expect("CODEX_HOME is isolated for this test"),
+        gwt_core::env::var_os("CODEX_HOME").expect("CODEX_HOME is isolated for this test"),
     );
     let rollout_dir = codex_home.join("sessions/2026/08/13");
     fs::create_dir_all(&rollout_dir).expect("create Codex rollout directory");
@@ -10584,6 +10648,7 @@ fn wait_for_active_work_prepare_completions(
         if count >= expected || Instant::now() >= deadline {
             return count;
         }
+        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -10851,7 +10916,7 @@ fn workspace_test_work(
         pr_number: None,
         pr_url: None,
         pr_state: None,
-        board_refs: Vec::new(),
+        board_refs: Default::default(),
         session_agent_total: agents.len() as u32,
         agents,
         works,
@@ -11447,7 +11512,7 @@ fn issue_6722_periodic_wake_delivers_with_monitor_off_and_no_queue() {
         "GWT_TEST_BUDGET_HOOK_LIVE_READINESS_MS",
     ]
     .map(|key| {
-        ScopedEnvVar::set(
+        gwt_core::test_support::ScopedEnvOverride::set(
             key,
             gwt_core::deadline_budget::HANG_GUARD
                 .as_millis()
@@ -11455,24 +11520,21 @@ fn issue_6722_periodic_wake_delivers_with_monitor_off_and_no_queue() {
         )
     });
     // This fixture asserts the native ACK, not the owner's two-second latency.
-    let _delivery_budget = ScopedEnvVar::set(
-        "GWT_TEST_BUDGET_PM_WAKE_DELIVERY_MS",
-        gwt_core::deadline_budget::HANG_GUARD
-            .as_millis()
-            .to_string(),
+    let _delivery_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+        &gwt::project_runtime::pm_delivery::PM_WAKE_DELIVERY_BUDGET,
     );
     let temp = tempdir().unwrap();
     let home =
         gwt_core::paths::normalize_windows_child_process_path(&temp.path().canonicalize().unwrap());
     let _home = ScopedGwtHome::set(&home);
-    let _native_home = ScopedEnvVar::set("HOME", &home);
-    let _native_userprofile = ScopedEnvVar::set("USERPROFILE", &home);
+    let _native_userprofile = gwt_core::test_support::ScopedEnvOverride::set("USERPROFILE", &home);
     let result = temp.path().join("pm-hook-result.json");
-    let _runner = ScopedEnvVar::set(
+    let _runner = gwt_core::test_support::ScopedEnvOverride::set(
         "GWT_TEST_PM_HOOK_RUNNER",
         gwt_core::paths::normalize_windows_child_process_path(&std::env::current_exe().unwrap()),
     );
-    let _result = ScopedEnvVar::set("GWT_TEST_PM_HOOK_RESULT", &result);
+    let _result =
+        gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_PM_HOOK_RESULT", &result);
     let (repo, mut runtime, window_id) = pm_wake_fixture(&temp);
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
     gwt::save_issue_monitor_prefs(&prefs_path, &gwt::IssueMonitorPrefs::default()).unwrap();
@@ -11502,7 +11564,7 @@ fn issue_6722_periodic_wake_delivers_after_automatic_turn_and_interval() {
         "GWT_TEST_BUDGET_HOOK_LIVE_READINESS_MS",
     ]
     .map(|key| {
-        ScopedEnvVar::set(
+        gwt_core::test_support::ScopedEnvOverride::set(
             key,
             gwt_core::deadline_budget::HANG_GUARD
                 .as_millis()
@@ -11510,24 +11572,21 @@ fn issue_6722_periodic_wake_delivers_after_automatic_turn_and_interval() {
         )
     });
     // This fixture asserts the native ACK, not the owner's two-second latency.
-    let _delivery_budget = ScopedEnvVar::set(
-        "GWT_TEST_BUDGET_PM_WAKE_DELIVERY_MS",
-        gwt_core::deadline_budget::HANG_GUARD
-            .as_millis()
-            .to_string(),
+    let _delivery_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+        &gwt::project_runtime::pm_delivery::PM_WAKE_DELIVERY_BUDGET,
     );
     let temp = tempdir().unwrap();
     let home =
         gwt_core::paths::normalize_windows_child_process_path(&temp.path().canonicalize().unwrap());
     let _home = ScopedGwtHome::set(&home);
-    let _native_home = ScopedEnvVar::set("HOME", &home);
-    let _native_userprofile = ScopedEnvVar::set("USERPROFILE", &home);
+    let _native_userprofile = gwt_core::test_support::ScopedEnvOverride::set("USERPROFILE", &home);
     let result = temp.path().join("pm-hook-result.json");
-    let _runner = ScopedEnvVar::set(
+    let _runner = gwt_core::test_support::ScopedEnvOverride::set(
         "GWT_TEST_PM_HOOK_RUNNER",
         gwt_core::paths::normalize_windows_child_process_path(&std::env::current_exe().unwrap()),
     );
-    let _result = ScopedEnvVar::set("GWT_TEST_PM_HOOK_RESULT", &result);
+    let _result =
+        gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_PM_HOOK_RESULT", &result);
     let (repo, mut runtime, window_id) = pm_wake_fixture(&temp);
     let _pane = attach_live_pm_pane(&mut runtime, &window_id);
     let pm = owner_runtime_probe(&runtime, &window_id);
@@ -11590,6 +11649,13 @@ fn issue_6722_periodic_wake_delivers_after_automatic_turn_and_interval() {
     assert_native_pm_received_periodic_wake(&repo, &result, &pm);
 }
 
+fn missing_fixture_shim(root: &Path) -> PathBuf {
+    run_git(root, &["config", "core.hooksPath", ".husky/_"]);
+    fs::create_dir_all(root.join(".husky")).unwrap();
+    fs::write(root.join(".husky/pre-commit"), "exit 0").unwrap();
+    root.join(".husky/_/pre-commit")
+}
+
 fn assert_pm_ensure_spawns_from_default_branch(
     default_branch: &str,
     cached_default: bool,
@@ -11600,11 +11666,13 @@ fn assert_pm_ensure_spawns_from_default_branch(
     // with a pending PM marker so launch completion can register the session.
     // Each test caller owns the process environment lock for this fixture.
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_default_branch(&repo, default_branch);
+    let unused = missing_fixture_shim(&repo);
+    run_git(&repo, &["add", "-f", ".husky/pre-commit"]);
+    run_git(&repo, &["commit", "-qm", "track hook source"]);
+    run_git(&repo, &["push", "origin", default_branch]);
     if !cached_default {
         run_git(
             &repo,
@@ -11674,6 +11742,11 @@ fn assert_pm_ensure_spawns_from_default_branch(
         "actual PM launch: {:?}",
         completion.result.as_ref().err()
     );
+    let pm = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    let provider = gwt::pm_registry::pm_runtime_dir_for_pm_worktree(&pm).unwrap();
+    assert!(pm.join(".husky/_/pre-commit").is_file() && !unused.exists());
+    assert!(provider.join(".codex/hooks.json").exists());
+    assert!(!pm.join(".codex/hooks.json").exists());
     if supersede_before_completion {
         let (spawner, tasks) = BlockingTaskSpawner::queued();
         runtime.blocking_tasks = spawner;
@@ -11685,7 +11758,7 @@ fn assert_pm_ensure_spawns_from_default_branch(
             prefs.settings.launch_profile = Some(profile);
         })
         .unwrap();
-        runtime.ensure_pm_agent_for_tab("tab-1", super::pm::PmEnsureTrigger::Restart);
+        runtime.ensure_pm_agent_for_tab("tab-1", super::pm::PmEnsureTrigger::Restart(None));
         tasks.lock().unwrap().pop().unwrap()();
         drain_pm_worktree_preparation(&mut runtime, &recorded_events);
         let successor = runtime.tab("tab-1").unwrap().workspace.persisted().windows[1].clone();
@@ -12131,7 +12204,8 @@ pub(crate) fn drain_pm_wake_delivery_tasks(runtime: &mut AppRuntime) {
         for event in completed {
             match runtime.accept_project_completion(event) {
                 Some(UserEvent::PmWakeDeliveryComplete(delivery)) => {
-                    let native_provider = std::env::var_os("GWT_TEST_PM_HOOK_RUNNER").is_some();
+                    let native_provider =
+                        gwt_core::env::var_os("GWT_TEST_PM_HOOK_RUNNER").is_some();
                     if native_provider {
                         eprintln!("native PM fixture completion: result={:?}", delivery.result);
                         assert!(matches!(delivery.result,
@@ -12156,7 +12230,7 @@ pub(crate) fn drain_pm_wake_delivery_tasks(runtime: &mut AppRuntime) {
                             if gwt::pm_registry::pm_delivery_prompt_sha256(body)
                                 == receipt.body_sha256
                             {
-                                let _session = gwt_core::test_support::ScopedEnvVar::set(
+                                let _session = gwt_core::test_support::ScopedEnvOverride::set(
                                     "GWT_SESSION_ID",
                                     &receipt.target_session_id,
                                 );
@@ -12399,8 +12473,24 @@ pub(super) fn attach_live_pm_pane(runtime: &mut AppRuntime, window_id: &str) -> 
         "pm-session-live",
     )
     .expect("retire metadata-only PM wake registration");
-    let config = AppRuntime::pm_new_launch_config(&root, &worktree)
+    let mut config = AppRuntime::pm_new_launch_config(&root, &worktree)
         .expect("the same readonly NEW draft as the PM launcher");
+    if gwt_core::env::override_for("GWT_TEST_PM_HOOK_RUNNER")
+        .flatten()
+        .is_some()
+    {
+        for key in [
+            "HOME",
+            "USERPROFILE",
+            "GWT_TEST_PM_HOOK_RUNNER",
+            "GWT_TEST_PM_HOOK_RESULT",
+            "GWT_TEST_BUDGET_HOOK_LIVE_ATTEMPT_MS",
+            "GWT_TEST_BUDGET_HOOK_LIVE_READINESS_MS",
+        ] {
+            let value = gwt_core::env::var(key).expect("native PM child fixture environment");
+            config.env_vars.insert(key.to_string(), value);
+        }
+    }
     let owner = project_owner_fixture(runtime, window_id);
     let owner_id = owner.pane_id(window_id);
     let receipt = owner_fixture_block_on(owner.command(OwnerCommand::LaunchAgent {
@@ -12470,8 +12560,15 @@ pub(super) fn attach_live_pm_pane(runtime: &mut AppRuntime, window_id: &str) -> 
     // the real isolated HOME namespace, including this Host's runtime PID.
     runtime.sessions_dir = gwt_core::paths::gwt_sessions_dir();
     let runtime_path = probe.with_agent_environment(|| {
+        // Issue #8238: this scope writes the process environment. Unserialized,
+        // a sibling fixture's hook target replaces this one and the readiness
+        // notification below reaches the wrong owner.
+        assert!(
+            env_test_lock().held_by_current_thread(),
+            "the agent environment scope must serialize its process environment writes"
+        );
         PathBuf::from(
-            std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+            gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
                 .expect("captured native PM runtime path"),
         )
     });
@@ -12507,6 +12604,7 @@ pub(super) fn attach_live_pm_pane(runtime: &mut AppRuntime, window_id: &str) -> 
             "session_id": format!("pm-fixture-{}", uuid::Uuid::new_v4()),
         })
         .to_string();
+        let _hook_live = pin_fixture_hook_live_delivery();
         gwt::daemon_runtime::handle_runtime_state("SessionStart", &input)
             .expect("managed native PM readiness hook");
     });
@@ -12642,6 +12740,8 @@ fn codex_usage_account(
 ) -> gwt_core::usage::ProviderUsage {
     gwt_core::usage::ProviderUsage {
         provider: gwt_core::usage::UsageProvider::Codex,
+        pool_account_id: None,
+        last_limit: None,
         account_id: None,
         account_label: None,
         plan: None,
@@ -12786,6 +12886,7 @@ fn update_resume_marker_for(
             update_drain: true,
         }],
         attempt: 1,
+        helper_pid: None,
     }
 }
 
@@ -13139,6 +13240,8 @@ mod frontend_launch_tests;
 mod gui_slice_tests;
 #[cfg(test)]
 mod home_conversation_tests;
+#[cfg(test)]
+mod hydration_lock_tests;
 #[cfg(test)]
 mod issue_monitor_claim_tests;
 #[cfg(test)]

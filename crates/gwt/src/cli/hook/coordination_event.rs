@@ -50,7 +50,7 @@ pub fn handle(event: &str) -> Result<(), HookError> {
 }
 
 fn current_session_from_env(sessions_dir: &Path) -> Option<Session> {
-    let session_id = std::env::var_os(GWT_SESSION_ID_ENV)?;
+    let session_id = gwt_core::env::var_os(GWT_SESSION_ID_ENV)?;
     let path = sessions_dir.join(format!("{}.toml", session_id.to_string_lossy()));
     if !path.exists() {
         return None;
@@ -58,10 +58,10 @@ fn current_session_from_env(sessions_dir: &Path) -> Option<Session> {
     match Session::load_and_migrate(&path) {
         Ok(session) => Some(session),
         Err(error) => {
-            eprintln!(
+            crate::cli::hook::diagnostics::stderr_line(format_args!(
                 "gwtd hook coordination-event: failed to load session metadata {}: {error}",
                 path.display()
-            );
+            ));
             None
         }
     }
@@ -161,6 +161,8 @@ fn suppress_ready_for_saved_switch(session: &Session, entry: &BoardEntry) -> boo
                 AgentSwitchStage::CheckpointVerified
                     | AgentSwitchStage::StoppingCurrent
                     | AgentSwitchStage::LaunchingNext
+                    | AgentSwitchStage::Returned
+                    | AgentSwitchStage::Resuming
                     | AgentSwitchStage::Unknown
             )
             && intent.source.assignment.session_id.as_deref() == Some(session.id.as_str())
@@ -297,13 +299,9 @@ fn resolve_issue_context_with_paths(
         .filter(|title| !title.is_empty())
         .map(str::to_string)
         .unwrap_or_default();
-    let is_spec = entry.as_ref().is_some_and(|entry| {
-        entry
-            .snapshot
-            .labels
-            .iter()
-            .any(|label| label == "gwt-spec")
-    });
+    let is_spec = entry
+        .as_ref()
+        .is_some_and(|entry| gwt_github::body::is_spec_body(&entry.snapshot.body));
 
     Some(IssueContext {
         number: issue_number,
@@ -423,13 +421,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache_root = dir.path().join("issue-cache");
         let cache = Cache::new(cache_root.clone());
-        cache
-            .write_snapshot(&sample_issue_snapshot(
-                1974,
-                "Coordination Domain — Shared Board",
-                vec!["gwt-spec"],
-            ))
-            .unwrap();
+        let mut entry = sample_issue_snapshot(1974, "Coordination Domain — Shared Board", vec![]);
+        entry.body = "<!-- gwt-spec id=1974 version=1 -->".into();
+        cache.write_snapshot(&entry).unwrap();
 
         let mut session = Session::new(dir.path(), "feature/spec-1974", AgentId::Codex);
         session.linked_issue_number = Some(1974);
@@ -604,7 +598,7 @@ mod tests {
 
     #[test]
     fn saved_switch_stop_preserves_pause_and_foreign_or_cancelled_sessions_still_report() {
-        use crate::issue_monitor::AgentSwitchStage;
+        use crate::issue_monitor::{AgentSwitchDisposition, AgentSwitchStage};
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -649,6 +643,16 @@ mod tests {
         assert!(
             load_snapshot(dir.path()).unwrap().board.entries.is_empty(),
             "saved source waits for Host without a new Active Work event"
+        );
+        let saved = prefs.agent_switch_intents.get_mut(operation).unwrap();
+        saved.request.disposition = AgentSwitchDisposition::SaveAndReturn;
+        saved.request.target_issue_number = None;
+        saved.stage = AgentSwitchStage::Returned;
+        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        sync_coordination_for_session_with_paths(&session, "Stop", &cache_root, None).unwrap();
+        assert!(
+            load_snapshot(dir.path()).unwrap().board.entries.is_empty(),
+            "late ready notice cannot reactivate returned Work"
         );
         sync_coordination_for_session_with_paths(&session, "SessionStart", &cache_root, None)
             .unwrap();

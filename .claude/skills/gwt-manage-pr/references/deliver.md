@@ -12,7 +12,7 @@ gwtd has no merge operation. The merge itself is performed by the
 repository's merge automation (GitHub auto-merge, or a workflow that merges
 non-Draft PRs once checks pass) or by a human. JSON
 operation `pr.ready` hands an inherited Draft PR to that automation.
-Draft PRs are prohibited; creation and demotion are unavailable.
+Use Draft only to pause merging. Leave auto-merge enabled.
 
 ### Entry: autonomous execution or explicit manual request
 
@@ -33,8 +33,10 @@ Do **not** hand the PR to merge automation until the Ready PR Gate passes:
   establish such a request. An actual `rejected(<reason>)` records a known
   blocker that must be repaired. Keep autonomous `n/a (autonomous)` and legacy
   `deferred (autonomous execution)` compatibility without rewriting the body.
-- UI work requires `Agent Visual Check: pass` plus the same fresh record's
-  measured passing headed Chromium results for dark and light themes.
+- UI work requires agent review and headed Chromium evidence in both themes.
+  Follow the [CI evidence path](../../gwt-verify/references/agent-visual.md)
+  for protected gwt PRs that select it. Otherwise provide explicit local
+  headed evidence in the same fresh record.
 - The PR is a releaseable slice with no known blockers.
 
 If automated verification fails or an explicitly requested check is pending,
@@ -49,8 +51,7 @@ operation `pr.update_branch` for a BEHIND PR; when the PM owns synchronization,
 hand it off on the Board instead of updating the branch concurrently.
 
 Do not require an unavailable merge operation or a Draft/Ready cycle for each
-push. Draft creation and demotion are unavailable; repair any failed gate
-before the next code-changing push.
+push. Repair any failed gate before the next code-changing push.
 
 ### Drive-to-merge loop
 
@@ -60,11 +61,11 @@ before the next code-changing push.
 2. Inspect with Fix `--mode all` and resolve **every** BLOCKING item through
    the existing Fix Implementation / Comment Response flow. Re-run the Hard
    PR Gate before each code-changing push.
-3. Confirm the PR has merge automation (GitHub auto-merge enabled on it, or a
-   repository workflow that merges non-Draft PRs). Without it the merge needs
-   a human: report the clear, gated PR and stop, because gwtd cannot merge it.
-4. Hand over **only a verified snapshot**: if an inherited PR is Draft, use
-   JSON operation `pr.ready` after the gate passes. Preserve enabled auto-merge.
+3. For `akiojin`, confirm auto-merge was enabled at creation. For other PRs,
+   check for auto-merge or a merge workflow. Report missing automation.
+4. Hand over **only a verified snapshot**. For an inherited Draft, check for
+   a hold first. Wait for explicit release of any hold, then recheck the
+   gate before calling `pr.ready`. Preserve enabled auto-merge.
 5. Poll `pr.view` ~30s. Resolve any **new** blocker (BEHIND, new failing check,
    new thread/CHANGES_REQUESTED) through Fix while preserving auto-merge.
    Re-run only **infrastructure-transient** CI failures with

@@ -21,11 +21,14 @@ use crate::{
 /// Unknown models retain passthrough; this is deliberately not a model catalog.
 pub fn codex_reasoning_effort<'a>(model: Option<&str>, effort: Option<&'a str>) -> Option<&'a str> {
     match (model, effort) {
-        (Some("gpt-6-astra"), Some("none" | "minimal")) => Some("low"),
-        (Some("gpt-6-astra"), Some(level @ ("low" | "medium" | "high" | "xhigh" | "max"))) => {
-            Some(level)
-        }
-        (Some("gpt-6-astra"), _) | (_, Some("ultracode")) => None,
+        (Some("gpt-6-astra" | "gpt-6.3-astra"), Some("none" | "minimal")) => Some("low"),
+        // Codex 0.177.3 also lists ultra and persistent for 6.3 Astra.
+        (Some("gpt-6.3-astra"), Some(level @ ("ultra" | "persistent"))) => Some(level),
+        (
+            Some("gpt-6-astra" | "gpt-6.3-astra"),
+            Some(level @ ("low" | "medium" | "high" | "xhigh" | "max")),
+        ) => Some(level),
+        (Some("gpt-6-astra" | "gpt-6.3-astra"), _) | (_, Some("ultracode")) => None,
         (_, level) => level,
     }
 }
@@ -519,6 +522,11 @@ pub struct LaunchConfig {
     /// (SPEC-3393 FR-012): lets the launch path recover producing authority
     /// through the continuation coordinator before spawn.
     pub predecessor_session_id: Option<String>,
+    /// Account to try for an explicit provider switch on Resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_account_switch_reason: Option<crate::AccountSwitchReason>,
     pub skip_permissions: bool,
     pub fast_mode: bool,
     /// Legacy Codex-only compatibility field. Explicit Codex selections use
@@ -1193,6 +1201,8 @@ impl AgentLaunchBuilder {
             session_mode,
             resume_session_id,
             predecessor_session_id,
+            execution_account_id: None,
+            execution_account_switch_reason: None,
             skip_permissions,
             fast_mode,
             codex_fast_mode,
@@ -1435,8 +1445,10 @@ impl AgentLaunchBuilder {
         if let Some(level) = reasoning_level {
             args.push("-c".to_string());
             args.push(format!("model_reasoning_effort={level}"));
+            // Issue #8298: the Codex key is singular. Codex CLI 0.175.0
+            // rejects unknown `-c` keys, which older CLIs silently ignored.
             args.push("-c".to_string());
-            args.push("model_reasoning_summaries=detailed".to_string());
+            args.push("model_reasoning_summary=detailed".to_string());
         }
 
         if self.skip_permissions {
@@ -1517,7 +1529,10 @@ impl AgentLaunchBuilder {
 
         if let Some(ref model) = self.model {
             args.push("--model".to_string());
-            args.push(model.clone());
+            args.push(crate::antigravity_models::antigravity_model_arg(
+                model,
+                self.reasoning_level.as_deref(),
+            ));
         }
 
         if self.skip_permissions {
@@ -2141,6 +2156,33 @@ mod tests {
     }
 
     #[test]
+    fn codex_astra_63_maps_legacy_efforts_and_accepts_ultra_with_fast() {
+        let model = "gpt-6.3-astra";
+        for effort in ["none", "minimal"] {
+            assert_eq!(
+                codex_reasoning_effort(Some(model), Some(effort)),
+                Some("low")
+            );
+        }
+        let config = AgentLaunchBuilder::new(AgentId::Codex)
+            .model(model)
+            .reasoning_level("ultra")
+            .codex_speed(CodexSpeed::Fast)
+            .build();
+        assert!(config.args.iter().any(|arg| arg == "--model=gpt-6.3-astra"));
+        for value in [
+            "model_reasoning_effort=ultra",
+            "service_tier=fast",
+            "features.fast_mode=true",
+        ] {
+            assert!(config
+                .args
+                .windows(2)
+                .any(|pair| pair[0] == "-c" && pair[1] == value));
+        }
+    }
+
+    #[test]
     fn codex_astra_fast_mode_omits_service_tier_override() {
         let config = AgentLaunchBuilder::new(AgentId::Codex)
             .model("gpt-6-astra")
@@ -2236,7 +2278,7 @@ mod tests {
         assert!(config
             .args
             .windows(2)
-            .any(|pair| pair[0] == "-c" && pair[1] == "model_reasoning_summaries=detailed"));
+            .any(|pair| pair[0] == "-c" && pair[1] == "model_reasoning_summary=detailed"));
     }
 
     #[test]
@@ -2255,7 +2297,7 @@ mod tests {
         assert!(config
             .args
             .windows(2)
-            .any(|pair| pair[0] == "-c" && pair[1] == "model_reasoning_summaries=detailed"));
+            .any(|pair| pair[0] == "-c" && pair[1] == "model_reasoning_summary=detailed"));
 
         // No Ultra-specific extra flag: the sole "ultra" mention is the effort value.
         let ultra_args: Vec<&String> = config
@@ -2350,17 +2392,19 @@ mod tests {
     fn build_antigravity_maps_model_skip_permissions_and_resume_id() {
         let agent_id = crate::types::resolve_agent_id("agy").expect("Antigravity must resolve");
         let config = AgentLaunchBuilder::new(agent_id)
-            .model("gemini-3.5-pro")
+            .model("Gemini 3.1 Pro")
+            .reasoning_level("low")
             .skip_permissions(true)
             .session_mode(SessionMode::Resume)
             .resume_session_id("conversation-123")
             .build();
 
         assert_eq!(config.command, "agy");
+        // Issue #7778: agy takes the `agy models` label, reasoning included.
         assert!(config
             .args
             .windows(2)
-            .any(|pair| pair[0] == "--model" && pair[1] == "gemini-3.5-pro"));
+            .any(|pair| pair[0] == "--model" && pair[1] == "Gemini 3.1 Pro (Low)"));
         assert!(config
             .args
             .contains(&"--dangerously-skip-permissions".to_string()));
@@ -2407,7 +2451,7 @@ mod tests {
             .contains(&"model_reasoning_effort=high".to_string()));
         assert!(config
             .args
-            .contains(&"model_reasoning_summaries=detailed".to_string()));
+            .contains(&"model_reasoning_summary=detailed".to_string()));
     }
 
     #[test]
@@ -3101,7 +3145,7 @@ mod tests {
             .model("anthropic/claude-sonnet-4")
             .profile("work")
             .toolsets("fs,web")
-            .skills("gwt-build-spec")
+            .skills("gwt-execute")
             .max_turns(40)
             .safe_mode(true)
             .build();
@@ -3112,7 +3156,7 @@ mod tests {
         assert!(has_pair("--model", "anthropic/claude-sonnet-4"));
         assert!(has_pair("--profile", "work"));
         assert!(has_pair("--toolsets", "fs,web"));
-        assert!(has_pair("--skills", "gwt-build-spec"));
+        assert!(has_pair("--skills", "gwt-execute"));
         assert!(has_pair("--max-turns", "40"));
         assert!(config.args.contains(&"--safe-mode".to_string()));
     }

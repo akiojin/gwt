@@ -84,6 +84,7 @@ fn wait_until(deadline: Duration, mut predicate: impl FnMut() -> bool) -> bool {
         if predicate() {
             return true;
         }
+        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
         std::thread::sleep(Duration::from_millis(10));
     }
     predicate()

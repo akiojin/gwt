@@ -21,7 +21,7 @@ async function logContents(directory: string): Promise<string[]> {
   }))).flat();
 }
 
-test.use({ headless: false, viewport: { width: 1440, height: 1000 } });
+test.use({ viewport: { width: 1440, height: 1000 } });
 test.describe("Issue #6809 project store discovery", () => {
   test.skip(!base || process.env.GWT_PLAYWRIGHT_ISSUE_6809 !== "1",
     "requires issue-6809-browser-check.ps1 and its isolated 13,000-store fixture");

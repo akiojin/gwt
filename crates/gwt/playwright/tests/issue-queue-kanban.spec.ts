@@ -30,6 +30,8 @@ test.beforeEach(async ({ page }, info) => {
     inboxFirst: info.title.startsWith("Issue #5287"),
     includeAgent: info.title.startsWith("AC-M1/M2:") || info.title.startsWith("T-F2:") || info.title.startsWith("T-7a:") || info.title.startsWith("T-7b.2b.2:") || info.title.startsWith("Issue #4862") || info.title.startsWith("Issue #6141"),
     observeSkipped: info.title.startsWith("four columns preserve"),
+    includeTheme: info.title.startsWith("Issue #7645"),
+    holdMonitorStatus: info.title.startsWith("Issue #7988"),
   });
   await page.goto(liveUrl || APP_URL);
   await expect(page.locator(".issue-queue-board")).toBeVisible();
@@ -51,8 +53,17 @@ test.describe("Issues touch navigation", () => {
   test("Issues mode and preview tabs are 44px tap targets on a phone", async ({ page }, info) => {
     const root = page.locator(".issue-bridge-root");
     const detail = root.locator(".knowledge-detail-pane");
+    // The async detail reply can replace the preview tabs. Select and measure
+    // in a single browser task so the measurements refer to the current DOM.
+    const controlSizes = () => page.evaluate(() =>
+      Array.from(document.querySelectorAll(".issue-bridge-root .knowledge-state-filter button"))
+        .filter(node => node.checkVisibility())
+        .map(node => {
+          const { width, height, left, right } = node.getBoundingClientRect();
+          return { label: node.textContent, width, height, left, right };
+        }));
     const controls = root.locator(".knowledge-state-filter button:visible");
-    const heights = () => controls.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
+    const heights = async () => (await controlSizes()).map(size => size.height);
     await row(page, 1).locator(".knowledge-row-select").click();
     await expect(detail).toContainText("Description for #1");
     await expect(controls).toHaveCount(5);
@@ -75,10 +86,8 @@ test.describe("Issues touch navigation", () => {
       expect(actions.y, "toolbar actions do not cover the mode tabs").toBeGreaterThanOrEqual(main.y + main.height);
       expect(await root.locator(".issue-filter-hint").evaluate(node => node.scrollWidth <= node.clientWidth),
         "the existing view hint fits its column").toBe(true);
-      const sizes = await controls.evaluateAll(nodes => nodes.map(node => {
-        const rect = node.getBoundingClientRect();
-        return { label: node.textContent, width: rect.width, height: rect.height, left: rect.left, right: rect.right };
-      }));
+      const sizes = await controlSizes();
+      expect(sizes).toHaveLength(5);
       for (const size of sizes) {
         expect(size.width, `${size.label} width at ${width}px`).toBeGreaterThanOrEqual(44);
         expect(size.height, `${size.label} height at ${width}px`).toBeGreaterThanOrEqual(44);
@@ -117,8 +126,9 @@ test.describe("Issues touch navigation", () => {
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });
       const measured = await sizes();
-      expect(measured.map(control => control.label)).toEqual(expect.arrayContaining(["Auto-refill", "Autonomous mode", "Agent limit", "Issues settings", "Refresh cached work items"]));
-      expect(measured).toHaveLength(9);
+      expect(measured.map(control => control.label)).toEqual(expect.arrayContaining(["Auto-refill", "Autonomous mode", "Issues settings", "Refresh cached work items"]));
+      // Issue #7728: the Start/Stop button left with the project stop/start.
+      expect(measured).toHaveLength(6);
       for (const control of measured) {
         expect(control.width, `${control.label} width at ${width}px`).toBeGreaterThanOrEqual(44);
         expect(control.height, `${control.label} height at ${width}px`).toBeGreaterThanOrEqual(44);
@@ -198,7 +208,7 @@ test("Issue #6994 merged work awaits measurement in Backlog with an explicit req
   await expect(badge).toHaveText("Awaiting measurement");
   await expect(badge).toHaveAttribute("data-issue-explanation", /Only measurement evidence remains/);
   await expect(waiting).toContainText(reason);
-  await expect(waiting).not.toContainText(/Needs human|Agent failed/);
+  await expect(waiting).not.toContainText(/Needs (?:human|your attention)|Agent failed/);
   await expect(column(page, "queued").locator('[data-issue-number="6994"]')).toHaveCount(0);
   await waiting.locator('[data-action="requeue-issue"]').click();
   await expect.poll(() => page.evaluate(() => (window as any).__queueMessages
@@ -225,7 +235,7 @@ test("Issue #7536 merged work awaits external verification without taking attent
   await expect(badge).toHaveText("Awaiting verification");
   await expect(badge).toHaveAttribute("data-issue-explanation", /Only release, main or another host verification remains/);
   await expect(waiting).toContainText(reason);
-  await expect(waiting).not.toContainText(/Needs human|Agent failed|Old dispatch hold|Old steering request/);
+  await expect(waiting).not.toContainText(/Needs (?:human|your attention)|Agent failed|Old dispatch hold|Old steering request/);
   await expect(page.locator(".knowledge-monitor-pill")).toHaveAttribute("title", /Awaiting attention 0/);
   await expect(column(page, "active").locator("h3")).toHaveText("Active · 0 issues");
   await expect(column(page, "queued").locator('[data-issue-number="7536"]')).toHaveCount(0);
@@ -246,7 +256,7 @@ test("Issue #6880 artifact diagnostics recover to queued without a requeue reque
   await page.evaluate(() => {
     const fixture = window as any;
     fixture.__queueActivity([]);
-    fixture.__queueSetEntries([{ number: 42, state: "open", labels: ["gwt-spec"], related_work_refs: [],
+    fixture.__queueSetEntries([{ number: 42, state: "open", labels: ["design"], related_work_refs: [],
       title: "Reposted multipart SPEC artifacts" }]);
   });
   const reasons: string[] = [];
@@ -305,7 +315,7 @@ test("Issue #6690 delivered open parent waits without an Agent failed badge", as
   const parent = column(page, "queued").locator('[data-issue-number="42"]');
   await expect(parent).toBeVisible();
   await expect(parent.locator(".knowledge-row-badge")).toHaveText("Queued");
-  await expect(parent).not.toContainText(/Agent failed|Agent error|Needs human/);
+  await expect(parent).not.toContainText(/Agent failed|Agent error|Needs (?:human|your attention)/);
   await expect(column(page, "done").locator('[data-issue-number="42"]')).toHaveCount(0);
   await parent.locator(".knowledge-row-select").click();
   await page.locator('.knowledge-detail-pane [data-issue-detail-view="output"]').click();
@@ -705,11 +715,55 @@ test("Issue #5396 lazy preview retains DOM across unchanged list and detail repl
   await expect(detail.locator(".knowledge-detail-title")).toHaveText("Refreshed issue");
 });
 
+// Issue #7728 AC-1/AC-2: Settings stops and starts the project through the
+// same confirmation and the same operation as the Hub project list.
+test("Issue #7728 Settings stops and starts the project through the shared confirmation", async ({ page }, info) => {
+  const settings = page.locator('.workspace-window[data-preset="settings"]');
+  const pm = (paused: boolean) => ({ kind: "pm_status", project_key: new URL(page.url()).pathname.split("/").filter(Boolean).at(-1),
+    available: true, paused, auto_start: true, configured_agent_id: "claude", loop_interval_secs: 60, is_running: true });
+  const sent = () => page.evaluate(() => (window as any).__queueMessages.filter((message: any) => message.kind === "set_project_autonomy"));
+  await page.locator('.issue-bridge-root [data-action="monitor-settings"]').click();
+  await expect(settings).toBeVisible();
+  const controls = settings.locator("[data-settings-issues-controls]");
+  const project = controls.locator('[data-settings-launch-action="project-autonomy"]');
+  const state = project.locator("[data-project-autonomy-state]");
+  await expect(controls.getByLabel("Monitoring", { exact: true })).toHaveCount(0);
+  await page.evaluate(event => { (window as any).__queueStatus({ enabled: true, active_count: 1 }); (window as any).__queueEvent(event); }, pm(false));
+  await expect(state).toHaveText("Running");
+
+  const dialog = page.getByRole("dialog", { name: "Stop this project?" });
+  await project.getByRole("button", { name: "Stop…" }).click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("New assignments and the Project Manager patrol stop now");
+  await expect(dialog).toContainText("A stop cannot be cancelled");
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  const path = info.outputPath(`project-stop-settings-${info.project.name}.png`);
+  await page.screenshot({ path });
+  await info.attach(`project-stop-settings-${info.project.name}`, { path, contentType: "image/png" });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  expect(await sent()).toEqual([]);
+  await project.getByRole("button", { name: "Stop…" }).click();
+  await dialog.getByRole("button", { name: "Stop project" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await sent()).toEqual([{ kind: "set_project_autonomy", running: false }]);
+
+  // Stop pending is one-way; the project settles as Stopped once agents finish.
+  await page.evaluate(event => { (window as any).__queueStatus({ enabled: false, active_count: 1 }); (window as any).__queueEvent(event); }, pm(true));
+  await expect(state).toHaveText("Stop pending · 1 agent finishing");
+  await expect(project.getByRole("button")).toHaveCount(0);
+  await page.evaluate(() => (window as any).__queueStatus({ enabled: false, active_count: 0 }));
+  await expect(state).toHaveText("Stopped");
+  await project.getByRole("button", { name: "Start" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect((await sent()).at(-1)).toEqual({ kind: "set_project_autonomy", running: true });
+});
+
 test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280px and 400px", async ({ page }, info) => {
   const issues = page.locator('.workspace-window[data-preset="issue"]');
   const root = issues.locator(".issue-bridge-root");
   const issuesRail = page.locator('.op-rail [data-surface="issues"]');
-  const settingsRail = page.locator('.op-rail [data-surface="settings"]');
+  const settingsTool = page.locator('#app-tools [data-surface="settings"]');
   const settings = page.locator('.workspace-window[data-preset="settings"]');
   const controls = settings.locator("[data-settings-issues-controls]");
   const candidates = settings.locator("[data-settings-candidates]");
@@ -734,7 +788,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   const search = root.locator(".knowledge-search");
   await root.locator('[data-action="monitor-settings"]').click();
   await expect(settings).toBeVisible();
-  await expect(settingsRail).toHaveAttribute("aria-pressed", "true");
+  await expect(settingsTool).toHaveAttribute("aria-pressed", "true");
   await expect(settings.locator(".issue-bridge-root, .issue-queue-board, .knowledge-detail-pane")).toHaveCount(0);
   await expect(settings.locator('[data-settings-tab="issues"]')).toHaveAttribute("aria-selected", "true");
   await expect(settings.locator('[data-settings-tab="issues"]')).toContainText("Issues execution settings");
@@ -748,7 +802,8 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
     await expect(controls.getByLabel(name, { exact: true })).toHaveCount(0);
   }
   await expect(controls.getByLabel("Autonomous", { exact: true })).toBeVisible();
-  await expect(controls.getByLabel("Monitoring", { exact: true })).toBeVisible();
+  await expect(controls.getByLabel("Monitoring", { exact: true })).toHaveCount(0);
+  await expect(controls.locator('[data-settings-launch-action="project-autonomy"]')).toBeVisible();
   await expect(settings.locator('[data-settings-panel="system"]').getByLabel("Auto-apply updates", { exact: true })).toHaveCount(1);
   await expect(settings.locator('[data-settings-panel="issues"]').getByLabel("Auto-apply updates", { exact: true })).toHaveCount(0);
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "agents" } })));
@@ -761,7 +816,8 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await page.getByRole("button", { name: "Split view", exact: true }).click();
   const left = page.getByRole("region", { name: "Left pane", exact: true });
   const right = page.getByRole("region", { name: "Right pane", exact: true });
-  await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("settings");
+  await right.getByRole("combobox", { name: "Right pane surface" }).focus();
+  await settingsTool.click();
   await settings.locator('[data-settings-tab="issues"]').click();
   await expect(left).toHaveAttribute("data-surface", "issues");
   await expect(right).toHaveAttribute("data-surface", "settings");
@@ -791,7 +847,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(search).toHaveValue("First");
   await expect(issues.locator(".settings-tabs")).toHaveCount(0);
   await capture("issues-400");
-  await settingsRail.click();
+  await settingsTool.click();
   await expect(settings).toBeVisible();
   await expect(settings.locator(".issue-bridge-root")).toHaveCount(0);
   await settings.locator('[data-settings-tab="issues"]').click();
@@ -964,8 +1020,8 @@ test("Issue #5491 judgment holds stay outside Active and counts follow live laun
   await expect(column(page, "active").locator("h3")).toHaveText("Active · 0 issues");
   await expect(column(page, "backlog").locator("h3")).toHaveText("Backlog · 2");
   await expect(page.locator('[data-metric="active"]')).toHaveText("Active 0 · 0 issues · PM 0");
-  await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Idle Q1 A0/2");
-  await expect(row(page, 42).locator(".knowledge-row-badge")).toHaveText("Needs human");
+  await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Idle · 1 queued · 0 of 2 active");
+  await expect(row(page, 42).locator(".knowledge-row-badge")).toHaveText("Needs your attention");
   await expect(row(page, 42).locator('[data-key="reason"]')).toHaveText(reason);
   await row(page, 42).locator(".knowledge-row-select").click();
   await expect(page.locator(".knowledge-detail-title")).toHaveText("Decision issue 42");
@@ -987,7 +1043,7 @@ test("Issue #5491 judgment holds stay outside Active and counts follow live laun
   await expect(column(page, "active").locator('[data-issue-number="44"]')).toBeVisible();
   await expect(column(page, "backlog").locator("h3")).toHaveText("Backlog · 2");
   await expect(page.locator('[data-metric="active"]')).toHaveText("Active 1 · 1 issue · PM 0");
-  await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Run Q1 A1/2");
+  await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Running · 1 queued · 1 of 2 active");
 });
 
 test("Issue #6141 closed issues follow live sessions and explain cleanup, counts and errors", async ({ page }) => {
@@ -1066,7 +1122,7 @@ test("Issue #6141 closed issues follow live sessions and explain cleanup, counts
   await expect(activeMetric).toHaveText("Active 0 · 0 issues · PM 0");
   await expect(row(page, 5).locator(".knowledge-row-badge")).toHaveText("Released");
   await expect(row(page, 5).locator('[data-key="closed"]')).toHaveCount(0);
-  await expect(row(page, 5)).not.toContainText(/Needs human|Session cleanup pending/);
+  await expect(row(page, 5)).not.toContainText(/Needs (?:human|your attention)|Session cleanup pending/);
   await row(page, 5).locator(".knowledge-row-badge").hover();
   await expect(popup).toContainText("confirmed delivery");
   await expect(popup).toContainText("GitHub issue may remain open");
@@ -1151,7 +1207,7 @@ test("AC-M1/M2: approved status, action, filter rows and card anatomy", async ({
       unqueued_open_count:7,last_scan_at:"2026-10-25T00:00:00Z"});
     (window as any).__queueSetEntries([
       ...Array.from({length:7},(_,index)=>({number:index+100,title:`Backlog issue ${index+1}`,state:"open",labels:["bug"]})),
-      {number:3,title:"Operator queued issue",state:"open",labels:["gwt-spec"]},
+      {number:3,title:"Operator queued issue",state:"open",labels:["design"]},
       {number:4,title:"Auto-refilled issue",state:"open",labels:["bug"]},
       {number:5,title:"Running issue",state:"open",labels:[]},
       {number:6,title:"Completed issue",state:"closed",labels:[]},
@@ -1173,12 +1229,8 @@ test("AC-M1/M2: approved status, action, filter rows and card anatomy", async ({
   expect(boxes[1]!.y+boxes[1]!.height).toBeLessThanOrEqual(boxes[2]!.y);
   expect(await root.evaluate(node=>[...node.children].slice(0,2).map(child=>child.className)))
     .toEqual(["knowledge-monitor-bar","workspace-toolbar kanban-toolbar is-stacked"]);
-  const limit=controls.getByRole("spinbutton",{name:"Agent limit",exact:true});
-  await expect(limit).toHaveValue("3");
-  await limit.fill("4");
-  await limit.press("Tab");
-  await expect.poll(()=>page.evaluate(()=>(window as any).__queueMessages.filter((message:any)=>message.kind === "set_issue_monitor_max_active_agents").at(-1))).toMatchObject({kind:"set_issue_monitor_max_active_agents",max_active_agents:4});
-  await expect(limit).toHaveValue("4");
+  await expect(controls.getByRole("spinbutton",{name:"Agent limit"})).toHaveCount(0);
+  await expect(controls.locator('[data-role="agent-consumption"]')).toContainText("This project");
   await expect(column(page,"backlog").locator(".knowledge-row")).toHaveCount(5);
   await expect(column(page,"backlog").locator(".issue-queue-rule")).toHaveText("Will not launch");
   await expect(column(page,"queued").locator(".issue-queue-rule")).toHaveText("Launches from top to bottom");
@@ -1189,7 +1241,7 @@ test("AC-M1/M2: approved status, action, filter rows and card anatomy", async ({
     await expect(row(page,number)).toHaveCSS("border-left-width","3px");
     expect(await row(page,number).locator(".knowledge-row-number").evaluate(node=>node.nextElementSibling?.className)).toBe("knowledge-row-title");
   }
-  await expect(row(page,3).locator(".issue-card-label")).toHaveText("gwt-spec");
+  await expect(row(page,3).locator(".issue-card-label")).toHaveText("design");
   await expect(row(page,5).locator(".issue-card-updated + .issue-agent-status")).toHaveCount(1);
   const theme=info.project.name.includes("light")?"light":"dark";
   await page.setViewportSize({width:1600,height:1400});
@@ -1353,7 +1405,7 @@ test("T-7a: current labels explain themselves with keyboard focus and hover", as
   await page.mouse.move(1590, 1090);
   for (const selector of [
     '.knowledge-monitor-pill', '[data-metric="active"]', '[data-metric="queue"]',
-    '[data-action="monitor-settings"]', '[data-action="monitor-toggle"]',
+    '[data-action="monitor-settings"]',
     '[data-action="monitor-autonomous"]',
   ]) {
     const target = page.locator(selector);
@@ -1423,7 +1475,7 @@ test("T-7b.2a: tier minimums and failures explain reported facts and clear on om
     { issue_number: 4, history_floor: 0, minimum_tier_override: 2, agent_failures: 3, next_minimum_tier: 2 },
   ] });
   const chips = row(page, 3).locator('[data-kind="tier"]');
-  await expect(chips).toHaveText(["Min tier 0", "2 agent failures → ≥ tier 1"]);
+  await expect(chips).toHaveText(["Min tier 0", "2 agent failures"]);
   await expect(row(page, 4).locator('[data-kind="tier"]')).toHaveCount(0);
   const select = row(page, 3).locator(".knowledge-row-select");
   const popup = page.locator('.issue-control-explanation[id^="issue-control-explanation-"][role="tooltip"]');
@@ -1436,6 +1488,7 @@ test("T-7b.2a: tier minimums and failures explain reported facts and clear on om
   await expect(select.locator('[tabindex="0"]')).toHaveCount(0);
   await chips.last().hover();
   await expect(popup).toContainText("2 classified agent failures");
+  await expect(popup).toContainText("Failures do not increase reasoning effort");
   await expect(popup).toContainText("Infrastructure and unknown failures are excluded");
   await page.screenshot({path: test.info().outputPath("issue-tier-chips.png")});
   const before = await page.evaluate(() => (window as any).__queueMessages.length);
@@ -1687,6 +1740,33 @@ test("card selection keeps issue body, acceptance and provenance beside switchab
   await expect(page.locator(".issue-queue-board")).toBeVisible();
 });
 
+test("Issue #7645 shows delayed theme progress and edits issue subtasks", async ({ page }) => {
+  const detail = page.locator(".knowledge-detail-pane");
+  await row(page, 3).locator(".knowledge-row-select").click();
+  const parent = detail.getByRole("link", { name: "Project theme (#70)" });
+  await expect(parent).toHaveCount(0);
+  const title = detail.getByLabel("Subtask title");
+  await title.fill("Verify the change");
+  await expect.poll(() => page.evaluate(() => typeof (window as any).__queueShowTheme)).toBe("function");
+  await page.evaluate(() => (window as any).__queueShowTheme());
+  await expect(row(page, 3)).toContainText("In theme Project theme");
+  await expect(parent).toHaveAttribute("href", "https://github.com/example/repo/issues/70");
+  const theme = detail.getByRole("progressbar", { name: "Theme progress done" });
+  await expect(theme).toHaveAttribute("aria-valuenow", "1");
+  await expect(theme).toHaveAttribute("aria-valuemax", "4");
+  await expect(title).toHaveValue("Verify the change");
+  await expect(title).toBeFocused();
+  await detail.getByRole("button", { name: "Add subtask" }).click();
+  await expect(detail.getByText("Verify the change", { exact: true })).toBeVisible();
+  const progress = detail.getByRole("progressbar", { name: "Subtasks done" });
+  await expect(progress).toHaveAttribute("aria-valuemax", "2");
+  await expect(progress).toHaveAttribute("aria-valuenow", "1");
+  await expect(title).toHaveValue("");
+  await detail.getByRole("button", { name: "Remove subtask Verify the change" }).click();
+  await expect(detail.getByText("Verify the change", { exact: true })).toHaveCount(0);
+  await expect(progress).toHaveAttribute("aria-valuemax", "1");
+});
+
 test("T-F2: tier raise is per-Issue, server-confirmed and retained beside body and Output", async ({page}) => {
   const facts = { issue_number: 3, tier_count: 3, next_minimum_tier: 0,
     next_launch: { tier: 1, agent_id: "claude", model: "sonnet", reasoning: "medium" } };
@@ -1899,6 +1979,7 @@ test("auto-refill starts off and toggle and limit use server-confirmed values", 
   const controls = page.getByRole("group", {name:"Issues controls",exact:true});
   const toggle=controls.getByRole("switch",{name:"Auto-refill",exact:true});
   await confirm(page,[3,4],{terminal_queue_auto_refill:false,terminal_queue_auto_refill_limit:3});
+  await expect(toggle).toHaveAttribute("aria-disabled","false");
   await expect(toggle).toHaveAttribute("aria-checked","false");
   await expect(toggle).toContainText("Off");
   await toggle.click();
@@ -1917,6 +1998,38 @@ test("auto-refill starts off and toggle and limit use server-confirmed values", 
   await expect.poll(async()=>(await messages(page)).at(-1)).toEqual({kind:"set_issue_monitor_auto_refill",enabled:true,limit:5});
   await confirm(page,[3,4],{terminal_queue_auto_refill_limit:5});
   await expect(issues.getByLabel("Refill limit",{exact:true})).toHaveValue("5");
+});
+
+test("Issue #7988: Issues switches send nothing until the first status confirms their values", async ({ page }) => {
+  const controls = page.getByRole("group", {name:"Issues controls",exact:true});
+  const refill = controls.getByRole("switch",{name:"Auto-refill",exact:true});
+  const autonomous = controls.getByRole("switch",{name:"Autonomous mode",exact:true});
+  const sent = () => page.evaluate(() => (window as any).__queueMessages.filter((message: any) =>
+    ["set_issue_monitor_auto_refill", "set_issue_monitor_autonomous_mode"].includes(message.kind)));
+  await expect(refill).toHaveAttribute("aria-disabled","true");
+  await expect(autonomous).toHaveAttribute("aria-disabled","true");
+  await refill.dispatchEvent("click");
+  await autonomous.dispatchEvent("click");
+  expect(await sent()).toEqual([]);
+  await page.evaluate(() => (window as any).__queueStatus({terminal_queue_auto_refill:false,terminal_queue_auto_refill_limit:0}));
+  await expect(refill).toHaveAttribute("aria-disabled","false");
+  await refill.click();
+  await expect.poll(sent).toEqual([{kind:"set_issue_monitor_auto_refill",enabled:true,limit:0}]);
+});
+
+test("Issue #7813: empty Queued column names the Auto-refill hold", async ({ page }) => {
+  const queued = column(page,"queued");
+  await confirm(page,[],{enabled:true,terminal_queue_auto_refill:true,terminal_queue_auto_refill_limit:4});
+  await expect(queued.locator(".knowledge-row")).toHaveCount(0);
+  await expect(queued).toContainText("Auto-refill adds eligible Backlog issues on the next Issues scan.");
+  await confirm(page,[],{enabled:true,terminal_queue_auto_refill:true,terminal_queue_auto_refill_limit:4,
+    terminal_queue_refill_hold:"limit_reached"});
+  await expect(queued).toContainText("Auto-refill is at its refill limit (4).");
+  await expect(queued).not.toContainText("next Issues scan");
+  await confirm(page,[],{enabled:true,terminal_queue_auto_refill:true,terminal_queue_auto_refill_limit:4,
+    terminal_queue_refill_hold:"no_candidates"});
+  await expect(queued).toContainText("The last Issues scan found no eligible Backlog issue to add.");
+  await expect(queued).not.toContainText("next Issues scan");
 });
 
 test("live launched state survives stale cache and retains full queue positions", async ({ page }) => {
@@ -1938,7 +2051,8 @@ test("live launched state survives stale cache and retains full queue positions"
 test("an unfocused Issue window reflects a launch while animation frames are suspended", async ({ page }, info) => {
   await page.getByRole("button", { name: "Split view", exact: true }).click();
   const right = page.getByRole("region", { name: "Right pane", exact: true });
-  await right.getByRole("combobox").selectOption("settings");
+  await right.getByRole("combobox").focus();
+  await page.locator('#app-tools [data-surface="settings"]').click();
   await right.locator(".workspace-window .titlebar").click();
   await expect(right.locator(".workspace-window")).toHaveClass(/focused/);
   await expect(page.locator('[data-id="tab-queue::issue-1"]')).not.toHaveClass(/focused/);
@@ -1965,9 +2079,9 @@ test("an unfocused Issue window reflects a launch while animation frames are sus
   await expect(column(page, "queued").locator('[data-issue-number="3"]')).toHaveCount(0);
 });
 
-async function installBackend(page: Page, { includeAgent = false, observeSkipped = false, inboxFirst = false, narrowSettings = false } = {}) {
+async function installBackend(page: Page, { includeAgent = false, observeSkipped = false, inboxFirst = false, narrowSettings = false, includeTheme = false, holdMonitorStatus = false } = {}) {
   const projectKey=new URL(liveUrl||APP_URL).pathname.split("/")[2];
-  await page.addInitScript(({projectKey, includeAgent, observeSkipped, inboxFirst, narrowSettings})=>{
+  await page.addInitScript(({projectKey, includeAgent, observeSkipped, inboxFirst, narrowSettings, includeTheme, holdMonitorStatus})=>{
     const fixture=window as any;
     fixture.__queueMessages=[];
     const status:any={enabled:false,state:"disabled",active_count:1,max_active_agents:1,
@@ -2094,7 +2208,7 @@ async function installBackend(page: Page, { includeAgent = false, observeSkipped
             profiles:[{agent_member_id:"queue-member",agent_id:"codex",model:"gpt-6-sol",prefer_for:[]}],usage_threshold_percent:80});
         }
         else if(message.kind==="list_issue_monitor") {
-          this.emit({kind:"issue_monitor_status",status});
+          if (!holdMonitorStatus) this.emit({kind:"issue_monitor_status",status});
           if (inboxFirst) this.emit({kind:"issue_monitor_inbox",items:entries.map(issue=>({issue,
             state:issue.number===5?"launched":issue.number===6?"released":"queued"}))});
         }
@@ -2103,13 +2217,32 @@ async function installBackend(page: Page, { includeAgent = false, observeSkipped
           if (message.kind==="load_knowledge_bridge") fixture.__queueBaseLoad=fixture.__queueLoad;
           if (!inboxFirst) this.emit({kind:"knowledge_entries",...fixture.__queueLoad,entries,selected_number:null,refresh_enabled:true});
         }
-        else if(message.kind==="select_knowledge_bridge_entry") {
+        else if(message.kind==="load_themes") {
+          const reply = {kind:"themes",request_id:message.request_id,view:{themes:includeTheme ? [{
+            number:70,title:"Project theme",url:"https://github.com/example/repo/issues/70",
+            issues_total:4,issues_completed:1,issues:[{number:3,in_repository:true}],
+          }] : []}};
+          if (includeTheme) fixture.__queueShowTheme = () => this.emit(reply);
+          else this.emit(reply);
+        }
+        else if(message.kind==="select_knowledge_bridge_entry" || message.kind==="edit_issue_subtask") {
           fixture.__queueLastDetail={kind:"knowledge_detail",id:message.id,knowledge_kind:"issue",request_id:message.request_id,detail:{number:message.number,title:entries.find(e=>e.number===message.number)?.title,state:message.number===6?"closed":"open",labels:[],sections:[{title:"Description",body:`Description for #${message.number}`,body_html:`<p>Description for #${message.number}</p>`},{title:"Acceptance criteria",body:`AC-${message.number}: expected behavior`,body_html:`<p>AC-${message.number}: expected behavior</p>`}],related_works:[]}};
+          if (includeTheme && message.number === 3) {
+            const detail = fixture.__queueLastDetail.detail;
+            fixture.__queueSubtasks ??= [{ text: "Confirm the issue", done: true, remove_at: 25 }];
+            if (message.change?.kind === "add") {
+              fixture.__queueSubtasks.push({ text: message.change.title, done: false, remove_at: 50 });
+            } else if (message.change?.kind === "remove") {
+              fixture.__queueSubtasks = fixture.__queueSubtasks.filter(item =>
+                item.remove_at !== message.change.start || item.text !== message.change.text);
+            }
+            detail.subtasks = fixture.__queueSubtasks;
+          }
           this.emit(fixture.__queueLastDetail);
         }
       }
       close(){this.readyState=3;this.dispatchEvent(new CloseEvent("close"));}
     }
     Object.defineProperty(window,"WebSocket",{configurable:true,value:FixtureSocket});
-  },{projectKey, includeAgent, observeSkipped, inboxFirst, narrowSettings});
+  },{projectKey, includeAgent, observeSkipped, inboxFirst, narrowSettings, includeTheme, holdMonitorStatus});
 }

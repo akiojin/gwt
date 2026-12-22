@@ -77,6 +77,14 @@ pub enum PmCommand {
         project_root: Option<String>,
         submission: Box<pm_report::Submission>,
     },
+    /// Issue #7644: record what the current human PM turn asked or decided as
+    /// a theme, or that it is not one. Bound to the native human message.
+    ThemeRecord {
+        original: String,
+        decision: crate::themes::ThemeDecision,
+    },
+    /// Issue #7644: the project's themes, so a decision can update one.
+    ThemeList,
     /// Read the project's reports in posting order.
     ReportList {
         project_root: Option<String>,
@@ -92,6 +100,8 @@ pub enum PmCommand {
     Status {
         project_root: Option<String>,
     },
+    /// Fetch origin and record the result for the registered PM's current turn.
+    BranchFreshnessRefresh,
     /// Persist whether the resident PM should start on the next project open.
     SetAutoStart {
         project_root: Option<String>,
@@ -312,80 +322,9 @@ pub struct CapabilitiesReport {
 /// The things the PM cannot do. Only these are declared by hand; every
 /// executable row comes from the dispatch catalog, and the test fails when a
 /// missing operation lands or a permission row names an unknown operation.
-const CAPABILITY_GAPS: &[(&str, &str, CapabilityGapReason, &str)] = &[
-    (
-        "actions.diagnostic.policy.add", r#"{}"#, CapabilityGapReason::Permission,
-        "Read actions.diagnostic.policy.status and use the current registered PM Host context plus fresh exact scoped instruction_id or pm.approval.request; only akiojin/gwt/windows-diagnostic.yml permission changes, and release authority is not reusable",
-    ),
-    (
-        "actions.diagnostic.policy.rollback", r#"{}"#, CapabilityGapReason::Permission,
-        "Read actions.diagnostic.policy.status and use fresh exact scoped authority plus added_by naming this target's successful add and unchanged post-state",
-    ),
-    (
-        "actions.release_policy.add", r#"{}"#, CapabilityGapReason::Permission,
-        "Read actions.release_policy.status, then use the current registered PM Host context and an exact scoped instruction_id or pm.approval.request; only this repository's prepare-release.yml permission is added",
-    ),
-    (
-        "actions.release_policy.rollback", r#"{}"#, CapabilityGapReason::Permission,
-        "Read actions.release_policy.status and use fresh exact scoped authority plus added_by naming the successful add; its post-state must be unchanged and preexisting permission cannot be removed",
-    ),
-    (
-        "project.execution.choose", r#"{}"#, CapabilityGapReason::Permission,
-        "Use project.execution.status, then a scoped instruction_id or pm.approval.request bound to this operation_id, revision, generation and choice",
-    ),
-    (
-        "discussion.create",
-        r#"{}"#,
-        CapabilityGapReason::Permission,
-        "Use a recorded scoped instruction_id or pm.approval.request; no manual GitHub click is required",
-    ),
-    (
-        "repository.required_checks.update",
-        r#"{}"#,
-        CapabilityGapReason::Permission,
-        "Use a recorded scoped instruction_id or pm.approval.request; only develop/main required check contexts change",
-    ),
-    (
-        "update.settings.set", r#"{}"#, CapabilityGapReason::Permission,
-        "Use a recorded scoped instruction_id or pm.approval.request; changes the app-wide Settings preference",
-    ),
-    (
-        "board.config.set", r#"{}"#, CapabilityGapReason::Permission,
-        "Use a recorded scoped instruction_id or pm.approval.request to bind the project's Discussion",
-    ),
-    (
-        "pr.reopen", r#"{}"#, CapabilityGapReason::Permission,
-        "Use a recorded scoped instruction_id or pm.approval.request for this PR number",
-    ),
-    (
-        "pr.review.submit", r#"{}"#, CapabilityGapReason::Permission,
-        "Use a recorded scoped instruction_id or pm.approval.request for this PR and review event; GitHub reviewer and CI gates remain enforced",
-    ),
-    (
-        "pr.auto_merge.enable", r#"{}"#, CapabilityGapReason::Permission,
-        "Review the PR and use a scoped instruction_id or pm.approval.request bound to its exact number and reviewed_head_sha; supports same-repository recovery when merge automation cannot start, with current CI and Ready gates intact",
-    ),
-    (
-        "release.metadata.set", r#"{}"#, CapabilityGapReason::Permission,
-        "Use a recorded scoped instruction_id or pm.approval.request to edit release metadata; publishing stays with the release workflow",
-    ),
-    (
-        "repository.settings.set", r#"{}"#, CapabilityGapReason::Permission,
-        "Use a recorded scoped instruction_id or pm.approval.request for typed reversible repository settings; identity and protection settings are not accepted",
-    ),
-    (
-        "pr.close", r#"{}"#, CapabilityGapReason::Permission,
-        "For PM inventory-triage closure, use pm.operation.execute for the exact PR with scoped instruction or native approval; existing ordinary PR authority remains in force",
-    ),
-    (
-        "worktree.gc_build_artifacts", r#"{}"#, CapabilityGapReason::Permission,
-        "For unmerged or protected-workspace cleanup, use pm.operation.execute with scoped parameters; ordinary dry-run and merged-idle cleanup remain available, with live-worktree exclusions",
-    ),
-    (
-        "pm.message.send", r#"{}"#, CapabilityGapReason::Permission,
-        "For provider approval-prompt choices, use pm.operation.execute for the exact pane id and text; ordinary PM coordination remains available, with project and live-target authority enforced",
-    ),
-];
+/// Issue #8083: no PM operation waits for an owner permission, so no
+/// permission gap is declared by hand. A missing operation lands here.
+const CAPABILITY_GAPS: &[(&str, &str, CapabilityGapReason, &str)] = &[];
 
 pub(crate) fn capabilities_report() -> CapabilitiesReport {
     let executable = crate::cli::operation_catalog::canonical_names().map(|name| Capability {
@@ -406,18 +345,8 @@ pub(crate) fn capabilities_report() -> CapabilitiesReport {
             executable: false,
             reason: Some(*reason),
             owner_action: Some((*owner_action).to_string()),
-            permission_stage: Some("instruction_or_approval".into()),
-            alternative_operation: Some(
-                if matches!(
-                    *operation,
-                    "pr.close" | "worktree.gc_build_artifacts" | "pm.message.send"
-                ) {
-                    "pm.operation.execute"
-                } else {
-                    "pm.approval.request"
-                }
-                .into(),
-            ),
+            permission_stage: Some(gwt_core::pm_authorization::AUTONOMOUS.into()),
+            alternative_operation: Some("pm.operation.execute".into()),
         });
     CapabilitiesReport {
         schema_version: 1,
@@ -640,6 +569,7 @@ pub(super) fn run<E: CliEnv>(
                 if let Err(error) = crate::index_worker::queue_reports_index_refresh(&repo_path) {
                     tracing::warn!(%error, "saved PM report refresh could not be queued; source polling will retry");
                 }
+                crate::pm_report_board::publish_best_effort(&repo_path);
             }
             out.push_str(
                 &serde_json::json!({"schema_version":2,"ok":true,"receipt":receipt}).to_string(),
@@ -735,7 +665,7 @@ pub(super) fn run<E: CliEnv>(
                 input.answer = body;
                 let saved = if ambient_session_id().is_some() || !input.authorizations.is_empty() {
                     let turn = qa_turn.as_ref().ok_or_else(|| refusal(
-                        "permission_stage=instruction: PM instruction capture requires the current human PM turn; automatic prompts use structured submissions, and scoped authorization without a human turn uses pm.approval.request".into()))?;
+                        "permission_stage=instruction: PM instruction capture requires the current human PM turn; automatic prompts use structured submissions, and an operation without a human turn runs directly under audited autonomous PM authority".into()))?;
                     let (session, turn_id) = super::hook::pm_reporting::instruction_prompt_identity(
                         &repo_path, turn, &input.original).map_err(super::io_as_api_error)?;
                     gwt_core::user_instruction::record_from_prompt(&repo_path, *input, &session, &turn_id)
@@ -769,12 +699,68 @@ pub(super) fn run<E: CliEnv>(
             if let Err(error) = crate::index_worker::queue_reports_index_refresh(&repo_path) {
                 tracing::warn!(%error, "saved PM report refresh could not be queued; source polling will retry");
             }
+            crate::pm_report_board::publish_best_effort(&repo_path);
             let mut response =
                 serde_json::json!({"schema_version": 1, "ok": true, "report": report});
             if let Some(saved) = saved_instruction {
                 response["instruction"] = serde_json::json!(saved);
             }
             out.push_str(&response.to_string());
+            out.push('\n');
+            Ok(0)
+        }
+        PmCommand::ThemeRecord { original, decision } => {
+            let repo_path = env.repo_path().to_path_buf();
+            if !caller_is_registered_pm(&repo_path) {
+                return Err(refusal("pm.theme.record requires the registered PM".into()));
+            }
+            let turn = super::hook::pm_reporting::capture_qa_turn(&repo_path)
+                .map_err(super::io_as_api_error)?
+                .ok_or_else(|| {
+                    refusal("pm.theme.record needs the current human PM turn; automatic prompts are not recorded as themes".into())
+                })?;
+            let (session_id, message_id) = super::hook::pm_reporting::instruction_prompt_identity(
+                &repo_path, &turn, &original,
+            )
+            .map_err(|_| {
+                refusal("pm.theme.record: original must exactly match the latest human message of this PM turn".into())
+            })?;
+            let source = crate::themes::ThemeSource {
+                session_id,
+                message_id,
+                recorded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            };
+            let number = crate::themes::record_theme(env.client(), &decision, &source)
+                .map_err(|error| SpecOpsError::from(ApiError::Unexpected(error.0)))?;
+            let record = super::hook::pm_reporting::record_theme_decision(
+                &repo_path, &turn, &decision, number, &source,
+            )
+            .map_err(super::io_as_api_error)?;
+            out.push_str(
+                &serde_json::json!({"schema_version":1,"ok":true,"theme":record}).to_string(),
+            );
+            out.push('\n');
+            Ok(0)
+        }
+        PmCommand::ThemeList => {
+            let listing =
+                gwt_github::IssueClient::list_themes(env.client()).map_err(SpecOpsError::from)?;
+            let themes: Vec<_> = listing
+                .themes
+                .iter()
+                .map(|theme| {
+                    serde_json::json!({
+                        "number": theme.number.0,
+                        "title": theme.title,
+                        "summary": crate::themes::theme_summary(&theme.body),
+                        "url": theme.url,
+                        "issues_total": theme.sub_issues_total,
+                    })
+                })
+                .collect();
+            out.push_str(
+                &serde_json::json!({"schema_version":1,"ok":true,"themes":themes,"truncated":listing.truncated}).to_string(),
+            );
             out.push('\n');
             Ok(0)
         }
@@ -787,10 +773,23 @@ pub(super) fn run<E: CliEnv>(
                     )))
                 })?;
             out.push_str(
-                &serde_json::json!({"schema_version": 2, "ok": true, "reports": reports, "receipts":journal.receipts, "events":journal.events()})
+                &serde_json::json!({"schema_version": 2, "ok": true, "reports": reports, "receipts":journal.receipts, "events":journal.events(), "unreadable_lines":journal.unreadable})
                     .to_string(),
             );
             out.push('\n');
+            Ok(0)
+        }
+        PmCommand::BranchFreshnessRefresh => {
+            let session = ambient_session_id()
+                .ok_or_else(|| refusal("requires this project's registered PM session".into()))?;
+            super::hook::branch_freshness::refresh(env.repo_path(), &session).map_err(|error| {
+                if error.kind() == io::ErrorKind::PermissionDenied {
+                    refusal(error.to_string())
+                } else {
+                    ApiError::Unexpected(error.to_string()).into()
+                }
+            })?;
+            out.push_str("git fetch origin succeeded and was recorded for this PM turn\n");
             Ok(0)
         }
         PmCommand::StatusSet {
@@ -894,7 +893,7 @@ pub(super) fn run<E: CliEnv>(
                         "failed to load PM status history: {error}"
                     )))
                 })?;
-            let reporting_prefs_path = status_path.with_file_name("pm.json");
+            let reporting_prefs_path = status_path.with_file_name("agents.json");
             let reporting_prefs =
                 pm_registry::load_pm_prefs(&reporting_prefs_path).map_err(|error| {
                     SpecOpsError::from(ApiError::Unexpected(format!(
@@ -964,9 +963,9 @@ fn add_agent_member(repo: &Path, name: String, agent_id: String) -> io::Result<A
             "requires this project's registered PM session; inspect pm.status",
         )
     };
-    let actor = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).map_err(|_| denied())?;
+    let actor = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).map_err(|_| denied())?;
     let project_dir = peer_project_dir(repo);
-    let prefs_path = project_dir.join("project-state/pm.json");
+    let prefs_path = project_dir.join("project-state/agents.json");
     if !pm_registry::session_is_registered_pm(&prefs_path, &actor) {
         return Err(denied());
     }
@@ -1024,14 +1023,14 @@ fn request_tasks(
     let result = (|| {
         // Resolve authority before touching private task state. Keep the same
         // registration lock as its writers until the result is constructed.
-        let actor =
-            std::env::var(gwt_agent::GWT_SESSION_ID_ENV).map_err(|_| TaskError::Unauthorized)?;
+        let actor = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+            .map_err(|_| TaskError::Unauthorized)?;
         let record = peer_registration(repo)
             .map_err(|error| TaskError::Unreadable(error.to_string()))?
             .filter(|record| record.registration.session_id == actor)
             .ok_or(TaskError::Unauthorized)?;
         let _authority_lock = gwt_core::operation_deadline::NamedFileLock::acquire(
-            &record.prefs_path.with_extension("lock"),
+            &record.prefs_path.with_file_name("pm.lock"),
             "pm_request_tasks",
         )
         .map_err(|error| TaskError::PersistenceUnconfirmed(error.to_string()))?;
@@ -1183,10 +1182,20 @@ fn request_tasks(
                 unreachable!("ID pages handled above")
             }
             RequestTaskSelector::Summary {} => {
-                value["counts"] = json!({"sources":state.sources.len(),"pending":state.pending.len(),"tasks":state.tasks.len(),"receipts":state.receipts.len()});
+                value["counts"] = json!({"sources":state.sources.len()+state.unverified_history.len(),"pending":state.pending.len(),"tasks":state.tasks.len(),"receipts":state.receipts.len()});
             }
             RequestTaskSelector::Source { id } => {
-                value["source"] = json!(state.sources.get(&id).ok_or(TaskError::MissingSource)?);
+                if let Some(history) = state.unverified_history.get(&id) {
+                    value["provenance"] = json!("unverified_history");
+                    value["body_missing"] = json!(history
+                        .original
+                        .as_deref()
+                        .is_none_or(|text| text.trim().is_empty()));
+                    value["source"] = json!(history);
+                } else {
+                    value["source"] =
+                        json!(state.sources.get(&id).ok_or(TaskError::MissingSource)?);
+                }
                 value["pending"] = json!(state.pending.contains(&id));
             }
             RequestTaskSelector::Task { id } => {
@@ -1470,14 +1479,14 @@ fn apply_plan(
     };
     // This protected operation uses the exact ambient identity, never an
     // override or a normalized near-match. A direct user CLI has no PM role.
-    let actor = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).map_err(|_| denied())?;
+    let actor = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).map_err(|_| denied())?;
     let record = peer_registration(repo)?
         .filter(|record| record.registration.session_id == actor)
         .ok_or_else(denied)?;
     // Registration writers use this same sibling lock. Recheck after waiting
     // and retain it through publication so replacement cannot race the write.
     let _authority_lock = gwt_core::operation_deadline::NamedFileLock::acquire(
-        &record.prefs_path.with_extension("lock"),
+        &record.prefs_path.with_file_name("pm.lock"),
         "pm_plan_apply",
     )?;
     if !pm_registry::session_is_registered_pm(&record.prefs_path, &actor) {
@@ -1505,7 +1514,7 @@ fn peer_registration(repo: &Path) -> std::io::Result<Option<pm_registry::PmStore
         .map(|key| pm_registry::pm_registrations_for_repository(&key))
         .unwrap_or_default();
     let project_dir = peer_project_dir(repo);
-    let prefs_path = project_dir.join("project-state/pm.json");
+    let prefs_path = project_dir.join("project-state/agents.json");
     if prefs_path.exists() && !records.iter().any(|record| record.prefs_path == prefs_path) {
         if let Some(registration) = pm_registry::load_pm_prefs(&prefs_path)?.registration {
             records.push(pm_registry::PmStoreRegistration {
@@ -1527,7 +1536,7 @@ fn peer_registration(repo: &Path) -> std::io::Result<Option<pm_registry::PmStore
 /// Prompt snapshots stay project-scoped, bounded, and free of process scans.
 pub(crate) fn peer_context(repo: &Path) -> std::io::Result<String> {
     let project_dir = peer_project_dir(repo);
-    if !pm_registry::load_pm_prefs(&project_dir.join("project-state/pm.json"))?
+    if !pm_registry::load_pm_prefs(&project_dir.join("project-state/agents.json"))?
         .registration
         .is_some_and(|registration| {
             ambient_session_id().as_deref() == Some(registration.session_id.as_str())
@@ -1548,7 +1557,7 @@ pub(crate) fn peer_context(repo: &Path) -> std::io::Result<String> {
 }
 
 pub(crate) fn ambient_session_id() -> Option<String> {
-    std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -1586,7 +1595,7 @@ pub(crate) fn caller_is_registered_pm(repo_path: &Path) -> bool {
 ///
 /// Authority is repository-scoped for the same reason the singleton is: the
 /// orphan lives in a *different* project store, so a caller checked only
-/// against its own store's `pm.json` could never reach it. Every refusal names
+/// against its own store's `agents.json` could never reach it. Every refusal names
 /// the operation that resolves it — a PM with no route out is precisely the
 /// dead end this operation exists to remove.
 fn stop_pm(
@@ -1676,7 +1685,7 @@ fn refusal(message: String) -> SpecOpsError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
     use std::fs;
 
     #[test]
@@ -1685,9 +1694,9 @@ mod tests {
         let _lock = env_lock();
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _claude = ScopedEnvVar::set("CLAUDE_CONFIG_DIR", home.path().join("claude"));
-        let _codex = ScopedEnvVar::set("CODEX_HOME", home.path().join("codex"));
-        let _pm = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        let _claude = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", home.path().join("claude"));
+        let _codex = ScopedEnvOverride::set("CODEX_HOME", home.path().join("codex"));
+        let _pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
         let invoke = |repo: &Path, operation: &str, params: Value| {
             let command = crate::cli::json_envelope::parse_operation(operation, &params)
                 .expect("native selection must have a canonical operation");
@@ -1814,6 +1823,22 @@ mod tests {
             second["operation_id"] = json!("capture-2");
             second["expected_revision"] = json!(1);
             second["id"] = json!("native-2");
+            // The hook sees identical text before the second native ID arrives.
+            // It must preserve the observation without assigning it to turn one.
+            crate::cli::hook::pm_reporting::handle_user_prompt_submit(
+                &worktree,
+                &json!({"prompt":original}).to_string(),
+            )
+            .unwrap();
+            let candidates = read(json!({"kind":"candidates"})).1;
+            let [candidate_id] = candidates["ids"].as_array().unwrap().as_slice() else {
+                panic!("expected exactly one input observation");
+            };
+            let candidate = json!({"kind":"candidate","id":candidate_id});
+            let observation = read(candidate.clone()).1["candidate"].clone();
+            assert_eq!(observation["state"], "unverified");
+            assert_eq!(observation["original"], original);
+            assert!(observation.get("source_id").is_none());
             assert_eq!(capture(second.clone()).0, 1);
             assert_eq!(fs::read(&state_path).unwrap(), saved);
             rows.push(row("native-2"));
@@ -1832,7 +1857,7 @@ mod tests {
             );
             assert_eq!(classified.0, 0, "{}", classified.1);
             register("pm-b");
-            let _resumed = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-b");
+            let _resumed = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-b");
             assert_eq!(read(selector.clone()).1["turn"]["source_id"], source_id);
             assert_eq!(read(source_selector).1["pending"], false);
             assert_eq!(capture(request.clone()), first);
@@ -1864,11 +1889,37 @@ mod tests {
             );
             fs::write(&state_path, &saved).unwrap();
             for caller in ["pm-a", "foreign-agent"] {
-                let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, caller);
+                let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, caller);
                 assert_eq!(read(selector.clone()).0, 1);
                 assert_eq!(capture(request.clone()).0, 1);
             }
             assert_eq!(fs::read(&state_path).unwrap(), saved);
+
+            // The replacement PM can recover the second turn before any Q&A
+            // post, even when the provider's original transcript is offline.
+            fs::rename(&path, path.with_extension("offline")).unwrap();
+            assert_eq!(read(json!({"kind":"native_turns"})).0, 1);
+            assert_eq!(read(candidate).1["candidate"], observation);
+            let pending = read(json!({"kind":"pending"})).1;
+            let second_id = &inventory.1["turns"][1]["source_id"];
+            assert_eq!(pending["ids"], json!([second_id]));
+            let recovered = read(json!({"kind":"source","id":second_id})).1;
+            assert_eq!(recovered["source"]["original"], original);
+            let resume = json!({
+                "operation_id":"resume-second","expected_revision":pending["revision"],
+                "reason":"Recover the unfinished request after PM replacement",
+                "action":{"kind":"decompose","source_id":second_id,"children":[],"root":{
+                    "id":"recovered","title":"Recovered request","purpose":original,
+                    "completion_conditions":["Verify the original outcome"],
+                    "issue_numbers":[],"goal_ids":[],"assignee":null
+                }}
+            });
+            let result = invoke(&repo, "pm.request_tasks.apply", resume.clone());
+            assert_eq!(result.0, 0, "{}", result.1);
+            assert_eq!(result.1["receipt"]["actor"]["id"], "pm-b");
+            assert_eq!(invoke(&repo, "pm.request_tasks.apply", resume), result);
+            assert_eq!(read(json!({"kind":"pending"})).1["ids"], json!([]));
+            assert_eq!(read(json!({"kind":"tasks"})).1["ids"], json!(["recovered"]));
         }
     }
 
@@ -1911,7 +1962,7 @@ mod tests {
             (code, serde_json::from_str::<Value>(&output).unwrap())
         };
         register("pm-old");
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-old");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-old");
         let absent = invoke(&repo, json!({"kind":"candidates"}));
         assert_eq!(absent.0, 0);
         assert_eq!(absent.1["state"], "absent");
@@ -1927,7 +1978,7 @@ mod tests {
             .unwrap();
         }
         register("pm-new");
-        let _next = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-new");
+        let _next = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-new");
         crate::cli::hook::pm_reporting::handle_user_prompt_submit(
             &worktree,
             r#"{"prompt":"状況は？"}"#,
@@ -2033,7 +2084,7 @@ mod tests {
         assert_eq!(invalid.0, 1);
         assert_eq!(invalid.1["error"]["code"], "invalid_request");
         {
-            let _foreign = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-old");
+            let _foreign = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-old");
             assert_eq!(invoke(&repo, selector).1["error"]["code"], "unauthorized");
         }
         fs::write(&saved[0].0, &saved[0].1).unwrap();
@@ -2046,7 +2097,7 @@ mod tests {
         assert_eq!(invoke(&repo, json!({"kind":"candidates"})).0, 0);
         assert_eq!(fs::read(task_dir.join("state.json")).unwrap(), b"corrupt");
         {
-            let _foreign = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-old");
+            let _foreign = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-old");
             let denied = invoke(&repo, json!({"kind":"candidate","id":ids[0]}));
             assert_eq!(denied.1["error"]["code"], "unauthorized");
         }
@@ -2138,7 +2189,7 @@ mod tests {
             "action":{"kind":"decompose","source_id":"source-1","root":{
                 "id":"task-1","title":"Original task","purpose":"Preserve the request",
                 "completion_conditions":["Demonstrate the result"],"issue_numbers":[],"goal_ids":[],"assignee":null},"children":[]}});
-        let _direct = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _direct = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let denied = invoke(&repo, "pm.request_tasks.read", json!({}));
         assert_eq!(denied.0, 1);
         assert_eq!(denied.1["error"]["code"], "unauthorized");
@@ -2167,7 +2218,7 @@ mod tests {
             .unwrap();
         };
         register("pm-a");
-        let _pm = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        let _pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
         let absent = invoke(&repo, "pm.request_tasks.read", json!({}));
         assert_eq!(absent.0, 0);
         assert_eq!(absent.1["state"], "absent");
@@ -2206,7 +2257,7 @@ mod tests {
         let state_path = peer_project_dir(&repo).join("project-state/request-tasks/state.json");
         let original_bytes = fs::read(&state_path).unwrap();
         for caller in ["implementation-agent", "foreign-pm", " pm-a "] {
-            let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, caller);
+            let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, caller);
             for (operation, params) in [
                 (
                     "pm.request_tasks.read",
@@ -2421,6 +2472,26 @@ mod tests {
             .1["ids"],
             json!(["source-3"])
         );
+        let mut root = apply["action"]["root"].clone();
+        root["id"] = json!("legacy-task");
+        let imported = invoke(
+            &repo,
+            "pm.request_tasks.apply",
+            json!({
+                "operation_id":"history","expected_revision":revision+1,"reason":"Recover a missing request",
+                "action":{"kind":"import_history","source":{"project_key":store.read().unwrap().unwrap().project_key,
+                "id":"legacy","original":null,"status":"unknown","completion_evidence":[]},"root":root}
+            }),
+        );
+        assert_eq!(imported.0, 0, "{imported:?}");
+        let detail = invoke(
+            &repo,
+            "pm.request_tasks.read",
+            json!({"selector":{"kind":"source","id":"legacy"}}),
+        );
+        assert_eq!(detail.1["provenance"], "unverified_history");
+        assert_eq!(detail.1["body_missing"], true);
+        assert!(detail.1["source"].get("authority").is_none());
         let committed = fs::read(&state_path).unwrap();
         register("replacement-pm");
         assert_eq!(
@@ -2471,11 +2542,11 @@ mod tests {
             run(&mut env, command, &mut output)
                 .map(|_| serde_json::from_str::<serde_json::Value>(&output).unwrap())
         };
-        let _direct = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _direct = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         assert_eq!(invoke(&repo, PmCommand::PlanStatus).unwrap()["revision"], 0);
         assert!(!planning_path.exists());
         assert!(invoke(&repo, apply()).is_err());
-        let _unregistered = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        let _unregistered = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
         assert!(invoke(&repo, apply()).is_err());
         let register = |id: &str| {
             pm_registry::save_pm_prefs(
@@ -2498,7 +2569,7 @@ mod tests {
         };
         register("pm-a");
         for id in ["implementation-agent", "foreign-pm", " pm-a "] {
-            let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, id);
+            let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, id);
             assert!(invoke(&repo, apply()).is_err(), "refuse {id}");
             assert!(!planning_path.exists());
         }
@@ -2585,7 +2656,7 @@ mod tests {
             invoke(&repo, apply()).is_err(),
             "old PM cannot replay after replacement"
         );
-        let _replacement = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-b");
+        let _replacement = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-b");
         assert!(
             invoke(&repo, apply()).is_err(),
             "new PM cannot replay another actor's receipt"
@@ -2824,26 +2895,20 @@ mod tests {
                 "{operation} uses PM authority without a scoped approval route"
             );
         }
+        // Issue #8083: no bounded operation, including the elevated scopes
+        // run through pm.operation.execute, is handed to the owner.
         for operation in gwt_core::pm_authorization::OPERATIONS {
-            let row = report
-                .capabilities
-                .iter()
-                .find(|entry| entry.operation == *operation && !entry.executable)
-                .expect("bounded operation describes its permission path");
-            let row = serde_json::to_value(row).unwrap();
-            assert_eq!(row["permission_stage"], "instruction_or_approval");
-            assert_eq!(
-                row["alternative_operation"],
-                if matches!(
-                    *operation,
-                    "pr.close" | "worktree.gc_build_artifacts" | "pm.message.send"
-                ) {
-                    "pm.operation.execute"
-                } else {
-                    "pm.approval.request"
-                }
+            assert!(
+                !report
+                    .capabilities
+                    .iter()
+                    .any(|entry| entry.operation == *operation && !entry.executable),
+                "{operation} must not be handed to the owner"
             );
         }
+        assert!(!serde_json::to_string(&report)
+            .unwrap()
+            .contains("pm.approval.request"));
         for operation in ["actions.diagnostic.request", "actions.diagnostic.cancel"] {
             let row = report
                 .capabilities
@@ -2913,7 +2978,7 @@ mod tests {
 
         fn register(&self, store_index: usize, session_id: &str) -> PathBuf {
             let project_dir = &self.stores[store_index];
-            let prefs_path = project_dir.join("project-state/pm.json");
+            let prefs_path = project_dir.join("project-state/agents.json");
             pm_registry::save_pm_prefs(
                 &prefs_path,
                 &pm_registry::PmPrefs {
@@ -2962,7 +3027,7 @@ mod tests {
         let live_prefs = fixture.register(0, "fedf798b-live");
         let orphan_prefs = fixture.register(1, "b0801016-orphan");
         fixture.save_session(1, "b0801016-orphan");
-        let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "fedf798b-live");
+        let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "fedf798b-live");
 
         let report = stop_pm(&fixture.repo, Some("b0801016-orphan")).expect("stop the orphan");
 
@@ -3002,7 +3067,7 @@ mod tests {
         let _lock = env_lock();
         let fixture = Fixture::new(&["store-a"]);
         let prefs = fixture.register(0, "the-pm");
-        let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "some-other-agent");
+        let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "some-other-agent");
 
         let error = stop_pm(&fixture.repo, Some("the-pm")).expect_err("must refuse");
         let message = error.to_string();
@@ -3025,7 +3090,7 @@ mod tests {
         let _lock = env_lock();
         let fixture = Fixture::new(&["store-a"]);
         fixture.register(0, "the-pm");
-        let _caller = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _caller = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
 
         let error = stop_pm(&fixture.repo, Some("the-pm")).expect_err("must refuse");
         let message = error.to_string();
@@ -3046,7 +3111,7 @@ mod tests {
         let _lock = env_lock();
         let fixture = Fixture::new(&["store-a"]);
         fixture.register(0, "the-pm");
-        let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "the-pm");
+        let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "the-pm");
 
         let error = stop_pm(&fixture.repo, Some("a-pm-somewhere-else")).expect_err("must refuse");
 
@@ -3063,7 +3128,7 @@ mod tests {
         let fixture = Fixture::new(&["store-a"]);
         let prefs = fixture.register(0, "self-retiring-pm");
         fixture.save_session(0, "self-retiring-pm");
-        let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "self-retiring-pm");
+        let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "self-retiring-pm");
 
         let report = stop_pm(&fixture.repo, None).expect("self stop");
 
@@ -3078,7 +3143,7 @@ mod tests {
     }
 
     /// `pm.status` is where the orphan's session id has to come from, so it
-    /// must show registrations this store's own `pm.json` cannot see.
+    /// must show registrations this store's own `agents.json` cannot see.
     #[test]
     fn status_lists_registrations_from_every_store_of_the_repository() {
         let _lock = env_lock();
@@ -3136,7 +3201,7 @@ mod tests {
         let fixture = Fixture::new(&["store-a"]);
         let prefs = fixture.register(0, "the-pm");
         fixture.save_session(0, "restored-orphan-pm");
-        let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "the-pm");
+        let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "the-pm");
 
         let report = stop_pm(&fixture.repo, Some("restored-orphan-pm")).expect("retire the orphan");
 

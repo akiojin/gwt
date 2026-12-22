@@ -29,7 +29,7 @@ async function isolatedStatePath() {
       `state fixture must remain inside isolated HOME: ${resolved}`,
     ).toBe(true);
   }
-  const pm = JSON.parse(await readFile(join(stateDir, "pm.json"), "utf8"));
+  const pm = JSON.parse(await readFile(join(checkHome, ".gwt/machine-state/pm-settings.json"), "utf8"));
   expect(pm.settings.auto_start).toBe(false);
   const servedUrl = (await readFile(join(checkHome, "url"), "utf8")).trim();
   expect(new URL(BASE).origin).toBe(new URL(servedUrl).origin);

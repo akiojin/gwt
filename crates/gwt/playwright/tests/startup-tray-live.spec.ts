@@ -2,6 +2,7 @@
  * Native menu dispatch and its 600-second budget are measured separately by
  * startup_tray_performance; this check covers the real rendered front door.
  */
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { expect, test } from "@playwright/test";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
@@ -55,7 +56,7 @@ test.beforeAll(async () => {
   expect(hash).toMatch(/^[a-zA-Z0-9_-]+$/);
   const state = join(home, ".gwt/projects", hash, "project-state");
   mkdirSync(state, { recursive: true });
-  writeFileSync(join(state, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
+  seedFixturePm(state);
   writeFileSync(join(state, "issue-monitor.json"), JSON.stringify({ enabled: false }));
   writeFileSync(join(home, ".gwt/session.json"), JSON.stringify({
     tabs: [{ id: "startup", title: "Startup", project_root: checkout, kind: "git" }], recent_projects: [],
@@ -120,10 +121,11 @@ test("startup tray browser front door accepts input without page errors", async 
   await page.evaluate(theme => { document.documentElement.dataset.theme = theme; },
     info.project.name.includes("light") ? "light" : "dark");
   await expect(page.locator(".op-rail")).toBeVisible();
-  await page.locator("#op-palette-button").click();
-  await expect(page.locator("#op-palette-backdrop")).toHaveAttribute("data-open", "true");
-  await page.keyboard.press("Escape");
-  await expect(page.locator("#op-palette-backdrop")).not.toHaveAttribute("data-open", "true");
+  // #7879: the retired command palette leaves no rail entry; hover a rail
+  // control instead to prove the startup chrome is interactive.
+  await expect(page.locator("#op-palette-button")).toHaveCount(0);
+  await page.locator('.op-rail__item[data-cmd="open-logs"]').hover();
+  await expect(page.locator("#rail-control-explanation")).toContainText("Logs");
   expect(errors).toEqual([]);
   const screenshot = info.outputPath("startup-browser.png");
   await page.screenshot({ path: screenshot });

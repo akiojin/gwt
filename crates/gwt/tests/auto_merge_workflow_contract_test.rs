@@ -1,16 +1,4 @@
-//! Contract tests for `.github/workflows/auto-merge.yml` (Issue #7700).
-//!
-//! The workflow armed auto-merge on every akiojin PR at open / synchronize.
-//! For a PR that gwt Issues sends to independent review (head
-//! `work/issue-N`, Issue N labeled `auto-merge`) that arm preceded the review:
-//! PR #7695 was armed at 02:05:13Z, its review started at 02:08Z, required CI
-//! merged it at 02:25:04Z and the `fail` verdict arrived at 02:25:32Z
-//! (Issue #7697). The hold gwt Issues applies itself is a per-scan disarm
-//! after the fact, so the workflow must not arm those PRs in the first place;
-//! gwt Issues arms them once a pass verdict is recorded.
-//!
-//! The step's script is executed against a stub `gh`, so these tests pin what
-//! the workflow does rather than how its text reads.
+//! Issue #8630: CI owns auto-merge for every eligible PR.
 
 use gwt_core::process::{resolved_command, ProcessPlanRequest};
 use serde_yaml::Value;
@@ -38,14 +26,6 @@ struct Run {
     gh_calls: Vec<String>,
 }
 
-impl Run {
-    fn armed(&self) -> bool {
-        self.gh_calls
-            .iter()
-            .any(|call| call.starts_with("pr merge"))
-    }
-}
-
 fn arm_script() -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -53,10 +33,27 @@ fn arm_script() -> String {
     let text = fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
     let workflow: Value = serde_yaml::from_str(&text).expect("auto-merge.yml must parse");
+    let trigger = &workflow["on"]["pull_request_target"];
+    assert_eq!(
+        trigger["branches"],
+        serde_yaml::to_value(["main", "develop"]).unwrap()
+    );
+    assert!(trigger["types"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .any(|event| event.as_str() == Some("opened")));
+    let condition = workflow["jobs"]["auto-merge"]["if"].as_str().unwrap();
+    assert_eq!(
+        condition.split_whitespace().collect::<Vec<_>>().join(" "),
+        "github.event.pull_request.draft == false && (github.event.pull_request.user.login == 'akiojin' || github.event.pull_request.user.login == 'dependabot[bot]')"
+    );
     let steps = workflow["jobs"]["auto-merge"]["steps"]
         .as_sequence()
         .expect("auto-merge job must declare steps");
     assert_eq!(steps.len(), 1, "the arm decision must stay in one step");
+    assert!(steps[0].get("if").is_none());
+    assert!(steps[0]["env"].get("HEAD_REF").is_none());
     steps[0]["run"]
         .as_str()
         .expect("the arm step must be a run script")
@@ -109,58 +106,21 @@ fn run_arm_step(head_ref: &str, issue_labels: Result<&str, i32>) -> Run {
     }
 }
 
-/// AC-1: gwt Issues arms a review-target PR after the pass verdict; the
-/// workflow leaves it unarmed and the job still succeeds.
 #[test]
-fn review_target_pr_is_left_for_issues_to_arm() {
-    for labels in ["auto-merge\n", "bug\nAuto-Merge\n"] {
-        let run = run_arm_step("work/issue-42", Ok(labels));
-        assert!(
-            !run.armed(),
-            "labels {labels:?}: armed before the verdict: {:?}",
-            run.gh_calls
-        );
-        assert!(
-            run.succeeded,
-            "labels {labels:?}: skipping the arm is not a failure"
-        );
-        assert!(
-            run.gh_calls
-                .iter()
-                .any(|call| call.starts_with("issue view 42 ")),
-            "the decision must read Issue #42: {:?}",
-            run.gh_calls
-        );
-    }
-}
-
-/// AC-2: an unreadable Issue cannot be told apart from a review target, so the
-/// step fails closed — no arm, and a red job instead of a silent skip.
-#[test]
-fn unreadable_issue_fails_the_job_without_arming() {
-    let run = run_arm_step("work/issue-42", Err(1));
-    assert!(!run.armed(), "armed without the Issue: {:?}", run.gh_calls);
-    assert!(!run.succeeded, "an Issue read failure must fail the job");
-}
-
-/// The guard is scoped to review targets: every other PR keeps the arm it had.
-#[test]
-fn other_prs_are_still_armed() {
-    for (head_ref, labels) in [
-        ("work/issue-42", "bug\n"),
-        ("work/issue-42", ""),
-        ("develop", "auto-merge\n"),
-        ("dependabot/cargo/serde-1.0.0", "auto-merge\n"),
+fn eligible_prs_are_armed_once_without_reading_the_issue() {
+    for (head, labels) in [
+        ("work/issue-42", Ok("bug\nAuto-Merge\n")),
+        ("work/issue-42", Ok("")),
+        ("work/issue-42", Err(1)),
+        ("develop", Ok("auto-merge\n")),
+        ("dependabot/cargo/serde-1.0.0", Ok("auto-merge\n")),
     ] {
-        let run = run_arm_step(head_ref, Ok(labels));
-        assert!(
-            run.succeeded,
-            "{head_ref} with labels {labels:?} must succeed"
-        );
+        let run = run_arm_step(head, labels);
+        assert!(run.succeeded, "{head}: {:?}", run.gh_calls);
         assert_eq!(
-            run.gh_calls.last().map(String::as_str),
-            Some("pr merge 7 --auto --merge --repo akiojin/gwt"),
-            "{head_ref} with labels {labels:?}"
+            run.gh_calls,
+            ["pr merge 7 --auto --merge --repo akiojin/gwt"],
+            "{head}"
         );
     }
 }

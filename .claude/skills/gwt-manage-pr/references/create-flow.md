@@ -69,7 +69,8 @@
 ## Step 6: Decide PR readiness before pushing
 
 - Apply the Ready PR Gate before any code-changing push or PR write.
-- Draft PRs are prohibited. If the change is not a releaseable slice, has
+- Create a Ready PR. For `akiojin`, enable auto-merge at creation and
+  confirm activation. If the change is not a releaseable slice, has
   known blockers or Remaining acceptance, or lacks pre-PR PASS evidence,
   repair the failure before creating a PR. Report NO ACTION if no safe
   in-scope repair can proceed.
@@ -101,7 +102,7 @@
 | Summary | **YES** | 1-3 bullet points. Include both the what and the why. |
 | Changes | **YES** | Enumerate changes by file or module. |
 | Testing | **YES** | List commands or exact manual test steps. |
-| PR Readiness | **YES** | State Ready for review or Draft. Include releaseable slice, Known blockers, and Remaining acceptance. |
+| PR Readiness | **YES** | State Ready for review. Include releaseable slice, Known blockers, and Remaining acceptance. |
 | Closing Issues | **YES** | `Closes #N` or `None`. |
 | Related Issues / Links | **YES** | Reference-only. `#N` or URL or `None`. |
 | Checklist | **YES** | Review every item; mark checked or N/A with reason. |
@@ -228,15 +229,9 @@ case "$action" in
   create)
     git push -u origin "$head"
     body_json="$(jq -Rs . < /tmp/pr-body.md)"
-    if grep -q 'State: Draft' /tmp/pr-body.md; then
-      "$GWT_BIN" <<JSON
-{"schema_version":1,"operation":"pr.create","params":{"base":"$base","head":"$head","title":"...","body":$body_json,"draft":true}}
-JSON
-    else
-      "$GWT_BIN" <<JSON
+    "$GWT_BIN" <<JSON
 {"schema_version":1,"operation":"pr.create","params":{"base":"$base","head":"$head","title":"...","body":$body_json,"draft":false}}
 JSON
-    fi
     ;;
   fix)
     printf '%s\n' "$pr_summary"

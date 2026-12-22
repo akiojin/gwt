@@ -16,6 +16,8 @@ import { parseHTML } from "linkedom";
 
 import { shouldShowWindowWorktreeBadge } from "../window-worktree-form.js";
 import { createUiStateStore } from "../ui-state-store.js";
+import { projectManagerState } from "../pm-settings-panel.js";
+import { projectPm } from "../app-chrome.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(resolve(here, "../index.html"), "utf8");
@@ -26,8 +28,9 @@ const appJs = readFileSync(resolve(here, "../app.js"), "utf8");
 test("Issue #3823: PM titles use only their own typed operation activity", () => {
   const definitions = ["windowDisplayTitle", "windowTitleTooltip"].map(name =>
     appJs.match(new RegExp(`      function ${name}\\([^]*?\\n      \\}`))[0]).join("\n");
-  const { title, tooltip } = new Function("PM_WINDOW_TITLE", `${definitions};
-    return { title: windowDisplayTitle, tooltip: windowTitleTooltip };`)("Project Manager");
+  let roster = { project_key: "p1", revision: "1", members: [] };
+  const { title, tooltip } = new Function("PM_WINDOW_TITLE", "projectPm", "rosterModel", `${definitions};
+    return { title: windowDisplayTitle, tooltip: windowTitleTooltip };`)("Project Manager", projectPm, { read: () => roster });
   const foreign = {
     is_pm: true, agent_name: "Maple", title: "Another agent failed",
     dynamic_title: "Board: workspace.ensure refused", purpose_title: "Fix worker",
@@ -40,9 +43,18 @@ test("Issue #3823: PM titles use only their own typed operation activity", () =>
   assert.equal(title({ ...foreign, pm_activity: "registering_issue" }), "Project Manager · Maple — Registering issues");
   assert.equal(title({ ...foreign, pm_activity: "deciding" }), "Project Manager · Maple — Making a decision");
   assert.equal(title({ ...foreign, pm_activity: "waiting" }), "Project Manager · Maple — Waiting for work");
+  // Issue #7922 AC-4: a PM whose periodic wake has not arrived for several
+  // intervals says so instead of repeating its last operation.
+  assert.equal(title({ ...foreign, pm_activity: "stalled" }), "Project Manager · Maple — Not receiving wakes");
   assert.equal(title({ ...foreign, pm_activity: "Other agent's failure", agent_name: null }), "Project Manager — Starting");
   assert.equal(title({ ...foreign, pm_activity: "reconciling", status: "idle" }),
     title({ ...foreign, pm_activity: "reconciling", status: "running" }), "runtime state belongs to badges");
+  // Issue #8012: the ledger's PM names the pane, and nothing names it before
+  // the ledger loads, so a reload never paints the window's catalog name.
+  roster = { ...roster, members: [{ member_id: "o", name: "Ozawa", pm_project_key: "p1" }] };
+  assert.equal(title({ ...foreign, pm_activity: "reconciling" }), "Project Manager · Ozawa — Reconciling");
+  roster = { project_key: "p1", revision: null, members: [] };
+  assert.equal(title({ ...foreign, pm_activity: "reconciling" }), "Project Manager — Reconciling");
 });
 
 function doc() {
@@ -84,19 +96,19 @@ test("AC-11: opening an Issue never returns PM auxiliary Settings as its detail 
   assert.deepEqual(focused, ["issue"]);
 });
 
-test("FR-018: PM launcher は rail の Navigate グループ先頭にある", () => {
+test("FR-018: PM launcher は App 操作 グループ先頭にある", () => {
   const document = doc();
   const entry = document.getElementById("op-pm-entry");
-  assert.ok(entry, "rail に PM ランチャーが必要");
+  assert.ok(entry, "App 操作に PM ランチャーが必要");
   assert.ok(
     entry.classList.contains("op-rail__item"),
     "既存 rail の文法に乗ること",
   );
 
   const navigateGroup = entry.closest(".op-rail__group");
-  assert.equal(navigateGroup?.getAttribute("aria-label"), "Navigate");
+  assert.equal(navigateGroup?.getAttribute("aria-label"), "Application tools");
   const items = [...navigateGroup.querySelectorAll(".op-rail__item")];
-  assert.equal(items[0]?.id, "op-pm-entry", "PM が Navigate の先頭に来ること");
+  assert.equal(items[0]?.id, "op-pm-entry", "PM が App 操作 の先頭に来ること");
 });
 
 test("FR-018: PM launcher はアクセシブルな名前を持つ", () => {
@@ -207,16 +219,20 @@ test("FR-021: rail の PM 状態は running / stopped / absent を持つ", () =>
 test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   const document = doc();
   const start = appJs.indexOf("      const pmLauncherModel = createUiStateStore(");
-  const end = appJs.indexOf("      let pendingPmFrame = false;", start);
+  const end = appJs.indexOf("      function openHomeDecisions()", start);
   assert.ok(start >= 0 && end > start);
-  const { update, setPaused } = new Function("document", "createUiStateStore", "isWindowWithinViewport", `
-    let pmWindowId;
+  const { update, setPaused, setStatus } = new Function("document", "createUiStateStore", "isWindowWithinViewport", "projectManagerState", `
+    let pmWindowId = null;
+    const readPmWindowState = () => ({ windows: {} });
+    const applyPmDecisions = () => {};
+    const applyPmReviewAttention = () => {};
     ${appJs.slice(start, end)}
     return {
       update: updatePmLauncher,
       setPaused: paused => pmLauncherModel.update(state => ({ ...state, paused })),
+      setStatus: pmStatus => pmLauncherModel.update(state => ({ ...state, pmStatus })),
     };
-  `)(document, createUiStateStore, () => true);
+  `)(document, createUiStateStore, () => true, projectManagerState);
   const entry = document.getElementById("op-pm-entry");
 
   setPaused(true);
@@ -232,39 +248,24 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   assert.equal(entry.dataset.pmState, "running");
   assert.equal(entry.dataset.pmPaused, "false");
   assert.doesNotMatch(entry.title, /autonomous loop paused/i);
+  // Issue #8511: once pm_status arrives it decides running, like Agents does.
+  setStatus({ project_key: "p", available: true, paused: false, auto_start: true, loop_interval_secs: 60, is_running: false });
+  assert.equal(entry.dataset.pmState, "stopped", "a running pane with a stopped PM is not shown as running");
+  setStatus({ project_key: "p", available: true, paused: false, auto_start: true, loop_interval_secs: 60, is_running: false,
+    start_block: { reason: "r", required_operation: "o", restart_clears_it: false } });
+  assert.match(entry.title, /cannot start/);
+  setStatus({ project_key: "p", available: true, paused: false, auto_start: true, loop_interval_secs: 60, is_running: true });
+  assert.equal(entry.dataset.pmState, "running");
   assert.match(
     componentsCss,
     /\[data-pm-paused="true"\]\s+\.op-rail__pm-dot\s*\{[^}]*background:\s*var\(--color-state-idle\)/,
   );
-  assert.match(appJs, /case "pm_status":[\s\S]{0,420}pmLauncherModel\.update\(state => \(\{ \.\.\.state, paused: Boolean\(event\.paused\) \}\)\)/);
+  assert.match(appJs, /case "pm_status":[\s\S]{0,420}pmLauncherModel\.update\(state => \(\{ \.\.\.state, paused: Boolean\(event\.paused\), pmStatus: event \}\)\)/);
 });
 
-test("FR-019: PM クリックはローカルの camera-focus 経路を使う", () => {
-  // 実機検証（2026-08-06）で判明した欠陥の回帰固定。
-  //
-  // 初版は focusWindowRemotely(id, { center: true }) を使っていた。これは
-  // bounds をバックエンドへ送り、バックエンドが計算した viewport が
-  // workspace_state で返ってくるのを待つ「サーバー主導」の契約だが、
-  // SPEC-2008 FR-095 でカメラは per-viewer になり、viewport-sync は
-  // scope ごとに最初の 1 回しかサーバー viewport を採用しなくなった
-  // （それ以降は握り潰す）。PM ボタンが押せる時点でその 1 回は必ず
-  // 使い切られているため、計算結果は 100% 捨てられ、カメラは動かない。
-  //
-  // 動作している他の導線（minimap / Windows リスト / cycleFocus など）は
-  // すべてローカルの frameWindow() を使っている。PM もそちらに揃える。
-  assert.match(
-    appJs,
-    /function openPmAgent\(\)\s*\{[\s\S]*?requestWindowFrame\(pmWindowId\)/,
-    "既存 PM はローカル経路でフレーミングする",
-  );
-  // 起動要求に bounds は付けない（バックエンドの center 計算は届かない）。
-  assert.match(
-    appJs,
-    /function openPmAgent\(\)[\s\S]*?send\(\{\s*kind:\s*"open_pm_agent"\s*\}\)/,
-  );
-  // 起動後にマウントされた PM を必ずフレーミングする（PM は固定ワールド
-  // 座標に生えるので、カメラをパンしていると画面外に出現する）。
-  assert.match(appJs, /pendingPmFrame/);
+test("The PM rail opens Agents, which frames the exact PM terminal", () => {
+  assert.match(appJs, /getElementById\(id\)\?\.addEventListener\("click",[\s\S]*?openAgents\("ledger"\)/);
+  assert.match(appJs, /if \(pm\?\.is_pm && pm\.session_id === sessionId\) requestWindowFrame\(windowId\)/);
 });
 
 test("FR-019: 死んだ server-driven center 契約は残さない", () => {

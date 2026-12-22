@@ -14,6 +14,8 @@ fn forbid_real_gh_in_tests() {
 }
 
 fn main() -> ExitCode {
+    // Issue #8121: one command reads the Work list several times; decode it once.
+    gwt_core::workspace_projection::enable_work_items_shared_reads();
     let argv: Vec<String> = std::env::args().collect();
     #[cfg(windows)]
     if let Some(code) = windows_verification_recovery::run_private_role(&argv, |input| {
@@ -159,13 +161,17 @@ const FAMILY_SUMMARIES: &[(&str, &str)] = &[
     ),
     ("memory", "Append reusable project memory"),
     ("lessons", "Legacy alias for memory add"),
+    ("mobile", "Disable mobile access in the running GUI"),
     ("discuss", "gwt-discussion exit CLI (SPEC-1935)"),
     ("discussion", "Persist/update Git-managed discussion notes"),
     ("plan", "gwt-plan-spec exit CLI (SPEC-1935)"),
-    ("build", "gwt-build-spec exit CLI (SPEC-1935)"),
-    ("register", "gwt-register-spec exit CLI (SPEC-2784)"),
+    ("build", "gwt-execute exit CLI (SPEC-1935)"),
+    ("register", "gwt-register-issue exit CLI (SPEC-2784)"),
     ("pane", "Inspect and control live agent panes"),
-    ("pm", "PM agent diagnostics (SPEC-3431)"),
+    (
+        "pm",
+        "PM agent diagnostics and steering, e.g. pm.message.send (SPEC-3431)",
+    ),
     (
         "provider",
         "Free quota reset proposals and native user consent",
@@ -446,8 +452,7 @@ fn format_issue_help() -> String {
         "  number, title, section, body, labels, refresh",
         "  action=add|remove, labels               issue.label; remove accepts one label",
         "  confirm_queue                         Confirm removal of hold",
-        "  confirm_design_gate                   Confirm removal of gwt-spec",
-        "  confirm_auto_merge                    Confirm addition of auto-merge",
+        "  confirm_auto_merge                    Deprecated, ignored",
         "  structured                             Treat issue.spec body as structured JSON",
         "  replace                                Replace structured SPEC section instead of merging",
         "  all, numbers                           Controls issue.spec.pull",
@@ -551,7 +556,7 @@ fn format_actions_help() -> String {
         "  run_id, job_id",
         "  failed_only  actions.rerun with run_id: re-run only the failed jobs",
         "  request_id (UUID), expected_token, reason   Fixed workflow policy mutations",
-        "  instruction_id | approval_id              Exact scoped human authority, registered PM only",
+        "  instruction_id | approval_id              Optional scoped human authority; omit for audited autonomous PM runs",
         "  added_by                                  rollback: the original successful add request_id",
         "  profile_id, expected_profile_digest        Fixed diagnostic profile; request_id is a UUID",
         "  expected_run_id, expected_revision         Diagnostic cancellation requires current binding",
@@ -739,7 +744,7 @@ fn format_plan_help() -> String {
 
 fn format_build_help() -> String {
     [
-        "build.* — gwt-build-spec state operations via JSON envelope.",
+        "build.* — gwt-execute state operations via JSON envelope.",
         "",
         "Usage:",
         "  gwtd <<'JSON'",
@@ -771,11 +776,13 @@ fn format_execution_help() -> String {
         "  JSON",
         "",
         "Operations:",
-        "  execution.status | execution.continue | execution.complete | execution.blocked | execution.adopt | execution.repair | execution.reopen | execution.release_prepared",
+        "  execution.status | execution.continue | execution.complete | execution.blocked | execution.adopt | execution.repair | execution.reopen | execution.release_prepared | execution.rebind",
         "",
         "Notes:",
+        "  After moving a checkout, run execution.rebind there with its former",
+        "  absolute path in params.previous_worktree. Stop sessions first.",
         "  Settlement binds to GWT_SESSION_ID; a successful build.complete also",
-        "  settles the record for gwt-build-spec flows. Blocked is not done.",
+        "  settles the record for gwt-execute flows. Blocked is not done.",
         "  execution.adopt takes over another session's active record with an",
         "  audited params.reason (crash recovery / handoff) only when integrity",
         "  is valid. For an integrity-failed ECR or generation ledger, use",
@@ -854,7 +861,7 @@ fn format_verify_help() -> String {
 
 fn format_register_help() -> String {
     [
-        "register.* — gwt-register-spec state operations via JSON envelope.",
+        "register.* — gwt-register-issue state operations via JSON envelope.",
         "",
         "Usage:",
         "  gwtd <<'JSON'",
@@ -905,12 +912,15 @@ fn format_pm_help() -> String {
         "  JSON",
         "",
         "Operations:",
+        "  pm.message.send Deliver text to an authorized live agent pane in this project.",
+        "               PM principal only. Params: id, text (operation_id to replay a delivery).",
+        "               Use it instead of pane.send, which is self-only.",
         "  pm.peer.send Send request/reply/notice to another live project's PM.",
         "               Requires this project's registered PM. Params: project (absolute path),",
         "               kind, text, reply_to (required for reply), timeout_seconds (1..86400; default 900).",
         "               Unavailable peers return status=unavailable; Reports retain the attempt.",
         "               Unread messages reach the peer's next prompt; a successful reply acknowledges.",
-        "  pm.agent.add Register one enabled member in the shared Agent roster.",
+        "  pm.agent.add Register one member in the shared Agent roster.",
         "               Required: name (unique display name), agent_id (coding tool).",
         "               The current project's registered PM receives the new member and its ID.",
         "               Use issue.monitor.profiles.set to select the member for Issues launches.",
@@ -929,6 +939,13 @@ fn format_pm_help() -> String {
         "  pm.status.set Save the PM's current explanation and retain history.",
         "               Requires a registered PM or a direct user CLI call.",
         "               Identical content and Monitor state do not renew it.",
+        "  pm.branch_freshness.refresh Fetch origin and record success for the current PM turn.",
+        "               Registered PM only. Params must be empty.",
+        "  pm.theme.record Record the current human PM turn's theme decision (registered PM only).",
+        "               Required: original (the latest human message), decision create|update|none|declined.",
+        "               create: title, summary (new gwt-theme Issue). update: number, note (comment).",
+        "               none/declined: reason (nothing is written to GitHub). Settles the turn's theme gate.",
+        "  pm.theme.list Read the project's themes (number, title, summary, url; read-only).",
         "  pm.stop      Clear a PM registration in this repository and mark its",
         "               Session unrestorable. Only a registered PM of the same",
         "               repository may call it; `session_id` defaults to the",
@@ -969,6 +986,8 @@ fn format_pane_help() -> String {
         "  - Managed panes use the authenticated agent listener (loopback on Host; runtime bridge in containers).",
         "  - send is self-only: it targets the pane bound to GWT_SESSION_ID and",
         "    rejects panes owned by other sessions (SPEC-3050).",
+        "  - To steer another agent pane, the PM uses pm.message.send.",
+        "    Params: id, text (see gwtd --help pm).",
         "",
     ]
     .join("\n")
@@ -1164,7 +1183,7 @@ fn resolve_repo_coordinates(repo_path: &std::path::Path) -> Option<(String, Stri
     // Issue #2054: scan every remote (not just `origin`) and honour
     // `GWT_GITHUB_REPO` / `GWT_REMOTE` overrides so multi-remote repos
     // (local mirror + GitHub under a non-origin name) can still resolve.
-    if let Some(slug) = std::env::var("GWT_GITHUB_REPO")
+    if let Some(slug) = gwt_core::env::var("GWT_GITHUB_REPO")
         .ok()
         .filter(|v| !v.is_empty())
     {
@@ -1175,7 +1194,10 @@ fn resolve_repo_coordinates(repo_path: &std::path::Path) -> Option<(String, Stri
 
     let remotes = load_remote_pairs(repo_path);
 
-    if let Some(name) = std::env::var("GWT_REMOTE").ok().filter(|v| !v.is_empty()) {
+    if let Some(name) = gwt_core::env::var("GWT_REMOTE")
+        .ok()
+        .filter(|v| !v.is_empty())
+    {
         if let Some((_, url)) = remotes.iter().find(|(remote_name, _)| remote_name == &name) {
             if let Some(parsed) = parse_github_remote_url(url) {
                 return Some(parsed);
@@ -1249,15 +1271,16 @@ mod tests {
     #[test]
     fn search_json_uses_local_env_without_eager_repository_cache_resolution() {
         use gwt::cli::CliEnv;
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
         let _env_lock = gwt_core::test_support::env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _repo = ScopedEnvVar::set("GWT_GITHUB_REPO", "fixture/local-search");
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "bound-search-session");
+        let _repo = ScopedEnvOverride::set("GWT_GITHUB_REPO", "fixture/local-search");
+        let _session =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "bound-search-session");
         let project = tempfile::tempdir().unwrap();
         let env = json_envelope_env(
             project.path().to_path_buf(),
@@ -1275,15 +1298,15 @@ mod tests {
     #[test]
     fn pm_runtime_remote_discovery_uses_explicit_project_directory() {
         use gwt::cli::CliEnv;
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
         let _env_lock = gwt_core::test_support::env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _repo = ScopedEnvVar::unset("GWT_GITHUB_REPO");
-        let _remote = ScopedEnvVar::unset("GWT_REMOTE");
+        let _repo = ScopedEnvOverride::unset("GWT_GITHUB_REPO");
+        let _remote = ScopedEnvOverride::unset("GWT_REMOTE");
         let project = tempfile::tempdir().unwrap();
         assert!(gwt_core::process::hidden_command("git")
             .arg("init")
@@ -1695,6 +1718,23 @@ mod tests {
                 "PM help must document {expected}: {help}"
             );
         }
+    }
+
+    /// Issue #4061: the PM steering route must be discoverable from the PM,
+    /// pane, and global help, with its required params.
+    #[test]
+    fn help_documents_pm_message_send_with_params() {
+        for (page, help) in [("pm", format_pm_help()), ("pane", format_pane_help())] {
+            assert!(
+                help.contains("pm.message.send") && help.contains("Params: id, text"),
+                "{page} help must document pm.message.send and its params: {help}"
+            );
+        }
+        let global = format_global_help();
+        assert!(
+            global.contains("pm.message.send"),
+            "global help must mention pm.message.send: {global}"
+        );
     }
 
     #[test]

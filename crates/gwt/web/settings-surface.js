@@ -1,3 +1,4 @@
+import { shortIdentifier } from "./time-format.js";
 // SPEC-3064 Phase 3 (E4) — Settings windows surface extracted from app.js.
 // Owns the Settings window body (tabbed System / Custom Agents / Agent
 // Backends / Usage & Limits surface), the customAgentsModel /
@@ -31,7 +32,7 @@ import { createRepositoryLabelChip } from "./ui-content.js";
 import { bindControlExplanations, setControlExplanation } from "./control-explanations.js";
 import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "./first-run-setup.js";
 
-function renderUpdateSettingsStatus(panel, status) {
+function renderUpdateSettingsStatus(panel, status, send) {
   const document = panel.ownerDocument;
   panel.replaceChildren();
   const values = document.createElement("p");
@@ -39,6 +40,10 @@ function renderUpdateSettingsStatus(panel, status) {
   const configured = status.auto_apply_updates;
   values.textContent = `Saved: ${configured == null ? "Default (Off)" : configured ? "On" : "Off"} · Effective: ${status.auto_apply_updates_effective ? "On" : "Off"}`;
   panel.appendChild(values);
+  // Issue #7248 AC-2: the last settled apply (outcome, target, expected /
+  // observed version, time) and this session's last apply error, whatever the
+  // update CTA status was when it arrived.
+  renderApplyOutcome();
   const drain = status.update_drain;
   const pending = document.createElement("p");
   pending.className = "settings-help";
@@ -61,6 +66,44 @@ function renderUpdateSettingsStatus(panel, status) {
   }
   if (!list.children.length) pending.textContent += " · waiting for quiet observations";
   panel.appendChild(list);
+
+  function renderApplyOutcome() {
+    const result = status.last_apply_result;
+    const line = document.createElement("p");
+    line.className = "settings-help";
+    line.dataset.updateLastApplyResult = "true";
+    if (!result) {
+      line.textContent = "Last update: none recorded";
+    } else if (result.outcome === "failure") {
+      line.setAttribute("role", "alert");
+      line.textContent = `Last update: Failed · v${result.from_version} → v${result.to_version} · expected v${result.to_version}, observed v${result.observed_version} · ${result.recorded_at}`
+        + (result.message ? ` · ${result.message}` : "");
+    } else {
+      line.textContent = `Last update: Succeeded · v${result.from_version} → v${result.to_version} · observed v${result.observed_version} · ${result.recorded_at}`;
+    }
+    panel.appendChild(line);
+    const error = status.last_apply_error;
+    if (error) {
+      const errorLine = document.createElement("p");
+      errorLine.className = "settings-help";
+      errorLine.dataset.updateLastApplyError = "true";
+      errorLine.setAttribute("role", "alert");
+      errorLine.textContent = `Last apply error: ${error.stage || "Update"} — ${error.reason || "Unknown reason"} · ${error.at}`;
+      panel.appendChild(errorLine);
+    }
+    if (!error && result?.outcome !== "failure") return;
+    const openLog = document.createElement("button");
+    openLog.type = "button";
+    openLog.className = "wizard-button is-compact";
+    openLog.dataset.updateOpenLog = "true";
+    openLog.textContent = "Open update log";
+    openLog.addEventListener("click", () => {
+      const message = { kind: "open_update_log" };
+      if (error?.log_path) message.log_path = error.log_path;
+      send?.(message);
+    });
+    panel.appendChild(openLog);
+  }
 }
 
 function settingsTabId(windowId, tabId) {
@@ -220,7 +263,7 @@ function scopeSettingsControlIds(panel) {
 
 
 function renderIssuesSettingsPanel(panel, options) {
-  const { project, status, send, launchControls = [], catalog = {} } = options;
+  const { project, status, send, launchControls = [], catalog = {}, autonomyControl = null } = options;
   const document = panel.ownerDocument;
   const labelsScrollTop = panel.querySelector(".settings-label-options")?.scrollTop ?? 0;
   const focusedLabel = panel.dataset.pendingLabelFocus ?? (panel.contains(document.activeElement) ? document.activeElement?.dataset.repositoryLabel : undefined);
@@ -266,9 +309,20 @@ function renderIssuesSettingsPanel(panel, options) {
     return input;
   };
   const launch = group("Launch control");
+  // Issue #7728: monitoring has no switch of its own. It follows the one
+  // project stop/start, shared with the Hub project list.
+  if (autonomyControl) {
+    const field = document.createElement("div");
+    field.className = "settings-field";
+    field.dataset.settingsLaunchAction = "project-autonomy";
+    const caption = document.createElement("span");
+    caption.textContent = "Project";
+    field.append(caption, autonomyControl.element);
+    setControlExplanation(autonomyControl.element, "Stop or start this project. Stopping halts new Issue assignments and the Project Manager patrol together; agents already working finish first.", "settings-project-autonomy");
+    launch.appendChild(field);
+  }
   for (const [action, name, key, kind] of [
     ["monitor-autonomous", "Autonomous", "autonomous_mode", "set_issue_monitor_autonomous_mode"],
-    ["monitor-toggle", "Monitoring", "enabled", "set_issue_monitor_enabled"],
   ]) {
     const slot = document.createElement("span");
     let control = launchControls.find(control => control.dataset.action === action);
@@ -287,9 +341,7 @@ function renderIssuesSettingsPanel(panel, options) {
     control.checked = status?.[key] === true;
     control.dataset.confirmed = String(control.checked);
     control.disabled = !status;
-    setControlExplanation(control, action === "monitor-autonomous"
-      ? "Allow eligible issues to run without waiting for human approval. Also send structured gwt feedback without a dialog; free text is excluded. This is separate from Auto capacity. Feedback needs existing GH_TOKEN/GITHUB_TOKEN credentials; GitHub CLI sign-in alone keeps it unsent."
-      : "Start or pause monitoring for queued issues.", `settings-${action}`);
+    setControlExplanation(control, "Allow eligible issues to run without waiting for human approval. Also send structured gwt feedback without a dialog; free text is excluded. This is separate from Auto capacity. Feedback needs existing GH_TOKEN/GITHUB_TOKEN credentials; GitHub CLI sign-in alone keeps it unsent.", `settings-${action}`);
     slot.appendChild(control);
     row(launch, name, slot).dataset.settingsLaunchAction = action;
   }
@@ -318,8 +370,9 @@ function renderIssuesSettingsPanel(panel, options) {
   target.appendChild(help);
   target.appendChild(labels);
   const labelKey = name => name.replace(/[A-Z]/g, character => character.toLowerCase());
-  const selected = new Set(status?.allowed_labels || []);
-  const available = new Map((catalog.labels || []).map(label => [labelKey(label.name), label]));
+  const activeLabel = name => labelKey(name.trim()) !== "auto-merge";
+  const selected = new Set((status?.allowed_labels || []).filter(activeLabel));
+  const available = new Map((catalog.labels || []).filter(label => activeLabel(label.name)).map(label => [labelKey(label.name), label]));
   const names = [...available.values()].map(label => label.name)
     .concat([...selected].filter(name => !available.has(labelKey(name))));
   for (const name of names) {
@@ -473,6 +526,7 @@ export function renderMemberTuningControls(host, options) {
     const launchHost = launchFields ? host : host.appendChild(Object.assign(document.createElement("div"), { hidden: true }));
     if (!launchFields) launchHost.dataset.memberTuningLaunch = "";
     for (const [key, caption] of [["agent_id", "Tool"], ["model", "Model"], ["reasoning", "Reasoning"]]) {
+      if (key === "reasoning" && (target?.canonical.role === "pm" || (!target && launchFields))) continue;
       const label = document.createElement("label"); label.className = "settings-field";
       const text = document.createElement("span"); text.textContent = caption;
       const selectTool = key === "agent_id" && target?.canonical.role === "implementation";
@@ -625,7 +679,10 @@ export function renderMemberTuningControls(host, options) {
   const retryCatalog = host.querySelector('[data-action="retry-model-catalog"]');
   retryCatalog.hidden = !catalogStatus.textContent || !onReloadCatalog;
   retryCatalog.disabled = !onReloadCatalog;
-  host.querySelector("[data-member-tuning-revision]").textContent = target ? `Revision: ${target.canonical.revision}` : "Settings unavailable. Reload registered members.";
+  // Issue #8515: a short revision; the full hash stays on hover.
+  const revision = host.querySelector("[data-member-tuning-revision]"), shortRevision = target ? shortIdentifier(target.canonical.revision) : null;
+  revision.textContent = shortRevision ? `Revision: ${shortRevision.text}` : "Settings unavailable. Reload registered members.";
+  revision.title = shortRevision?.title || "";
   host.querySelector("[data-member-tuning-status]").textContent = !editable ? "Settings unavailable. Reload the current profile; your draft is retained." : target?.error || ({ saving: "Saving…", queued: "Saving…", saved: "Saved" }[target?.status] || "");
   const retry = host.querySelector('[data-action="retry-tuning"]'); retry.hidden = !target?.blocked; retry.disabled = !editable || !!target?.composing || !!target?.pending;
   host.querySelector('[data-action="reload-tuning"]').disabled = !onReload;
@@ -786,7 +843,7 @@ export function renderAgentsSettingsPanel(panel, options) {
       && provider(savedMember.agent_id) !== provider(profile.agent_id);
     rows.push({ row, profile, staleTool });
     const memberChoices = (availableMembers || []).filter(implementationEligible).map(member => ({ value: member.member_id || member.agent_member_id,
-      label: `${member.name} (${choices?.agents.find(tool => provider(tool.id) === provider(member.agent_id))?.name || member.agent_id})${member.enabled ? "" : " · Resting"}` }));
+      label: `${member.name} (${choices?.agents.find(tool => provider(tool.id) === provider(member.agent_id))?.name || member.agent_id})` }));
     if ((!savedMember || !implementationEligible(savedMember)) && profile.agent_member_id) memberChoices.push({ value: profile.agent_member_id, label: `${profile.agent_member_id} · Unavailable member` });
     const agent = field(row, "Agent", "agent_member_id", profile.agent_member_id || "", "text", memberChoices);
     agent.disabled = availableMembers === null;
@@ -855,7 +912,7 @@ export function renderAgentsSettingsPanel(panel, options) {
       toolValue.textContent = entry?.name || tool;
       memberStatus.textContent = availableMembers === null ? "Loading registered members…" : !member
         ? "Selected member is unavailable. Choose a registered member; no substitute will be launched."
-        : !implementationEligible(member) ? "This member holds a Project Manager role and is unavailable for implementation launches." : !member.enabled ? "Resting member. Future launches wait until this member is enabled." : "";
+        : !implementationEligible(member) ? "This member holds a Project Manager role and is unavailable for implementation launches." : "";
       memberStatus.hidden = !memberStatus.textContent;
       if (!changed || agentChanged) {
         setChoices(mode, entry?.session_modes || ["Normal"], agentChanged ? "Normal" : mode.value);
@@ -896,7 +953,7 @@ export function renderAgentsSettingsPanel(panel, options) {
   panel.appendChild(add);
   const remaining = (availableMembers || []).filter(member => implementationEligible(member) && !profiles.some(profile => profile.agent_member_id === (member.member_id || member.agent_member_id)));
   const candidate = field(add, "Add candidate", "new", "", "text", [{ value: "", label: "Select a registered member…" },
-    ...remaining.map(member => ({ value: member.member_id || member.agent_member_id, label: `${member.name} (${member.agent_id})${member.enabled ? "" : " · Resting"}` }))]);
+    ...remaining.map(member => ({ value: member.member_id || member.agent_member_id, label: `${member.name} (${member.agent_id})` }))]);
   const addButton = button(add, "Add candidate", "add-candidate", () => {
     const memberId = candidate.value.trim(), next = draft();
     const member = availableMembers?.find(member => (member.member_id || member.agent_member_id) === memberId);
@@ -915,6 +972,7 @@ export function switchSettingsTab(body, target, focus = false) {
   const showCandidates = target === "agents";
   if (showCandidates) target = "issues";
   body.dataset.settingsSection = target;
+  body.toolNavigation?.show(target === "supported-agents" ? "tools" : target === "hooks" ? "hooks" : null);
   const tabs = body.querySelectorAll(".settings-tab");
   tabs.forEach((tab) => {
     const isSelected = tab.dataset.settingsTab === target;
@@ -975,6 +1033,7 @@ export function installSettingsOpenHandler(options) {
 }
 
 export function createSettingsSurface({
+  mountToolNavigation,
   send,
   createNode,
   focusWindowLocally,
@@ -988,6 +1047,10 @@ export function createSettingsSurface({
   onReloadProfile,
   renderProjectEnvironments = null,
   renderPmEnvironments = null,
+  projectEnvironmentSetsModel = createUiStateStore({}),
+  // Issue #7728: the PM half of the project stop/start state.
+  projectAutonomyPmModel = createUiStateStore({ paused: null }),
+  createProjectAutonomyControl = null,
   scheduleFrame,
 }) {
       // Issue #2698 PR 4 — same guard applied to the System Settings
@@ -1180,6 +1243,24 @@ export function createSettingsSurface({
       // Renderer cache only: the model remains the sole source of settings values.
       const renderedSystemPanels = new WeakMap();
       const settingsWindowBodies = new Set();
+      function renderProjectEnvironmentSet(body, snapshots = projectEnvironmentSetsModel.read()) {
+        const event = snapshots[body.dataset.settingsProjectRoot];
+        const select = body.querySelector("[data-project-environment-set]");
+        if (!event || !select) return;
+        const names = event.names || [];
+        const options = [createNode("option", "", "None"), ...names.map(name => createNode("option", "", name))];
+        options[0].value = "";
+        select.replaceChildren(...options);
+        select.value = event.assigned || "";
+        select.disabled = Boolean(event.error && !names.length);
+        body.querySelector("[data-project-environment-set-status]").textContent =
+          event.error || "Applies to new agent sessions in this project.";
+      }
+      projectEnvironmentSetsModel.subscribe(state => state, state => {
+        for (const body of settingsWindowBodies) {
+          renderProjectEnvironmentSet(body, state);
+        }
+      });
       const hookDoctorModel = createUiStateStore({}, { scheduleFrame });
       let nextHookDoctorRequest = 0;
       function requestHookDoctor(projectRoot, repair = false, recovering = false, userHookChange = null) {
@@ -1263,8 +1344,10 @@ export function createSettingsSurface({
         const previous = renderedUpdateStatuses.get(panel);
         if (previous && previous.auto_apply_updates === state.auto_apply_updates
           && previous.auto_apply_updates_effective === state.auto_apply_updates_effective
+          && previous.last_apply_result === state.last_apply_result
+          && previous.last_apply_error === state.last_apply_error
           && previous.drains[root] === state.drains[root]) return;
-        renderUpdateSettingsStatus(panel, { ...state, update_drain: state.drains[root] || null });
+        renderUpdateSettingsStatus(panel, { ...state, update_drain: state.drains[root] || null }, send);
         renderedUpdateStatuses.set(panel, state);
       }
       // Preserve synchronous control reconciliation, including same-value save errors.
@@ -1291,17 +1374,47 @@ export function createSettingsSurface({
           drains: { ...state.drains, [event.project_root || ""]: event.status.update_drain },
         }));
       }
+      function applyUpdateApplyFailure(failure) {
+        if (!failure) return;
+        globalUpdateModel.update(state => ({ ...state,
+          last_apply_error: { ...failure, at: new Date().toISOString() } }));
+      }
       function projectSettingsSnapshot(body) {
         const root = body.dataset.settingsProjectRoot || "";
         return issueSettingsModel.read()[root] || {};
       }
+      // Issue #7728: one control per Settings window, re-rendered in place.
+      function projectAutonomyControl(body, status, dispatch) {
+        if (!createProjectAutonomyControl) return null;
+        body.projectAutonomyControl ??= createProjectAutonomyControl({
+          projectTitle: () => body.dataset.settingsProjectName || "",
+          send: (running, force_stop) => body.projectAutonomyDispatch?.({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }) }),
+        });
+        body.projectAutonomyDispatch = dispatch;
+        const pmPaused = projectAutonomyPmModel.read().paused;
+        body.projectAutonomyControl.update(status ? {
+          monitor_enabled: status.enabled === true, pm_paused: pmPaused, active_agents: status.active_count ?? 0, drain: status.drain,
+        } : null);
+        return body.projectAutonomyControl;
+      }
+      projectAutonomyPmModel.subscribe(state => state.paused, () => {
+        purgeDetachedSettingsBodies();
+        for (const body of settingsWindowBodies) renderProjectSettings(body);
+      });
       function renderProjectSettings(body) {
         const root = body.dataset.settingsProjectRoot || "";
         const current = projectSettingsSnapshot(body);
+        const limit = body.querySelector('[data-action="monitor-limit"]');
+        if (limit) {
+          const override = current.status?.max_active_agents_override;
+          limit.disabled = !current.status || activeProjectTab()?.project_root !== root;
+          if (!limit.dataset.draft) limit.value = String(override ?? "");
+          body.querySelector('[data-action="monitor-limit-auto"]').disabled = limit.disabled || override == null;
+        }
         const project = { project_root: root, name: body.dataset.settingsProjectName };
-        const launchControls = [...body.querySelectorAll('[data-action="monitor-autonomous"], [data-action="monitor-toggle"]')];
+        const launchControls = [...body.querySelectorAll('[data-action="monitor-autonomous"]')];
         for (const control of launchControls) {
-          control.checked = current.status?.[control.dataset.action === "monitor-autonomous" ? "autonomous_mode" : "enabled"] === true;
+          control.checked = current.status?.autonomous_mode === true;
           control.dataset.confirmed = String(control.checked);
           control.disabled = !current.status;
         }
@@ -1314,7 +1427,7 @@ export function createSettingsSurface({
         const dispatch = message => {
           // Project WebSockets own mutation authority. Never replay this
           // window's edit through a different active project's connection.
-          if (!root || activeProjectTab()?.project_root !== root) return;
+          if (!root || activeProjectTab()?.project_root !== root) return "unavailable";
           if (message.kind === "set_issue_monitor_allowed_labels") {
             message.request_id = ++nextLabelsRequest;
             issueSettingsModel.update(state => ({ ...state, [root]: { ...state[root],
@@ -1330,7 +1443,7 @@ export function createSettingsSurface({
               panel.dataset.pendingRequest = String(message.request_id);
             }
           }
-          send(message);
+          return send(message);
         };
         // Issue #7741: the project's available execution environments.
         const environmentsPanel = body.querySelector("[data-settings-environments]");
@@ -1351,6 +1464,7 @@ export function createSettingsSurface({
           if (editing) body.dataset.issuesRenderDeferred = "true";
           if (panel && !editing && !(section === "agents" && panel.dataset.dirty === "true")) render(panel, {
             project, status: current.status, catalog: current.catalog, labelsPending: Array.isArray(current.labelsExpected), profiles: current.profiles, choices: current.choices, send: dispatch, launchControls,
+            autonomyControl: section === "issues" ? projectAutonomyControl(body, current.status, dispatch) : null,
             availableMembers, tuningController, onReloadProfile,
           });
         }
@@ -1558,6 +1672,7 @@ export function createSettingsSurface({
 
       function requestSettingsSnapshots(recovering = false) {
         if (activeProjectTab()?.project_root) {
+          send({ kind: "get_project_environment_set" });
           send({ kind: "list_issue_monitor" });
           send({ kind: "get_repository_labels", refresh: false });
           send({ kind: "get_issue_monitor_profiles" });
@@ -1623,6 +1738,10 @@ export function createSettingsSurface({
       function disposeSettingsBody(body) {
         if (!body) return;
         body.settingsExplanations?.dispose();
+        body.toolNavigation?.unmount();
+        body.toolNavigation = null;
+        body.projectAutonomyControl?.unmount?.();
+        body.projectAutonomyControl = null;
         for (const panel of body.querySelectorAll("[data-settings-candidates]")) {
           for (const unsubscribe of panel.candidateTuningUnsubscribers || []) unsubscribe();
           panel.candidateTuningUnsubscribers = [];
@@ -1721,6 +1840,44 @@ export function createSettingsSurface({
         updateStatus.setAttribute("role", "status");
         updateSection.appendChild(updateStatus);
         panelSystem.appendChild(updateSection);
+        panelSystem.appendChild(createNode("h3", "settings-section-heading", "Performance"));
+        const performanceSection = createDiv("settings-section");
+        const limitLabel = createNode("label", "settings-field", "Agent limit");
+        const agentLimit = createNode("input", "settings-input");
+        agentLimit.type = "number";
+        agentLimit.min = "1";
+        agentLimit.step = "1";
+        agentLimit.placeholder = "Auto";
+        agentLimit.setAttribute("aria-label", "Agent limit");
+        agentLimit.dataset.action = "monitor-limit";
+        agentLimit.disabled = true;
+        limitLabel.appendChild(agentLimit);
+        const automatic = createNode("button", "wizard-button is-compact", "Auto");
+        automatic.type = "button";
+        automatic.dataset.action = "monitor-limit-auto";
+        automatic.setAttribute("aria-label", "Set Agent limit to Auto");
+        automatic.disabled = true;
+        const resetLimit = () => {
+          delete agentLimit.dataset.draft;
+          agentLimit.value = String(projectSettingsSnapshot(body).status?.max_active_agents_override ?? "");
+        };
+        const setLimit = value => {
+          if (body.dataset.settingsProjectRoot && activeProjectTab()?.project_root === body.dataset.settingsProjectRoot) {
+            send({ kind: "set_issue_monitor_max_active_agents", max_active_agents: value });
+          }
+          resetLimit();
+        };
+        agentLimit.addEventListener("input", () => { agentLimit.dataset.draft = "true"; });
+        agentLimit.addEventListener("blur", resetLimit);
+        agentLimit.addEventListener("change", () => {
+          const value = Number(agentLimit.value);
+          if (!agentLimit.disabled && Number.isSafeInteger(value) && value > 0) setLimit(value);
+          else resetLimit();
+        });
+        automatic.addEventListener("click", () => { if (!automatic.disabled) setLimit(null); });
+        performanceSection.append(limitLabel, automatic, createNode("p", "settings-help",
+          "Shared across all projects. Existing agents continue running when the limit changes."));
+        panelSystem.appendChild(performanceSection);
         // Issue #7646: members, their order and deletion live in the agent
         // ledger. Settings only links there.
         const ledgerSection = createDiv("settings-section");
@@ -1804,6 +1961,27 @@ export function createSettingsSurface({
         const controls = createDiv();
         controls.dataset.settingsIssuesControls = "";
         panelIssues.appendChild(controls);
+        if (project?.project_root) {
+          const environmentSet = createNode("fieldset", "settings-section");
+          environmentSet.appendChild(createNode("legend", "", "Environment variables"));
+          const field = createNode("label", "settings-field");
+          field.appendChild(createNode("span", "", "Environment variable set"));
+          const select = createNode("select", "settings-select");
+          select.dataset.projectEnvironmentSet = "";
+          select.disabled = true;
+          field.appendChild(select);
+          environmentSet.appendChild(field);
+          const status = createNode("p", "settings-help", "Loading environment variable sets…");
+          status.setAttribute("role", "status");
+          status.dataset.projectEnvironmentSetStatus = "";
+          environmentSet.appendChild(status);
+          select.addEventListener("change", () => {
+            if (activeProjectTab()?.project_root !== project.project_root) return;
+            select.disabled = true;
+            send({ kind: "set_project_environment_set", name: select.value || null });
+          });
+          panelIssues.appendChild(environmentSet);
+        }
         const environments = createDiv();
         environments.dataset.settingsEnvironments = "";
         panelIssues.appendChild(environments);
@@ -1814,6 +1992,7 @@ export function createSettingsSurface({
         const layout = createDiv("settings-layout");
         layout.appendChild(tabs);
         layout.appendChild(bodyEl);
+        body.toolNavigation = mountToolNavigation?.(root);
         root.appendChild(toolbar);
         root.appendChild(layout);
         body.appendChild(root);
@@ -1838,6 +2017,9 @@ export function createSettingsSurface({
         settingsWindowBodies.add(body);
         body.addEventListener("settings:section-changed", event => {
           if (event.detail.section === "hooks") requestHookDoctor(body.dataset.settingsProjectRoot);
+          if (event.detail.section === "issues" && body.dataset.settingsProjectRoot) {
+            send({ kind: "get_project_environment_set" });
+          }
         });
         renderHookCenterPanels();
         renderUpdateStatus(body, globalUpdateModel.read());
@@ -1854,6 +2036,7 @@ export function createSettingsSurface({
           });
         });
         renderProjectSettings(body);
+        renderProjectEnvironmentSet(body);
         renderPmEnvironmentsPanel(body);
         requestSettingsSnapshots();
         renderSystemPanel(systemContent);
@@ -2975,7 +3158,6 @@ export function createSettingsSurface({
                   renderSettingsAgentList();
                 },
               });
-              editor.dataset.agentId = agent.id;
               section.appendChild(editor);
             }
             scroll.appendChild(section);
@@ -3053,6 +3235,7 @@ export function createSettingsSurface({
         hookDoctorModel,
         applyHookDoctorEvent,
         applyGlobalUpdateSettings,
+        applyUpdateApplyFailure,
         applyIssueSettingsStatus,
         applySettingsRepositoryLabels,
         applySettingsLabelsFailure,

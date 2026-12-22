@@ -1,0 +1,13 @@
+# Grandfathered process-env writes in test code (SPEC #4072, rule process-env-write).
+#
+# Format: process-env-write|<file>|<context>
+#
+# This list only shrinks. Do not append to it: pin the value for the current
+# thread with gwt_core::test_support::ScopedEnvOverride (HOME: ScopedGwtHome)
+# and read it through gwt_core::env, or pass it to a child with Command::env.
+# A genuine exception is declared inline with its Issue and reason:
+# `// test-hygiene: allow-process-env #<issue> <reason>`.
+#
+# Once a listed context stops writing process env, delete its row or the gate
+# fails. Regenerate after a bulk migration with:
+# cargo test -p gwt-core --test test_hygiene_test -- --ignored regenerate_the_baseline

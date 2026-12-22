@@ -19,8 +19,13 @@ const PERF_FILE_NAME_PREFIX: &str = "perf-";
 const PERF_DATE_SUFFIX_FORMAT: &str = "%Y-%m-%d.jsonl";
 
 /// Longest a sample waits for another collector's detector update before it
-/// is written unmarked.
-const DETECTOR_LOCK_WAIT: Duration = Duration::from_millis(25);
+/// is written unmarked. A named budget so a test about the outcome, not the
+/// wait, pins it instead of racing the default (SPEC #4740).
+pub(crate) const DETECTOR_LOCK_WAIT: gwt_core::deadline_budget::DeadlineBudget =
+    gwt_core::deadline_budget::DeadlineBudget::new(
+        "PERF_DETECTOR_LOCK_WAIT",
+        Duration::from_millis(25),
+    );
 
 pub(crate) trait UtcDateClock {
     fn today_utc(&self) -> Date;
@@ -126,7 +131,7 @@ impl<C: UtcDateClock> PerfStore<C> {
             .read(true)
             .write(true)
             .open(self.log_dir.join("detector.lock"))?;
-        let deadline = Instant::now() + DETECTOR_LOCK_WAIT;
+        let deadline = Instant::now() + DETECTOR_LOCK_WAIT.resolve();
         loop {
             match FileExt::try_lock_exclusive(&file) {
                 Ok(()) => return Ok(file),
@@ -278,10 +283,16 @@ mod tests {
         let _gwt_home = ScopedGwtHome::set(home.path());
         let day = date(2026, 9, 15);
         let mut store = PerfStore::with_clock(30, FixedUtcDateClock::new(day)).expect("store");
+        // The verdict is "a released detector is used", not "it was released
+        // within 25 ms": the wait only guards a detector that never clears.
+        let _wait =
+            gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(&super::DETECTOR_LOCK_WAIT);
         let lock = fs::File::create(gwt_logs_dir().join("perf/detector.lock")).expect("lock file");
         fs2::FileExt::lock_exclusive(&lock).expect("hold detector");
         let release = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            // Long enough that the append below is already contending; a
+            // late append only skips the contention, never fails the test.
+            std::thread::sleep(std::time::Duration::from_millis(200));
             drop(lock);
         });
 
@@ -294,7 +305,7 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(
             records[0]["detector_version"], 1,
-            "a detector released within the wait bound must still evaluate the sample"
+            "a detector released while the sample waits must still evaluate it"
         );
     }
 

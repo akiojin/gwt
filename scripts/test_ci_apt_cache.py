@@ -236,6 +236,105 @@ class AptCacheTests(unittest.TestCase):
         self.assert_in_order(result.stdout, "Unable to locate package", "status=mirror-unreachable",
                              "mirror-switch to=http://azure.archive.ubuntu.com/ubuntu")
 
+    # Issue #5170: nine jobs on 2026-12-10 (e.g. 149356068824), all on AWS-hosted
+    # runners, had no Ubuntu source. `apt-get update` printed only "Reading
+    # package lists...", exited 0, and every attempt ended in "Unable to locate
+    # package" within a second.
+    def runner_without_ubuntu_sources(self):
+        self.apt.write_text(
+            '#!/usr/bin/env bash\n'
+            'echo "$*" >> "$GWT_MOCK_TRACE"\n'
+            'echo "Reading package lists..."\n'
+            'if grep -qrE "^URIs: https://archive[.]ubuntu[.]com/ubuntu/" "$GWT_APT_ETC_DIR"/sources.list.d; then\n'
+            '  if [[ "$*" == *update* ]]; then echo "Get:1 https://archive.ubuntu.com/ubuntu resolute InRelease [136 kB]"; fi\n'
+            '  exit 0\n'
+            'fi\n'
+            'if [[ "$*" == *install* ]]; then echo "E: Unable to locate package libgtk-3-dev"; exit 100; fi\n'
+            'exit 0\n', encoding="utf-8", newline="\n",
+        )
+        (self.root / "apt/sources.list.d/microsoft-prod.list").write_text(
+            "deb [arch=amd64] https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n")
+        (self.root / "os-release").write_text('ID=ubuntu\nVERSION_CODENAME=resolute\n')
+        dpkg = self.root / "dpkg"
+        dpkg.write_text('#!/usr/bin/env bash\necho amd64\n', encoding="utf-8", newline="\n")
+        dpkg.chmod(0o755)
+        return dict(GWT_APT_DPKG=dpkg.as_posix(), GWT_APT_OFFLINE_CACHE="0", GITHUB_STEP_SUMMARY="")
+
+    def test_ci_runner_without_an_ubuntu_source_gets_one_restored(self):
+        env = self.runner_without_ubuntu_sources()
+        result = self.install(GITHUB_ACTIONS="true", **env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        restored = (self.root / "apt/sources.list.d/gwt-ci-ubuntu.sources").read_text()
+        self.assertIn("URIs: https://archive.ubuntu.com/ubuntu/\n", restored)
+        self.assertIn("Suites: resolute resolute-updates resolute-backports resolute-security\n", restored)
+        self.assertIn("Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n", restored)
+        # The state the runner was found in is reported before it is repaired.
+        self.assert_in_order(result.stdout, "source-restore=needed", "source-state file=",
+                             "source-restore=applied", "Get:1 https://archive.ubuntu.com/ubuntu")
+        calls = (self.root / "trace").read_text().splitlines()
+        self.assertEqual([c.split()[-1] if "update" in c else "install" for c in calls],
+                         ["update", "update", "install"], calls)
+        self.assertNotIn("Unable to locate package", result.stdout)
+
+    def test_local_install_without_a_source_is_not_given_one(self):
+        env = self.runner_without_ubuntu_sources()
+        result = self.install(GITHUB_ACTIONS="false", **env)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.root / "apt/sources.list.d/gwt-ci-ubuntu.sources").exists())
+
+    # Issue #8507: when the source cannot be restored (here: not amd64), the
+    # install used to fail with "Unable to locate package" and the next two
+    # attempts repeated it at once. An update that fetched nothing has no index
+    # to install from, so the recovery path (cache replay, then backoff) applies.
+    def test_unrestorable_runner_without_a_source_replays_the_cache(self):
+        env = self.runner_without_ubuntu_sources()
+        (self.root / "dpkg").write_text('#!/usr/bin/env bash\necho arm64\n', encoding="utf-8", newline="\n")
+        self.apt.write_text(
+            '#!/usr/bin/env bash\n'
+            'echo "$*" >> "$GWT_MOCK_TRACE"\n'
+            'echo "Reading package lists..."\n'
+            'if [[ "$*" == *--no-download* ]]; then exit 0; fi\n'
+            'if [[ "$*" == *install* ]]; then echo "E: Unable to locate package libgtk-3-dev"; exit 100; fi\n'
+            'exit 0\n', encoding="utf-8", newline="\n",
+        )
+        (self.root / "archives/libgtk-3-dev_3.24_arm64.deb").write_text("archive")
+        result = self.install(GITHUB_ACTIONS="true", GWT_APT_ATTEMPTS="3",
+                              GWT_APT_TOTAL_DEADLINE="30", **env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_in_order(result.stdout, "source-restore=needed", "source-state file=",
+                             "source-restore=skipped", "Unable to locate package",
+                             "status=mirror-unreachable", "cache-replay")
+        calls = (self.root / "trace").read_text().splitlines()
+        self.assertIn("--no-download", calls[-1])
+
+    def test_unrestorable_runner_without_a_cache_reports_the_missing_source(self):
+        env = self.runner_without_ubuntu_sources()
+        (self.root / "dpkg").write_text('#!/usr/bin/env bash\necho arm64\n', encoding="utf-8", newline="\n")
+        result = self.install(GITHUB_ACTIONS="true", GWT_APT_ATTEMPTS="3", GWT_APT_RETRY_DELAY="1",
+                              GWT_APT_TOTAL_DEADLINE="8", **env)
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn("backoff=1s", output)
+        self.assertIn("no apt source returned an index", output)
+        self.assertNotIn("external cause", output)
+
+    # Issue #8507 AC-1: indexes were fetched but the packages have no candidate.
+    # The sources apt read are logged, and the failure is not hidden as an outage.
+    def test_missing_candidate_after_a_fetched_index_logs_the_sources(self):
+        self.apt.write_text(
+            '#!/usr/bin/env bash\n'
+            'echo "$*" >> "$GWT_MOCK_TRACE"\n'
+            'if [[ "$*" == *update* ]]; then echo "Hit:1 https://archive.ubuntu.com/ubuntu resolute InRelease"; exit 0; fi\n'
+            'echo "E: Unable to locate package libgtk-3-dev"; exit 100\n', encoding="utf-8", newline="\n",
+        )
+        (self.root / "apt/sources.list.d/ubuntu.sources").write_text(
+            "Types: deb\nURIs: https://archive.ubuntu.com/ubuntu/\nSuites: resolute\nComponents: main\n")
+        result = self.install(GITHUB_ACTIONS="true", GWT_APT_OFFLINE_CACHE="0")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_in_order(result.stdout, "Unable to locate package", "candidate-missing",
+                             "source-state file=", "source-state   Components: main")
+        self.assertNotIn("status=mirror-unreachable", result.stdout)
+
     def test_local_install_preserves_the_configured_mirror(self):
         source = self.root / "apt/sources.list"
         body = "deb http://azure.archive.ubuntu.com/ubuntu/ noble main\n"

@@ -213,6 +213,10 @@ pub struct PmCurrentSnapshot {
     pub facts: PmMonitorFacts,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_tasks: Option<PmTaskOverview>,
+    #[serde(default)]
+    pub standing_instructions: Vec<String>,
+    #[serde(default)]
+    pub standing_instruction_count: usize,
 }
 
 /// Runs off the GUI thread. All facts have their own authority; a missing
@@ -224,7 +228,13 @@ pub fn snapshot(
     let observed_at = gwt_core::timestamp::UtcTimestamp::now();
     let inventory =
         crate::session_inventory::observe_sessions(repo, &gwt_core::paths::gwt_sessions_dir());
-    snapshot_from_inventory(repo, update, observed_at, &inventory)
+    snapshot_from_inventory(repo, update, observed_at, &inventory, None).current
+}
+
+struct CurrentObservation {
+    current: Result<PmCurrentSnapshot, String>,
+    pr_fetched_at: Option<UtcTimestamp>,
+    pr_cache_ttl_secs: u64,
 }
 
 fn snapshot_from_inventory(
@@ -232,13 +242,20 @@ fn snapshot_from_inventory(
     update: Option<&gwt_core::update::UpdateState>,
     observed_at: UtcTimestamp,
     inventory: &crate::session_inventory::SessionInventory,
-) -> Result<PmCurrentSnapshot, String> {
-    let monitor = crate::cli::issue::load_monitor_agent_status(repo, inventory.sessions.len()).map(
-        |(mut status, _capacity)| {
-            crate::cli::issue::merge_board_escalations_into_needs_human(repo, &mut status);
-            status
-        },
-    );
+    // The daemon's published status, when the caller has just read it.
+    published_monitor_status: Option<Option<serde_json::Value>>,
+) -> CurrentObservation {
+    let sessions = inventory.sessions.len();
+    let monitor = match published_monitor_status {
+        Some(published) => {
+            crate::cli::issue::monitor_agent_status_from_published(repo, sessions, published)
+        }
+        None => crate::cli::issue::load_monitor_agent_status(repo, sessions),
+    }
+    .map(|(mut status, _capacity)| {
+        crate::cli::issue::merge_board_escalations_into_needs_human(repo, &mut status);
+        status
+    });
     let cache_root = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(repo);
     let title = |number| crate::issue_cache::load_issue_title_from_cache(&cache_root, number);
     let windows = inventory
@@ -292,7 +309,7 @@ fn snapshot_from_inventory(
     };
     // Reuse pr.list's budget/TTL read, without advancing its escalation history.
     // A failed refresh can still expose the previous observation and its time.
-    let _ = gwt_git::pr_status::fetch_pr_inventory_cached(repo, &cache_path, &options);
+    let _ = gwt_git::pr_status::refresh_pr_inventory_cache(repo, &cache_path, &options);
     let cache = gwt_git::pr_status::PrInventoryCache::load(&cache_path);
     (facts.release, facts.release_observed_at) = release_from_cache(&cache);
     facts.review_attention = review_attention_from_cache(&cache);
@@ -311,23 +328,97 @@ fn snapshot_from_inventory(
             gwt_core::update::UpdateState::Failed { .. } => {}
         }
     }
+    CurrentObservation {
+        current: current_from_facts(repo, observed_at, facts),
+        pr_fetched_at: cache.fetched_at,
+        pr_cache_ttl_secs: options.cache_ttl_secs,
+    }
+}
+
+fn current_from_facts(
+    repo: &Path,
+    observed_at: UtcTimestamp,
+    facts: PmMonitorFacts,
+) -> Result<PmCurrentSnapshot, String> {
     let status = latest_status(repo)
         .map_err(|error| format!("PM current status could not be loaded: {error}"))?;
     let stale_minutes = status
         .as_ref()
         .and_then(|status| status.stale_minutes(gwt_core::timestamp::UtcTimestamp::now()));
+    let instructions = gwt_core::user_instruction::load(repo)
+        .map_err(|error| format!("Standing instructions could not be loaded: {error}"))?
+        .into_iter()
+        .filter(|instruction| {
+            instruction.kind == gwt_core::user_instruction::UserInstructionKind::Standing
+                && instruction.superseded_by.is_none()
+        })
+        .collect::<Vec<_>>();
+    let standing_instruction_count = instructions.len();
+    let standing_instructions = instructions
+        .into_iter()
+        .take(20)
+        .map(|instruction| {
+            let mut chars = instruction.summary.chars();
+            let mut summary: String = chars.by_ref().take(240).collect();
+            if chars.next().is_some() {
+                summary.push('…');
+            }
+            summary
+        })
+        .collect();
     Ok(PmCurrentSnapshot {
         observed_at,
         status,
         stale_minutes,
         facts,
         request_tasks: Some(tasks::load(repo)),
+        standing_instructions,
+        standing_instruction_count,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_snapshot_projects_only_active_standing_instruction_summaries() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let path = gwt_core::user_instruction::instructions_path(&repo);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let entry = |id: &str, kind: &str, superseded: Option<&str>| {
+            serde_json::json!({
+                "id": id, "created_at": "2026-11-13T00:00:00Z", "original": "private original",
+                "summary": format!("summary {id}"), "answer": "private answer", "actions": [],
+                "issue_numbers": [], "kind": kind, "superseded_by": superseded
+            })
+        };
+        std::fs::write(
+            path,
+            serde_json::to_vec(&vec![
+                entry("active", "standing", None),
+                entry("old", "standing", Some("active")),
+                entry("once", "one_off", None),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let current = current_from_facts(
+            &repo,
+            gwt_core::timestamp::UtcTimestamp::now(),
+            PmMonitorFacts::default(),
+        )
+        .unwrap();
+        let value = serde_json::to_value(current).unwrap();
+        assert_eq!(
+            value["standing_instructions"],
+            serde_json::json!(["summary active"])
+        );
+        assert!(!value.to_string().contains("private original"));
+    }
 
     #[test]
     fn request_task_overview_uses_reports_versions_and_bounds_private_tracking_data() {
@@ -624,6 +715,8 @@ mod tests {
             request_tasks: Some(PmTaskOverview::Error {
                 message: "temporarily unreadable tasks".into(),
             }),
+            standing_instructions: Vec::new(),
+            standing_instruction_count: 0,
         });
         let (failed, _) = reader
             .poll_with(task_input.clone(), Some(&recovered), now, || {

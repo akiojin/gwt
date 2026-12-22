@@ -9,6 +9,7 @@ import {
   DEFAULT_COALESCE_KINDS,
   DEFAULT_MAX_STREAMED_BEFORE_STATE,
   coalesceEvents,
+  createProjectionSpliceReceiver,
   createSocketReceiveDispatcher,
 } from "../socket-receive-dispatcher.js";
 
@@ -981,4 +982,104 @@ test("a throwing receive without onReceiveError keeps the legacy warn-and-contin
   dispatcher.enqueue({ kind: "terminal_output", id: "shell", data: "still alive" });
   assert.doesNotThrow(() => scheduler.runOnce());
   assert.equal(received.length, 1);
+});
+
+// Issue #8121: the wire layout mirrors project_transport/projection_splice.rs.
+function spliceFrame(channel, baseSeq, seq, size, ops) {
+  const encoder = new TextEncoder();
+  const parts = [];
+  for (const op of ops) {
+    if (typeof op === "string") {
+      const raw = encoder.encode(op);
+      const head = new DataView(new ArrayBuffer(5));
+      head.setUint8(0, 1);
+      head.setUint32(1, raw.length, true);
+      parts.push(new Uint8Array(head.buffer), raw);
+    } else {
+      const copy = new DataView(new ArrayBuffer(9));
+      copy.setUint8(0, 0);
+      copy.setUint32(1, op[0], true);
+      copy.setUint32(5, op[1], true);
+      parts.push(new Uint8Array(copy.buffer));
+    }
+  }
+  const header = new DataView(new ArrayBuffer(25));
+  [0x47, 0x57, 0x50, 0x01].forEach((byte, index) => header.setUint8(index, byte));
+  header.setUint8(4, channel);
+  header.setBigUint64(5, BigInt(baseSeq), true);
+  header.setBigUint64(13, BigInt(seq), true);
+  header.setUint32(21, size, true);
+  const wire = new Uint8Array(25 + parts.reduce((sum, part) => sum + part.length, 0));
+  wire.set(new Uint8Array(header.buffer), 0);
+  let at = 25;
+  for (const part of parts) {
+    wire.set(part, at);
+    at += part.length;
+  }
+  return wire.buffer;
+}
+
+const utf8Length = (text) => new TextEncoder().encode(text).length;
+
+test("projection splices rebuild each kind from its own preceding frame", () => {
+  const receiver = createProjectionSpliceReceiver();
+  const full = '{"kind":"active_work_projection","value":"日本語1"}';
+  const roster = '{"kind":"agent_roster","value":"a"}';
+  receiver.text(full);
+  receiver.text('{"kind":"provider_usage"}');
+  receiver.text(roster);
+
+  // "…日本語" is 9 UTF-8 bytes: offsets count bytes, not UTF-16 units.
+  const prefix = utf8Length('{"kind":"active_work_projection","value":"日本語');
+  const next = '{"kind":"active_work_projection","value":"日本語2"}';
+  assert.equal(
+    receiver.binary(spliceFrame(1, 1, 2, utf8Length(next), [[0, prefix], "2", [prefix + 1, 2]])),
+    next,
+  );
+  // The rebuilt text is the base of the following splice on that channel.
+  const third = '{"kind":"active_work_projection","value":"日本語3"}';
+  assert.equal(
+    receiver.binary(spliceFrame(1, 2, 3, utf8Length(third), [[0, prefix], "3", [prefix + 1, 2]])),
+    third,
+  );
+  const rosterNext = '{"kind":"agent_roster","value":"b"}';
+  assert.equal(
+    receiver.binary(spliceFrame(3, 1, 2, utf8Length(rosterNext), [[0, 32], "b", [33, 2]])),
+    rosterNext,
+  );
+  // A plain text of a tracked kind advances that channel's sequence.
+  receiver.text(full);
+  assert.equal(
+    receiver.binary(spliceFrame(1, 4, 5, utf8Length(next), [[0, prefix], "2", [prefix + 1, 2]])),
+    next,
+  );
+});
+
+test("projection splices reject frames that do not continue the stream", () => {
+  const base = '{"kind":"active_work_projection","value":"1"}';
+  const size = utf8Length(base);
+  const good = [[0, 42], "2", [43, 2]];
+  const cases = {
+    "no base": (receiver) => receiver.binary(spliceFrame(2, 1, 2, size, good)),
+    "stale base": (receiver) => receiver.binary(spliceFrame(1, 2, 3, size, good)),
+    "sequence gap": (receiver) => receiver.binary(spliceFrame(1, 1, 3, size, good)),
+    "copy outside base": (receiver) => receiver.binary(spliceFrame(1, 1, 2, size, [[40, 99]])),
+    "short output": (receiver) => receiver.binary(spliceFrame(1, 1, 2, size, [[0, 42]])),
+    "long output": (receiver) => receiver.binary(spliceFrame(1, 1, 2, 10, good)),
+    "split multibyte": (receiver) => {
+      receiver.text('{"kind":"active_work_projection","value":"日"}');
+      return receiver.binary(spliceFrame(1, 2, 3, 45, [[0, 43], [45, 2]]));
+    },
+    "other kind": (receiver) => receiver.binary(
+      spliceFrame(1, 1, 2, utf8Length('{"kind":"agent_roster","value":"12345678"}'),
+        ['{"kind":"agent_roster","value":"12345678"}']),
+    ),
+    "bad magic": (receiver) => receiver.binary(new Uint8Array(40).buffer),
+    "truncated": (receiver) => receiver.binary(spliceFrame(1, 1, 2, size, good).slice(0, 30)),
+  };
+  for (const [name, run] of Object.entries(cases)) {
+    const receiver = createProjectionSpliceReceiver();
+    receiver.text(base);
+    assert.throws(() => run(receiver), /projection splice/, name);
+  }
 });

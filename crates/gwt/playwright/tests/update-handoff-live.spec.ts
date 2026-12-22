@@ -9,7 +9,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { gotoLiveGwt, sendLiveGwtEvent } from "./_helpers/live-gwt";
 
 const HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? "";
-test.use({ headless: false, viewport: { width: 1440, height: 1000 } });
+test.use({ viewport: { width: 1440, height: 1000 } });
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const json = async (path: string) => JSON.parse(await readFile(path, "utf8"));
 const exec = promisify(execFile);
@@ -80,7 +80,7 @@ test.describe("Issue #5510 resident Windows update handoff", () => {
     // The owner verifies smoke exit through its Process handle before disposal.
     // A later PID-only lookup can observe a different process after PID reuse.
     expect((await json(join(fixture.preferences, "issue-monitor.json"))).enabled).toBe(false);
-    expect((await json(join(fixture.preferences, "pm.json"))).settings.auto_start).toBe(false);
+    expect((await json(join(HOME, ".gwt/machine-state/pm-settings.json"))).settings.auto_start).toBe(false);
     const theme = info.project.name.endsWith("light") ? "light" : "dark";
     const errors: string[] = [];
     const observe = (target: Page) => {

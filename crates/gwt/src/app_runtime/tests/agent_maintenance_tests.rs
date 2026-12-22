@@ -706,8 +706,12 @@ fn startup_surface_ready_preserves_pm_queue_until_maintenance_finishes() {
         1,
         "bootstrap and accepted-view drains must also wait for maintenance"
     );
-    let immediate =
-        runtime.handle_frontend_event("canvas".into(), FrontendEvent::StartupAutoResumeReady {});
+    let immediate = runtime.handle_frontend_event(
+        "canvas".into(),
+        FrontendEvent::StartupAutoResumeReady {
+            navigation_ms: None,
+        },
+    );
     assert!(immediate.is_empty());
     assert!(
         !runtime.issue_monitor_materializer_ready(),

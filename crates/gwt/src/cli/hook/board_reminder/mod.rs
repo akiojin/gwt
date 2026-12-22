@@ -137,7 +137,7 @@ pub fn is_intent_boundary(event: &str) -> bool {
 }
 
 fn current_session_from_env(sessions_dir: &Path) -> Option<Session> {
-    let session_id = std::env::var_os(GWT_SESSION_ID_ENV)?;
+    let session_id = gwt_core::env::var_os(GWT_SESSION_ID_ENV)?;
     let path = sessions_dir.join(format!("{}.toml", session_id.to_string_lossy()));
     if !path.exists() {
         return None;
@@ -145,10 +145,10 @@ fn current_session_from_env(sessions_dir: &Path) -> Option<Session> {
     match Session::load(&path) {
         Ok(session) => Some(session),
         Err(error) => {
-            eprintln!(
+            crate::cli::hook::diagnostics::stderr_line(format_args!(
                 "gwtd hook board-reminder: failed to load session metadata {}: {error}",
                 path.display()
-            );
+            ));
             None
         }
     }
@@ -614,7 +614,11 @@ fn load_user_prompt_board_read_with(
         .map_or(local_deadline, |outer| outer.min(local_deadline));
     super::diagnostics::record_prompt_board_read();
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    let test_home = gwt_core::test_support::gwt_home_override();
     std::thread::spawn(move || {
+        #[cfg(any(test, feature = "test-gh-guard"))]
+        let _test_home = test_home.map(gwt_core::test_support::ScopedGwtHome::set);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(deadline);
         let _ = sender.send(load());
     });
@@ -653,6 +657,7 @@ fn load_user_prompt_board_read_inline_with(
     load: impl FnOnce() -> gwt_core::Result<PromptBoardRead>,
 ) -> PromptBoardReadOutcome {
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        // test-hygiene: allow-wall-clock-deadline Synthetic inherited deadline for the inline forced-provider read; tests that need the read to succeed pin the operation clock, the rest fail open.
         Instant::now() + USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE,
     );
     match load() {
@@ -999,8 +1004,8 @@ fn resolve_narrative_language() -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::cli::test_support::ScopedEnvVar;
     use gwt_agent::AgentId;
+    use gwt_core::test_support::ScopedEnvOverride;
     use gwt_core::{
         coordination::{post_entry, AuthorKind, BoardEntry, BoardEntryKind},
         workspace_projection::{
@@ -1020,7 +1025,7 @@ mod tests {
     fn register_pm(session: &Session) {
         crate::pm_registry::save_pm_prefs(
             &crate::board_read_receipts::project_store(&session.worktree_path)
-                .join("project-state/pm.json"),
+                .join("project-state/agents.json"),
             &crate::pm_registry::PmPrefs {
                 registration: Some(crate::pm_registry::PmRegistration {
                     session_id: session.id.clone(),
@@ -1818,10 +1823,15 @@ mod tests {
 
     #[test]
     fn user_prompt_board_read_inherits_deadline_and_fails_open() {
-        let outcome = load_user_prompt_board_read_with(|| {
+        let home = tempfile::tempdir().expect("test home");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let expected_home = home.path().to_path_buf();
+        let outcome = load_user_prompt_board_read_with(move || {
+            assert_eq!(gwt_config::home::gwt_home_override(), Some(expected_home));
             let deadline = gwt_core::operation_deadline::current()
                 .expect("UserPromptSubmit Board read must inherit a deadline");
             assert!(
+                // test-hygiene: allow-wall-clock-deadline Upper bound on the inherited deadline; elapsed time only shrinks what is left.
                 deadline.saturating_duration_since(std::time::Instant::now())
                     <= USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE
             );
@@ -1837,30 +1847,38 @@ mod tests {
 
     #[test]
     fn user_prompt_board_read_returns_at_deadline_while_a_decoder_is_still_busy() {
-        let started = Instant::now();
-
-        let outcome = load_user_prompt_board_read_with(|| {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+        let (release, busy) = std::sync::mpsc::channel();
+        let outcome = load_user_prompt_board_read_with(move || {
+            // The decoder can finish only after the caller observes the timeout.
+            // The watchdog lets a broken implementation fail without hanging.
+            // test-hygiene: allow-wall-clock-deadline Watchdog only if the parent incorrectly joins; the release send determines the assertion.
+            let _ = busy.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
             Ok(PromptBoardRead::default())
         });
 
         assert!(!outcome.succeeded);
         assert_eq!(outcome.status, "timeout");
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(250),
-            "Board parent must not join a decoder past its bounded child budget",
-        );
+        release.send(()).expect("decoder must still be waiting");
     }
 
     #[test]
     fn user_prompt_reminder_state_write_requires_settlement_budget() {
+        // Both sides derive from the production minimum. Time passing between
+        // building a deadline and reading it only shrinks what is left, so the
+        // refusal cannot flip, and the accepted case leaves an hour of slack.
         assert!(!prompt_reminder_write_has_budget(
             "UserPromptSubmit",
-            Some(Instant::now() + std::time::Duration::from_millis(50)),
+            // test-hygiene: allow-wall-clock-deadline Synthetic deadline below the minimum; elapsed time only shrinks what is left.
+            Some(Instant::now() + USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET / 2),
         ));
         assert!(prompt_reminder_write_has_budget(
             "UserPromptSubmit",
-            Some(Instant::now() + std::time::Duration::from_millis(150)),
+            Some(
+                // test-hygiene: allow-wall-clock-deadline Synthetic deadline an hour past the minimum.
+                Instant::now()
+                    + USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET
+                    + std::time::Duration::from_secs(3600)
+            ),
         ));
         assert!(prompt_reminder_write_has_budget(
             "SessionStart",
@@ -2283,18 +2301,19 @@ mod tests {
         projection.agents.push(agent);
         save_workspace_projection(&repo, &projection).expect("save projection");
 
-        std::env::remove_var(crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV);
+        let _ordinary = gwt_core::test_support::ScopedEnvOverride::unset(
+            crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV,
+        );
         assert!(
             agent_title_summary_missing(&session).expect("ordinary session title check"),
             "an ordinary agent without a title must still be reminded"
         );
 
-        std::env::set_var(
+        let _pm = gwt_core::test_support::ScopedEnvOverride::set(
             crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV,
             temp.path().join("pm-scratch"),
         );
         let pm_result = agent_title_summary_missing(&session);
-        std::env::remove_var(crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV);
 
         assert!(
             !pm_result.expect("pm session title check"),
@@ -2696,8 +2715,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(repo.join(".gwt/work")).expect("repo work dir");
         // Memory source present so the memory reminder is in play for intake too.
@@ -2769,8 +2787,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo_a = home.path().join("repo-a");
         let repo_b = home.path().join("repo-b");
         init_repo(&repo_a, "https://github.com/example/repo-a.git");
@@ -2780,7 +2797,7 @@ mod tests {
         session
             .save(&gwt_core::paths::gwt_sessions_dir())
             .expect("save session");
-        let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
+        let _session_env = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
         let now = UtcTimestamp::now();
 
         post_entry(
@@ -2822,8 +2839,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", dir.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", dir.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir.path());
         let session = make_session(dir.path(), "feature/me", "Codex");
         save_projection(
             dir.path(),
@@ -2880,8 +2896,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", dir.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", dir.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir.path());
         let session = make_session(dir.path(), "feature/me", "Codex");
         save_projection(
             dir.path(),
@@ -3434,8 +3449,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = crate::cli::verification_record::tests::WorkEventGitFixture::tracked();
         fixture.append_event("terminal-update-awaiting-delivery");
         crate::cli::verification_record::save_work_event_settlement_record(

@@ -14,6 +14,7 @@
 //! flow through here unchanged — the handler emits the same
 //! `BackendEvent::BoardEntries` / `BackendEvent::BoardError` responses.
 
+use futures_util::StreamExt;
 use gwt_core::timestamp::UtcTimestamp;
 
 use std::{
@@ -197,13 +198,11 @@ impl AppRuntime {
         match gwt::board_provider::post_entry(&tab.project_root, entry) {
             Ok(snapshot) => {
                 publish_board_change(&tab.project_root, snapshot.board.entries.len());
-                // Capture the milestone entry before attaching the serialize-only
-                // `body_html`, so workspace milestone persistence stays clean.
                 let latest_entry = snapshot.board.entries.last().cloned();
                 // A future-dated or concurrent post may be last in the snapshot.
                 // Remote providers may replace the draft ID: retain their prior
                 // snapshot acknowledgement when no exact identity is available.
-                let mut entries = match snapshot
+                let entries = match snapshot
                     .board
                     .entries
                     .iter()
@@ -212,7 +211,6 @@ impl AppRuntime {
                     Some(entry) => vec![entry.clone()],
                     None => snapshot.board.entries,
                 };
-                attach_board_body_html(&mut entries);
                 let mut events = vec![OutboundEvent::reply(
                     client_id,
                     BackendEvent::BoardEntries {
@@ -371,7 +369,7 @@ impl AppRuntime {
         entry: &coordination::BoardEntry,
     ) -> Vec<OutboundEvent> {
         let _ = tab_id;
-        let projection = match persist_workspace_board_milestone(project_root, entry) {
+        let projection = match persist_workspace_board_milestone(project_root, entry, false) {
             Ok((projection, _)) => projection,
             Err(error) => {
                 tracing::warn!(
@@ -459,53 +457,6 @@ fn publish_board_change(_project_root: &std::path::Path, _entries_count: usize) 
     // continues to drive single-instance updates on other platforms.
 }
 
-/// Populate the serialize-only `body_html` display field on each entry from its
-/// Markdown `body` (SPEC-2963). Called at every `BoardEntries` emit boundary so
-/// the web UI renders server-sanitized HTML, while the JSONL event log (which
-/// `skip_serializing`s a `None` `body_html`) never stores it.
-pub(crate) fn attach_board_body_html(entries: &mut [coordination::BoardEntry]) {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<BoardBodyHtmlCache>> =
-        std::sync::OnceLock::new();
-    let mut cache = CACHE
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for entry in entries.iter_mut() {
-        entry.body_html =
-            Some(cache.html_for(entry, gwt::board_remote::markdown::markdown_to_html));
-    }
-}
-
-/// Bound the display-only memo independently of the persisted Board history.
-/// Keep the source too: remote providers can reuse IDs in different channels.
-#[derive(Default)]
-struct BoardBodyHtmlCache {
-    entries: HashMap<String, (UtcTimestamp, String, String)>,
-}
-
-impl BoardBodyHtmlCache {
-    fn html_for(
-        &mut self,
-        entry: &coordination::BoardEntry,
-        render: impl FnOnce(&str) -> String,
-    ) -> String {
-        if let Some((updated_at, body, html)) = self.entries.get(&entry.id) {
-            if *updated_at == entry.updated_at && *body == entry.body {
-                return html.clone();
-            }
-        }
-        let html = render(&entry.body);
-        if self.entries.len() >= coordination::HOT_PROJECTION_ENTRY_LIMIT * 4 {
-            self.entries.clear();
-        }
-        self.entries.insert(
-            entry.id.clone(),
-            (entry.updated_at, entry.body.clone(), html.clone()),
-        );
-        html
-    }
-}
-
 fn board_snapshot_events(
     project_root: &Path,
     client_id: &str,
@@ -516,6 +467,8 @@ fn board_snapshot_events(
         Ok(scope) => scope,
         Err(error) => return vec![board_read_error(client_id, id, error)],
     };
+    // Issue #7642: every saved PM report is on the Board before it is shown.
+    gwt::pm_report_board::publish_best_effort(project_root);
     let snapshot_result = if matches!(scope, gwt_core::coordination::BoardAudienceScope::All) {
         gwt::board_provider::load_snapshot(project_root)
     } else {
@@ -523,8 +476,7 @@ fn board_snapshot_events(
     };
     match snapshot_result {
         Ok(snapshot) => {
-            let mut entries = snapshot.board.entries;
-            attach_board_body_html(&mut entries);
+            let entries = snapshot.board.entries;
             vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::BoardEntries {
@@ -562,8 +514,7 @@ fn board_history_events(
     };
     match page_result {
         Ok(page) => {
-            let mut entries = page.entries;
-            attach_board_body_html(&mut entries);
+            let entries = page.entries;
             vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::BoardHistoryPage {
@@ -786,9 +737,7 @@ impl AppRuntime {
     }
 
     /// Issue #4406: apply a Board refresh that ran off the GUI event loop.
-    /// A Work milestone is merged into the cached Active Work view, the same
-    /// cache-only path the Workspace watcher takes (Issue #3783); rebuilding
-    /// Active Work here cost seconds per Board post.
+    /// A Work milestone shares the Workspace watcher's background preparation.
     pub(crate) fn apply_board_projection_refresh(
         &mut self,
         refreshed: BoardProjectionRefreshed,
@@ -806,9 +755,7 @@ impl AppRuntime {
             return Vec::new();
         }
         let context = context.as_ref().expect("current Board project context");
-        for notification in decision_notifications {
-            self.notify_board_decision(context, notification);
-        }
+        self.queue_board_decision_notifications(context, decision_notifications);
         events.retain(|event| match &event.event {
             BackendEvent::BoardEntries { id, .. } => {
                 self.project_key_for_window(id) == Some(&context.project_key)
@@ -816,36 +763,23 @@ impl AppRuntime {
             _ => false,
         });
         if let Some((project_root, projection)) = milestone {
-            events.extend(
-                self.apply_workspace_projection_title_sync_cache_only(&project_root, &projection),
-            );
+            self.queue_workspace_projection_patch(&project_root, Box::new(projection));
         }
         events
     }
 
-    /// Board notifications have internal authority to send only this fixed
-    /// pointer to a saved decision. They never grant an agent PM input rights
-    /// or turn the decision's untrusted body into a privileged prompt.
-    fn notify_board_decision(
+    /// Submit the history-sized notification batch off the GUI event loop.
+    fn queue_board_decision_notifications(
         &self,
         context: &super::ProjectContext,
-        notification: BoardDecisionNotification,
+        notifications: Vec<BoardDecisionNotification>,
     ) {
+        if notifications.is_empty() {
+            return;
+        }
         let root = context.project_root.clone();
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
-            let result = tokio::runtime::Builder::new_current_thread()
-                .enable_all().build().map_err(|error| error.to_string())
-                .and_then(|executor| executor.block_on(async {
-                    let client = gwt::project_runtime::client::ProjectRuntimeClient::from_current_project(
-                        &root, &gwt_core::paths::gwt_home(),
-                    ).await?;
-                    client.command(gwt::project_runtime::events::OwnerCommand::NotifyBoardDecision {
-                        entry_id: notification.entry_id, session_id: notification.session_id,
-                    }).await
-                }));
-            if let Err(error) = result {
-                tracing::warn!(%error, "project owner declined Board notification");
-            }
+            notify_board_decisions(&root, notifications);
         }) {
             tracing::warn!(%error, "Board notification worker unavailable");
         }
@@ -859,6 +793,46 @@ impl AppRuntime {
         let job = self.board_projection_refresh_job(project_root);
         let (refreshed, _) = run_board_projection_refresh(job, BoardScopedViews::new());
         self.apply_board_projection_refresh(refreshed)
+    }
+}
+
+/// The project owner validates the saved decision and its exact recipient
+/// before delivering this fixed pointer to the session.
+fn notify_board_decisions(root: &Path, notifications: Vec<BoardDecisionNotification>) {
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())
+        .and_then(|executor| {
+            executor.block_on(async {
+                let client =
+                    gwt::project_runtime::client::ProjectRuntimeClient::from_current_project(
+                        root,
+                        &gwt_core::paths::gwt_home(),
+                    )
+                    .await?;
+                // One client and a bounded number of concurrent commands keep
+                // the notification backlog out of the blocking worker pool.
+                futures_util::stream::iter(notifications)
+                    .for_each_concurrent(8, |notification| async {
+                        let result = client
+                            .command(
+                                gwt::project_runtime::events::OwnerCommand::NotifyBoardDecision {
+                                    entry_id: notification.entry_id,
+                                    session_id: notification.session_id,
+                                },
+                            )
+                            .await;
+                        if let Err(error) = result {
+                            tracing::warn!(%error, "project owner declined Board notification");
+                        }
+                    })
+                    .await;
+                Ok::<(), String>(())
+            })
+        });
+    if let Err(error) = result {
+        tracing::warn!(%error, "project owner declined Board notification");
     }
 }
 
@@ -896,8 +870,8 @@ pub(crate) struct BoardProjectionRefreshed {
 
 #[derive(Debug, Clone)]
 pub(crate) struct BoardDecisionNotification {
-    entry_id: String,
-    session_id: String,
+    pub(super) entry_id: String,
+    pub(super) session_id: String,
 }
 
 /// Scoped Board views of one project, by Board window, kept between refreshes
@@ -1035,7 +1009,6 @@ pub(crate) fn run_board_projection_refresh(
         if entries.is_empty() {
             continue;
         }
-        attach_board_body_html(&mut entries);
         refreshed.events.push(OutboundEvent::project(
             context.project_key.clone(),
             BackendEvent::BoardEntries {
@@ -1045,8 +1018,15 @@ pub(crate) fn run_board_projection_refresh(
             },
         ));
     }
-    if let (Some(root), Some(entry)) = (job.milestone_root, snapshot.board.entries.last()) {
-        match persist_workspace_board_milestone(&root, entry) {
+    if let (Some(root), Some(entry)) = (
+        job.milestone_root,
+        snapshot
+            .board
+            .entries
+            .last()
+            .filter(|entry| entry.origin_session_id.is_some()),
+    ) {
+        match persist_workspace_board_milestone(&root, entry, true) {
             Ok((projection, true)) => refreshed.milestone = Some((root, projection)),
             Ok((_, false)) => {}
             Err(error) => tracing::warn!(
@@ -1065,16 +1045,25 @@ pub(crate) fn run_board_projection_refresh(
 fn persist_workspace_board_milestone(
     project_root: &Path,
     entry: &coordination::BoardEntry,
+    from_refresh: bool,
 ) -> gwt_core::Result<(workspace_projection::WorkspaceProjection, bool)> {
     let projection = workspace_projection::load_or_default_workspace_projection(project_root)?;
-    let work_items = workspace_projection::load_or_synthesize_workspace_work_items(project_root)?;
-    let work_event_root = workspace_projection::resolve_workspace_work_event_from_board_entry(
+    // Read-only: share the Works this process holds instead of copying them.
+    let work_items =
+        workspace_projection::load_or_synthesize_shared_workspace_work_items(project_root)?;
+    let event = workspace_projection::resolve_workspace_work_event_from_board_entry(
         &projection,
         &work_items,
         entry,
-    )
-    .and_then(|event| event.execution_container?.worktree_path)
-    .unwrap_or_else(|| project_root.to_path_buf());
+    );
+    // Board refresh can replay an unchanged or unrelated post. With no
+    // candidate milestone there is no Work mutation to recover and commit.
+    if from_refresh && event.is_none() {
+        return Ok((projection, false));
+    }
+    let work_event_root = event
+        .and_then(|event| event.execution_container?.worktree_path)
+        .unwrap_or_else(|| project_root.to_path_buf());
     workspace_projection::transact_workspace_state_for_work_event_root_with_preflight(
         project_root,
         &work_event_root,
@@ -1112,33 +1101,33 @@ fn persist_workspace_board_milestone(
 }
 
 #[cfg(test)]
-mod body_html_tests {
+mod tests {
     use super::*;
 
     #[test]
-    fn board_body_html_memo_reuses_versions_and_invalidates_changed_bodies() {
-        let mut cache = BoardBodyHtmlCache::default();
-        let mut entry = coordination::BoardEntry::new(
+    fn board_refresh_without_a_work_candidate_skips_close_recovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let project = temp.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let close_ledger = gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&project)
+            .with_file_name("work-events-closed.jsonl");
+        std::fs::create_dir_all(close_ledger.parent().unwrap()).unwrap();
+        std::fs::write(&close_ledger, b"{}\n").unwrap();
+        let entry = coordination::BoardEntry::new(
             coordination::AuthorKind::Agent,
             "test",
             BoardEntryKind::Status,
-            "**old**",
+            "A post without an assigned Work",
             None,
             None,
             vec![],
             vec![],
-        );
-        let first = cache.html_for(&entry, gwt::board_remote::markdown::markdown_to_html);
-        assert_eq!(
-            cache.html_for(&entry, |_| panic!("unchanged body rendered again")),
-            first
-        );
-        entry.updated_at += time::Duration::seconds(1);
-        entry.body = "**new**".into();
-        let next = cache.html_for(&entry, gwt::board_remote::markdown::markdown_to_html);
-        assert!(next.contains("<strong>new</strong>"));
-        // The display cache is shared across providers: guard reused channel IDs.
-        entry.body = "other channel".into();
-        assert_eq!(cache.html_for(&entry, str::to_string), "other channel");
+        )
+        .with_origin_session_id("unassigned-session");
+
+        let (_, changed) = persist_workspace_board_milestone(&project, &entry, true).unwrap();
+        assert!(!changed);
+        assert!(persist_workspace_board_milestone(&project, &entry, false).is_err());
     }
 }

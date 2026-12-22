@@ -108,6 +108,8 @@ test("ordinary reconnect recovers Board and Logs reads without losing drafts or 
 });
 
 test("Board destination updates and runtime hook refresh preserve controls and fence unrelated events", async ({ page }, info) => {
+  // A cold project startup and its first Board read share this test budget.
+  test.setTimeout(120_000);
   const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
   test.skip(!base, "requires an isolated checkout server");
   const errors: string[] = [];
@@ -133,13 +135,18 @@ test("Board destination updates and runtime hook refresh preserve controls and f
       }`;
     await route.fulfill({ response, contentType: "text/javascript", body });
   });
-  await gotoLiveGwt(page, base!);
+  await gotoLiveGwt(page, base!, { enableTestBridge: true });
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("op:command", { detail: { id: "open-board" } })));
   const board = page.locator('.workspace-window[data-preset="board"]').last();
   await expect(board).toBeVisible();
-  await expect(board.locator(".board-status")).not.toContainText("Loading");
   const id = (await board.getAttribute("data-id"))!;
+  // Drain the initial server read before injecting controlled receipts.
+  await page.waitForFunction(id => (window as any).__gwtPlaywrightMessages.some(
+    ({ payload }: any) => payload.kind === "board_entries" && payload.id === id,
+  ), id);
+  await expect(board.locator(".board-status")).not.toContainText("Loading");
+  await board.locator(".board-textarea").fill("Unsent draft");
   // Controlled inbound frames exercise the app receiver, store and real Board.
   // Capture load requests so backend replies cannot race the loading assertions.
   const result = await page.evaluate(({ id, projectRoot }) => {
@@ -157,16 +164,17 @@ test("Board destination updates and runtime hook refresh preserve controls and f
     receive();
     const card = root.querySelector('[data-board-entry-id="hook-post"]');
     const input = root.querySelector(".board-textarea") as HTMLTextAreaElement;
-    input.focus(); input.value = "Unsent draft"; input.dispatchEvent(new Event("input")); input.setSelectionRange(2, 5);
+    input.focus(); input.setSelectionRange(2, 5);
     const hook = (event: any) => inject({ kind: "runtime_hook_event", event });
     const originalRaf = window.requestAnimationFrame;
     const originalCancel = window.cancelAnimationFrame;
     const frames = new Map<number, FrameRequestCallback>();
     let nextFrame = 0;
     const chip = root.querySelector("[data-action='board-destination']")!;
-    const originalReplace = chip.replaceChildren;
-    let renders = 0;
-    chip.replaceChildren = function (...nodes) { renders++; originalReplace.apply(this, nodes); };
+    const changes = new MutationObserver(() => {});
+    changes.observe(chip, { childList: true, subtree: true, characterData: true });
+    const renders = () => changes.takeRecords().filter(record =>
+      record.type === "characterData" || record.addedNodes.length > 0).length;
     try {
       const config = { kind: "project_board_config", project_root: projectRoot,
         provider: "slack", channel: "#shared-board", resolved_provider: "slack",
@@ -177,12 +185,12 @@ test("Board destination updates and runtime hook refresh preserve controls and f
       for (let index = 0; index < 50; index++) inject({ ...config, channel: `#shared-${index}`, resolved_channel: `#shared-${index}` });
       inject({ ...config, project_root: "", resolved_channel: "#invalid" });
       inject({ ...config, project_root: "/unrelated-project", resolved_channel: "#other" });
-      const batch = { before: renders, sameBefore: before === root.querySelector(".board-destination-text"), frames: frames.size, after: 0 };
+      const batch = { before: renders(), sameBefore: before === root.querySelector(".board-destination-text"), frames: frames.size, after: 0 };
       for (const callback of [...frames.values()]) callback(performance.now());
-      batch.after = renders;
+      batch.after = renders();
       window.requestAnimationFrame = originalRaf;
       window.cancelAnimationFrame = originalCancel;
-      chip.replaceChildren = originalReplace;
+      changes.disconnect();
       const destination = root.querySelector(".board-destination-text")!.textContent;
       hook(null); hook({ kind: "other" });
       hook({ kind: "coordination_event", project_root: "unrelated-project" });
@@ -215,7 +223,7 @@ test("Board destination updates and runtime hook refresh preserve controls and f
       WebSocket.prototype.send = originalSend;
       window.requestAnimationFrame = originalRaf;
       window.cancelAnimationFrame = originalCancel;
-      chip.replaceChildren = originalReplace;
+      changes.disconnect();
     }
   }, { id, projectRoot: process.env.GWT_PLAYWRIGHT_PROJECT_ROOT! });
   expect(result).toEqual({ frozen: true, historyFrozen: true, errorShown: true, recovered: true, destination: "Slack #shared-49 ⚠", batch: { before: 0, sameBefore: true, frames: 1, after: 1 },
@@ -258,7 +266,7 @@ test("Issue #5403 Board retains 1,000 entries across 10,000 rendered pushes and 
   const marker = JSON.parse(await readFile(join(checkHome, "issue-5403-isolated.json"), "utf8"));
   expect(new URL(base!).origin).toBe(new URL(marker.url).origin);
   const statePath = join(checkHome, ".gwt/projects", marker.repo_hash, "project-state");
-  expect(JSON.parse(await readFile(join(statePath, "pm.json"), "utf8")).settings.auto_start).toBe(false);
+  expect(JSON.parse(await readFile(join(checkHome, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
   expect(JSON.parse(await readFile(join(statePath, "issue-monitor.json"), "utf8")).enabled).toBe(false);
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));

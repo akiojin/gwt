@@ -183,7 +183,7 @@ def main():
                               GWT_PLAYWRIGHT_ISSUE_6997="1")
             runner = subprocess.Popen([
                 "bash", "scripts/run-visual-tests.sh", "issue-6997-preflight-live.spec.ts",
-                "--workers=1", "--retries=0", "--headed", *playwright_args,
+                "--workers=1", "--retries=0", *playwright_args,
             ], cwd=ROOT, env=runner_env)
             exit_code = runner.wait(timeout=300)
             if anchor.poll() is not None:
@@ -192,6 +192,9 @@ def main():
         stop(runner)
         stop(anchor)
         stop(gui)
+        # The home stays under target/ as evidence; its link must not (#8687).
+        if (home / ".gwt/runtime").is_symlink():
+            (home / ".gwt/runtime").unlink()
         (home / "shutdown.json").write_text(json.dumps({
             "owned_gui_stopped": gui is None or gui.poll() is not None,
             "owned_anchor_stopped": anchor is None or anchor.poll() is not None,

@@ -13,6 +13,7 @@ $deps = @('gwt-playwright-win-', 'gwt-playwright-') | ForEach-Object {
 } | Select-Object -First 1
 $realProfile = $env:USERPROFILE
 $checkHome = Join-Path $checkout ('target/issue-6235-home-' + [Guid]::NewGuid().ToString('N'))
+. (Join-Path $checkout 'scripts/lib/directory-link.ps1')
 $process = $null
 $keeper = $null
 $savedEnvironment = @{}
@@ -109,12 +110,16 @@ last_activity_at = "$timestamp"
     & node "$deps/node_modules/@playwright/test/cli.js" test --config crates/gwt/playwright/playwright.config.ts --workers=1 pm-chat-live.spec.ts --grep 'Issue #6235' @PlaywrightArguments
     if ($LASTEXITCODE -ne 0) { throw "Playwright failed with exit $LASTEXITCODE" }
 } finally {
-    if ($keeper) { $keeper.Dispose() }
-    if ($process -and !$process.HasExited) { $null = $process.WaitForExit(12000) }
-    if ($process -and !$process.HasExited) {
-        & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
-        $null = $process.WaitForExit(5000)
-        if (!$process.HasExited) { throw "Owned checkout PID $($process.Id) survived cleanup." }
+    try {
+        if ($keeper) { $keeper.Dispose() }
+        if ($process -and !$process.HasExited) { $null = $process.WaitForExit(12000) }
+        if ($process -and !$process.HasExited) {
+            & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
+            $null = $process.WaitForExit(5000)
+            if (!$process.HasExited) { throw "Owned checkout PID $($process.Id) survived cleanup." }
+        }
+        foreach ($key in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key]) }
+    } finally {
+        Remove-DirectoryLink "$checkHome/.gwt/runtime"
     }
-    foreach ($key in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key]) }
 }

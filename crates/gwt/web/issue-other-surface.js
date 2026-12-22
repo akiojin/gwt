@@ -882,13 +882,13 @@ export function createIssueOtherSurface({
           "div",
           "workspace-overview-agent-name",
           agent.agent_name || agent.title_summary || agent.current_focus || agent.branch
-            || agent.display_name || agent.agent_id || "Agent",
+            || agent.display_name || "Agent",
         ),
       );
       const meta = createNode("div", "workspace-overview-agent-meta");
-      appendMetaText(meta, agent.display_name || agent.agent_id);
+      appendMetaText(meta, agent.display_name);
       appendMetaText(meta, "No Workspace selected");
-      appendMetaText(meta, agentStatusLabel?.(agent.status_category));
+      if (agent.status_category) appendMetaText(meta, agentStatusLabel?.(agent.status_category));
       appendMetaText(meta, agent.branch);
       row.appendChild(meta);
       list.appendChild(row);
@@ -1247,7 +1247,6 @@ export function createIssueOtherSurface({
           work.work_summary
             || work.title
             || firstAgent.display_name
-            || firstAgent.agent_id
             || "Work",
         ),
       );
@@ -1273,7 +1272,7 @@ export function createIssueOtherSurface({
       for (const agent of displayedAgents) {
         if (agent.agent_name) {
           group.appendChild(createNode("div", "workspace-detail-work-heading",
-            `${agent.agent_name} (${agent.display_name || agent.agent_id || "Agent"})`));
+            `${agent.agent_name} (${agent.display_name || "Agent"})`));
         }
         const sessions = Array.isArray(agent.sessions) ? agent.sessions : [];
         if (sessions.length === 0) continue;
@@ -1456,7 +1455,7 @@ export function createIssueOtherSurface({
     // Legacy payloads carried launch/session summaries directly in `agents`.
     // Preserve Resume/display compatibility without inventing close targets.
     return (Array.isArray(workspace?.agents) ? workspace.agents : []).map((agent) => ({
-      title: agent.display_name || agent.agent_id || "Work",
+      title: agent.display_name || "Work",
       lifecycle_state: workspace?.lifecycle_state || "active",
       agents: [agent],
       manual_close_allowed: false,

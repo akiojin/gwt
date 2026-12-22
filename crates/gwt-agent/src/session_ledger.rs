@@ -29,7 +29,14 @@ pub struct SessionLedgerCache {
     pub parse_count: u64,
 }
 
-static CACHES: OnceLock<Mutex<HashMap<PathBuf, SessionLedgerCache>>> = OnceLock::new();
+type SharedLedger = Arc<Mutex<SessionLedgerCache>>;
+
+static CACHES: OnceLock<Mutex<HashMap<PathBuf, SharedLedger>>> = OnceLock::new();
+
+#[cfg(test)]
+thread_local! {
+    static DIRECTORY_CACHE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(all(test, windows))]
 thread_local! {
@@ -198,10 +205,15 @@ fn candidate_path_metadata(path: &Path) -> std::io::Result<std::fs::Metadata> {
     std::fs::symlink_metadata(path)
 }
 
+fn is_candidate_path(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "toml")
+        && path
+            .file_name()
+            .is_some_and(|name| !name.to_string_lossy().starts_with('.'))
+}
+
 fn candidate_metadata(entry: Option<&std::fs::DirEntry>, path: &Path) -> Option<(SystemTime, u64)> {
-    if path.extension().and_then(|ext| ext.to_str()) != Some("toml")
-        || path.file_name()?.to_string_lossy().starts_with('.')
-    {
+    if !is_candidate_path(path) {
         return None;
     }
     #[cfg(windows)]
@@ -235,38 +247,57 @@ pub fn load_session_candidate(sessions_dir: &Path, session_id: &str) -> Option<c
     crate::validate_session_id_path_component(session_id).ok()?;
     let path = sessions_dir.join(format!("{session_id}.toml"));
     let (mtime, size) = candidate_metadata(None, &path)?;
-    if with_shared_cache(sessions_dir, |cache| {
-        cache.is_cached_failure(&path, mtime, size)
-    })
-    .0
-    {
+    let (ledger, _, _) = directory_cache(sessions_dir);
+    if with_ledger(&ledger, |cache| cache.is_cached_failure(&path, mtime, size)).0 {
         return None;
     }
     // Preserve startup's bounded parallel parsing: the fresh read is outside
     // the shared guard; only the negative check and result commit are locked.
     let parsed = SessionLedgerCache::parse_entry(&path, true);
-    with_shared_cache(sessions_dir, |cache| {
+    with_ledger(&ledger, |cache| {
         cache.commit_entry(&path, mtime, size, parsed, true)
     })
     .0
     .map(Arc::unwrap_or_clone)
 }
 
-// File reads, parsing, and normalization happen outside the shared guard.
-// Guard durations include only cache lookup/commit/pruning.
-fn with_shared_cache<T>(
-    sessions_dir: &Path,
-    load: impl FnOnce(&mut SessionLedgerCache) -> T,
-) -> (T, Duration, Duration, u64) {
+// Resolve once per sweep. Never hold the directory registry while locking
+// a ledger, or either lock while reading files and parsing Sessions.
+fn directory_cache(sessions_dir: &Path) -> (SharedLedger, Duration, Duration) {
     let started = Instant::now();
+    #[cfg(test)]
+    DIRECTORY_CACHE_LOOKUPS.with(|count| count.set(count.get() + 1));
     let mut caches = CACHES
         .get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let locked = Instant::now();
-    let cache = caches.entry(sessions_dir.to_path_buf()).or_default();
+    let ledger = caches
+        .entry(sessions_dir.to_path_buf())
+        .or_default()
+        .clone();
+    (ledger, locked.elapsed(), locked.duration_since(started))
+}
+
+#[cfg(test)]
+fn with_shared_cache<T>(
+    sessions_dir: &Path,
+    load: impl FnOnce(&mut SessionLedgerCache) -> T,
+) -> (T, Duration, Duration, u64) {
+    with_ledger(&directory_cache(sessions_dir).0, load)
+}
+
+fn with_ledger<T>(
+    ledger: &SharedLedger,
+    load: impl FnOnce(&mut SessionLedgerCache) -> T,
+) -> (T, Duration, Duration, u64) {
+    let started = Instant::now();
+    let mut cache = ledger
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let locked = Instant::now();
     let previous_parse_count = cache.parse_count;
-    let result = load(cache);
+    let result = load(&mut cache);
     let parse_attempts = cache.parse_count - previous_parse_count;
     (
         result,
@@ -283,30 +314,177 @@ pub fn load_sessions(sessions_dir: &Path) -> std::io::Result<Vec<crate::Session>
         .map(|sessions| sessions.into_iter().map(Arc::unwrap_or_clone).collect())
 }
 
+/// A single consumer pair separated by other work (e.g. usage account I/O).
+/// Never keep the cache lock across that work or reuse a partial directory read.
+pub struct SessionLedgerRead {
+    directory: PathBuf,
+    sessions: Vec<Arc<crate::Session>>,
+    watch: Option<DirectoryWatch>,
+    files: Vec<(PathBuf, SystemTime, u64)>,
+}
+
+// Directory timestamps alone can miss additions on the same clock tick.
+// Register before read_dir. Keep the descriptor open until the second
+// consumer and use a nonblocking check, with no background thread.
+#[cfg(target_os = "macos")]
+struct DirectoryWatch {
+    directory: std::fs::File,
+    queue: nix::sys::event::Kqueue,
+    event: nix::sys::event::KEvent,
+}
+
+#[cfg(target_os = "macos")]
+impl DirectoryWatch {
+    fn start(path: &Path) -> Option<Self> {
+        use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
+        use std::os::fd::AsRawFd;
+        let directory = std::fs::File::open(path).ok()?;
+        let queue = Kqueue::new().ok()?;
+        let event = KEvent::new(
+            directory.as_raw_fd() as usize,
+            EventFilter::EVFILT_VNODE,
+            EvFlags::EV_ADD,
+            FilterFlag::NOTE_WRITE
+                | FilterFlag::NOTE_DELETE
+                | FilterFlag::NOTE_RENAME
+                | FilterFlag::NOTE_REVOKE
+                | FilterFlag::NOTE_LINK
+                | FilterFlag::NOTE_ATTRIB,
+            0,
+            0,
+        );
+        queue.kevent(&[event], &mut [], None).ok()?;
+        Some(Self {
+            directory,
+            queue,
+            event,
+        })
+    }
+
+    fn unchanged(&self, path: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(original), Ok(current)) = (self.directory.metadata(), std::fs::metadata(path))
+        else {
+            return false;
+        };
+        let mut events = [self.event];
+        original.dev() == current.dev()
+            && original.ino() == current.ino()
+            && matches!(
+                self.queue.kevent(
+                    &[],
+                    &mut events,
+                    Some(libc::timespec {
+                        tv_sec: 0,
+                        tv_nsec: 0
+                    })
+                ),
+                Ok(0)
+            )
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+struct DirectoryWatch;
+
+#[cfg(not(target_os = "macos"))]
+impl DirectoryWatch {
+    fn start(_: &Path) -> Option<Self> {
+        None
+    }
+    fn unchanged(&self, _: &Path) -> bool {
+        false
+    }
+}
+
+impl SessionLedgerRead {
+    pub fn load(directory: &Path) -> std::io::Result<Self> {
+        let mut watch = DirectoryWatch::start(directory);
+        let mut files = Vec::new();
+        let sessions = sweep_shared(directory, |entry| {
+            if let Some((path, modified, size)) = entry {
+                if watch.is_some() {
+                    files.push((path.to_owned(), modified, size));
+                }
+            } else {
+                watch = None;
+            }
+        })?;
+        Ok(Self {
+            directory: directory.to_owned(),
+            sessions,
+            watch,
+            files,
+        })
+    }
+
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    pub fn sessions(&self) -> &[Arc<crate::Session>] {
+        &self.sessions
+    }
+
+    pub fn into_current(self) -> std::io::Result<Vec<Arc<crate::Session>>> {
+        // Directory changes cover membership, not in-place writes. Match
+        // the regular loader's no-follow, mtime and size contract as well.
+        if self
+            .watch
+            .as_ref()
+            .is_some_and(|watch| watch.unchanged(&self.directory))
+            && self.files.iter().all(|(path, modified, size)| {
+                candidate_metadata(None, path) == Some((*modified, *size))
+            })
+            && self
+                .watch
+                .as_ref()
+                .is_some_and(|watch| watch.unchanged(&self.directory))
+        {
+            return Ok(self.sessions);
+        }
+        load_sessions_shared(&self.directory)
+    }
+}
+
 /// Load immutable snapshots without cloning unchanged Session contents.
 /// Replacing a cache entry leaves earlier snapshots valid for their readers.
 pub fn load_sessions_shared(sessions_dir: &Path) -> std::io::Result<Vec<Arc<crate::Session>>> {
+    sweep_shared(sessions_dir, |_| {})
+}
+
+fn sweep_shared(
+    sessions_dir: &Path,
+    mut observe: impl FnMut(Option<(&Path, SystemTime, u64)>),
+) -> std::io::Result<Vec<Arc<crate::Session>>> {
     let started = Instant::now();
     let mut seen = HashSet::new();
-    let mut hold = Duration::ZERO;
-    let mut wait = Duration::ZERO;
+    let (ledger, mut hold, mut wait) = directory_cache(sessions_dir);
     let mut parse_attempts = 0;
     let result = std::fs::read_dir(sessions_dir).map(|dir| {
         let mut sessions = Vec::new();
-        for entry in dir.flatten() {
-            let path = entry.path();
-            let Some((mtime, size)) = candidate_metadata(Some(&entry), &path) else {
+        for entry in dir {
+            let Ok(entry) = entry else {
+                observe(None);
                 continue;
             };
+            let path = entry.path();
+            let Some((mtime, size)) = candidate_metadata(Some(&entry), &path) else {
+                if is_candidate_path(&path) {
+                    observe(None);
+                }
+                continue;
+            };
+            observe(Some((&path, mtime, size)));
             let (cached, held, waited, _) =
-                with_shared_cache(sessions_dir, |cache| cache.cached_entry(&path, mtime, size));
+                with_ledger(&ledger, |cache| cache.cached_entry(&path, mtime, size));
             hold += held;
             wait += waited;
             let session = if let Some(session) = cached {
                 session
             } else {
                 let parsed = SessionLedgerCache::parse_entry(&path, false);
-                let (session, held, waited, attempts) = with_shared_cache(sessions_dir, |cache| {
+                let (session, held, waited, attempts) = with_ledger(&ledger, |cache| {
                     cache.commit_entry(&path, mtime, size, parsed, false)
                 });
                 hold += held;
@@ -321,7 +499,7 @@ pub fn load_sessions_shared(sessions_dir: &Path) -> std::io::Result<Vec<Arc<crat
         }
         sessions
     });
-    let (_, held, waited, _) = with_shared_cache(sessions_dir, |cache| {
+    let (_, held, waited, _) = with_ledger(&ledger, |cache| {
         cache.entries.retain(|path, _| seen.contains(path));
     });
     hold += held;
@@ -373,6 +551,66 @@ mod tests {
     }
 
     #[test]
+    fn usage_read_rechecks_membership_and_in_place_changes_between_consumers() {
+        let tmp = tempdir().unwrap();
+        let dir = tmp.path();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir);
+        let mut first = write_session(dir, "first");
+        let file = dir.join(format!("{}.toml", first.id));
+        let read = SessionLedgerRead::load(dir).unwrap();
+        assert_eq!(read.sessions().len(), 1);
+        // Overwriting an existing file need not change the directory stamp.
+        first.agent_session_id = Some("new-conversation".into());
+        first.status = crate::AgentStatus::Stopped;
+        std::fs::write(&file, toml::to_string(&first).unwrap()).unwrap();
+        let rows = read.into_current().unwrap();
+        assert_eq!(rows[0].agent_session_id, first.agent_session_id);
+        assert_eq!(rows[0].status, crate::AgentStatus::Stopped);
+
+        let read = SessionLedgerRead::load(dir).unwrap();
+        let second = write_session(dir, "second");
+        assert_eq!(read.into_current().unwrap().len(), 2);
+        let read = SessionLedgerRead::load(dir).unwrap();
+        std::fs::remove_file(file).unwrap();
+        let rows = read.into_current().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, second.id);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn usage_read_detects_new_members_even_when_directory_times_match() {
+        let tmp = tempdir().unwrap();
+        let dir = tmp.path();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir);
+        write_session(dir, "first");
+        let read = SessionLedgerRead::load(dir).unwrap();
+        let directory = std::fs::File::open(dir).unwrap();
+        let before = directory.metadata().unwrap().modified().unwrap();
+        write_session(dir, "second");
+        // Simulate a directory clock that did not advance.
+        directory.set_modified(before).unwrap();
+        assert_eq!(read.into_current().unwrap().len(), 2);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn usage_read_reuses_the_unchanged_sweep() {
+        let tmp = tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path());
+        write_session(tmp.path(), "stable");
+        let read = SessionLedgerRead::load(tmp.path()).unwrap();
+        assert_eq!(read.sessions().len(), 1);
+        let allocation = read.sessions().as_ptr();
+        let rows = read.into_current().unwrap();
+        assert_eq!(
+            rows.as_ptr(),
+            allocation,
+            "second consumer repeated the sweep"
+        );
+    }
+
+    #[test]
     fn shared_snapshots_reuse_unchanged_sessions_and_preserve_prior_versions() {
         let tmp = tempdir().expect("tempdir");
         let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(tmp.path());
@@ -380,7 +618,13 @@ mod tests {
         let first = load_sessions_shared(tmp.path()).expect("first shared load");
         #[cfg(windows)]
         let before_metadata = CANDIDATE_PATH_METADATA_READS.with(std::cell::Cell::get);
+        let lookups = DIRECTORY_CACHE_LOOKUPS.with(std::cell::Cell::get);
         let second = load_sessions_shared(tmp.path()).expect("unchanged shared load");
+        assert_eq!(
+            DIRECTORY_CACHE_LOOKUPS.with(std::cell::Cell::get) - lookups,
+            1,
+            "resolve the directory cache once per sweep, including pruning"
+        );
         #[cfg(windows)]
         assert_eq!(
             CANDIDATE_PATH_METADATA_READS.with(std::cell::Cell::get) - before_metadata,

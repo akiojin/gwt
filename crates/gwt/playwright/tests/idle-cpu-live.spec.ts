@@ -59,7 +59,7 @@ const readyPeriodMs = 120000 / 11;
 const readyRequestsPerMinute = paneCount * 60_000 / readyPeriodMs;
 const intakeProjectionVersion = "source-context-v11-source-relative-event-containers";
 const idleReadinessTimeoutMs = 1_800_000;
-test.use({ viewport: { width: 1720, height: 1080 }, headless: false });
+test.use({ viewport: { width: 1720, height: 1080 } });
 
 test.describe("Issue #5658 idle GUI CPU", () => {
   test.skip(!base || !checkout || !targetPid || !process.env.GWT_PLAYWRIGHT_CHECK_HOME || !process.env.GWT_IDLE_PROJECT_STATE || process.platform !== "win32",
@@ -626,7 +626,7 @@ async function launchAgent(page: Page, theme: string, index: number, before: str
     };
     let roster = await rosterRequest({ kind: "read" });
     const available = () => roster.members.filter((member: any) =>
-      member.agent_id === agentId && member.enabled && !member.assignment).length;
+      member.agent_id === agentId && !member.assignment).length;
     for (let added = 0; available() < paneCount && added < paneCount; added += 1) {
       roster = await rosterRequest({ kind: "add", agent_id: agentId }, roster.revision);
     }

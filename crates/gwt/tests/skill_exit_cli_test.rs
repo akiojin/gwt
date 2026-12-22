@@ -9,7 +9,7 @@
 use gwt::cli::{dispatch, TestEnv};
 use gwt_agent::{AgentId, Session};
 use gwt_core::skill_state::{self, SkillState};
-use gwt_core::test_support::{env_lock, ScopedEnvVar, ScopedGwtHome};
+use gwt_core::test_support::{env_lock, ScopedEnvOverride, ScopedGwtHome};
 use tempfile::TempDir;
 
 fn argv(parts: &[&str]) -> Vec<String> {
@@ -34,11 +34,11 @@ fn canonical_discussions_path(dir: &TempDir) -> std::path::PathBuf {
 fn dispatch_json(env: &mut TestEnv, operation: &str, params: serde_json::Value) -> i32 {
     let standalone_build = operation.starts_with("build.");
     let _forward_url =
-        standalone_build.then(|| ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV));
+        standalone_build.then(|| ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV));
     let _forward_token =
-        standalone_build.then(|| ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV));
+        standalone_build.then(|| ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV));
     let _runtime_path =
-        standalone_build.then(|| ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV));
+        standalone_build.then(|| ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV));
     env.stdin = serde_json::json!({
         "schema_version": 1,
         "operation": operation,
@@ -56,7 +56,7 @@ fn managed_build_start_refusal_is_typed_and_does_not_create_state() {
     let (mut env, dir) = new_env();
     let _home = ScopedGwtHome::set(dir.path().join("home"));
     let session_id = "session-managed-build-refusal";
-    let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+    let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
     gwt::cli::execution_state::save(
         dir.path(),
         &gwt::cli::execution_state::ExecutionControlRecord {
@@ -293,7 +293,7 @@ fn build_lifecycle_start_phase_complete_sequences_correctly() {
     let _lock = env_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
     let (mut env, dir) = new_env();
     assert_eq!(
         dispatch_json(&mut env, "build.start", serde_json::json!({"spec": 1935})),
@@ -332,7 +332,7 @@ fn build_abort_records_reason_in_phase_field() {
     let _lock = env_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
     let (mut env, dir) = new_env();
     dispatch_json(&mut env, "build.start", serde_json::json!({"spec": 1935}));
     let code = dispatch_json(
@@ -506,7 +506,7 @@ fn build_complete_prefers_assigned_branch_work_over_legacy_session_work() {
     let work_event_root = dir.path().join("work-event-root");
     let project_state_root = dir.path().join("project-state-root");
     std::fs::create_dir_all(&work_event_root).unwrap();
-    let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+    let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
     seed_session_work(&work_event_root, session_id);
     seed_assigned_branch_work(&work_event_root, &project_state_root, session_id, work_id);
 
@@ -555,7 +555,7 @@ fn build_abort_prefers_assigned_branch_work_over_legacy_session_work() {
     let work_event_root = dir.path().join("work-event-root");
     let project_state_root = dir.path().join("project-state-root");
     std::fs::create_dir_all(&work_event_root).unwrap();
-    let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+    let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
     seed_session_work(&work_event_root, session_id);
     seed_assigned_branch_work(&work_event_root, &project_state_root, session_id, work_id);
 
@@ -601,7 +601,7 @@ fn build_complete_rejects_corrupt_project_state_without_closing_legacy_work() {
     let work_event_root = dir.path().join("work-event-root");
     let project_state_root = dir.path().join("project-state-root");
     std::fs::create_dir_all(&work_event_root).unwrap();
-    let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+    let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
     seed_session_work(&work_event_root, session_id);
     seed_assigned_branch_assignment(&work_event_root, &project_state_root, session_id, work_id);
     dispatch_json(&mut env, "build.start", serde_json::json!({"spec": 2359}));
@@ -648,7 +648,7 @@ fn build_complete_rejects_corrupt_session_without_closing_legacy_work() {
     let work_event_root = dir.path().join("work-event-root");
     let project_state_root = dir.path().join("project-state-root");
     std::fs::create_dir_all(&work_event_root).unwrap();
-    let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+    let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
     seed_session_work(&work_event_root, session_id);
     seed_assigned_branch_assignment(&work_event_root, &project_state_root, session_id, work_id);
     dispatch_json(&mut env, "build.start", serde_json::json!({"spec": 2359}));
@@ -685,7 +685,7 @@ fn build_complete_does_not_fall_back_when_assigned_work_is_missing() {
     let session_id = "session-assigned-work-missing";
     let work_event_root = dir.path().join("work-event-root");
     std::fs::create_dir_all(&work_event_root).unwrap();
-    let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+    let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
     seed_session_work(&work_event_root, session_id);
     seed_assigned_branch_assignment(
         &work_event_root,
@@ -736,7 +736,7 @@ fn build_complete_treats_latest_duplicate_unassigned_row_as_authoritative() {
     let work_event_root = dir.path().join("work-event-root");
     let project_state_root = dir.path().join("project-state-root");
     std::fs::create_dir_all(&work_event_root).unwrap();
-    let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+    let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
     seed_session_work(&work_event_root, session_id);
     seed_assigned_branch_assignment(
         &work_event_root,
@@ -794,7 +794,7 @@ fn build_complete_does_not_fall_back_when_assigned_work_is_terminal() {
     let work_event_root = dir.path().join("work-event-root");
     let project_state_root = dir.path().join("project-state-root");
     std::fs::create_dir_all(&work_event_root).unwrap();
-    let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+    let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
     seed_session_work(&work_event_root, session_id);
     seed_assigned_branch_work(&work_event_root, &project_state_root, session_id, work_id);
     gwt_core::workspace_projection::emit_workspace_done_event_if_absent(
@@ -837,7 +837,7 @@ fn build_complete_rejects_assigned_discarded_work_and_keeps_build_active() {
     let work_event_root = dir.path().join("work-event-root");
     let project_state_root = dir.path().join("project-state-root");
     std::fs::create_dir_all(&work_event_root).unwrap();
-    let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+    let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
     seed_assigned_branch_work(&work_event_root, &project_state_root, session_id, work_id);
     gwt_core::workspace_projection::emit_workspace_discard_event_if_absent(
         &project_state_root,
@@ -901,7 +901,7 @@ fn build_abort_rejects_assigned_done_work_and_keeps_build_active() {
     let work_event_root = dir.path().join("work-event-root");
     let project_state_root = dir.path().join("project-state-root");
     std::fs::create_dir_all(&work_event_root).unwrap();
-    let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+    let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
     seed_assigned_branch_work(&work_event_root, &project_state_root, session_id, work_id);
     gwt_core::workspace_projection::emit_workspace_done_event_if_absent(
         &project_state_root,
@@ -965,7 +965,7 @@ fn build_complete_rejects_ambiguous_legacy_work_and_keeps_build_active() {
     let work_event_root = dir.path().join("work-event-root");
     let project_state_root = dir.path().join("project-state-root");
     std::fs::create_dir_all(&work_event_root).unwrap();
-    let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+    let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
     seed_ambiguous_legacy_assigned_work(&work_event_root, &project_state_root, session_id, work_id);
 
     dispatch_json(&mut env, "build.start", serde_json::json!({"spec": 2359}));
@@ -1029,7 +1029,7 @@ fn build_abort_rejects_ambiguous_legacy_work_and_keeps_build_active() {
     let work_event_root = dir.path().join("work-event-root");
     let project_state_root = dir.path().join("project-state-root");
     std::fs::create_dir_all(&work_event_root).unwrap();
-    let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+    let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
     seed_ambiguous_legacy_assigned_work(&work_event_root, &project_state_root, session_id, work_id);
 
     dispatch_json(&mut env, "build.start", serde_json::json!({"spec": 2359}));
@@ -1088,7 +1088,7 @@ fn build_complete_marks_current_session_work_done_idempotently() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut env, dir) = new_env();
     let _home = ScopedGwtHome::set(dir.path().join("home"));
-    let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-build-done");
+    let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "session-build-done");
     seed_session_work(dir.path(), "session-build-done");
 
     dispatch_json(&mut env, "build.start", serde_json::json!({"spec": 2359}));
@@ -1139,7 +1139,7 @@ fn build_complete_retry_with_inactive_state_does_not_close_later_work() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut env, dir) = new_env();
     let _home = ScopedGwtHome::set(dir.path().join("home"));
-    let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-stale-retry");
+    let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "session-stale-retry");
 
     dispatch_json(&mut env, "build.start", serde_json::json!({"spec": 2359}));
     assert_eq!(
@@ -1186,12 +1186,12 @@ fn build_complete_from_another_session_does_not_close_current_work() {
 
     {
         let _owner_session =
-            ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-build-owner");
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "session-build-owner");
         dispatch_json(&mut env, "build.start", serde_json::json!({"spec": 2359}));
     }
     {
         let _current_session =
-            ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-build-observer");
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "session-build-observer");
         seed_session_work(dir.path(), "session-build-observer");
         assert_eq!(
             dispatch_json(
@@ -1233,7 +1233,7 @@ fn build_abort_discards_only_current_session_work() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut env, dir) = new_env();
     let _home = ScopedGwtHome::set(dir.path().join("home"));
-    let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-build-abort");
+    let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "session-build-abort");
     seed_session_work(dir.path(), "session-build-abort");
     seed_session_work(dir.path(), "session-other");
 
@@ -1271,7 +1271,7 @@ fn build_complete_without_registered_work_is_successful_noop() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut env, dir) = new_env();
     let _home = ScopedGwtHome::set(dir.path().join("home"));
-    let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "standalone-session");
+    let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "standalone-session");
 
     dispatch_json(&mut env, "build.start", serde_json::json!({"spec": 2359}));
     assert_eq!(
@@ -1317,7 +1317,7 @@ fn build_phase_with_mismatched_spec_is_rejected() {
     let _lock = env_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
     let (mut env, _dir) = new_env();
     dispatch_json(&mut env, "build.start", serde_json::json!({"spec": 1935}));
     let code = dispatch_json(
@@ -1338,7 +1338,7 @@ fn build_abort_with_mismatched_spec_is_rejected() {
     let _lock = env_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
     let (mut env, dir) = new_env();
     dispatch_json(&mut env, "build.start", serde_json::json!({"spec": 1935}));
     let code = dispatch_json(

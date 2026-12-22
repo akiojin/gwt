@@ -75,36 +75,6 @@ test("Project hub catalog receiver commits shared state and rejects bypass rende
   }
 });
 
-test("Recovery Center Board receiver commits shared state and rejects bypass rendering", () => {
-  const file = 'crates/gwt/web/app.js';
-  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  const findings = source => scanModule(source, file).filter(finding =>
-    finding.root === 'receive' && finding.context === '/recovery_center_board_entry');
-  assert.deepEqual(findings(app), []);
-  for (const bypass of ['document.body.textContent = event.error;',
-    'recoveryCenterController?.handleBoardEntry(event);']) {
-    const mutated = app.replace('case "recovery_center_board_entry":',
-      `case "recovery_center_board_entry": ${bypass}`);
-    assert.notEqual(mutated, app);
-    assert.ok(findings(mutated).length > 0);
-  }
-});
-
-test("Recovery Center state receiver commits shared state and rejects bypass rendering", () => {
-  const file = 'crates/gwt/web/app.js';
-  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  const findings = source => scanModule(source, file).filter(finding =>
-    finding.root === 'receive' && finding.context === '/recovery_center_state');
-  assert.deepEqual(findings(app), []);
-  for (const bypass of ['document.body.textContent = event.status;',
-    'recoveryCenterController?.handleState(event);']) {
-    const mutated = app.replace('case "recovery_center_state":',
-      `case "recovery_center_state": ${bypass}`);
-    assert.notEqual(mutated, app);
-    assert.ok(findings(mutated).length > 0);
-  }
-});
-
 test("Launch wizard state receiver commits shared state and rejects bypass rendering", () => {
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   const surfaceFile = 'crates/gwt/web/launch-wizard-surface.js';
@@ -210,21 +180,6 @@ test("Continue work outcome receiver commits shared state and rejects bypass ren
     const mutated = app.replace('case "continue_work_outcome":', `case "continue_work_outcome": ${bypass}`);
     assert.notEqual(mutated, app);
     assert.ok(findings(mutated).length > 0);
-  }
-});
-
-test("Work Projection Prune receivers commit shared state and reject bypass alerts", () => {
-  const file = 'crates/gwt/web/app.js';
-  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  const findings = source => scanModule(source, file).filter(finding =>
-    finding.root === 'receive' && /^\/workspace_projection_prune_(result|error)$/.test(finding.context));
-  assert.deepEqual(findings(app), []);
-  for (const kind of ['workspace_projection_prune_result', 'workspace_projection_prune_error']) {
-    for (const bypass of ['window.alert(event.message);', 'renderWorkspaceProjectionPruneFeedback(event);']) {
-      const mutated = app.replace(`case "${kind}":`, `case "${kind}": ${bypass}`);
-      assert.notEqual(mutated, app);
-      assert.ok(findings(mutated).length > 0);
-    }
   }
 });
 
@@ -392,15 +347,15 @@ test("Update availability and auto-apply receivers commit shared state and rejec
   }
 });
 
-test("Update staged-ready receivers commit shared state and reject bypass rendering", () => {
+test("Update download receivers commit shared state and reject bypass rendering", () => {
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   const update = readFileSync(new URL('../update-cta.js', import.meta.url), 'utf8');
   const findings = source => scanModule(source, 'crates/gwt/web/app.js', {
     modules: new Map([['crates/gwt/web/update-cta.js', update]]),
   }).filter(finding => finding.root === 'receive'
-    && ['/update_ready', '/update_apply_pending_persisted'].includes(finding.context));
+    && ['/update_ready', '/update_download_status', '/update_apply_pending_persisted'].includes(finding.context));
   assert.deepEqual(findings(app), []);
-  for (const kind of ['update_ready', 'update_apply_pending_persisted']) {
+  for (const kind of ['update_ready', 'update_download_status', 'update_apply_pending_persisted']) {
     const bypass = app.replace(`case "${kind}":`,
       `case "${kind}": document.body.textContent = event.version;`);
     assert.notEqual(bypass, app);
@@ -852,7 +807,7 @@ test("Release notes receivers resolve only shared model updates", () => {
   for (const name of ['handlePayload', 'handleError']) {
     assert.deepEqual(scanModule(surface, surfaceFile, { rootName: name }), []);
     const bypass = surface.replace(name === 'handlePayload' ? 'function handlePayload(payload) {' : 'function handleError(message, id = null) {',
-        `function ${name}(${name === 'handlePayload' ? 'payload' : 'message'}) { renderSidebar(model.read());`);
+        `function ${name}(${name === 'handlePayload' ? 'payload' : 'message'}) { document.createElement("aside");`);
     assert.notEqual(bypass, surface);
     assert.ok(scanModule(bypass, surfaceFile, { rootName: name }).some(finding => finding.kind.startsWith('dom-')));
   }
@@ -1057,7 +1012,7 @@ test("Profile disposal cancels pending saves and remounts without closed-window 
   assert.equal(remounted.querySelector('.profile-field input'), null);
   surface.applyProfileReceiveEvent({ kind: 'profile_snapshot', id: 'profile', snapshot });
   assert.equal(remounted.querySelector('.profile-field input').value, 'default');
-  assert.match(remounted.querySelector('.profile-status').textContent, /^Active /);
+  assert.match(remounted.querySelector('.profile-status').textContent, /^Device default:/);
   surface.disposeProfileWindow('profile');
 });
 
@@ -1220,20 +1175,20 @@ test("Knowledge phase completions commit shared state and reject direct renderin
   const appFile = 'crates/gwt/web/app.js';
   const source = readFileSync(new URL('../knowledge-kanban-surface.js', import.meta.url), 'utf8');
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  const phases = findings => findings.filter(finding =>
-    finding.context.split('/').at(-1).split('|').includes('knowledge_bridge_phase_updated'));
-  const local = text => phases(scanModule(text, file, { rootName: 'applyKnowledgeReceiveEvent' }));
-  const delegated = (text, surface = source) => phases(scanModule(text, appFile,
+  const entries = findings => findings.filter(finding =>
+    finding.context.split('/').at(-1).split('|').includes('knowledge_entries'));
+  const local = text => entries(scanModule(text, file, { rootName: 'applyKnowledgeReceiveEvent' }));
+  const delegated = (text, surface = source) => entries(scanModule(text, appFile,
     { modules: new Map([[file, surface]]) }));
   assert.deepEqual(local(source), []);
   assert.deepEqual(delegated(app), []);
-  const bypass = source.replace('case "knowledge_bridge_phase_updated": {',
-    'case "knowledge_bridge_phase_updated": { renderKnowledgeBridge(event.id);');
+  const bypass = source.replace('case "knowledge_entries": {',
+    'case "knowledge_entries": { renderKnowledgeBridge(event.id);');
   assert.notEqual(bypass, source);
   assert.ok(local(bypass).length > 0);
   assert.ok(delegated(app, bypass).length > 0);
-  const appBypass = app.replace('case "knowledge_bridge_phase_updated":',
-    'case "knowledge_bridge_phase_updated": document.body.textContent = event.kind;');
+  const appBypass = app.replace('case "knowledge_entries":',
+    'case "knowledge_entries": document.body.textContent = event.kind;');
   assert.notEqual(appBypass, app);
   assert.ok(delegated(appBypass).some(finding => finding.kind.startsWith('dom-')));
 });
@@ -1336,7 +1291,7 @@ test("Close Project receiver commits shared data and rejects direct rendering", 
   const source = readFileSync(new URL('../close-project-confirm-modal.js', import.meta.url), 'utf8');
   assert.deepEqual(scanModule(source, file), []);
   const bypass = source.replace("if (event.kind === 'project_closed') {",
-    "if (event.kind === 'project_closed') { hide();");
+    "if (event.kind === 'project_closed') { doc.body.textContent = event.project_key;");
   assert.notEqual(bypass, source);
   assert.ok(scanModule(bypass, file).some(finding => finding.kind.startsWith('dom-')));
   for (const entry of ['app.js', 'hub-app.js']) {
@@ -1596,5 +1551,5 @@ test("checkout satisfies the React migration contract", () => {
   const state = assertMigrationContract();
   assert.equal(state.renderingModules.includes("crates/gwt/web/workspace-state-notice.js"), false,
     "the migrated notice only builds a model and mounts its island");
-  assert.ok(state.renderingModules.includes("crates/gwt/web/toast-host.js"));
+  assert.equal(state.renderingModules.includes("crates/gwt/web/toast-host.js"), false);
 });

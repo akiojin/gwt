@@ -447,6 +447,34 @@ pub fn prepare_fresh_execution_launch_session_start(
     {
         return Err("the Prepared Host capability could not be promoted".to_string());
     }
+    let saved_switch_work = if let Some(feedback) =
+        pending.launch_feedback_context.as_ref().filter(|feedback| {
+            feedback.issue_monitor_launch_binding_issue_number() == Some(pending.owner.number)
+                && feedback.issue_monitor_delivery_id.is_some()
+        }) {
+        let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+            &pending.project_root,
+        ))
+        .map_err(|error| error.to_string())?;
+        prefs
+            .saved_switch_resume(pending.owner.number)
+            .map(|intent| {
+                if intent.stage != gwt::issue_monitor::AgentSwitchStage::Resuming
+                    || intent.resume_delivery_id != feedback.issue_monitor_delivery_id
+                    || intent.resume_delivery_id.is_none()
+                {
+                    return Err("Saved Work resume delivery changed before readiness");
+                }
+                intent
+                    .checkpoint
+                    .as_ref()
+                    .map(|checkpoint| checkpoint.work_id.clone())
+                    .ok_or("Saved Work resume checkpoint is unavailable")
+            })
+            .transpose()?
+    } else {
+        None
+    };
 
     #[cfg(any(test, feature = "test-gh-guard"))]
     super::agent_frontend::run_owner_fresh_work_commit_test_hook(
@@ -500,6 +528,25 @@ pub fn prepare_fresh_execution_launch_session_start(
                         &pending.operation_id,
                         |projection, work_items, _| {
                             let now = gwt_core::timestamp::UtcTimestamp::now();
+                            if let Some(expected) = saved_switch_work.as_deref() {
+                                let owner = super::workspace::workspace_owner_label(pending.owner);
+                                let current = gwt_core::workspace_projection::current_work_id_for_launch(
+                                    work_items,
+                                    &pending.project_root,
+                                    Some(&active_session.branch_name),
+                                    Some(&active_session.worktree_path),
+                                    Some(&owner),
+                                )?;
+                                if current.as_deref() != Some(expected) || !work_items.work_items.iter().any(|work| {
+                                    work.id == expected
+                                        && !work.discarded
+                                        && work.status_category == gwt_core::workspace_projection::WorkspaceStatusCategory::Idle
+                                }) {
+                                    return Err(gwt_core::error::GwtError::Other(
+                                        "Saved Work changed before continue readiness".into(),
+                                    ));
+                                }
+                            }
                             let events = apply_workspace_launch_for_current_work(
                                 &pending.project_root,
                                 projection,
@@ -1498,48 +1545,30 @@ pub fn projection_only_continue_container(
     item: &gwt_core::workspace_projection::WorkItem,
     project_root: &Path,
 ) -> Result<(PathBuf, String), ContinueWorkFailure> {
+    let unavailable = || {
+        ContinueWorkFailure::failed(
+            "worktree_unavailable",
+            "This Work cannot be continued because its worktree is unavailable.",
+            false,
+        )
+    };
     let mut selected_path: Option<PathBuf> = None;
     let mut selected_branch: Option<String> = None;
+    let mut has_unavailable_path = false;
+    let mut has_local_branch_path = false;
     for container in item
         .events
         .iter()
         .filter_map(|event| event.execution_container.as_ref())
         .chain(item.execution_containers.iter())
     {
-        if let Some(path) = container.worktree_path.as_deref() {
-            let canonical = dunce::canonicalize(path).map_err(|_| {
-                ContinueWorkFailure::failed(
-                    "worktree_unavailable",
-                    "This Work cannot be continued because its worktree is unavailable.",
-                    false,
-                )
-            })?;
-            if selected_path
-                .as_deref()
-                .is_some_and(|selected| !path_matches(selected, &canonical))
-            {
-                return Err(ContinueWorkFailure::failed(
-                    "execution_container_ambiguous",
-                    "The Work has multiple execution containers and cannot be continued safely.",
-                    false,
-                ));
-            }
-            if !worktree_matches_project_state(&canonical, project_root) {
-                return Err(ContinueWorkFailure::failed(
-                    "execution_container_foreign",
-                    "The Work execution container does not belong to the active project.",
-                    false,
-                ));
-            }
-            selected_path.get_or_insert(canonical);
-        }
-
         let branch = container
             .branch
             .as_deref()
             .map(str::trim)
             .filter(|branch| !branch.is_empty())
             .map(crate::launch_runtime::normalize_branch_name);
+        let has_branch = branch.is_some();
         if let Some(branch) = branch {
             if selected_branch
                 .as_deref()
@@ -1553,6 +1582,45 @@ pub fn projection_only_continue_container(
             }
             selected_branch.get_or_insert(branch);
         }
+
+        let Some(path) = container.worktree_path.as_deref() else {
+            continue;
+        };
+        // A relative marker or an absolute path from another host cannot
+        // supply a local path. Its branch still constrains the selection.
+        let canonical = match path.is_absolute().then(|| dunce::canonicalize(path)) {
+            Some(Ok(canonical)) => canonical,
+            Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(unavailable());
+            }
+            _ if has_branch => {
+                has_unavailable_path = true;
+                continue;
+            }
+            _ => return Err(unavailable()),
+        };
+        if selected_path
+            .as_deref()
+            .is_some_and(|selected| !path_matches(selected, &canonical))
+        {
+            return Err(ContinueWorkFailure::failed(
+                "execution_container_ambiguous",
+                "The Work has multiple execution containers and cannot be continued safely.",
+                false,
+            ));
+        }
+        if !worktree_matches_project_state(&canonical, project_root) {
+            return Err(ContinueWorkFailure::failed(
+                "execution_container_foreign",
+                "The Work execution container does not belong to the active project.",
+                false,
+            ));
+        }
+        selected_path.get_or_insert(canonical);
+        has_local_branch_path |= has_branch;
+    }
+    if has_unavailable_path && !has_local_branch_path {
+        return Err(unavailable());
     }
     let worktree_path = selected_path.ok_or_else(|| {
         ContinueWorkFailure::failed(
@@ -3942,8 +4010,9 @@ pub fn active_profile_grok_home_for_continuation(
     source_session: &gwt_agent::Session,
     launch_cwd: &Path,
 ) -> Option<PathBuf> {
-    let (effective_env, _) = gwt_agent::LaunchEnvironment::from_active_profile(
+    let (effective_env, _) = gwt_agent::LaunchEnvironment::for_project(
         profile_config_path,
+        launch_cwd,
         source_session.runtime_target,
     )
     .ok()?
@@ -4355,8 +4424,15 @@ pub fn provider_conversation_availability_with_grok_home(
     }
     let path = match session.agent_id {
         gwt_agent::AgentId::ClaudeCode => {
-            let Some(home) = gwt_core::usage::claude::claude_home() else {
-                return ProviderConversationAvailability::Unknown;
+            if !session
+                .execution_account
+                .as_ref()
+                .is_some_and(crate::account_homes::claude_conversation_owner_confirmed)
+            {
+                return ProviderConversationAvailability::Foreign;
+            }
+            let Some(home) = crate::account_homes::claude_session_home(session) else {
+                return ProviderConversationAvailability::Missing;
             };
             gwt_core::usage::claude::transcript_for_session(&home, conversation_id)
         }
@@ -4427,6 +4503,15 @@ pub fn configure_provider_continuation_with_grok_home(
         );
     if exact_resume_is_safe {
         return gwt::ContinueWorkOutcomeKind::ContinuedConversation;
+    }
+    // The Claude builder has already materialized the native arguments.
+    // Changing only the mode would still send the rejected ID to the CLI.
+    if config.agent_id == gwt_agent::AgentId::ClaudeCode {
+        if let Some(index) = config.args.windows(2).position(|pair| {
+            pair[0] == "--resume" && Some(pair[1].as_str()) == config.resume_session_id.as_deref()
+        }) {
+            config.args.drain(index..index + 2);
+        }
     }
     config.session_mode = gwt_agent::SessionMode::Normal;
     config.resume_session_id = None;
@@ -5182,4 +5267,44 @@ pub fn classify_nonlocal_active_owner_liveness_at(
     classify_nonlocal_active_owner_liveness_batch_at(sessions_dir, [session_id])
         .remove(session_id)
         .unwrap_or(ActiveOwnerLiveness::Unknown)
+}
+
+#[cfg(test)]
+mod portable_container_tests {
+    use super::*;
+    use gwt_core::workspace_projection::{
+        WorkEvent, WorkEventKind, WorkItemsProjection, WorkspaceExecutionContainerRef,
+    };
+
+    #[test]
+    fn projection_only_continue_uses_local_anchor_with_legacy_host_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = temp.path().join("local-checkout");
+        std::fs::create_dir(&local).unwrap();
+        let now = "2026-10-22T00:00:00Z".parse().unwrap();
+        let mut works = WorkItemsProjection::empty(now);
+        let mut legacy = WorkEvent::new(WorkEventKind::Start, "work-portable", now);
+        legacy.execution_container = Some(WorkspaceExecutionContainerRef {
+            branch: Some("work/issue-3788".to_string()),
+            worktree_path: Some(temp.path().join("other-host-checkout")),
+            pr_number: None,
+            pr_url: None,
+            pr_state: None,
+        });
+        let mut resolved = WorkEvent::new(WorkEventKind::Update, "work-portable", now);
+        resolved.execution_container = legacy.execution_container.clone();
+        resolved.execution_container.as_mut().unwrap().worktree_path = Some(local.clone());
+        works.apply_event(legacy);
+        assert_eq!(
+            projection_only_continue_container(&works.work_items[0], &local)
+                .unwrap_err()
+                .code,
+            "worktree_unavailable"
+        );
+        works.apply_event(resolved);
+        let (path, branch) =
+            projection_only_continue_container(&works.work_items[0], &local).unwrap();
+        assert_eq!(path, dunce::canonicalize(local).unwrap());
+        assert_eq!(branch, "work/issue-3788");
+    }
 }

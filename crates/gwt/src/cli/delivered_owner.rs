@@ -1169,7 +1169,7 @@ mod tests {
         )
         .unwrap();
         let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-1");
+            gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-1");
         let mut env = settlement_env(&fx, gwt_github::IssueState::Closed);
 
         assert_eq!(
@@ -1242,7 +1242,7 @@ mod tests {
         let before = fx.record_bytes();
         let obligations = crate::cli::action_obligation::load(fx.path()).unwrap();
         let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-1");
+            gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-1");
         let mut env = settlement_env(&fx, gwt_github::IssueState::Open);
         // A historical CLOSED cache entry cannot override today's server state.
         gwt_github::Cache::new(env.cache_root.clone())
@@ -1284,14 +1284,16 @@ mod tests {
         let before = fx.record_bytes();
         let obligations = crate::cli::action_obligation::load(fx.path()).unwrap();
         let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-1");
+            gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-1");
         let mut env = settlement_env(&fx, gwt_github::IssueState::Closed);
         write_file(fx.path(), "source.rs", "undelivered source");
         assert_ne!(settle_command(&mut env), 0);
         std::fs::remove_file(fx.path().join("source.rs")).unwrap();
         {
-            let _foreign =
-                gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-2");
+            let _foreign = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                "sess-2",
+            );
             assert_ne!(settle_command(&mut env), 0);
         }
         write_file(fx.path(), ".gwt/work/local.txt", "unpushed bookkeeping");

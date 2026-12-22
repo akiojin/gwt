@@ -13,6 +13,7 @@ use crate::repo_browser::{
     preferred_issue_launch_branch, spawn_branch_load_async, spawn_remote_start_work_branches_async,
 };
 use base64::Engine;
+use gwt::project_transport::PreparedActiveWorkKind;
 use gwt::{
     cleanup_selected_branches_with_progress, collapse_duplicate_session_tabs,
     list_branch_entries_with_active_sessions, load_knowledge_bridge, load_restored_workspace_state,
@@ -354,6 +355,14 @@ fn admit_update_download(
         return (false, Vec::new());
     }
     if app.update_download_in_flight.is_some() {
+        if app
+            .update_download_cancel
+            .as_ref()
+            .is_some_and(|cancel| *cancel.borrow())
+        {
+            app.update_download_retry = Some((state.clone(), client_id.to_string()));
+            return (false, Vec::new());
+        }
         let same_version = matches!(
             (app.pending_update.as_ref(), state),
             (Some(gwt_core::update::UpdateState::Available { latest: active, .. }),
@@ -382,10 +391,90 @@ fn admit_update_download(
     )
 }
 
+fn start_update_download(
+    app: &mut AppRuntime,
+    state: gwt_core::update::UpdateState,
+    client_id: ClientId,
+) -> Vec<OutboundEvent> {
+    let (admitted, mut events) = admit_update_download(app, &state, &client_id);
+    if !admitted {
+        return events;
+    }
+    let (cancel, cancelled) = tokio::sync::watch::channel(false);
+    app.update_download_cancel = Some(cancel);
+    let apply_proxy = app.proxy.clone();
+    let version_for_progress = match &state {
+        gwt_core::update::UpdateState::Available { latest, .. } => Some(latest.clone()),
+        _ => None,
+    };
+    if let Some(version) = version_for_progress.clone() {
+        events.push(OutboundEvent::broadcast(
+            BackendEvent::UpdateDownloadStatus {
+                version,
+                cancelled: false,
+            },
+        ));
+    }
+    let asset_for_progress = match &state {
+        gwt_core::update::UpdateState::Available {
+            asset_url: Some(url),
+            ..
+        } => gwt_core::update::asset_name_from_url(url),
+        _ => None,
+    };
+    std::thread::spawn(move || {
+        // SPEC-2041 Phase 19 FR-065: log stage transitions so the
+        // failure modal's [Open log] action has something to show
+        // even when the silent path of the apply succeeds.
+        let log_version = version_for_progress.clone().unwrap_or_default();
+        let log_asset = asset_for_progress.clone().unwrap_or_default();
+        gwt_core::update::log_update_event(
+            "download_start",
+            &[("version", &log_version), ("asset", &log_asset)],
+        );
+        // SPEC-2041 Phase 19 FR-054: stream chunk-level progress
+        // back to the modal. Throttle to ~200 ms or the
+        // completion tick (`downloaded >= total`) so the
+        // WebSocket does not see one event per chunk.
+        let throttle_interval = std::time::Duration::from_millis(200);
+        let progress_proxy = apply_proxy.clone();
+        let version_for_closure = version_for_progress.clone();
+        let asset_for_closure = asset_for_progress.clone();
+        let mut last_emit = std::time::Instant::now();
+        let mut emitted_first = false;
+        let mut progress = move |downloaded: u64, total: Option<u64>| {
+            let is_complete = total.map(|t| downloaded >= t).unwrap_or(false);
+            let now = std::time::Instant::now();
+            let should_emit =
+                !emitted_first || is_complete || now.duration_since(last_emit) >= throttle_interval;
+            if should_emit {
+                emitted_first = true;
+                last_emit = now;
+                let _ = progress_proxy.send_event(UserEvent::UpdateDownloadProgress(
+                    OutboundEvent::broadcast(BackendEvent::UpdateProgress {
+                        downloaded,
+                        total,
+                        asset: asset_for_closure.clone(),
+                        version: version_for_closure.clone(),
+                    }),
+                ));
+            }
+        };
+        let result = update_front_door::prepare_update_payload_cancellable(
+            state,
+            &mut progress,
+            Some(cancelled),
+        );
+        let _ = apply_proxy.send_event(UserEvent::UpdateDownloadFinished(result));
+    });
+    events
+}
+
 fn finish_update_download(
     app: &mut AppRuntime,
     failure: Option<OutboundEvent>,
 ) -> Vec<OutboundEvent> {
+    app.update_download_cancel = None;
     app.update_download_in_flight = None;
     let deferred = app.deferred_update_discovery.take();
     let mut events: Vec<_> = failure.into_iter().collect();
@@ -393,6 +482,75 @@ fn finish_update_download(
     // outcome instead of losing the newer release until the next launch.
     if let Some(state) = deferred {
         events.extend(record_update_available(app, state));
+    }
+    events
+}
+
+fn publish_update_download(
+    app: &mut AppRuntime,
+    result: Result<update_front_door::PreparedUpdate, String>,
+) -> Vec<OutboundEvent> {
+    let mut events = Vec::new();
+    if app
+        .update_download_cancel
+        .as_ref()
+        .is_some_and(|cancel| !*cancel.borrow())
+    {
+        let failure = match result {
+            Ok(prepared) => {
+                let asset_path = prepared.payload_path().to_string_lossy().into_owned();
+                let manifest = gwt_core::update::PendingUpdateManifest {
+                    version: prepared.latest,
+                    asset_url: prepared.asset_url,
+                    payload: prepared.payload,
+                    downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                    origin: if app.update_download_in_flight.as_deref()
+                        == Some(app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID)
+                    {
+                        gwt_core::update::PendingUpdateOrigin::Automatic
+                    } else {
+                        gwt_core::update::PendingUpdateOrigin::ManualLater
+                    },
+                    auto_apply_deferred: false,
+                    target_exe: std::env::current_exe().ok(),
+                };
+                gwt_core::update::log_update_event(
+                    "download_complete",
+                    &[("version", &manifest.version)],
+                );
+                match gwt_core::update::persist_pending_update_manifest(&manifest) {
+                    Ok(()) => {
+                        gwt_core::update::log_update_event(
+                            "persist_pending",
+                            &[("version", &manifest.version)],
+                        );
+                        events.push(OutboundEvent::broadcast(BackendEvent::UpdateReady {
+                            version: manifest.version.clone(),
+                            asset_path,
+                        }));
+                        events.extend(app.update_staged_events(&manifest.version));
+                        app.last_download_manifest = Some(manifest);
+                        None
+                    }
+                    Err(error) => Some(("Persist pending", "persist_pending", error)),
+                }
+            }
+            Err(error) => Some(("Download asset", "download_asset", error)),
+        };
+        if let Some((label, stage, error)) = failure {
+            gwt_core::update::log_update_event("fail", &[("stage", stage), ("reason", &error)]);
+            events.push(update_download_failure(
+                label,
+                error,
+                gwt_core::update::update_log_path()
+                    .to_string_lossy()
+                    .into_owned(),
+            ));
+        }
+    }
+    events.extend(finish_update_download(app, None));
+    if let Some((state, client_id)) = app.update_download_retry.take() {
+        events.extend(start_update_download(app, state, client_id));
     }
     events
 }
@@ -411,16 +569,14 @@ fn failed_update_reset_events(app: &mut AppRuntime, version: &str) -> Vec<Outbou
         version,
         app_runtime::UpdateAutoApplyRelease::PreviousFailure,
     );
+    let current = gwt_core::update::effective_current_version();
     let replacement = gwt_core::update::load_pending_update_manifest().filter(|manifest| {
         manifest.version != version
-            && gwt_core::update::pending_version_is_newer(
-                &manifest.version,
-                env!("CARGO_PKG_VERSION"),
-            )
+            && gwt_core::update::pending_version_is_newer(&manifest.version, &current)
     });
     let state = match &replacement {
         Some(manifest) => gwt_core::update::UpdateState::Available {
-            current: env!("CARGO_PKG_VERSION").into(),
+            current,
             latest: manifest.version.clone(),
             release_url: manifest.asset_url.clone(),
             asset_url: Some(manifest.asset_url.clone()),
@@ -1104,14 +1260,13 @@ fn spawn_board_projection_watcher(
             return;
         };
 
+        let watch_targets = [projection_path];
         let mut debouncer = match notify_debouncer_mini::new_debouncer(
             Duration::from_millis(250),
             move |res: notify_debouncer_mini::DebounceEventResult| {
-                if let Ok(events) = res {
-                    let paths: Vec<PathBuf> = events.into_iter().map(|event| event.path).collect();
-                    if !paths.is_empty() {
-                        let _ = tx.send(BoardProjectionWatcherMessage::Changed(paths));
-                    }
+                let paths = debounced_change_paths(res, &watch_targets);
+                if !paths.is_empty() {
+                    let _ = tx.send(BoardProjectionWatcherMessage::Changed(paths));
                 }
             },
         ) {
@@ -1260,7 +1415,7 @@ fn spawn_workspace_projection_reload(
 fn load_workspace_projection_user_event(project_root: &Path) -> Option<UserEvent> {
     let loaded = (|| {
         // Both canonical files belong to the same writer admission boundary.
-        gwt_core::workspace_projection::load_workspace_work_items(project_root)?;
+        gwt_core::workspace_projection::validate_watcher_work_items(project_root)?;
         let projection = gwt_core::workspace_projection::load_workspace_projection(project_root)?;
         Ok::<_, gwt_core::error::GwtError>(projection)
     })();
@@ -1365,14 +1520,13 @@ fn spawn_workspace_projection_watcher(
                 );
             }
         }
+        let watch_targets = workspace_projection_watch_targets(&project_root);
         let mut debouncer = match notify_debouncer_mini::new_debouncer_opt::<_, notify::RecommendedWatcher>(
             workspace_projection_debounce_config(),
             move |res: notify_debouncer_mini::DebounceEventResult| {
-                if let Ok(events) = res {
-                    let paths: Vec<PathBuf> = events.into_iter().map(|event| event.path).collect();
-                    if !paths.is_empty() {
-                        let _ = tx.send(WorkspaceProjectionWatcherMessage::Changed(paths));
-                    }
+                let paths = debounced_change_paths(res, &watch_targets);
+                if !paths.is_empty() {
+                    let _ = tx.send(WorkspaceProjectionWatcherMessage::Changed(paths));
                 }
             },
         ) {
@@ -1436,6 +1590,33 @@ fn watch_workspace_projection_dirs(
     Ok(())
 }
 
+/// The paths a debounced notification asks the projection watchers to re-read.
+/// A rescan means the OS dropped events, so every target may have changed.
+fn debounced_change_paths(
+    result: notify_debouncer_mini::DebounceEventResult,
+    watch_targets: &[PathBuf],
+) -> Vec<PathBuf> {
+    use notify_debouncer_mini::DebouncedEventBatch;
+    match result {
+        Ok(DebouncedEventBatch::Events(events)) => {
+            events.into_iter().map(|event| event.path).collect()
+        }
+        // An unknown future batch kind gets the safe answer too.
+        Ok(_) => watch_targets.to_vec(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// One path per refresh in [`workspace_projection_watch_events`]. Any session
+/// file or the registry refreshes the roster, so the registry stands for both.
+fn workspace_projection_watch_targets(project_root: &Path) -> Vec<PathBuf> {
+    vec![
+        gwt_core::paths::gwt_workspace_projection_path_for_repo_path(project_root),
+        gwt::pm_current::status_path(project_root),
+        gwt::agent_registry::path(),
+    ]
+}
+
 fn workspace_projection_debounce_config() -> notify_debouncer_mini::Config {
     notify_debouncer_mini::Config::default().with_timeout(Duration::from_millis(250))
 }
@@ -1457,7 +1638,7 @@ fn workspace_projection_watch_events(project_root: &Path, paths: &[PathBuf]) -> 
             .is_some_and(|name| name == "pm-status.jsonl")
             && same_worktree_path(path, &pm_status_path)
     }) {
-        events.push(UserEvent::ActiveWorkProjectionChanged {
+        events.push(UserEvent::PmStatusFileChanged {
             project_root: project_root.to_path_buf(),
         });
     }
@@ -1523,6 +1704,104 @@ impl BoardRefreshQueue {
         }
         self.views.insert(project_root.to_path_buf(), views);
         self.rerun.remove(project_root)
+    }
+}
+
+/// Issue #8121: every agent hook rewrites a session file, and each rewrite asks
+/// for a roster rebuild that scans the host's processes and runs git for every
+/// live session. Unpaced, the rebuilds ran back to back for as long as any
+/// agent was working. A first change still refreshes at once; later ones
+/// collapse into a single refresh when the interval ends.
+const AGENT_ROSTER_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[derive(Debug, PartialEq, Eq)]
+enum AgentRosterRefreshAdmission {
+    Now,
+    /// Ask again after this long; that request is admitted.
+    Defer(std::time::Duration),
+    /// A deferred request already covers this change.
+    Covered,
+}
+
+#[derive(Default)]
+struct AgentRosterRefreshPacer {
+    started: HashMap<PathBuf, std::time::Instant>,
+    deferred: HashSet<PathBuf>,
+}
+
+impl AgentRosterRefreshPacer {
+    fn admit(
+        &mut self,
+        project_root: &Path,
+        now: std::time::Instant,
+    ) -> AgentRosterRefreshAdmission {
+        let waited = self
+            .started
+            .get(project_root)
+            .map(|started| now.saturating_duration_since(*started));
+        match waited {
+            Some(waited) if waited < AGENT_ROSTER_REFRESH_INTERVAL => {
+                if self.deferred.insert(project_root.to_path_buf()) {
+                    AgentRosterRefreshAdmission::Defer(AGENT_ROSTER_REFRESH_INTERVAL - waited)
+                } else {
+                    AgentRosterRefreshAdmission::Covered
+                }
+            }
+            _ => {
+                self.deferred.remove(project_root);
+                self.started.insert(project_root.to_path_buf(), now);
+                AgentRosterRefreshAdmission::Now
+            }
+        }
+    }
+}
+
+/// Issue #8121: the event loop recomputed every project's agent aggregate,
+/// tray snapshot and worker membership after each batch of events. That walks
+/// every stored window, so a working agent's terminal output alone kept the
+/// main thread busy. The first batch still refreshes at once; batches that
+/// land inside the interval share one refresh when it ends.
+const PROJECT_AGGREGATE_REFRESH_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(50);
+
+#[derive(Default)]
+struct ProjectAggregateRefreshPacer {
+    refreshed: Option<std::time::Instant>,
+    deferred: Option<std::time::Instant>,
+}
+
+impl ProjectAggregateRefreshPacer {
+    /// `true` when the caller refreshes now. `false` defers the refresh to the
+    /// end of the interval; [`Self::bound_wait`] makes the loop wake up for it.
+    fn admit(&mut self, now: std::time::Instant) -> bool {
+        match self.refreshed {
+            Some(refreshed)
+                if now.saturating_duration_since(refreshed)
+                    < PROJECT_AGGREGATE_REFRESH_INTERVAL =>
+            {
+                self.deferred = Some(refreshed + PROJECT_AGGREGATE_REFRESH_INTERVAL);
+                false
+            }
+            _ => {
+                self.refreshed = Some(now);
+                self.deferred = None;
+                true
+            }
+        }
+    }
+
+    /// Keep the loop from sleeping past an owed refresh.
+    fn bound_wait(&self, control_flow: &mut ControlFlow) {
+        let Some(deadline) = self.deferred else {
+            return;
+        };
+        match *control_flow {
+            ControlFlow::Wait => *control_flow = ControlFlow::WaitUntil(deadline),
+            ControlFlow::WaitUntil(existing) if deadline < existing => {
+                *control_flow = ControlFlow::WaitUntil(deadline)
+            }
+            _ => {}
+        }
     }
 }
 
@@ -1887,15 +2166,14 @@ fn daemon_broadcast_user_event(
 }
 
 fn issue_monitor_daemon_user_event(
-    event: serde_json::Value,
+    mut event: serde_json::Value,
     project_root: &Path,
 ) -> Option<UserEvent> {
-    let event_name = event.get("event")?.as_str()?;
     let payload = event
-        .get("payload")
-        .cloned()
+        .as_object_mut()?
+        .remove("payload")
         .unwrap_or(serde_json::Value::Null);
-    match event_name {
+    match event.get("event")?.as_str()? {
         "status" => {
             let status: gwt::IssueMonitorStatusView = serde_json::from_value(payload).ok()?;
             Some(UserEvent::IssueMonitorDaemonStatus {
@@ -1914,6 +2192,7 @@ fn issue_monitor_daemon_user_event(
         }
         "toast" => {
             let toast = BackendEvent::IssueMonitorToast {
+                host_notice: false,
                 notification_transition_id: payload
                     .get("notification_transition_id")
                     .and_then(serde_json::Value::as_str)
@@ -2017,6 +2296,10 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::CloneProjectStart { .. }
             | FrontendEvent::ReopenRecentProject { .. }
             | FrontendEvent::GetProjectExecutionStatus { .. }
+            | FrontendEvent::SetProjectAutonomy {
+                project_key: Some(_),
+                ..
+            }
             | FrontendEvent::PreviewCloseProject { .. }
             | FrontendEvent::ConfirmCloseProject { .. }
             | FrontendEvent::CancelCloseProject { .. }
@@ -2047,7 +2330,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::ApplyUpdate
             | FrontendEvent::CheckForUpdates
             | FrontendEvent::ApplyUpdateStart
-            | FrontendEvent::CancelUpdateDownload
+            | FrontendEvent::CancelUpdateDownload { .. }
             | FrontendEvent::ApplyUpdateLater
             | FrontendEvent::ApplyUpdateRestartNow
             | FrontendEvent::CancelUpdateAutoApply
@@ -2073,6 +2356,10 @@ fn browser_project_input_allowed(
 )]
 #[derive(Debug, Clone)]
 enum UserEvent {
+    MobileControl(
+        embedded_server::MobileControl,
+        tokio::sync::mpsc::Sender<embedded_server::MobileControlReply>,
+    ),
     MobileInput(Arc<gwt::mobile_connection::MobileInputRequest>),
     RemoteOwnerLaunchComplete(Box<app_runtime::RemoteOwnerLaunchComplete>),
     LaunchPermissionChecked(Box<app_runtime::LaunchPermissionChecked>),
@@ -2200,6 +2487,11 @@ enum UserEvent {
     ActiveWorkProjectionChanged {
         project_root: PathBuf,
     },
+    /// Issue #8121: the PM status file changed. The PM's own notification
+    /// reports the same write, so only the first of the two rebuilds.
+    PmStatusFileChanged {
+        project_root: PathBuf,
+    },
     AgentRosterChanged {
         project_root: PathBuf,
     },
@@ -2275,6 +2567,11 @@ enum UserEvent {
         context: app_runtime::ProjectContext,
         events: Vec<OutboundEvent>,
     },
+    PmRepairPrepared {
+        context: app_runtime::ProjectContext,
+        client_id: ClientId,
+        event: BackendEvent,
+    },
     AgentRosterDispatchPrepared {
         context: app_runtime::ProjectContext,
         pm_status_epoch: Option<(app_runtime::ProjectContext, u64)>,
@@ -2291,6 +2588,10 @@ enum UserEvent {
         projection: Option<Box<gwt_core::workspace_projection::WorkspaceProjection>>,
     },
     WorkspaceProjectionPatchPrepared(Box<app_runtime::WorkspaceProjectionPatchPrepared>),
+    WorkspaceProjectionPatchFailed {
+        context: app_runtime::ProjectContext,
+        revision: u64,
+    },
     WorkspaceStateLoadFailed {
         project_root: PathBuf,
         error: gwt_core::WorkspaceStateLoadError,
@@ -2340,6 +2641,13 @@ enum UserEvent {
     },
     IssueMonitorListPrepared(Box<app_runtime::PreparedIssueMonitorList>),
     IssueMonitorLaneControlPrepared(Box<app_runtime::PreparedIssueMonitorLaneControl>),
+    ProjectForceStopComplete {
+        project_root: PathBuf,
+        client_id: ClientId,
+        revision: (u64, u64),
+        error: Option<String>,
+        status: Option<Box<gwt::IssueMonitorStatusView>>,
+    },
     IssueMonitorProfilesSaved(Box<app_runtime::IssueMonitorProfilesSaveCompletion>),
     /// SPEC-3431 T-093 (FR-012): a daemon inbox frame routed through the
     /// runtime so the PM wake path sees it before the broadcast.
@@ -2421,6 +2729,11 @@ enum UserEvent {
         window_id: String,
         data: Vec<u8>,
     },
+    HomeAttachmentsReady {
+        operation: Box<app_runtime::AttachmentOperation>,
+        request_id: u64,
+        prompt: String,
+    },
     AttachmentPromptReady {
         operation: Box<app_runtime::AttachmentOperation>,
         prompt: String,
@@ -2482,6 +2795,16 @@ enum UserEvent {
     BrowserDisconnected {
         client_id: String,
     },
+    PoolAccountLoginPrepared {
+        client_id: String,
+        login_id: String,
+        project_root: Option<PathBuf>,
+        result: Result<gwt::execution_environments::Account, String>,
+    },
+    PoolAccountLoginEnded {
+        client_id: String,
+        login_id: String,
+    },
     ProjectExecutionChoiceCompleted(
         Box<app_runtime::project_execution_policy::ProjectExecutionChoiceCompleted>,
     ),
@@ -2499,7 +2822,7 @@ enum UserEvent {
         request_id: u64,
         version: Option<gwt::protocol::PmReportsVersion>,
         snapshot: bool,
-        reports: Vec<gwt::protocol::PmReportView>,
+        reports: Vec<gwt_core::pm_report::PmReport>,
         current: Option<Box<gwt::pm_current::PmCurrentSnapshot>>,
         error: Option<String>,
         current_error: Option<String>,
@@ -2538,15 +2861,23 @@ enum UserEvent {
         client_id: ClientId,
     },
     /// SPEC-2041 Phase 19 (FR-052/056): begin downloading the prepared payload
-    /// without exiting the parent process. On completion, the worker thread
-    /// emits an `UpdatePrepared` event so the dispatcher can broadcast
-    /// `UpdateReady` to all clients.
+    /// without exiting the parent process. The dispatcher publishes the
+    /// completed download only while its request is still active.
     ApplyUpdateStart {
         state: gwt_core::update::UpdateState,
         client_id: ClientId,
     },
-    /// Releases the shared download guard on success or failure.
-    UpdateDownloadFinished(Option<OutboundEvent>),
+    UpdateVersionResolved {
+        client_id: ClientId,
+        version: String,
+        request: Arc<()>,
+        result: Result<gwt_core::update::UpdateState, String>,
+    },
+    CancelUpdateDownload {
+        version: Option<String>,
+    },
+    UpdateDownloadProgress(OutboundEvent),
+    UpdateDownloadFinished(Result<update_front_door::PreparedUpdate, String>),
     /// SPEC-2041 Phase 19 (FR-058): user pressed Restart now. Resolve the
     /// prepared payload (persisted manifest, or download + persist) on a
     /// worker thread, then route through `ApplyUpdateGraceful`.
@@ -2565,13 +2896,6 @@ enum UserEvent {
         version: String,
         client_id: ClientId,
         result: Result<String, String>,
-    },
-    /// SPEC-2041 Phase 19 (FR-056): worker thread completed `prepare_update`
-    /// and the prepared payload is ready on disk. Dispatcher broadcasts
-    /// `UpdateReady` to subscribed clients.
-    UpdatePrepared {
-        version: String,
-        asset_path: std::path::PathBuf,
     },
     /// Issue #3906 AC-2 / #4076 AC-2: the update drain tick found the host
     /// quiescent for two ticks and the cancel grace elapsed. The persisted
@@ -3102,12 +3426,16 @@ mod tests {
         ));
         // Issue #7639: Home reads decisions and sends to a PM by project.
         assert!(hub_frontend_event_allowed(
-            &FrontendEvent::LoadHomeConversation { request_id: 1 }
+            &FrontendEvent::LoadHomeConversation {
+                request_id: 1,
+                history: Default::default()
+            }
         ));
         assert!(hub_frontend_event_allowed(&FrontendEvent::HomePmSend {
             project_key: "0123456789abcdef".to_string(),
             text: "Approve it".to_string(),
             request_id: 2,
+            attachments: Vec::new(),
         }));
         // Issue #7731: the first-run setup is read and saved from the Hub.
         assert!(hub_frontend_event_allowed(
@@ -3119,7 +3447,11 @@ mod tests {
                 pm_name: Some("Aoi".to_string()),
             }
         ));
-        assert!(!hub_frontend_event_allowed(&FrontendEvent::RestartPmAgent));
+        assert!(!hub_frontend_event_allowed(
+            &FrontendEvent::RestartPmAgent {
+                new_conversation: false
+            }
+        ));
         assert!(!hub_frontend_event_allowed(&FrontendEvent::TerminalInput {
             id: "pane".to_string(),
             data: "input".to_string(),
@@ -3173,7 +3505,9 @@ mod tests {
     fn frontend_timing_warns_for_receive_latency_without_logging_input() {
         use std::time::{Duration, Instant};
         let received = Instant::now();
+        // test-hygiene: allow-short-duration Scripted timestamps passed as data; nothing waits on them.
         let started = received + Duration::from_millis(50);
+        // test-hygiene: allow-short-duration Scripted timestamps passed as data; nothing waits on them.
         let completed = started + Duration::from_millis(5);
         let label = frontend_event_kind_label(&gwt::FrontendEvent::TerminalInput {
             id: "secret-window".to_string(),
@@ -3183,6 +3517,7 @@ mod tests {
             super::log_frontend_timing(label, received, started, completed, 9);
             super::log_frontend_timing(
                 label,
+                // test-hygiene: allow-short-duration Scripted timestamps passed as data; nothing waits on them.
                 received + Duration::from_millis(26),
                 started,
                 completed,
@@ -3190,6 +3525,7 @@ mod tests {
             );
             super::log_frontend_timing(
                 label,
+                // test-hygiene: allow-short-duration Scripted timestamps passed as data; nothing waits on them.
                 received + Duration::from_millis(25),
                 started,
                 completed,
@@ -3621,9 +3957,11 @@ mod tests {
             terminal_queue: Vec::new(),
             terminal_queue_auto_refill: false,
             terminal_queue_auto_refill_limit: 0,
+            terminal_queue_refill_hold: None,
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
             active_count: 0,
+            drain: None,
             needs_human_count: Some(0),
             max_active_agents: 1,
             total_candidates: 1,
@@ -3731,7 +4069,9 @@ mod tests {
             reviewed_sha: "abc123".to_string(),
             required_criteria: vec!["tests pass".to_string()],
             diff: "diff --git a/a b/a".to_string(),
+            merged_evidence: None,
             linked_issue_kind: gwt::LinkedIssueKind::Issue,
+            slice: None,
         };
         let review_payload = gwt::runtime_daemon_events::issue_monitor_payload(
             "review_dispatch",
@@ -3954,7 +4294,7 @@ mod tests {
             assert!(
                 matches!(
                     events.as_slice(),
-                    [UserEvent::ActiveWorkProjectionChanged { project_root }] if project_root == watched_root
+                    [UserEvent::PmStatusFileChanged { project_root }] if project_root == watched_root
                 ),
                 "a canonical PM status write must remeasure local activity"
             );
@@ -3974,7 +4314,7 @@ mod tests {
             matches!(
                 events.as_slice(),
                 [UserEvent::WorkspaceProjectionLoaded { projection: Some(actual), .. },
-                 UserEvent::ActiveWorkProjectionChanged { project_root }]
+                 UserEvent::PmStatusFileChanged { project_root }]
                  if actual.as_ref() == &projection && project_root == &root
             ),
             "a mixed batch must retain both the current snapshot and PM refresh"
@@ -3985,7 +4325,7 @@ mod tests {
             matches!(
                 events.as_slice(),
                 [UserEvent::WorkspaceStateLoadFailed { .. },
-                 UserEvent::ActiveWorkProjectionChanged { project_root }]
+                 UserEvent::PmStatusFileChanged { project_root }]
                  if project_root == &root
             ),
             "a current snapshot load failure must not discard the PM refresh"
@@ -4075,15 +4415,12 @@ mod tests {
             // The production watcher's 250ms configuration stays unchanged.
             super::workspace_projection_debounce_config().with_timeout(Duration::ZERO),
             move |result: notify_debouncer_mini::DebounceEventResult| {
-                let Ok(events) = result else {
+                if result.is_err() {
                     release_rx.recv().expect("release the queued burst");
                     return;
-                };
+                }
                 let _home = ScopedGwtHome::set(&watched_home);
-                let paths = events
-                    .into_iter()
-                    .map(|event| event.path)
-                    .collect::<Vec<_>>();
+                let paths = super::debounced_change_paths(result, &[]);
                 for event in super::workspace_projection_watch_events(&watched_root, &paths) {
                     tx.send(event).unwrap();
                 }
@@ -4126,6 +4463,67 @@ mod tests {
             }
             other => panic!("expected the final workspace snapshot, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn dropped_os_events_refresh_every_projection_target() {
+        struct DroppedEventsWatcher(Box<dyn notify::EventHandler>);
+        impl notify::Watcher for DroppedEventsWatcher {
+            fn new<F: notify::EventHandler>(
+                handler: F,
+                _config: notify::Config,
+            ) -> notify::Result<Self> {
+                Ok(Self(Box::new(handler)))
+            }
+            fn watch(&mut self, _path: &Path, _mode: notify::RecursiveMode) -> notify::Result<()> {
+                self.0
+                    .handle_event(Ok(notify::Event::new(notify::EventKind::Other)
+                        .set_flag(notify::event::Flag::Rescan)));
+                Ok(())
+            }
+            fn unwatch(&mut self, _path: &Path) -> notify::Result<()> {
+                Ok(())
+            }
+            fn kind() -> notify::WatcherKind {
+                notify::WatcherKind::NullWatcher
+            }
+        }
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        let projection =
+            gwt_core::workspace_projection::WorkspaceProjection::default_for_project(&root);
+        gwt_core::workspace_projection::save_workspace_projection(&root, &projection).unwrap();
+        let targets = super::workspace_projection_watch_targets(&root);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut debouncer = notify_debouncer_mini::new_debouncer_opt::<_, DroppedEventsWatcher>(
+            super::workspace_projection_debounce_config(),
+            move |result: notify_debouncer_mini::DebounceEventResult| {
+                tx.send(super::debounced_change_paths(result, &targets))
+                    .unwrap();
+            },
+        )
+        .unwrap();
+        debouncer
+            .watcher()
+            .watch(temp.path(), notify::RecursiveMode::NonRecursive)
+            .unwrap();
+        drop(debouncer);
+        // Shutdown is queued behind the rescan, so disconnect ends the drain.
+        let paths: Vec<_> = rx.into_iter().flatten().collect();
+        let events = super::workspace_projection_watch_events(&root, &paths);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    UserEvent::WorkspaceProjectionLoaded { .. },
+                    UserEvent::PmStatusFileChanged { .. },
+                    UserEvent::AgentRosterChanged { .. }
+                ]
+            ),
+            "a rescan must refresh every watched target, got {events:?}"
+        );
     }
 
     #[test]
@@ -4646,6 +5044,66 @@ mod tests {
     }
 
     #[test]
+    fn agent_roster_refresh_pacer_collapses_a_burst_into_one_deferred_refresh() {
+        use crate::AgentRosterRefreshAdmission::{Covered, Defer, Now};
+        let interval = crate::AGENT_ROSTER_REFRESH_INTERVAL;
+        let root = PathBuf::from("/repo");
+        let start = std::time::Instant::now();
+        let mut pacer = crate::AgentRosterRefreshPacer::default();
+        assert_eq!(pacer.admit(&root, start), Now);
+        let later = start + std::time::Duration::from_secs(3);
+        assert_eq!(
+            pacer.admit(&root, later),
+            Defer(interval - std::time::Duration::from_secs(3))
+        );
+        assert_eq!(pacer.admit(&root, later), Covered);
+        assert_eq!(
+            pacer.admit(Path::new("/other"), later),
+            Now,
+            "projects pace separately"
+        );
+        // The deferred request arrives when the interval ends and runs.
+        assert_eq!(pacer.admit(&root, start + interval), Now);
+        assert_eq!(pacer.admit(&root, start + interval), Defer(interval));
+    }
+
+    #[test]
+    fn project_aggregate_refresh_pacer_shares_one_refresh_within_the_interval() {
+        use tao::event_loop::ControlFlow;
+        let interval = crate::PROJECT_AGGREGATE_REFRESH_INTERVAL;
+        let start = std::time::Instant::now();
+        let mut pacer = crate::ProjectAggregateRefreshPacer::default();
+        assert!(pacer.admit(start), "the first batch refreshes at once");
+        let mut settled = ControlFlow::Wait;
+        pacer.bound_wait(&mut settled);
+        assert_eq!(settled, ControlFlow::Wait, "nothing is owed yet");
+
+        // A burst inside the interval is deferred to one wake-up at its end.
+        assert!(!pacer.admit(start + interval / 4));
+        assert!(!pacer.admit(start + interval / 2));
+
+        // The loop may not sleep past the owed refresh, and keeps an earlier wake-up.
+        let mut control_flow = ControlFlow::Wait;
+        pacer.bound_wait(&mut control_flow);
+        assert_eq!(control_flow, ControlFlow::WaitUntil(start + interval));
+        let mut later = ControlFlow::WaitUntil(start + interval * 2);
+        pacer.bound_wait(&mut later);
+        assert_eq!(later, ControlFlow::WaitUntil(start + interval));
+        let mut earlier = ControlFlow::WaitUntil(start + interval / 2);
+        pacer.bound_wait(&mut earlier);
+        assert_eq!(earlier, ControlFlow::WaitUntil(start + interval / 2));
+        let mut exit = ControlFlow::Exit;
+        pacer.bound_wait(&mut exit);
+        assert_eq!(exit, ControlFlow::Exit);
+
+        // The wake-up refreshes and clears the debt.
+        assert!(pacer.admit(start + interval));
+        let mut idle = ControlFlow::Wait;
+        pacer.bound_wait(&mut idle);
+        assert_eq!(idle, ControlFlow::Wait);
+    }
+
+    #[test]
     fn board_refresh_queue_runs_one_refresh_per_project_and_collapses_changes() {
         // Issue #4406: a burst of Board changes (file watcher + daemon) must
         // not stack refreshes; the ones during a refresh collapse into one.
@@ -5071,6 +5529,7 @@ mod tests {
                 Instant::now() < deadline,
                 "background Active Work projection did not commit before the deadline"
             );
+            // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -5139,6 +5598,7 @@ mod tests {
             proxy,
             blocking_tasks,
             hook_doctor_in_flight: Default::default(),
+            coalesced_reads: Default::default(),
             agent_maintenance: Default::default(),
             sessions_dir,
             launch_wizard_cache,
@@ -5150,6 +5610,8 @@ mod tests {
             issue_monitor_launch_failure_causes: HashMap::new(),
             issue_monitor_launch_preparations: std::collections::HashSet::new(),
             issue_monitor_launch_attempts: std::collections::HashMap::new(),
+            issue_monitor_stale_retry_at: HashMap::new(),
+            issue_monitor_cleanup_retries: HashMap::new(),
             issue_monitor_launch_queue: Vec::new(),
             issue_monitor_materializer_id: "main-test-materializer".to_string(),
             issue_monitor_fallback_commit_timeout:
@@ -5169,6 +5631,7 @@ mod tests {
             initial_launch_workers: HashMap::new(),
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
+            pending_pm_launch_retry_tabs: Vec::new(),
             pending_frontend_ready_snapshots: Vec::new(),
             gui_slice_continue_queued: false,
             deferred_issue_monitor_launches: None,
@@ -5179,13 +5642,14 @@ mod tests {
             pending_restore_summaries: Vec::new(),
             restore_launch_windows: HashMap::new(),
             pending_startup_auto_resume_sessions: Vec::new(),
-            startup_auto_resume_admission_in_flight: false,
+            startup_admission_session_ids: Default::default(),
             startup_auto_resume_ready_pending: false,
             startup_restore_drain_phase: None,
             update_resume_tab_ids: std::collections::HashSet::new(),
             update_drain_released_projects: Vec::new(),
             pending_update_resume_notice: None,
             active_agent_sessions: HashMap::new(),
+            pool_account_logins: HashMap::new(),
             decision_answers_sent: Default::default(),
             decision_answers_in_flight: Default::default(),
             decision_answer_sequence: 0,
@@ -5209,6 +5673,7 @@ mod tests {
             active_work_projection_refresh: std::cell::RefCell::new(
                 super::app_runtime::ActiveWorkProjectionRefreshBroker::default(),
             ),
+            roster_ledger_reads: Arc::default(),
             active_work_session_ledger_cache: Arc::new(Mutex::new(
                 crate::session_ledger_cache::SessionLedgerCache::new(),
             )),
@@ -5243,6 +5708,10 @@ mod tests {
             pending_update: None,
             update_check_in_flight: false,
             update_download_in_flight: None,
+            update_download_cancel: None,
+            update_download_retry: None,
+            pending_update_version_resolutions: Default::default(),
+            last_download_manifest: None,
             deferred_update_discovery: None,
             attachment_uploads: AttachmentUploadStore::new(temp_root.join("attachment-uploads")),
             persist_dispatcher,
@@ -5454,13 +5923,21 @@ mod tests {
         events: &Arc<Mutex<Vec<UserEvent>>>,
         predicate: impl Fn(&[UserEvent]) -> bool,
     ) {
-        for _ in 0..800 {
+        // SPEC #4740: the recorded event decides the verdict. A runtime that
+        // never records it is stopped by the shared hang guard.
+        let started = std::time::Instant::now();
+        loop {
             {
                 let events = events.lock().expect("event log");
                 if predicate(&events) {
                     return;
                 }
             }
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the recorded event decides the verdict.
+            if started.elapsed() >= gwt_core::deadline_budget::HANG_GUARD {
+                break;
+            }
+            // test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
             std::thread::sleep(Duration::from_millis(25));
         }
         let snapshot = events.lock().expect("event log").clone();
@@ -5623,6 +6100,7 @@ mod tests {
             downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         gwt_core::update::persist_pending_update_manifest(&manifest).unwrap();
         let mut admission = crate::update_front_door::UpdateApplyAdmission::default();
@@ -5649,6 +6127,7 @@ mod tests {
             attempt: 1,
             recorded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             message: Some("previous helper failed".into()),
+            notify_on_gui_startup: false,
         })
         .unwrap();
         assert!(admission.begin_resolution());
@@ -5667,6 +6146,83 @@ mod tests {
             super::admit_prepared_update(&mut runtime, &manifest, &mut admission, "manual").0,
             "an explicit manual retry remains available"
         );
+    }
+
+    #[test]
+    fn cancel_update_prevents_bootstrap_before_and_after_download_completion() {
+        let temp = tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let (mut runtime, _) = sample_runtime_with_events(temp.path(), vec![], None);
+        let state = gwt_core::update::UpdateState::Available {
+            current: "9.0.0".into(),
+            latest: "99.0.0".into(),
+            release_url: "https://example.invalid/release".into(),
+            asset_url: Some("https://example.invalid/update.bin".into()),
+            checked_at: gwt_core::timestamp::UtcTimestamp::now(),
+        };
+        let payload = temp.path().join("update.bin");
+        fs::write(&payload, b"update").unwrap();
+        for cancel_before_completion in [true, false] {
+            assert!(super::admit_update_download(&mut runtime, &state, "manual").0);
+            let (cancel, _cancelled) = tokio::sync::watch::channel(false);
+            runtime.update_download_cancel = Some(cancel);
+            if cancel_before_completion {
+                runtime.cancel_update_download(None);
+            }
+            let events = super::publish_update_download(
+                &mut runtime,
+                Ok(crate::update_front_door::PreparedUpdate {
+                    latest: "99.0.0".into(),
+                    asset_url: "https://example.invalid/update.bin".into(),
+                    payload: gwt_core::update::PreparedPayload::PortableBinary {
+                        path: payload.clone(),
+                    },
+                }),
+            );
+            let ready = events
+                .iter()
+                .any(|event| matches!(event.event, BackendEvent::UpdateReady { .. }));
+            assert_eq!(ready, !cancel_before_completion);
+            if !cancel_before_completion {
+                assert!(gwt_core::update::load_pending_update_manifest().is_some());
+                runtime.cancel_update_download(None);
+            }
+            assert!(gwt_core::update::load_pending_update_manifest().is_none());
+            assert!(!crate::update_front_door::try_apply_pending_update_at_bootstrap(temp.path()));
+        }
+    }
+
+    #[test]
+    fn cancel_update_discards_late_release_selection_resolution() {
+        let temp = tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let (mut runtime, _) = sample_runtime_with_events(temp.path(), vec![], None);
+        let key = ("manual".to_string(), "99.0.0".to_string());
+        let cancelled = Arc::new(());
+        runtime
+            .pending_update_version_resolutions
+            .insert(key.clone(), cancelled.clone());
+        runtime.cancel_update_download(Some(key.1.clone()));
+
+        // A new request for the same version can arrive before the old
+        // lookup returns. The old result may neither publish nor consume it.
+        let retry = Arc::new(());
+        runtime
+            .pending_update_version_resolutions
+            .insert(key.clone(), retry.clone());
+        assert!(runtime
+            .finish_update_version_resolution(
+                key.0.clone(),
+                key.1.clone(),
+                &cancelled,
+                Err("late result".into()),
+            )
+            .is_empty());
+        assert!(Arc::ptr_eq(
+            &runtime.pending_update_version_resolutions[&key],
+            &retry
+        ));
+        assert!(runtime.update_download_in_flight.is_none());
     }
 
     #[test]
@@ -5887,6 +6443,7 @@ mod tests {
             downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         gwt_core::update::persist_pending_update_manifest(&manifest).unwrap();
         let mut state = gwt_core::update::UpdateState::Available {
@@ -6112,6 +6669,7 @@ mod tests {
             downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         let mut admission = crate::update_front_door::UpdateApplyAdmission::default();
         assert!(admission.begin_resolution());
@@ -6143,6 +6701,7 @@ mod tests {
             downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         let mut admission = crate::update_front_door::UpdateApplyAdmission::default();
         assert!(admission.begin_resolution());
@@ -6228,6 +6787,7 @@ mod tests {
             downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         gwt_core::update::persist_pending_update_manifest(&replacement).unwrap();
         let events = super::failed_update_reset_events(&mut runtime, "999.0.0");
@@ -8843,8 +9403,10 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempdir().expect("tempdir");
         let _gwt_home = ScopedGwtHome::set(temp.path());
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
+        let _codex_home = gwt_core::test_support::ScopedEnvOverride::set(
+            "CODEX_HOME",
+            temp.path().join(".codex"),
+        );
         let repo = temp.path().join("repo");
         init_git_clone_with_origin(&repo);
         let manager = gwt_git::WorktreeManager::new(&repo);
@@ -8956,8 +9518,10 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempdir().expect("tempdir");
         let _gwt_home = ScopedGwtHome::set(temp.path());
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
+        let _codex_home = gwt_core::test_support::ScopedEnvOverride::set(
+            "CODEX_HOME",
+            temp.path().join(".codex"),
+        );
         let repo = temp.path().join("repo");
         init_git_clone_with_origin(&repo);
         let orphan = temp.path().join(".intake-invalid-codex-config");
@@ -8998,8 +9562,10 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempdir().expect("tempdir");
         let _gwt_home = ScopedGwtHome::set(temp.path());
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
+        let _codex_home = gwt_core::test_support::ScopedEnvOverride::set(
+            "CODEX_HOME",
+            temp.path().join(".codex"),
+        );
         let repo = temp.path().join("repo");
         init_git_clone_with_origin(&repo);
         let manager = gwt_git::WorktreeManager::new(&repo);
@@ -9841,12 +10407,10 @@ mod tests {
         assert!(super::command_matches_runner("C:/tools/bunx.cmd", "bunx"));
         assert!(!super::command_matches_runner("C:/tools/node.exe", "bunx"));
 
-        let old_docker_bin = std::env::var_os("GWT_DOCKER_BIN");
-        std::env::set_var("GWT_DOCKER_BIN", "podman");
-        assert_eq!(super::docker_binary_for_launch(), "podman");
-        match old_docker_bin {
-            Some(value) => std::env::set_var("GWT_DOCKER_BIN", value),
-            None => std::env::remove_var("GWT_DOCKER_BIN"),
+        {
+            let _docker_bin =
+                gwt_core::test_support::ScopedEnvOverride::set("GWT_DOCKER_BIN", "podman");
+            assert_eq!(super::docker_binary_for_launch(), "podman");
         }
     }
 
@@ -9883,13 +10447,11 @@ mod tests {
         perms.set_mode(0o755);
         fs::set_permissions(&fake_docker, perms).expect("chmod fake docker");
 
-        let old_docker_bin = std::env::var_os("GWT_DOCKER_BIN");
-        std::env::set_var("GWT_DOCKER_BIN", &fake_docker);
-        let (context, status) = super::detect_wizard_docker_context_and_status(&project);
-        match old_docker_bin {
-            Some(value) => std::env::set_var("GWT_DOCKER_BIN", value),
-            None => std::env::remove_var("GWT_DOCKER_BIN"),
-        }
+        let (context, status) = {
+            let _docker_bin =
+                gwt_core::test_support::ScopedEnvOverride::set("GWT_DOCKER_BIN", &fake_docker);
+            super::detect_wizard_docker_context_and_status(&project)
+        };
 
         let context = context.expect("docker context");
         assert_eq!(context.services, vec!["app".to_string()]);
@@ -10244,17 +10806,29 @@ fn apply_agent_frontend_dispatch_outcome(
 /// enumeration, the embedded server bind and the first render.
 static PROCESS_STARTED_AT: OnceLock<std::time::Instant> = OnceLock::new();
 
+/// Issue #8105: the moment the tray (or, without one, the published URL) lets a
+/// person open the browser UI. gwt opens no browser itself, so from here until
+/// a page is navigated the process is waiting for the person, not the reverse.
+static STARTUP_OPENABLE_AT: OnceLock<std::time::Instant> = OnceLock::new();
+
 /// Record the startup route exactly once per process.
 ///
 /// The frontend can report readiness again after a reconnect; only the first report
-/// is the startup a user experienced.
-fn record_startup_perf_route_once() {
+/// is the startup a user experienced. `navigation_ms` is that page's time since
+/// its navigation started; see [`gwt::perf::route::startup_route_wait`].
+fn record_startup_perf_route_once(navigation_ms: Option<f64>) {
     static RECORDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if RECORDED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     if let Some(started) = PROCESS_STARTED_AT.get() {
-        gwt::perf::record_route(gwt::perf::PerfRoute::Startup, started.elapsed());
+        let openable = STARTUP_OPENABLE_AT
+            .get()
+            .map(|openable| openable.saturating_duration_since(*started));
+        gwt::perf::record_route(
+            gwt::perf::PerfRoute::Startup,
+            gwt::perf::route::startup_route_wait(started.elapsed(), openable, navigation_ms),
+        );
     }
 }
 
@@ -10314,17 +10888,11 @@ impl Drop for PendingApp {
 }
 
 fn bootstrap_app(
-    startup_dir: &Path,
     proxy: AppEventProxy,
     attachment_uploads: AttachmentUploadStore,
     blocking_tasks: BlockingTaskSpawner,
     log_router: Option<gwt_core::logging::ProjectLogRouter>,
 ) -> std::io::Result<PendingApp> {
-    // Hook preparation discovers the repository through Git. It must precede
-    // project/agent bootstrap, but must not hold up native tray dispatch.
-    if let Err(error) = gwt::cli::hook::prepare_front_door_for_path(startup_dir) {
-        eprintln!("gwt front door preparation: {error}");
-    }
     // Run shared config maintenance on this bootstrap worker, outside the
     // native event loop and under the same lock used by agent launches.
     match gwt::managed_assets::garbage_collect_shared_codex_hook_trust() {
@@ -10362,6 +10930,10 @@ fn main() -> std::io::Result<()> {
         std::process::exit(exit_code.clamp(0, 255));
     }
 
+    // Issue #8121: the app re-reads the Works on every update and writes some
+    // itself, so it shares one decoded history and appends its updates.
+    gwt_core::workspace_projection::enable_work_items_overlay_writes();
+
     // Hydrate process PATH before any subprocess can spawn. macOS GUI launches
     // via launchd inherit a minimal PATH that omits /usr/local/bin and
     // /opt/homebrew/bin, breaking docker / gh / claude / codex / bunx / npx
@@ -10378,6 +10950,20 @@ fn main() -> std::io::Result<()> {
         // the migration hint, so attach to the parent console for any
         // non-GUI route.
         attach_parent_console_for_cli();
+    }
+
+    // Issue #2791: help / version print to stdout and exit 0 before any GUI
+    // bootstrap.
+    match route {
+        runtime_support::FrontDoorRoute::Help => {
+            print!("{}", gwt::cli::tray::TRAY_HELP_TEXT);
+            std::process::exit(0);
+        }
+        runtime_support::FrontDoorRoute::Version => {
+            println!("gwt {}", env!("CARGO_PKG_VERSION"));
+            std::process::exit(0);
+        }
+        _ => {}
     }
 
     // SPEC #2920 Q9: `gwt serve` / `gwt --headless` have been removed.
@@ -10451,19 +11037,6 @@ fn main() -> std::io::Result<()> {
     if let Err(error) = gwt::update_settings::migrate() {
         tracing::warn!(%error, "automatic-update preference migration failed; runtime auto-apply remains disabled");
     }
-    // Only the desktop app moves the shared Agent registry to split storage:
-    // a binary older than the split fails closed on it, so `gwtd` never does.
-    match gwt::agent_registry::migrate_to_split_storage() {
-        Ok(true) => tracing::info!(
-            backup = %gwt::agent_registry::schema3_backup_path().display(),
-            "shared Agent registry moved to split storage"
-        ),
-        Ok(false) => {}
-        Err(error) => {
-            tracing::warn!(%error, "shared Agent registry stays in schema 3 storage; migration failed");
-        }
-    }
-
     // SPEC #2920: `gwt serve` is removed, so `main()` only ever reaches
     // this point on the GUI route. Phase 3 will rework the kind taxonomy
     // entirely to `(gwt_home, "tray", user_id)`; until then keep the
@@ -10489,6 +11062,14 @@ fn main() -> std::io::Result<()> {
             1,
         ),
     };
+
+    if let Err(error) = gwt::agent_registry::prepare_agent_storage() {
+        fatal_startup_exit(
+            &mut log_handles,
+            &format!("Agent storage migration failed: {error}"),
+            1,
+        );
+    }
 
     // SPEC #2920 Phase 4 / FR-011: acquire the per-user tray
     // single-instance lock. A second `gwt` launched by the same user
@@ -10581,7 +11162,7 @@ fn main() -> std::io::Result<()> {
     // the single cross-platform callback. The legacy macOS native
     // menubar was removed alongside the wry WebView.
     let menu_proxy = proxy.clone();
-    tray_icon::menu::MenuEvent::set_event_handler(Some(
+    tray_icon::menu::MenuEvent::set_event_handler(Some(std::sync::Arc::new(
         move |event: tray_icon::menu::MenuEvent| {
             if gwt::cli::tray::menu::MenuAction::from_id(event.id.as_ref())
                 == Some(gwt::cli::tray::menu::MenuAction::Quit)
@@ -10590,7 +11171,7 @@ fn main() -> std::io::Result<()> {
             }
             let _ = menu_proxy.send_event(UserEvent::MenuEvent(event));
         },
-    ));
+    )));
     let clients = ClientHub::default();
     let attachment_uploads = AttachmentUploadStore::in_system_temp();
     let bootstrap_proxy = proxy.clone();
@@ -10599,7 +11180,6 @@ fn main() -> std::io::Result<()> {
     let bootstrap_router = log_handles.as_ref().map(|handles| handles.router());
     let mut bootstrap_job = Some(move || {
         bootstrap_app(
-            &startup_dir,
             bootstrap_proxy,
             bootstrap_uploads,
             bootstrap_tasks,
@@ -10612,6 +11192,18 @@ fn main() -> std::io::Result<()> {
     let mut startup_quit_requested = false;
     let mut board_projection_watchers = BoardProjectionWatcherRegistry::default();
     let mut workspace_projection_watchers = WorkspaceProjectionWatcherRegistry::default();
+    // Include unopened projects without blocking startup on a store-wide scan.
+    if let Err(error) = std::thread::Builder::new()
+        .name("project-write-cleanup".into())
+        .spawn(|| {
+            gwt_core::workspace_projection::prune_interrupted_project_writes(
+                &gwt_core::paths::gwt_projects_dir(),
+                gwt::process::host_process_liveness,
+            );
+        })
+    {
+        tracing::warn!(%error, "Could not start interrupted project write cleanup");
+    }
     // Issue #3505: GUI-owned scheduled scan cadence. Without this tick no
     // component in the production topology ever runs scheduled scans, so
     // autonomous launches silently never happen.
@@ -10945,6 +11537,7 @@ fn main() -> std::io::Result<()> {
     if tray_icon_handle.is_some() {
         gwt::perf::startup::mark(gwt::perf::startup::StartupPhase::TrayReady);
     }
+    let _ = STARTUP_OPENABLE_AT.set(std::time::Instant::now());
 
     // Mark the URL on the tray lock file so a concurrent `gwt`
     // launch and `gwt open` invocation can read it back. Best effort —
@@ -11022,12 +11615,16 @@ fn main() -> std::io::Result<()> {
     let mut active_work_refresh_queue = ActiveWorkRefreshQueue::default();
     // Reuse the context-aware queue; roster refreshes do not retain Board views.
     let mut agent_roster_refresh_queue = BoardRefreshQueue::default();
+    let mut agent_roster_refresh_pacer = AgentRosterRefreshPacer::default();
+    let mut project_aggregate_refresh_pacer = ProjectAggregateRefreshPacer::default();
 
     let mut dispatch_watchdog = dispatch_watchdog::DispatchWatchdog::start();
     let mut dispatch_perf = gwt::perf::dispatch::DispatchCollector::start();
     let transient_dispatch_clients = clients.clone();
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
+        // Early returns below must not sleep past a deferred aggregate refresh.
+        project_aggregate_refresh_pacer.bound_wait(control_flow);
         let mut dispatch_timer = EventLoopDispatchTimer::start(&event, &mut dispatch_perf, &proxy);
         let mut watchdog_guard = dispatch_watchdog.enter(event_loop_dispatch_label(&event).as_str());
         let event = match event {
@@ -11333,7 +11930,10 @@ fn main() -> std::io::Result<()> {
                 // Issue #4145 AC-1: the frontend mounting its initial surfaces is the
                 // app's own definition of "ready", and the gate agent panes
                 // wait on, so it closes the startup route.
-                let surface_ready = matches!(event, FrontendEvent::StartupAutoResumeReady { .. });
+                let surface_ready = match &event {
+                    FrontendEvent::StartupAutoResumeReady { navigation_ms } => Some(*navigation_ms),
+                    _ => None,
+                };
                 // Phase 0 perf instrumentation (measure-first): time the handler
                 // on the main event-loop thread so a synchronous repo-scaling
                 // handler that freezes the GUI is diagnosable, and inter-event
@@ -11341,8 +11941,8 @@ fn main() -> std::io::Result<()> {
                 let dispatch_started = std::time::Instant::now();
                 let events = app.handle_frontend_event_in_scope(client_id, event, &scope);
                 let completed_at = std::time::Instant::now();
-                if surface_ready {
-                    record_startup_perf_route_once();
+                if let Some(navigation_ms) = surface_ready {
+                    record_startup_perf_route_once(navigation_ms);
                     board_daemon_subscribers.sync(app, proxy.clone());
                 }
                 log_frontend_timing(
@@ -11369,6 +11969,9 @@ fn main() -> std::io::Result<()> {
                     }
 
                 }
+            }
+            Event::UserEvent(UserEvent::MobileControl(command, reply)) => {
+                command.apply(&mut app.mobile_host, reply);
             }
             Event::UserEvent(UserEvent::MobileInput(request)) => {
                 match app.handle_mobile_input(request, &clients, || {
@@ -11425,7 +12028,10 @@ fn main() -> std::io::Result<()> {
                 clients.dispatch(app.handle_launch_permission_checked(*completion));
             }
             Event::UserEvent(UserEvent::RemoteOwnerInventoryComplete(completion)) => {
-                clients.dispatch(app.handle_remote_owner_inventory_complete(*completion));
+                let events = app.handle_remote_owner_inventory_complete(*completion);
+                if !events.is_empty() {
+                    clients.dispatch(events);
+                }
             }
             Event::UserEvent(UserEvent::RemoteRuntimeCommandComplete(completion)) => {
                 clients.dispatch(app.handle_remote_runtime_command_complete(*completion));
@@ -11473,21 +12079,37 @@ fn main() -> std::io::Result<()> {
                 // clone pipeline for this notification (Issue #5404).
                 clients.dispatch(app.refresh_active_work_projection_for_project_root(&project_root));
             }
+            Event::UserEvent(UserEvent::PmStatusFileChanged { project_root }) => {
+                app.refresh_active_work_projection_for_pm_status_file(&project_root);
+            }
             Event::UserEvent(UserEvent::AgentRosterChanged { project_root }) => {
-                if let Some(context) = app.project_context_for_root(&project_root)
-                    .filter(|context| app.project_state(context).is_some()) {
-                    if agent_roster_refresh_queue.begin(&context).is_some() {
-                        app.refresh_agent_roster_for_project(&context);
+                match agent_roster_refresh_pacer.admit(&project_root, std::time::Instant::now()) {
+                    AgentRosterRefreshAdmission::Now => {
+                        if let Some(context) = app.project_context_for_root(&project_root)
+                            .filter(|context| app.project_state(context).is_some()) {
+                            if agent_roster_refresh_queue.begin(&context).is_some() {
+                                app.refresh_agent_roster_for_project(&context);
+                            }
+                        }
                     }
+                    AgentRosterRefreshAdmission::Defer(wait) => {
+                        let proxy = proxy.clone();
+                        drop(runtime.handle().spawn(async move {
+                            tokio::time::sleep(wait).await;
+                            let _ = proxy.send_event(UserEvent::AgentRosterChanged { project_root });
+                        }));
+                    }
+                    AgentRosterRefreshAdmission::Covered => {}
                 }
             }
             Event::UserEvent(UserEvent::AgentRosterRefreshed { context, foreground, event }) => {
                 let rerun = agent_roster_refresh_queue.finish(&context, Default::default());
                 if app.project_context_is_current(&context) && app.project_state(&context).is_some() {
                     if rerun || !app.agent_roster_refresh_is_current(&context, &foreground) {
-                        if agent_roster_refresh_queue.begin(&context).is_some() {
-                            app.refresh_agent_roster_for_project(&context);
-                        }
+                        // The rerun is paced like any other change.
+                        let _ = proxy.send_event(UserEvent::AgentRosterChanged {
+                            project_root: context.project_root.clone(),
+                        });
                     } else {
                         clients.dispatch(app.agent_roster_refreshed_events(&context, &foreground, *event));
                     }
@@ -11593,19 +12215,25 @@ fn main() -> std::io::Result<()> {
                 project_root,
                 projection,
             }) => {
-                let mut events = app.handle_workspace_state_loaded(&project_root);
+                let events = app.handle_workspace_state_loaded(&project_root);
                 if let Some(projection) = projection {
-                    events.extend(app.handle_workspace_projection_changed_events(&project_root, &projection));
+                    app.queue_workspace_projection_patch(&project_root, projection);
                 }
                 clients.dispatch(events);
             }
             Event::UserEvent(UserEvent::WorkspaceStateLoadFailed { project_root, error }) => {
                 clients.dispatch(app.handle_workspace_state_load_failed(&project_root, error));
             }
+            Event::UserEvent(UserEvent::WorkspaceProjectionPatchFailed { context, revision }) => {
+                app.finish_workspace_projection_patch(&context, revision);
+            }
             Event::UserEvent(UserEvent::WorkspaceProjectionPatchPrepared(prepared)) => {
                 if let Some(dispatch) = app.apply_workspace_projection_patch(*prepared) {
                     clients.dispatch_prepared_active_work(
-                        dispatch.payload, DispatchTarget::Project(dispatch.context.project_key));
+                        PreparedActiveWorkKind::Patch,
+                        dispatch.payload,
+                        DispatchTarget::Project(dispatch.context.project_key),
+                    );
                 }
             }
             Event::UserEvent(UserEvent::ActiveWorkProjectionPrepared(prepared)) => {
@@ -11615,6 +12243,7 @@ fn main() -> std::io::Result<()> {
                 if let Some(prepared_dispatch) = commit.prepared_dispatch {
                     let dispatch_started = std::time::Instant::now();
                     clients.dispatch_prepared_active_work(
+                        PreparedActiveWorkKind::Full,
                         prepared_dispatch.payload,
                         DispatchTarget::Project(prepared_dispatch.context.project_key),
                     );
@@ -11637,6 +12266,9 @@ fn main() -> std::io::Result<()> {
                     );
                 }
             }
+            Event::UserEvent(UserEvent::PmRepairPrepared { context, client_id, event }) => {
+                clients.dispatch(app.pm_repair_prepared_events(&context, &client_id, event));
+            }
             Event::UserEvent(UserEvent::AgentRosterDispatchPrepared { context, pm_status_epoch, events }) => {
                 clients.dispatch(app.agent_roster_dispatch_prepared_events(&context, pm_status_epoch, events));
             }
@@ -11657,7 +12289,7 @@ fn main() -> std::io::Result<()> {
             }) if tab_id == context.tab_id
                 && app.project_context_is_current(&context)
                 && app.prepared_active_work_dispatch_is_current(&tab_id, &payload) => {
-                clients.dispatch_prepared_active_work(payload, target);
+                clients.dispatch_prepared_active_work(PreparedActiveWorkKind::Full, payload, target);
             }
             // A background projection from a closed or replaced owner generation
             // cannot publish into the successor Project runtime.
@@ -11783,6 +12415,7 @@ fn main() -> std::io::Result<()> {
                             return None;
                         };
                         Some(OutboundEvent::project(context.project_key, BackendEvent::IssueMonitorToast {
+                            host_notice: false,
                             notification_transition: None,
                             notification_transition_id: None,
                             level: "error".to_string(),
@@ -11810,11 +12443,14 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::IssueMonitorListPrepared(prepared)) => {
                 clients.dispatch(app.issue_monitor_list_prepared_events(*prepared));
             }
+            Event::UserEvent(UserEvent::ProjectForceStopComplete { project_root, client_id, revision, error, status }) => {
+                clients.dispatch(app.project_force_stop_complete_events(&project_root, client_id, revision, error, status));
+            }
             Event::UserEvent(UserEvent::IssueMonitorLaneControlPrepared(prepared)) => {
                 clients.dispatch(app.issue_monitor_lane_control_prepared_events(*prepared));
             }
             Event::UserEvent(UserEvent::PmWakeDeliveryComplete(delivery)) => {
-                app.pm_wake_delivery_complete(delivery);
+                clients.dispatch(app.pm_wake_delivery_complete(delivery));
             }
             Event::UserEvent(UserEvent::IssueMonitorCapacityChanged { context, revision, update }) => {
                 clients.dispatch(app.issue_monitor_capacity_changed_events(&context, revision, update));
@@ -11881,6 +12517,9 @@ fn main() -> std::io::Result<()> {
                         },
                     )]);
                 }
+            }
+            Event::UserEvent(UserEvent::HomeAttachmentsReady { operation, request_id, prompt }) => {
+                clients.dispatch(app.deliver_home_message(*operation, &prompt, request_id));
             }
             Event::UserEvent(UserEvent::AttachmentPromptReady { operation, prompt }) => {
                 let events = app.inject_attachment_prompt_events(*operation, prompt);
@@ -12010,8 +12649,14 @@ fn main() -> std::io::Result<()> {
                 app.project_observation_invalidation_completed(*completed);
             }
             Event::UserEvent(UserEvent::BrowserDisconnected { client_id }) => {
-                let _ = client_id;
+                app.close_pool_account_login(&client_id);
                 clients.dispatch(app.reconcile_project_view_connections(&clients));
+            }
+            Event::UserEvent(UserEvent::PoolAccountLoginPrepared { client_id, login_id, project_root, result }) => {
+                clients.dispatch(app.pool_account_login_prepared(client_id, login_id, project_root, result));
+            }
+            Event::UserEvent(UserEvent::PoolAccountLoginEnded { client_id, login_id }) => {
+                clients.dispatch(app.pool_account_login_ended(client_id, login_id));
             }
             Event::UserEvent(UserEvent::ProjectExecutionChoiceCompleted(completed)) => {
                 clients.dispatch(app.project_execution_choice_completed(*completed));
@@ -12074,155 +12719,21 @@ fn main() -> std::io::Result<()> {
                 );
             }
             Event::UserEvent(UserEvent::ApplyUpdateStart { state, client_id }) => {
-                let (admitted, events) = admit_update_download(app, &state, &client_id);
-                clients.dispatch(events);
-                if !admitted {
-                    return;
+                clients.dispatch(start_update_download(app, state, client_id));
+            }
+            Event::UserEvent(UserEvent::UpdateVersionResolved { client_id, version, request, result }) => {
+                clients.dispatch(app.finish_update_version_resolution(client_id, version, &request, result));
+            }
+            Event::UserEvent(UserEvent::CancelUpdateDownload { version }) => {
+                clients.dispatch(app.cancel_update_download(version));
+            }
+            Event::UserEvent(UserEvent::UpdateDownloadProgress(progress)) => {
+                if app.update_download_cancel.as_ref().is_some_and(|cancel| !*cancel.borrow()) {
+                    clients.dispatch(vec![progress]);
                 }
-                let apply_proxy = proxy.clone();
-                let version_for_progress = match &state {
-                    gwt_core::update::UpdateState::Available { latest, .. } => Some(latest.clone()),
-                    _ => None,
-                };
-                let asset_for_progress = match &state {
-                    gwt_core::update::UpdateState::Available {
-                        asset_url: Some(url),
-                        ..
-                    } => gwt_core::update::asset_name_from_url(url),
-                    _ => None,
-                };
-                std::thread::spawn(move || {
-                    // SPEC-2041 Phase 19 FR-065: log stage transitions so the
-                    // failure modal's [Open log] action has something to show
-                    // even when the silent path of the apply succeeds.
-                    let log_version = version_for_progress.clone().unwrap_or_default();
-                    let log_asset = asset_for_progress.clone().unwrap_or_default();
-                    gwt_core::update::log_update_event(
-                        "download_start",
-                        &[("version", &log_version), ("asset", &log_asset)],
-                    );
-                    // SPEC-2041 Phase 19 FR-054: stream chunk-level progress
-                    // back to the modal. Throttle to ~200 ms or the
-                    // completion tick (`downloaded >= total`) so the
-                    // WebSocket does not see one event per 64 KiB.
-                    let throttle_interval = std::time::Duration::from_millis(200);
-                    let progress_proxy = apply_proxy.clone();
-                    let version_for_closure = version_for_progress.clone();
-                    let asset_for_closure = asset_for_progress.clone();
-                    let mut last_emit = std::time::Instant::now();
-                    let mut emitted_first = false;
-                    let mut progress = move |downloaded: u64, total: Option<u64>| {
-                        let is_complete = total.map(|t| downloaded >= t).unwrap_or(false);
-                        let now = std::time::Instant::now();
-                        let should_emit = !emitted_first
-                            || is_complete
-                            || now.duration_since(last_emit) >= throttle_interval;
-                        if should_emit {
-                            emitted_first = true;
-                            last_emit = now;
-                            let _ = progress_proxy.send_event(UserEvent::Dispatch(vec![
-                                OutboundEvent::broadcast(BackendEvent::UpdateProgress {
-                                    downloaded,
-                                    total,
-                                    asset: asset_for_closure.clone(),
-                                    version: version_for_closure.clone(),
-                                }),
-                            ]));
-                        }
-                    };
-                    let log_path_string = gwt_core::update::update_log_path()
-                        .to_string_lossy()
-                        .to_string();
-                    match update_front_door::prepare_update_payload_with_progress(
-                        state,
-                        &mut progress,
-                    ) {
-                        Ok(prepared) => {
-                            gwt_core::update::log_update_event(
-                                "download_complete",
-                                &[("version", &prepared.latest)],
-                            );
-                            // SPEC-2041 Phase 19 (T-129): persist manifest now
-                            // so that (a) Later doesn't have to round-trip the
-                            // payload back through workspace state, and
-                            // (b) if gwt is killed before user picks
-                            // Later/Restart now, the next launch can still
-                            // apply transparently (T-133).
-                            let manifest = gwt_core::update::PendingUpdateManifest {
-                                version: prepared.latest.clone(),
-                                asset_url: prepared.asset_url.clone(),
-                                payload: prepared.payload.clone(),
-                                downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
-                                origin: if client_id == app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID {
-                                    gwt_core::update::PendingUpdateOrigin::Automatic
-                                } else {
-                                    gwt_core::update::PendingUpdateOrigin::ManualLater
-                                },
-                auto_apply_deferred: false,
-                            };
-                            if let Err(message) =
-                                gwt_core::update::persist_pending_update_manifest(&manifest)
-                            {
-                                gwt_core::update::log_update_event(
-                                    "fail",
-                                    &[("stage", "persist_pending"), ("reason", &message)],
-                                );
-                                let _ = apply_proxy.send_event(UserEvent::UpdateDownloadFinished(Some(
-                                    update_download_failure(
-                                        "Persist pending",
-                                        message,
-                                        log_path_string.clone(),
-                                    ),
-                                )));
-                                return;
-                            }
-                            gwt_core::update::log_update_event(
-                                "persist_pending",
-                                &[("version", &prepared.latest)],
-                            );
-
-                            let asset_path = prepared.payload_path();
-                            let version = prepared.latest;
-                            record_update_dispatch_result(
-                                apply_proxy.send_event(UserEvent::UpdatePrepared { version, asset_path }),
-                                "dispatch_update_prepared",
-                            );
-                        }
-                        Err(message) => {
-                            gwt_core::update::log_update_event(
-                                "fail",
-                                &[("stage", "download_asset"), ("reason", &message)],
-                            );
-                            let _ = apply_proxy.send_event(UserEvent::UpdateDownloadFinished(Some(
-                                update_download_failure(
-                                    "Download asset",
-                                    message,
-                                    log_path_string,
-                                ),
-                            )));
-                            return;
-                        }
-                    }
-                    let _ = apply_proxy.send_event(UserEvent::UpdateDownloadFinished(None));
-                });
             }
-            Event::UserEvent(UserEvent::UpdateDownloadFinished(failure))
-                if update_apply_admission.accepts_discovery() =>
-            {
-                clients.dispatch(finish_update_download(app, failure));
-            }
-            Event::UserEvent(UserEvent::UpdatePrepared {
-                version,
-                asset_path,
-            }) => {
-                // Issue #3906 AC-3: the manifest is persisted, so the update
-                // is staged; an unattended monitor now drains new launches.
-                let mut events = vec![OutboundEvent::broadcast(BackendEvent::UpdateReady {
-                    version: version.clone(),
-                    asset_path: asset_path.to_string_lossy().to_string(),
-                })];
-                events.extend(app.update_staged_events(&version));
-                clients.dispatch(events);
+            Event::UserEvent(UserEvent::UpdateDownloadFinished(result)) => {
+                clients.dispatch(publish_update_download(app, result));
             }
             Event::UserEvent(UserEvent::ApplyUpdateDrained { version, automatic }) => {
                 if !update_apply_admission.begin_resolution() {
@@ -12323,6 +12834,7 @@ fn main() -> std::io::Result<()> {
                     restart_args: update_front_door::current_restart_args(),
                     projects: app.update_resume_projects(),
                     attempt: 1,
+                    helper_pid: None,
                 };
                 let roots = app.tabs.iter()
                     .filter(|tab| tab.kind == gwt::ProjectKind::Git)
@@ -12519,6 +13031,7 @@ fn main() -> std::io::Result<()> {
             }
             Event::MainEventsCleared => {
                 clients.dispatch(app.reconcile_project_view_connections(&clients));
+                if project_aggregate_refresh_pacer.admit(std::time::Instant::now()) {
                 if let Ok(mut roots) = capacity_projects.write() {
                     *roots = app.capacity_observation_contexts();
                 }
@@ -12559,7 +13072,7 @@ fn main() -> std::io::Result<()> {
                     });
                 }
                 if let Some(tray_icon) = &tray_icon_handle {
-                    let snapshot = app.tray_snapshot();
+                    let snapshot = app.tray_snapshot_after_aggregate_refresh();
                     let has_error = snapshot.has_error();
                     if let Err(error) = tray_generation.rebuild(snapshot, &browser_url, |next| {
                         apply_tray_projects(&tray_projects, next)
@@ -12575,6 +13088,7 @@ fn main() -> std::io::Result<()> {
                             }
                         }
                     }
+                }
                 }
             }
             Event::LoopDestroyed => {
@@ -12603,5 +13117,6 @@ fn main() -> std::io::Result<()> {
                 *control_flow = ControlFlow::WaitUntil(deadline);
             }
         }
+        project_aggregate_refresh_pacer.bound_wait(control_flow);
     });
 }

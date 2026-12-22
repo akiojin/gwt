@@ -132,6 +132,7 @@ pub enum AgentFrontendRequest {
     },
     IssueMonitorScanNow {
         expected_project_scope: String,
+        launch_now: Option<u64>,
     },
 }
 

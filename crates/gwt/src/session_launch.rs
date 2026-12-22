@@ -367,7 +367,7 @@ pub fn github_writer_for_session(
 
 /// Resolve the ambient Session's writer. A missing name leaves the body unchanged.
 pub fn current_github_writer(repo: &Path) -> Option<GithubWriter> {
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
     let session_id = session_id.trim();
     if session_id.is_empty() {
         return None;
@@ -465,6 +465,12 @@ fn named_records_in(body: &str) -> Vec<NamedIssueRecord> {
 
 fn named_record_from_body(body: &str) -> Option<NamedIssueRecord> {
     named_records_in(body).into_iter().next_back()
+}
+
+pub(crate) fn github_body_is_stamped_by_pm(body: &str, session_id: &str) -> bool {
+    named_record_from_body(body).is_some_and(|record| {
+        record.session_id == session_id && record.role.as_deref() == Some("pm")
+    })
 }
 
 fn writer_from_record(record: &NamedIssueRecord) -> GithubWriter {
@@ -961,7 +967,8 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let _unset = gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _unset =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         assert!(current_github_writer(&repo).is_none());
         drop(_unset);
 
@@ -971,8 +978,10 @@ mod tests {
         session
             .save(&gwt_core::paths::gwt_sessions_dir())
             .expect("save session");
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            &session.id,
+        );
         let writer = current_github_writer(&repo).expect("named session");
         assert_eq!(writer.role, GithubWriterRole::Agent);
         assert_eq!(writer.name, "テツヤ");

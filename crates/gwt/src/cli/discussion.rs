@@ -159,7 +159,7 @@ pub fn run<E: CliEnv>(
             // Issue #3465: stamp the owning session at the edge so the
             // project-scoped discussion log stays shareable while the Stop
             // gate can tell whose discussion an entry is.
-            let origin_session = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+            let origin_session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
                 .ok()
                 .map(|id| id.trim().to_string())
                 .filter(|id| !id.is_empty());

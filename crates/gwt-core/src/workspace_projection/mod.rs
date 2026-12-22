@@ -18,7 +18,9 @@
 //! `persistence` (load/save, migration, event recording, rebuild, prune).
 
 mod agents;
+mod close_log_fingerprint;
 mod identity;
+pub mod io_profile;
 mod lifecycle;
 mod persistence;
 mod projection;
@@ -31,8 +33,17 @@ pub(crate) use persistence::{
 
 #[cfg(any(test, feature = "test-support"))]
 pub use persistence::ScopedWorkItemsDecodeObserver;
+pub use persistence::{
+    apply_stored_workspace_work_items_overlay, enable_work_items_overlay_writes,
+    enable_work_items_shared_reads, workspace_work_items_overlay_path,
+};
 
 pub use agents::{WorkKind, WorkspaceAgentSummary, SHELL_WORK_AGENT_ID};
+pub use close_log_fingerprint::{close_log_fingerprint, verified_close_log_fingerprint};
+pub(crate) use close_log_fingerprint::{
+    read_close_log, record_close_log_validated, recorded_close_log_fingerprint,
+    validated_close_log_prefix,
+};
 pub use identity::{
     can_upgrade_work_owner, canonical_work_id, successor_work_id, work_owner_for_branch,
     workspace_group_key_for_item,
@@ -69,14 +80,15 @@ pub use persistence::{
     inspect_workspace_state_external_commit_recovery,
     inspect_workspace_state_external_commit_recovery_for_work_event_root,
     load_or_default_workspace_projection, load_or_default_workspace_projection_from_path,
-    load_or_synthesize_workspace_work_items, load_or_synthesize_workspace_work_items_from_paths,
-    load_recent_workspace_journal_entries, load_recent_workspace_journal_entries_from_path,
-    load_workspace_projection, load_workspace_projection_from_path, load_workspace_work_items,
+    load_or_synthesize_shared_workspace_work_items, load_or_synthesize_workspace_work_items,
+    load_or_synthesize_workspace_work_items_from_paths, load_recent_workspace_journal_entries,
+    load_recent_workspace_journal_entries_from_path, load_workspace_projection,
+    load_workspace_projection_from_path, load_workspace_work_items,
     load_workspace_work_items_from_path, mark_workspace_agent_stopped,
     mark_workspace_agent_stopped_at, mutate_existing_workspace_projection,
     mutate_existing_workspace_projection_for_cleanup, mutate_workspace_projection,
     mutate_workspace_projection_at, preserve_workspace_work_event_log_as_shards,
-    read_machine_local_workspace_work_events_from_path_read_only,
+    prune_interrupted_project_writes, read_machine_local_workspace_work_events_from_path_read_only,
     rebuild_work_items_from_events_for_repo, rebuild_work_items_from_events_paths,
     reconcile_worktree_work_items, reconcile_worktree_work_items_paths,
     record_workspace_backfill_event_paths, record_workspace_pr_metadata_for_execution,
@@ -107,13 +119,13 @@ pub use persistence::{
     update_workspace_projection_with_journal_for_resolved_work_target_with_provenance,
     update_workspace_projection_with_journal_for_work_event_root,
     update_workspace_projection_with_journal_paths,
-    update_workspace_projection_with_journal_paths_at, with_exact_workspace_done_read_only,
-    with_workspace_current_and_work_items_lock, workspace_close_projection_needs_rebuild,
-    workspace_projection_stale_reason, workspace_state_external_commit_resolution,
-    workspace_state_external_commit_resolution_at, workspace_state_transaction_is_pending_at,
-    workspace_work_event_from_board_entry, workspace_work_event_shard_matches,
-    worktree_sources_needing_backfill, ClassifiedProjection, DecodedWorkspaceWorkEvent,
-    ExactWorkspaceTerminalPolicy, ExternalWorkspaceCommitAuthority,
+    update_workspace_projection_with_journal_paths_at, validate_watcher_work_items,
+    with_exact_workspace_done_read_only, with_workspace_current_and_work_items_lock,
+    workspace_close_projection_needs_rebuild, workspace_projection_stale_reason,
+    workspace_state_external_commit_resolution, workspace_state_external_commit_resolution_at,
+    workspace_state_transaction_is_pending_at, workspace_work_event_from_board_entry,
+    workspace_work_event_shard_matches, worktree_sources_needing_backfill, ClassifiedProjection,
+    DecodedWorkspaceWorkEvent, ExactWorkspaceTerminalPolicy, ExternalWorkspaceCommitAuthority,
     ExternalWorkspaceCommitDecision, ExternalWorkspaceCommitRecovery,
     ExternalWorkspaceCommitResolution, PruneAction, PruneSkipReason, PruneSummary,
     ResumeOwnerBleedRepairReport, SessionBoundWorkspaceMutationTarget,

@@ -7,6 +7,7 @@ pub(crate) mod agent_project_state;
 pub mod agent_registry;
 pub mod agent_registry_import;
 pub mod agent_resource_policy;
+pub mod agents_migration;
 pub mod docker_launch;
 pub mod launch_runtime;
 pub mod owner_recovery;
@@ -28,6 +29,8 @@ pub mod branch_cleanup;
 pub mod branch_list;
 pub mod cli;
 pub use cli::issue::validate_monitor_profiles_set;
+pub mod account_homes;
+mod account_switch;
 pub mod custom_agents_dispatch;
 pub mod custom_agents_service;
 pub mod daemon_publisher;
@@ -49,12 +52,16 @@ pub mod issue_cache;
 pub mod issue_monitor;
 pub mod issue_monitor_authz;
 pub mod issue_monitor_ci;
+pub mod issue_monitor_design_phase;
 pub mod issue_monitor_gate;
 pub mod issue_monitor_review;
+pub mod issue_monitor_review_check;
 pub mod issue_monitor_settlement;
 pub mod issue_monitor_worker;
 pub mod knowledge_bridge;
+mod launch_trace;
 pub mod launch_wizard;
+mod local_control;
 pub mod machine_agent_admission;
 pub mod machine_agent_settings;
 pub mod managed_assets;
@@ -65,6 +72,7 @@ pub mod mobile_coordinator;
 pub mod mobile_host;
 #[doc(hidden)]
 pub mod mobile_input_permit;
+pub mod mobile_transport;
 pub mod monitor_duplicate_runtime;
 pub mod native_app;
 pub mod native_notification_permission;
@@ -78,6 +86,7 @@ pub mod pm_current;
 pub mod pm_planning;
 pub mod pm_policy;
 pub mod pm_registry;
+pub mod pm_report_board;
 pub mod preset;
 pub mod process;
 pub mod profile_dispatch;
@@ -248,13 +257,13 @@ pub use issue_monitor::{
 };
 pub use knowledge_bridge::{
     load_knowledge_bridge, load_knowledge_bridge_detail, refresh_knowledge_bridge_cache,
-    search_knowledge_bridge, search_knowledge_bridge_outcome, set_knowledge_autonomous_target,
-    update_knowledge_phase, KnowledgeBridgeView, KnowledgeDetailSection, KnowledgeDetailView,
-    KnowledgeKind, KnowledgeListItem, KnowledgeRelatedAgentView, KnowledgeRelatedSessionView,
-    KnowledgeRelatedWorkView, KnowledgeSearchOutcome, KnowledgeSemanticRetry, KnowledgeWorkRefView,
+    search_knowledge_bridge, search_knowledge_bridge_outcome, KnowledgeBridgeView,
+    KnowledgeDetailSection, KnowledgeDetailView, KnowledgeKind, KnowledgeListItem,
+    KnowledgeRelatedAgentView, KnowledgeRelatedSessionView, KnowledgeRelatedWorkView,
+    KnowledgeSearchOutcome, KnowledgeSemanticRetry, KnowledgeWorkRefView,
 };
 pub use launch_wizard::{
-    agent_setup_affordance, build_agent_options, build_builtin_agent_options, has_gwt_spec_label,
+    agent_setup_affordance, build_agent_options, build_builtin_agent_options,
     knowledge_launch_target_branch_name, load_agent_options, AgentOption, AgentSetupAffordance,
     AgentSetupKind, DockerWizardContext, LaunchTargetKind, LaunchWizardAction,
     LaunchWizardAgentSetupView, LaunchWizardAssigneeCandidate, LaunchWizardAssigneeView,
@@ -298,17 +307,17 @@ pub use protocol::{
     ActiveWorkProjectionView, ActiveWorkspaceWorkView, AgentAssignmentHistoryView,
     AgentPastContributorView, AgentRosterMemberView, AgentRosterView, AgentWorkFactsView,
     AppStateView, AttachmentProgressPhase, BackendEvent, BranchEntriesPhase, ContentLimits,
-    ContinueWorkOutcomeKind, CustomAgentErrorCode, FileAttachment, FocusCycleDirection,
-    FrontendEvent, GitHubRepositorySearchResultView, HomeProjectConversationView, HubProjectView,
-    HubStateView, IndexSearchMatchMode, IndexSearchResult, IndexSearchScope, IndexSearchTarget,
-    LocalAgentActivityAgentView, LocalAgentActivityView, LogScopeSelection, ManagedHookHealthView,
+    ContinueWorkOutcomeKind, CustomAgentErrorCode, DecisionCountView, FileAttachment,
+    FocusCycleDirection, FrontendEvent, GitHubRepositorySearchResultView,
+    HomeProjectConversationView, HubProjectView, HubStateView, IndexSearchMatchMode,
+    IndexSearchResult, IndexSearchScope, IndexSearchTarget, LocalAgentActivityAgentView,
+    LocalAgentActivityView, LogScopeSelection, ManagedHookHealthView,
     ManagedHookPendingDiscussionView, ManagedHookPendingGoalView, ManagedHookSlowHandlerView,
-    PmAgentOption, ProfileEntryView, ProfileEnvEntryView, ProfileSnapshotView, ProjectTabView,
-    RecentProjectView, RecoveryCenterItemState, RecoveryCenterItemView, RecoveryCenterLoadStatus,
-    RunningAgentSummary, UiTraceEntry, UiTracePayload, WorkAgentView, WorkEventView, WorkItemView,
-    WorkspaceExecutionContainerView, WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView,
-    WorkspaceHistoryEventView, WorkspaceHistorySessionView, WorkspaceHistoryView,
-    WorkspaceJournalEntryView, WorkspaceResumeSource, WorkspaceStateNoticeKind,
-    WorkspaceStateNoticeView, WorkspaceView,
+    PmAgentOption, ProfileEntryView, ProfileEnvEntryView, ProfileSnapshotView, ProjectAutonomyView,
+    ProjectTabView, RecentProjectView, RunningAgentSummary, UiTraceEntry, UiTracePayload,
+    WorkAgentView, WorkEventView, WorkItemView, WorkspaceExecutionContainerView,
+    WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView, WorkspaceHistoryEventView,
+    WorkspaceHistorySessionView, WorkspaceHistoryView, WorkspaceJournalEntryView,
+    WorkspaceResumeSource, WorkspaceStateNoticeKind, WorkspaceStateNoticeView, WorkspaceView,
 };
 pub use window_registry::WindowRegistry;

@@ -118,6 +118,22 @@ fn sorted(mut snapshot: UsageSnapshot) -> UsageSnapshot {
     snapshot
         .sessions
         .sort_by(|left, right| left.session_id.cmp(&right.session_id));
+    // The baseline reads only the default Codex and Claude homes. Pool
+    // account ids (Issue #7841) and the rows and descriptors of the other
+    // built-in providers (SPEC #7347) are outside the compared pipeline.
+    snapshot.accounts.retain(|account| {
+        matches!(
+            account.provider,
+            UsageProvider::Codex | UsageProvider::ClaudeCode
+        )
+    });
+    snapshot
+        .accounts
+        .sort_by_key(|account| account.provider.as_str());
+    for account in &mut snapshot.accounts {
+        account.pool_account_id = None;
+    }
+    snapshot.providers.clear();
     snapshot
 }
 
@@ -231,9 +247,12 @@ impl Fixture {
 
     fn poller(&self) -> Poller {
         Poller {
-            codex_auth_observed: true,
-            codex_account_id: self.account_id.clone(),
-            codex_authenticated_at: Some(self.authenticated_at),
+            primary: AccountState {
+                codex_auth_observed: true,
+                codex_account_id: self.account_id.clone(),
+                codex_authenticated_at: Some(self.authenticated_at),
+                ..Default::default()
+            },
             ..Default::default()
         }
     }
@@ -295,7 +314,7 @@ fn usage_line(provider: UsageProvider, now: UtcTimestamp, appended: bool) -> Str
                 "rate_limits":{"primary":{"used_percent":10,"window_minutes":300,"resets_at":now.timestamp()+3600}}
             }
         }),
-        UsageProvider::ClaudeCode => serde_json::json!({
+        _ => serde_json::json!({
             "timestamp":now.to_rfc3339(), "type":"assistant",
             "message":{"model":"claude-sonnet-4","usage":{"input_tokens":if appended {40} else {20},"output_tokens":10,"cache_read_input_tokens":5}}
         }),
@@ -370,6 +389,7 @@ impl Baseline {
                 accounts,
                 sessions: out,
                 consumption: self.consumption.clone().unwrap(),
+                providers: Vec::new(),
             },
             bytes,
         )

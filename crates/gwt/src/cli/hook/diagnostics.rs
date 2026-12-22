@@ -24,6 +24,14 @@ pub struct HookEventMetrics {
     pub projection_load_count: usize,
 }
 
+/// Write one diagnostic line to stderr, dropping it when stderr is gone.
+///
+/// Issue #8141: the agent window that owns a hook's stderr can exit first.
+/// `eprintln!` panics on that write, turning a fail-open hook into a crash.
+pub(crate) fn stderr_line(line: std::fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
 thread_local! {
     static CURRENT_EVENT_METRICS: Cell<HookEventMetrics> =
         const { Cell::new(HookEventMetrics {
@@ -214,7 +222,7 @@ fn normalized_handler(value: &str) -> &'static str {
 }
 
 fn profile_path() -> Option<PathBuf> {
-    std::env::var_os(GWT_HOOK_PROFILE_PATH_ENV).map(PathBuf::from)
+    gwt_core::env::var_os(GWT_HOOK_PROFILE_PATH_ENV).map(PathBuf::from)
 }
 
 fn write_records(path: &Path, records: &[serde_json::Value]) {

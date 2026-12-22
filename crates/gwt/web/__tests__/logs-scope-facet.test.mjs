@@ -27,8 +27,8 @@ async function importBoardLogsSurface() {
     'from "/board-surface.js"',
     `from "${pathToFileURL(resolve(here, "../board-surface.js")).href}"`,
   ).replace('from "/ui-state-store.js"',
-    `from "${pathToFileURL(resolve(here, "../ui-state-store.js")).href}"`).replace('from "/ui-content.js"',
-    `from "${pathToFileURL(resolve(here, "../ui-content.js")).href}"`);
+    `from "${pathToFileURL(resolve(here, "../ui-state-store.js")).href}"`).replace('from "/react/islands.js"',
+    `from "${pathToFileURL(resolve(here, "../react/islands.js")).href}"`);
   return import(
     `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
   );
@@ -41,7 +41,7 @@ function createNode(document, tag, className, text) {
   return node;
 }
 
-function createFixture(createBoardLogsSurface) {
+function createFixture(createBoardLogsSurface, options = {}) {
   const { document, window } = parseHTML(`
     <html>
       <body>
@@ -88,6 +88,7 @@ function createFixture(createBoardLogsSurface) {
     activeProjectTab: () => ({ project_scope: activeProjectScope }),
     projectWindowContextById: () => ({ tab: { project_scope: windowProjectScope } }),
     getActiveWorkProjection: () => null,
+    ...options,
   });
   return {
     body,
@@ -102,6 +103,27 @@ function createFixture(createBoardLogsSurface) {
     },
   };
 }
+
+test("Logs process selector reflects the model and changes the visible entries", async () => {
+  const { createBoardLogsSurface } = await importBoardLogsSurface();
+  const { surface, body, window } = createFixture(createBoardLogsSurface);
+  const state = surface.ensureLogState("logs-1");
+  state.processKind = "git";
+  state.entries = ["git", "gh"].map(kind => ({
+    id: kind, project_scope: "project-alpha", message: kind, severity: "info", fields: { kind },
+  }));
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  const selector = body.querySelector(".logs-process-kind-select");
+  assert.deepEqual(Array.from(selector.options, option => [option.value, option.textContent]), [
+    ["", "All"], ...["gh", "git", "docker", "agent", "runner"].map(kind => [kind, kind]),
+  ]);
+  assert.equal(selector.value, "git");
+  assert.equal(body.querySelector(".logs-entry-message").textContent, "git");
+  selector.value = "gh";
+  selector.dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.equal(state.processKind, "gh");
+  assert.equal(body.querySelector(".logs-entry-message").textContent, "gh");
+});
 
 test("Logs scope selector exposes Project and Global and sends its state in load requests", async () => {
   const { createBoardLogsSurface } = await importBoardLogsSurface();
@@ -369,4 +391,69 @@ test("Logs snapshots and live appends retain the latest 1000 entries without ext
   assert.equal(state.entries.at(-1).id, 1002);
   assert.equal(entries.length, 1002, "receiving live output must not extend the snapshot payload");
   assert.equal(entries.at(-1).id, 1001);
+});
+
+// Issue #8121: a startup burst of live log events rebuilt the whole 1,000-row
+// timeline once per event and blocked the page for seconds.
+test("a burst of live log entries renders the timeline once per frame", async () => {
+  const { createBoardLogsSurface } = await importBoardLogsSurface();
+  const frames = [];
+  const { body, surface } = createFixture(createBoardLogsSurface, {
+    scheduleFrame: callback => { frames.push(callback); return () => {}; },
+  });
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
+  for (let id = 1; id <= 50; id += 1) {
+    surface.applyBoardLogsReceiveEvent({ kind: "log_entry_appended", entry: {
+      id, project_scope: "project-alpha", severity: "info", source: "gwt", message: `event ${id}`,
+    } });
+  }
+  assert.equal(surface.ensureLogState("logs-1").entries.length, 50, "state is current before the frame");
+  assert.equal(frames.length, 1, "one frame covers the whole burst");
+  assert.equal(body.querySelectorAll(".logs-entry").length, 0);
+  frames.shift()();
+  assert.equal(body.querySelectorAll(".logs-entry").length, 50);
+  const previousFirst = body.querySelector(".logs-entry");
+  surface.applyBoardLogsReceiveEvent({ kind: "log_entry_appended", entry: {
+    id: 51, project_scope: "project-alpha", severity: "info", source: "gwt", message: "event 51",
+  } });
+  assert.equal(frames.length, 1, "a later entry schedules the next frame");
+  frames.shift()();
+  assert.ok(body.querySelectorAll(".logs-entry")[1] === previousFirst,
+    "prepending a log preserves the existing row for the same entry");
+});
+
+// Issue #5016 AC-14: the transport drops live Logs appends under queue
+// pressure and then sends one `log_stream_gap`. The surface must re-read the
+// Logs slice for every open Logs window, including one whose load is still in
+// flight, and must not reload unrelated Board slices.
+test("log_stream_gap re-reads every open Logs slice and leaves Board alone", async () => {
+  const { createBoardLogsSurface } = await importBoardLogsSurface();
+  const { body, sent, surface } = createFixture(createBoardLogsSurface);
+
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
+  const inFlight = surface.ensureLogState("logs-2");
+  inFlight.scope = "global";
+  surface.requestLogs("logs-2");
+  surface.ensureBoardState("board-1");
+  sent.length = 0;
+
+  surface.applyBoardLogsReceiveEvent({ kind: "log_stream_gap" });
+
+  assert.deepEqual(
+    sent.map((message) => [message.kind, message.id, message.scope]).sort(),
+    [
+      ["load_logs", "logs-1", "project"],
+      ["load_logs", "logs-2", "global"],
+    ],
+  );
+  assert.equal(surface.ensureLogState("logs-1").loading, true);
+
+  surface.applyBoardLogsReceiveEvent({
+    kind: "log_entries",
+    id: "logs-1",
+    entries: [{ id: "recovered", severity: "info", source: "gwt", message: "recovered" }],
+  });
+  assert.deepEqual(surface.ensureLogState("logs-1").entries.map((entry) => entry.id), ["recovered"]);
 });

@@ -762,8 +762,22 @@ mod tests {
 
     #[test]
     fn clone_repo_fails_with_missing_local_repository() {
-        let _lock = gwt_core::test_support::env_lock().lock().unwrap();
-        let _protocol = gwt_core::test_support::ScopedEnvVar::set("GIT_ALLOW_PROTOCOL", "file");
+        if std::env::var("GIT_ALLOW_PROTOCOL").as_deref() != Ok("file") {
+            let output = gwt_core::process::hidden_command(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "repository::tests::clone_repo_fails_with_missing_local_repository",
+                ])
+                .env("GIT_ALLOW_PROTOCOL", "file")
+                .output()
+                .expect("run isolated local clone fixture");
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "isolated local clone fixture failed: {output:?}"
+            );
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let target = tmp.path().join("clone-target");
         let missing = tmp.path().join("missing.git");

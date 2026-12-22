@@ -11,6 +11,7 @@ use fs2::FileExt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::asset_io::{ensure_safe_mutation, AssetRoute};
 use crate::settings_local::{
     codex_event_hook_commands, codex_event_hook_commands_with_bin,
     codex_hooks_paths_for_codex_discovery, codex_self_improvement_stop_hook_commands,
@@ -481,88 +482,115 @@ fn register_codex_managed_hook_trust_with_writer(
     config_path: &Path,
     mode: CodexHookDiscoveryMode,
     expected_gwt_bin: Option<&str>,
-    write_config: impl FnOnce(&Path, &str) -> io::Result<()>,
+    mut write_config: impl FnMut(&Path, &str) -> io::Result<()>,
 ) -> io::Result<CodexHookTrustReport> {
-    let scan = scan_codex_hook_trust_for_mode(worktree, mode, expected_gwt_bin)?;
+    let mut scan = scan_codex_hook_trust_for_mode(worktree, mode, expected_gwt_bin)?;
 
     // Issue #4071: read, mutate and publish as one critical section. A
     // concurrent launch that reads between our read and our write would
     // otherwise write back a copy without our entries.
-    with_codex_config_lock(config_path, || {
-        let mut root = read_codex_config(config_path)?;
-        // Codex's existing review is authority for this exact handler identity.
-        // Do not make a new trust decision for an unrecognized command.
-        let trusted_entries: Vec<_> = scan
-            .hooks
-            .iter()
-            .filter(|hook| {
-                hook.generated
-                    || stored_hook_hash(&root, &hook.entry.key)
-                        == Some(hook.entry.trusted_hash.as_str())
-            })
-            .map(|hook| hook.entry.clone())
-            .collect();
-        if trusted_entries.is_empty() {
-            return Ok(hook_trust_report(scan, config_path, &root, false));
-        }
-        let root_table = root.as_table_mut().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Codex config root must be a TOML table",
-            )
-        })?;
-        collect_missing_codex_managed_hook_state(root_table, expected_gwt_bin)?;
-        let hooks_table = ensure_child_table(root_table, "hooks")?;
-        let state_table = ensure_child_table(hooks_table, "state")?;
+    with_codex_config_lock(config_path, |resolved| {
+        let mut wrote_trust_state = false;
+        // Issue #7270: a concurrent `Both`-mode refresh (startup self-heal)
+        // can create the other discovery copy after the scan. A hooks file
+        // that appeared since the scan gets the same decision, bounded.
+        for attempt in 1..=CODEX_HOOK_TRUST_REGISTRATION_PASSES {
+            let mut root = read_codex_config(resolved)?;
+            // Codex's existing review is authority for this exact handler identity.
+            // Do not make a new trust decision for an unrecognized command.
+            let trusted_entries: Vec<_> = scan
+                .hooks
+                .iter()
+                .filter(|hook| {
+                    hook.generated
+                        || stored_hook_hash(&root, &hook.entry.key)
+                            == Some(hook.entry.trusted_hash.as_str())
+                })
+                .map(|hook| hook.entry.clone())
+                .collect();
+            if trusted_entries.is_empty() {
+                return Ok(hook_trust_report(
+                    scan,
+                    config_path,
+                    &root,
+                    wrote_trust_state,
+                ));
+            }
+            let root_table = root.as_table_mut().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Codex config root must be a TOML table",
+                )
+            })?;
+            collect_missing_codex_managed_hook_state(root_table, expected_gwt_bin)?;
+            let hooks_table = ensure_child_table(root_table, "hooks")?;
+            let state_table = ensure_child_table(hooks_table, "state")?;
 
-        for entry in &trusted_entries {
-            let hook_state = ensure_child_table(state_table, &entry.key)?;
-            enable_hook_unless_explicitly_disabled(hook_state);
-            hook_state.insert(
-                "trusted_hash".to_string(),
-                toml::Value::String(entry.trusted_hash.clone()),
-            );
-        }
+            for entry in &trusted_entries {
+                let hook_state = ensure_child_table(state_table, &entry.key)?;
+                enable_hook_unless_explicitly_disabled(hook_state);
+                hook_state.insert(
+                    "trusted_hash".to_string(),
+                    toml::Value::String(entry.trusted_hash.clone()),
+                );
+            }
 
-        let rendered = toml::to_string_pretty(&root).map_err(|err| {
-            io::Error::other(format!("Codex config TOML serialize failed: {err}"))
-        })?;
-        write_config(config_path, &rendered)?;
-        // The shared lock prevents gwt writers from losing each other's rows.
-        // A successful writer alone still does not prove what Codex will read.
-        let recovery = codex_hook_trust_recovery(config_path);
-        let persisted = read_codex_config(config_path).map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!(
-                    "Codex hook trust write verification failed for {}: {error}. {recovery}",
-                    config_path.display()
-                ),
-            )
-        })?;
-        let missing: Vec<_> = trusted_entries
-            .iter()
-            .filter(|entry| {
-                stored_hook_hash(&persisted, &entry.key) != Some(entry.trusted_hash.as_str())
-            })
-            .cloned()
-            .collect();
-        if !missing.is_empty() {
-            return Err(io::Error::other(format!(
-                "Codex hook trust write verification failed for {}: {}. {recovery}",
-                config_path.display(),
-                hook_hash_diagnostics(&persisted, &missing).join("; ")
-            )));
+            let rendered = toml::to_string_pretty(&root).map_err(|err| {
+                io::Error::other(format!("Codex config TOML serialize failed: {err}"))
+            })?;
+            write_config(resolved, &rendered)?;
+            wrote_trust_state = true;
+            // The shared lock prevents gwt writers from losing each other's rows.
+            // A successful writer alone still does not prove what Codex will read.
+            let recovery = codex_hook_trust_recovery(config_path);
+            let persisted = read_codex_config(resolved).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "Codex hook trust write verification failed for {}: {error}. {recovery}",
+                        config_path.display()
+                    ),
+                )
+            })?;
+            let missing: Vec<_> = trusted_entries
+                .iter()
+                .filter(|entry| {
+                    stored_hook_hash(&persisted, &entry.key) != Some(entry.trusted_hash.as_str())
+                })
+                .cloned()
+                .collect();
+            if !missing.is_empty() {
+                return Err(io::Error::other(format!(
+                    "Codex hook trust write verification failed for {}: {}. {recovery}",
+                    config_path.display(),
+                    hook_hash_diagnostics(&persisted, &missing).join("; ")
+                )));
+            }
+            let current_scan = scan_codex_hook_trust_for_mode(worktree, mode, expected_gwt_bin)?;
+            // A changed identity in a file we already decided on still blocks.
+            let appeared = current_scan.expectations.iter().any(|current| {
+                !scan
+                    .expectations
+                    .iter()
+                    .any(|seen| seen.hooks_path == current.hooks_path)
+            });
+            if !appeared || attempt == CODEX_HOOK_TRUST_REGISTRATION_PASSES {
+                return Ok(hook_trust_report(
+                    current_scan,
+                    config_path,
+                    &persisted,
+                    true,
+                ));
+            }
+            scan = current_scan;
         }
-        let current_scan = scan_codex_hook_trust_for_mode(worktree, mode, expected_gwt_bin)?;
-        Ok(hook_trust_report(
-            current_scan,
-            config_path,
-            &persisted,
-            true,
-        ))
+        unreachable!("the final registration pass always returns")
     })
 }
+
+/// Issue #7270: a launch and a concurrent refresh write at most both discovery
+/// copies, so one extra pass covers a copy created during registration.
+const CODEX_HOOK_TRUST_REGISTRATION_PASSES: usize = 2;
 
 /// Reclaim trust for missing generated hooks without registering any new trust.
 /// Unknown fingerprints and existing files are retained. The missing-file check
@@ -588,8 +616,8 @@ fn garbage_collect_codex_managed_hook_trust_with_writer(
         Err(error) => return Err(error),
         Ok(_) => {}
     }
-    with_codex_config_lock(config_path, || {
-        let mut root = read_codex_config(config_path)?;
+    with_codex_config_lock(config_path, |resolved| {
+        let mut root = read_codex_config(resolved)?;
         let removed = collect_missing_codex_managed_hook_state(
             root.as_table_mut().ok_or_else(|| {
                 io::Error::new(
@@ -601,7 +629,7 @@ fn garbage_collect_codex_managed_hook_trust_with_writer(
         )?;
         if removed > 0 {
             let rendered = toml::to_string_pretty(&root).map_err(io::Error::other)?;
-            write_config(config_path, &rendered)?;
+            write_config(resolved, &rendered)?;
         }
         Ok(removed)
     })
@@ -772,12 +800,12 @@ pub fn revoke_codex_managed_project_trust_with_cleanup<T>(
     config_path: &Path,
     cleanup: impl FnOnce() -> io::Result<T>,
 ) -> io::Result<T> {
-    with_codex_config_lock(config_path, || {
+    with_codex_config_lock(config_path, |resolved| {
         let project_path = codex_project_path_for_revocation(worktree)?;
         revoke_codex_managed_project_trust_under_lock(
             &project_path,
             worktree,
-            config_path,
+            resolved,
             write_text_atomically,
         )?;
         cleanup()
@@ -789,12 +817,12 @@ fn revoke_codex_managed_project_trust_with_writer(
     config_path: &Path,
     write_config: impl FnOnce(&Path, &str) -> io::Result<()>,
 ) -> io::Result<CodexProjectTrustReport> {
-    with_codex_config_lock(config_path, || {
+    with_codex_config_lock(config_path, |resolved| {
         let project_path = codex_project_path_for_revocation(worktree)?;
         revoke_codex_managed_project_trust_under_lock(
             &project_path,
             worktree,
-            config_path,
+            resolved,
             write_config,
         )?;
         Ok(CodexProjectTrustReport {
@@ -1203,8 +1231,8 @@ fn update_codex_config_with_writer<T>(
     update: impl FnOnce(&mut toml::Table) -> io::Result<T>,
     write_config: impl FnOnce(&Path, &str) -> io::Result<()>,
 ) -> io::Result<T> {
-    with_codex_config_lock(config_path, || {
-        let mut root = read_codex_config(config_path)?;
+    with_codex_config_lock(config_path, |resolved| {
+        let mut root = read_codex_config(resolved)?;
         let root_table = root.as_table_mut().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -1216,7 +1244,7 @@ fn update_codex_config_with_writer<T>(
         let rendered = toml::to_string_pretty(&root).map_err(|err| {
             io::Error::other(format!("Codex config TOML serialize failed: {err}"))
         })?;
-        write_config(config_path, &rendered)?;
+        write_config(resolved, &rendered)?;
         Ok(result)
     })
 }
@@ -1249,9 +1277,12 @@ fn command_hook_trusted_hash_for_test(
 /// from ever seeing a half-written file.
 pub(crate) fn with_codex_config_lock<T>(
     config_path: &Path,
-    body: impl FnOnce() -> io::Result<T>,
+    body: impl FnOnce(&Path) -> io::Result<T>,
 ) -> io::Result<T> {
     // Paths come from CODEX_HOME / OS home, not gwt_home, so tests need their own guard.
+    gwt_config::home::assert_test_path(config_path);
+    let shared_path = managed_shared_codex_config(config_path)?;
+    let config_path = shared_path.as_deref().unwrap_or(config_path);
     gwt_config::home::assert_test_path(config_path);
     if let Some(parent) = config_path.parent() {
         fs::create_dir_all(parent)?;
@@ -1278,13 +1309,62 @@ pub(crate) fn with_codex_config_lock<T>(
                     ),
                 ));
             }
-            Err(_) => std::thread::sleep(CODEX_CONFIG_LOCK_POLL_INTERVAL),
+            Err(_) => {
+                #[cfg(test)]
+                notify_config_lock_contention();
+                std::thread::sleep(CODEX_CONFIG_LOCK_POLL_INTERVAL);
+            }
         }
     }
 
-    let result = body();
+    let result = body(config_path);
     let _ = FileExt::unlock(&lock);
     result
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Called once when this thread first finds the config lock held, so a
+    /// test can wait for the contention itself instead of for elapsed time.
+    static TEST_CONFIG_LOCK_CONTENTION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn notify_config_lock_contention() {
+    let observer = TEST_CONFIG_LOCK_CONTENTION.with(|observer| observer.borrow_mut().take());
+    if let Some(observer) = observer {
+        observer();
+    }
+}
+
+/// Resolve only the sharing link created for a gwt-managed Codex account.
+/// Other symlinks remain subject to the normal managed-asset write guard.
+fn managed_shared_codex_config(config_path: &Path) -> io::Result<Option<PathBuf>> {
+    let Some(account) = config_path
+        .parent()
+        .filter(|_| config_path.ends_with("config.toml"))
+    else {
+        return Ok(None);
+    };
+    let Ok(link_target) = fs::read_link(config_path) else {
+        return Ok(None);
+    };
+    let Some(home) = gwt_config::home::user_home().and_then(|path| dunce::canonicalize(path).ok())
+    else {
+        return Ok(None);
+    };
+    let default = home.join(".codex/config.toml");
+    let accounts = home.join(".gwt/accounts/codex");
+    if dunce::simplified(&link_target) != default
+        || !dunce::canonicalize(account)
+            .is_ok_and(|account| account.parent() == Some(accounts.as_path()))
+    {
+        return Ok(None);
+    }
+    ensure_safe_mutation(account, AssetRoute::Write)?;
+    ensure_safe_mutation(&default, AssetRoute::Write)?;
+    Ok(Some(default))
 }
 
 fn codex_config_lock_path(config_path: &Path) -> PathBuf {
@@ -1489,6 +1569,9 @@ fn is_gwt_hook_transport_command(command: &str) -> bool {
             ))
         });
     let command = decoded.as_deref().unwrap_or(command);
+    if crate::settings_local::prints_hook_example(command) {
+        return false;
+    }
     GWT_HOOK_TRANSPORT_MARKERS.iter().any(|marker| {
         command.match_indices(marker).any(|(index, _)| {
             command[..index]
@@ -1539,10 +1622,10 @@ mod tests {
         fs::{self, OpenOptions},
         sync::mpsc,
         thread,
-        time::Duration,
     };
 
     use fs2::FileExt;
+    use gwt_core::test_support::recv_event;
     use serde_json::{json, Value};
 
     use super::*;
@@ -1550,6 +1633,31 @@ mod tests {
         generate_codex_hooks, generate_codex_hooks_for_mode,
         settings_local::codex_event_hook_commands_with_bin, CodexHookDiscoveryMode,
     };
+
+    /// Report on `contended` when the calling thread first finds the Codex
+    /// config lock held by someone else.
+    fn report_config_lock_contention(contended: mpsc::Sender<()>) {
+        TEST_CONFIG_LOCK_CONTENTION.with(|observer| {
+            observer.replace(Some(Box::new(move || contended.send(()).unwrap())));
+        });
+    }
+
+    /// Wait until `waiters` threads have found the config lock held.
+    #[track_caller]
+    fn wait_for_config_lock_contention(contended: &mpsc::Receiver<()>, waiters: usize) {
+        for _ in 0..waiters {
+            recv_event(contended, "a writer to find the config lock held");
+        }
+    }
+
+    /// A writer waiting on the held config lock has not produced a result.
+    #[track_caller]
+    fn assert_no_result_while_locked<T>(result: &mpsc::Receiver<T>) {
+        assert!(
+            matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "no writer may finish while the config lock is held"
+        );
+    }
 
     #[test]
     fn command_hook_hash_matches_codex_for_known_post_tool_use_fixture() {
@@ -1781,7 +1889,7 @@ mod tests {
         let config = Path::new("/__gwt_protected_test_home__/.codex/config.toml");
         let worktree = tempfile::tempdir().unwrap();
         assert!(std::panic::catch_unwind(|| {
-            let _ = with_codex_config_lock(config, || -> io::Result<()> {
+            let _ = with_codex_config_lock(config, |_| -> io::Result<()> {
                 panic!("body must not run for an unisolated config")
             });
         })
@@ -2372,10 +2480,13 @@ mod tests {
             .unwrap();
         FileExt::lock_exclusive(&lock).unwrap();
 
+        let (contended_tx, contended_rx) = mpsc::channel();
         let (project_tx, project_rx) = mpsc::channel();
         let project_worktree = worktree.clone();
         let project_config = config_path.clone();
+        let project_contended = contended_tx.clone();
         let project_thread = thread::spawn(move || {
+            report_config_lock_contention(project_contended);
             project_tx
                 .send(register_codex_managed_project_trust(
                     &project_worktree,
@@ -2387,6 +2498,7 @@ mod tests {
         let hook_worktree = worktree.clone();
         let hook_config = config_path.clone();
         let hook_thread = thread::spawn(move || {
+            report_config_lock_contention(contended_tx);
             hook_tx
                 .send(register_codex_managed_hook_trust(
                     &hook_worktree,
@@ -2395,24 +2507,13 @@ mod tests {
                 .unwrap();
         });
 
-        assert!(matches!(
-            project_rx.recv_timeout(Duration::from_millis(100)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
-        assert!(matches!(
-            hook_rx.recv_timeout(Duration::from_millis(100)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
+        wait_for_config_lock_contention(&contended_rx, 2);
+        assert_no_result_while_locked(&project_rx);
+        assert_no_result_while_locked(&hook_rx);
         drop(lock);
 
-        project_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("project registration should resume after unlock")
-            .unwrap();
-        hook_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("hook registration should resume after unlock")
-            .unwrap();
+        recv_event(&project_rx, "project registration after unlock").unwrap();
+        recv_event(&hook_rx, "hook registration after unlock").unwrap();
         project_thread.join().unwrap();
         hook_thread.join().unwrap();
 
@@ -2453,13 +2554,16 @@ mod tests {
             .unwrap();
         FileExt::lock_exclusive(&lock).unwrap();
 
+        let (contended_tx, contended_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let mut threads = Vec::new();
         for worktree in [&first_worktree, &second_worktree] {
             let tx = tx.clone();
+            let contended_tx = contended_tx.clone();
             let worktree = worktree.clone();
             let config_path = config_path.clone();
             threads.push(thread::spawn(move || {
+                report_config_lock_contention(contended_tx);
                 tx.send(register_codex_managed_project_trust(
                     &worktree,
                     &config_path,
@@ -2469,16 +2573,12 @@ mod tests {
         }
         drop(tx);
 
-        assert!(matches!(
-            rx.recv_timeout(Duration::from_millis(100)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
+        wait_for_config_lock_contention(&contended_rx, 2);
+        assert_no_result_while_locked(&rx);
         drop(lock);
 
         for _ in 0..2 {
-            rx.recv_timeout(Duration::from_secs(2))
-                .expect("project registration should resume after unlock")
-                .unwrap();
+            recv_event(&rx, "project registration after unlock").unwrap();
         }
         for thread in threads {
             thread.join().unwrap();
@@ -2942,10 +3042,12 @@ mod tests {
             .unwrap();
         FileExt::lock_exclusive(&lock).unwrap();
 
+        let (contended_tx, contended_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let revoke_worktree = worktree.clone();
         let revoke_config = config_path.clone();
         let revoke_thread = thread::spawn(move || {
+            report_config_lock_contention(contended_tx);
             tx.send(revoke_codex_managed_project_trust(
                 &revoke_worktree,
                 &revoke_config,
@@ -2953,14 +3055,10 @@ mod tests {
             .unwrap();
         });
 
-        assert!(matches!(
-            rx.recv_timeout(Duration::from_millis(100)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
+        wait_for_config_lock_contention(&contended_rx, 1);
+        assert_no_result_while_locked(&rx);
         drop(lock);
-        rx.recv_timeout(Duration::from_secs(2))
-            .expect("revocation should resume after shared lock release")
-            .unwrap();
+        recv_event(&rx, "revocation after shared lock release").unwrap();
         revoke_thread.join().unwrap();
 
         let config: toml::Value =
@@ -3021,11 +3119,14 @@ mod tests {
             .unwrap();
         FileExt::lock_exclusive(&lock).unwrap();
 
+        let (contended_tx, contended_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let revoke_tx = tx.clone();
         let revoke_path = revoked_worktree.clone();
         let revoke_config = config_path.clone();
+        let revoke_contended = contended_tx.clone();
         let revoke_thread = thread::spawn(move || {
+            report_config_lock_contention(revoke_contended);
             revoke_tx
                 .send(
                     revoke_codex_managed_project_trust(&revoke_path, &revoke_config)
@@ -3036,7 +3137,9 @@ mod tests {
         let register_tx = tx.clone();
         let register_path = registered_worktree.clone();
         let register_config = config_path.clone();
+        let register_contended = contended_tx.clone();
         let register_thread = thread::spawn(move || {
+            report_config_lock_contention(register_contended);
             register_tx
                 .send(
                     register_codex_managed_project_trust(&register_path, &register_config)
@@ -3048,6 +3151,7 @@ mod tests {
         let hook_path = hook_worktree.clone();
         let hook_config = config_path.clone();
         let hook_thread = thread::spawn(move || {
+            report_config_lock_contention(contended_tx);
             hook_tx
                 .send(
                     register_codex_managed_hook_trust_for_mode(
@@ -3061,15 +3165,11 @@ mod tests {
         });
         drop(tx);
 
-        assert!(matches!(
-            rx.recv_timeout(Duration::from_millis(100)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
+        wait_for_config_lock_contention(&contended_rx, 3);
+        assert_no_result_while_locked(&rx);
         drop(lock);
         for _ in 0..3 {
-            rx.recv_timeout(Duration::from_secs(3))
-                .expect("all config operations should resume after shared lock release")
-                .unwrap();
+            recv_event(&rx, "a config operation after shared lock release").unwrap();
         }
         revoke_thread.join().unwrap();
         register_thread.join().unwrap();
@@ -3115,14 +3215,17 @@ mod tests {
                 },
             )
         });
-        removed_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("cleanup must remove the worktree while holding the config lock");
+        recv_event(
+            &removed_rx,
+            "cleanup to remove the worktree while holding the config lock",
+        );
 
+        let (contended_tx, contended_rx) = mpsc::channel();
         let (registered_tx, registered_rx) = mpsc::channel();
         let register_worktree = worktree.clone();
         let register_config = config_path.clone();
         let registration = thread::spawn(move || {
+            report_config_lock_contention(contended_tx);
             registered_tx
                 .send(register_codex_managed_project_trust(
                     &register_worktree,
@@ -3131,16 +3234,15 @@ mod tests {
                 .unwrap();
         });
 
-        assert!(matches!(
-            registered_rx.recv_timeout(Duration::from_millis(100)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
+        wait_for_config_lock_contention(&contended_rx, 1);
+        assert_no_result_while_locked(&registered_rx);
         release_tx.send(()).unwrap();
         cleanup.join().unwrap().expect("cleanup transaction");
-        let registration_error = registered_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("registration must finish after cleanup releases the lock")
-            .expect_err("deleted worktree must not be trusted again");
+        let registration_error = recv_event(
+            &registered_rx,
+            "registration after cleanup releases the lock",
+        )
+        .expect_err("deleted worktree must not be trusted again");
         registration.join().unwrap();
         assert_eq!(registration_error.kind(), io::ErrorKind::NotFound);
 
@@ -3850,6 +3952,12 @@ mod tests {
             REPO_OWNED_SELF_IMPROVEMENT_STOP_COMMAND
         ));
         assert!(!is_gwt_hook_transport_command("echo ' hook event '"));
+        assert!(!is_gwt_hook_transport_command(
+            "printf '%s' 'gwtd hook event Stop'"
+        ));
+        assert!(is_gwt_hook_transport_command(
+            "echo 'user' && gwtd hook event Stop"
+        ));
     }
 
     #[test]
@@ -4142,6 +4250,51 @@ enabled = false
             "{reason}"
         );
         assert!(!reason.contains("wrote 5 trusted entries"), "{reason}");
+    }
+
+    /// Issue #7270: the startup self-heal refreshes both discovery copies and
+    /// can create the repo-root copy while a restore launch registers trust for
+    /// a linked worktree. A generated copy that appears after the scan must be
+    /// trusted too, or the launch is refused on `Hooks need review`.
+    #[test]
+    fn registration_trusts_a_generated_copy_created_during_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let root_checkout = dir.path().join("project");
+        let common_git_dir = root_checkout.join(".git");
+        let worktree = dir.path().join("worker-1");
+        fs::create_dir_all(common_git_dir.join("worktrees/worker-1")).unwrap();
+        fs::create_dir_all(&worktree).unwrap();
+        fs::write(
+            worktree.join(".git"),
+            format!(
+                "gitdir: {}\n",
+                common_git_dir.join("worktrees/worker-1").display()
+            ),
+        )
+        .unwrap();
+        generate_codex_hooks_for_mode(&worktree, CodexHookDiscoveryMode::WorktreeLocal).unwrap();
+        assert!(!root_checkout.join(".codex/hooks.json").exists());
+
+        let mut created = false;
+        let report = register_codex_managed_hook_trust_with_writer(
+            &worktree,
+            &dir.path().join("config.toml"),
+            CodexHookDiscoveryMode::Both,
+            None,
+            |path, content| {
+                write_text_atomically(path, content)?;
+                if !created {
+                    created = true;
+                    generate_codex_hooks_for_mode(&worktree, CodexHookDiscoveryMode::Both)?;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert!(root_checkout.join(".codex/hooks.json").exists());
+        assert_eq!(report.hooks_need_review_reason(), None);
+        assert_eq!(report.trusted_entries.len(), 10);
     }
 
     #[test]
@@ -4635,7 +4788,7 @@ trusted_hash = "sha256:08adeab2"
         let holder_has_lock = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                with_codex_config_lock(&config_path, || {
+                with_codex_config_lock(&config_path, |_| {
                     holder_has_lock.wait();
                     // Long enough for an unserialized registration to read the
                     // pre-write file and publish over this entry.

@@ -18,9 +18,12 @@
 //! (T-181), legacy import (T-182), cross-worktree conflict surfacing.
 
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -41,12 +44,131 @@ pub fn trusted_dir_for_worktree(worktree: &Path) -> Option<PathBuf> {
     // `.git` / config files directly and returns `None` for those rows,
     // preserving the documented mirror-only degenerate mode.
     let repo_hash = gwt_core::repo_hash::detect_repo_hash(worktree)?;
+    Some(trusted_dir_for_worktree_with_repo_hash(
+        worktree, &repo_hash,
+    ))
+}
+
+/// [`trusted_dir_for_worktree`] for a path [`canonical_worktree`] returned,
+/// so the caller's resolution is not repeated.
+pub(crate) fn trusted_dir_for_canonical_worktree(canonical: &Path) -> Option<PathBuf> {
+    let repo_hash = gwt_core::repo_hash::detect_repo_hash(canonical)?;
     Some(
         gwt_core::paths::gwt_projects_dir()
             .join(repo_hash.as_str())
             .join("trusted")
-            .join(worktree_key(worktree)),
+            .join(canonical_worktree_key(canonical)),
     )
+}
+
+/// [`trusted_dir_for_worktree`] for a caller that already holds the hash
+/// [`gwt_core::repo_hash::detect_repo_hash`] returns for `worktree`, so the
+/// repository identity is not resolved again.
+#[must_use]
+pub fn trusted_dir_for_worktree_with_repo_hash(
+    worktree: &Path,
+    repo_hash: &gwt_core::repo_hash::RepoHash,
+) -> PathBuf {
+    gwt_core::paths::gwt_projects_dir()
+        .join(repo_hash.as_str())
+        .join("trusted")
+        .join(worktree_key(worktree))
+}
+
+#[cfg(test)]
+thread_local! {
+    static CANONICAL_WORKTREE_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Filesystem resolutions of a worktree path performed by this thread.
+#[cfg(test)]
+pub(crate) fn canonical_worktree_resolutions() -> usize {
+    CANONICAL_WORKTREE_RESOLUTIONS.with(std::cell::Cell::get)
+}
+
+/// Worktree paths resolved by one projection build (Issue #8121). Every
+/// reader of one diagnosis asks for the same worktree, and a build diagnoses
+/// many rows per worktree. Dropped with the build: a later build, and every
+/// read outside a build, resolves the path itself.
+#[derive(Default)]
+pub(crate) struct CanonicalWorktreeMemo(RefCell<HashMap<PathBuf, Result<PathBuf, ResolveFailure>>>);
+
+struct ResolveFailure {
+    kind: ErrorKind,
+    os_code: Option<i32>,
+    message: String,
+}
+
+impl ResolveFailure {
+    fn error(&self) -> io::Error {
+        match self.os_code {
+            Some(code) => io::Error::from_raw_os_error(code),
+            None => io::Error::new(self.kind, self.message.clone()),
+        }
+    }
+}
+
+thread_local! {
+    static CANONICAL_WORKTREES: RefCell<Option<Rc<CanonicalWorktreeMemo>>> =
+        const { RefCell::new(None) };
+}
+
+/// Restores the previously shared memo when dropped.
+pub(crate) struct SharedCanonicalWorktrees(Option<Rc<CanonicalWorktreeMemo>>);
+
+impl Drop for SharedCanonicalWorktrees {
+    fn drop(&mut self) {
+        CANONICAL_WORKTREES.replace(self.0.take());
+    }
+}
+
+/// Lets [`canonical_worktree`] answer from `memo` on this thread until the
+/// returned guard is dropped.
+pub(crate) fn share_canonical_worktrees(
+    memo: &Rc<CanonicalWorktreeMemo>,
+) -> SharedCanonicalWorktrees {
+    SharedCanonicalWorktrees(CANONICAL_WORKTREES.replace(Some(Rc::clone(memo))))
+}
+
+/// Canonical form of a worktree path.
+pub(crate) fn canonical_worktree(worktree: &Path) -> io::Result<PathBuf> {
+    let Some(memo) = CANONICAL_WORKTREES.with_borrow(Clone::clone) else {
+        return resolve_worktree(worktree);
+    };
+    if let Some(resolved) = memo.0.borrow().get(worktree) {
+        return match resolved {
+            Ok(canonical) => Ok(canonical.clone()),
+            Err(failure) => Err(failure.error()),
+        };
+    }
+    let resolved = resolve_worktree(worktree);
+    let mut resolutions = memo.0.borrow_mut();
+    match &resolved {
+        Ok(canonical) => {
+            // A canonical path resolves to itself.
+            if canonical != worktree {
+                resolutions.insert(canonical.clone(), Ok(canonical.clone()));
+            }
+            resolutions.insert(worktree.to_path_buf(), Ok(canonical.clone()));
+        }
+        Err(error) => {
+            resolutions.insert(
+                worktree.to_path_buf(),
+                Err(ResolveFailure {
+                    kind: error.kind(),
+                    os_code: error.raw_os_error(),
+                    message: error.to_string(),
+                }),
+            );
+        }
+    }
+    resolved
+}
+
+fn resolve_worktree(worktree: &Path) -> io::Result<PathBuf> {
+    #[cfg(test)]
+    CANONICAL_WORKTREE_RESOLUTIONS.with(|count| count.set(count.get() + 1));
+    dunce::canonicalize(worktree)
 }
 
 /// Stable key for one worktree: sha256 of the canonicalized, normalized
@@ -56,7 +178,11 @@ pub fn trusted_dir_for_worktree(worktree: &Path) -> Option<PathBuf> {
 /// key stays identical when canonicalization later fails (e.g. reading the
 /// record of an already-deleted ephemeral worktree, T-175).
 fn worktree_key(worktree: &Path) -> String {
-    let canonical = dunce::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+    let canonical = canonical_worktree(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+    canonical_worktree_key(&canonical)
+}
+
+fn canonical_worktree_key(canonical: &Path) -> String {
     let normalized = canonical
         .to_string_lossy()
         .replace('\\', "/")
@@ -472,9 +598,27 @@ pub(crate) fn init_git_repo_with_origin(dir: &Path) {
         ],
         vec!["commit", "--allow-empty", "-qm", "init"],
     ] {
-        let status = gwt_core::process::hidden_command("git")
+        let status = gwt_core::test_support::fixture_git_command(dir)
             .args(&args)
-            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+}
+
+/// [`init_git_repo_with_origin`] for a Cargo workspace: the initial commit
+/// also tracks a root `Cargo.toml`, which `verify.plan` derivation requires
+/// before it proposes the Rust matrix (#7304).
+#[cfg(test)]
+pub(crate) fn init_cargo_repo_with_origin(dir: &Path) {
+    init_git_repo_with_origin(dir);
+    std::fs::write(dir.join("Cargo.toml"), "[workspace]\n").unwrap();
+    for args in [
+        vec!["add", "Cargo.toml"],
+        vec!["commit", "-qm", "chore: cargo workspace"],
+    ] {
+        let status = gwt_core::test_support::fixture_git_command(dir)
+            .args(&args)
             .status()
             .unwrap();
         assert!(status.success(), "git {args:?}");
@@ -484,7 +628,6 @@ pub(crate) fn init_git_repo_with_origin(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::ScopedEnvVar;
 
     // T-149: two concurrent writers serialize — the second waits for the
     // first and both complete, in order.
@@ -532,13 +675,16 @@ mod tests {
         let holder = std::thread::spawn(move || {
             with_write_lease(&worktree_a, || {
                 acquired_tx.send(()).unwrap();
-                let _ = release_rx.recv_timeout(Duration::from_secs(10));
+                // The test thread decides when this ends: it sends the release
+                // or drops the sender when it fails.
+                let _ = release_rx.recv();
                 Ok(())
             })
             .unwrap();
         });
         acquired_rx.recv().unwrap();
         let mut ran = false;
+        // test-hygiene: allow-short-duration Wait the second writer exhausts against a lease held until release; a longer value only slows the test.
         let err = with_write_lease_wait(&worktree, Duration::from_millis(50), || {
             ran = true;
             Ok(())
@@ -587,8 +733,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         init_git_repo_with_origin(dir.path());
         write(dir.path(), "own.json", b"{}").unwrap();
@@ -660,8 +805,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         init_git_repo_with_origin(dir.path());
 

@@ -1,0 +1,102 @@
+import { useModalDialog } from "../hosts/useModalDialog.js";
+
+const labels = { pending: "Queued", running: "Running", done: "Done", failed: "Failed" };
+
+function CloseFooter({ onCancel, primary = false }) {
+  return <div className="modal-footer">
+    <button type="button" className={primary ? "wizard-button primary" : "wizard-button"} onClick={onCancel}>Close</button>
+  </div>;
+}
+
+function Running({ model, selectedEntries, onCancel }) {
+  const current = model.progress?.current;
+  const items = Array.isArray(model.progress?.items) ? model.progress.items : [];
+  const count = Math.max(selectedEntries.length, items.length, 1);
+  const branches = `${count} branch${count === 1 ? "" : "es"}`;
+  const copy = current
+    ? `Cleaning ${current.index} of ${current.total}: ${current.branch}`
+    : items.length ? `Preparing cleanup queue for ${branches}.` : `Running cleanup for ${branches}.`;
+  return <>
+    <h2>Cleaning up branches</h2>
+    <div className={`branch-cleanup-running${current ? "" : " is-preparing"}`} role="status" aria-live="polite">{copy}</div>
+    {current?.message && <div className="branch-cleanup-item-copy">{current.message}</div>}
+    {items.length > 0 && <div className="branch-cleanup-progress-list" aria-live="polite">
+      {items.map(item => {
+        const status = item.status || "pending";
+        return <div key={item.branch} className={`branch-cleanup-progress-item ${status}`} data-status={status}>
+          <span className="branch-cleanup-progress-branch">{item.branch}</span>
+          <span className="branch-cleanup-progress-status">{labels[status] || status}</span>
+          {item.message && <span className="branch-cleanup-progress-message">{item.message}</span>}
+        </div>;
+      })}
+    </div>}
+    {model.connectionInterrupted && <>
+      <div className="branch-cleanup-connection-status" role="status" aria-live="polite">Reconnecting to cleanup status…</div>
+      <CloseFooter onCancel={onCancel} />
+    </>}
+  </>;
+}
+
+function BranchItem({ branch, execution, status, tone, copy, risks }) {
+  return <div className="branch-cleanup-item">
+    <div className="branch-cleanup-item-header">
+      <div className="branch-cleanup-item-title">{branch}</div>
+      <span className={`branch-cleanup-badge ${tone}`}>{status}</span>
+    </div>
+    <div className="branch-cleanup-item-copy">{copy}</div>
+    {execution && execution !== branch && <div className="branch-cleanup-item-copy">Executed as {execution}</div>}
+    {risks?.length > 0 && <div className="branch-cleanup-item-copy">{risks.join(", ")}</div>}
+  </div>;
+}
+
+function Results({ model, resultSummary, onCancel }) {
+  return <>
+    <h2>Cleanup result</h2>
+    <div className="branch-cleanup-results-summary">{resultSummary(model.results)}</div>
+    <div className="branch-cleanup-list">
+      {model.results?.map(({ branch, execution_branch, status, message }) =>
+        <BranchItem key={branch} branch={branch} execution={execution_branch} status={status}
+          tone={status === "partial" ? "risky" : status === "failed" ? "blocked" : "safe"} copy={message} />)}
+    </div>
+    <CloseFooter primary onCancel={onCancel} />
+  </>;
+}
+
+function Confirm({ selectedEntries, model, mergeTargetText, riskLabels, onCancel, onSubmit,
+  onDeleteRemoteToggle, onForceFilesystemDeleteToggle }) {
+  const count = selectedEntries.length;
+  const supportsRemote = selectedEntries.some(entry => entry.cleanup.upstream);
+  const protectedBase = selectedEntries.some(entry => entry.cleanup.risks?.includes("protected_base"));
+  return <>
+    <h2>Clean up branches</h2>
+    <div className="branch-cleanup-results-summary">Delete {count} selected branch{count === 1 ? "" : "es"}.</div>
+    <div className="branch-cleanup-list">
+      {selectedEntries.map(({ name, cleanup }) =>
+        <BranchItem key={name} branch={name} execution={cleanup.execution_branch}
+          status={cleanup.availability} tone={cleanup.availability}
+          copy={mergeTargetText(cleanup.merge_target) || "not merged"} risks={riskLabels(cleanup.risks)} />)}
+    </div>
+    {supportsRemote && <label className="branch-cleanup-toggle-row">
+      <input type="checkbox" disabled={protectedBase} checked={!protectedBase && !!model.deleteRemote}
+        onChange={event => onDeleteRemoteToggle(event.target.checked)} />
+      <span>{protectedBase ? "Remote base branches are protected and won't be deleted" : "Also delete matching remote branches"}</span>
+    </label>}
+    <label className="branch-cleanup-toggle-row">
+      <input type="checkbox" checked={!!model.forceFilesystemDelete}
+        onChange={event => onForceFilesystemDeleteToggle?.(event.target.checked)} />
+      <span>Force remove remaining worktree files</span>
+    </label>
+    <div className="modal-footer">
+      <button type="button" className="wizard-button" onClick={onCancel}>Cancel</button>
+      <button type="button" className="wizard-button primary" onClick={onSubmit}>Run cleanup</button>
+    </div>
+  </>;
+}
+
+export function BranchCleanupModal({ modalEl, dialogEl, model, ...props }) {
+  useModalDialog(modalEl, dialogEl, model);
+  if (!model?.open) return null;
+  if (model.stage === "running") return <Running model={model} {...props} />;
+  if (model.stage === "result") return <Results model={model} {...props} />;
+  return <Confirm model={model} {...props} />;
+}

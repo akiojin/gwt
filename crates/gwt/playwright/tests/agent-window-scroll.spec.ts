@@ -1,6 +1,7 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { APP_URL, APP_PROJECT_KEY, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { liveGwtProjectUrl } from "./_helpers/live-gwt";
+import { openWorks } from "./_helpers/works-entry";
 
 const liveBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const appUrl = liveBase
@@ -227,7 +228,10 @@ test.describe("Agent window scrollback lifecycle", () => {
 
       await page.getByRole("button", { name: "Split view", exact: true }).click();
       const right = page.getByRole("region", { name: "Right pane", exact: true });
-      await right.getByRole("combobox", { name: "Right pane surface" }).selectOption(id === "shell-1" ? "settings" : "works");
+      if (id === "shell-1") {
+        await right.getByRole("combobox", { name: "Right pane surface" }).focus();
+        await page.locator('#app-tools [data-surface="settings"]').click();
+      } else await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
       await right.getByRole("combobox", { name: "Right pane surface" }).focus();
       await setActiveAgentTab(page, id);
       await check("split");
@@ -280,16 +284,17 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
     const errors = await openAgentsFixture(page, info.project.name);
     for (const [width, rows] of [[320, 3], [390, 2]] as const) {
       await page.setViewportSize({ width, height: 844 });
-      const rail = (await page.locator(".op-rail").boundingBox())!;
+      const rail = (await page.locator(".workspace-tools").boundingBox())!;
       const bar = (await page.locator(".project-bar").boundingBox())!;
       expect(rail.height, `rail height at ${width}px`).toBeLessThanOrEqual(rows * 48);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
         "the page itself must not scroll sideways").toBeLessThanOrEqual(0);
-      expect(await page.locator(".op-rail").evaluate(element => element.scrollWidth - element.clientWidth),
+      expect(await page.locator(".workspace-tools").evaluate(element => element.scrollWidth - element.clientWidth),
         "the rail must not hide entries behind a sideways scroll").toBeLessThanOrEqual(0);
       const items = page.locator(".op-rail__item:visible");
-      // The notification bell moved to the shared header (Issue #7740).
-      expect(await items.count()).toBeGreaterThanOrEqual(10);
+      // The notification bell moved to the shared header (Issue #7740);
+      // the palette (Issue #7879) and Works (Issue #7880) left the rail.
+      expect(await items.count()).toBeGreaterThanOrEqual(9);
       for (const item of await items.all()) {
         await expect(item).toBeInViewport({ ratio: 1 });
         const box = (await item.boundingBox())!;
@@ -310,10 +315,10 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
       await page.screenshot({ path: info.outputPath(`mobile-rail-${width}.png`) });
     }
     await page.getByRole("button", { name: "Logs", exact: true }).tap();
-    await page.getByRole("button", { name: "Works", exact: true }).tap();
+    await openWorks(page);
     await expect(agentTile(page, "agent-1")).toBeVisible();
     await page.setViewportSize({ width: 1360, height: 900 });
-    const desktop = (await page.locator(".op-rail").boundingBox())!;
+    const desktop = (await page.locator(".workspace-tools").boundingBox())!;
     expect(desktop.height, "desktop rail remains a vertical column").toBeGreaterThan(desktop.width);
     expect(errors, "zero console/page errors").toEqual([]);
   });
@@ -420,7 +425,7 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
     const explanation = page.locator("#rail-control-explanation");
     // The shared header also has an Agents entry (Issue #7740); this is the rail's.
     const rail = page.locator(".op-rail");
-    for (const name of ["Agents", "Board", "Works"]) {
+    for (const name of ["Agents", "Board"]) {
       await rail.getByRole("button", { name, exact: true }).tap();
       await expect(rail.getByRole("button", { name, exact: true })).toHaveAttribute("aria-pressed", "true");
       await page.waitForTimeout(300);
@@ -609,7 +614,7 @@ async function openAgentsFixture(page: Page, projectName: string): Promise<strin
   if (!liveBase) await installEmbeddedRoutes(page);
   await installAgentScrollBackend(page);
   await page.goto(appUrl);
-  await page.getByRole("button", { name: "Works", exact: true }).click();
+  await openWorks(page);
   await setActiveAgentTab(page, "agent-1");
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   return errors;
@@ -773,7 +778,7 @@ async function setActiveAgentTab(page: Page, windowId: string): Promise<void> {
     await expect(agentTile(page, windowId)).toBeVisible();
     return;
   }
-  await page.getByRole("button", { name: "Works", exact: true }).click();
+  await openWorks(page);
   const back = page.locator('.works-surface:not(.works-surface--preview) .works-full:not([hidden]) [data-action="back"]');
   if (await back.isVisible()) await back.click();
   await page.locator(`.works-surface:not(.works-surface--preview) .work-row[data-window-id="${windowId}"] .work-open`).click();

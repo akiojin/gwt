@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Issue #5502: Windows fresh-home PM Reports E2E and an idle worker CPU sample.
 // Build this checkout first. Arguments after -- are forwarded to Playwright.
+import { seedFixturePm } from '../crates/gwt/playwright/tests/_helpers/pm-state.cjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, readdir, rename, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -57,7 +58,7 @@ const state = path.join(project, 'project-state');
 await mkdir(state, { recursive: true });
 const json = async (file, value) => writeFile(file, JSON.stringify(value));
 await json(path.join(stateHome, 'session.json'), { active_tab_id: 'issue-5502', tabs: [{ id: 'issue-5502', title: 'Issue 5502', project_root: root, kind: 'git' }], recent_projects: [] });
-await json(path.join(state, 'pm.json'), { settings: { auto_start: false }, registration: { session_id: session, agent_id: 'codex', worktree_path: root, created_at: timestamp } });
+seedFixturePm(state, { registration: { session_id: session, agent_id: 'codex', worktree_path: root, created_at: timestamp } });
 const prefsPath = path.join(state, 'issue-monitor.json');
 await json(prefsPath, { enabled: false, max_active_agents: 1, priority_order: [] });
 await writeFile(path.join(stateHome, 'config.toml'), '[pr_inventory]\ncache_ttl_secs = 3600\nchecks_refresh_secs = 3600\n');
@@ -296,7 +297,7 @@ try {
   anchor = new WebSocket(new URL('/ws', url).href.replace(/^http/, 'ws'));
   await new Promise((resolve, reject) => { anchor.addEventListener('open', resolve, { once: true }); anchor.addEventListener('error', reject, { once: true }); });
   assertHookHealth(operation('hook.health', hookParams, auditEnv));
-  browser = await chromium.launch({ headless: false, ...(process.env.GWT_PLAYWRIGHT_CHROMIUM_CHANNEL ? { channel: process.env.GWT_PLAYWRIGHT_CHROMIUM_CHANNEL } : {}) });
+  browser = await chromium.launch({ headless: true, ...(process.env.GWT_PLAYWRIGHT_CHROMIUM_CHANNEL ? { channel: process.env.GWT_PLAYWRIGHT_CHROMIUM_CHANNEL } : {}) });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, colorScheme: 'dark' });
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
@@ -349,7 +350,7 @@ try {
     const runnerEnv = { ...process.env, GWT_PLAYWRIGHT_BASE_URL: url, GWT_PLAYWRIGHT_CHECK_HOME: checkHome,
       GWT_PLAYWRIGHT_PROJECT_ROOT: root, GWT_PLAYWRIGHT_CHECKOUT_ROOT: root, GWT_PLAYWRIGHT_PROJECT_KEY: repoHash,
       GWT_PLAYWRIGHT_NODE_MODULES: deps, NODE_OPTIONS: `--require ${JSON.stringify(resolver.replaceAll('\\', '/'))} ${process.env.NODE_OPTIONS ?? ''}` };
-    await run(process.execPath, [cli, 'test', '--config', path.join(root, 'crates/gwt/playwright/playwright.config.ts'), '--workers=1', '--headed', '--output', path.join(checkHome, 'playwright'), 'pm-chat-live.spec.ts', ...(values.spec ?? []), ...playwrightArgs], runnerEnv);
+    await run(process.execPath, [cli, 'test', '--config', path.join(root, 'crates/gwt/playwright/playwright.config.ts'), '--workers=1', '--output', path.join(checkHome, 'playwright'), 'pm-chat-live.spec.ts', ...(values.spec ?? []), ...playwrightArgs], runnerEnv);
     e2ePassed = true;
   }
   passed = true;

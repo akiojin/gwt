@@ -53,7 +53,13 @@ impl RunnerSpawner for RecordingSpawner {
 }
 
 #[cfg(unix)]
-use gwt_core::test_support::ScopedEnvVar;
+use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
+/// How often a fixture re-reads a condition that has no notification. Each
+/// loop carries its own bound; no verdict depends on this value.
+#[cfg(unix)]
+// test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
+const POLL: Duration = Duration::from_millis(10);
 
 fn env_lock() -> &'static gwt_core::test_support::EnvLock {
     gwt_core::test_support::env_lock()
@@ -68,8 +74,7 @@ fn startup_and_frontend_ready_coalesce_one_canonical_base_without_direct_runner_
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
     fs::create_dir_all(&home).expect("create home");
-    let _home = ScopedEnvVar::set("HOME", &home);
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", &home);
+    let _home = ScopedGwtHome::set(&home);
     let process_console = ProcessConsoleHub::new();
     assert!(
         gwt_core::process_console::set_global(process_console.clone()),
@@ -143,7 +148,7 @@ fn startup_and_frontend_ready_coalesce_one_canonical_base_without_direct_runner_
 
     let runner_log = tmp.path().join("runner-log.txt");
     fs::write(&runner_log, b"").expect("create runner log");
-    let _runner_log = ScopedEnvVar::set("GWT_FAKE_RUNNER_LOG", &runner_log);
+    let _runner_log = ScopedEnvOverride::set("GWT_FAKE_RUNNER_LOG", &runner_log);
     let python = gwt_core::runtime::project_index_python_path();
     fs::create_dir_all(python.parent().expect("python parent")).expect("create runtime dir");
     fs::write(
@@ -355,8 +360,7 @@ fn default_rebuild_runner_waits_for_host_wide_heavy_lease() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
     fs::create_dir_all(&home).expect("create home");
-    let _home = ScopedEnvVar::set("HOME", &home);
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", &home);
+    let _home = ScopedGwtHome::set(&home);
 
     let repo = tmp.path().join("repo");
     init_git_repo(&repo);
@@ -365,7 +369,7 @@ fn default_rebuild_runner_waits_for_host_wide_heavy_lease() {
 
     // Fake runner python: records each invocation and reports success.
     let runner_log = tmp.path().join("runner-log.txt");
-    let _runner_log_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_LOG", &runner_log);
+    let _runner_log_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_LOG", &runner_log);
     let python = gwt_core::runtime::project_index_python_path();
     fs::create_dir_all(python.parent().expect("python parent")).expect("create venv dir");
     fs::write(
@@ -394,7 +398,9 @@ fn default_rebuild_runner_waits_for_host_wide_heavy_lease() {
         .expect("acquire heavy lease");
 
     let rebuild_repo = repo.clone();
+    let rebuild_env = gwt_core::env::overrides();
     let rebuild = std::thread::spawn(move || {
+        let _env = rebuild_env.install();
         gwt::default_rebuild_runner(
             &rebuild_repo,
             gwt::index_worker::IndexRebuildScope::Issues,
@@ -413,7 +419,7 @@ fn default_rebuild_runner_waits_for_host_wide_heavy_lease() {
                     .is_empty(),
             "rebuild spawned a runner while the host-wide heavy lease was held"
         );
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(POLL);
     }
 
     drop(heavy);
@@ -425,7 +431,7 @@ fn default_rebuild_runner_waits_for_host_wide_heavy_lease() {
             join_deadline.elapsed() < Duration::from_secs(20),
             "rebuild did not proceed after the heavy lease was released"
         );
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(POLL);
     }
     rebuild
         .join()
@@ -455,8 +461,7 @@ fn default_rebuild_runner_propagates_structured_file_failure_to_joiner() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
     fs::create_dir_all(&home).expect("create home");
-    let _home = ScopedEnvVar::set("HOME", &home);
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", &home);
+    let _home = ScopedGwtHome::set(&home);
 
     let repo = tmp.path().join("repo");
     init_git_repo(&repo);
@@ -466,9 +471,9 @@ fn default_rebuild_runner_propagates_structured_file_failure_to_joiner() {
     let runner_log = tmp.path().join("runner-log.txt");
     let runner_started = tmp.path().join("runner-started");
     let runner_release = tmp.path().join("runner-release");
-    let _runner_log_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_LOG", &runner_log);
-    let _runner_started_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_STARTED", &runner_started);
-    let _runner_release_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_RELEASE", &runner_release);
+    let _runner_log_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_LOG", &runner_log);
+    let _runner_started_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_STARTED", &runner_started);
+    let _runner_release_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_RELEASE", &runner_release);
     let python = gwt_core::runtime::project_index_python_path();
     fs::create_dir_all(python.parent().expect("python parent")).expect("create venv dir");
     fs::write(
@@ -489,7 +494,9 @@ printf '{\"ok\":false,\"error_code\":\"PUBLISH_FAILED\",\"error\":\"marker fsync
     let key = TargetKey::worktree(repo_hash.as_str(), "files", worktree_hash.as_str());
 
     let owner_repo = repo.clone();
+    let owner_env = gwt_core::env::overrides();
     let owner = std::thread::spawn(move || {
+        let _env = owner_env.install();
         gwt::default_rebuild_runner(
             &owner_repo,
             gwt::index_worker::IndexRebuildScope::Files,
@@ -502,11 +509,13 @@ printf '{\"ok\":false,\"error_code\":\"PUBLISH_FAILED\",\"error\":\"marker fsync
             Instant::now() < started_deadline,
             "owner runner never started"
         );
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(POLL);
     }
 
     let joiner_repo = repo.clone();
+    let joiner_env = gwt_core::env::overrides();
     let joiner = std::thread::spawn(move || {
+        let _env = joiner_env.install();
         gwt::default_rebuild_runner(
             &joiner_repo,
             gwt::index_worker::IndexRebuildScope::Files,
@@ -523,7 +532,7 @@ printf '{\"ok\":false,\"error_code\":\"PUBLISH_FAILED\",\"error\":\"marker fsync
             Instant::now() < waiter_deadline,
             "equivalent rebuild never joined the owner"
         );
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(POLL);
     }
     fs::write(&runner_release, b"release").expect("release fake runner");
 
@@ -638,8 +647,7 @@ fn manual_rebuild_runner_resumes_yields_and_surfaces_failures() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
     fs::create_dir_all(&home).expect("create home");
-    let _home = ScopedEnvVar::set("HOME", &home);
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", &home);
+    let _home = ScopedGwtHome::set(&home);
 
     let repo = tmp.path().join("repo");
     init_git_repo(&repo);

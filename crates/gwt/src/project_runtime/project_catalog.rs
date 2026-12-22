@@ -29,8 +29,27 @@ struct DirectoryStamp {
     modified: SystemTime,
 }
 
+#[cfg(test)]
+#[derive(Default)]
+struct StampReads {
+    root: PathBuf,
+    per_thread: std::collections::HashMap<std::thread::ThreadId, usize>,
+}
+
+#[cfg(test)]
+static STAMP_READS: std::sync::Mutex<Option<StampReads>> = std::sync::Mutex::new(None);
+
 impl DirectoryStamp {
     fn read(path: &Path) -> io::Result<Self> {
+        #[cfg(test)]
+        if let Some(reads) = STAMP_READS.lock().unwrap().as_mut() {
+            if path.starts_with(&reads.root) {
+                *reads
+                    .per_thread
+                    .entry(std::thread::current().id())
+                    .or_default() += 1;
+            }
+        }
         let metadata = fs::metadata(path)?;
         if !metadata.is_dir() {
             return Err(io::Error::new(
@@ -116,22 +135,80 @@ fn managed_relative_path(projects_dir: &Path, path: &Path, endpoint: bool) -> bo
 /// Watch the deepest existing ancestor: a first daemon in an existing empty
 /// store must invalidate the cache just as adding a new store does.
 fn project_stamp(project: &Path) -> io::Result<Option<DirectoryStamp>> {
-    for path in [
-        project.join("runtime/daemon"),
-        project.join("runtime"),
-        project.into(),
-    ] {
-        match DirectoryStamp::read(&path) {
-            Ok(stamp) => return Ok(Some(stamp)),
+    fn existing(path: &Path) -> io::Result<Option<DirectoryStamp>> {
+        match DirectoryStamp::read(path) {
+            Ok(stamp) => Ok(Some(stamp)),
             Err(error)
                 if matches!(
                     error.kind(),
                     io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) => {}
-            Err(error) => return Err(error),
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
         }
     }
-    Ok(None)
+
+    // Most stores have no runtime directory. Probe the middle level first
+    // so either branch needs just two metadata reads.
+    let Some(runtime) = existing(&project.join("runtime"))? else {
+        return existing(project);
+    };
+    Ok(existing(&runtime.path.join("daemon"))?.or(Some(runtime)))
+}
+
+// Cold catalogs can contain tens of thousands of stores. Overlap only
+// independent metadata reads, keeping the caller as one of at most four
+// readers. Descriptor enumeration and all authority checks stay serial.
+fn project_stamps(
+    projects: &[PathBuf],
+    parallel_after: Duration,
+) -> io::Result<Vec<Option<DirectoryStamp>>> {
+    fn read(paths: &[PathBuf]) -> io::Result<Vec<Option<DirectoryStamp>>> {
+        paths.iter().map(|path| project_stamp(path)).collect()
+    }
+
+    // Fast scans cost less CPU on one thread. Reuse the first batch
+    // instead of re-probing it to decide whether I/O is slow.
+    const MIN_BATCH: usize = 1024;
+    let mut stamps = Vec::with_capacity(projects.len());
+    let start = Instant::now();
+    let mut remaining = projects;
+    while !remaining.is_empty() {
+        let (batch, rest) = remaining.split_at(remaining.len().min(MIN_BATCH));
+        for project in batch {
+            stamps.push(project_stamp(project)?);
+        }
+        remaining = rest;
+        if remaining.len() > MIN_BATCH && start.elapsed() >= parallel_after {
+            break;
+        }
+    }
+    if remaining.is_empty() {
+        return Ok(stamps);
+    }
+    std::thread::scope(|scope| {
+        let mut batches = remaining.chunks(remaining.len().div_ceil(4).max(MIN_BATCH));
+        let first = batches.next().unwrap();
+        let mut workers = Vec::new();
+        for batch in batches {
+            let worker = std::thread::Builder::new().spawn_scoped(scope, move || read(batch));
+            workers.push((batch, worker));
+        }
+        stamps.extend(read(first)?);
+        for (batch, worker) in workers {
+            let chunk = match worker {
+                Ok(handle) => handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                // Thread limits must not lose candidates or prevent launch.
+                Err(_) => read(batch),
+            };
+            stamps.extend(chunk?);
+        }
+        Ok(stamps)
+    })
 }
 
 fn scan(
@@ -153,16 +230,21 @@ fn scan(
     };
     catalog.directories.push(root);
     metrics.directory_reads += 1;
+    let mut projects = Vec::new();
     for entry in fs::read_dir(projects_dir)? {
         let entry = entry?;
         metrics.entries_enumerated += 1;
         if !entry.file_type()?.is_dir() || entry.file_name().to_string_lossy().starts_with('.') {
             continue;
         }
-        let Some(stamp) = project_stamp(&entry.path())? else {
+        projects.push(entry.path());
+    }
+    let stamps = project_stamps(&projects, Duration::from_millis(100))?;
+    for (project, stamp) in projects.into_iter().zip(stamps) {
+        let Some(stamp) = stamp else {
             continue;
         };
-        let has_daemons = stamp.path == entry.path().join("runtime/daemon");
+        let has_daemons = stamp.path == project.join("runtime/daemon");
         let daemon_dir = stamp.path.clone();
         catalog.directories.push(stamp);
         if !has_daemons {
@@ -398,6 +480,31 @@ mod tests {
             })
         );
         assert_eq!(legacy_roots.len(), 3_250);
+        // Force both scheduling decisions without relying on wall-clock speed.
+        let paths: Vec<_> = fs::read_dir(&projects)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        let measure = |parallel_after| {
+            *STAMP_READS.lock().unwrap() = Some(StampReads {
+                root: projects.clone(),
+                ..Default::default()
+            });
+            let stamps = project_stamps(&paths, parallel_after).unwrap();
+            let reads = STAMP_READS.lock().unwrap().take().unwrap().per_thread;
+            assert_eq!(reads.values().sum::<usize>(), 2 * paths.len());
+            let candidates: Vec<_> = stamps
+                .into_iter()
+                .map(|stamp| stamp.map(|s| (s.path, s.modified)))
+                .collect();
+            (candidates, reads.len())
+        };
+        let (serial, readers) = measure(Duration::MAX);
+        assert_eq!(readers, 1);
+        let (parallel, readers) = measure(Duration::ZERO);
+        assert!((2..=4).contains(&readers));
+        assert_eq!(parallel, serial);
+
         let (roots, cold) = host_project_catalog(&projects, &cache, now, |_| true).unwrap();
         assert!(roots.is_empty());
         assert_eq!(cold.entries_enumerated, 13_000 + 3_250);

@@ -4,11 +4,11 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { parseHTML } from "linkedom";
 import { projectUrlPath, routeWebSocketUrl } from "../frontend-route.js";
+import { createProjectionSpliceReceiver } from "../socket-receive-dispatcher.js";
 import { createPmWindowModel } from "../pm-chat.js";
 import { createUiStateStore } from "../ui-state-store.js";
 import { createAgentSwitchModel } from "../agent-activity-model.js";
 import { createReleaseNotesWindow } from "../release-notes-window.js";
-import { createRecoveryCenterController } from "../recovery-center-modal.js";
 
 const source = readFileSync(new URL("../app.js", import.meta.url), "utf8");
 const boardSource = readFileSync(new URL("../board-logs-surface.js", import.meta.url), "utf8")
@@ -43,12 +43,14 @@ function fixture({ routeProjectKey = null } = {}) {
   const context = vm.createContext({
     URL, WebSocket: Socket, socket: null, socketProjectKey: null, hubSocket: null, hubReconnectTimer: null, pendingHubMessages: [],
     pendingMessages: [], reconnectTimer: null, socketReceiveDispatcherGeneration: 0, socketInputHandoff: null,
-    startupAutoResumeReadySent: false, startupFrames: [], startupTimers: [],
+    startupAutoResumeReadySent: false, startupFrames: [], startupTimers: [], earlyReadySocket: null,
+    performance: { now: () => 0 },
     requestAnimationFrame(callback) { context.startupFrames.push(callback); return context.startupFrames.length; },
     cancelAnimationFrame() {},
     setTimeout(callback) { context.startupTimers.push(callback); return context.startupTimers.length; },
-    reconnectCallbacks: [], connectionStates: [],
-    socketReceiveDispatcher: null, recoveryCenterController: null,
+    reconnectCallbacks: [], reconnectDelays: [], connectionStates: [],
+    projectRetryDelay: 0, projectReadyAt: null,
+    socketReceiveDispatcher: null,
     closeResetCount: 0, attentionReportCount: 0,
     agentCompletionNotifier: { reset() {} },
     closeProjectController: { connectionLost() { context.closeResetCount += 1; }, reconnect() {} },
@@ -82,20 +84,23 @@ function fixture({ routeProjectKey = null } = {}) {
     renderAppState(state) { context.appState = context.mergeProjectCatalog(state); context.connectSocket(); },
     window: {
       location: { href: "http://localhost:1234/?token=discard#fragment" },
-      setTimeout: (callback) => { context.reconnectCallbacks.push(callback); return context.reconnectCallbacks.length; },
+      setTimeout: (callback, delay) => { context.reconnectDelays.push(delay); context.reconnectCallbacks.push(callback); return context.reconnectCallbacks.length; },
       open: (...args) => { opened.push(args); return null; },
     },
-    document: {},
+    document: { getElementById: () => null },
     droppedInputs: 0, connectionOverlay: {
+      setConnected(connected) { context.connectionStates.push(connected); },
       reportInputDropped() { context.droppedInputs += 1; },
       dispose() { context.overlayDisposed = true; },
     },
     clearTimeout() {}, clearPickerPending() {},
     cloneSearchResyncs: [], resyncCloneProjectSearch: query => context.cloneSearchResyncs.push(query),
     advisoryResyncs: [], resyncWorkAdvisory: ids => context.advisoryResyncs.push([...ids]),
-    setConnectionState(connected) { context.connectionStates.push(connected); }, syncRunningBranchCleanups() {},
+    setConnectionState(connected) { context.showConnectionStatus(connected); },
+    syncRunningBranchCleanups() {},
     dispatcherOptions: [],
     disposedDispatchers: 0,
+    URL, ArrayBuffer, createProjectionSpliceReceiver,
     createSocketReceiveDispatcher: (options) => {
       context.dispatcherOptions.push(options);
       return {
@@ -113,7 +118,7 @@ function fixture({ routeProjectKey = null } = {}) {
     generateId: () => `release-${++releaseRequestSequence}`,
     scheduleFrame: callback => { callback(); return () => {}; },
   });
-  for (const name of ["activeProjectTab", "websocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady"]) {
+  for (const name of ["showConnectionStatus", "activeProjectTab", "websocketUrl", "projectionSpliceWebSocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "isProjectConnectionStable", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady", "takeEarlyProjectSocket", "takeEarlyHubSocket"]) {
     vm.runInContext(functionSource(name), context);
   }
   for (const name of ["mergeProjectCatalog", "receiveHubState", "showProjectRouteNotFound"]) {
@@ -139,7 +144,7 @@ test("Hub bootstrap retains its catalog socket while selecting a project", () =>
   select("0123456789abcdef");
   assert.equal(sockets.length, 2);
   assert.equal(sockets[0].readyState, 1, "Hub catalog must remain connected");
-  assert.equal(new URL(sockets[1].url).search, "?repo_hash=0123456789abcdef");
+  assert.equal(new URL(sockets[1].url).search, "?repo_hash=0123456789abcdef&projection_splice=2");
   select("0123456789abcdef");
   assert.equal(sockets.length, 2, "same scope must not reconnect in a loop");
   sockets[0].handlers.close();
@@ -272,6 +277,89 @@ test("route-bound Project tab connects its scope from the URL before any catalog
   context.receiveHubState({ app_version: "1", projects: [projectA, projectB], recent_projects: [] });
   assert.equal(context.activeProjectTab().id, projectB.id, "the catalog entry for the route becomes active");
   assert.equal(sockets.length, 2, "catalog updates never rebind the scope");
+});
+
+// Issue #8106: the entrypoint opens the Project connection and asks for the
+// snapshot before app.js loads. The app adopts it for its first connection.
+function earlyProjectSocket(context, { projectKey = projectA.project_key, open = true } = {}) {
+  const socket = new context.WebSocket(routeWebSocketUrl("http://localhost:1234/", projectKey));
+  const early = { projectKey, socket, events: [] };
+  const ready = () => socket.sent.push({ kind: "frontend_ready" });
+  if (open) { socket.readyState = 1; ready(); }
+  context.window.__gwtEarlyProjectSocket = early;
+  return { early, socket, ready };
+}
+
+test("Project tab adopts the connection its page opened early and replays what it buffered", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  const { early, socket } = earlyProjectSocket(context);
+  early.events.push({ data: JSON.stringify({ kind: "workspace_state", workspace: {} }) },
+    { data: JSON.stringify({ kind: "terminal_status", id: "pane-a" }) });
+  context.connectSocket();
+  assert.equal(context.socket, socket);
+  assert.equal(sockets.filter(entry => new URL(entry.url).search).length, 1, "no second Project connection");
+  assert.deepEqual(socket.sent.filter(message => message.kind === "frontend_ready"), [{ kind: "frontend_ready" }],
+    "the snapshot is requested once");
+  assert.deepEqual(context.received.map(event => event.kind), ["workspace_state", "terminal_status"]);
+  assert.deepEqual(context.connectionStates, [false, true]);
+  socket.handlers.message({ data: JSON.stringify({ kind: "window_state" }) });
+  assert.equal(context.received.at(-1).kind, "window_state", "later frames arrive through the installed handlers");
+  assert.equal(context.window.__gwtEarlyProjectSocket, null);
+  assert.equal(early.events, null, "the page stops buffering once the app owns the connection");
+
+  socket.close();
+  context.reconnectCallbacks.shift()();
+  const next = sockets.at(-1);
+  assert.notEqual(next, socket);
+  next.open();
+  assert.equal(next.sent[0].kind, "frontend_ready", "a reconnect asks for its own snapshot");
+});
+
+test("Project tab adopts a still connecting early connection without asking twice", () => {
+  const { context } = fixture({ routeProjectKey: projectA.project_key });
+  const { socket, ready } = earlyProjectSocket(context, { open: false });
+  context.connectSocket();
+  assert.equal(context.socket, socket);
+  ready(); // the page's own open listener runs first
+  socket.open();
+  assert.equal(socket.sent.filter(message => message.kind === "frontend_ready").length, 1);
+  assert.deepEqual(context.connectionStates, [false, true]);
+});
+
+test("Project tab adopts the Hub connection its page opened first without asking twice", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  const hub = new context.WebSocket(routeWebSocketUrl("http://localhost:1234/", null));
+  hub.readyState = 1;
+  hub.sent.push({ kind: "frontend_ready" }); // the page's own open listener
+  context.window.__gwtEarlyHubSocket = { socket: hub, events: [] };
+  earlyProjectSocket(context);
+  context.connectSocket();
+  assert.equal(context.hubSocket, hub);
+  assert.deepEqual(sockets.map(entry => new URL(entry.url).search !== ""), [false, true],
+    "the Hub connection is still created before the Project connection, and neither twice");
+  assert.equal(hub.sent.filter(message => message.kind === "frontend_ready").length, 1);
+  assert.equal(context.window.__gwtEarlyHubSocket, null);
+
+  hub.close();
+  context.reconnectCallbacks.shift()();
+  const next = sockets.at(-1);
+  next.open();
+  assert.equal(next.sent[0].kind, "frontend_ready", "a reconnected Hub asks for its own state");
+});
+
+test("Project tab discards an early connection that closed or belongs to another Project", () => {
+  for (const prepare of [({ socket }) => { socket.readyState = 3; }, ({ early }) => { early.projectKey = projectB.project_key; }]) {
+    const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+    const page = earlyProjectSocket(context);
+    prepare(page);
+    context.connectSocket();
+    assert.notEqual(context.socket, page.socket);
+    assert.equal(page.socket.readyState, 3);
+    assert.equal(new URL(context.socket.url).searchParams.get("repo_hash"), projectA.project_key);
+    context.socket.open();
+    assert.equal(context.socket.sent[0].kind, "frontend_ready");
+    assert.equal(sockets.at(-1), context.socket);
+  }
 });
 
 test("route-bound Project tab reconnects to the same Project only", t => {
@@ -425,19 +513,35 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
     getWorkspaceWindows: () => windows, scheduleFrame: run => { run(); return () => {}; },
   });
   t.after(() => { for (const id of ["knowledge", "offline", "closing", "foreign"]) knowledge.clearKnowledgeBridgeState(id); });
+  const themeConnections = [];
+  const executionEnvironmentsModel = createUiStateStore({});
   Object.assign(context, {
     handleKnowledgeTransportChange: knowledge.handleKnowledgeTransportChange,
+    updateThemeConnection: connected => themeConnections.push(connected),
     knowledgeBridgeStateMap: knowledge.knowledgeBridgeStateMap,
     resyncKnowledge: knowledge.resyncKnowledge,
+    landedMetric: { clear() {}, request() {} }, worksHost: null,
     clearAgentActivity() {}, clearAgentSchedule() {}, clearAgentSwitch() {}, clearAgentRosterRename() {},
     tuningController: { disconnectTuning() {} },
     handleLaunchWizardTransportChange() {}, branchListStateMap: new Map(),
+    executionEnvironments: { connectionLost() {}, refreshVisibleAccounts() {} },
+    requestDecisionCounts() {},
+    executionEnvironmentsModel: {
+      read: executionEnvironmentsModel.read,
+      // The actual handlers run in the VM, but the store belongs to this realm.
+      update: change => executionEnvironmentsModel.update(state => structuredClone(change(state))),
+    },
+    rosterHost: {},
   });
   context.connectionOverlay.setConnected = () => {};
   context.document.getElementById = () => null;
+  vm.runInContext(functionSource("failAgentEnvironmentPriority"), context);
+  vm.runInContext(functionSource("setAgentEnvironmentPriority"), context);
   vm.runInContext(functionSource("setConnectionState"), context);
   context.connectSocket();
   sockets[1].open();
+  context.setAgentEnvironmentPriority("m-1", ["codex"]);
+  assert.equal(executionEnvironmentsModel.read().agentPriorityPending, "m-1");
   knowledge.requestKnowledgeBridge("knowledge", "issue");
   const oldRead = sockets[1].sent.find(message => message.kind === "load_knowledge_bridge");
   const foreign = knowledge.ensureKnowledgeBridgeState("foreign", "issue");
@@ -447,6 +551,8 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
   knowledge.requestKnowledgeBridge("closing", "issue");
   const closingRead = context.pendingMessages.find(entry => entry.message.id === "closing").message;
   sockets[1].close();
+  assert.equal(executionEnvironmentsModel.read().agentPriorityPending, null);
+  assert.equal(executionEnvironmentsModel.read().agentPriorityError.memberId, "m-1");
   knowledge.requestKnowledgeBridge("offline", "issue");
   const queuedRead = context.pendingMessages.find(entry => entry.message.id === "offline").message;
   t.mock.timers.tick(5000);
@@ -460,6 +566,9 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
   assert.equal(context.pendingMessages.length, 2, "Refresh is coalesced into each existing unsent owner");
   context.reconnectCallbacks.at(-1)(); // reports offline for a second time
   sockets.at(-1).open();
+  assert.deepEqual(themeConnections.slice(-3), [false, false, true]);
+  assert.equal(sockets.at(-1).sent.filter(message => message.kind === "get_execution_environments").length, 1);
+  assert.equal(sockets.at(-1).sent.some(message => message.kind === "set_agent_execution_environments"), false);
   const reads = sockets.at(-1).sent.filter(message => message.kind === "load_knowledge_bridge");
   assert.equal(reads.filter(message => message.id === "knowledge").length, 1,
     "normal close/timer/open replaces the interrupted read");
@@ -504,9 +613,8 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
   offline.selectedNumber = 50160001;
   offline.selectionGeneration += 1;
   knowledge.requestKnowledgeBridge("offline", "issue", true);
-  const phase = { kind: "update_knowledge_bridge_phase", id: "offline", request_id: 999,
-    issue_number: 50160001, target_phase: "implementation" };
-  context.send(phase);
+  const write = { kind: "create_issue", id: "offline", request_id: 999, title: "New issue" };
+  context.send(write);
   context.send({ kind: "load_knowledge_bridge", id: "foreign", request_id: 998, knowledge_kind: "issue", refresh: false });
   context.connectSocket(true);
   sockets.at(-1).open();
@@ -515,9 +623,9 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
   assert.ok(forcedReads[0].request_id > forcedQueued.request_id);
   assert.equal(forcedReads[0].selected_number, 50160001, "the replacement uses the latest selection");
   assert.equal(forcedReads[0].refresh, true, "the unsent owner's coalesced Refresh intent survives replacement");
-  const phaseIndex = sockets.at(-1).sent.findIndex(message => message.kind === phase.kind && message.request_id === phase.request_id);
-  assert.notEqual(phaseIndex, -1, "the queued write is retained");
-  assert.ok(phaseIndex < sockets.at(-1).sent.indexOf(forcedReads[0]),
+  const writeIndex = sockets.at(-1).sent.findIndex(message => message.kind === write.kind && message.request_id === write.request_id);
+  assert.notEqual(writeIndex, -1, "the queued write is retained");
+  assert.ok(writeIndex < sockets.at(-1).sent.indexOf(forcedReads[0]),
     "full recovery still reads after queued writes");
   assert.equal(sockets.at(-1).sent.filter(message => message.id === "foreign").length, 1,
     "a read outside the current workspace is not silently discarded");
@@ -531,24 +639,11 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
 
 test("receive recovery requests pane and open surface snapshots only on the owning socket", () => {
   const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
-  let recoverySequence = 0;
-  const { document } = parseHTML(readFileSync(new URL("../index.html", import.meta.url), "utf8"));
-  context.recoveryCenterController = createRecoveryCenterController({
-    document,
-    modalEl: document.getElementById("recovery-center-modal"),
-    dialogEl: document.querySelector("#recovery-center-modal > .modal-shell"),
-    send: message => context.send(message),
-    createRequestId: () => `recovery-${++recoverySequence}`,
-  });
   context.connectSocket();
   context.releaseNotesWindow.open("9.38.0");
-  context.recoveryCenterController.open();
   sockets[1].open();
   assert.equal(sockets[1].sent.filter(message => message.kind === "open_release_notes").length, 1,
     "an offline-first Release Notes request uses the existing queue once");
-  assert.deepEqual(sockets[1].sent.filter(message => message.kind === "load_recovery_center"),
-    [{ kind: "load_recovery_center", request_id: "recovery-1" }],
-    "a queued Recovery Center read must remain the final backend generation and handle owner");
   context.resyncCalls.length = 0;
   const old = context.dispatcherOptions.at(-1);
   assert.equal(typeof old.onResync, "function", "overflow must have a snapshot recovery callback");
@@ -556,11 +651,11 @@ test("receive recovery requests pane and open surface snapshots only on the owni
   assert.equal(sockets.length, 3, "overflow also fences the native receive backlog");
   assert.deepEqual(sockets[1].sent, [{ kind: "frontend_ready" },
     { kind: "open_release_notes", id: "release-1", focus_version: "9.38.0" },
-    { kind: "load_recovery_center", request_id: "recovery-1" }, { kind: "get_system_settings" }]);
+    { kind: "get_system_settings" }]);
   sockets.at(-1).open();
   assert.equal(sockets[1].readyState, 3, "the input handoff ends when recovery opens");
   assert.deepEqual(sockets.at(-1).sent, [{ kind: "frontend_ready" },
-    { kind: "load_recovery_center", request_id: "recovery-2" }, { kind: "get_system_settings" },
+    { kind: "get_system_settings" },
     { kind: "open_release_notes", id: "release-2", focus_version: "9.38.0" }]);
   context.releaseNotesWindow.handlePayload({ id: "release-2", entries: [] });
   assert.deepEqual(context.resyncCalls, [
@@ -569,22 +664,15 @@ test("receive recovery requests pane and open surface snapshots only on the owni
     ["index", "pane-a"], ["settings"],
   ]);
   context.dispatcherOptions.at(-1).onResync("visible");
-  context.recoveryCenterController.open();
   context.pendingMessages.push({ projectKey: projectB.project_key,
-    message: { kind: "load_recovery_center", request_id: "foreign-recovery" } });
+    message: { kind: "get_system_settings" } });
   sockets.at(-1).open();
-  assert.deepEqual(sockets.at(-1).sent.filter(message => message.kind === "load_recovery_center"),
-    [{ kind: "load_recovery_center", request_id: "recovery-3" }],
-    "forced recovery also adopts only the read actually replayed on its own project");
   assert.equal(context.pendingMessages.length, 1, "foreign queued reads stay fenced");
   sockets.at(-1).close();
   context.connectSocket();
   sockets.at(-1).open();
   old.onResync("visible");
-  assert.equal(sockets.at(-1).sent.length, 3, "a stale dispatcher cannot resync a replacement socket");
-  assert.deepEqual(sockets.at(-1).sent.filter(message => message.kind === "load_recovery_center"),
-    [{ kind: "load_recovery_center", request_id: "recovery-4" }],
-    "a sent read whose reply was lost still gets one fresh request owner");
+  assert.equal(sockets.at(-1).sent.length, 2, "a stale dispatcher cannot resync a replacement socket");
 });
 
 test("a terminal receive failure replaces the owning connection and fences its old dispatcher", () => {
@@ -648,7 +736,6 @@ test("window reveal forces only its visible Reports snapshot and preserves termi
     document: { hidden: false }, socket: { readyState: 1 }, WebSocket: { OPEN: 1 },
     socketProjectKey: "project", activeProjectKey: () => "project",
     activeWorkspace: () => ({ windows: [pm, { id: "other", is_pm: true }] }),
-    pmChatViews: new Map([["pm", { logHost: { hidden: true } }], ["other", { logHost: { hidden: true } }]]),
     visibleWindowData: () => true,
     requestPmReports: (id, force) => { requests.push([id, force]); return { kind: "load_pm_reports", id }; },
     send: request => sent.push(request.id),
@@ -660,9 +747,8 @@ test("window reveal forces only its visible Reports snapshot and preserves termi
   assert.deepEqual(requests, [["pm", true]]);
   assert.deepEqual(sent, ["pm"]);
   assert.deepEqual(activated, ["terminal"]);
-  context.pmChatViews.get("pm").logHost.hidden = false;
   context.activateTerminalOnReveal("pm");
-  assert.deepEqual(sent, ["pm"], "Execution log keeps its existing hydration path");
+  assert.deepEqual(sent, ["pm", "pm"], "PM attention stays fresh with the terminal visible");
 });
 
 test("foreground recovery replaces the native backlog without replaying mutations", () => {
@@ -775,13 +861,15 @@ test("a queued startup notification ignores a route that became missing", () => 
       setTimeout() {}, clearTimeout() {}, cancelAnimationFrame() {},
       requestAnimationFrame(callback) { queued.push(callback); },
       send(message) { sent.push(message); },
+      performance: { now: () => 887.5 },
     });
     vm.runInContext(functionSource('sendStartupAutoResumeReady'), context);
     context.sendStartupAutoResumeReady();
     context.routeProjectMissing = missing;
     queued[0]();
     assert.equal(sent.length, missing ? 0 : 1);
-    if (!missing) assert.equal(sent[0].kind, 'startup_auto_resume_ready');
+    // Issue #8105: the page reports its own time since navigation with readiness.
+    if (!missing) assert.deepEqual({ ...sent[0] }, { kind: 'startup_auto_resume_ready', navigation_ms: 887.5 });
   }
 });
 
@@ -798,7 +886,7 @@ test("canvas readiness is sent once on each connection after backend restarts", 
     assert.equal(connection.sent.filter(message => message.kind === "startup_auto_resume_ready").length, 1,
       `connection ${restart} must release its backend's startup gate exactly once`);
     if (restart < 3) {
-      connection.close(); context.connectSocket(); sockets.at(-1).open();
+      connection.close(); context.reconnectCallbacks.shift()(); sockets.at(-1).open();
     }
   }
 });
@@ -935,4 +1023,143 @@ test("close choices, Task mutations and view receipts belong to their exact live
     assert.doesNotThrow(() => assert.equal(context.send({ kind }), 'unavailable'));
   }
   assert.deepEqual(context.pendingMessages, []);
+});
+
+test("account login input belongs to its current connection and is never replayed", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  context.connectSocket();
+  const input = { kind: "pool_account_login_input", login_id: "fixture-login", data: "fixture" };
+  const copilot = { kind: "save_copilot_account", login: "fixture-user", token: "github_pat_FIXTURE_ONLY" };
+  assert.equal(context.send(input), "unavailable");
+  assert.equal(context.send(copilot), "unavailable");
+  assert.deepEqual(context.pendingMessages, []);
+  sockets.at(-1).open();
+  assert.equal(sockets.at(-1).sent.some(event => [input.kind, copilot.kind].includes(event.kind)), false);
+  assert.equal(context.send(input), "sent");
+  assert.deepEqual(sockets.at(-1).sent.at(-1), input);
+});
+
+// SPEC #5016 AC-14: a Hub receive backlog that overflows (or fails) must not
+// silently drop the catalog. It replaces the transport, which re-sends
+// frontend_ready and so re-reads every Hub slice.
+test("Hub dispatcher overflow reconnects the Hub socket instead of dropping state", () => {
+  const { context, sockets } = fixture();
+  context.connectHubSocket();
+  const hub = sockets[0];
+  hub.open();
+  const options = context.dispatcherOptions.at(-1);
+  assert.equal(typeof options.onResync, "function", "the Hub dispatcher has a resync owner");
+  options.onResync("overflow");
+  assert.equal(hub.readyState, 3, "the overflowed Hub transport is replaced");
+  assert.equal(context.reconnectCallbacks.length, 1, "a reconnect is scheduled");
+  context.reconnectCallbacks.shift()();
+  const replacement = sockets.at(-1);
+  assert.notEqual(replacement, hub);
+  replacement.open();
+  assert.ok(replacement.sent.some(message => message.kind === "frontend_ready"), "the new Hub socket re-reads its slices");
+  // A stale dispatcher cannot close the replacement.
+  options.onResync("overflow");
+  assert.equal(replacement.readyState, 1);
+});
+
+test("#8126 short Project connections back off until the replacement has actually synced", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  let now = 0;
+  context.performance.now = () => now;
+  context.connectSocket();
+  sockets[0].open();
+  sockets[1].open();
+  const snapshot = { kind: "workspace_state", workspace: {} };
+  const stale = context.dispatcherOptions.at(-1);
+  stale.receive(snapshot);
+  for (const delay of [1000, 2000, 4000, 8000, 8000]) {
+    now += 300;
+    context.socket.close();
+    assert.equal(context.reconnectDelays.at(-1), delay);
+    now += delay;
+    context.reconnectCallbacks.shift()();
+    context.socket.open();
+    assert.equal(context.socket.sent.filter(event => event.kind === "frontend_ready").length, 1);
+    if (delay > 1000) {
+      stale.receive(snapshot);
+      context.dispatcherOptions.at(-1).receive({ kind: "log_entry" });
+      assert.equal(context.connectionStates.at(-1), false, "a handshake alone cannot end repeated outages");
+    }
+  }
+  context.dispatcherOptions.at(-1).receive(snapshot);
+  assert.equal(context.connectionStates.at(-1), true);
+  now += 6000;
+  context.socket.close();
+  assert.equal(context.reconnectDelays.at(-1), 1000, "a stable recovery resets the delay");
+});
+
+test("#8126 Hub and catalog refresh cannot bypass a Project retry or carry it into another scope", () => {
+  const { context, sockets, select } = fixture();
+  select(projectA.project_key);
+  sockets[0].open();
+  sockets[1].open();
+  sockets[1].close();
+  context.reconnectCallbacks.shift()();
+  context.socket.open();
+  context.socket.close();
+  const retry = context.reconnectCallbacks.shift();
+  sockets[0].close();
+  context.reconnectCallbacks.shift()();
+  select(projectA.project_key);
+  assert.equal(sockets.length, 4, "only the Hub reconnects while the Project waits");
+  select(projectB.project_key);
+  const replacement = context.socket;
+  replacement.open();
+  retry();
+  assert.equal(context.socket, replacement);
+  assert.equal(context.connectionStates.at(-1), true);
+  replacement.close();
+  assert.equal(context.reconnectDelays.at(-1), 1000);
+});
+
+// Leaves the Project connected and synced after its retry delay reached 8000ms.
+function syncedAfterLongestRetry() {
+  const { context } = fixture({ routeProjectKey: projectA.project_key });
+  const clock = { now: 0 };
+  context.performance.now = () => clock.now;
+  context.connectSocket();
+  context.socket.open();
+  const sync = () => context.dispatcherOptions.at(-1).receive({ kind: "workspace_state", workspace: {} });
+  const retry = () => { context.reconnectCallbacks.pop()(); context.socket.open(); };
+  for (const delay of [1000, 2000, 4000, 8000]) {
+    context.socket.close();
+    assert.equal(context.reconnectDelays.at(-1), delay);
+    clock.now += delay;
+    retry();
+  }
+  sync();
+  return { context, clock, sync, retry };
+}
+
+test("#8891 replacing a stable Project connection restarts the retry delay", () => {
+  const { context, clock } = syncedAfterLongestRetry();
+  clock.now += 5000;
+  const stable = context.socket;
+  context.dispatcherOptions.at(-1).onResync("visible");
+  assert.notEqual(context.socket, stable);
+  context.socket.close();
+  assert.equal(context.reconnectDelays.at(-1), 1000);
+});
+
+test("#8891 replacing an unstable Project connection keeps the extended retry delay", () => {
+  const { context, clock, sync, retry } = syncedAfterLongestRetry();
+  clock.now += 4999;
+  context.dispatcherOptions.at(-1).onResync("visible");
+  context.socket.close();
+  assert.equal(context.reconnectDelays.at(-1), 8000);
+  // Time spent waiting to retry is not connection stability.
+  clock.now += 8000;
+  retry();
+  sync();
+  clock.now += 300;
+  context.socket.close();
+  clock.now += 8000;
+  retry();
+  context.socket.close();
+  assert.equal(context.reconnectDelays.at(-1), 8000);
 });

@@ -269,6 +269,10 @@ pub enum OwnerCommand {
         rows: u16,
     },
     LaunchConfiguredShell {
+        /// Ordinary terminal windows (including their restoration) do not create Work.
+        /// Omission keeps the original Start Work contract and its exact replay envelope.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        terminal_window_only: bool,
         id: String,
         operation_id: String,
         config: Box<crate::launch_wizard::ShellLaunchConfig>,
@@ -283,6 +287,12 @@ pub enum OwnerCommand {
         origin: gwt_agent::SessionLaunchOrigin,
         cols: u16,
         rows: u16,
+    },
+    SwitchExecutionAccount {
+        id: String,
+        incarnation: u64,
+        #[serde(default)]
+        deleted_account_id: Option<String>,
     },
     LaunchAgent {
         id: String,

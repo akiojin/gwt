@@ -1,4 +1,5 @@
 use super::*;
+use gwt::project_runtime::test_support::build_fixture_runtime;
 
 /// AC-6: one restarted Host must finalize all fresh launches behind the same
 /// startup intake lock, including owners with persisted Blocked history.
@@ -9,8 +10,6 @@ fn restarted_host_finalizes_six_fresh_sessions_after_shared_work_lock_contention
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _process_home = gwt_core::test_support::ScopedEnvVar::set("HOME", temp.path());
-    let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
     init_repo_with_initial_commit(&repo);
@@ -27,7 +26,7 @@ fn restarted_host_finalizes_six_fresh_sessions_after_shared_work_lock_contention
     .unwrap();
     configure_owner_fixture_tools(&repo, &["fixture"]);
     // The fresh actor has no inherited GUI runtime or capability registry.
-    let executor = TokioRuntime::new().unwrap();
+    let executor = build_fixture_runtime(&mut tokio::runtime::Builder::new_multi_thread()).unwrap();
     let owner = Arc::new(executor.block_on(production_owner_fixture(&repo)));
     let mut launches = Vec::new();
     for index in 0..6 {
@@ -54,7 +53,8 @@ fn restarted_host_finalizes_six_fresh_sessions_after_shared_work_lock_contention
             index % 2 != 0,
         );
         let predecessor_binding = choice.expected_binding.clone();
-        let fixture_executor = TokioRuntime::new().unwrap();
+        let fixture_executor =
+            build_fixture_runtime(&mut tokio::runtime::Builder::new_multi_thread()).unwrap();
         let (fixture_owner, captured, pending) = fixture_executor.block_on(async {
             let owner = owner.clone();
             let checkpoint = owner.pause_next_agent_launch().await.unwrap();
@@ -220,6 +220,13 @@ fn restarted_host_finalizes_six_fresh_sessions_after_shared_work_lock_contention
             .unwrap();
         assert!(status.is_success(), "workspace.update: {status}: {body}");
         probe.with_agent_environment(|| {
+            // SPEC #4740: the test judges the Host's answer, not its latency.
+            let _probe_budget = gwt_core::test_support::ScopedEnvOverride::set(
+                "GWT_TEST_BUDGET_WORK_MATERIALIZATION_PROBE_MS",
+                gwt_core::deadline_budget::HANG_GUARD
+                    .as_millis()
+                    .to_string(),
+            );
             let mut env = gwt::cli::TestEnv::new(fixture.repo.clone());
             let code = gwt::cli::run(
                 &mut env,
@@ -288,8 +295,6 @@ fn fresh_execution_session_start_queues_io_and_deduplicates_readiness() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _process_home = gwt_core::test_support::ScopedEnvVar::set("HOME", temp.path());
-    let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", temp.path());
     let fixture = owner_fresh_launch_fixture(
         temp.path(),
         "fresh-worker-readiness",
@@ -305,7 +310,8 @@ fn fresh_execution_session_start_queues_io_and_deduplicates_readiness() {
                 .probe(&fixture.captured.id, fixture.captured.incarnation),
         )
         .unwrap();
-    let authority_runtime = Arc::new(TokioRuntime::new().unwrap());
+    let authority_runtime =
+        Arc::new(build_fixture_runtime(&mut tokio::runtime::Builder::new_multi_thread()).unwrap());
     let waiting_runtime = authority_runtime.clone();
     let (entered, observed) = mpsc::channel();
     let (release, released) = mpsc::channel();
@@ -1097,7 +1103,17 @@ fn fresh_monitor_startup_failure_stops_delivery_once() {
 
 #[test]
 fn issue_5415_fresh_monitor_startup_timeout_requeues_without_spending_an_attempt() {
-    assert_fresh_monitor_startup_failures_stop(&["startup-timeout", "startup-timeout-replay"]);
+    assert_fresh_monitor_startup_failures_stop(&["startup-timeout"]);
+}
+
+#[test]
+fn issue_8855_fresh_monitor_startup_timeout_replay_reports_once() {
+    assert_fresh_monitor_startup_failures_stop(&["startup-timeout-replay"]);
+}
+
+#[test]
+fn issue_7814_codex_sandbox_error_requeues_startup_and_records_launch_failure() {
+    assert_fresh_monitor_startup_failures_stop(&["codex-sandbox"]);
 }
 
 #[test]
@@ -1129,7 +1145,7 @@ fn assert_grok_startup_progress(accepted: Option<&str>) {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _grok_home = ScopedEnvVar::set("GROK_HOME", temp.path().join(".grok"));
+    let _grok_home = ScopedEnvOverride::set("GROK_HOME", temp.path().join(".grok"));
     let fixture = owner_monitor_fresh_fixture_with_control_budget(
         temp.path(),
         "grok-blocked-initial-prompt",
@@ -1352,12 +1368,24 @@ fn fresh_monitor_failure_replay_closes_only_its_exact_candidate() {
 }
 
 fn assert_fresh_monitor_startup_failures_stop(failures: &[&str]) {
-    use gwt::project_runtime::events::{OwnerCommand, OwnerEvent};
     let _env_guard = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let run = || run_fresh_monitor_startup_failures(failures);
+    if matches!(
+        failures,
+        ["startup-timeout" | "startup-timeout-replay" | "codex-sandbox"]
+    ) {
+        assert_monitor_startup_timeout_log(run);
+    } else {
+        run();
+    }
+}
+
+fn run_fresh_monitor_startup_failures(failures: &[&str]) {
+    use gwt::project_runtime::events::{OwnerCommand, OwnerEvent};
     // State outcomes use the existing SPEC #4740 worker budget seam.
-    let _prefs_budget = ScopedEnvVar::set(
+    let _prefs_budget = ScopedEnvOverride::set(
         "GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS",
         gwt_core::deadline_budget::HANG_GUARD
             .as_millis()
@@ -1481,8 +1509,8 @@ fn assert_fresh_monitor_startup_failures_stop(failures: &[&str]) {
         }
         // New/retried held-phase transactions use 250ms; started transactions
         // retain the budget captured before the holder was acquired.
-        let held_prefs_budget =
-            deferred.then(|| ScopedEnvVar::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "250"));
+        let held_prefs_budget = deferred
+            .then(|| ScopedEnvOverride::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "250"));
         let holder = deferred.then(|| {
             gwt_core::operation_deadline::NamedFileLock::acquire_quiet(
                 &prefs_path.with_extension("lock"),
@@ -1492,19 +1520,57 @@ fn assert_fresh_monitor_startup_failures_stop(failures: &[&str]) {
         });
         let mut events = fixture.owner.subscribe();
         if !prepty {
-            if failure.starts_with("startup-timeout") {
+            if failure == "codex-sandbox" {
                 let current = fixture
                     .executor
                     .block_on(fixture.owner.probe(&id, incarnation))
                     .unwrap();
+                current.pane.lock().unwrap().process_bytes(
+                    "\r\n■ Could not read Windows sandbox configuration and requirements from the app\r\nserver.\r\n".as_bytes(),
+                );
+                let observed_at = Instant::now();
                 fixture
                     .executor
-                    .block_on(
-                        fixture
-                            .owner
-                            .check_monitor_deadlines(current.monitor_startup_at.unwrap()),
-                    )
+                    .block_on(fixture.owner.observe_runtime_policy(
+                        &id,
+                        incarnation,
+                        gwt_core::timestamp::UtcTimestamp::now(),
+                        observed_at,
+                    ))
                     .unwrap();
+                if let Ok(after) = fixture
+                    .executor
+                    .block_on(fixture.owner.probe(&id, incarnation))
+                {
+                    assert_ne!(
+                        after.monitor_startup_at, current.monitor_startup_at,
+                        "the Codex startup failure must advance the deadline on observation"
+                    );
+                }
+            } else if failure.starts_with("startup-timeout") {
+                let current = fixture
+                    .executor
+                    .block_on(fixture.owner.probe(&id, incarnation))
+                    .unwrap();
+                let due = current.monitor_startup_at.unwrap();
+                fixture
+                    .executor
+                    .block_on(fixture.owner.check_monitor_deadlines(due))
+                    .unwrap();
+                if failure == "startup-timeout-replay" {
+                    // Fire the 60s watch while the prefs lock still prevents settlement,
+                    // before physical close removes the pane from the owner.
+                    let now = due + Duration::from_secs(61);
+                    fixture
+                        .executor
+                        .block_on(fixture.owner.check_monitor_deadlines(now))
+                        .unwrap();
+                    let rearmed = fixture
+                        .executor
+                        .block_on(fixture.owner.probe(&id, incarnation))
+                        .unwrap();
+                    assert!(rearmed.monitor_startup_at.is_some_and(|at| at > now));
+                }
             } else {
                 if failure == "activation" {
                     let work_id = gwt_core::workspace_projection::canonical_work_id(
@@ -1647,7 +1713,14 @@ fn assert_fresh_monitor_startup_failures_stop(failures: &[&str]) {
             .error_message
             .as_deref()
             .expect("durable actionable failure");
-        if failure.starts_with("startup-timeout") {
+        if failure == "codex-sandbox" {
+            assert!(reason.contains("Could not read Windows sandbox configuration"));
+            assert!(gwt_agent::is_transient_launch_failure(reason));
+            assert_eq!(
+                monitor.inbox_item(2359).unwrap().state,
+                gwt::MonitorInboxState::Queued
+            );
+        } else if failure.starts_with("startup-timeout") {
             assert!(reason.starts_with("Issues startup timed out after "));
             assert!(gwt_agent::is_transient_launch_failure(reason));
             assert_eq!(
@@ -1703,6 +1776,46 @@ fn assert_fresh_monitor_startup_failures_stop(failures: &[&str]) {
             before,
             "{failure}: failure replay cannot spend another attempt or erase its reason"
         );
+        if failure == "codex-sandbox" {
+            let root = fixture
+                .pending
+                .launch_feedback_context
+                .as_ref()
+                .unwrap()
+                .issue_monitor_project_root
+                .as_ref()
+                .unwrap();
+            let mut retry = owner_monitor_read(root, 2359);
+            retry.synchronize_agent_issue_schedule(root).unwrap();
+            assert!(
+                retry.agent_schedule_launch_exclusion(2359).is_none(),
+                "the retired startup must leave the Issue schedulable"
+            );
+            let retry_at = retry
+                .autonomous_record(2359)
+                .unwrap()
+                .retry_not_before
+                .clone()
+                .unwrap();
+            // The custom PTY tools exist only to exercise physical retirement.
+            // Use a supported logical profile to exercise Monitor admission.
+            retry.set_launch_profile_pool(vec![pool_profile("codex")]);
+            assert!(
+                retry.apply_confirmed_claim(
+                    2359,
+                    "retry-claim-2359",
+                    "fixture-pm/session",
+                    "retry-effect-2359",
+                    &retry_at,
+                ),
+                "retry admission must accept a fresh claim: {:?}",
+                retry.inbox_item(2359)
+            );
+            assert_eq!(
+                retry.pending_launch_delivery_id(2359).as_deref(),
+                Some("launch:retry-effect-2359")
+            );
+        }
         if failure == "replacement" {
             let root = fixture
                 .pending
@@ -1727,7 +1840,23 @@ fn assert_fresh_monitor_startup_failures_stop(failures: &[&str]) {
             assert!(successor.pty.try_wait().unwrap().is_none());
             super::pane_control_tests::control_close(&fixture.owner, &successor);
         }
+        let session_id = fixture.pending.binding.session_id.clone();
         fixture.shutdown();
+        if failure == "codex-sandbox" {
+            assert_monitor_startup_failure_record(
+                2359,
+                &session_id,
+                &id,
+                "Agent startup failed: Could not read Windows sandbox configuration",
+            );
+        } else if failure.starts_with("startup-timeout") {
+            assert_monitor_startup_failure_record(
+                2359,
+                &session_id,
+                &id,
+                "Issues startup timed out after ",
+            );
+        }
     }
 }
 
@@ -1986,7 +2115,7 @@ fn issue_monitor_scan_reconciles_activated_launch_but_preserves_unready_candidat
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Both setup and ScanNow assert state outcomes under the existing worker seam.
-    let _prefs_budget = ScopedEnvVar::set(
+    let _prefs_budget = ScopedEnvOverride::set(
         "GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS",
         gwt_core::deadline_budget::HANG_GUARD
             .as_millis()
@@ -2005,9 +2134,6 @@ fn issue_monitor_scan_reconciles_activated_launch_but_preserves_unready_candidat
             true,
             false,
         );
-        if activated {
-            leave_owner_fresh_activated_before_projection_commit(&fixture);
-        }
         let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&fixture.repo);
         assert_eq!(
             gwt::load_issue_monitor_prefs(&prefs_path)
@@ -2015,6 +2141,10 @@ fn issue_monitor_scan_reconciles_activated_launch_but_preserves_unready_candidat
                 .pending_launch_deliveries
                 .len(),
             1
+        );
+        // SPEC #4740: the test judges the committed control, not how fast it commits.
+        let _control = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
         );
         gwt::daemon_publisher::publish_durable_issue_monitor_control(
             &fixture.repo,
@@ -2030,15 +2160,9 @@ fn issue_monitor_scan_reconciles_activated_launch_but_preserves_unready_candidat
             .block_on(fixture.owner.wait_monitor_idle())
             .unwrap();
         if activated {
-            // Drive owner recovery after the synthetic filesystem activation.
-            fixture
-                .executor
-                .block_on(
-                    fixture
-                        .owner
-                        .check_monitor_deadlines(std::time::Instant::now()),
-                )
-                .unwrap();
+            // Publish only durable evidence after the Monitor is idle.
+            // The pane sends no readiness hook and the test does not wake the owner.
+            leave_owner_fresh_activated_before_projection_commit(&fixture);
             wait_owner_monitor_fresh_ack(&fixture);
         }
         let probe = fixture
@@ -2450,7 +2574,7 @@ fn leave_owner_fresh_activated_before_projection_commit(fixture: &OwnerFreshLaun
         )
         .unwrap();
     probe.with_agent_environment(|| {
-        let token = std::env::var(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).unwrap();
+        let token = gwt_core::env::var(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).unwrap();
         probe
             .issuer
             .promote_prepared(&token, &fixture.pending.binding)
@@ -3398,7 +3522,7 @@ fn automatic_resume_capability_install(fail_install: bool) {
         .unwrap();
     settings.save(&gwt_core::paths::gwt_config_path()).unwrap();
     let codex_home = temp.path().join("codex-home");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     pane_control_tests::control_init_repo(&project);
     seed_owner_fixture_roster(&project, 8);
     configure_owner_fixture_tools(&project, &["pane-contract-fixture", "codex"]);
@@ -4001,7 +4125,7 @@ fn fresh_execution_prevalidation_conflict_leaves_work_writable_and_retains_candi
     let mut pending = fixture.pending.clone();
     pending.request.principal_id = "mismatched-process-local-principal".into();
     let result = probe.with_agent_environment(|| {
-        let token = std::env::var(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).unwrap();
+        let token = gwt_core::env::var(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).unwrap();
         gwt::project_runtime::continuation::finalize_fresh_execution_launch(
             &pending,
             probe.active_session.as_ref(),
@@ -4129,8 +4253,6 @@ fn fresh_execution_activated_response_loss_repairs_projection_pointer_and_worksp
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _home_env = gwt_core::test_support::ScopedEnvVar::set("HOME", temp.path());
-    let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", temp.path());
     let fixture = owner_fresh_launch_fixture(
         temp.path(),
         "fresh-activated-repair",
@@ -4152,10 +4274,8 @@ fn fresh_execution_activated_response_loss_repairs_projection_pointer_and_worksp
         probe.issuer.durable_authority(&grant),
         crate::embedded_server::AgentDurableAuthority::PendingActivation
     );
-    let waiting = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let waiting =
+        build_fixture_runtime(&mut tokio::runtime::Builder::new_current_thread()).unwrap();
     waiting.block_on(async {
         tokio::time::pause();
         let started = tokio::time::Instant::now();

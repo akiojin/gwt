@@ -595,6 +595,13 @@ fn workspace_shards_preserve_the_complete_serial_test_selection() {
         config["profile"]["ci"]["scripts"][0]["list-wrapper"].as_str(),
         Some("ci-list-deadline")
     );
+    // Issue #7724: coverage enumerates the same binaries before any per-test timeout applies.
+    let coverage = &config["profile"]["coverage"]["scripts"][0];
+    assert_eq!(coverage["list-wrapper"].as_str(), Some("ci-list-deadline"));
+    assert_eq!(
+        coverage["platform"].as_str(),
+        config["profile"]["ci"]["scripts"][0]["platform"].as_str()
+    );
     let command = &config["scripts"]["wrapper"]["ci-list-deadline"]["command"]["command-line"];
     assert_eq!(command[0].as_str(), Some("scripts/ci_nextest_list.py"));
     assert_eq!(command[1].as_str(), Some("60"));
@@ -620,41 +627,80 @@ fn workspace_shards_preserve_the_complete_serial_test_selection() {
     assert!(!required.contains("continue-on-error"));
 }
 
+/// Issue #5170: the live browser checks added eight minutes to workspace
+/// shard 1 alone (p50 19.8 minutes against 11.2-12.7 for shards 2-6 over 15
+/// code PRs on 2026-12-10), so `Test (Rust)` waited for one shard. They own
+/// a job that `Test (Rust)` still requires.
+const LIVE_JOB: &str = "test-linux-live";
+const LIVE_STEPS: [&str; 5] = [
+    "Build checkout binaries for the live Issues regression",
+    "Install Chromium for the live Issues regression",
+    "Verify Issues operator hold in both themes",
+    "Gate in-budget perf routes in both themes",
+    "Retain Issues operator hold evidence",
+];
+
 #[test]
-fn required_linux_shard_runs_t94418_in_both_themes() {
+fn required_linux_live_job_runs_t94418_in_both_themes() {
     let workflow: serde_yaml::Value = serde_yaml::from_str(&read(TEST_WORKFLOW)).unwrap();
     let jobs = &workflow["jobs"];
-    let steps = jobs["test"]["steps"].as_sequence().unwrap();
+    let live = &jobs[LIVE_JOB];
+    let steps = live["steps"]
+        .as_sequence()
+        .expect("T94418 must run in a required Linux job");
+    assert_eq!(live["name"], "Test (Linux live browser checks)");
+    assert_eq!(live["needs"], "source-sync");
+    assert_eq!(live["if"], jobs["test"]["if"]);
+    assert_eq!(live["runs-on"], "ubuntu-latest");
+    assert!(live["timeout-minutes"].as_u64().is_some());
+    assert!(live["continue-on-error"].is_null());
+    let shard_steps = jobs["test"]["steps"].as_sequence().unwrap();
+    for name in LIVE_STEPS {
+        assert!(
+            shard_steps.iter().all(|step| step["name"] != name),
+            "{name} must not lengthen a workspace shard"
+        );
+    }
+    // Same shared dependency cache as the shards; cache-warm.yml populates it.
+    assert!(steps.iter().any(|step| {
+        step["uses"]
+            .as_str()
+            .is_some_and(|uses| uses.starts_with("Swatinem/rust-cache@"))
+            && step["with"]["shared-key"] == "linux-workspace"
+    }));
     let position = |name: &str| steps.iter().position(|step| step["name"] == name);
     let browser = position("Verify Issues operator hold in both themes")
-        .expect("T94418 must run in the required Linux test matrix");
+        .expect("T94418 must run in the required Linux live job");
     let regression = &steps[browser];
-    let last_test = steps
-        .iter()
-        .rposition(|step| {
-            step["run"]
-                .as_str()
-                .is_some_and(|run| run.contains("cargo test"))
-        })
-        .unwrap();
+    // cargo test arms test-gh-guard; this job never runs it, so the build
+    // below produces the operational binaries the browser uses.
+    for step in steps {
+        let run = step["run"].as_str().unwrap_or_default();
+        assert!(!run.contains("cargo test") && !run.contains("nextest"));
+        assert!(step["if"]
+            .as_str()
+            .is_none_or(|cond| !cond.contains("matrix")));
+    }
     let restore = position("Build checkout binaries for the live Issues regression")
-        .expect("cargo test arms test-gh-guard; restore operational binaries first");
-    assert!(last_test < restore && restore < browser);
-    assert_eq!(steps[restore]["if"], "matrix.shard == 1");
+        .expect("the browser needs the checkout binaries");
+    assert!(restore < browser);
+    assert!(steps[restore]["if"].is_null());
+    assert_eq!(steps[restore]["env"]["CARGO_PROFILE_DEV_DEBUG"], "0");
     assert_eq!(
         steps[restore]["run"],
         "cargo build -p gwt --bin gwt --bin gwtd"
     );
-    assert_eq!(regression["if"], "matrix.shard == 1");
+    assert!(regression["if"].is_null());
     assert_eq!(regression["env"]["GWT_PLAYWRIGHT_QUEUE_LAUNCH"], "1");
     assert!(regression["continue-on-error"].is_null());
+    assert_eq!(regression["timeout-minutes"].as_u64(), Some(10));
     let run = regression["run"].as_str().unwrap();
     for argument in [
         "dbus-run-session -- xvfb-run -a",
         "issue-queue-launch-live.spec.ts",
         "--grep 'T94418 operator hold survives ordinary exit until explicit requeue$'",
         "--project=chromium-dark --project=chromium-light",
-        "--headed",
+        "--workers=1 --retries=0 --headed --trace=on",
         "chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0",
     ] {
         assert!(
@@ -662,20 +708,84 @@ fn required_linux_shard_runs_t94418_in_both_themes() {
             "missing T94418 requirement {argument}"
         );
     }
+    // Issue #7662: a Linux-only failure must leave its trace and backend logs.
+    let retain = position("Retain Issues operator hold evidence")
+        .expect("T94418 failures must retain trace and backend log evidence");
+    assert!(browser < retain);
+    assert_eq!(steps[retain]["if"], "${{ failure() }}");
+    let paths = steps[retain]["with"]["path"].as_str().unwrap();
+    assert!(paths.contains("crates/gwt/playwright/test-results/"));
+    assert!(paths.contains("linux-operator-hold-headed.json"));
     let gate = &jobs["test-rust-required"];
-    assert!(gate["needs"]
-        .as_sequence()
-        .unwrap()
-        .iter()
-        .any(|job| job == "test"));
+    for job in ["test", LIVE_JOB] {
+        assert!(gate["needs"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|need| need == job));
+    }
     assert_eq!(
-        gate["steps"][0]["env"]["RUST_RESULT"],
-        "${{ needs.test.result }}"
+        gate["steps"][0]["env"]["LIVE_RESULT"],
+        format!("${{{{ needs.{LIVE_JOB}.result }}}}")
     );
     assert!(gate["steps"][0]["run"]
         .as_str()
         .unwrap()
-        .contains("test \"$RUST_RESULT\" = success"));
+        .contains("test \"$LIVE_RESULT\" = success"));
+    let report = jobs["report-post-merge-failure"]["needs"]
+        .as_sequence()
+        .unwrap();
+    assert!(report.iter().any(|need| need == LIVE_JOB));
+}
+
+/// SPEC #3820 AC-4: the inventory routes inside their #3700 budget are gated
+/// in a required Linux job, so a regression fails before develop.
+#[test]
+fn required_linux_live_job_gates_in_budget_perf_routes_in_both_themes() {
+    let workflow: serde_yaml::Value = serde_yaml::from_str(&read(TEST_WORKFLOW)).unwrap();
+    let steps = workflow["jobs"][LIVE_JOB]["steps"]
+        .as_sequence()
+        .expect("the route budget gate must run in a required Linux job");
+    let position = |name: &str| steps.iter().position(|step| step["name"] == name);
+    let gate = position("Gate in-budget perf routes in both themes")
+        .expect("the route budget gate must run in the required Linux live job");
+    let restore = position("Build checkout binaries for the live Issues regression").unwrap();
+    let retain = position("Retain Issues operator hold evidence").unwrap();
+    assert!(restore < gate && gate < retain);
+    let step = &steps[gate];
+    assert!(step["if"].is_null());
+    assert_eq!(step["env"]["GWT_PLAYWRIGHT_ROUTE_BUDGET_GATE"], "1");
+    assert!(step["continue-on-error"].is_null());
+    assert_eq!(step["timeout-minutes"].as_u64(), Some(10));
+    let run = step["run"].as_str().unwrap();
+    for argument in [
+        "dbus-run-session -- xvfb-run -a",
+        "route-inventory-live.spec.ts",
+        "--grep 'in-budget inventory routes stay inside their #3700 budgets$'",
+        "--project=chromium-dark --project=chromium-light",
+        "--workers=1",
+        "--retries=0",
+        "--headed",
+        "chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0",
+    ] {
+        assert!(
+            run.contains(argument),
+            "missing route budget gate requirement {argument}"
+        );
+    }
+    let paths = steps[retain]["with"]["path"].as_str().unwrap();
+    assert!(paths.contains("linux-route-budget-headed.json"));
+    let spec = read("crates/gwt/playwright/tests/route-inventory-live.spec.ts");
+    assert!(spec.contains("in-budget inventory routes stay inside their #3700 budgets"));
+    for target in [
+        "route:project.open",
+        "route:pane.create",
+        "route:pane.close",
+        "route:prompt.send",
+        "gwtd:board.post",
+    ] {
+        assert!(spec.contains(target), "the gate must drive {target}");
+    }
 }
 
 #[test]
@@ -688,6 +798,51 @@ fn native_tray_measurement_runs_only_on_nightly_by_exact_name() {
     assert!(job.contains("if: always()"));
     let reporter = job_body(&nightly, "  report-nightly-failure:");
     assert!(reporter.contains("test-windows-startup-tray"));
+}
+
+/// SPEC #3820 AC-4: the real-model search route (inventory P08) is held to its
+/// #3700 budget every night, outside the pull-request path.
+#[test]
+fn nightly_gates_the_real_model_search_route_budget() {
+    let nightly = read(NIGHTLY_WORKFLOW);
+    let job = job_body(&nightly, "  test-search-route-budget:");
+    assert!(job.contains("ref: develop"));
+    assert!(
+        !job.lines().any(|line| line.trim_start().starts_with("if:")),
+        "the gate must not be skipped"
+    );
+    for (name, step) in named_steps(job) {
+        assert!(
+            !step.contains("continue-on-error:"),
+            "{name} must fail the nightly run"
+        );
+    }
+    assert!(job.contains("GWT_INDEX_FAKE_EMBEDDING: \"0\""));
+    assert!(
+        job.contains("$HOME/.gwt/runtime/venvs/chroma-venv-"),
+        "the gate reads the index venv from gwt's content-addressed path"
+    );
+    let test = "real_e5_search_route_stays_within_its_budget";
+    // `--exact` on a name that no longer exists runs nothing and passes.
+    assert!(
+        read("crates/gwt/tests/index_resource_harness_test.rs").contains(&format!("fn {test}()"))
+    );
+    let build = job
+        .find("cargo test -p gwt --test runtime_tests --no-run")
+        .expect("compile the runtime harness before the gate");
+    let gate = job
+        .find(&format!(
+            "cargo test -p gwt --test runtime_tests index_resource_harness_test::{test} -- --exact --ignored --test-threads=1 --nocapture"
+        ))
+        .expect("run the search route budget gate");
+    assert!(build < gate);
+    let reporter = job_body(&nightly, "  report-nightly-failure:");
+    let needs = reporter
+        .lines()
+        .find(|line| line.trim_start().starts_with("needs:"))
+        .expect("nightly failure dependencies");
+    assert!(needs.contains("test-search-route-budget"));
+    assert!(reporter.contains("search route budget"));
 }
 
 /// Issue #5437: Windows must exercise the real model across every search scope.
@@ -766,7 +921,9 @@ fn linux_infrastructure_regressions_run_beside_the_workspace_suite() {
     assert!(job.contains("cargo-nextest@"));
     assert!(job.contains("scripts/ci-apt.sh gtk-deps"));
     assert!(job.contains("needs: source-sync"));
-    assert!(job.contains("if: ${{ !cancelled() }}"));
+    assert!(
+        job.contains("if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}")
+    );
     let prepare = job
         .find("cargo test -p gwt --all-features --lib --test cli_contracts --no-run")
         .expect("a fresh job must build the guarded gwtd and stress harness");
@@ -831,8 +988,11 @@ node() {
     }
     let required = job_body(&workflow, "  test-rust-required:");
     assert!(required.contains("name: Test (Rust)\n"));
-    assert!(required.contains("needs: [test, test-linux-infrastructure, source-sync]"));
-    assert!(required.contains("if: ${{ !cancelled() }}"));
+    assert!(
+        required.contains("needs: [test, test-linux-infrastructure, test-linux-live, source-sync]")
+    );
+    assert!(required
+        .contains("if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}"));
     assert!(required.contains("RUST_RESULT: ${{ needs.test.result }}"));
     assert!(required.contains("INFRA_RESULT: ${{ needs.test-linux-infrastructure.result }}"));
     assert!(required.contains("test \"$RUST_RESULT\" = success"));
@@ -965,7 +1125,12 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
         let exact_run = exact["run"].as_str().unwrap();
         assert!(exact_run.contains("\"$@\" | tee \"$RUNNER_TEMP/t453-exact.log\""));
         assert!(exact_run.contains("grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;'"));
-        let expected_exact_cases = if lib { 7 } else { 8 };
+        if !lib {
+            for suffix in ["to_explicit_hook_binary_pin", "without_a_runtime_guard"] {
+                assert!(exact_run.contains(&format!("exact node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::continuation_completion_tests::agent_use_converges_legacy_config_{suffix} -- --exact --test-threads=1 --nocapture")));
+            }
+        }
+        let expected_exact_cases = if lib { 7 } else { 10 };
         assert_eq!(
             exact_run
                 .matches("exact node scripts/ci-windows-tests.mjs")
@@ -990,7 +1155,7 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
             assert!(feedback["continue-on-error"].is_null());
             let feedback_run = feedback["run"].as_str().unwrap();
             assert!(feedback_run.contains("node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::feedback -- --test-threads=1 --nocapture | tee \"$RUNNER_TEMP/feedback-ownership.log\""));
-            assert!(feedback_run.contains("grep -Fq 'test result: ok. 40 passed; 0 failed; 0 ignored;' \"$RUNNER_TEMP/feedback-ownership.log\""));
+            assert!(feedback_run.contains("grep -Fq 'test result: ok. 41 passed; 0 failed; 0 ignored;' \"$RUNNER_TEMP/feedback-ownership.log\""));
             assert_eq!(
                 steps[build + 3]["name"].as_str(),
                 Some("Run native fleet orphan process handle contracts"),
@@ -1157,7 +1322,8 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
         "gwt lib gwt cli::fleet_disposition::tests::orphan_process_handle_ -- --test-threads=1 --nocapture",
         "gwt lib gwt cli::actions::diagnostic::tests:: -- --test-threads=1 --nocapture | tee \"$RUNNER_TEMP/diagnostic-issuer.log\"",
         "gwt lib gwt issue_cache::tests::targeted_issue_refresh_writes_one_snapshot_without_marking_full_cache_fresh -- --exact",
-        "gwt bin gwt app_runtime::tests::continuation_completion_tests::startup_self_heal_converges_legacy_config_without_a_runtime_guard -- --exact --test-threads=1",
+        "gwt bin gwt app_runtime::tests::continuation_completion_tests::agent_use_converges_legacy_config_without_a_runtime_guard -- --exact --test-threads=1 --nocapture",
+        "gwt test hook_contracts hook_health_test::codex_repair_migrates_only_the_legacy_dispatcher_in_a_shared_event -- --exact --test-threads=1 --nocapture",
         "gwt test hook_contracts hook_health_test::codex_hook_audit_and_repair_cover_worktree_local_and_workspace_home_copies -- --exact --test-threads=1",
         "gwt bin gwt dispatch_watchdog::tests:: -- --test-threads=1",
         "gwt-core test process_priority_roundtrip -- --nocapture",
@@ -1204,6 +1370,7 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
         "gwt lib gwt process::tests -- --test-threads=1",
         "gwt-core lib gwt_core daemon_pipe_name -- --test-threads=1",
         "gwt lib gwt cli::verification_record::tests::verification_records_exit_while_grandchild_holds_output -- --exact --test-threads=1",
+        "gwt lib gwt cli::verification_record::tests::windows_verify_run_launches_bare_npm_global_pnpm -- --exact --test-threads=1",
         "gwt lib gwt cli::verification_lease:: -- --test-threads=1",
         "gwt lib gwt cli::verification_record::driver:: -- --test-threads=1",
         "gwt test cli_contracts verification_driver_cli_test:: -- --test-threads=1",
@@ -1222,14 +1389,14 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
         "gwt lib gwt cli::execution_state::tests::command::repair_recovers_malformed_mirror_only_ecr -- --exact --test-threads=1 --nocapture",
         "gwt bin gwt app_runtime::tests::continuation_authority_tests::continue_work_nonlocal_liveness_distinguishes_live_dead_and_stopped_owners -- --exact --test-threads=1 --nocapture",
         "gwt bin gwt tests::powershell_agent_wrapper_quotes_spaced_path_and_single_quotes -- --exact --test-threads=1 --nocapture",
-        "gwt bin gwt app_runtime::tests::continuation_completion_tests::startup_self_heal_converges_legacy_config_to_explicit_hook_binary_pin -- --exact --test-threads=1 --nocapture",
+        "gwt bin gwt app_runtime::tests::continuation_completion_tests::agent_use_converges_legacy_config_to_explicit_hook_binary_pin -- --exact --test-threads=1 --nocapture",
         "gwt test hook_contracts hook_health_test::managed_hook_health_understands_runtime_indirect_fallbacks -- --exact --test-threads=1 --nocapture",
         "gwt test hook_contracts hook_health_test::managed_hook_health_understands_all_provider_runtime_indirect_fallbacks -- --exact --test-threads=1 --nocapture",
         "gwt test cli_contracts discussion_cli_test::discussion_update_creates_single_canonical_discussions_file -- --exact --test-threads=1 --nocapture",
         "gwt test cli_contracts memory_cli_test::memory_add_writes_to_machine_local_work_notes -- --exact --test-threads=1 --nocapture",
         "gwt test cli_contracts gwtd_cli_test::auto_feedback_real_worker_has_no_consent_auth_process_or_raw_sinks -- --exact --test-threads=1 --nocapture",
     ];
-    assert_eq!(expected_filters.len(), 74);
+    assert_eq!(expected_filters.len(), 76);
     expected_filters.sort_unstable();
     actual_filters.sort_unstable();
     assert_eq!(actual_filters, expected_filters);

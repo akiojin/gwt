@@ -301,7 +301,6 @@ mod tests {
     use std::{
         collections::HashMap,
         sync::{atomic::AtomicBool, mpsc, Arc, Mutex},
-        time::Duration,
     };
 
     use gwt_terminal::Pane;
@@ -382,7 +381,9 @@ mod tests {
         let mut exit_requested = false;
         // Keep the child alive until its output reader has demonstrably started.
         // Then drain both sinks to closure so the final sequence includes every chunk.
-        while let Ok((source, event)) = receiver.recv_timeout(Duration::from_secs(5)) {
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; both workers closing their sinks ends the loop.
+        while let Ok((source, event)) = receiver.recv_timeout(gwt_core::deadline_budget::HANG_GUARD)
+        {
             match event {
                 PaneRuntimeEvent::Output {
                     id,

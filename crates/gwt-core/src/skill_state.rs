@@ -1,6 +1,6 @@
 //! Per-skill Stop-block state file I/O used by SPEC-1935 Phase 10.
 //!
-//! Multi-turn skills (`gwt-plan-spec`, `gwt-build-spec`, and any future
+//! Multi-turn skills (`gwt-plan-spec`, `gwt-execute`, and any future
 //! skill that needs autonomous Stop-block continuation) record a small
 //! JSON state file under `<worktree>/.gwt/skill-state/<skill>.json`. The
 //! Stop hook handler reads this file to decide whether to emit

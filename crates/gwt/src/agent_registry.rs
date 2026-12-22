@@ -4,11 +4,28 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 use gwt_core::{operation_deadline::NamedFileLock, repo_hash::ProjectKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+mod dedicated_pm;
+mod final_storage;
+pub use dedicated_pm::{ensure_pm_for_launch, prepare_agent_storage};
+mod initial_setup;
+pub(crate) use initial_setup::initialize_setup_team;
+use initial_setup::{add_dedicated_pm, dedicated_member};
+mod pm_repair;
+pub(crate) use final_storage::with_agents_file_lock;
+pub use final_storage::{
+    migrate_to_final_storage, require_pm_storage_ready, require_storage_ready, restore_schema5,
+};
+pub use pm_repair::{
+    load_pm_for_restore, pm_repair_state, repair_pm_registration, take_pm_for_restart,
+    PmRepairCandidate, PmRepairState,
+};
 
 use crate::{
     agent_names::{AgentAssignmentRole, AgentMember, AgentRoster, AgentRosterAction},
@@ -53,7 +70,7 @@ impl AgentProfileCore {
         }
     }
 
-    fn apply(&self, profile: &mut IssueMonitorLaunchProfile) {
+    pub(crate) fn apply(&self, profile: &mut IssueMonitorLaunchProfile) {
         profile.agent_id.clone_from(&self.agent_id);
         profile.model.clone_from(&self.model);
         profile.reasoning.clone_from(&self.reasoning);
@@ -133,6 +150,84 @@ struct Store {
     partial: bool,
     /// Enrolled projects whose record this read did not load.
     unloaded: BTreeMap<String, CoreSource>,
+    /// Keep committed references for PM-only projects outside this transaction.
+    unloaded_standalone: BTreeMap<String, String>,
+    /// Preserve imported identities for projects whose Agent state was not loaded.
+    unloaded_pm_imports: BTreeMap<String, BTreeSet<String>>,
+    /// Schema 5 (Issue #8551 AC-1): an enrolled project's assignments and PM
+    /// selection live in its own record, not in the shared core.
+    project_records: bool,
+    /// Each project's Agent state revision, as its record holds it.
+    agent_revisions: BTreeMap<String, u64>,
+    /// Schema 5: what each member last worked on in each project. Schema 4
+    /// keeps one machine-wide entry on the member itself.
+    histories: BTreeMap<String, BTreeMap<String, MemberHistory>>,
+}
+
+/// What a member last worked on in one project (schema 5). Only that
+/// project's launches read it, so its SPEC numbers never meet another
+/// repository's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemberHistory {
+    #[serde(default)]
+    last_issue_number: Option<u64>,
+    #[serde(default)]
+    last_spec_number: Option<u64>,
+}
+
+impl MemberHistory {
+    fn of(member: &AgentMember) -> Option<Self> {
+        (member.last_issue_number.is_some() || member.last_spec_number.is_some()).then_some(Self {
+            last_issue_number: member.last_issue_number,
+            last_spec_number: member.last_spec_number,
+        })
+    }
+}
+
+/// Schema 5 keeps member history per project: move what the shared roster
+/// still carries into the project it names, and clear it from the roster.
+fn move_history_to_projects(registry: &mut Registry) {
+    if !registry.store.project_records {
+        return;
+    }
+    let Some(roster) = &mut registry.roster else {
+        return;
+    };
+    for member in &mut roster.members {
+        if let (Some(key), Some(history)) = (
+            member.last_owner_project_key.take(),
+            MemberHistory::of(member),
+        ) {
+            registry
+                .store
+                .histories
+                .entry(key)
+                .or_default()
+                .insert(member.agent_member_id.clone(), history);
+        }
+        member.last_issue_number = None;
+        member.last_spec_number = None;
+    }
+}
+
+/// Schema 4 keeps one history entry on the member: the first project that has one.
+fn move_history_to_roster(registry: &mut Registry) {
+    let histories = std::mem::take(&mut registry.store.histories);
+    let Some(roster) = &mut registry.roster else {
+        return;
+    };
+    for member in &mut roster.members {
+        if let Some((key, history)) = histories.iter().find_map(|(key, histories)| {
+            histories
+                .get(&member.agent_member_id)
+                .map(|history| (key, history))
+        }) {
+            member.last_issue_number = history.last_issue_number;
+            member.last_spec_number = history.last_spec_number;
+            member.last_owner_project_key = Some(key.clone());
+        }
+    }
 }
 
 /// The shared part of one enrolled project in split storage.
@@ -157,9 +252,81 @@ struct Core {
     roster: Option<AgentRoster>,
     profiles: BTreeMap<String, AgentProfileCore>,
     sources: BTreeMap<String, CoreSource>,
+    /// PM-only projects have no Issues mirror. As with an enrolled
+    /// source, the roster names the committed generation, never its payload.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    standalone: BTreeMap<String, String>,
+    /// Shared name validation needs imported member IDs, not their Session proofs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pm_imports: BTreeMap<String, BTreeSet<String>>,
+    /// Schema 4: every project. Schema 5: only projects without a record.
     project_assignments:
         BTreeMap<String, BTreeMap<String, crate::agent_names::AgentMemberAssignment>>,
     pm_projects: BTreeMap<String, PmProjectIdentity>,
+}
+
+/// One project's Agent state in its own record (schema 5, Issue #8551 AC-1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectAgents {
+    /// Advances whenever the assignments or the PM selection change, so a
+    /// project's launch sees its own changes and no other project's.
+    revision: u64,
+    #[serde(default)]
+    assignments: BTreeMap<String, crate::agent_names::AgentMemberAssignment>,
+    #[serde(default)]
+    pm_project: Option<PmProjectIdentity>,
+    #[serde(default)]
+    history: BTreeMap<String, MemberHistory>,
+}
+
+impl ProjectAgents {
+    fn of(registry: &Registry, key: &str) -> Self {
+        Self {
+            revision: registry
+                .store
+                .agent_revisions
+                .get(key)
+                .copied()
+                .unwrap_or_default(),
+            assignments: registry
+                .project_assignments
+                .get(key)
+                .cloned()
+                .unwrap_or_default(),
+            pm_project: registry.pm_projects.get(key).cloned(),
+            history: registry
+                .store
+                .histories
+                .get(key)
+                .cloned()
+                .unwrap_or_default(),
+        }
+    }
+
+    fn same_state(&self, other: &Self) -> bool {
+        self.assignments == other.assignments
+            && self.pm_project == other.pm_project
+            && self.history == other.history
+    }
+
+    fn install(self, registry: &mut Registry, key: &str) {
+        registry
+            .store
+            .agent_revisions
+            .insert(key.into(), self.revision);
+        if !self.assignments.is_empty() {
+            registry
+                .project_assignments
+                .insert(key.into(), self.assignments);
+        }
+        if let Some(project) = self.pm_project {
+            registry.pm_projects.insert(key.into(), project);
+        }
+        if !self.history.is_empty() {
+            registry.store.histories.insert(key.into(), self.history);
+        }
+    }
 }
 
 /// One project's committed mirror generation in split storage.
@@ -171,6 +338,9 @@ struct SourceRecord {
     floor_before_sha256: String,
     after_sha256: String,
     after_json: String,
+    /// Schema 5 only. Committed together with the mirror it sits beside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agents: Option<ProjectAgents>,
 }
 
 impl SourceRecord {
@@ -181,12 +351,32 @@ impl SourceRecord {
             floor_before_sha256: source.floor_before_sha256.clone(),
             after_sha256: source.after_sha256.clone(),
             after_json: source.after_json.clone(),
+            agents: None,
         }
+    }
+
+    /// This project's generation as `registry` would commit it. A changed
+    /// Agent state advances its revision past the one `previous` committed.
+    fn committing(registry: &Registry, key: &str, previous: Option<&SourceRecord>) -> Self {
+        let mut record = Self::of(&registry.sources[key]);
+        if registry.store.project_records {
+            let mut agents = ProjectAgents::of(registry, key);
+            if let Some(before) = previous.and_then(|previous| previous.agents.as_ref()) {
+                agents.revision = if agents.same_state(before) {
+                    before.revision
+                } else {
+                    agents.revision.max(before.revision + 1)
+                };
+            }
+            record.agents = Some(agents);
+        }
+        record
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+// PM preferences share this file. Each writer preserves the other owner's
+// fields under the short, project-local agents.lock at the commit point.
 struct RecordFile {
     schema_version: u32,
     source_key: String,
@@ -199,11 +389,30 @@ struct RecordFile {
 impl RecordFile {
     fn decode(key: &str, raw: &str) -> io::Result<Self> {
         let file: Self = serde_json::from_str(raw).map_err(io::Error::other)?;
-        if file.schema_version != 1 || file.source_key != key {
+        if !matches!(file.schema_version, 1 | 2) || file.source_key != key {
             return Err(invalid(format!(
                 "Agent source record for {key} belongs to another project or schema"
             )));
         }
+        Ok(file)
+    }
+
+    /// `decode`, reusing what the same bytes of this project's record decoded
+    /// to on the last read.
+    fn decode_generation(key: &str, raw: String) -> io::Result<Self> {
+        if let Some(file) = with_generations(|generations| {
+            generations
+                .records
+                .get(key)
+                .filter(|(bytes, _)| *bytes == raw)
+                .map(|(_, file)| file.clone())
+        }) {
+            return Ok(file);
+        }
+        let file = Self::decode(key, &raw)?;
+        with_generations(|generations| {
+            generations.records.insert(key.into(), (raw, file.clone()));
+        });
         Ok(file)
     }
 
@@ -217,11 +426,100 @@ impl RecordFile {
     }
 }
 
+/// What each project's bytes decoded to on their last read (Issue #8121).
+///
+/// A record is read far more often than it is rewritten, and decoding it costs
+/// time in proportion to its size (Issue #7550). Equal bytes decode to equal
+/// values, so a hit skips the decoding and none of the checks made on it.
+#[derive(Default)]
+struct Generations {
+    records: BTreeMap<String, (String, RecordFile)>,
+    mirrors: BTreeMap<String, ProvenMirror>,
+}
+
+struct ProvenMirror {
+    json: String,
+    sha256: String,
+    prefs: IssueMonitorPrefs,
+}
+
+#[cfg(not(test))]
+fn with_generations<T>(run: impl FnOnce(&mut Generations) -> T) -> T {
+    static GENERATIONS: Mutex<Option<Generations>> = Mutex::new(None);
+    run(GENERATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(Generations::default))
+}
+
+// Each test thread counts its own decodes.
+#[cfg(test)]
+fn with_generations<T>(run: impl FnOnce(&mut Generations) -> T) -> T {
+    thread_local! {
+        static GENERATIONS: std::cell::RefCell<Generations> =
+            std::cell::RefCell::new(Generations::default());
+    }
+    GENERATIONS.with(|generations| run(&mut generations.borrow_mut()))
+}
+
+fn mirror_fingerprint(key: &str, json: &str) -> String {
+    with_generations(|generations| {
+        generations
+            .mirrors
+            .get(key)
+            .filter(|mirror| mirror.json == json)
+            .map(|mirror| mirror.sha256.clone())
+    })
+    .unwrap_or_else(|| fingerprint(json))
+}
+
+fn decode_mirror(key: &str, json: &str, sha256: String) -> io::Result<IssueMonitorPrefs> {
+    if let Some(prefs) = with_generations(|generations| {
+        generations
+            .mirrors
+            .get(key)
+            .filter(|mirror| mirror.json == json)
+            .map(|mirror| mirror.prefs.clone())
+    }) {
+        return Ok(prefs);
+    }
+    let prefs = decode(Some(json))?;
+    with_generations(|generations| {
+        generations.mirrors.insert(
+            key.into(),
+            ProvenMirror {
+                json: json.into(),
+                sha256,
+                prefs: prefs.clone(),
+            },
+        );
+    });
+    Ok(prefs)
+}
+
 const SPLIT_SCHEMA_VERSION: u32 = 4;
+/// Split storage whose enrolled projects keep their Agent state in their own
+/// record (Issue #8551 AC-1).
+const PROJECT_RECORDS_SCHEMA_VERSION: u32 = 5;
 
 impl Registry {
     fn enrolled(&self, key: &str) -> bool {
         self.sources.contains_key(key) || self.store.unloaded.contains_key(key)
+    }
+
+    fn pm_imports(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let mut imports = self.store.unloaded_pm_imports.clone();
+        if self.store.project_records {
+            for (key, project) in &self.pm_projects {
+                for proof in project.legacy_sessions.values() {
+                    imports
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(proof.member_id.clone());
+                }
+            }
+        }
+        imports
     }
 }
 
@@ -254,10 +552,7 @@ struct PmQuarantinedAssignment {
 
 fn project_roster(registry: &Registry, key: &str) -> Option<AgentRoster> {
     let mut roster = registry.roster.clone()?;
-    let selected = registry
-        .pm_projects
-        .get(key)
-        .and_then(|project| project.member_id.as_deref());
+    let selected = configured_pm_id(registry, key);
     for member in &mut roster.members {
         member.assignment = registry
             .project_assignments
@@ -266,6 +561,16 @@ fn project_roster(registry: &Registry, key: &str) -> Option<AgentRoster> {
             .cloned();
         member.pm_project_key =
             (selected == Some(member.agent_member_id.as_str())).then(|| key.into());
+        if registry.store.project_records {
+            let history = registry
+                .store
+                .histories
+                .get(key)
+                .and_then(|histories| histories.get(&member.agent_member_id));
+            member.last_issue_number = history.and_then(|history| history.last_issue_number);
+            member.last_spec_number = history.and_then(|history| history.last_spec_number);
+            member.last_owner_project_key = history.map(|_| key.into());
+        }
     }
     Some(roster)
 }
@@ -277,8 +582,14 @@ fn project_member(registry: &Registry, key: &str, id: &str) -> Option<AgentMembe
         .find(|member| member.agent_member_id == id)
 }
 
+fn configured_pm_id<'a>(registry: &'a Registry, key: &str) -> Option<&'a str> {
+    dedicated_member(registry)
+        .map(|member| member.agent_member_id.as_str())
+        .or_else(|| registry.pm_projects.get(key)?.member_id.as_deref())
+}
+
 fn selected_pm_member(registry: &Registry, key: &str) -> Option<AgentMember> {
-    let id = registry.pm_projects.get(key)?.member_id.as_deref()?;
+    let id = configured_pm_id(registry, key)?;
     project_member(registry, key, id)
 }
 
@@ -310,16 +621,48 @@ fn set_project_assignment(
     }
 }
 
-fn member_has_pm_duty(registry: &Registry, id: &str) -> bool {
-    registry
+fn member_has_pm_duty(registry: &Registry, id: &str) -> io::Result<bool> {
+    let duty = |pm_project: Option<&PmProjectIdentity>,
+                assignments: Option<
+        &BTreeMap<String, crate::agent_names::AgentMemberAssignment>,
+    >| {
+        pm_project.is_some_and(|project| project.member_id.as_deref() == Some(id))
+            || assignments
+                .and_then(|assignments| assignments.get(id))
+                .is_some_and(|assignment| assignment.role == AgentAssignmentRole::Pm)
+    };
+    if registry
         .pm_projects
         .values()
-        .any(|project| project.member_id.as_deref() == Some(id))
-        || registry.project_assignments.values().any(|assignments| {
-            assignments
-                .get(id)
-                .is_some_and(|assignment| assignment.role == AgentAssignmentRole::Pm)
-        })
+        .any(|project| duty(Some(project), None))
+        || registry
+            .project_assignments
+            .values()
+            .any(|assignments| duty(None, Some(assignments)))
+    {
+        return Ok(true);
+    }
+    // Schema 5: a project this read did not load keeps its duty in its record.
+    if registry.store.project_records {
+        for (key, generation) in &registry.store.unloaded_standalone {
+            let agents = final_storage::read_standalone(key, generation)?;
+            if duty(agents.pm_project.as_ref(), Some(&agents.assignments)) {
+                return Ok(true);
+            }
+        }
+        for (key, shared) in &registry.store.unloaded {
+            let agents = raw(&record_path(key))?
+                .map(|raw| RecordFile::decode_generation(key, raw))
+                .transpose()?
+                .and_then(|file| file.committed(Some(&shared.record_transaction_id)))
+                .and_then(|committed| committed.agents)
+                .unwrap_or_default();
+            if duty(agents.pm_project.as_ref(), Some(&agents.assignments)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Move legacy runtime fields without changing source snapshots or identity aliases.
@@ -370,13 +713,32 @@ fn store_project_roster(
     };
     let mut assignments = BTreeMap::new();
     let mut selected = None;
+    let mut history = BTreeMap::new();
     for member in &mut roster.members {
-        if (!member.enabled || !member.pm_eligible)
-            && member_has_pm_duty(registry, &member.agent_member_id)
+        if registry.store.project_records {
+            // Schema 5: the project's own record keeps what its members last did.
+            if member
+                .last_owner_project_key
+                .take()
+                .is_none_or(|owner| owner == key)
+            {
+                if let Some(entry) = MemberHistory::of(member) {
+                    history.insert(member.agent_member_id.clone(), entry);
+                }
+            }
+            member.last_issue_number = None;
+            member.last_spec_number = None;
+        }
+        if !member.pm_eligible
+            && registry.roster.as_ref().is_some_and(|previous| {
+                previous
+                    .members
+                    .iter()
+                    .any(|old| old.agent_member_id == member.agent_member_id && old.pm_eligible)
+            })
+            && member_has_pm_duty(registry, &member.agent_member_id)?
         {
-            return Err(invalid(
-                "Choose another PM before resting this member or removing PM eligibility",
-            ));
+            return Err(invalid("Choose another PM before removing PM eligibility"));
         }
         if let Some(assignment) = member.assignment.take() {
             if assignment.project_key.as_deref() != Some(key) {
@@ -391,128 +753,35 @@ fn store_project_roster(
             selected = Some(member.agent_member_id.clone());
         }
     }
+    if registry.store.project_records {
+        // The shared revision advances only when the shared roster changes
+        // (the commit decides); a project's own Agent state has its own.
+        if let Some(shared) = &registry.roster {
+            roster.revision = shared.revision;
+        }
+    }
     registry.roster = Some(roster);
+    if registry.store.project_records {
+        if history.is_empty() {
+            registry.store.histories.remove(key);
+        } else {
+            registry.store.histories.insert(key.into(), history);
+        }
+    }
     if assignments.is_empty() {
         registry.project_assignments.remove(key);
     } else {
         registry.project_assignments.insert(key.into(), assignments);
     }
-    if selected.is_some() || registry.pm_projects.contains_key(key) {
+    // Editing a roster must not transfer the registered conversation.
+    if dedicated_member(registry).is_none()
+        && (selected.is_some() || registry.pm_projects.contains_key(key))
+    {
         registry
             .pm_projects
             .entry(key.into())
             .or_default()
             .member_id = selected;
-    }
-    Ok(())
-}
-
-fn validate_assignment_budget(previous: &Registry, next: &Registry) -> io::Result<()> {
-    let all = |registry: &Registry| {
-        registry
-            .project_assignments
-            .values()
-            .flat_map(|assignments| assignments.values())
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    let after = all(next);
-    let implementation_count = |assignments: &[crate::agent_names::AgentMemberAssignment]| {
-        assignments
-            .iter()
-            .filter(|assignment| assignment.role == AgentAssignmentRole::Implementation)
-            .count()
-    };
-    let new_slot = |role| {
-        next.project_assignments.iter().any(|(key, assignments)| {
-            assignments.iter().any(|(id, assignment)| {
-                assignment.role == role
-                    && project_assignment(previous, key, id).is_none_or(|old| {
-                        old.role != assignment.role
-                            || old.reservation_id != assignment.reservation_id
-                            || old.host_id != assignment.host_id
-                            || old.host_pid != assignment.host_pid
-                            || old.host_started_at != assignment.host_started_at
-                            || old.session_id.is_some()
-                                && assignment.session_id.is_some()
-                                && old.session_id != assignment.session_id
-                    })
-            })
-        })
-    };
-    let new_worker = new_slot(AgentAssignmentRole::Implementation);
-    let new_pm = new_slot(AgentAssignmentRole::Pm);
-    if !new_worker && !new_pm {
-        return Ok(());
-    }
-    let policy = crate::machine_agent_settings::load()?;
-    let census = crate::agent_capacity::registry_assignment_census()?;
-    let mut occupied = implementation_count(&after);
-    let mut pm_count = after
-        .iter()
-        .filter(|assignment| assignment.role == AgentAssignmentRole::Pm)
-        .count();
-    if let Some((_, inventory)) = &census {
-        let hostname = crate::process::current_hostname();
-        for observed in &inventory.sessions {
-            // A cached census can outlive its child. Keep unknown observations
-            // and surviving descendant groups charged until the next sample.
-            if observed.session.child_pid > 0
-                && observed.session.child_started_at > 0
-                && crate::process::host_process_liveness(observed.session.child_pid) == Some(false)
-                && !crate::process::is_process_group_alive(observed.session.child_pid)
-            {
-                continue;
-            }
-            let host_started_at =
-                crate::process::host_process_start_time(observed.session.host_pid);
-            let project_key = observed.repo_hash.clone().or_else(|| {
-                observed.project_root.exists().then(|| {
-                    gwt_core::paths::project_scope_hash(&observed.project_root).to_string()
-                })
-            });
-            if after.iter().any(|assignment| {
-                assignment.session_id.as_deref() == Some(observed.session.session_id.as_str())
-                    && assignment.host_pid == observed.session.host_pid
-                    && assignment.host_id == hostname
-                    && assignment
-                        .host_started_at
-                        .is_some_and(|started| started > 0 && host_started_at == Some(started))
-                    && assignment.project_key.is_some()
-                    && assignment.project_key == project_key
-            }) {
-                continue;
-            }
-            if observed.role == crate::session_inventory::MachineSessionRole::Pm {
-                pm_count += 1;
-            } else {
-                occupied += 1;
-            }
-        }
-    }
-    let measured_budget = census.as_ref().and_then(|(budget, _)| *budget);
-    let total = occupied.saturating_add(pm_count.max(1));
-    let registered_limit = next.roster.as_ref().map_or(0, AgentRoster::enabled_count);
-    let over_budget = match policy {
-        Some(policy) if policy.mode == crate::issue_monitor::IssueMonitorMaxActiveMode::Manual => {
-            (new_worker && policy.manual_limit.is_some_and(|limit| occupied > limit))
-                || (new_pm && total > measured_budget.unwrap_or(registered_limit))
-        }
-        Some(policy) if policy.last_change.is_some() => total > measured_budget.ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock,
-            "Machine Agent capacity observation is unavailable; wait for the next fresh measurement"))?,
-        // First-project migration materializes default Auto before its sampler
-        // runs. Preserve the former global roster bound until a measurement
-        // exists; an explicit Auto choice above still waits for that evidence.
-        _ => measured_budget.map_or_else(
-            || occupied.saturating_add(pm_count) > registered_limit,
-            |budget| total > budget,
-        ),
-    };
-    if over_budget {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "Machine Agent capacity is occupied; wait for an exact slot to be released",
-        ));
     }
     Ok(())
 }
@@ -606,18 +875,20 @@ fn invalid(message: impl Into<String>) -> io::Error {
 }
 
 pub fn path() -> PathBuf {
-    gwt_core::paths::gwt_home().join("machine-state/agent-registry.json")
+    gwt_core::paths::gwt_home().join("machine-state/roster.json")
 }
 
 fn records_dir() -> PathBuf {
-    gwt_core::paths::gwt_home().join("machine-state/agent-registry-sources")
+    gwt_core::paths::gwt_home().join("machine-state/roster-history")
 }
 
-fn record_path(key: &str) -> PathBuf {
-    records_dir().join(format!("{key}.json"))
+pub(crate) fn record_path(key: &str) -> PathBuf {
+    gwt_core::paths::gwt_projects_dir()
+        .join(key)
+        .join("project-state/agents.json")
 }
 
-fn snapshots_path(key: &str) -> PathBuf {
+pub(crate) fn snapshots_path(key: &str) -> PathBuf {
     records_dir().join(format!("{key}.snapshots.json"))
 }
 
@@ -713,6 +984,9 @@ enum Mirrors<'a> {
     All,
     Only(&'a str),
     None,
+    /// No mirror, but the Agent state of one project (or of every project
+    /// when `None`) that schema 5 keeps in its record.
+    Agents(Option<&'a str>),
 }
 
 impl Mirrors<'_> {
@@ -720,7 +994,15 @@ impl Mirrors<'_> {
         match self {
             Self::All => true,
             Self::Only(only) => only == key,
-            Self::None => false,
+            Self::None | Self::Agents(_) => false,
+        }
+    }
+
+    fn covers_agents(self, key: &str) -> bool {
+        match self {
+            Self::Agents(None) => true,
+            Self::Agents(Some(only)) => only == key,
+            other => other.covers(key),
         }
     }
 
@@ -734,6 +1016,7 @@ fn load() -> io::Result<Option<Registry>> {
 }
 
 fn load_proving(mirrors: Mirrors<'_>) -> io::Result<Option<Registry>> {
+    final_storage::require_ready()?;
     raw(&path())?
         .map(|core| decode_registry(&core, mirrors, &|key| raw(&record_path(key))))
         .transpose()
@@ -751,6 +1034,19 @@ struct StorageSchema {
     schema_version: u32,
 }
 
+/// Issue #8551 AC-3: a newer gwt moves Agent state out of this registry and
+/// marks it with a higher schema. Stop, never decode or overwrite it, and say
+/// what fixes it instead of reporting a serde field error.
+fn reject_newer_schema(schema_version: u32) -> io::Result<()> {
+    if schema_version > PROJECT_RECORDS_SCHEMA_VERSION {
+        return Err(invalid(format!(
+            "The Agent registry on this machine was written by a newer gwt (schema {schema_version}; \
+             this gwt reads up to {PROJECT_RECORDS_SCHEMA_VERSION}). Update gwt to continue."
+        )));
+    }
+    Ok(())
+}
+
 fn decode_registry(
     raw: &str,
     mirrors: Mirrors<'_>,
@@ -765,8 +1061,9 @@ fn decode_registry_proven(
     record: &dyn Fn(&str) -> io::Result<Option<String>>,
 ) -> io::Result<(Registry, Proven)> {
     let schema: StorageSchema = serde_json::from_str(raw).map_err(io::Error::other)?;
+    reject_newer_schema(schema.schema_version)?;
     if schema.schema_version >= SPLIT_SCHEMA_VERSION {
-        return decode_split(raw, mirrors, record);
+        return decode_split(raw, mirrors, record, snapshots_path);
     }
     let mut registry: Registry = serde_json::from_str(raw).map_err(io::Error::other)?;
     let mut proven = validate_decoding(&registry, mirrors)?;
@@ -785,10 +1082,24 @@ fn decode_split(
     raw: &str,
     mirrors: Mirrors<'_>,
     record: &dyn Fn(&str) -> io::Result<Option<String>>,
+    snapshot_file: fn(&str) -> PathBuf,
 ) -> io::Result<(Registry, Proven)> {
     let core: Core = serde_json::from_str(raw).map_err(io::Error::other)?;
-    if core.schema_version != SPLIT_SCHEMA_VERSION {
-        return Err(invalid("Unsupported shared Agent registry schema or phase"));
+    let project_records = match core.schema_version {
+        SPLIT_SCHEMA_VERSION => false,
+        PROJECT_RECORDS_SCHEMA_VERSION => true,
+        _ => return Err(invalid("Unsupported shared Agent registry schema or phase")),
+    };
+    if project_records
+        && core
+            .project_assignments
+            .keys()
+            .chain(core.pm_projects.keys())
+            .any(|key| core.sources.contains_key(key))
+    {
+        return Err(invalid(
+            "Agent registry core holds an enrolled project's Agent state; inspect agent.registry.status",
+        ));
     }
     let mut registry = Registry {
         schema_version: 3,
@@ -803,15 +1114,48 @@ fn decode_split(
             split: true,
             partial: !mirrors.covers_superseded(),
             unloaded: BTreeMap::new(),
+            unloaded_standalone: BTreeMap::new(),
+            unloaded_pm_imports: BTreeMap::new(),
+            project_records,
+            agent_revisions: BTreeMap::new(),
+            histories: BTreeMap::new(),
         },
     };
+    for (key, generation) in core.standalone {
+        ProjectKey::parse(&key).map_err(|error| invalid(error.to_string()))?;
+        if core.sources.contains_key(&key) || !project_records {
+            return Err(invalid("Ambiguous standalone Agent state"));
+        }
+        if mirrors.covers_agents(&key) {
+            let sample = record(&key)?
+                .ok_or_else(|| invalid(format!("Missing PM-only record for {key}")))?;
+            final_storage::decode_standalone(&key, &generation, sample.as_bytes())?
+                .install(&mut registry, &key);
+        } else {
+            registry.store.unloaded_standalone.insert(key, generation);
+        }
+    }
     for (key, shared) in core.sources {
+        ProjectKey::parse(&key).map_err(|error| invalid(error.to_string()))?;
         if !mirrors.covers(&key) {
+            if project_records && mirrors.covers_agents(&key) {
+                let agents = record(&key)?
+                    .map(|raw| RecordFile::decode_generation(&key, raw))
+                    .transpose()?
+                    .and_then(|file| file.committed(Some(&shared.record_transaction_id)))
+                    .and_then(|committed| committed.agents)
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "Agent source record for {key} has no committed Agent state; inspect agent.registry.status"
+                        ))
+                    })?;
+                agents.install(&mut registry, &key);
+            }
             registry.store.unloaded.insert(key, shared);
             continue;
         }
-        let committed = record(&key)?
-            .map(|raw| RecordFile::decode(&key, &raw))
+        let mut committed = record(&key)?
+            .map(|raw| RecordFile::decode_generation(&key, raw))
             .transpose()?
             .and_then(|file| file.committed(Some(&shared.record_transaction_id)))
             .ok_or_else(|| {
@@ -819,8 +1163,19 @@ fn decode_split(
                     "Agent source record for {key} has no committed generation; inspect agent.registry.status"
                 ))
             })?;
+        if project_records {
+            committed
+                .agents
+                .take()
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "Agent source record for {key} has no committed Agent state; inspect agent.registry.status"
+                    ))
+                })?
+                .install(&mut registry, &key);
+        }
         let rosterless_snapshots = if mirrors.covers_superseded() {
-            self::raw(&snapshots_path(&key))?
+            self::raw(&snapshot_file(&key))?
                 .map(|raw| serde_json::from_str(&raw).map_err(io::Error::other))
                 .transpose()?
                 .unwrap_or_default()
@@ -843,6 +1198,24 @@ fn decode_split(
                 rosterless_snapshots,
             },
         );
+    }
+    for (key, ids) in &core.pm_imports {
+        if !mirrors.covers_agents(key) {
+            if !project_records
+                || !(registry.enrolled(key) || registry.store.unloaded_standalone.contains_key(key))
+            {
+                return Err(invalid("PM imports have no project record"));
+            }
+            registry
+                .store
+                .unloaded_pm_imports
+                .insert(key.clone(), ids.clone());
+        }
+    }
+    // Before the cutover, schema 5 did not have an index. A full migration
+    // validates those records and derives it from their exact Session proofs.
+    if !core.pm_imports.is_empty() && core.pm_imports != registry.pm_imports() {
+        return Err(invalid("PM imports do not match the project records"));
     }
     let proven = validate_decoding(&registry, mirrors)?;
     Ok((registry, proven))
@@ -882,8 +1255,13 @@ fn record_content(
     record: Option<SourceRecord>,
     pending: Option<SourceRecord>,
 ) -> io::Result<Vec<u8>> {
+    let with_agents = [&record, &pending]
+        .into_iter()
+        .flatten()
+        .any(|generation| generation.agents.is_some());
     serde_json::to_vec_pretty(&RecordFile {
-        schema_version: 1,
+        // An older gwt reads only schema 1 and fails closed on schema 2.
+        schema_version: if with_agents { 2 } else { 1 },
         source_key: key.into(),
         record,
         pending,
@@ -904,7 +1282,8 @@ fn write_record(key: &str, content: &[u8]) -> io::Result<()> {
     if let Some(observer) = BEFORE_RECORD_WRITE.with(|slot| slot.borrow_mut().take()) {
         observer();
     }
-    crate::issue_monitor::durable_atomic_write(&record_path(key), content)
+    let path = record_path(key);
+    final_storage::with_record_lock(&path, || final_storage::replace_record(&path, content))
 }
 
 /// Split storage has two commit points and exactly one applies per write.
@@ -915,26 +1294,83 @@ fn write_record(key: &str, content: &[u8]) -> io::Result<()> {
 /// write that names those transactions commits all of them at once: a crash
 /// before it leaves every project on its previous generation.
 fn save_split(registry: &Registry) -> io::Result<()> {
+    // A writer that set a member's history on the shared roster (enrollment,
+    // a new PM member) still has it filed under its project in schema 5.
+    let normalized;
+    let registry = if registry.store.project_records {
+        let mut moved = registry.clone();
+        move_history_to_projects(&mut moved);
+        normalized = moved;
+        &normalized
+    } else {
+        registry
+    };
     let disk = raw(&path())?;
+    if let Some(raw) = disk.as_deref() {
+        if let Ok(schema) = serde_json::from_str::<StorageSchema>(raw) {
+            reject_newer_schema(schema.schema_version)?;
+        }
+    }
     let disk_core = disk
         .as_deref()
         .and_then(|raw| serde_json::from_str::<Core>(raw).ok())
-        .filter(|core| core.schema_version == SPLIT_SCHEMA_VERSION);
+        .filter(|core| {
+            matches!(
+                core.schema_version,
+                SPLIT_SCHEMA_VERSION | PROJECT_RECORDS_SCHEMA_VERSION
+            )
+        });
     let committed_transaction = |key: &str| {
         disk_core
             .as_ref()
             .and_then(|core| core.sources.get(key))
             .map(|source| source.record_transaction_id.clone())
     };
+    // Schema 5 keeps an enrolled project's Agent state in its record only.
+    let mut standalone = registry.store.unloaded_standalone.clone();
+    if registry.store.project_records {
+        for key in registry
+            .pm_projects
+            .keys()
+            .chain(registry.project_assignments.keys())
+            .chain(registry.store.histories.keys())
+        {
+            if !registry.enrolled(key) && !standalone.contains_key(key) {
+                let previous = disk_core.as_ref().and_then(|core| core.standalone.get(key));
+                standalone.insert(
+                    key.clone(),
+                    final_storage::stage_standalone(
+                        key,
+                        ProjectAgents::of(registry, key),
+                        previous,
+                    )?,
+                );
+            }
+        }
+    }
     let mut core = Core {
-        schema_version: SPLIT_SCHEMA_VERSION,
+        schema_version: if registry.store.project_records {
+            PROJECT_RECORDS_SCHEMA_VERSION
+        } else {
+            SPLIT_SCHEMA_VERSION
+        },
         phase: registry.phase,
         revision: registry.revision,
         roster: registry.roster.clone(),
         profiles: registry.profiles.clone(),
         sources: registry.store.unloaded.clone(),
-        project_assignments: registry.project_assignments.clone(),
-        pm_projects: registry.pm_projects.clone(),
+        standalone,
+        pm_imports: registry.pm_imports(),
+        project_assignments: if registry.store.project_records {
+            BTreeMap::new()
+        } else {
+            registry.project_assignments.clone()
+        },
+        pm_projects: if registry.store.project_records {
+            BTreeMap::new()
+        } else {
+            registry.pm_projects.clone()
+        },
     };
     for (key, source) in &registry.sources {
         core.sources.insert(
@@ -951,20 +1387,24 @@ fn save_split(registry: &Registry) -> io::Result<()> {
     let encode = |core: &Core| serde_json::to_vec_pretty(core).map_err(io::Error::other);
     let core_changed = disk.as_deref().map(str::as_bytes) != Some(encode(&core)?.as_slice());
     fs::create_dir_all(records_dir())?;
-    for (key, source) in &registry.sources {
-        let next = SourceRecord::of(source);
+    for key in registry.sources.keys() {
+        let file = raw(&record_path(key))?.and_then(|raw| RecordFile::decode(key, &raw).ok());
+        let pending = file.as_ref().is_some_and(|file| file.pending.is_some());
+        let previous = file.and_then(|file| file.committed(committed_transaction(key).as_deref()));
+        let mut next = SourceRecord::committing(registry, key, previous.as_ref());
         if !core_changed {
-            let content = record_content(key, Some(next), None)?;
-            if fs::read(record_path(key)).ok().as_deref() != Some(content.as_slice()) {
-                write_record(key, &content)?;
+            if previous.as_ref() != Some(&next) || pending {
+                write_record(key, &record_content(key, Some(next), None)?)?;
             }
             continue;
         }
-        let previous = raw(&record_path(key))?
-            .and_then(|raw| RecordFile::decode(key, &raw).ok())
-            .and_then(|file| file.committed(committed_transaction(key).as_deref()));
         if previous.as_ref() == Some(&next) {
             continue;
+        }
+        // A PM edit can leave the mirror's transaction unchanged. A pending
+        // generation must never match the core still on disk.
+        if committed_transaction(key).as_deref() == Some(next.transaction_id.as_str()) {
+            next.transaction_id = uuid::Uuid::new_v4().to_string();
         }
         core.sources
             .get_mut(key)
@@ -1018,10 +1458,89 @@ pub fn migrate_to_split_storage() -> io::Result<bool> {
     Ok(true)
 }
 
+/// The schema 4 core as it was immediately before project records.
+pub fn schema4_backup_path() -> PathBuf {
+    gwt_core::paths::gwt_home().join("machine-state/agent-registry.schema4-backup.json")
+}
+
+/// Move every enrolled project's Agent state from the shared core into its
+/// own record (schema 5, Issue #8551 AC-1). Only the desktop app calls this,
+/// once at startup after the split: a gwt older than schema 5 fails closed
+/// on the moved core instead of writing it.
+///
+/// One commit point: each record first gains its Agent state as a pending
+/// generation, and the core write that drops the state commits all of them.
+pub fn migrate_to_project_records() -> io::Result<bool> {
+    if !path().try_exists()? {
+        return Ok(false);
+    }
+    let _guard = lock()?;
+    let Some(original) = raw(&path())? else {
+        return Ok(false);
+    };
+    let mut registry = decode_registry(&original, Mirrors::All, &|key| raw(&record_path(key)))?;
+    if !registry.store.split || registry.store.project_records {
+        return Ok(false);
+    }
+    if registry.phase != RegistryPhase::Active {
+        return Err(invalid(
+            "Agent registry is prepared; finish agent.registry.reconcile before moving Agent state to project records",
+        ));
+    }
+    confirm_durable()?;
+    crate::issue_monitor::durable_atomic_write(&schema4_backup_path(), original.as_bytes())?;
+    registry.store.project_records = true;
+    move_history_to_projects(&mut registry);
+    save(&registry)?;
+    Ok(true)
+}
+
+/// Put every project's Agent state back in the shared core (schema 4) for a
+/// gwt older than project records (Issue #8551 AC-4). Stop the desktop app
+/// first: its next start moves the state to project records again.
+pub fn restore_schema4() -> io::Result<RegistryStatus> {
+    final_storage::require_legacy_recovery()?;
+    let _guard = lock()?;
+    let mut registry = load()?.ok_or_else(|| invalid("Agent registry is inactive"))?;
+    if !registry.store.project_records {
+        if registry.store.split {
+            clean_schema4_records(&registry)?;
+        }
+        return status(None);
+    }
+    if registry.phase != RegistryPhase::Active {
+        return Err(invalid(
+            "Agent registry is prepared; finish agent.registry.reconcile before restoring schema 4",
+        ));
+    }
+    confirm_durable()?;
+    registry.store.project_records = false;
+    move_history_to_roster(&mut registry);
+    // The core write that restores the state is the commit point; each
+    // record keeps its schema 5 generation until then.
+    save(&registry)?;
+    // Then rewrite each record in the schema 1 form an older gwt reads. An
+    // interruption here leaves the restored core authoritative; running the
+    // operation again finishes the records.
+    clean_schema4_records(&registry)?;
+    status(None)
+}
+
+fn clean_schema4_records(registry: &Registry) -> io::Result<()> {
+    for (key, source) in &registry.sources {
+        let content = record_content(key, Some(SourceRecord::of(source)), None)?;
+        if fs::read(record_path(key)).ok().as_deref() != Some(content.as_slice()) {
+            write_record(key, &content)?;
+        }
+    }
+    Ok(())
+}
+
 /// Restore the current split registry for binaries that only support schema 3.
 /// Stop the desktop app and all Agents first; the next modern app start would
 /// migrate it back to split storage. Records and the migration backup stay intact.
 pub fn restore_schema3() -> io::Result<RegistryStatus> {
+    final_storage::require_legacy_recovery()?;
     let snapshot = load()?.ok_or_else(|| invalid("Agent registry is inactive"))?;
     let keys = snapshot.sources.keys().cloned().collect();
     let _sources = source_locks(&keys)?;
@@ -1084,6 +1603,7 @@ pub fn restore_schema3() -> io::Result<RegistryStatus> {
         source.floor_before_sha256 = raw_hash(floor.as_deref());
         source.floor_before_json = floor;
     }
+    move_history_to_roster(&mut registry);
     registry.store = Store::default();
     validate_proving(&registry, Mirrors::All)?;
     let content = serde_json::to_vec_pretty(&registry).map_err(io::Error::other)?;
@@ -1115,33 +1635,37 @@ fn clear_marker(path: &Path) -> io::Result<()> {
 /// The same marker for a record its project writes without the core lock,
 /// where the shared marker would be lowered by another project's write.
 fn record_unconfirmed_path(key: &str) -> PathBuf {
-    records_dir().join(format!("{key}.unconfirmed"))
+    // A migrated project without snapshots may have no roster-history directory.
+    record_path(key).with_extension("unconfirmed")
 }
 
 /// Commit one project's record when the shared core is unchanged.
-fn save_record(registry: &Registry, key: &str) -> io::Result<()> {
+/// `committed_transaction` names the generation this write supersedes.
+fn save_record(registry: &Registry, key: &str, committed_transaction: &str) -> io::Result<()> {
     validate_proving(registry, Mirrors::None)?;
     let marker = record_unconfirmed_path(key);
     fs::write(&marker, b"")?;
-    let record = SourceRecord::of(&registry.sources[key]);
+    let previous = raw(&record_path(key))?
+        .and_then(|raw| RecordFile::decode(key, &raw).ok())
+        .and_then(|file| file.committed(Some(committed_transaction)));
+    let record = SourceRecord::committing(registry, key, previous.as_ref());
     write_record(key, &record_content(key, Some(record), None)?)?;
     clear_marker(&marker)
 }
 
-fn confirm_durable() -> io::Result<()> {
+fn confirm_file_and_parent(file: &Path) -> io::Result<()> {
     #[cfg(test)]
     record_io(|io| io.durability_confirmations += 1);
-    let registry_path = path();
     fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(&registry_path)?
+        .open(file)?
         .sync_all()?;
     #[cfg(test)]
-    if std::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE")
-        .is_some_and(|target| Path::new(&target) == registry_path)
+    if gwt_core::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE")
+        .is_some_and(|target| Path::new(&target) == file)
     {
-        let marker = registry_path.with_extension("parent-sync-fail-once");
+        let marker = file.with_extension("parent-sync-fail-once");
         if marker.exists() {
             fs::remove_file(marker)?;
             return Err(io::Error::other(
@@ -1150,7 +1674,12 @@ fn confirm_durable() -> io::Result<()> {
         }
     }
     #[cfg(unix)]
-    fs::File::open(registry_path.parent().expect("machine state parent"))?.sync_all()?;
+    fs::File::open(file.parent().expect("Agent state parent"))?.sync_all()?;
+    Ok(())
+}
+
+fn confirm_durable() -> io::Result<()> {
+    confirm_file_and_parent(&path())?;
     match fs::read_dir(records_dir()) {
         Ok(records) => {
             for record in records {
@@ -1203,6 +1732,41 @@ fn settings_revision(registry: &Registry) -> u64 {
     registry.roster.as_ref().map_or(0, |roster| roster.revision)
 }
 
+/// The revision a project's launches and writes compare. Schema 5 adds the
+/// project's own Agent state revision, so another project's reservation never
+/// makes this project's launch or write start over.
+fn project_settings_revision(registry: &Registry, key: &str) -> u64 {
+    let shared = settings_revision(registry);
+    if !registry.store.project_records {
+        return shared;
+    }
+    shared.saturating_add(
+        registry
+            .store
+            .agent_revisions
+            .get(key)
+            .copied()
+            .unwrap_or_default(),
+    )
+}
+
+/// Whether a project's transaction changed Agent state the shared core holds:
+/// every project's in schema 4, only another project's in schema 5.
+fn shared_agents_changed(before: &Registry, after: &Registry, key: &str) -> bool {
+    if !after.store.project_records {
+        return before.project_assignments != after.project_assignments
+            || before.pm_projects != after.pm_projects;
+    }
+    let others = |registry: &Registry| {
+        let mut assignments = registry.project_assignments.clone();
+        assignments.remove(key);
+        let mut projects = registry.pm_projects.clone();
+        projects.remove(key);
+        (assignments, projects)
+    };
+    others(before) != others(after)
+}
+
 fn validate_proving(registry: &Registry, mirrors: Mirrors<'_>) -> io::Result<()> {
     validate_decoding(registry, mirrors).map(drop)
 }
@@ -1218,6 +1782,17 @@ fn validate_decoding(registry: &Registry, mirrors: Mirrors<'_>) -> io::Result<Pr
         return Err(invalid("Unsupported shared Agent registry schema or phase"));
     }
     let mut imported = BTreeSet::new();
+    for id in registry.store.unloaded_pm_imports.values().flatten() {
+        if !imported.insert(id.as_str())
+            || !registry.roster.as_ref().is_some_and(|roster| {
+                roster.members.iter().any(|member| {
+                    member.agent_member_id == *id && member.origin_session_id.is_some()
+                })
+            })
+        {
+            return Err(invalid("PM import has no unique registered origin"));
+        }
+    }
     for (key, project) in &registry.pm_projects {
         ProjectKey::parse(key).map_err(|error| invalid(error.to_string()))?;
         for (session, proof) in &project.legacy_sessions {
@@ -1244,7 +1819,8 @@ fn validate_decoding(registry: &Registry, mirrors: Mirrors<'_>) -> io::Result<Pr
             #[cfg(test)]
             record_io(|io| io.validated_payloads.push(key.clone()));
             // Split storage keeps the superseded fingerprints, not their bytes.
-            if fingerprint(&source.after_json) != source.after_sha256
+            let after_sha256 = mirror_fingerprint(key, &source.after_json);
+            if after_sha256 != source.after_sha256
                 || mirrors.covers_superseded()
                     && !registry.store.split
                     && (raw_hash(source.before_json.as_deref()) != source.before_sha256
@@ -1264,7 +1840,7 @@ fn validate_decoding(registry: &Registry, mirrors: Mirrors<'_>) -> io::Result<Pr
                     )));
                 }
             }
-            let prefs = decode(Some(&source.after_json))?;
+            let prefs = decode_mirror(key, &source.after_json, after_sha256)?;
             if prefs.schema_version != 2 || prefs.agent_roster.is_some() {
                 return Err(invalid(format!("Invalid Agent execution mirror for {key}")));
             }
@@ -1381,11 +1957,12 @@ fn validate_decoding(registry: &Registry, mirrors: Mirrors<'_>) -> io::Result<Pr
         }
         for project in registry.pm_projects.values() {
             if project.member_id.as_ref().is_some_and(|id| {
-                !roster.members.iter().any(|member| {
-                    &member.agent_member_id == id && member.enabled && member.pm_eligible
-                })
+                !roster
+                    .members
+                    .iter()
+                    .any(|member| &member.agent_member_id == id && member.pm_eligible)
             }) {
-                return Err(invalid("Configured PM must remain enabled and PM-eligible"));
+                return Err(invalid("Configured PM must remain PM-eligible"));
             }
         }
         for members in names.values().filter(|members| members.len() > 1) {
@@ -1560,16 +2137,21 @@ pub(crate) fn mutate_pm_selection(
             .iter()
             .find(|member| member.agent_member_id == member_id)
             .ok_or_else(|| invalid("Agent member no longer exists"))?;
+        if member.traits.dedicated_pm
+            || (matches!(action, AgentRosterAction::SelectPm { .. })
+                && dedicated_member(&registry).is_some())
+        {
+            return Err(invalid("The dedicated Project Manager role is fixed"));
+        }
         match &action {
             AgentRosterAction::SetPmEligibility {
                 eligible: false, ..
-            } if member_has_pm_duty(&registry, member_id) => {
+            } if member_has_pm_duty(&registry, member_id)? => {
                 return Err(invalid("Choose another PM before removing PM eligibility"));
             }
             AgentRosterAction::SelectPm { .. } => {
-                if !member.enabled || !member.pm_eligible {
-                    return Err(invalid("Choose an enabled, PM-eligible Agent"));
-                }
+                // Issue #7646 (items 44 and 100): eligibility is not an
+                // attribute; the user's designation alone decides the PM.
                 if member
                     .pm_project_key
                     .as_deref()
@@ -1628,7 +2210,7 @@ pub(crate) fn mutate_pm_selection(
             // Issue #7646: deletion reads the live PM and assignment state of
             // every project, so the guard follows a reassignment by itself.
             AgentRosterAction::Remove { .. } => {
-                if member_has_pm_duty(&registry, member_id) {
+                if member_has_pm_duty(&registry, member_id)? {
                     return Err(invalid(format!(
                         "Agent {} is a Project Manager; select another Project Manager before deleting this member",
                         member.name
@@ -1695,6 +2277,9 @@ pub(crate) fn mutate_pm_selection(
             for member in &mut roster.members {
                 if member.agent_member_id == member_id {
                     member.pm_project_key = Some(key.clone());
+                    // The stored flag stays the invariant every PM path
+                    // checks; the ledger no longer shows or edits it.
+                    member.pm_eligible = true;
                 } else if member.pm_project_key.as_deref() == Some(&key) {
                     member.pm_project_key = None;
                 }
@@ -1749,25 +2334,49 @@ fn normalized_pm_path(path: &Path) -> PathBuf {
 }
 
 fn pm_session_identity(key: &ProjectKey, session: &gwt_agent::Session) -> io::Result<String> {
-    let expected = normalized_pm_path(&gwt_core::paths::gwt_project_dir(key).join("pm/worktree"));
-    if normalized_pm_path(&session.worktree_path) != expected
-        || session
-            .repo_hash
-            .as_deref()
-            .is_some_and(|observed| observed != key.as_str())
-        || session
-            .project_state_root
-            .as_ref()
-            .is_some_and(|root| root.exists() && gwt_core::paths::project_scope_hash(root) != *key)
-    {
-        return Err(invalid(
-            "PM Session belongs to a different project or canonical worktree",
-        ));
+    pm_session_identity_in(
+        &gwt_core::paths::gwt_project_dir(key),
+        key.as_str(),
+        session,
+    )
+}
+
+/// An imported identity remains as historical provenance after unlinking
+/// a foreign Session. Never use it to resolve or reap that other project's
+/// PM. If an assignment still claims the Session, retain the conflict.
+fn matches_legacy_pm(
+    registry: &Registry,
+    key: &ProjectKey,
+    session: &gwt_agent::Session,
+    proof: &PmLegacyMemberProof,
+) -> io::Result<bool> {
+    match pm_session_identity(key, session) {
+        Ok(identity) if identity == proof.session_identity_sha256 => Ok(true),
+        Err(_)
+            if project_assignment(registry, key.as_str(), &proof.member_id)
+                .is_none_or(|a| a.session_id.as_deref() != Some(&session.id)) =>
+        {
+            Ok(false)
+        }
+        _ => Err(invalid(
+            "Legacy PM Session has a conflicting exact identity proof",
+        )),
     }
+}
+
+/// [`pm_session_identity`] for an explicit project store directory, so the
+/// state migration (#8550) can verify a legacy proof under any gwt home.
+pub(crate) fn pm_session_identity_in(
+    project_dir: &Path,
+    key: &str,
+    session: &gwt_agent::Session,
+) -> io::Result<String> {
+    let expected = normalized_pm_path(&project_dir.join("pm/worktree"));
+    check_pm_owner(&expected, key, session)?;
     Ok(fingerprint(
         &serde_json::to_string(&(
             &session.id,
-            key.as_str(),
+            key,
             expected,
             session.agent_id.command(),
             session.created_at,
@@ -1776,7 +2385,29 @@ fn pm_session_identity(key: &ProjectKey, session: &gwt_agent::Session) -> io::Re
     ))
 }
 
-fn legacy_pm_reservation(key: &str, session: &str, proof: &str) -> String {
+fn check_pm_owner(expected: &Path, key: &str, session: &gwt_agent::Session) -> io::Result<()> {
+    let mut conflicts = Vec::new();
+    if normalized_pm_path(&session.worktree_path) != expected {
+        conflicts.push(format!("worktree_path expected {}", expected.display()));
+    }
+    if session.repo_hash.as_deref().is_some_and(|hash| hash != key) {
+        conflicts.push(format!("repo_hash expected {key}"));
+    }
+    if session.project_state_root.as_ref().is_some_and(|root| {
+        root.exists() && gwt_core::paths::project_scope_hash(root).as_str() != key
+    }) {
+        conflicts.push(format!("project_state_root expected project {key}"));
+    }
+    if conflicts.is_empty() {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "PM Session ownership mismatch: {}.",
+        conflicts.join("; ")
+    )))
+}
+
+pub(crate) fn legacy_pm_reservation(key: &str, session: &str, proof: &str) -> String {
     format!(
         "pm-legacy:{}",
         fingerprint(&format!("{key}\n{session}\n{proof}"))
@@ -1977,7 +2608,12 @@ fn pm_registration_is_reconcilable(
     let Ok(Some(registry)) = load() else {
         return false;
     };
-    let Some(member) = selected_pm_member(&registry, key.as_str()) else {
+    let owner = if dedicated_member(&registry).is_some() {
+        dedicated_pm::restart_member(&registry, &key, sessions, &registration.session_id).ok()
+    } else {
+        selected_pm_member(&registry, key.as_str())
+    };
+    let Some(member) = owner else {
         return false;
     };
     let Some(assignment) = member.assignment.as_ref() else {
@@ -2037,6 +2673,10 @@ fn pm_legacy_assignment_is_dead(
 }
 
 fn commit_pm_identity(registry: &mut Registry) -> io::Result<()> {
+    commit_pm_identity_proving(registry, Mirrors::All)
+}
+
+fn commit_pm_identity_proving(registry: &mut Registry, mirrors: Mirrors<'_>) -> io::Result<()> {
     let roster = registry
         .roster
         .as_mut()
@@ -2052,7 +2692,7 @@ fn commit_pm_identity(registry: &mut Registry) -> io::Result<()> {
         .checked_add(1)
         .ok_or_else(|| invalid("Agent registry revision exhausted"))?;
     ensure_cores(registry);
-    save(registry)
+    save_proving(registry, mirrors)
 }
 
 pub(crate) fn pm_assignment(
@@ -2087,6 +2727,7 @@ pub struct PreparedPmMember {
 }
 
 pub(crate) struct PmLaunchDraft<'a> {
+    pub predecessor_session_id: Option<&'a str>,
     pub member_id: Option<&'a str>,
     pub profile_revision: &'a str,
     pub agent_id: &'a str,
@@ -2165,6 +2806,8 @@ fn reserve_new_pm_member_inner(
             }
         })?;
     }
+    let predecessor = draft.and_then(|draft| draft.predecessor_session_id);
+    let _source_lease = gwt_agent::acquire_session_path_leases(sessions, predecessor.as_slice())?;
     crate::pm_registry::with_pm_prefs_snapshot(&pm_path, |prefs| {
         if prefs.registration.is_some() {
             return Err(invalid(
@@ -2175,7 +2818,13 @@ fn reserve_new_pm_member_inner(
         let revision = crate::pm_registry::pm_profile_revision(prefs);
         let expected_assignment = crate::agent_names::AgentMemberAssignment {
             role: AgentAssignmentRole::Pm,
-            pm_profile_revision: Some(revision.clone()),
+            // Restart uses current settings after deregistration, unlike
+            // Resume. Keep the assignment unbound until its successor is
+            // published. A validated Session ID cannot contain a slash.
+            pm_profile_revision: Some(match predecessor {
+                Some(id) => format!("pm-restart-v1:{id}/{revision}"),
+                None => revision.clone(),
+            }),
             project_key: Some(key.to_string()),
             reservation_id: reservation.into(),
             session_id: None,
@@ -2195,14 +2844,19 @@ fn reserve_new_pm_member_inner(
             ));
         }
         confirm_durable()?;
-        let previous = registry.clone();
         // Issue #7647: the selected agent's traits decide reasoning and speed.
         let profile = match selected_pm_member(&registry, key.as_str()) {
             Some(member) => profile.with_traits(&member.traits),
             None => profile,
         };
+        let restart = predecessor
+            .filter(|_| dedicated_member(&registry).is_some())
+            .map(|id| dedicated_pm::restart_member(&registry, &key, sessions, id))
+            .transpose()?;
         if let Some(draft) = draft {
-            let selected = selected_pm_member(&registry, key.as_str());
+            let selected = restart
+                .clone()
+                .or_else(|| selected_pm_member(&registry, key.as_str()));
             let bootstrap_replay = draft.member_id.is_none()
                 && selected
                     .as_ref()
@@ -2239,12 +2893,13 @@ fn reserve_new_pm_member_inner(
             });
             // Issue #7731: the agent designated in the first-run setup
             // serves as PM here. A designation nobody can fill — unreadable,
-            // or naming a member who left or is resting — changes nothing.
+            // or naming a member who left — changes nothing.
             let designation = crate::first_run_setup::load_designation().ok().flatten();
             let designated = designation.as_ref().and_then(|designation| {
-                roster.members.iter().position(|member| {
-                    member.enabled && designation.names(&member.agent_member_id, &member.name)
-                })
+                roster
+                    .members
+                    .iter()
+                    .position(|member| designation.names(&member.agent_member_id, &member.name))
             });
             let index = match designated {
                 Some(index) => index,
@@ -2253,7 +2908,7 @@ fn reserve_new_pm_member_inner(
                         .as_ref()
                         .filter(|designation| designation.member_id.is_none())
                         .map(|designation| designation.name.as_str())
-                        // A resting member already holds this name.
+                        // Another member already holds this name.
                         .filter(|name| {
                             !roster.members.iter().any(|member| {
                                 member.name.trim().to_lowercase() == name.trim().to_lowercase()
@@ -2284,15 +2939,40 @@ fn reserve_new_pm_member_inner(
                 .or_default()
                 .member_id = Some(member.agent_member_id.clone());
         }
-        registry.pm_projects.entry(key.to_string()).or_default();
-        let mut member = selected_pm_member(&registry, key.as_str()).expect("configured member");
-        if !member.enabled || !member.pm_eligible {
+        let mut member = restart
+            .or_else(|| selected_pm_member(&registry, key.as_str()))
+            .expect("configured member");
+        registry
+            .pm_projects
+            .entry(key.to_string())
+            .or_default()
+            .member_id = Some(member.agent_member_id.clone());
+        if !member.pm_eligible {
             return Err(invalid(
-                "Configured PM must be enabled and PM-eligible; choose another PM in Agents",
+                "Configured PM must be PM-eligible; choose another PM in Agents",
             ));
         }
-        if let Some(assignment) = &member.assignment {
+        // A pre-cutover conversation may still own this project's PM slot.
+        // Apply the same live-owner fence and cleanup to its original ID
+        // before reserving the new dedicated ID.
+        let mut owners = vec![member.clone()];
+        if dedicated_member(&registry).is_some() {
+            if let Some(assignments) = registry.project_assignments.get(key.as_str()) {
+                owners.extend(assignments.iter().filter_map(|(id, assignment)| {
+                    (assignment.role == AgentAssignmentRole::Pm && id != &member.agent_member_id)
+                        .then(|| project_member(&registry, key.as_str(), id))
+                        .flatten()
+                }));
+            }
+        }
+        for owner in &owners {
+            let Some(assignment) = &owner.assignment else {
+                continue;
+            };
             if assignment == &expected_assignment {
+                if owners.len() != 1 {
+                    return Err(invalid("This project has a conflicting PM reservation."));
+                }
                 return Ok(PreparedPmMember {
                     member: member.clone(),
                     profile,
@@ -2304,11 +2984,11 @@ fn reserve_new_pm_member_inner(
                 sessions,
                 key.as_str(),
                 &registry,
-                &member.agent_member_id,
+                &owner.agent_member_id,
                 assignment,
             ) {
                 if !pm_assignment_is_quarantinable(sessions, assignment) {
-                    return Err(invalid(format!("Configured PM {} retains a live or unknown reservation; resume its conversation or choose another PM", member.name)));
+                    return Err(invalid(format!("PM {} retains a live or unknown reservation; resume its conversation or stop it first", owner.name)));
                 }
                 // Issue #7542 quarantine fallback: the reserving host
                 // incarnation is provably gone and the bound Session loads
@@ -2335,7 +3015,7 @@ fn reserve_new_pm_member_inner(
                     .entry(key.to_string())
                     .or_default()
                     .quarantined_assignments
-                    .insert(member.agent_member_id.clone(), record);
+                    .insert(owner.agent_member_id.clone(), record);
             }
             // Issue #7472: the reserving gwtd incarnation is gone and no
             // Session was ever bound, so no owner remains that could cancel
@@ -2353,6 +3033,7 @@ fn reserve_new_pm_member_inner(
             // the multi-signal proof in `pm_bound_assignment_is_dead`, and
             // for a quarantinable assignment, which is parked above rather
             // than deleted.
+            set_project_assignment(&mut registry, key.as_str(), &owner.agent_member_id, None);
         }
         member.assignment = Some(expected_assignment);
         set_project_assignment(
@@ -2361,7 +3042,6 @@ fn reserve_new_pm_member_inner(
             &member.agent_member_id,
             member.assignment.clone(),
         );
-        validate_assignment_budget(&previous, &registry)?;
         commit_pm_identity(&mut registry)?;
         Ok(PreparedPmMember {
             member,
@@ -2459,6 +3139,8 @@ pub(crate) fn cancel_unspawned_pm_member(
     if candidate.is_some_and(|candidate| {
         prior.is_some_and(|(source, _)| source.id == candidate.id)
             || candidate.restore_source_session_id.is_some()
+                && candidate.restore_source_session_id.as_deref()
+                    != restart_receipt(&observed).map(|(id, _)| id)
                 && !prior.is_some_and(|(source, _)| {
                     candidate.restore_source_session_id.as_deref() == Some(source.id.as_str())
                 })
@@ -2654,7 +3336,6 @@ pub(crate) fn reserve_resume_pm_member(
                 ));
             }
             confirm_durable()?;
-            let previous = registry.clone();
             let id = (SessionMemberSnapshot {
                 registry: Some(registry.clone()),
             })
@@ -2734,7 +3415,6 @@ pub(crate) fn reserve_resume_pm_member(
                 &member.agent_member_id,
                 member.assignment.clone(),
             );
-            validate_assignment_budget(&previous, &registry)?;
             commit_pm_identity(&mut registry)?;
             Ok(PreparedPmMember {
                 member,
@@ -2750,6 +3430,14 @@ pub(crate) fn reserve_resume_pm_member(
             })
         })
     })
+}
+
+fn restart_receipt(assignment: &crate::agent_names::AgentMemberAssignment) -> Option<(&str, &str)> {
+    assignment
+        .pm_profile_revision
+        .as_deref()?
+        .strip_prefix("pm-restart-v1:")?
+        .split_once('/')
 }
 
 fn pm_session_profile_revision(session: &gwt_agent::Session) -> String {
@@ -2789,9 +3477,13 @@ pub(crate) fn bind_prepared_pm_member_session(
         .ok_or_else(|| invalid("Exact PM reservation changed; refresh Agents before retrying"))?;
     let sessions = gwt_core::paths::gwt_sessions_dir();
     let mut ids = vec![session_id];
-    if let Some(source) = expected
-        .session_id
-        .as_deref()
+    let restart = restart_receipt(&expected);
+    let revision = restart
+        .map(|(_, profile)| profile)
+        .or(expected.pm_profile_revision.as_deref());
+    if let Some(source) = restart
+        .map(|(id, _)| id)
+        .or(expected.session_id.as_deref())
         .filter(|source| *source != session_id)
     {
         ids.push(source);
@@ -2806,6 +3498,8 @@ pub(crate) fn bind_prepared_pm_member_session(
     }
     let pm_path = crate::pm_registry::pm_prefs_path_for_repo_path(root);
     crate::pm_registry::with_pm_prefs_snapshot(&pm_path, |prefs| {
+        let launch_profile = (candidate.restore_source_session_id.is_none() || restart.is_some())
+            .then(|| prefs.settings.launch_profile_with_agent_defaults(root));
         let _guard = lock()?;
         let mut registry = load()?.ok_or_else(|| invalid("PM registry is unavailable"))?;
         if registry.phase != RegistryPhase::Active {
@@ -2818,8 +3512,7 @@ pub(crate) fn bind_prepared_pm_member_session(
             .ok_or_else(|| invalid("PM member is unavailable"))?;
         if member.assignment.as_ref() != Some(&expected)
             || !pm_host_matches(&expected)
-            || profile_revision
-                .is_some_and(|revision| expected.pm_profile_revision.as_deref() != Some(revision))
+            || profile_revision.is_some_and(|profile| revision != Some(profile))
         {
             return Err(invalid(
                 "Exact PM reservation, captured profile or reserving host changed",
@@ -2828,7 +3521,11 @@ pub(crate) fn bind_prepared_pm_member_session(
         if expected.session_id.as_deref() == Some(session_id) {
             return Ok(());
         }
-        if let Some(source_id) = candidate.restore_source_session_id.as_deref() {
+        if let Some(source_id) = candidate
+            .restore_source_session_id
+            .as_deref()
+            .filter(|_| restart.is_none())
+        {
             if source_id == session_id || expected.session_id.as_deref() != Some(source_id) {
                 return Err(invalid("PM restore has a different original conversation"));
             }
@@ -2862,14 +3559,44 @@ pub(crate) fn bind_prepared_pm_member_session(
                 ));
             }
         } else {
-            let profile = prefs.settings.launch_profile_or_default();
+            if let Some((id, _)) = restart {
+                if id == session_id || candidate.restore_source_session_id.as_deref() != Some(id) {
+                    return Err(invalid("PM Restart has a different original conversation"));
+                }
+                let source = gwt_agent::Session::load(&sessions.join(format!("{id}.toml")))?;
+                if source.id != id
+                    || source.agent_id != candidate.agent_id
+                    || source.exact_resume_session_id().is_none()
+                    || source.exact_resume_session_id() != candidate.exact_resume_session_id()
+                    || dedicated_pm::conversation_member(&registry, &key, &source)?.agent_member_id
+                        != member_id
+                {
+                    return Err(invalid(
+                        "The original PM conversation changed before Restart",
+                    ));
+                }
+                let observation = crate::session_inventory::observe_session(&source, &sessions);
+                if !observation.sessions.is_empty() || !observation.uncertainties.is_empty() {
+                    return Err(invalid(
+                        "Original PM conversation retains live or unknown runtime evidence",
+                    ));
+                }
+            }
+            let profile = match dedicated_member(&registry) {
+                Some(pm) => launch_profile
+                    .expect("new PM profile")
+                    .with_traits(&pm.traits),
+                None => prefs.settings.launch_profile_or_default(),
+            };
             if expected.session_id.is_some()
                 || prefs.registration.is_some()
-                || !member.enabled
                 || !member.pm_eligible
-                || member.pm_project_key.as_deref() != Some(key.as_str())
-                || expected.pm_profile_revision.as_deref()
-                    != Some(crate::pm_registry::pm_profile_revision(prefs).as_str())
+                || registry
+                    .pm_projects
+                    .get(key.as_str())
+                    .and_then(|p| p.member_id.as_deref())
+                    != Some(member_id)
+                || revision != Some(crate::pm_registry::pm_profile_revision(prefs).as_str())
                 || candidate.agent_id.command() != profile.agent_id
                 || candidate.model != profile.model
                 || candidate.reasoning_level != profile.reasoning
@@ -2949,10 +3676,8 @@ pub(crate) fn reaped_pm_assignment(
                 continue;
             };
             let key = ProjectKey::parse(key).map_err(|error| invalid(error.to_string()))?;
-            if pm_session_identity(&key, captured)? != proof.session_identity_sha256 {
-                return Err(invalid(
-                    "Legacy PM identity proof changed; retain its assignment",
-                ));
+            if !matches_legacy_pm(&registry, &key, captured, proof)? {
+                continue;
             }
             proofs.push((
                 key.clone(),
@@ -2999,7 +3724,7 @@ pub(crate) fn release_reaped_pm_assignment(
     expected: &crate::agent_names::AgentMemberAssignment,
     captured: &gwt_agent::Session,
 ) -> io::Result<()> {
-    let pm_path = gwt_core::paths::gwt_project_dir(key).join("project-state/pm.json");
+    let pm_path = record_path(key.as_str());
     crate::pm_registry::with_pm_prefs_snapshot(&pm_path, |_| {
         let _guard = lock()?;
         let mut registry = load()?.ok_or_else(|| invalid("PM registry is unavailable"))?;
@@ -3178,7 +3903,6 @@ pub(crate) fn ensure_current_pm_identity(root: &Path, sessions: &Path) -> io::Re
                         agent_member_id: id.clone(),
                         agent_id: Some(session.agent_id.command().into()),
                         name,
-                        enabled: true,
                         pm_eligible: true,
                         pm_project_key: None,
                         created_at: session.created_at.to_rfc3339(),
@@ -3188,6 +3912,7 @@ pub(crate) fn ensure_current_pm_identity(root: &Path, sessions: &Path) -> io::Re
                         last_owner_project_key: None,
                         assignment: None,
                         traits: Default::default(),
+                        avatar: Default::default(),
                     });
                 if !configured {
                     registry
@@ -3290,10 +4015,10 @@ pub fn member_personality(member_id: &str) -> io::Result<Option<String>> {
 /// The existing shared configuration revision, without acquiring writer locks.
 /// Project runtime commits advance the durable generation independently.
 pub(crate) fn active_settings_revision(prefs_path: &Path) -> io::Result<Option<u64>> {
-    if source_key(prefs_path).is_none() {
+    let Some(key) = source_key(prefs_path) else {
         return Ok(None);
-    }
-    let Some(registry) = load_proving(Mirrors::None)? else {
+    };
+    let Some(registry) = load_proving(Mirrors::Agents(Some(&key)))? else {
         return Ok(None);
     };
     if registry.phase != RegistryPhase::Active {
@@ -3301,7 +4026,7 @@ pub(crate) fn active_settings_revision(prefs_path: &Path) -> io::Result<Option<u
             "Agent registry is prepared; inspect agent.registry.status and reconcile",
         ));
     }
-    Ok(Some(settings_revision(&registry)))
+    Ok(Some(project_settings_revision(&registry, &key)))
 }
 
 pub fn resolve_member_id_in_source(source: &ProjectKey, observed_id: &str) -> io::Result<String> {
@@ -3491,7 +4216,7 @@ pub fn set_member_tuning(request: &crate::agent_names::MemberTuning) -> MemberTu
 pub(crate) fn with_configured_pm_guard<T>(
     key: &ProjectKey,
     member_id: &str,
-    operation: impl FnOnce() -> io::Result<T>,
+    operation: impl FnOnce(&AgentMember) -> io::Result<T>,
 ) -> io::Result<T> {
     let _guard = lock()?;
     let registry =
@@ -3502,37 +4227,39 @@ pub(crate) fn with_configured_pm_guard<T>(
         ));
     }
     confirm_durable()?;
-    let member = selected_pm_member(&registry, key.as_str());
-    if member
-        .as_ref()
-        .map(|member| member.agent_member_id.as_str())
-        != Some(member_id)
-    {
+    let Some(member) =
+        selected_pm_member(&registry, key.as_str()).filter(|m| m.agent_member_id == member_id)
+    else {
         return Err(invalid(
             "The configured Project Manager changed. Reload and review this draft.",
         ));
-    }
-    operation()
+    };
+    operation(&member)
 }
 
-/// Coherent read-only PM settings and member identity under the writer's lock order.
+/// Read-only PM settings and member identity, each from one committed generation.
+///
+/// Issue #8551 AC-2: lock-free and without fsync. `pm.json` and the shared
+/// core are each replaced by an atomic rename, and the PM status needs only
+/// the core (roster, selection and assignments), so each read sees one whole
+/// committed generation. A status shown before a writer confirmed its
+/// durability is only a display; every mutation still confirms it.
 pub fn pm_profile_status_snapshot(
     root: &Path,
 ) -> io::Result<(crate::pm_registry::PmPrefs, SessionMemberSnapshot)> {
-    crate::pm_registry::with_pm_prefs_snapshot(
-        &crate::pm_registry::pm_prefs_path_for_repo_path(root),
-        |prefs| {
-            let _guard = lock()?;
-            let registry = load()?;
-            if let Some(registry) = &registry {
-                if registry.phase != RegistryPhase::Active {
-                    return Err(invalid("Agent registry needs recovery; inspect agent.registry.status and reconcile"));
-                }
-                confirm_durable()?;
-            }
-            Ok((prefs.clone(), SessionMemberSnapshot { registry }))
-        },
-    )
+    let prefs =
+        crate::pm_registry::load_pm_prefs(&crate::pm_registry::pm_prefs_path_for_repo_path(root))?;
+    let key = gwt_core::paths::project_scope_hash(root);
+    let registry = load_proving(Mirrors::Agents(Some(key.as_str())))?;
+    if registry
+        .as_ref()
+        .is_some_and(|registry| registry.phase != RegistryPhase::Active)
+    {
+        return Err(invalid(
+            "Agent registry needs recovery; inspect agent.registry.status and reconcile",
+        ));
+    }
+    Ok((prefs, SessionMemberSnapshot { registry }))
 }
 
 /// One immutable, validated registry read for a batch of retained Sessions.
@@ -3546,9 +4273,9 @@ impl SessionMemberSnapshot {
         Ok(Self { registry: load()? })
     }
 
-    /// Issue #7731: `(member id, name)` of every enabled member on this
+    /// Issue #7731: `(member id, name)` of every registered member on this
     /// machine, in ledger order. Empty while the registry is not active.
-    pub fn enabled_members(&self) -> Vec<(String, String)> {
+    pub fn registered_members(&self) -> Vec<(String, String)> {
         self.registry
             .as_ref()
             .filter(|registry| registry.phase == RegistryPhase::Active)
@@ -3557,11 +4284,50 @@ impl SessionMemberSnapshot {
                 roster
                     .members
                     .iter()
-                    .filter(|member| member.enabled)
                     .map(|member| (member.agent_member_id.clone(), member.name.clone()))
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    pub fn designated_pm(
+        &self,
+        designation: &crate::first_run_setup::PmDesignation,
+    ) -> Option<&AgentMember> {
+        let registry = self.registry.as_ref()?;
+        if registry.phase != RegistryPhase::Active {
+            return None;
+        }
+        registry
+            .roster
+            .as_ref()?
+            .members
+            .iter()
+            .find(|member| designation.names(&member.agent_member_id, &member.name))
+    }
+
+    /// Issue #8086: the `(name, avatar)` of the PM Home and the Projects list
+    /// name. The device's first-run designation decides it; a machine without
+    /// one (set up before the designation existed) names the ledger PM of the
+    /// first open project that has one, as that project's own page does.
+    pub fn home_pm(
+        &self,
+        designation: Option<crate::first_run_setup::PmDesignation>,
+        open_projects: &[ProjectKey],
+    ) -> Option<(String, crate::agent_names::AgentAvatar)> {
+        if let Some(member) = self.dedicated_pm() {
+            return Some((member.name.clone(), member.avatar.clone()));
+        }
+        if let Some(designation) = designation {
+            return Some(match self.designated_pm(&designation) {
+                Some(member) => (member.name.clone(), member.avatar.clone()),
+                None => (designation.name, Default::default()),
+            });
+        }
+        open_projects.iter().find_map(|key| {
+            let member = self.configured_pm_member(key).ok()??;
+            Some((member.name, member.avatar))
+        })
     }
 
     pub fn project_snapshot(&self, key: &ProjectKey) -> io::Result<IssueMonitorPrefs> {
@@ -3598,11 +4364,7 @@ impl SessionMemberSnapshot {
                 "Agent registry is prepared; inspect agent.registry.status and reconcile",
             ));
         }
-        Ok(registry
-            .pm_projects
-            .get(source.as_str())
-            .and_then(|project| project.member_id.as_deref())
-            .and_then(|id| project_member(registry, source.as_str(), id)))
+        Ok(selected_pm_member(registry, source.as_str()))
     }
 
     pub fn assignments_for_member(
@@ -3705,10 +4467,8 @@ impl SessionMemberSnapshot {
                         continue;
                     };
                     let key = ProjectKey::parse(key).map_err(|error| invalid(error.to_string()))?;
-                    if pm_session_identity(&key, session)? != proof.session_identity_sha256 {
-                        return Err(invalid(
-                            "Legacy PM Session has a conflicting exact identity proof",
-                        ));
+                    if !matches_legacy_pm(registry, &key, session, proof)? {
+                        continue;
                     }
                     matches.insert(proof.member_id.clone());
                 }
@@ -3761,13 +4521,7 @@ fn bind_project_profiles(registry: &Registry, key: &str, prefs: &mut IssueMonito
                         .any(|id| id == &member.agent_member_id)
                 })
             });
-            if let Some(member) = local.or_else(|| {
-                roster.members.iter().find(|member| {
-                    member.enabled
-                        && member.implementation_eligible()
-                        && member.agent_id.as_ref() == Some(&profile.agent_id)
-                })
-            }) {
+            if let Some(member) = local.or_else(|| roster.members.iter().find(matching)) {
                 profile.agent_member_id = Some(member.agent_member_id.clone());
             }
         }
@@ -3828,7 +4582,7 @@ fn project_decoded(
         prefs.max_active_agents = roster.enabled_count();
     }
     prefs.schema_version = 2;
-    prefs.agent_registry_revision = Some(settings_revision(registry));
+    prefs.agent_registry_revision = Some(project_settings_revision(registry, key));
     prefs.agent_registry_project_key = Some(key.into());
     prefs.agent_registry_profiles = registry.profiles.clone();
     Ok(prefs)
@@ -4007,13 +4761,72 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Read one stable registry/raw/registry generation without acquiring writer locks.
+#[cfg(test)]
+thread_local! {
+    static READ_PROJECT_UNLOCKED_ATTEMPT: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `observer` inside every lock-free attempt of this thread's reads.
+#[cfg(test)]
+pub(crate) fn set_unlocked_read_observer_for_test(observer: Option<std::rc::Rc<dyn Fn()>>) {
+    READ_PROJECT_UNLOCKED_ATTEMPT.with(|slot| *slot.borrow_mut() = observer);
+}
+
+static LAST_READ: Mutex<Option<Arc<ProvenProjectRead>>> = Mutex::new(None);
+
+/// Read one stable registry/raw/registry generation, lock-free unless a commit
+/// tears the first attempt (Issue #7851).
 pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>> {
+    read_project_with_cache(path, &LAST_READ)
+}
+
+/// The project's committed preferences, only while a write transaction would
+/// find nothing to do before its mutation: the mirror and recovery floor are
+/// the committed generation and no write awaits its durability confirmation.
+/// Anything else, including an error, is left to that transaction.
+pub(crate) fn read_settled_project(path: &Path) -> Option<IssueMonitorPrefs> {
+    let key = source_key(path)?;
+    let (prefs, settled) = read_project_generation(path, &LAST_READ).ok()??;
+    let confirmed = |marker: PathBuf| matches!(marker.try_exists(), Ok(false));
+    (settled && confirmed(unconfirmed_path()) && confirmed(record_unconfirmed_path(&key)))
+        .then_some(prefs)
+}
+
+// Only the last, fully published project is retained. The read fence still runs
+// on every call, including checks of the canonical mirror and recovery floor.
+struct ProvenProjectRead {
+    path: PathBuf,
+    generation: (String, Option<String>),
+    mirror: String,
+    prefs: IssueMonitorPrefs,
+}
+
+fn read_project_with_cache(
+    path: &Path,
+    cache: &Mutex<Option<Arc<ProvenProjectRead>>>,
+) -> io::Result<Option<IssueMonitorPrefs>> {
+    Ok(read_project_generation(path, cache)?.map(|(prefs, _)| prefs))
+}
+
+/// The preferences, and whether the mirror and floor are that generation.
+fn read_project_generation(
+    path: &Path,
+    cache: &Mutex<Option<Arc<ProvenProjectRead>>>,
+) -> io::Result<Option<(IssueMonitorPrefs, bool)>> {
     let Some(key) = source_key(path) else {
         return Ok(None);
     };
     let deadline = gwt_core::operation_deadline::current()
         .unwrap_or_else(|| gwt_core::operation_deadline::now() + std::time::Duration::from_secs(5));
+    // Issue #7851: writers committing back to back can starve a lock-free
+    // reader until its deadline. After one torn attempt, hold the registry lock
+    // exclusively: every project transaction holds it shared and every core
+    // writer holds it, so the next attempt reads one generation. The wait is
+    // short and falls back to lock-free retries, so a thread that already
+    // holds the lock is never worse off than before.
+    let mut stable: Option<gwt_core::operation_deadline::NamedFileLock> = None;
+    let mut torn = false;
     loop {
         if gwt_core::operation_deadline::now() >= deadline {
             return Err(io::Error::new(
@@ -4021,7 +4834,18 @@ pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>>
                 "Agent registry changed during read; retry the same operation",
             ));
         }
+        if torn && stable.is_none() {
+            let wait = deadline
+                .min(gwt_core::operation_deadline::now() + std::time::Duration::from_millis(250));
+            stable = NamedFileLock::acquire_until(
+                &lock_path()?,
+                "shared Agent registry read",
+                Some(wait),
+            )
+            .ok();
+        }
         let generation = || -> io::Result<Option<(String, Option<String>)>> {
+            final_storage::require_ready()?;
             let Some(core) = raw(&self::path())? else {
                 return Ok(None);
             };
@@ -4036,13 +4860,33 @@ pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>>
         if let Some(observer) = READ_PROJECT_AFTER_SOURCE.with(|slot| slot.borrow_mut().take()) {
             observer();
         }
+        #[cfg(test)]
+        if stable.is_none() {
+            if let Some(observer) = READ_PROJECT_UNLOCKED_ATTEMPT.with(|slot| slot.borrow().clone())
+            {
+                observer();
+            }
+        }
         let Some(after) = generation()? else {
             continue;
         };
         // Identical bytes are one generation: decode and prove it once.
         if before != after {
+            torn = true;
             std::thread::yield_now();
             continue;
+        }
+        let previous = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(previous) = previous.filter(|previous| {
+            previous.path == path
+                && previous.generation == after
+                && observed.as_ref() == Some(&previous.mirror)
+                && floor.as_ref() == Some(&previous.mirror)
+        }) {
+            return Ok(Some((previous.prefs.clone(), true)));
         }
         let (core, record) = after;
         let (after, mut proven) =
@@ -4063,11 +4907,25 @@ pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>>
                     return Err(invalid(format!("Agent recovery floor conflict for {key}: observed={floor_hash}; read agent.registry.status and explicitly reconcile with expected_floor_sha256")));
                 }
             }
-            return match proven.remove(&key) {
+            let prefs = match proven.remove(&key) {
                 Some(committed) => project_decoded(&after, &key, committed),
                 None => project(&after, &key, Some(&source.after_json)),
+            }?;
+            let mirror = observed
+                .filter(|mirror| mirror == &source.after_json && floor.as_ref() == Some(mirror));
+            let settled = mirror.is_some();
+            if let Some(mirror) = mirror {
+                *cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(Arc::new(ProvenProjectRead {
+                        path: path.to_owned(),
+                        generation: (core, record),
+                        mirror,
+                        prefs: prefs.clone(),
+                    }));
             }
-            .map(Some);
+            return Ok(Some((prefs, settled)));
         }
         let prefs = decode(observed.as_deref())?;
         if prefs.schema_version != 1 || prefs.agent_roster.is_some() {
@@ -4077,7 +4935,7 @@ pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>>
         }
         // A new rosterless project can read the shared snapshot before its first
         // mutation enrolls its execution mirror under source -> registry locks.
-        return project(&after, &key, observed.as_deref()).map(Some);
+        return Ok(Some((project(&after, &key, observed.as_deref())?, false)));
     }
 }
 
@@ -4151,6 +5009,7 @@ impl RegistryWrite {
         };
         let core = core_lock()?;
         let mut guard = NamedFileLock::acquire_shared(&lock_path()?, "shared Agent registry")?;
+        final_storage::require_ready()?;
         let loaded = raw(&self::path())?
             .map(|core| {
                 decode_registry_proven(&core, Mirrors::Only(&key), &|key| raw(&record_path(key)))
@@ -4168,8 +5027,11 @@ impl RegistryWrite {
             }
             // Every registry write lowers this marker once it is durable.
             let record_marker = record_unconfirmed_path(&key);
-            if unconfirmed_path().try_exists()? || record_marker.try_exists()? {
+            if unconfirmed_path().try_exists()? {
                 confirm_durable()?;
+            }
+            if record_marker.try_exists()? {
+                confirm_file_and_parent(&record_path(&key))?;
                 clear_marker(&record_marker)?;
             }
             if !current.sources.contains_key(&key) {
@@ -4193,6 +5055,7 @@ impl RegistryWrite {
                 decoded = None;
             }
             let source = &current.sources[&key];
+            crate::launch_trace::readback(&key, &source.transaction_id);
             if decoded.is_none() {
                 decoded = Some(decode(Some(&source.after_json))?);
             }
@@ -4258,7 +5121,7 @@ impl RegistryWrite {
         };
         let mut candidate = prefs.clone();
         if mutation {
-            if prefs.agent_registry_revision != Some(settings_revision(registry))
+            if prefs.agent_registry_revision != Some(project_settings_revision(registry, key))
                 || prefs.agent_registry_project_key.as_deref() != Some(key)
             {
                 return Err(invalid(
@@ -4296,8 +5159,7 @@ impl RegistryWrite {
         ensure_cores(&mut next);
         let global_changed = next.roster != registry.roster
             || next.profiles != registry.profiles
-            || next.project_assignments != registry.project_assignments
-            || next.pm_projects != registry.pm_projects;
+            || shared_agents_changed(registry, &next, key);
         if registry.store.split && !global_changed {
             // Only this project's record can change from here on, and the
             // prefs lock already orders its writers: let the other projects
@@ -4314,7 +5176,6 @@ impl RegistryWrite {
             &candidate.launch_profile_pool(),
         )
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        validate_assignment_budget(registry, &next)?;
         // Issue #7550: every writer saves through here, so none can keep or
         // bring back what the retention rule drops.
         candidate.enforce_retention();
@@ -4328,9 +5189,20 @@ impl RegistryWrite {
             && next.profiles == registry.profiles
             && next.project_assignments == registry.project_assignments
             && next.pm_projects == registry.pm_projects
+            && next.store.histories == registry.store.histories
             && after_json == source.after_json
         {
             return Ok(Some(latest));
+        }
+        if next.store.project_records
+            && (next.project_assignments.get(key) != registry.project_assignments.get(key)
+                || next.pm_projects.get(key) != registry.pm_projects.get(key)
+                || next.store.histories.get(key) != registry.store.histories.get(key))
+        {
+            let revision = next.store.agent_revisions.entry(key.clone()).or_default();
+            *revision = revision
+                .checked_add(1)
+                .ok_or_else(|| invalid("Agent state revision exhausted"))?;
         }
         // In split storage the revision belongs to the shared core, which a
         // transaction that changes only this project's mirror never writes.
@@ -4387,20 +5259,48 @@ impl RegistryWrite {
         // The sole logical commit point for an Active transaction. Its mirror
         // was serialized, fingerprinted and decoded just above.
         if registry.store.split && !global_changed {
-            save_record(&next, key)?;
+            save_record(&next, key, &source.transaction_id).inspect_err(|e| {
+                crate::launch_trace::save_failed(
+                    key,
+                    &source.transaction_id,
+                    &next.sources[key].transaction_id,
+                    prefs,
+                    "authority_save",
+                    e,
+                )
+            })?;
         } else if self.core_lock.is_some() {
-            save_proving(&next, Mirrors::None)?;
+            save_proving(&next, Mirrors::None).inspect_err(|e| {
+                crate::launch_trace::save_failed(
+                    key,
+                    &source.transaction_id,
+                    &next.sources[key].transaction_id,
+                    prefs,
+                    "authority_save",
+                    e,
+                )
+            })?;
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "Agent registry changed; reload the exact project before retrying",
             ));
         }
+        let previous = source.transaction_id.clone();
         self.registry = Some(next.clone());
         self.committed = Some(proven);
         // `acquire` proved both mirrors under the locks this transaction still holds.
         self.mirrors_current = false;
-        publish_verified(&next.sources[key], path)?;
+        publish_verified(&next.sources[key], path).inspect_err(|e| {
+            crate::launch_trace::save_failed(
+                key,
+                &previous,
+                &next.sources[key].transaction_id,
+                prefs,
+                "mirror_save",
+                e,
+            )
+        })?;
         self.mirrors_current = true;
         self.before = Some(saved.clone());
         Ok(Some(saved))
@@ -4515,12 +5415,11 @@ fn add_source(
             (&left.created_at, &left.origin_session_id)
                 .cmp(&(&right.created_at, &right.origin_session_id))
         });
-        for (index, member) in seeds.iter_mut().enumerate() {
+        for member in &mut seeds {
             member.agent_member_id = aliases
                 .entry(member.agent_member_id.clone())
                 .or_insert_with(|| uuid::Uuid::new_v4().to_string())
                 .clone();
-            member.enabled = index < prefs.max_active_agents.max(1);
             member.last_owner_project_key = Some(key.into());
             if let Some(assignment) = &mut member.assignment {
                 assignment.project_key = Some(key.into());
@@ -4928,7 +5827,11 @@ fn ensure_active(source: Option<&ProjectKey>) -> io::Result<()> {
         sources: BTreeMap::new(),
         pm_projects: BTreeMap::new(),
         project_assignments: BTreeMap::new(),
-        store: Store::default(),
+        store: Store {
+            split: true,
+            project_records: true,
+            ..Store::default()
+        },
     };
     for key in &keys {
         let observed = raw(&prefs_path(key)?)?;
@@ -5305,7 +6208,54 @@ pub(crate) fn fill_heavy_prefs_for_test(prefs: &mut IssueMonitorPrefs) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
+    #[test]
+    fn issue_8530_repair_reports_the_conflicting_fields_and_expected_owner() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, mut session, _) = pm_only_fixture();
+        let expected = session.worktree_path.clone();
+        let key = gwt_core::paths::project_scope_hash(&root);
+        let (other, worktree) = fresh_pm_project("other");
+        session.worktree_path = worktree;
+        session.repo_hash = Some("aaaaaaaaaaaaaaaa".into());
+        session.project_state_root = Some(other);
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        session.save(&sessions).unwrap();
+        let message = pm_repair_state(&root, &sessions).unwrap().reason.unwrap();
+        for field in [
+            "worktree_path",
+            "repo_hash",
+            "project_state_root",
+            key.as_str(),
+            &normalized_pm_path(&expected).display().to_string(),
+        ] {
+            assert!(message.contains(field), "{field} missing from {message}");
+        }
+    }
+
+    #[test]
+    fn issue_8530_restart_does_not_clear_a_changed_registration_with_the_same_session_id() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, _, prefs) = pm_only_fixture();
+        let path = crate::pm_registry::pm_prefs_path_for_repo_path(&root);
+        let mut stale = prefs.registration.clone().unwrap();
+        stale.created_at = None;
+        let error =
+            take_pm_for_restart(&root, &gwt_core::paths::gwt_sessions_dir(), &stale).unwrap_err();
+        assert!(
+            error.to_string().contains("registration changed"),
+            "{error}"
+        );
+        assert_eq!(
+            crate::pm_registry::load_pm_prefs(&path)
+                .unwrap()
+                .registration,
+            prefs.registration
+        );
+    }
 
     fn pm_only_fixture() -> (PathBuf, gwt_agent::Session, crate::pm_registry::PmPrefs) {
         let root = gwt_core::paths::gwt_home().join("pm-only-project");
@@ -5358,6 +6308,444 @@ mod tests {
     }
 
     #[test]
+    fn a_mismatched_pm_keeps_every_project_roster_and_launch_available() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        measured_machine_budget(8);
+        let (broken, mut session, _) = pm_only_fixture();
+        crate::agent_names::read_project_roster(&broken, &sessions).unwrap();
+        // The registered PM Session now names another worktree: its project
+        // attribution no longer matches (Issue #8533 / #8530).
+        session.worktree_path = home.path().join("elsewhere");
+        session.save(&sessions).unwrap();
+        assert!(ensure_current_pm_identity(&broken, &sessions).is_err());
+
+        crate::agent_names::read_project_roster(&broken, &sessions)
+            .expect("the mismatched project still lists its members");
+        let other = home.path().join("other-project");
+        fs::create_dir_all(&other).unwrap();
+        crate::agent_names::read_project_roster(&other, &sessions)
+            .expect("another project lists its members");
+        crate::agent_names::reserve_project_member(
+            &other,
+            &sessions,
+            "other-launch",
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("another project still launches");
+    }
+
+    #[test]
+    fn dedicated_pm_keeps_the_registered_conversation_and_uses_d8_traits_for_new() {
+        use crate::agent_names::{TraitReasoningLevel, TraitSpeed};
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, session, owner) = orphaned_current_pm_fixture();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        ensure_current_pm_identity(&root, &sessions).unwrap();
+        let source = sessions.join(format!("{}.toml", session.id));
+        let original = fs::read(&source).unwrap();
+        let key = gwt_core::paths::project_scope_hash(&root);
+        let file = crate::pm_registry::pm_prefs_path_for_repo_path(&root);
+        let registration = crate::pm_registry::load_pm_prefs(&file)
+            .unwrap()
+            .registration;
+        let mut registry = load().unwrap().unwrap();
+        let traits = &mut registry.roster.as_mut().unwrap().members[0].traits;
+        traits.speed = Some(TraitSpeed::Fast);
+        traits.personality = Some("Review priorities".into());
+        save(&registry).unwrap();
+        let machine = path().with_file_name("pm-settings.json");
+        let mut settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(&machine).unwrap()).unwrap();
+        settings["adopted_from"] = serde_json::json!(key.as_str());
+        settings["settings"]["launch_profile"] =
+            serde_json::json!({"agent_id":"claude","reasoning":"low"});
+        fs::write(&machine, serde_json::to_vec(&settings).unwrap()).unwrap();
+
+        prepare_agent_storage().unwrap();
+        let before = fs::read(path()).unwrap();
+        prepare_agent_storage().unwrap();
+        assert_eq!(fs::read(path()).unwrap(), before);
+        let snapshot = SessionMemberSnapshot::load().unwrap();
+        let pm = snapshot.dedicated_pm().unwrap();
+        assert_ne!(pm.agent_member_id, owner);
+        assert_eq!(pm.traits.speed, Some(TraitSpeed::Fast));
+        assert_eq!(pm.traits.reasoning_level, Some(TraitReasoningLevel::Low));
+        assert!(crate::pm_registry::load_pm_prefs(&file)
+            .unwrap()
+            .settings
+            .launch_profile
+            .unwrap()
+            .reasoning
+            .is_none());
+        assert_eq!(pm.traits.personality.as_deref(), Some("Review priorities"));
+        assert_eq!(
+            snapshot
+                .pm_launch_member(&key, Some((&sessions, &session.id)))
+                .unwrap()
+                .unwrap()
+                .agent_member_id,
+            owner
+        );
+        assert_eq!(
+            snapshot.resolve_session(&session).unwrap(),
+            Some(owner.clone())
+        );
+        assert_eq!(
+            crate::pm_registry::load_pm_prefs(&file)
+                .unwrap()
+                .registration,
+            registration
+        );
+        crate::pm_registry::deregister_pm(&file, &session.id).unwrap();
+        let prefs = crate::pm_registry::load_pm_prefs(&file).unwrap();
+        let profile = prefs
+            .settings
+            .launch_profile_with_agent_defaults(&root)
+            .with_traits(&pm.traits);
+        let draft = PmLaunchDraft {
+            predecessor_session_id: Some(&session.id),
+            member_id: Some(&owner),
+            profile_revision: &crate::pm_registry::pm_profile_revision(&prefs),
+            agent_id: &profile.agent_id,
+            model: profile.model.as_deref(),
+            reasoning: profile.reasoning.as_deref(),
+            codex_speed: gwt_agent::CodexSpeed::Off,
+            fast_mode: profile.fast_mode.unwrap_or(false),
+        };
+        let continuing = reserve_new_pm_member_from_draft(
+            &root,
+            &sessions,
+            &session.worktree_path,
+            "continuing",
+            &draft,
+        )
+        .unwrap();
+        assert_eq!(continuing.member.agent_member_id, owner);
+        assert!(
+            reserve_new_pm_member(&root, &sessions, &session.worktree_path, "during-restart")
+                .is_err()
+        );
+        let mut candidate = session.clone();
+        candidate.id = uuid::Uuid::new_v4().to_string();
+        candidate.agent_name = Some(continuing.member.name.clone());
+        candidate.model = profile.model.clone();
+        candidate.reasoning_level = profile.reasoning.clone();
+        candidate.restore_source_session_id = Some("different".into());
+        candidate.save(&sessions).unwrap();
+        let bind = |id: &str| {
+            bind_prepared_pm_member_session(
+                &root,
+                &owner,
+                "continuing",
+                id,
+                Some(draft.profile_revision),
+            )
+        };
+        assert!(bind(&candidate.id).is_err());
+        candidate.restore_source_session_id = Some(session.id.clone());
+        candidate.save(&sessions).unwrap();
+        bind(&candidate.id).unwrap();
+        assert!(cancel_unspawned_pm_member(
+            &root,
+            &sessions,
+            &owner,
+            "continuing",
+            Some(&candidate),
+            None
+        )
+        .unwrap());
+        let prepared =
+            reserve_new_pm_member(&root, &sessions, &session.worktree_path, "dedicated").unwrap();
+        assert_eq!(prepared.member.agent_member_id, pm.agent_member_id);
+        let registry = load().unwrap().unwrap();
+        assert_eq!(
+            registry.pm_projects[key.as_str()].member_id.as_ref(),
+            Some(&pm.agent_member_id)
+        );
+        assert!(project_member(&registry, key.as_str(), &owner)
+            .unwrap()
+            .implementation_eligible());
+        assert_eq!(fs::read(source).unwrap(), original);
+    }
+
+    #[test]
+    fn dedicated_pm_prefers_existing_traits_and_does_not_restore_cleared_reasoning() {
+        use crate::agent_names::{AgentTraits, TraitReasoningLevel};
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, _, _) = orphaned_current_pm_fixture();
+        let key = gwt_core::paths::project_scope_hash(&root);
+        let mut registry = load().unwrap().unwrap();
+        registry.roster.as_mut().unwrap().members[0]
+            .traits
+            .reasoning_level = Some(TraitReasoningLevel::Max);
+        let roster = registry.roster.as_mut().unwrap();
+        roster
+            .add(&history_path(), Some("claude".into()), Some("Successor"))
+            .unwrap();
+        let other = roster.members.last_mut().unwrap();
+        other.pm_eligible = true;
+        registry
+            .pm_projects
+            .get_mut(key.as_str())
+            .unwrap()
+            .member_id = Some(other.agent_member_id.clone());
+        save(&registry).unwrap();
+        let machine = path().with_file_name("pm-settings.json");
+        let mut settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(&machine).unwrap()).unwrap();
+        settings["adopted_from"] = serde_json::json!(key.as_str());
+        settings["settings"]["launch_profile"] =
+            serde_json::json!({"agent_id":"claude","reasoning":"low"});
+        fs::write(&machine, serde_json::to_vec(&settings).unwrap()).unwrap();
+        prepare_agent_storage().unwrap();
+        let snapshot = SessionMemberSnapshot::load().unwrap();
+        assert_eq!(
+            snapshot.dedicated_pm().unwrap().traits.reasoning_level,
+            Some(TraitReasoningLevel::Max)
+        );
+        let profile = crate::pm_registry::PmLaunchProfile {
+            agent_id: "claude".into(),
+            reasoning: Some("low".into()),
+            ..Default::default()
+        };
+        assert!(profile
+            .with_traits(&AgentTraits {
+                dedicated_pm: true,
+                ..Default::default()
+            })
+            .reasoning
+            .is_none());
+    }
+
+    #[test]
+    fn dedicated_pm_preserves_codex_reasoning_and_ignores_bad_designation() {
+        use crate::agent_names::TraitReasoningLevel;
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _ = orphaned_current_pm_fixture();
+        let machine = path().with_file_name("pm-settings.json");
+        let mut settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(&machine).unwrap()).unwrap();
+        settings["settings"]["launch_profile"] = serde_json::json!({
+            "agent_id":"codex", "model":"gpt-6-astra", "reasoning":"minimal"
+        });
+        fs::write(&machine, serde_json::to_vec(&settings).unwrap()).unwrap();
+        let legacy = crate::first_run_setup::path();
+        fs::write(&legacy, b"{").unwrap();
+        prepare_agent_storage().unwrap();
+        assert_eq!(fs::read(legacy).unwrap(), b"{");
+        assert_eq!(
+            SessionMemberSnapshot::load()
+                .unwrap()
+                .dedicated_pm()
+                .unwrap()
+                .traits
+                .reasoning_level,
+            Some(TraitReasoningLevel::Low)
+        );
+    }
+
+    #[test]
+    fn dedicated_pm_is_available_before_launch_when_setup_was_skipped() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        prepare_agent_storage().unwrap();
+        ensure_pm_for_launch().unwrap();
+        let pm = SessionMemberSnapshot::load()
+            .unwrap()
+            .dedicated_pm()
+            .unwrap()
+            .clone();
+        fs::write(unconfirmed_path(), b"").unwrap();
+        prepare_agent_storage().unwrap();
+        assert!(!unconfirmed_path().exists());
+        ensure_pm_for_launch().unwrap();
+        let snapshot = SessionMemberSnapshot::load().unwrap();
+        assert_eq!(snapshot.registered_members().len(), 5);
+        assert_eq!(snapshot.dedicated_pm(), Some(&pm));
+    }
+
+    #[test]
+    fn policy_only_install_preserves_the_first_board_launch_tool() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, _) = fresh_pm_project("board");
+        crate::pm_registry::save_pm_prefs(
+            &crate::pm_registry::pm_prefs_path_for_repo_path(&root),
+            &crate::pm_registry::PmPrefs {
+                settings: crate::pm_registry::PmSettings {
+                    auto_start: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        prepare_agent_storage().unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let worker = crate::agent_names::reserve_project_member_for_agent(
+            &root, &sessions, "board", None, None, None, None, "claude", None,
+        )
+        .unwrap();
+        assert!(!worker.traits.dedicated_pm);
+        assert_eq!(worker.agent_id.as_deref(), Some("claude"));
+    }
+
+    #[test]
+    fn dedicated_pm_retains_a_name_only_designation_and_skips_clean_installs() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        prepare_agent_storage().unwrap();
+        assert!(!path().exists());
+        crate::first_run_setup::save_designation(&crate::first_run_setup::PmDesignation {
+            member_id: None,
+            name: "Aoi".into(),
+        })
+        .unwrap();
+        prepare_agent_storage().unwrap();
+        let snapshot = SessionMemberSnapshot::load().unwrap();
+        assert_eq!(snapshot.dedicated_pm().unwrap().name, "Aoi");
+        assert_eq!(snapshot.registered_members().len(), 5);
+    }
+
+    #[test]
+    fn pm_repair_only_detaches_here_and_only_registers_at_the_verified_owner() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let (owner, session, prefs) = pm_only_fixture();
+        let source = sessions.join(format!("{}.toml", session.id));
+        let original = fs::read(&source).unwrap();
+        ensure_current_pm_identity(&owner, &sessions).unwrap();
+        let owner_file = crate::pm_registry::pm_prefs_path_for_repo_path(&owner);
+        let owner_before = fs::read(&owner_file).unwrap();
+        let (other, _) = fresh_pm_project("wrong-project");
+        let other_file = crate::pm_registry::pm_prefs_path_for_repo_path(&other);
+        crate::pm_registry::save_pm_prefs(&other_file, &prefs).unwrap();
+
+        let wrong = pm_repair_state(&other, &sessions).unwrap();
+        assert!(wrong.reason.is_some() && wrong.candidates.is_empty());
+        assert!(
+            repair_pm_registration(&other, &sessions, &wrong.revision, Some(&session.id)).is_err()
+        );
+        repair_pm_registration(&other, &sessions, &wrong.revision, None).unwrap();
+        assert!(crate::pm_registry::load_pm_prefs(&other_file)
+            .unwrap()
+            .registration
+            .is_none());
+        assert_eq!(fs::read(&owner_file).unwrap(), owner_before);
+        assert!(pm_repair_state(&owner, &sessions).is_err());
+
+        crate::pm_registry::deregister_pm(&owner_file, &session.id).unwrap();
+        let vacant = pm_repair_state(&owner, &sessions).unwrap();
+        assert_eq!(vacant.candidates.len(), 1);
+        assert_eq!(vacant.candidates[0].session_id, session.id);
+        repair_pm_registration(&owner, &sessions, &vacant.revision, Some(&session.id)).unwrap();
+        assert_eq!(
+            crate::pm_registry::load_pm_prefs(&owner_file)
+                .unwrap()
+                .registration,
+            prefs.registration
+        );
+        assert!(repair_pm_registration(&owner, &sessions, &vacant.revision, None).is_err());
+        assert_eq!(fs::read(source).unwrap(), original);
+        assert!(!owner_file.with_file_name("pm.json").exists());
+        assert!(!path().with_file_name("agent-registry.json").exists());
+    }
+
+    #[test]
+    fn pm_repair_rechecks_the_selected_conversation_and_clears_foreign_bindings() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let (root, mut session, prefs) = pm_only_fixture();
+        ensure_current_pm_identity(&root, &sessions).unwrap();
+        let file = crate::pm_registry::pm_prefs_path_for_repo_path(&root);
+        crate::pm_registry::deregister_pm(&file, &session.id).unwrap();
+        let vacant = pm_repair_state(&root, &sessions).unwrap();
+        session.worktree_path = fresh_pm_project("different").1;
+        session.save(&sessions).unwrap();
+        assert!(
+            repair_pm_registration(&root, &sessions, &vacant.revision, Some(&session.id)).is_err()
+        );
+        crate::pm_registry::save_pm_prefs(&file, &prefs).unwrap();
+        let mismatch = pm_repair_state(&root, &sessions).unwrap();
+        repair_pm_registration(&root, &sessions, &mismatch.revision, None).unwrap();
+        let key = gwt_core::paths::project_scope_hash(&root);
+        let registry = load().unwrap().unwrap();
+        let member = selected_pm_member(&registry, key.as_str()).unwrap();
+        assert!(member.assignment.is_none());
+        // Imported names can coincide across projects. The original proof
+        // preserves that provenance without granting the foreign Session.
+        assert!(registry.pm_projects[key.as_str()]
+            .legacy_sessions
+            .contains_key(&session.id));
+        assert!(SessionMemberSnapshot::load()
+            .unwrap()
+            .resolve_session(&session)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn pm_repair_unlinks_the_missing_session_before_replacement() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let (root, mut session, _) = orphaned_current_pm_fixture();
+        ensure_current_pm_identity(&root, &sessions).unwrap();
+        fs::remove_file(sessions.join(format!("{}.toml", session.id))).unwrap();
+        session.id = uuid::Uuid::new_v4().to_string();
+        session.save(&sessions).unwrap();
+        let missing = pm_repair_state(&root, &sessions).unwrap();
+        repair_pm_registration(&root, &sessions, &missing.revision, None).unwrap();
+        let vacant = pm_repair_state(&root, &sessions).unwrap();
+        assert_eq!(vacant.candidates[0].session_id, session.id);
+        repair_pm_registration(&root, &sessions, &vacant.revision, Some(&session.id)).unwrap();
+    }
+
+    #[test]
+    fn pm_repair_clears_only_the_reviewed_generation() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let (root, mut session, _) = pm_only_fixture();
+        let roster = crate::agent_names::read_project_roster(&root, &sessions).unwrap();
+        session.agent_member_id = Some(roster.members[0].agent_member_id.clone());
+        session.save(&sessions).unwrap();
+        let file = crate::pm_registry::pm_prefs_path_for_repo_path(&root);
+        let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        doc["registration"] = serde_json::Value::Null;
+        doc["pm_review"] =
+            serde_json::json!({"session_id":"foreign","reason":"Mismatch","quarantine":"backup"});
+        doc["start_block"] = serde_json::json!(crate::pm_registry::PmStartBlock::new(
+            crate::pm_registry::PmStartBlockKind::RegistrationReview,
+            "Mismatch"
+        ));
+        fs::write(&file, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let stale = pm_repair_state(&root, &sessions).unwrap();
+        assert_eq!(stale.reason.as_deref(), Some("Mismatch"));
+        doc["pm_review"]["reason"] = serde_json::json!("Updated");
+        fs::write(&file, serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert!(repair_pm_registration(&root, &sessions, &stale.revision, None).is_err());
+        let current = pm_repair_state(&root, &sessions).unwrap();
+        repair_pm_registration(&root, &sessions, &current.revision, Some(&session.id)).unwrap();
+        let prefs = crate::pm_registry::load_pm_prefs(&file).unwrap();
+        assert_eq!(prefs.registration.unwrap().session_id, session.id);
+        assert!(prefs.start_block.is_none());
+        assert!(crate::pm_registry::pending_pm_review(&file)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
     fn pm_only_identity_import_preserves_legacy_bytes_without_a_monitor_source() {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
@@ -5368,7 +6756,7 @@ mod tests {
         let prefs_path = crate::pm_registry::pm_prefs_path_for_repo_path(&root);
         let session_path = sessions.join(format!("{}.toml", session.id));
         let session_bytes = fs::read(&session_path).unwrap();
-        let pm_bytes = fs::read(&prefs_path).unwrap();
+        let pm_prefs = crate::pm_registry::load_pm_prefs(&prefs_path).unwrap();
         let roster = crate::agent_names::read_project_roster(&root, &sessions).unwrap();
         let monitor_path = crate::issue_monitor_prefs_path_for_repo_path(&root);
         assert!(
@@ -5398,7 +6786,13 @@ mod tests {
             roster
         );
         assert_eq!(fs::read(&session_path).unwrap(), session_bytes);
-        assert_eq!(fs::read(&prefs_path).unwrap(), pm_bytes);
+        assert_eq!(
+            crate::pm_registry::load_pm_prefs(&prefs_path).unwrap(),
+            pm_prefs
+        );
+        let core: serde_json::Value = serde_json::from_slice(&fs::read(path()).unwrap()).unwrap();
+        assert!(core["standalone"][key.as_str()].is_string());
+        assert_eq!(core["pm_projects"], serde_json::json!({}));
         // A prepared NEW may not bind after its independently saved PM profile changes.
         let mut registry = load().unwrap().unwrap();
         let member_id = member.agent_member_id.clone();
@@ -5590,6 +6984,7 @@ mod tests {
         .unwrap();
         let revision = crate::pm_registry::pm_profile_revision(&prefs);
         let draft = PmLaunchDraft {
+            predecessor_session_id: None,
             member_id: None,
             profile_revision: &revision,
             agent_id: "claude",
@@ -5719,7 +7114,13 @@ mod tests {
             agent_id: "codex".into(),
             ..Default::default()
         });
-        crate::pm_registry::save_pm_prefs(&pm_path, &prefs).unwrap();
+        crate::pm_registry::mutate_pm_prefs(&pm_path, |current| {
+            current
+                .settings
+                .launch_profile
+                .clone_from(&prefs.settings.launch_profile);
+        })
+        .unwrap();
         let revision = crate::pm_registry::pm_profile_revision(&prefs);
         let configured = SessionMemberSnapshot::load()
             .unwrap()
@@ -5740,6 +7141,7 @@ mod tests {
             &crate::pm_registry::pm_worktree_path_for_repo_path(&defaults_root),
             "inherited-defaults",
             &PmLaunchDraft {
+                predecessor_session_id: None,
                 member_id: configured
                     .as_ref()
                     .map(|member| member.agent_member_id.as_str()),
@@ -5763,6 +7165,7 @@ mod tests {
             reasoning_level: Some(crate::agent_names::TraitReasoningLevel::Low),
             speed: Some(crate::agent_names::TraitSpeed::Normal),
             personality: None,
+            ..Default::default()
         };
         crate::agent_names::mutate_project_roster(
             &defaults_root,
@@ -5783,6 +7186,7 @@ mod tests {
         assert_eq!(with_traits.codex_speed, Some(gwt_agent::CodexSpeed::Off));
         assert_eq!(with_traits.model, effective.model);
         let draft = |reasoning, codex_speed| PmLaunchDraft {
+            predecessor_session_id: None,
             member_id: Some(inherited.member.agent_member_id.as_str()),
             profile_revision: &revision,
             agent_id: "codex",
@@ -5810,72 +7214,10 @@ mod tests {
     }
 
     #[test]
-    fn reaped_sampled_child_releases_capacity_before_the_census_expires() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = ScopedGwtHome::set(home.path());
-        let root = home.path().join("project");
-        fs::create_dir_all(&root).unwrap();
-        let sessions = gwt_core::paths::gwt_sessions_dir();
-        crate::agent_names::read_project_roster(&root, &sessions).unwrap();
-        crate::machine_agent_settings::set(
-            Some(1),
-            crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
-            "2026-11-10T00:00:00Z",
-        )
-        .unwrap();
-        measured_machine_budget(2);
-        let census_path = gwt_core::paths::gwt_home().join("machine-state/agent-capacity.json");
-        let mut census: serde_json::Value =
-            serde_json::from_slice(&fs::read(&census_path).unwrap()).unwrap();
-        let pid = std::process::id();
-        let birth = crate::process::host_process_start_time(pid).unwrap();
-        census["inventory"] = serde_json::json!({
-            "sessions": [{
-                "project_root": root, "repo_hash": null,
-                "role": "implementation", "monitor_owned": false, "resident_memory_bytes": null,
-                "session": {
-                    "session_id": "sampled-child", "issue_number": null,
-                    "execution_binding_missing": false, "agent_id": "codex",
-                    "worktree_path": root, "worktree_exists": true,
-                    "host_pid": pid, "child_pid": pid, "child_started_at": birth,
-                    "started_at": "2026-11-10T00:00:00Z", "launch_origin": "unknown",
-                    "launch_entrypoint": null, "restore_source_session_id": null
-                }
-            }],
-            "uncertainties": []
-        });
-        let reserve = || {
-            crate::agent_names::reserve_project_member(
-                &root,
-                &sessions,
-                "replacement",
-                None,
-                None,
-                None,
-                None,
-            )
-        };
-        fs::write(&census_path, serde_json::to_vec(&census).unwrap()).unwrap();
-        assert!(reserve().unwrap_err().contains("Machine Agent capacity"));
-        let absent_pid = i32::MAX as u32;
-        assert_eq!(
-            crate::process::host_process_liveness(absent_pid),
-            Some(false)
-        );
-        assert!(!crate::process::is_process_group_alive(absent_pid));
-        census["inventory"]["sessions"][0]["session"]["child_pid"] = absent_pid.into();
-        census["inventory"]["sessions"][0]["session"]["child_started_at"] = 0.into();
-        fs::write(&census_path, serde_json::to_vec(&census).unwrap()).unwrap();
-        assert!(reserve().unwrap_err().contains("Machine Agent capacity"));
-
-        census["inventory"]["sessions"][0]["session"]["child_started_at"] = birth.into();
-        fs::write(&census_path, serde_json::to_vec(&census).unwrap()).unwrap();
-        reserve()
-            .expect("a reaped sampled child must free its slot without waiting for census TTL");
-    }
-
-    #[test]
-    fn shared_pm_reservations_obey_total_budget_without_charging_manual_worker_limit() {
+    fn reservations_are_not_capped_outside_machine_admission() {
+        // Owner decision (c) on Issue #8551: the machine limit applies only to
+        // Monitor launches, through machine admission. A PM, a manual launch or
+        // a restore reserves its member even when the budget is full.
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let a = home.path().join("a");
@@ -5883,110 +7225,33 @@ mod tests {
         fs::create_dir_all(&a).unwrap();
         fs::create_dir_all(&b).unwrap();
         let sessions = gwt_core::paths::gwt_sessions_dir();
-        let first = reserve_new_pm_member(
-            &a,
-            &sessions,
-            &crate::pm_registry::pm_worktree_path_for_repo_path(&a),
-            "first-pm",
-        )
-        .unwrap();
-        let roster = crate::agent_names::read_project_roster(&b, &sessions).unwrap();
-        let error = crate::agent_names::reserve_project_member(
-            &b,
-            &sessions,
-            "worker-after-pm",
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect_err("unmeasured default Auto must count the already reserved PM against its total");
-        assert!(error.contains("Machine Agent capacity"));
-        crate::agent_names::mutate_project_roster(
-            &b,
-            &sessions,
-            AgentRosterAction::SelectPm {
-                member_id: first.member.agent_member_id.clone(),
-            },
-            Some(roster.revision),
-        )
-        .unwrap();
-        let prefs =
-            crate::pm_registry::load_pm_prefs(&crate::pm_registry::pm_prefs_path_for_repo_path(&b))
-                .unwrap();
-        let revision = crate::pm_registry::pm_profile_revision(&prefs);
-        let draft = PmLaunchDraft {
-            member_id: Some(&first.member.agent_member_id),
-            profile_revision: &revision,
-            agent_id: "claude",
-            model: None,
-            reasoning: None,
-            codex_speed: gwt_agent::CodexSpeed::Off,
-            fast_mode: false,
-        };
-        let reserve_second = || {
-            reserve_new_pm_member_from_draft(
-                &b,
-                &sessions,
-                &crate::pm_registry::pm_worktree_path_for_repo_path(&b),
-                "second-pm",
-                &draft,
-            )
-        };
-        let before = fs::read(path()).unwrap();
+        crate::agent_names::read_project_roster(&b, &sessions).unwrap();
         crate::machine_agent_settings::set(
-            None,
+            Some(1),
             crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
             "2026-11-10T00:00:00Z",
         )
         .unwrap();
-        assert_eq!(
-            reserve_second()
-                .err()
-                .expect("NEW PM must wait for an explicit Auto measurement")
-                .kind(),
-            io::ErrorKind::WouldBlock
-        );
-        measured_machine_budget(1);
-        assert_eq!(
-            reserve_second()
-                .err()
-                .expect("NEW PM must reject a fully occupied measured budget")
-                .kind(),
-            io::ErrorKind::WouldBlock
-        );
-        assert_eq!(fs::read(path()).unwrap(), before);
-        crate::machine_agent_settings::set(
-            Some(1),
-            crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
-            "2026-11-10T00:01:00Z",
-        )
-        .unwrap();
-        assert_eq!(
-            reserve_second()
-                .err()
-                .expect("Manual worker limit must not bypass the PM physical budget")
-                .kind(),
-            io::ErrorKind::WouldBlock
-        );
-        measured_machine_budget(2);
-        let second =
-            reserve_second().expect("two PM slots fit despite the worker-only limit of one");
-        assert_eq!(second.member.agent_member_id, first.member.agent_member_id);
-        assert_eq!(
-            SessionMemberSnapshot::load()
-                .unwrap()
-                .assignments_for_member(&first.member.agent_member_id)
-                .unwrap()
-                .len(),
-            2
-        );
         measured_machine_budget(0);
-        assert_eq!(
-            reserve_second().unwrap().member,
-            second.member,
-            "same-slot replay does not consume another slot"
-        );
+        reserve_new_pm_member(
+            &a,
+            &sessions,
+            &crate::pm_registry::pm_worktree_path_for_repo_path(&a),
+            "pm-over-budget",
+        )
+        .expect("a PM is not capped by the machine budget");
+        for reservation in ["manual-first", "manual-over-limit"] {
+            crate::agent_names::reserve_project_member(
+                &b,
+                &sessions,
+                reservation,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("a manual launch is not capped by the Manual limit");
+        }
     }
 
     #[test]
@@ -6038,26 +7303,15 @@ mod tests {
             codex_speed: None,
             fast_mode: None,
         });
-        crate::pm_registry::save_pm_prefs(&pm_path, &prefs).unwrap();
-        let old_bytes = fs::read(sessions.join(format!("{}.toml", source.id))).unwrap();
-        let profile_bytes = fs::read(&pm_path).unwrap();
-        crate::machine_agent_settings::set(
-            None,
-            crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
-            "2026-11-10T00:00:00Z",
-        )
+        crate::pm_registry::mutate_pm_prefs(&pm_path, |current| {
+            current
+                .settings
+                .launch_profile
+                .clone_from(&prefs.settings.launch_profile);
+        })
         .unwrap();
-        measured_machine_budget(0);
-        let before = fs::read(path()).unwrap();
-        assert_eq!(
-            reserve_resume_pm_member(&root, &sessions, &source, "restore-pm-attempt", false)
-                .err()
-                .expect("PM Resume must reject a zero measured physical budget")
-                .kind(),
-            io::ErrorKind::WouldBlock,
-        );
-        assert_eq!(fs::read(path()).unwrap(), before);
-        measured_machine_budget(1);
+        let old_bytes = fs::read(sessions.join(format!("{}.toml", source.id))).unwrap();
+        let profile_before = crate::pm_registry::load_pm_prefs(&pm_path).unwrap();
         let restored =
             reserve_resume_pm_member(&root, &sessions, &source, "restore-pm-attempt", false)
                 .unwrap();
@@ -6133,7 +7387,10 @@ mod tests {
             fs::read(sessions.join(format!("{}.toml", source.id))).unwrap(),
             old_bytes
         );
-        assert_eq!(fs::read(&pm_path).unwrap(), profile_bytes);
+        assert_eq!(
+            crate::pm_registry::load_pm_prefs(&pm_path).unwrap(),
+            profile_before
+        );
         let before = fs::read(path()).unwrap();
         let runtime = gwt_agent::runtime_state_path(&sessions, &source.id);
         fs::create_dir_all(runtime.parent().unwrap()).unwrap();
@@ -6186,6 +7443,57 @@ mod tests {
     }
 
     #[test]
+    fn legacy_resting_member_can_reserve_work_after_registry_import() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, prefs_path, raw) = source();
+        let mut legacy: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let mut primary = IssueMonitorLaunchProfile::for_tool("codex");
+        primary.agent_member_id = Some("a4263a32-14e9-4bb0-ab78-ec3d4816e811".into());
+        legacy["launch_profile"] = serde_json::to_value(primary).unwrap();
+        legacy["agent_roster"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "agent_member_id": "b4263a32-14e9-4bb0-ab78-ec3d4816e811",
+                "agent_id": "codex",
+                "name": "Aspen",
+                "enabled": false,
+                "created_at": "2026-10-01T00:00:00Z"
+            }));
+        let raw = serde_json::to_vec(&legacy).unwrap();
+        fs::write(&prefs_path, &raw).unwrap();
+        fs::write(prefs_path.with_extension("committed.json"), &raw).unwrap();
+
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let roster = crate::agent_names::read_project_roster(&root, &sessions).unwrap();
+        assert_eq!(roster.members.len(), 2);
+        let aspen = &roster.members[1];
+        assert_eq!(aspen.name, "Aspen");
+        let prefs = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+        assert_eq!(prefs.launch_profile_pool().len(), 1);
+        assert!(prefs
+            .registered_launch_profiles_for_issue(42)
+            .iter()
+            .any(|profile| profile.agent_member_id.as_deref() == Some(&aspen.agent_member_id)));
+        let member = crate::agent_names::reserve_project_member_for_agent(
+            &root,
+            &sessions,
+            "legacy-resting-member",
+            Some(42),
+            None,
+            None,
+            None,
+            "codex",
+            Some(&aspen.agent_member_id),
+        )
+        .unwrap();
+        assert_eq!(member.agent_member_id, aspen.agent_member_id);
+        let core: serde_json::Value = serde_json::from_slice(&fs::read(path()).unwrap()).unwrap();
+        assert!(core["roster"]["members"][1].get("enabled").is_none());
+    }
+
+    #[test]
     fn legacy_single_assignment_migrates_without_changing_its_project_or_aliases() {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
@@ -6204,6 +7512,11 @@ mod tests {
         let key = gwt_core::paths::project_scope_hash(&root);
         let before = load().unwrap().unwrap();
         let mut legacy = serde_json::to_value(&before).unwrap();
+        // The old single-file format included superseded mirror bytes.
+        for source in legacy["sources"].as_object_mut().unwrap().values_mut() {
+            source["before_sha256"] = serde_json::json!(raw_hash(None));
+            source["floor_before_sha256"] = serde_json::json!(raw_hash(None));
+        }
         legacy["schema_version"] = serde_json::json!(2);
         legacy
             .as_object_mut()
@@ -6686,7 +7999,10 @@ mod tests {
             !IssueMonitorPrefsStamp::matches_current(before_active.as_ref(), &absent_path),
             "registry activation must stale an absent legacy snapshot"
         );
-        let durable_generation = status(None).unwrap().registry_revision;
+        let b_key = source_key(&b_path).unwrap();
+        let durable_generation = load().unwrap().unwrap().sources[&b_key]
+            .transaction_id
+            .clone();
         crate::try_mutate_issue_monitor_prefs(&b_path, |prefs| {
             prefs.merged_issues.push(77);
             prefs.pending_launch_deliveries.push(serde_json::from_value(serde_json::json!({
@@ -6709,9 +8025,10 @@ mod tests {
             after.agent_roster.as_ref().unwrap().revision,
             before.agent_roster.as_ref().unwrap().revision
         );
-        assert!(
-            status(None).unwrap().registry_revision > durable_generation,
-            "the durable commit generation still advances for exact replay and recovery CAS"
+        assert_ne!(
+            load().unwrap().unwrap().sources[&b_key].transaction_id,
+            durable_generation,
+            "the project commit generation still changes for exact replay and recovery CAS"
         );
         assert!(
             IssueMonitorPrefsStamp::matches_current(stamp.as_ref(), &a_path),
@@ -6946,6 +8263,7 @@ mod tests {
             reasoning_level: Some(TraitReasoningLevel::Max),
             speed: Some(TraitSpeed::Fast),
             personality: Some("  Verify before changing.  ".into()),
+            ..Default::default()
         };
         let saved = crate::agent_names::mutate_project_roster(
             &root,
@@ -7062,6 +8380,130 @@ mod tests {
         );
     }
 
+    // Issue #7635 AC-1..AC-4: the avatar is the agent's own attribute. An
+    // unset member stays as stored before avatars existed, a preset survives a
+    // reload and a tool change, and an unknown preset is refused.
+    #[test]
+    fn ledger_avatar_is_saved_on_the_member_and_kept_across_tool_changes() {
+        use crate::agent_names::{AgentAvatar, AgentAvatarKind};
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, _, _) = source();
+        ensure_active_for_project(&root).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let read = || {
+            crate::agent_names::mutate_project_roster(
+                &root,
+                &sessions,
+                AgentRosterAction::Read,
+                None,
+            )
+            .unwrap()
+        };
+        let added = ledger_add(&root, "Birch", false);
+        let birch = added.members[1].agent_member_id.clone();
+        assert!(
+            added.members.iter().all(|member| member.avatar.is_unset()),
+            "a member starts on the default avatar"
+        );
+        assert!(
+            !serde_json::to_string(&added).unwrap().contains("avatar"),
+            "an unset member is stored as it was before avatars existed"
+        );
+        let fox = AgentAvatar {
+            kind: AgentAvatarKind::Preset,
+            preset_id: Some("fox".into()),
+            image: None,
+        };
+        let saved = crate::agent_names::mutate_project_roster(
+            &root,
+            &sessions,
+            AgentRosterAction::SetAvatar {
+                member_id: birch.clone(),
+                avatar: fox.clone(),
+            },
+            Some(added.revision),
+        )
+        .unwrap();
+        assert!(saved.revision > added.revision);
+        let of = |roster: &AgentRoster| {
+            roster
+                .members
+                .iter()
+                .find(|member| member.agent_member_id == birch)
+                .unwrap()
+                .avatar
+                .clone()
+        };
+        assert_eq!(of(&saved), fox);
+        assert_eq!(of(&read()), fox, "the avatar survives a reload");
+
+        for refused in [
+            AgentAvatar {
+                kind: AgentAvatarKind::Preset,
+                preset_id: Some("unicorn".into()),
+                image: None,
+            },
+            AgentAvatar {
+                kind: AgentAvatarKind::Preset,
+                preset_id: None,
+                image: None,
+            },
+            AgentAvatar {
+                kind: AgentAvatarKind::Upload,
+                preset_id: None,
+                image: None,
+            },
+        ] {
+            let error = crate::agent_names::mutate_project_roster(
+                &root,
+                &sessions,
+                AgentRosterAction::SetAvatar {
+                    member_id: birch.clone(),
+                    avatar: refused,
+                },
+                Some(saved.revision),
+            )
+            .unwrap_err();
+            assert!(error.contains("avatar"), "{error}");
+        }
+        assert_eq!(of(&read()), fox, "a refused write changes nothing");
+
+        let core = SessionMemberSnapshot::load()
+            .unwrap()
+            .implementation_core(&birch)
+            .unwrap();
+        let tuned = set_member_tuning(&crate::agent_names::MemberTuning {
+            member_id: birch.clone(),
+            model: None,
+            reasoning: None,
+            expected_core_revision: core.1,
+            agent_id: Some("claude".into()),
+            runtime_target: None,
+            skip_permissions: None,
+        });
+        assert_eq!(tuned.error, None);
+        assert_eq!(of(&read()), fox, "a tool change leaves the avatar alone");
+
+        let cleared = crate::agent_names::mutate_project_roster(
+            &root,
+            &sessions,
+            AgentRosterAction::SetAvatar {
+                member_id: birch.clone(),
+                avatar: AgentAvatar::default(),
+            },
+            Some(read().revision),
+        )
+        .unwrap();
+        assert!(
+            of(&cleared).is_unset(),
+            "the default avatar can be restored"
+        );
+    }
+
     // Issue #7646 (A-26): deletion follows the live PM assignment and never
     // leaves a dangling candidate, assignment or saved core behind.
     #[test]
@@ -7159,6 +8601,33 @@ mod tests {
         )
         .unwrap_err();
         assert!(stale.contains("reload"), "{stale}");
+    }
+
+    // Issue #7646 AC-5 (items 44 and 100): eligibility is not an attribute;
+    // the user's designation alone decides the PM.
+    #[test]
+    fn ledger_designates_any_member_as_pm() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, _, _) = source();
+        ensure_active_for_project(&root).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let roster = ledger_add(&root, "Dogwood", false);
+        let dogwood = roster.members.last().unwrap().agent_member_id.clone();
+        let selected = crate::agent_names::mutate_project_roster(
+            &root,
+            &sessions,
+            AgentRosterAction::SelectPm {
+                member_id: dogwood.clone(),
+            },
+            Some(roster.revision),
+        )
+        .expect("any member can be designated as PM");
+        let member = selected.members.last().unwrap();
+        assert!(member.pm_project_key.is_some());
     }
 
     #[test]
@@ -7345,7 +8814,7 @@ mod tests {
             crate::try_mutate_issue_monitor_prefs(&project_path, |prefs| {
                 // Inject after acquisition so the first failure is the real commit rename.
                 fs::write(&marker, b"fail once")?;
-                failure = Some(ScopedEnvVar::set(
+                failure = Some(ScopedEnvOverride::set(
                     "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
                     &registry_path,
                 ));
@@ -7441,7 +8910,7 @@ mod tests {
         let fail_once = floor.with_extension("parent-sync-fail-once");
         fs::write(&fail_once, b"fail once").unwrap();
         let failure =
-            ScopedEnvVar::set("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE", &floor);
+            ScopedEnvOverride::set("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE", &floor);
         assert!(ensure_active_for_project(&root).is_err());
         drop(failure);
         let before = status(None).unwrap();
@@ -7495,7 +8964,7 @@ mod tests {
             b"fail once",
         )
         .unwrap();
-        let failure = ScopedEnvVar::set(
+        let failure = ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &b_floor,
         );
@@ -7641,7 +9110,7 @@ mod tests {
         let marker = fenced.with_extension("parent-sync-fail-once");
         fs::write(&marker, b"fail canonical sync once").unwrap();
         let failure =
-            ScopedEnvVar::set("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE", fenced);
+            ScopedEnvOverride::set("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE", fenced);
         assert!(ensure_active_for_project(&a_root).is_err());
         drop(failure);
         assert_eq!(status(None).unwrap().phase, RegistryPhase::Prepared);
@@ -7822,6 +9291,52 @@ mod tests {
         assert_eq!(resolve_member_id(&a_root, old_id).unwrap(), a_id);
         assert_eq!(resolve_member_id(&b_root, old_id).unwrap(), b_id);
         assert_eq!(fs::read(super::path()).unwrap(), committed);
+    }
+
+    #[test]
+    fn running_version_reads_a_migrated_monitor_generation_once() {
+        use std::{cell::Cell, rc::Rc};
+
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, path, _) = source();
+        ensure_active_for_project(&root).unwrap();
+        crate::machine_agent_settings::ensure_migrated().unwrap();
+        let expected = crate::load_issue_monitor_prefs(&path).unwrap();
+        let count = Rc::new(Cell::new(0));
+        let observed = Rc::clone(&count);
+        set_unlocked_read_observer_for_test(Some(Rc::new(move || {
+            observed.set(observed.get() + 1)
+        })));
+        let result = crate::issue_monitor::load_issue_monitor_prefs_for_running_version(&path);
+        set_unlocked_read_observer_for_test(None);
+        assert_eq!(result.unwrap(), expected);
+        assert_eq!(count.get(), 1);
+    }
+
+    #[test]
+    fn unchanged_project_read_reuses_proof_but_detects_changed_mirror_bytes() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, path, _) = source();
+        ensure_active_for_project(&root).unwrap();
+        let cache = Mutex::new(None);
+        let before = read_project_with_cache(&path, &cache).unwrap().unwrap();
+        take_registry_io_for_test();
+        assert_eq!(
+            read_project_with_cache(&path, &cache).unwrap(),
+            Some(before)
+        );
+        assert_eq!(take_registry_io_for_test().mirror_decodes, 0);
+
+        let floor = path.with_extension("committed.json");
+        let mut bytes = fs::read(&floor).unwrap();
+        bytes[0] = b'!';
+        fs::write(floor, bytes).unwrap();
+        assert!(read_project_with_cache(&path, &cache)
+            .unwrap_err()
+            .to_string()
+            .contains("floor conflict"));
     }
 
     #[test]
@@ -8109,14 +9624,54 @@ mod tests {
             .unwrap()
             .name = "Aoi Renamed".into();
         save(&registry).unwrap();
+        let designation = crate::first_run_setup::load_designation().unwrap().unwrap();
+        let snapshot = SessionMemberSnapshot::load().unwrap();
+        assert_eq!(
+            snapshot
+                .designated_pm(&designation)
+                .map(|member| member.name.as_str()),
+            Some("Aoi Renamed")
+        );
         let (root, worktree) = fresh_pm_project("designated-two");
         let second = reserve_new_pm_member(&root, &sessions, &worktree, "two").unwrap();
         assert_eq!(second.member.agent_member_id, member_id);
         assert_eq!(load().unwrap().unwrap().roster.unwrap().members.len(), 1);
     }
 
+    /// Issue #8086 AC-3: without a first-run designation, Home names the
+    /// ledger PM of an open project instead of leaving the PM unnamed.
+    #[test]
+    fn home_pm_falls_back_to_the_open_project_ledger_pm_without_a_designation() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        measured_machine_budget(4);
+        let (root, worktree) = fresh_pm_project("home-pm-fallback");
+        let reserved = reserve_new_pm_member(&root, &sessions, &worktree, "one").unwrap();
+        let key = gwt_core::paths::project_scope_hash(&root);
+        let unopened =
+            gwt_core::paths::project_scope_hash(&gwt_core::paths::gwt_home().join("closed"));
+        let snapshot = SessionMemberSnapshot::load().unwrap();
+
+        assert_eq!(
+            snapshot
+                .home_pm(None, &[unopened.clone(), key.clone()])
+                .map(|(name, _)| name),
+            Some(reserved.member.name.clone())
+        );
+        assert_eq!(snapshot.home_pm(None, &[unopened]), None);
+        let designated = snapshot.home_pm(
+            Some(crate::first_run_setup::PmDesignation {
+                member_id: None,
+                name: "Aoi".into(),
+            }),
+            &[key],
+        );
+        assert_eq!(designated.map(|(name, _)| name), Some("Aoi".to_owned()));
+    }
+
     /// Issue #7731: a designation that names nobody usable — the member left
-    /// the ledger or is resting — leaves the earlier behaviour in place.
+    /// the ledger — leaves the earlier behaviour in place.
     #[test]
     fn first_pm_reservation_ignores_a_designation_nobody_can_fill() {
         let home = tempfile::tempdir().unwrap();
@@ -8878,6 +10433,13 @@ mod tests {
         let a_key = source_key(&a_path).unwrap();
         let b_key = source_key(&b_path).unwrap();
         assert!(load().unwrap().unwrap().sources.contains_key(&b_key));
+        // Tests below exercise upgrades starting at the single-file format.
+        restore_schema3().unwrap();
+        for key in [&a_key, &b_key] {
+            clear_marker(&record_path(key)).unwrap();
+            clear_marker(&snapshots_path(key)).unwrap();
+        }
+        fs::remove_dir(records_dir()).unwrap();
         (a_path, a_key, b_path, b_key)
     }
 
@@ -9029,6 +10591,301 @@ mod tests {
         let sources = two_active_sources();
         assert!(migrate_to_split_storage().unwrap());
         sources
+    }
+
+    #[test]
+    fn project_read_refuses_a_pending_cutover_without_a_roster() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (_, prefs, _) = source();
+        assert!(read_project(&prefs).unwrap().is_none());
+        fs::create_dir_all(path().parent().unwrap()).unwrap();
+        fs::write(path().with_extension("migration.pending"), b"{}").unwrap();
+        assert!(read_project(&prefs).is_err());
+    }
+
+    #[test]
+    fn scoped_commit_preserves_an_unavailable_standalone_generation() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (prefs, ..) = two_split_sources();
+        migrate_to_project_records().unwrap();
+        let other = "1234567890abcdef";
+        let mut registry = load().unwrap().unwrap();
+        registry.pm_projects.entry(other.into()).or_default();
+        save(&registry).unwrap();
+        let record = record_path(other);
+        let before = fs::read(&record).unwrap();
+        fs::remove_file(&record).unwrap();
+        assert!(load().is_err());
+        // A lock-free reader may still hold a complete sample even after the
+        // named generation is no longer available on disk.
+        let core = fs::read_to_string(path()).unwrap();
+        let sampled = decode_registry(&core, Mirrors::Only(other), &|key| {
+            assert_eq!(key, other);
+            Ok(Some(String::from_utf8(before.clone()).unwrap()))
+        })
+        .unwrap();
+        assert!(sampled.pm_projects.contains_key(other));
+        assert!(read_project(&prefs).unwrap().is_some());
+        crate::try_mutate_issue_monitor_prefs(&prefs, |prefs| {
+            prefs.agent_roster.as_mut().unwrap().members[0].name = "Renamed Cedar".into();
+            Ok(())
+        })
+        .unwrap();
+        assert!(load().is_err());
+        fs::write(&record, before).unwrap();
+        assert!(load().unwrap().unwrap().pm_projects.contains_key(other));
+    }
+
+    #[test]
+    fn scoped_roster_edit_preserves_imported_pm_names_without_loading_their_records() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (prefs, ..) = two_split_sources();
+        migrate_to_project_records().unwrap();
+        let mut registry = load().unwrap().unwrap();
+        let members = &mut registry.roster.as_mut().unwrap().members;
+        let keys = ["1234567890abcdef", "abcdef0123456789"];
+        for key in keys {
+            let mut member = members[0].clone();
+            member.name = "Imported PM".into();
+            member.agent_member_id = uuid::Uuid::new_v4().to_string();
+            member.origin_session_id = Some(key.into());
+            member.pm_eligible = true;
+            let project = registry.pm_projects.entry(key.into()).or_default();
+            project.legacy_sessions.insert(
+                key.into(),
+                PmLegacyMemberProof {
+                    member_id: member.agent_member_id.clone(),
+                    session_identity_sha256: fingerprint(key),
+                    registration_identity_sha256: fingerprint(key),
+                    imported_at: member.created_at.clone(),
+                },
+            );
+            members.push(member);
+        }
+        commit_pm_identity(&mut registry).unwrap();
+        load().unwrap().unwrap();
+        for key in keys {
+            fs::remove_file(record_path(key)).unwrap();
+        }
+        crate::try_mutate_issue_monitor_prefs(&prefs, |prefs| {
+            prefs.agent_roster.as_mut().unwrap().members[0].name = "Renamed Cedar".into();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(first_member_name(&prefs), "Renamed Cedar");
+        assert!(load().is_err());
+    }
+
+    #[test]
+    fn a_pm_record_staged_before_the_roster_rename_is_not_yet_committed() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (_, key, ..) = two_split_sources();
+        migrate_to_project_records().unwrap();
+        let before = fs::read(path()).unwrap();
+        let mut registry = load().unwrap().unwrap();
+        assert!(!registry.pm_projects.contains_key(&key));
+        registry.pm_projects.entry(key.clone()).or_default();
+        commit_pm_identity(&mut registry).unwrap();
+        assert!(load().unwrap().unwrap().pm_projects.contains_key(&key));
+        fs::write(path(), before).unwrap();
+        assert!(!load().unwrap().unwrap().pm_projects.contains_key(&key));
+    }
+
+    #[test]
+    fn final_storage_only_fences_converted_projects_and_restores_absence() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let machine = gwt_core::paths::gwt_home().join("machine-state");
+        let old = machine.join("agent-registry.json");
+        let pm = record_path("0123456789abcdef").with_file_name("pm.json");
+        let later = record_path("abcdef0123456789");
+        fs::create_dir_all(pm.parent().unwrap()).unwrap();
+        fs::write(&pm, b"{}").unwrap();
+        assert!(migrate_to_final_storage().unwrap());
+        assert!(old.exists());
+        fs::create_dir_all(later.parent().unwrap()).unwrap();
+        fs::write(&later, b"{}").unwrap();
+        assert!(!migrate_to_final_storage().unwrap());
+        assert!(!later.with_file_name("pm.json").exists());
+        restore_schema5().unwrap();
+        assert!(!old.exists());
+        assert!(!later.exists());
+        assert_eq!(
+            fs::read(later.with_extension("pre-rollback.json")).unwrap(),
+            b"{}"
+        );
+        assert_eq!(fs::read(&pm).unwrap(), b"{}");
+        fs::remove_file(&pm).unwrap();
+        assert!(!migrate_to_final_storage().unwrap());
+        assert!(!old.exists() && !pm.exists());
+    }
+
+    #[test]
+    fn final_storage_moves_committed_generations_once_and_rolls_back() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (a, key, b, other) = two_split_sources();
+        migrate_to_project_records().unwrap();
+        let machine = gwt_core::paths::gwt_home().join("machine-state");
+        let old = machine.join("agent-registry.json");
+        let sources = machine.join("agent-registry-sources");
+        let original = fs::read(path()).unwrap();
+        let before = load().unwrap().unwrap();
+        fs::create_dir_all(&sources).unwrap();
+        fs::rename(path(), &old).unwrap();
+        for id in [&key, &other] {
+            fs::rename(record_path(id), sources.join(format!("{id}.json"))).unwrap();
+        }
+        let pm = a.with_file_name("pm.json");
+        let prefs = br#"{"settings":{"paused":true}}"#;
+        let foreign = b.with_file_name("pm.json");
+        fs::write(&foreign, br#"{"registration":{"session_id":"foreign","agent_id":"claude","worktree_path":"elsewhere","consecutive_crashes":0,"next_not_before":null}}"#).unwrap();
+        assert!(load().is_err(), "CLI must not create a second store");
+        assert!(migrate_to_final_storage().unwrap());
+        assert!(
+            pm.exists(),
+            "block old PM writers even without a prior file"
+        );
+        restore_schema5().unwrap();
+        assert!(!pm.exists());
+        fs::write(&pm, prefs).unwrap();
+        assert!(migrate_to_final_storage().unwrap());
+        assert!(reject_newer_schema(
+            serde_json::from_slice::<StorageSchema>(&fs::read(&old).unwrap())
+                .unwrap()
+                .schema_version
+        )
+        .is_err());
+        let other_state = record_path(&other);
+        assert_eq!(
+            crate::pm_registry::load_pm_prefs(&other_state)
+                .unwrap()
+                .start_block
+                .unwrap()
+                .kind,
+            crate::pm_registry::PmStartBlockKind::RegistrationReview
+        );
+        assert!(crate::pm_registry::load_pm_prefs(&other_state)
+            .unwrap()
+            .registration
+            .is_none());
+        assert_eq!(
+            crate::pm_registry::pending_pm_review(&other_state)
+                .unwrap()
+                .unwrap()
+                .session_id
+                .as_deref(),
+            Some("foreign")
+        );
+        let review = crate::pm_registry::pending_pm_review(&other_state)
+            .unwrap()
+            .unwrap();
+        crate::pm_registry::set_aside_pm_review(&other_state, &review).unwrap();
+        assert!(crate::pm_registry::pending_pm_review(&other_state)
+            .unwrap()
+            .is_none());
+        assert!(crate::pm_registry::load_pm_prefs(&other_state)
+            .unwrap()
+            .start_block
+            .is_none());
+        assert!(crate::pm_registry::set_aside_pm_review(&other_state, &review).is_err());
+        assert_eq!(path(), machine.join("roster.json"));
+        assert_eq!(record_path(&key), a.with_file_name("agents.json"));
+        assert_eq!(record_path(&other), b.with_file_name("agents.json"));
+        assert_eq!(load().unwrap().unwrap(), before);
+        // Simulate an interrupted migration just before publishing its marker.
+        fs::rename(
+            machine.join("roster.migration.json"),
+            machine.join("roster.migration.pending"),
+        )
+        .unwrap();
+        fs::write(record_path(&key), b"partial").unwrap();
+        assert!(migrate_to_final_storage().unwrap());
+        assert_eq!(load().unwrap().unwrap(), before);
+        assert!(!migrate_to_final_storage().unwrap());
+        let project = record_path(&key);
+        assert!(
+            crate::pm_registry::load_pm_prefs(&project)
+                .unwrap()
+                .settings
+                .paused
+        );
+        crate::try_mutate_issue_monitor_prefs(&a, |prefs| {
+            prefs.merged_issues.push(8576);
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            crate::pm_registry::load_pm_prefs(&project)
+                .unwrap()
+                .settings
+                .paused
+        );
+        crate::pm_registry::mutate_pm_prefs(&project, |prefs| prefs.settings.paused = false)
+            .unwrap();
+        assert_eq!(
+            crate::load_issue_monitor_prefs(&a).unwrap().merged_issues,
+            [8576]
+        );
+        let saved = pm.with_extension("schema5-backup.json");
+        fs::write(&saved, b"{}").unwrap();
+        assert!(restore_schema5().is_err());
+        fs::remove_file(&saved).unwrap();
+        assert!(restore_schema5().is_err());
+        assert_eq!(
+            crate::load_issue_monitor_prefs(&a).unwrap().merged_issues,
+            [8576]
+        );
+        fs::write(saved, prefs).unwrap();
+        restore_schema5().unwrap();
+        assert_eq!(fs::read(&old).unwrap(), original);
+        assert_eq!(fs::read(pm).unwrap(), prefs);
+        assert!(!path().exists() && !project.exists());
+        assert!(migrate_to_final_storage().unwrap());
+        assert_eq!(load().unwrap().unwrap(), before);
+    }
+
+    #[test]
+    fn final_storage_retries_standalone_conversion_with_legacy_history() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (_, key, _, other) = two_split_sources();
+        migrate_to_project_records().unwrap();
+        let old = path().with_file_name("agent-registry.json");
+        let sources = old.with_file_name("agent-registry-sources");
+        fs::create_dir_all(&sources).unwrap();
+        let mut core: Core = serde_json::from_slice(&fs::read(path()).unwrap()).unwrap();
+        let standalone = "1234567890abcdef";
+        core.pm_projects.entry(standalone.into()).or_default();
+        fs::write(&old, serde_json::to_vec(&core).unwrap()).unwrap();
+        fs::remove_file(path()).unwrap();
+        for id in [&key, &other] {
+            fs::rename(record_path(id), sources.join(format!("{id}.json"))).unwrap();
+        }
+        let observation = RawSnapshot {
+            sha256: raw_hash(None),
+            raw: None,
+        };
+        fs::write(
+            sources.join(format!("{key}.snapshots.json")),
+            serde_json::to_vec(&[&observation]).unwrap(),
+        )
+        .unwrap();
+        clear_marker(&snapshots_path(&key)).unwrap();
+        assert!(migrate_to_final_storage().unwrap());
+        fs::rename(
+            path().with_extension("migration.json"),
+            path().with_extension("migration.pending"),
+        )
+        .unwrap();
+        assert!(migrate_to_final_storage().unwrap());
+        let current = load().unwrap().unwrap();
+        assert!(current.pm_projects.contains_key(standalone));
+        assert_eq!(current.sources[&key].rosterless_snapshots, [observation]);
     }
 
     fn storage_schema() -> u32 {
@@ -9238,7 +11095,7 @@ mod tests {
         let core = fs::read(super::path()).unwrap();
         let record = fs::read(record_path(&a_key)).unwrap();
         let prefs = crate::load_issue_monitor_prefs(&a_path).unwrap();
-        let failure = ScopedEnvVar::set(
+        let failure = ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             super::path(),
         );
@@ -9258,7 +11115,7 @@ mod tests {
         // A crash after the atomic rename can leave schema 3 visible without
         // a successful directory sync. Retrying must confirm it before ACK.
         fs::write(unconfirmed_path(), b"").unwrap();
-        let failure = ScopedEnvVar::set(
+        let failure = ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             super::path(),
         );
@@ -9385,6 +11242,209 @@ mod tests {
             "a record left by the interrupted attempt never replaces a later commit"
         );
         assert!(load().is_ok());
+    }
+
+    #[test]
+    fn project_records_commit_a_reservation_without_the_shared_core() {
+        // Issue #8551 AC-1: a project's Agent assignments live in its own
+        // record, so reserving one writes that record only and never makes
+        // another project's launch see a changed registry.
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (a_path, a_key, b_path, _) = two_split_sources();
+        assert!(migrate_to_project_records().unwrap());
+        assert_eq!(storage_schema(), 5);
+        assert!(!migrate_to_project_records().unwrap(), "the move runs once");
+        let root = gwt_core::paths::gwt_home().join("repo");
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let core = fs::read(super::path()).unwrap();
+        let a_revision = active_settings_revision(&a_path).unwrap();
+        let b_revision = active_settings_revision(&b_path).unwrap();
+
+        take_registry_io_for_test();
+        let member = crate::agent_names::reserve_project_member(
+            &root,
+            &sessions,
+            "record-only",
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let io = take_registry_io_for_test();
+        assert_eq!(io.registry_writes, 0, "{io:?}");
+        assert_eq!(io.record_writes, std::slice::from_ref(&a_key));
+        assert_eq!(fs::read(super::path()).unwrap(), core);
+        assert_ne!(active_settings_revision(&a_path).unwrap(), a_revision);
+        assert_eq!(active_settings_revision(&b_path).unwrap(), b_revision);
+
+        let reserved = crate::agent_names::read_project_roster(&root, &sessions)
+            .unwrap()
+            .members
+            .into_iter()
+            .find(|candidate| candidate.agent_member_id == member.agent_member_id)
+            .unwrap();
+        assert_eq!(
+            reserved.assignment.unwrap().reservation_id,
+            "record-only",
+            "the record is read back as the project's assignment"
+        );
+        assert_eq!(
+            SessionMemberSnapshot::load()
+                .unwrap()
+                .assignments_for_member(&member.agent_member_id)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn project_records_keep_thirteen_projects_inside_the_issues_deadline() {
+        // Issue #8551 AC-1: thirteen projects reserving Agents and committing
+        // Issues settings at once. Each project's Agent state goes to its own
+        // record, so no commit writes or fsyncs the shared core, and every
+        // commit lands inside its operation deadline.
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, ..) = source();
+        let mut roots = vec![root.clone()];
+        for index in 1..13 {
+            let other = gwt_core::paths::gwt_home().join(format!("project-{index}"));
+            fs::create_dir_all(&other).unwrap();
+            let path = crate::issue_monitor_prefs_path_for_repo_path(&other);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                &path,
+                serde_json::to_vec(&IssueMonitorPrefs::default()).unwrap(),
+            )
+            .unwrap();
+            roots.push(other);
+        }
+        ensure_active_for_project(&root).unwrap();
+        assert_eq!(storage_schema(), 5);
+        let core = fs::read(super::path()).unwrap();
+        let home_path = home.path().to_path_buf();
+
+        let outcomes: Vec<io::Result<()>> = std::thread::scope(|scope| {
+            let workers: Vec<_> = roots
+                .iter()
+                .enumerate()
+                .map(|(index, root)| {
+                    let home_path = &home_path;
+                    scope.spawn(move || {
+                        let _home = ScopedGwtHome::set(home_path);
+                        // test-hygiene: allow-wall-clock-deadline The deadline is the acceptance boundary under test; it is far above one commit, so only a commit that queues behind the other projects' writes can miss it.
+                        let _deadline =
+                            gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+                                gwt_core::operation_deadline::now()
+                                    + std::time::Duration::from_secs(30),
+                            );
+                        let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+                        crate::agent_names::reserve_project_member(
+                            root,
+                            &gwt_core::paths::gwt_sessions_dir(),
+                            &format!("load-{index}"),
+                            None,
+                            None,
+                            None,
+                            None,
+                        )
+                        .map_err(io::Error::other)?;
+                        for round in 0..5 {
+                            crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+                                prefs.merged_issues.push(round);
+                                Ok(())
+                            })?;
+                        }
+                        Ok(())
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect()
+        });
+        for (root, outcome) in roots.iter().zip(outcomes) {
+            if let Err(error) = outcome {
+                panic!(
+                    "{}: deadline expired={} {error}",
+                    root.display(),
+                    gwt_core::operation_deadline::is_deadline_expired(&error)
+                );
+            }
+        }
+        assert!(
+            fs::read(super::path()).unwrap() == core,
+            "no project's commit rewrote the shared core"
+        );
+        for root in &roots {
+            let roster =
+                crate::agent_names::read_project_roster(root, &gwt_core::paths::gwt_sessions_dir())
+                    .unwrap();
+            assert_eq!(
+                roster
+                    .members
+                    .iter()
+                    .filter(|member| member.assignment.is_some())
+                    .count(),
+                1,
+                "{}",
+                root.display()
+            );
+        }
+    }
+
+    #[test]
+    fn project_records_roll_back_to_the_shared_core_for_older_gwt() {
+        // Issue #8551 AC-3 / AC-4: an older gwt cannot read the moved
+        // registry; rolling back puts every assignment back in the core.
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (a_path, a_key, _, _) = two_split_sources();
+        let root = gwt_core::paths::gwt_home().join("repo");
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        assert!(migrate_to_project_records().unwrap());
+        let member = crate::agent_names::reserve_project_member(
+            &root, &sessions, "kept", None, None, None, None,
+        )
+        .unwrap();
+        let moved: serde_json::Value =
+            serde_json::from_slice(&fs::read(super::path()).unwrap()).unwrap();
+        assert!(
+            moved["project_assignments"].get(&a_key).is_none(),
+            "the moved core holds no enrolled project's assignment"
+        );
+
+        restore_schema4().unwrap();
+        assert_eq!(storage_schema(), 4);
+        let core: serde_json::Value =
+            serde_json::from_slice(&fs::read(super::path()).unwrap()).unwrap();
+        assert_eq!(
+            core["project_assignments"][&a_key][&member.agent_member_id]["reservation_id"],
+            "kept"
+        );
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(record_path(&a_key)).unwrap()).unwrap();
+        assert_eq!(record["schema_version"], 1);
+        assert!(record["pending"].is_null());
+        assert!(record["record"].get("agents").is_none());
+        assert!(crate::load_issue_monitor_prefs(&a_path).is_ok());
+        assert!(
+            migrate_to_project_records().unwrap(),
+            "the next start moves it again"
+        );
     }
 
     #[test]
@@ -9540,7 +11600,7 @@ mod tests {
         let mut failure = None;
         assert!(crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
             fs::write(&marker, b"fail once")?;
-            failure = Some(ScopedEnvVar::set(
+            failure = Some(ScopedEnvOverride::set(
                 "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
                 &registry_path,
             ));
@@ -9919,7 +11979,7 @@ mod tests {
         let mirror_before = fs::read(&a_path).unwrap();
         fs::write(record.with_extension("parent-sync-fail-once"), b"").unwrap();
         {
-            let _fail = ScopedEnvVar::set(
+            let _fail = ScopedEnvOverride::set(
                 "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
                 &record,
             );
@@ -9974,7 +12034,18 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let (a_path, ..) = two_split_sources();
         let marker = record_unconfirmed_path(&source_key(&a_path).unwrap());
+        assert_eq!(marker, a_path.with_file_name("agents.unconfirmed"));
         fs::write(&marker, b"").unwrap();
+        let record = record_path(&source_key(&a_path).unwrap());
+        fs::write(record.with_extension("parent-sync-fail-once"), b"").unwrap();
+        {
+            let _fail = ScopedEnvOverride::set(
+                "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
+                &record,
+            );
+            assert!(crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).is_err());
+            assert!(marker.exists());
+        }
         take_registry_io_for_test();
         crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).unwrap();
         assert_eq!(take_registry_io_for_test().durability_confirmations, 1);
@@ -9986,6 +12057,84 @@ mod tests {
         .unwrap();
         assert_eq!(take_registry_io_for_test().durability_confirmations, 0);
         assert!(!marker.exists());
+    }
+
+    /// Issue #8551 AC-3: a registry written by a newer gwt stops this build
+    /// with a message that asks for an update, and is never overwritten.
+    #[test]
+    fn a_newer_registry_schema_asks_for_an_update_and_is_left_untouched() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (a_path, ..) = two_split_sources();
+        let mut core: serde_json::Value =
+            serde_json::from_slice(&fs::read(super::path()).unwrap()).unwrap();
+        core["schema_version"] = serde_json::json!(PROJECT_RECORDS_SCHEMA_VERSION + 1);
+        core["field_from_a_newer_gwt"] = serde_json::json!(true);
+        let newer = serde_json::to_vec(&core).unwrap();
+        fs::write(super::path(), &newer).unwrap();
+
+        let error = load().unwrap_err().to_string();
+        assert!(error.contains("Update gwt"), "{error}");
+        let error = crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+            prefs.merged_issues.push(1);
+            Ok(())
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("Update gwt"), "{error}");
+        assert_eq!(fs::read(super::path()).unwrap(), newer);
+    }
+
+    /// Issue #8551 AC-2: reading PM status takes neither a lock nor an fsync,
+    /// so client reconnects and PM screen refreshes never queue behind writers.
+    #[test]
+    fn pm_status_read_takes_no_lock_and_no_fsync() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        two_split_sources();
+        let root = home.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        let pm_path = crate::pm_registry::pm_prefs_path_for_repo_path(&root);
+
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder_home = home.path().to_path_buf();
+        let holder_pm = pm_path.clone();
+        let holder = std::thread::spawn(move || {
+            let _home = ScopedGwtHome::set(&holder_home);
+            crate::pm_registry::with_pm_prefs_snapshot(&holder_pm, |_| {
+                let _registry = lock()?;
+                held_tx.send(()).unwrap();
+                release_rx.recv().ok();
+                Ok(())
+            })
+            .unwrap();
+        });
+        held_rx.recv().unwrap();
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let reader_home = home.path().to_path_buf();
+        std::thread::spawn(move || {
+            let _home = ScopedGwtHome::set(&reader_home);
+            take_registry_io_for_test();
+            let read = pm_profile_status_snapshot(&root).map(|_| ());
+            done_tx
+                .send((read, take_registry_io_for_test().durability_confirmations))
+                .ok();
+        });
+        // test-hygiene: allow-wall-clock-deadline The held locks are proven by the holder's channel; a read that waits for them never returns, so the timeout only turns that hang into a failure.
+        let outcome = done_rx.recv_timeout(std::time::Duration::from_secs(20));
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        let (read, confirmations) = outcome.expect("PM status read waited for a writer's locks");
+        read.unwrap();
+        assert_eq!(confirmations, 0);
     }
 
     /// One saving writer per project, all started together, as the daemons of
@@ -10098,8 +12247,50 @@ mod tests {
         );
     }
 
+    /// Issue #8121: a record is read far more often than it is rewritten, so
+    /// the bytes a read already proved are not decoded again.
+    #[test]
+    fn an_unchanged_registry_generation_is_decoded_once() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (a_path, a_key, _, b_key) = two_split_sources();
+        let first = load().unwrap().unwrap();
+        take_registry_io_for_test();
+
+        let second = load().unwrap().unwrap();
+        let io = take_registry_io_for_test();
+        assert_eq!(io.mirror_decodes, 0, "{io:?}");
+        assert_eq!(io.validated_payloads.len(), 2, "{io:?}");
+        assert!(io.validated_payloads.contains(&b_key), "{io:?}");
+        assert_eq!(
+            second.sources[&a_key].after_json,
+            first.sources[&a_key].after_json
+        );
+
+        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+            prefs.merged_issues.push(8121);
+            Ok(())
+        })
+        .unwrap();
+        let third = load().unwrap().unwrap();
+        assert_ne!(
+            third.sources[&a_key].after_json,
+            first.sources[&a_key].after_json
+        );
+        assert_eq!(
+            decode(Some(&third.sources[&a_key].after_json))
+                .unwrap()
+                .merged_issues,
+            vec![8121]
+        );
+    }
+
     /// Issue #7550: what a transaction costs grows with its project's record,
-    /// so each committed generation is decoded once and the new one proven once.
+    /// so the new generation is proven once and each committed generation is
+    /// decoded once, by the first read of its bytes (Issue #8121).
     #[test]
     fn a_prefs_transaction_decodes_each_mirror_generation_once() {
         let _lock = crate::env_test_lock()
@@ -10115,13 +12306,13 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(take_registry_io_for_test().mirror_decodes, 2);
+        assert_eq!(take_registry_io_for_test().mirror_decodes, 1);
 
         crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).unwrap();
         assert_eq!(take_registry_io_for_test().mirror_decodes, 1);
 
         let saved = crate::load_issue_monitor_prefs(&a_path).unwrap();
-        assert_eq!(take_registry_io_for_test().mirror_decodes, 1);
+        assert_eq!(take_registry_io_for_test().mirror_decodes, 0);
         assert_eq!(saved.merged_issues, vec![7550]);
     }
 

@@ -153,7 +153,6 @@ fn automatic_restore_preserves_names_even_when_saved_initials_collide() {
     }
 
     let before = gwt::agent_names::read_project_roster(&repo, &runtime.sessions_dir).unwrap();
-    assert_eq!(before.enabled_count(), 1);
     assert_eq!(before.members.len(), 2);
     // Physical resume capacity is independent of the registered roster size.
     gwt::machine_agent_settings::set(
@@ -187,14 +186,17 @@ fn automatic_restore_preserves_names_even_when_saved_initials_collide() {
     assert!(runtime.restore_launch_windows.is_empty());
     let roster = gwt::agent_names::read_project_roster(&repo, &runtime.sessions_dir).unwrap();
     assert_eq!(
-        roster.enabled_count(),
-        1,
-        "restore does not enlarge the configured capacity"
-    );
-    assert_eq!(
-        roster.members.len(),
-        2,
-        "the excess restored member is retained"
+        roster
+            .members
+            .iter()
+            .map(|member| &member.agent_member_id)
+            .collect::<Vec<_>>(),
+        before
+            .members
+            .iter()
+            .map(|member| &member.agent_member_id)
+            .collect::<Vec<_>>(),
+        "restoring Sessions preserves the registered roster"
     );
     for window_id in runtime.runtimes.keys().cloned().collect::<Vec<_>>() {
         close_test_owner_runtime(&mut runtime, &window_id);
@@ -562,6 +564,84 @@ fn automatic_restore_discards_session_no_longer_marked_for_restore_quietly() {
     tab.workspace =
         WindowRegistry::from_persisted(load_workspace_state(&workspace_state_path(&repo)).unwrap());
     let mut restarted = sample_runtime(temp.path(), vec![tab], Some("tab-unmarked"));
+    restarted.sessions_dir = runtime.sessions_dir.clone();
+    restarted.queue_startup_auto_resume_sessions(&HashSet::new());
+    assert!(
+        restarted.pending_startup_auto_resume_sessions.is_empty(),
+        "no second attempt"
+    );
+}
+
+/// Issue #7630 AC-5: a Session that Issues launched autonomously but whose
+/// window no Monitor row binds any more has nobody to look after it. The
+/// restore used to bring it back unlinked; it now stays a stopped placeholder
+/// (a reversible Monitor hold) and the source is not retried on the next
+/// startup.
+#[test]
+fn automatic_restore_skips_an_autonomous_session_without_a_monitor_row() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let tab = restore_fixture_tab(
+        "tab-rowless",
+        &repo,
+        &[("agent-rowless".into(), "session-rowless".into())],
+    );
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-rowless"));
+    runtime.sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    save_restore_fixture_session(
+        &runtime.sessions_dir,
+        "session-rowless",
+        &repo,
+        Some("native-rowless"),
+        Some(7630),
+    );
+    let path = runtime.sessions_dir.join("session-rowless.toml");
+    let mut source = gwt_agent::Session::load(&path).unwrap();
+    source.status = gwt_agent::AgentStatus::Interrupted;
+    source.launch_route = gwt_agent::LaunchRoute::Autonomous;
+    source.save(&runtime.sessions_dir).unwrap();
+    gwt::save_issue_monitor_prefs(
+        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
+        &gwt::IssueMonitorPrefs {
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    save_workspace_state(
+        &workspace_state_path(&repo),
+        runtime.tabs[0].workspace.persisted(),
+    )
+    .unwrap();
+    let owner = owner_fixture_block_on(production_owner_fixture(&repo));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+    drain_startup_auto_resume(&mut runtime);
+    drain_queued_blocking_tasks(&tasks);
+    let completion = take_remote_owner_launch_completion(match &runtime.proxy {
+        AppEventProxy::Stub(events) => events,
+        _ => panic!("recorded restore completion"),
+    });
+    assert_eq!(
+        completion
+            .restore_refusal
+            .as_ref()
+            .map(|refusal| refusal.code.as_str()),
+        Some("no_monitor_row")
+    );
+    let _ = runtime.handle_remote_owner_launch_complete(completion);
+    assert!(runtime.runtimes.is_empty());
+    assert_eq!(runtime.tabs[0].workspace.persisted().windows.len(), 1);
+    owner_fixture_block_on(owner.shutdown());
+
+    let mut tab = restore_fixture_tab("tab-rowless", &repo, &[]);
+    tab.workspace =
+        WindowRegistry::from_persisted(load_workspace_state(&workspace_state_path(&repo)).unwrap());
+    let mut restarted = sample_runtime(temp.path(), vec![tab], Some("tab-rowless"));
     restarted.sessions_dir = runtime.sessions_dir.clone();
     restarted.queue_startup_auto_resume_sessions(&HashSet::new());
     assert!(
@@ -1874,6 +1954,170 @@ fn user_started_launch_failure_before_pty_keeps_the_error_window() {
     pane_control_tests::control_close(&owner, &caller);
 }
 
+#[test]
+fn automatic_review_restore_preserves_the_source_while_auto_capacity_is_full() {
+    use gwt::project_runtime::{events::OwnerCommand, test_support::OwnerLaunchStage};
+
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let project = temp.path().join("repo");
+    pane_control_tests::control_init_repo(&project);
+    let runner = pane_control_tests::control_custom_agent();
+    persist_owner_fixture_agent(runner.command, runner.default_args);
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    let mut source = gwt_agent::Session::new(
+        &project,
+        "main",
+        gwt_agent::AgentId::Custom("fixture".into()),
+    );
+    source.agent_name = Some("Review Fixture".into());
+    source.project_state_root = Some(project.clone());
+    source.agent_session_id = Some("fixture-review-conversation".into());
+    source.linked_issue_number = Some(42);
+    source.launch_route = gwt_agent::LaunchRoute::Autonomous;
+    source.review_dispatch = true;
+    source.restore_window_on_startup = true;
+    source.update_status(gwt_agent::AgentStatus::Stopped);
+    source.save(&sessions).unwrap();
+    let tab = restore_fixture_tab("tab-1", &project, &[("review".into(), source.id.clone())]);
+    save_workspace_state(&workspace_state_path(&project), tab.workspace.persisted()).unwrap();
+    gwt::mutate_issue_monitor_prefs(
+        &gwt::issue_monitor_prefs_path_for_repo_path(&project),
+        |prefs| {
+            prefs.autonomous_mode = true;
+        },
+    )
+    .unwrap();
+    gwt::machine_agent_settings::set(
+        None,
+        gwt::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+        "2026-12-08T00:00:00Z",
+    )
+    .unwrap();
+    let capacity_path = gwt_core::paths::gwt_home().join("machine-state/agent-capacity.json");
+    fs::create_dir_all(capacity_path.parent().unwrap()).unwrap();
+    let set_budget = |limit| {
+        let now = gwt_core::timestamp::UtcTimestamp::now().timestamp();
+        fs::write(
+            &capacity_path,
+            serde_json::json!({
+                "observed_at": now,
+                "expires_at": now + 120,
+                "machine_budget": limit
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let owner = owner_fixture_block_on(production_owner_fixture(&project));
+    let id = owner.pane_id("review");
+    let restore_command =
+        |operation_id: &str, source: &gwt_agent::Session| OwnerCommand::RestoreSavedSession {
+            id: id.clone(),
+            operation_id: operation_id.into(),
+            source_session_id: source.id.clone(),
+            expected_source: Box::new(source.clone()),
+            origin: gwt_agent::SessionLaunchOrigin::AutomaticRestore,
+            cols: 80,
+            rows: 24,
+        };
+    let restore = |operation_id, source| {
+        owner_fixture_block_on(owner.command(restore_command(operation_id, source))).unwrap()
+    };
+    set_budget(0);
+    let held = restore("review-restore-full", &source);
+    assert_eq!(
+        held["restore_refusal"]["code"], "auto_capacity_hold",
+        "{held}"
+    );
+    assert_eq!(held["restore_refusal"]["retryable"], true);
+    assert_eq!(held["restore_refusal"]["remove_placeholder"], false);
+    let inventory = owner_fixture_block_on(owner.command(OwnerCommand::ListPanes)).unwrap();
+    assert!(inventory["panes"].as_array().unwrap().is_empty());
+    let rows = inventory["canonical_rows"]["windows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["session_id"], source.id);
+    assert_eq!(rows[0]["status"], "stopped");
+    let saved = gwt_agent::Session::load(&sessions.join(format!("{}.toml", source.id))).unwrap();
+    assert!(saved.restore_window_on_startup);
+    assert_eq!(
+        saved.exact_resume_session_id(),
+        source.exact_resume_session_id()
+    );
+    assert!(gwt_agent::session_ledger::load_sessions(&sessions)
+        .unwrap()
+        .into_iter()
+        .filter(|session| session.id != source.id)
+        .all(|session| !session.restore_window_on_startup
+            && !gwt_agent::runtime_state_path(&sessions, &session.id).exists()));
+
+    let (path, reconciliation) = owner_fixture_block_on(async {
+        let checkpoint = owner
+            .pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall)
+            .await
+            .unwrap();
+        let client = owner.client();
+        let request = restore_command("review-restore-reconciliation", &saved);
+        let launch = tokio::spawn(async move { client.command(request).await });
+        // test-hygiene: allow-wall-clock-deadline Hang guard for the real owner materialization checkpoint.
+        let candidate = tokio::time::timeout(Duration::from_secs(30), checkpoint.wait())
+            .await
+            .unwrap();
+        let path =
+            gwt_agent::runtime_state_path(&sessions, candidate.session_id.as_deref().unwrap());
+        gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Stopped)
+            .save(&path)
+            .unwrap();
+        checkpoint.release();
+        (path, launch.await.unwrap().unwrap())
+    });
+    assert_eq!(
+        reconciliation["restore_refusal"]["code"], "auto_capacity_reconciliation_required",
+        "{reconciliation}"
+    );
+    assert_eq!(reconciliation["restore_refusal"]["retryable"], true);
+    assert_eq!(
+        reconciliation["restore_refusal"]["remove_placeholder"],
+        false
+    );
+    let inventory = owner_fixture_block_on(owner.command(OwnerCommand::ListPanes)).unwrap();
+    assert!(inventory["panes"].as_array().unwrap().is_empty());
+    assert_eq!(
+        inventory["canonical_rows"]["windows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let retained = gwt_agent::Session::load(&sessions.join(format!("{}.toml", source.id))).unwrap();
+    assert_eq!(
+        serde_json::to_value(&retained).unwrap(),
+        serde_json::to_value(&saved).unwrap()
+    );
+    fs::remove_file(path).expect("reconcile the injected fixture runtime");
+
+    set_budget(1);
+    let receipt = restore("review-restore-after-release", &saved);
+    let restored = owner_fixture_block_on(
+        owner.probe(
+            &id,
+            receipt["incarnation"]
+                .as_u64()
+                .expect("restored review pane"),
+        ),
+    )
+    .unwrap();
+    let session = restored.session.unwrap();
+    assert!(session.review_dispatch);
+    assert_eq!(session.linked_issue_number, Some(42));
+    assert!(session.execution_binding.is_none());
+    assert!(restored.pty.try_wait().unwrap().is_none());
+    owner_fixture_block_on(owner.shutdown());
+}
+
 /// Issue #4143 AC-6: failed restores do not breed. Two consecutive generations
 /// of the same failure leave the same canvas, so the next startup has nothing
 /// extra to restore.
@@ -1960,8 +2204,7 @@ fn restore_admits_only_resumable_open_work_windows_at_history_scale() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let worktree = temp.path().join("worktrees").join("restore-scale");
@@ -2128,9 +2371,8 @@ fn restore_launch_failure_before_pty_leaves_no_error_window_across_generations()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     // Restore remains eligible only while this checkout has unlanded work.
@@ -2338,4 +2580,64 @@ fn startup_auto_resume_drain_evaluates_admission_off_the_gui_thread() {
         current.sessions[0].1,
         "the next worker sees the accepted view"
     );
+}
+
+#[test]
+fn startup_auto_resume_waits_for_pm_then_rechecks_decided_work_at_deadline() {
+    use super::super::startup::StartupAutoResumeAdmissionPrepared;
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let tab = restore_fixture_tab("tab-1", &repo, &[("agent".into(), "saved".into())]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let worktree = temp.path().join("restored-worktree");
+    save_restore_fixture_session(
+        &runtime.sessions_dir,
+        "saved",
+        &worktree,
+        Some("native"),
+        None,
+    );
+    runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+    let mut saved = runtime.pending_startup_auto_resume_sessions.pop().unwrap();
+    saved.session.linked_issue_number = Some(42);
+    saved.session.launch_route = gwt_agent::LaunchRoute::Autonomous;
+    runtime.pending_startup_pm_tabs.push("tab-1".into());
+    runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+    runtime.startup_auto_resume_admission_prepared_events(StartupAutoResumeAdmissionPrepared {
+        sessions: vec![(saved.clone(), true)],
+    });
+    assert_eq!(runtime.pending_startup_auto_resume_sessions.len(), 1);
+    assert!(runtime.pending_auto_resume_sources.is_empty());
+    let deadline = runtime
+        .project_state_for_tab("tab-1")
+        .unwrap()
+        .startup_pm_wait_until
+        .unwrap();
+    runtime.retry_startup_pm_waits(deadline - std::time::Duration::from_secs(1));
+    assert!(runtime.startup_admission_session_ids.is_empty());
+    runtime.retry_startup_pm_waits(deadline);
+    assert!(
+        !runtime.startup_admission_session_ids.is_empty(),
+        "recheck policy before resuming"
+    );
+    assert!(runtime.pending_startup_auto_resume_sessions.is_empty());
+    assert_eq!(
+        runtime.restoring_session_ids(),
+        HashSet::from([saved.session.id.clone()]),
+        "scan reaping must protect the source while the admission worker owns it"
+    );
+
+    // The project view closed while we waited. A refused admission keeps the
+    // source queued, so a new delivery must still wait for this Issue.
+    runtime.startup_auto_resume_admission_prepared_events(StartupAutoResumeAdmissionPrepared {
+        sessions: vec![(saved, false)],
+    });
+    assert_eq!(runtime.pending_startup_auto_resume_sessions.len(), 1);
+    assert!(runtime
+        .project_state_for_tab("tab-1")
+        .unwrap()
+        .startup_pm_wait_issues
+        .contains(&42));
 }

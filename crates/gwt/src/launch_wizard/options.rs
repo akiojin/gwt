@@ -312,8 +312,24 @@ pub(super) fn reasoning_options_for_agent_model(
             options
         }
         "claude" if model == "sonnet" => CLAUDE_SONNET_REASONING_OPTIONS.to_vec(),
+        "agy" => antigravity_reasoning_options_for_model(model),
         _ => Vec::new(),
     }
+}
+
+// Issue #7778: the steps an Antigravity model's `agy models` labels carry.
+fn antigravity_reasoning_options_for_model(model: &str) -> Vec<ReasoningDisplayOption> {
+    let Some(row) = gwt_agent::antigravity_model(model) else {
+        return Vec::new();
+    };
+    CODEX_REASONING_LADDER
+        .iter()
+        .filter(|option| row.efforts.contains(&option.stored_value))
+        .map(|option| ReasoningDisplayOption {
+            is_default: row.default_effort == Some(option.stored_value),
+            ..*option
+        })
+        .collect()
 }
 
 /// Project missing saved tuning through the same defaults as a fresh wizard.
@@ -795,6 +811,16 @@ pub(super) fn model_display_options(agent_id: &str) -> Vec<ModelDisplayOption> {
                 description: row.description.clone(),
             })
             .collect(),
+        // Issue #7778: `agy --model` takes the `agy models` label; the
+        // reasoning suffix is chosen on the reasoning step.
+        "agy" => gwt_agent::ANTIGRAVITY_MODELS
+            .iter()
+            .map(|model| ModelDisplayOption {
+                label: model.label.to_string(),
+                stored_value: model.label.to_string(),
+                description: model.description.to_string(),
+            })
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -1157,7 +1183,7 @@ pub(super) fn agent_description(agent: &AgentOption) -> String {
 }
 
 fn load_global_custom_agents() -> Vec<gwt_agent::CustomCodingAgent> {
-    if std::env::var_os(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV).is_some() {
+    if gwt_core::env::var_os(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV).is_some() {
         return Vec::new();
     }
 
@@ -1216,11 +1242,16 @@ pub fn load_agent_options() -> Vec<AgentOption> {
 fn detect_wizard_agents(
     environment: Option<&(std::collections::HashMap<String, String>, Vec<String>)>,
 ) -> Vec<gwt_agent::DetectedAgent> {
+    // Each probe thread resolves commands like its caller, so it installs the
+    // caller's environment overrides (SPEC #4072; none in production).
+    let env_overrides = gwt_core::env::overrides();
+    let env_overrides = &env_overrides;
     std::thread::scope(|scope| {
         let probes: Vec<_> = gwt_agent::builtin_agent_descriptors()
             .iter()
             .map(|descriptor| {
                 scope.spawn(move || {
+                    let _env_overrides = env_overrides.install();
                     if matches!(
                         descriptor.id,
                         gwt_agent::AgentId::ClaudeCode | gwt_agent::AgentId::Codex
@@ -1346,6 +1377,15 @@ mod tests {
         assert_eq!(
             reasoning("grok", None, Level::Standard).as_deref(),
             Some("medium")
+        );
+        // Issue #7778: Antigravity's label steps follow the same rounding.
+        assert_eq!(
+            reasoning("agy", Some("Gemini 3.1 Pro"), Level::Standard).as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            reasoning("agy", Some("Gemini 3.5 Flash"), Level::Max).as_deref(),
+            Some("high")
         );
         for (agent, model) in [("claude", Some("haiku")), ("opencode", None)] {
             assert_eq!(
@@ -1505,18 +1545,13 @@ mod tests {
         std::os::unix::fs::symlink(&git, dir.path().join("git")).expect("link git");
         let sh = which::which("sh").expect("sh on the test runner");
         std::os::unix::fs::symlink(&sh, dir.path().join("sh")).expect("link sh");
-        let _path = gwt_core::test_support::ScopedEnvVar::set("PATH", dir.path());
-        assert!(
-            which::which("sh").is_ok(),
-            "scoped PATH must retain sh for parallel runner probes"
-        );
-        let _no_custom = gwt_core::test_support::ScopedEnvVar::set(
+        let _path = gwt_core::test_support::ScopedEnvOverride::set("PATH", dir.path());
+        let _no_custom = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV,
             "1",
         );
 
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", dir.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", dir.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir.path());
         let mut settings = gwt_config::Settings::default();
         settings.profiles.normalize_active_profile();
         settings.profiles.profiles[0]
@@ -1978,6 +2013,7 @@ mod tests {
             current_model_options("codex"),
             vec![
                 "gpt-6.1-sol",
+                "gpt-6.3-astra",
                 "gpt-6-astra",
                 "gpt-6.1-terra",
                 "gpt-6-sol",
@@ -1989,15 +2025,23 @@ mod tests {
         );
         assert!(current_model_options("gemini").is_empty());
         assert!(model_display_options("gemini").is_empty());
-        assert!(current_model_options("agy").is_empty());
-        assert!(model_display_options("agy").is_empty());
+        // Issue #7778: Antigravity offers `agy models` labels, never slugs.
+        let agy = current_model_options("agy");
+        assert!(agy.contains(&"Gemini 3.1 Pro".to_string()));
+        assert!(agy.iter().all(|model| model.contains(' ')));
+        let pro: Vec<_> = reasoning_options_for_agent_model("agy", "Gemini 3.1 Pro", false)
+            .iter()
+            .map(|option| (option.stored_value, option.is_default))
+            .collect();
+        assert_eq!(pro, vec![("low", false), ("high", true)]);
+        assert!(reasoning_options_for_agent_model("agy", "Claude Opus 4.6", false).is_empty());
         assert!(current_model_options("custom").is_empty());
         assert!(model_display_options("custom").is_empty());
         assert!(!model_display_options("codex").is_empty());
     }
 
     // Issue #6933 AC-1/2: without a usable Codex cache the picker shows the
-    // bundled snapshot (2026-11-09 codex-cli 0.167.0 `list` rows) with
+    // bundled snapshot with
     // Codex's display names.
     #[test]
     fn codex_model_catalog_matches_bundled_snapshot() {
@@ -2009,6 +2053,7 @@ mod tests {
             rows,
             vec![
                 ("gpt-6.1-sol".into(), "GPT-6.1-Sol".into()),
+                ("gpt-6.3-astra".into(), "GPT-6.3-Astra".into()),
                 ("gpt-6-astra".into(), "GPT-6-Astra".into()),
                 ("gpt-6.1-terra".into(), "GPT-6.1 Terra".into()),
                 ("gpt-6-sol".into(), "GPT-6-Sol".into()),
@@ -2078,6 +2123,10 @@ mod tests {
 
         assert_eq!(codex_capability_row("gpt-6.1-sol"), (SIX.to_vec(), "low"));
         assert_eq!(
+            codex_capability_row("gpt-6.3-astra"),
+            (SIX.to_vec(), "medium")
+        );
+        assert_eq!(
             codex_capability_row("gpt-6-astra"),
             (FIVE.to_vec(), "medium")
         );
@@ -2103,6 +2152,7 @@ mod tests {
         // future snapshot cannot add a model whose effort ladder goes untested.
         let covered = [
             "gpt-6.1-sol",
+            "gpt-6.3-astra",
             "gpt-6-astra",
             "gpt-6.1-terra",
             "gpt-6-sol",

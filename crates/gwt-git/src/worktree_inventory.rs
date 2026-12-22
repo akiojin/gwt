@@ -31,8 +31,18 @@ struct Snapshot {
     entries: Vec<WorktreeInfo>,
 }
 
+/// The administrative `gitdir` files already read, by the stamp they had.
+type GitdirTargets = HashMap<PathBuf, ((SystemTime, u64), PathBuf)>;
+
+#[cfg(test)]
+thread_local! {
+    static GITDIR_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static STAMP_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Default)]
 struct State {
+    gitdirs: GitdirTargets,
     snapshot: Option<Snapshot>,
     watcher: Option<RecommendedWatcher>,
     watching_worktrees: bool,
@@ -76,21 +86,26 @@ pub(super) fn list(
     if inventory.dirty.swap(false, Ordering::AcqRel) {
         state.snapshot = None;
     }
-    let Ok(stamp) = source_stamp(&common) else {
-        // Without a reliable freshness proof, ask Git instead of serving old data.
-        state.snapshot = None;
-        return load();
-    };
-    if let Some(snapshot) = state.snapshot.as_ref().filter(|s| s.stamp == stamp) {
-        ensure_remaining("worktree inventory")?;
-        return Ok(snapshot.entries.clone());
-    }
     let path = common.join(SNAPSHOT);
-    if let Some(snapshot) = read_snapshot(&path, &stamp) {
-        ensure_remaining("worktree inventory")?;
-        let entries = snapshot.entries.clone();
-        state.snapshot = Some(snapshot);
-        return Ok(entries);
+    // A pre-lock sweep can only save work if there is a snapshot to validate.
+    // Absence is just a hint: always check again under the publication lock.
+    let may_have_snapshot = state.snapshot.is_some() || path.try_exists().unwrap_or(true);
+    if may_have_snapshot {
+        let Ok(stamp) = source_stamp(&common, &mut state.gitdirs) else {
+            // Without a reliable freshness proof, ask Git instead of serving old data.
+            state.snapshot = None;
+            return load();
+        };
+        if let Some(snapshot) = state.snapshot.as_ref().filter(|s| s.stamp == stamp) {
+            ensure_remaining("worktree inventory")?;
+            return Ok(snapshot.entries.clone());
+        }
+        if let Some(snapshot) = read_snapshot(&path, &stamp) {
+            ensure_remaining("worktree inventory")?;
+            let entries = snapshot.entries.clone();
+            state.snapshot = Some(snapshot);
+            return Ok(entries);
+        }
     }
     let lock = match NamedFileLock::acquire_quiet(
         &common.join("gwt-worktree-inventory.lock"),
@@ -105,7 +120,16 @@ pub(super) fn list(
         }
     };
     // Another process may have published while this caller waited for the lock.
-    let mut stamp = source_stamp(&common)?;
+    let mut stamp = match source_stamp(&common, &mut state.gitdirs) {
+        Ok(stamp) => stamp,
+        // This was our first sweep. Keep the same Git fallback on failure.
+        Err(_) if !may_have_snapshot => {
+            drop(lock);
+            ensure_remaining("worktree inventory")?;
+            return load();
+        }
+        Err(error) => return Err(error.into()),
+    };
     if let Some(snapshot) = read_snapshot(&path, &stamp) {
         ensure_remaining("worktree inventory")?;
         let entries = snapshot.entries.clone();
@@ -115,7 +139,7 @@ pub(super) fn list(
     loop {
         ensure_remaining("worktree inventory")?;
         let entries = load()?;
-        let after = source_stamp(&common)?;
+        let after = source_stamp(&common, &mut state.gitdirs)?;
         if stamp != after {
             // Do not associate a listing from before a mutation with the stamp
             // after it. Waiters must observe one complete generation.
@@ -157,48 +181,66 @@ fn read_snapshot(path: &Path, stamp: &Stamp) -> Option<Snapshot> {
     (snapshot.version == 1 && snapshot.stamp == *stamp).then_some(snapshot)
 }
 
-fn source_stamp(common: &Path) -> io::Result<Stamp> {
+fn source_stamp(common: &Path, gitdirs: &mut GitdirTargets) -> io::Result<Stamp> {
+    #[cfg(test)]
+    STAMP_SCANS.with(|count| count.set(count.get() + 1));
+    let stamp_of = |path: &Path| match fs::metadata(path) {
+        Ok(metadata) => Ok(Some((metadata.modified()?, metadata.len()))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
     let worktrees = common.join("worktrees");
     let mut paths = vec![
         common.join("HEAD"),
         common.join("config"),
         worktrees.clone(),
     ];
+    let mut stamp = Stamp::new();
     match fs::read_dir(&worktrees) {
         Ok(entries) => {
             for entry in entries {
                 ensure_remaining("worktree inventory")?;
                 let dir = entry?.path();
-                paths.extend([dir.join("HEAD"), dir.join("gitdir"), dir.join("locked")]);
-                match fs::read_to_string(dir.join("gitdir")) {
-                    Ok(gitdir) => {
-                        let gitdir = PathBuf::from(gitdir.trim());
-                        paths.push(if gitdir.is_absolute() {
-                            gitdir
-                        } else {
-                            dir.join(gitdir)
-                        });
+                paths.extend([dir.join("HEAD"), dir.join("locked")]);
+                let gitdir = dir.join("gitdir");
+                // The stamp below already trusts mtime and length as proof
+                // that a file changed: an unchanged file names the same target.
+                let known = stamp_of(&gitdir)?;
+                let target = match (known, gitdirs.get(&gitdir)) {
+                    (Some(now), Some((seen, target))) if now == *seen => Some(target.clone()),
+                    (Some(now), _) => {
+                        #[cfg(test)]
+                        GITDIR_READS.with(|reads| reads.set(reads.get() + 1));
+                        match fs::read_to_string(&gitdir) {
+                            Ok(content) => {
+                                let target = PathBuf::from(content.trim());
+                                let target = if target.is_absolute() {
+                                    target
+                                } else {
+                                    dir.join(target)
+                                };
+                                gitdirs.insert(gitdir.clone(), (now, target.clone()));
+                                Some(target)
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                            Err(error) => return Err(error),
+                        }
                     }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error),
-                }
+                    (None, _) => None,
+                };
+                paths.extend(target);
+                stamp.push((gitdir, known));
             }
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    paths.sort();
-    paths
-        .into_iter()
-        .map(|path| {
-            let stamp = match fs::metadata(&path) {
-                Ok(metadata) => Some((metadata.modified()?, metadata.len())),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error),
-            };
-            Ok((path, stamp))
-        })
-        .collect()
+    for path in paths {
+        let observed = stamp_of(&path)?;
+        stamp.push((path, observed));
+    }
+    stamp.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(stamp)
 }
 
 fn watch(common: &Path, inventory: &Inventory, state: &mut State) {
@@ -207,18 +249,7 @@ fn watch(common: &Path, inventory: &Inventory, state: &mut State) {
         let root = common.to_path_buf();
         let dirty = inventory.dirty.clone();
         let watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-            let changed = match event {
-                Ok(event) => {
-                    !matches!(event.kind, EventKind::Access(_))
-                        && event.paths.iter().any(|path| {
-                            path.starts_with(root.join("worktrees"))
-                                || path == &root.join("HEAD")
-                                || path == &root.join("config")
-                        })
-                }
-                Err(_) => true,
-            };
-            if changed {
+            if invalidates_inventory(&event, &root) {
                 dirty.store(true, Ordering::Release);
             }
         });
@@ -237,9 +268,82 @@ fn watch(common: &Path, inventory: &Inventory, state: &mut State) {
     }
 }
 
+fn invalidates_inventory(event: &notify::Result<Event>, root: &Path) -> bool {
+    match event {
+        // The OS dropped events; the paths it names, if any, are not the changes.
+        Ok(event) if event.need_rescan() => true,
+        Ok(event) => {
+            !matches!(event.kind, EventKind::Access(_))
+                && event.paths.iter().any(|path| {
+                    path.starts_with(root.join("worktrees"))
+                        || path == &root.join("HEAD")
+                        || path == &root.join("config")
+                })
+        }
+        Err(_) => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absent_snapshot_only_needs_the_two_scans_around_git() {
+        let repo = tempfile::tempdir().unwrap();
+        let common = repo.path().join(".git");
+        fs::create_dir_all(common.join("worktrees")).unwrap();
+        let scans = || STAMP_SCANS.with(std::cell::Cell::get);
+        let before = scans();
+        list(repo.path(), || {
+            assert_eq!(scans() - before, 1, "no cache to validate before locking");
+            Ok(Vec::new())
+        })
+        .unwrap();
+        assert_eq!(scans() - before, 2);
+        list(repo.path(), || panic!("unchanged listing must be reused")).unwrap();
+        assert_eq!(scans() - before, 3);
+    }
+
+    /// Every caller pays for the stamp, in a repository with hundreds of
+    /// worktrees: an unchanged `gitdir` file is not opened again.
+    #[test]
+    fn the_stamp_reads_an_unchanged_gitdir_file_once() {
+        let common = tempfile::tempdir().unwrap();
+        let admin = common.path().join("worktrees").join("feature");
+        fs::create_dir_all(&admin).unwrap();
+        fs::write(admin.join("HEAD"), "ref: refs/heads/feature\n").unwrap();
+        fs::write(admin.join("gitdir"), "/work/feature/.git\n").unwrap();
+        let reads = || GITDIR_READS.with(std::cell::Cell::get);
+        let mut gitdirs = GitdirTargets::default();
+        let before = reads();
+
+        let first = source_stamp(common.path(), &mut gitdirs).unwrap();
+        assert_eq!(first, source_stamp(common.path(), &mut gitdirs).unwrap());
+        assert_eq!(reads() - before, 1);
+        assert_eq!(
+            first,
+            source_stamp(common.path(), &mut GitdirTargets::default()).unwrap()
+        );
+        let target = |stamp: &Stamp, path: &str| stamp.iter().any(|(p, _)| p == Path::new(path));
+        assert!(target(&first, "/work/feature/.git"));
+
+        fs::write(admin.join("gitdir"), "/work/moved-feature/.git\n").unwrap();
+        let moved = source_stamp(common.path(), &mut gitdirs).unwrap();
+        assert!(target(&moved, "/work/moved-feature/.git"));
+        assert!(!target(&moved, "/work/feature/.git"));
+    }
+
+    #[test]
+    fn dropped_os_events_invalidate_the_inventory() {
+        let root = Path::new("/repo/.git");
+        let unrelated = Event::new(EventKind::Other).add_path(root.join("objects"));
+        assert!(!invalidates_inventory(&Ok(unrelated.clone()), root));
+        for event in [Event::new(EventKind::Other), unrelated] {
+            let rescan = event.set_flag(notify::event::Flag::Rescan);
+            assert!(invalidates_inventory(&Ok(rescan), root));
+        }
+    }
 
     #[test]
     fn native_notifications_invalidate_the_inventory() {

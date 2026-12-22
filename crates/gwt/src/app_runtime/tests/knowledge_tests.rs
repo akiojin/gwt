@@ -8,7 +8,7 @@ fn app_runtime_issue_cache_reply_precedes_related_work_decode() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    let _gate_env = ScopedEnvVar::set("GWT_PLAYWRIGHT_ACTIVE_WORK_RENDEZVOUS", "1");
+    let _gate_env = ScopedEnvOverride::set("GWT_PLAYWRIGHT_ACTIVE_WORK_RENDEZVOUS", "1");
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
     init_repo(&repo);
@@ -148,8 +148,7 @@ fn app_runtime_knowledge_search_transient_failure_stays_silent_with_retry_direct
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     write_fake_project_index_runtime_with_missing_issues_scope(temp.path());
 
     let repo = temp.path().join("repo");
@@ -265,14 +264,13 @@ fn select_knowledge_bridge_entry_is_cache_backed_detail_only() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
     let gh_marker = temp.path().join("gh-selection-marker.txt");
-    let _marker = ScopedEnvVar::set("GWT_FAKE_GH_MARKER", &gh_marker);
+    let _marker = ScopedEnvOverride::set("GWT_FAKE_GH_MARKER", &gh_marker);
 
     let repo = temp.path().join("repo");
     let issue_worktree = temp.path().join("repo-work-issue-42");
@@ -485,8 +483,7 @@ fn select_knowledge_bridge_entry_snapshot_miss_stays_empty_without_full_scan() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -567,12 +564,11 @@ fn app_runtime_manual_knowledge_refresh_replies_through_async_dispatch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -643,17 +639,16 @@ fn app_runtime_manual_knowledge_refresh_uses_child_bare_repo_for_workspace_home(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
 
     let workspace_home = temp.path().join("workspace");
     let bare_repo = init_workspace_home_with_child_bare(&workspace_home);
     let expected_cwd = dunce::canonicalize(&bare_repo).expect("canonical bare repo");
-    let _expected = ScopedEnvVar::set("GWT_FAKE_GH_EXPECT_CWD", &expected_cwd);
+    let _expected = ScopedEnvOverride::set("GWT_FAKE_GH_EXPECT_CWD", &expected_cwd);
     let tab = sample_project_tab_with_window_at(
         "tab-1",
         "issue-1",
@@ -720,12 +715,11 @@ fn app_runtime_manual_knowledge_refresh_error_preserves_request_context() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "fail");
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "fail");
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -789,13 +783,12 @@ fn app_runtime_background_knowledge_refresh_silent_paths_do_not_dispatch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
     let marker = temp.path().join("fake-gh-called");
-    let _marker = ScopedEnvVar::set("GWT_FAKE_GH_MARKER", &marker);
+    let _marker = ScopedEnvOverride::set("GWT_FAKE_GH_MARKER", &marker);
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -815,7 +808,7 @@ fn app_runtime_background_knowledge_refresh_silent_paths_do_not_dispatch() {
     runtime.blocking_tasks = blocking_tasks;
     let window_id = combined_window_id("tab-1", "issue-1");
 
-    let mode_guard = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "fail");
+    let mode_guard = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "fail");
     runtime.spawn_knowledge_bridge_refresh(KnowledgeRefreshTask {
         client_id: "client-1".to_string(),
         id: window_id.clone(),
@@ -836,7 +829,7 @@ fn app_runtime_background_knowledge_refresh_silent_paths_do_not_dispatch() {
 
     fs::remove_file(&marker).expect("remove marker");
     drop(mode_guard);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
 
     runtime.spawn_knowledge_bridge_refresh(KnowledgeRefreshTask {
         client_id: "client-1".to_string(),
@@ -1045,7 +1038,7 @@ fn app_runtime_logs_profile_save_user_action_without_env_values() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let _config_home = ScopedEnvVar::set("GWT_CONFIG_HOME", temp.path());
+    let _config_home = ScopedEnvOverride::set("GWT_CONFIG_HOME", temp.path());
     Settings::default()
         .save(&temp.path().join("config.toml"))
         .expect("save settings");

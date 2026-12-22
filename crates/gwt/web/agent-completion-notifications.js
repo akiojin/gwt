@@ -1,3 +1,5 @@
+import { projectDisplayName } from "./project-page-metadata.js";
+
 function normalizeState(value) {
   return String(value || "").toLowerCase();
 }
@@ -7,21 +9,33 @@ function windowLabel(windowData) {
     windowData?.dynamic_title,
     windowData?.purpose_title,
     windowData?.title,
-    windowData?.agent_id,
+    windowData?.display_name,
+    windowData?.agent_name,
   ];
   for (const candidate of candidates) {
     const label = String(candidate || "").trim();
-    if (label) return label;
+    if (label && label !== windowData.agent_id && label !== windowData.id) return label;
   }
   return "Agent";
 }
 
 function projectLabel(projectTab) {
-  const title = String(projectTab?.title || "").trim();
+  const title = projectDisplayName(projectTab, "");
   if (title) return title;
   const root = String(projectTab?.project_root || "").trim();
   if (root) return root;
   return "Project";
+}
+
+// Issue #3922: Issues notices name their project so pages stay distinguishable.
+// A missing name keeps the plain title; long names are shortened.
+const PROJECT_NOTICE_NAME_MAX = 24;
+export function projectNoticeTitle(title, projectTab) {
+  const root = String(projectTab?.project_root || "").replace(/[\\/]+$/, "");
+  const name = projectDisplayName(projectTab, "") || root.split(/[\\/]/).pop() || "";
+  if (!name) return title;
+  const shown = name.length > PROJECT_NOTICE_NAME_MAX ? `${name.slice(0, PROJECT_NOTICE_NAME_MAX - 1)}…` : name;
+  return `[${shown}] ${title}`;
 }
 
 function defaultDesktopPermission(windowRef) {
@@ -59,7 +73,7 @@ function appendStatusDetail(body, detail) {
 export function notificationForTransition(input) {
   if (input?.source === "monitor") {
     if (input.state !== "needs_human" || !Number.isSafeInteger(input.issueNumber) || input.issueNumber <= 0) return null;
-    return { kind: "needs_human", title: "Needs human", body: `Issue #${input.issueNumber} needs human attention.` };
+    return { kind: "needs_human", title: "Needs your attention", body: `Issue #${input.issueNumber} needs human attention.` };
   }
   if (input?.source !== "runtime") return null;
   const agentName = windowLabel(input.windowData);
@@ -108,8 +122,22 @@ export function monitorDiagnostic({ message, kind, stage, issue_number } = {}) {
     : normalized;
   const phase = (!stalled && stage) || raw.match(/scan failed at ([\w-]+) stage:/)?.[1] || "monitor";
   const source = stalled ? "scan_stall" : kind || (phase === "monitor" ? "monitor" : "scan_failure");
+  let problem = "An Issues request failed.";
+  if (stalled) problem = "The Issues scan stalled.";
+  else if (source === "scan_failure" || /\bscan failed\b/i.test(raw)) problem = "The Issues scan failed.";
   return { key: `issue-monitor:${JSON.stringify([source, phase, identity, issue_number || null])}`,
-    message: stalled ? identity : raw, stalled };
+    message: source === "needs_human"
+      ? "A decision is needed. Work is waiting for your input. Open the issue to review it."
+      : `${problem} Issue information may be out of date. Check Issues before starting more work.`,
+    details: raw, stalled };
+}
+
+// Issue #8522: the server names a desktop intent's category in `notice_category`.
+// `category` is the older transition field and keeps its four values, so a
+// server that sends only that one still maps to the same three categories.
+function intentNoticeCategory(notice) {
+  if (notice.notice_category) return notice.notice_category;
+  return { needs_human: "decision", stopped: "report" }[notice.category] || "info";
 }
 
 // The server owns runtime timing, attention suppression, and recipient election.
@@ -129,9 +157,10 @@ export function createAgentCompletionNotifier({
       || seenTransitions.has(notice.transition_id)) return null;
     seenTransitions.add(notice.transition_id);
     if (getDesktopNotificationPermission() !== "granted") return null;
+    const categorized = { ...notice, notice_category: intentNoticeCategory(notice) };
     try {
-      showDesktopNotification(notice);
-      return notice;
+      showDesktopNotification(categorized);
+      return categorized;
     } catch {
       // A browser can expose granted permission while its OS API is unavailable.
       windowRef?.console?.warn?.("gwt: desktop notification delivery failed");

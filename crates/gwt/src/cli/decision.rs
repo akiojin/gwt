@@ -44,8 +44,10 @@ fn failed(error: gwt_core::GwtError) -> SpecOpsError {
 /// Closing, bundling and reordering are the PM's first pass (or the user's
 /// own direct call). An agent waiting on a decision cannot settle it itself.
 fn settle_authority<E: CliEnv>(env: &E, operation: &str) -> Result<AnsweredBy, SpecOpsError> {
+    // Without a session the caller is unattributed: an agent shell can unset
+    // GWT_SESSION_ID, so this is recorded as a CLI answer, never as the user.
     if super::pm::ambient_session_id().is_none() {
-        return Ok(AnsweredBy::User);
+        return Ok(AnsweredBy::Cli);
     }
     if super::pm::caller_is_registered_pm(env.repo_path()) {
         return Ok(AnsweredBy::Pm);
@@ -127,7 +129,7 @@ pub fn run<E: CliEnv>(
 #[cfg(test)]
 mod tests {
     use crate::cli::env::TestEnv;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
     use serde_json::{json, Value};
     use std::path::Path;
 
@@ -185,7 +187,7 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let _agent = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
+        let _agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
 
         let error = invoke(&repo, "decision.register", json!({"issue": 7742})).unwrap_err();
         for field in ["kind", "target", "question", "materials"] {
@@ -211,7 +213,7 @@ mod tests {
         forged["session_id"] = json!("someone-else");
         assert!(invoke(&repo, "decision.register", forged).is_err());
 
-        let _other = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-b");
+        let _other = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-b");
         let second = invoke(&repo, "decision.register", product(" queue  STORAGE ")).unwrap();
         assert_eq!(second["created"], false);
         assert_eq!(second["duplicate_of_existing"], true);
@@ -237,7 +239,7 @@ mod tests {
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         register_pm(&repo, "pm-a");
-        let agent = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
+        let agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
         let kept = invoke(&repo, "decision.register", product("storage")).unwrap();
         let bundled = invoke(&repo, "decision.register", product("persistence")).unwrap();
         let (kept, bundled) = (
@@ -257,7 +259,7 @@ mod tests {
         }
         drop(agent);
 
-        let pm = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        let pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
         let deferred = invoke(&repo, "decision.defer", json!({"id": bundled})).unwrap();
         assert_eq!(deferred["waiting_count"], 2, "deferring is not a decision");
         let merged = invoke(
@@ -278,7 +280,7 @@ mod tests {
         drop(pm);
 
         // A session that asks later reads the recorded answer.
-        let _late = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-c");
+        let _late = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-c");
         let attached = invoke(&repo, "decision.attach", json!({"id": bundled})).unwrap();
         assert_eq!(attached["decision"]["answer"]["text"], "Keep JSON");
         let all = invoke(
@@ -298,7 +300,8 @@ mod tests {
         .is_err());
     }
 
-    /// A direct user call (no agent session) may settle a decision.
+    /// A call without an agent session may settle a decision, but it is
+    /// recorded as an unattributed CLI answer, never as the user (Issue #8083).
     #[test]
     fn a_direct_user_call_answers_as_the_user() {
         let _lock = env_lock();
@@ -306,13 +309,13 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let agent = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
+        let agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
         let id = invoke(&repo, "decision.register", product("storage")).unwrap()["decision"]["id"]
             .as_str()
             .unwrap()
             .to_owned();
         drop(agent);
-        let _user = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _user = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         // Without a session there is nobody to resume, so nothing is registered.
         assert!(invoke(&repo, "decision.register", product("other")).is_err());
         let answered = invoke(
@@ -321,6 +324,6 @@ mod tests {
             json!({"id": id, "answer": "Keep JSON"}),
         )
         .unwrap();
-        assert_eq!(answered["decision"]["answer"]["by"], "user");
+        assert_eq!(answered["decision"]["answer"]["by"], "cli");
     }
 }

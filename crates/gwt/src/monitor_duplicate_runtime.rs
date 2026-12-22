@@ -537,62 +537,64 @@ fn publish_counts(
     let host_started_at = crate::process::host_process_start_time(host_pid)
         .ok_or_else(|| io::Error::other("Monitor host process identity unavailable"))?;
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
-    let (prefs, ()) = crate::try_mutate_issue_monitor_prefs(
-        &crate::issue_monitor_prefs_path_for_repo_path(project_root),
-        |prefs| {
-            let dead_hosts = prefs
-                .monitor_runtime_counts
-                .values()
-                .filter(|snapshot| {
-                    (!snapshot.counts.is_empty() || !snapshot.windows.is_empty())
-                        && (crate::process::host_process_start_time(snapshot.host_pid)
-                            .is_some_and(|started| started != snapshot.host_started_at)
-                            || !crate::process::is_host_process_alive(snapshot.host_pid))
-                })
-                .map(|snapshot| (snapshot.host_pid, snapshot.host_started_at))
-                .collect::<Vec<_>>();
-            let counts = counts(entries);
-            let windows = entries
-                .iter()
-                .filter(|entry| {
-                    !entry.registration.review_dispatch && !entry.handle.tree_exit_confirmed()
-                })
-                .map(|entry| {
-                    (
-                        entry.registration.window_id.clone(),
-                        entry.registration.issue_number,
-                    )
-                })
-                .collect();
-            let unchanged = prefs
-                .monitor_runtime_counts
-                .get(&format!("{host_pid}:{host_started_at}"))
-                .is_some_and(|previous| previous.counts == counts && previous.windows == windows);
-            // observed_at is an ordering fence, not a heartbeat. Preserve it
-            // until membership changes; claim deadlines remain separate updates.
-            if dead_hosts.is_empty() && unchanged {
-                return Ok(());
-            }
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                prefs.clone(),
+    let path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
+    let record = |prefs: &mut crate::IssueMonitorPrefs| -> io::Result<()> {
+        let dead_hosts = prefs
+            .monitor_runtime_counts
+            .values()
+            .filter(|snapshot| {
+                (!snapshot.counts.is_empty() || !snapshot.windows.is_empty())
+                    && (crate::process::host_process_start_time(snapshot.host_pid)
+                        .is_some_and(|started| started != snapshot.host_started_at)
+                        || !crate::process::is_host_process_alive(snapshot.host_pid))
+            })
+            .map(|snapshot| (snapshot.host_pid, snapshot.host_started_at))
+            .collect::<Vec<_>>();
+        let counts = counts(entries);
+        let windows = entries
+            .iter()
+            .filter(|entry| {
+                !entry.registration.review_dispatch && !entry.handle.tree_exit_confirmed()
+            })
+            .map(|entry| {
+                (
+                    entry.registration.window_id.clone(),
+                    entry.registration.issue_number,
+                )
+            })
+            .collect();
+        let unchanged = prefs
+            .monitor_runtime_counts
+            .get(&format!("{host_pid}:{host_started_at}"))
+            .is_some_and(|previous| previous.counts == counts && previous.windows == windows);
+        // observed_at is an ordering fence, not a heartbeat. Preserve it
+        // until membership changes; claim deadlines remain separate updates.
+        if dead_hosts.is_empty() && unchanged {
+            return Ok(());
+        }
+        let mut monitor = crate::IssueMonitorState::with_prefs(
+            crate::IssueMonitorConfig::default(),
+            prefs.clone(),
+        );
+        for (pid, started) in dead_hosts {
+            monitor.record_monitor_runtime_counts(pid, started, BTreeMap::new(), &now);
+        }
+        if !unchanged {
+            monitor.record_monitor_runtime_windows(
+                host_pid,
+                host_started_at,
+                counts,
+                windows,
+                &now,
             );
-            for (pid, started) in dead_hosts {
-                monitor.record_monitor_runtime_counts(pid, started, BTreeMap::new(), &now);
-            }
-            if !unchanged {
-                monitor.record_monitor_runtime_windows(
-                    host_pid,
-                    host_started_at,
-                    counts,
-                    windows,
-                    &now,
-                );
-            }
-            *prefs = monitor.prefs();
-            Ok(())
-        },
-    )?;
+        }
+        *prefs = monitor.prefs();
+        Ok(())
+    };
+    let prefs = match committed_census_without_change(&path, &record) {
+        Some(prefs) => prefs,
+        None => crate::try_mutate_issue_monitor_prefs(&path, record)?.0,
+    };
     let mut complete_counts = BTreeMap::new();
     for host in prefs.monitor_runtime_counts.values() {
         for (&issue, &count) in &host.counts {
@@ -600,6 +602,23 @@ fn publish_counts(
         }
     }
     Ok(complete_counts)
+}
+
+/// The committed preferences, when a census transaction would leave them as
+/// they are. Opening that transaction decodes the whole Agent registry, which
+/// this five-second cadence must not pay for an unchanged census. Anything the
+/// read cannot settle — a legacy store, a mirror to repair, a write awaiting
+/// its durability confirmation, an error — is left to the transaction itself.
+fn committed_census_without_change(
+    path: &Path,
+    record: &impl Fn(&mut crate::IssueMonitorPrefs) -> io::Result<()>,
+) -> Option<crate::IssueMonitorPrefs> {
+    let committed = crate::issue_monitor::load_settled_issue_monitor_prefs(path)?;
+    // Exactly what the transaction applies before it decides whether to save.
+    let mut next = committed.clone();
+    record(&mut next).ok()?;
+    crate::agent_names::synchronize_roster_capacity(&mut next, path).ok()?;
+    (next == committed).then_some(committed)
 }
 
 fn park(project_root: &Path, issue_number: u64, reason: &str) -> io::Result<()> {
@@ -755,11 +774,8 @@ fn apply_requested_runtime_stops(
                         &crate::issue_monitor_prefs_path_for_repo_path(project_root),
                         |prefs| {
                             for intent in prefs.agent_switch_intents.values_mut() {
-                                if matches!(
-                                    intent.stage,
-                                    crate::issue_monitor::AgentSwitchStage::StoppingCurrent
-                                        | crate::issue_monitor::AgentSwitchStage::Unknown
-                                ) && intent.runtime_stop.as_ref() == Some(request)
+                                if intent.accepts_runtime_exit_receipt()
+                                    && intent.runtime_stop.as_ref() == Some(request)
                                     && intent.checkpoint.is_some()
                                 {
                                     intent.runtime_exit_confirmed = true;
@@ -830,6 +846,7 @@ fn reclaim_closed_idle_runtimes(
                 &registration.window_id,
                 Some(false),
                 None,
+                true, // settled automatic close
                 |runtime| {
                     // An accepted prompt invalidates the Stop receipt, even
                     // before its first hook publishes Running.
@@ -1073,8 +1090,7 @@ mod prefs_io_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let project = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(project.path());
         let path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
@@ -1107,6 +1123,79 @@ mod prefs_io_tests {
     }
 
     #[test]
+    fn unchanged_census_of_a_registered_project_opens_no_registry_transaction() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let project = gwt_core::paths::gwt_home().join("repo");
+        std::fs::create_dir_all(&project).unwrap();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&project);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut seed = serde_json::to_value(crate::IssueMonitorPrefs::default()).unwrap();
+        seed["agent_roster"] = serde_json::json!({"schema_version":1,"revision":1,"members":[{
+            "agent_member_id":"a4263a32-14e9-4bb0-ab78-ec3d4816e811", "agent_id":"codex",
+            "name":"Cedar", "enabled":true, "created_at":"2026-10-01T00:00:00Z"
+        }]});
+        let seed = serde_json::to_string_pretty(&seed).unwrap();
+        std::fs::write(&path, &seed).unwrap();
+        std::fs::write(path.with_extension("committed.json"), &seed).unwrap();
+        crate::agent_registry::ensure_active_for_project(&project).unwrap();
+        let decodes = || {
+            let io = crate::agent_registry::take_registry_io_for_test();
+            (io.mirror_decodes, io.validated_payloads.len())
+        };
+
+        // The first census records this host; the next one warms the read.
+        publish_counts(&project, &[]).unwrap();
+        publish_counts(&project, &[]).unwrap();
+        decodes();
+        assert!(publish_counts(&project, &[]).unwrap().is_empty());
+        assert_eq!(decodes(), (0, 0), "an unchanged census decodes nothing");
+
+        // A census that has something to record still commits it.
+        let mut prefs = crate::load_issue_monitor_prefs(&path).unwrap();
+        let mut monitor = crate::IssueMonitorState::with_prefs(
+            crate::IssueMonitorConfig::default(),
+            prefs.clone(),
+        );
+        monitor.record_monitor_runtime_counts(
+            u32::MAX,
+            1,
+            BTreeMap::from([(43, 1)]),
+            "2000-01-01T00:00:01Z",
+        );
+        prefs.monitor_runtime_counts = monitor.prefs().monitor_runtime_counts;
+        crate::try_mutate_issue_monitor_prefs(&path, |committed| {
+            committed.monitor_runtime_counts = prefs.monitor_runtime_counts.clone();
+            Ok(())
+        })
+        .unwrap();
+        decodes();
+        assert!(publish_counts(&project, &[]).unwrap().is_empty());
+        assert_ne!(
+            decodes(),
+            (0, 0),
+            "a dead host is released in a transaction"
+        );
+        assert!(crate::load_issue_monitor_prefs(&path)
+            .unwrap()
+            .monitor_runtime_counts
+            .values()
+            .all(|host| host.counts.is_empty() && host.windows.is_empty()));
+
+        // A write that still awaits its durability confirmation is confirmed
+        // by the census transaction, not skipped past.
+        publish_counts(&project, &[]).unwrap();
+        std::fs::write(
+            crate::agent_registry::path().with_extension("unconfirmed"),
+            b"",
+        )
+        .unwrap();
+        decodes();
+        publish_counts(&project, &[]).unwrap();
+        assert_ne!(decodes(), (0, 0));
+    }
+
+    #[test]
     fn prefs_cache_five_second_io_counts() {
         let _env = crate::env_test_lock()
             .lock()
@@ -1135,8 +1224,7 @@ mod prefs_io_tests {
             return;
         }
         let home = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let project = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(project.path());
         let path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
@@ -1220,7 +1308,7 @@ mod prefs_io_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::ScopedGwtHome;
 
     fn reconcile_project(
         project: &Path,
@@ -1296,8 +1384,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let project = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(project.path());
         let sessions = gwt_core::paths::gwt_sessions_dir();
@@ -1341,8 +1428,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let project = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(project.path());
         let sessions = gwt_core::paths::gwt_sessions_dir();
@@ -1369,8 +1455,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let project = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(project.path());
         let sessions = gwt_core::paths::gwt_sessions_dir();
@@ -1424,8 +1509,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let project = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(project.path());
         let sessions = gwt_core::paths::gwt_sessions_dir();
@@ -1464,8 +1548,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let project = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(project.path());
         let sessions = gwt_core::paths::gwt_sessions_dir();
@@ -1521,7 +1604,7 @@ mod stop_tests {
     use super::*;
     use crate::cli::execution_state::{self, ExecutionOwnerKey, ExecutionOwnerKind};
     use gwt_agent::{AgentStatus, Session, SessionExecutionBinding, SessionExecutionIdentity};
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::ScopedEnvOverride;
 
     struct StopFixture {
         project: tempfile::TempDir,
@@ -1560,9 +1643,8 @@ mod stop_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let _session_env = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _session_env = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let project = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(project.path());
         let sessions = gwt_core::paths::gwt_sessions_dir();
@@ -1826,6 +1908,7 @@ mod stop_tests {
                 .unwrap());
             let after = status();
             assert_eq!(after["occupied_slot_count"], 0, "{after}");
+            assert!(entry.handle.stopped_by_finalizer());
             assert_eq!(
                 after["session_row_mismatch"]["working_without_active_row"],
                 serde_json::json!([]),
@@ -2117,6 +2200,10 @@ mod stop_tests {
             assert!(
                 entry.handle.try_wait().unwrap().is_some(),
                 "stop left its leader alive"
+            );
+            assert!(
+                !entry.handle.stopped_by_finalizer(),
+                "operator Stop must leave the diagnostic pane available"
             );
             assert!(
                 !is_process_alive(*child_pid),

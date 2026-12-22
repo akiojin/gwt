@@ -607,12 +607,34 @@ impl WorkItemsProjection {
         self.apply_event_inner(event, false)
     }
 
+    /// A merge refresh for an already linked, completed Work belongs in its
+    /// machine-local history. First-time PR associations still travel with
+    /// the shared Work history.
+    pub fn is_completed_pr_merge_refresh(&self, event: &WorkEvent) -> bool {
+        let Some(incoming) = event.execution_container.as_ref() else {
+            return false;
+        };
+        event.kind == WorkEventKind::Pr
+            && incoming.pr_number.is_some()
+            && incoming.pr_state.as_deref() == Some("MERGED")
+            && self.work_items.iter().any(|item| {
+                item.id == event.work_item_id
+                    && item.status_category == WorkspaceStatusCategory::Done
+                    && !item.discarded
+                    && item.execution_containers.iter().any(|existing| {
+                        existing.pr_number == incoming.pr_number
+                            && workspace_execution_container_same(existing, incoming)
+                    })
+            })
+    }
+
     /// Apply one event inside an already globally ordered bulk fold.
     ///
     /// The caller must invoke [`Self::finalize_event_batch`] exactly once
     /// after the batch. Deferring only derived-summary synthesis and stable
     /// collection sorting keeps the state transition semantics identical
     /// while avoiding a full growing-history rescan for every event.
+    #[cfg(test)]
     pub(crate) fn apply_event_for_batch(&mut self, event: WorkEvent) -> WorkEventApplyOutcome {
         self.apply_event_inner(event, true)
     }
@@ -626,6 +648,20 @@ impl WorkItemsProjection {
             .work_items
             .iter()
             .position(|item| item.id == event.work_item_id);
+        self.apply_event_at(event, existing_index, defer_derived_and_sort)
+    }
+
+    /// Apply at the first row with this Work ID, or append when it is absent.
+    /// A bulk fold can reuse that position until it finalizes the batch.
+    pub(crate) fn apply_event_at(
+        &mut self,
+        event: WorkEvent,
+        existing_index: Option<usize>,
+        defer_derived_and_sort: bool,
+    ) -> WorkEventApplyOutcome {
+        debug_assert!(
+            existing_index.is_none_or(|index| self.work_items[index].id == event.work_item_id)
+        );
 
         // Issue #3216: FR-348 gives "1 agent session : 1 Work". When an event
         // would attach a session that another Work already owns AND the two
@@ -837,16 +873,16 @@ impl WorkItemsProjection {
     }
 
     pub(crate) fn would_reject_session_attach(&self, event: &WorkEvent) -> bool {
-        let existing_index = self
-            .work_items
-            .iter()
-            .position(|item| item.id == event.work_item_id);
         event
             .agent_session_id
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .is_some_and(|session_id| {
+                let existing_index = self
+                    .work_items
+                    .iter()
+                    .position(|item| item.id == event.work_item_id);
                 work_session_attach_conflicts(
                     &self.work_items,
                     existing_index,
@@ -1129,7 +1165,9 @@ pub(crate) fn merge_workspace_pr_metadata(
         if source.pr_url.is_some() {
             target.pr_url = source.pr_url.clone();
         }
-        if source.pr_state.is_some() {
+        // A merged PR cannot reopen. An older shared snapshot may be
+        // ingested after the machine-local merge refresh.
+        if source.pr_state.is_some() && target.pr_state.as_deref() != Some("MERGED") {
             target.pr_state = source.pr_state.clone();
         }
     }
@@ -1743,7 +1781,7 @@ mod tests {
             pr_url: Some("https://github.com/akiojin/gwt/pull/3672".to_string()),
             pr_state: Some("OPEN".to_string()),
         });
-        projection.apply_event(pr);
+        projection.apply_event(pr.clone());
 
         let item = projection
             .work_items
@@ -1789,6 +1827,22 @@ mod tests {
         assert_eq!(container.worktree_path.as_deref(), Some(worktree.as_path()));
         assert_eq!(container.pr_number, Some(3672));
         assert_eq!(container.pr_state.as_deref(), Some("CLOSED"));
+
+        let mut merged = WorkEvent::new(WorkEventKind::Pr, "work-pr-metadata", t1);
+        let mut merged_container = container.clone();
+        merged_container.pr_state = Some("MERGED".to_string());
+        merged.execution_container = Some(merged_container);
+        projection.apply_event(merged);
+        let mut stale = WorkEvent::new(WorkEventKind::Pr, "work-pr-metadata", t0);
+        stale.execution_container = pr.execution_container;
+        projection.apply_event(stale);
+        assert_eq!(
+            projection.work_items[0].execution_containers[0]
+                .pr_state
+                .as_deref(),
+            Some("MERGED"),
+            "an older snapshot for the same PR must preserve its merge"
+        );
     }
 
     #[test]

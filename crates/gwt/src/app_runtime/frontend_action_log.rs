@@ -148,12 +148,6 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::RetryWorkspaceStateLoad => {
             FrontendUserActionLog::new("retry_workspace_state_load", "workspace")
         }
-        FrontendEvent::LoadRecoveryCenter { .. } => {
-            FrontendUserActionLog::new("load_recovery_center", "recovery")
-        }
-        FrontendEvent::OpenRecoveryCenterBoardEntry { .. } => {
-            FrontendUserActionLog::new("open_recovery_center_board_entry", "recovery")
-        }
         FrontendEvent::SetClaudeAccountUsageEnabled { enabled } => {
             FrontendUserActionLog::new("set_claude_account_usage_enabled", "usage")
                 .mode(if *enabled { "on" } else { "off" })
@@ -246,9 +240,6 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         }
         FrontendEvent::StopWindow { id } => {
             FrontendUserActionLog::new("stop_window", "window").window(id)
-        }
-        FrontendEvent::StopAllWindows {} => {
-            FrontendUserActionLog::new("stop_all_windows", "window")
         }
         FrontendEvent::RestartWindow { id } => {
             FrontendUserActionLog::new("restart_window", "window").window(id)
@@ -404,24 +395,11 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             .window(id)
             .mode(format!("{knowledge_kind:?}"))
             .target(number.to_string()),
-        FrontendEvent::UpdateKnowledgeBridgePhase {
-            id,
-            issue_number,
-            target_phase,
-            ..
-        } => FrontendUserActionLog::new("update_knowledge_bridge_phase", "knowledge")
-            .window(id)
-            .target(issue_number.to_string())
-            .mode(target_phase.as_deref().unwrap_or("backlog")),
-        FrontendEvent::SetIssueAutonomousTarget {
-            id,
-            issue_number,
-            enabled,
-            ..
-        } => FrontendUserActionLog::new("set_issue_autonomous_target", "knowledge")
-            .window(id)
-            .target(issue_number.to_string())
-            .mode(if *enabled { "include" } else { "exclude" }),
+        FrontendEvent::EditIssueSubtask { id, number, .. } => {
+            FrontendUserActionLog::new("edit_issue_subtask", "knowledge")
+                .window(id)
+                .target(number.to_string())
+        }
         FrontendEvent::RebuildIndexCell {
             project_root,
             scope,
@@ -520,7 +498,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::ApplyUpdateStart => {
             FrontendUserActionLog::new("apply_update_start", "update")
         }
-        FrontendEvent::CancelUpdateDownload => {
+        FrontendEvent::CancelUpdateDownload { .. } => {
             FrontendUserActionLog::new("cancel_update_download", "update")
         }
         FrontendEvent::ApplyUpdateLater => {
@@ -611,6 +589,10 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::SetPmExecutionEnvironments { .. } => {
             FrontendUserActionLog::new("set_pm_execution_environments", "execution_environments")
         }
+        FrontendEvent::SetAgentExecutionEnvironments { member_id, .. } => {
+            FrontendUserActionLog::new("set_agent_execution_environments", "execution_environments")
+                .target(member_id.clone())
+        }
         FrontendEvent::AddAgentBackend { agent, profile } => {
             FrontendUserActionLog::new("add_agent_backend", "agent_backends")
                 .agent(agent.as_str())
@@ -695,11 +677,6 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::UpdateAutostart { enabled } => {
             FrontendUserActionLog::new("update_autostart", "settings").force(*enabled)
         }
-        FrontendEvent::WorkspaceProjectionPrune { dry_run, ids } => {
-            FrontendUserActionLog::new("workspace_projection_prune", "workspace")
-                .mode(if *dry_run { "dry_run" } else { "apply" })
-                .count(ids.len())
-        }
         FrontendEvent::SaveUiTrace { trace } => {
             let entries = trace.entries().map(|entries| entries.len()).unwrap_or(0);
             FrontendUserActionLog::new("save_ui_trace", "diagnostics")
@@ -762,6 +739,17 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::SetIssueMonitorEnabled { enabled } => {
             FrontendUserActionLog::new("set_issue_monitor_enabled", "issue_monitor")
                 .mode(if *enabled { "on" } else { "off" })
+        }
+        FrontendEvent::SetProjectAutonomy {
+            force_stop: Some(_),
+            ..
+        } => FrontendUserActionLog::new("set_project_autonomy", "project").mode("force_stop"),
+        FrontendEvent::SetProjectAutonomy { running, .. } => {
+            FrontendUserActionLog::new("set_project_autonomy", "project").mode(if *running {
+                "start"
+            } else {
+                "stop"
+            })
         }
         FrontendEvent::SetIssueMonitorAutonomousMode { enabled } => {
             FrontendUserActionLog::new("set_issue_monitor_autonomous_mode", "issue_monitor")
@@ -871,7 +859,13 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         } => FrontendUserActionLog::new("set_pm_launch_profile", "pm")
             .agent(agent_id)
             .target(model.as_deref().unwrap_or_default()),
-        FrontendEvent::RestartPmAgent => FrontendUserActionLog::new("restart_pm_agent", "pm"),
+        FrontendEvent::GetPmRepair { .. } => FrontendUserActionLog::new("get_pm_repair", "pm"),
+        FrontendEvent::RepairPmRegistration { .. } => {
+            FrontendUserActionLog::new("repair_pm_registration", "pm")
+        }
+        FrontendEvent::RestartPmAgent { .. } => {
+            FrontendUserActionLog::new("restart_pm_agent", "pm")
+        }
         // These events can contain high-volume, high-frequency, or sensitive
         // payloads. They are handled by more specific logs or diagnostics.
         FrontendEvent::StartupAutoResumeReady { .. }
@@ -883,11 +877,24 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::TerminalInput { .. }
         | FrontendEvent::LoadPmConversation { .. }
         | FrontendEvent::LoadHomeConversation { .. }
+        | FrontendEvent::LoadDecisionCounts { .. }
         | FrontendEvent::LoadThemes { .. }
+        | FrontendEvent::LoadLandedMetric { .. }
         | FrontendEvent::LoadPmReports { .. }
         | FrontendEvent::LoadPmRequestTask { .. }
         | FrontendEvent::GetIssueMonitorProfiles
         | FrontendEvent::GetExecutionEnvironments
+        | FrontendEvent::AddPoolAccount { .. }
+        | FrontendEvent::SignInPoolAccount { .. }
+        | FrontendEvent::SaveCopilotAccount { .. }
+        | FrontendEvent::MovePoolAccount { .. }
+        | FrontendEvent::UsePoolAccount { .. }
+        | FrontendEvent::DeletePoolAccount { .. }
+        | FrontendEvent::ResumeNextPoolAccount { .. }
+        | FrontendEvent::PoolAccountLoginInput { .. }
+        | FrontendEvent::ClosePoolAccountLogin { .. }
+        | FrontendEvent::GetProjectEnvironmentSet
+        | FrontendEvent::SetProjectEnvironmentSet { .. }
         | FrontendEvent::GetFirstRunSetup { .. }
         | FrontendEvent::PasteImage { .. }
         | FrontendEvent::PasteImageUploaded { .. }

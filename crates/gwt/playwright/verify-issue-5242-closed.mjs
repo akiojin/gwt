@@ -1,4 +1,4 @@
-// Issue #5242 headed verification. Mutable state and GitHub traffic stay local.
+// Issue #5242 browser verification. Mutable state and GitHub traffic stay local.
 // Usage: node crates/gwt/playwright/verify-issue-5242-closed.mjs [--skip-build] [Playwright arguments]
 import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, writeFile, access, symlink } from "node:fs/promises";
@@ -229,7 +229,6 @@ try {
   // Preserve canonical reporter evidence only for the test child, not the app.
   if (process.env.GWT_HEADED_E2E_REPORT) testEnv.GWT_HEADED_E2E_REPORT = process.env.GWT_HEADED_E2E_REPORT;
   const arguments_ = [playwright, "test", "--config", join(root, "crates/gwt/playwright/playwright.config.ts"), "issue-monitor-closed-live.spec.ts", "--workers=1", "--output", join(checkHome, "playwright"), ...playwrightArgs];
-  if (!arguments_.includes("--headed")) arguments_.push("--headed");
   await finish(start(process.execPath, arguments_, testEnv, project, "", true), 600_000);
 } catch (error) {
   console.error(error);

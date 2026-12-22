@@ -98,6 +98,14 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "agent.registry.restore_schema4",
+        aliases: &[],
+    },
+    Operation {
+        name: "agent.registry.restore_schema5",
+        aliases: &[],
+    },
+    Operation {
         name: "agent.registry.status",
         aliases: &[],
     },
@@ -264,6 +272,10 @@ pub const OPERATIONS: &[Operation] = &[
     Operation {
         name: "execution.no_action",
         aliases: &["execution.no-action"],
+    },
+    Operation {
+        name: "execution.rebind",
+        aliases: &[],
     },
     Operation {
         name: "execution.release_prepared",
@@ -500,6 +512,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &["issue.monitor.review-verdict"],
     },
     Operation {
+        name: "issue.monitor.review_merged_evidence",
+        aliases: &[],
+    },
+    Operation {
         name: "issue.monitor.schedule.read",
         aliases: &[],
     },
@@ -548,6 +564,10 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "issue.reopen",
+        aliases: &[],
+    },
+    Operation {
+        name: "issue.settle",
         aliases: &[],
     },
     Operation {
@@ -600,6 +620,26 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "memory.add",
+        aliases: &[],
+    },
+    Operation {
+        name: "mobile.disable",
+        aliases: &[],
+    },
+    Operation {
+        name: "mobile.list_devices",
+        aliases: &[],
+    },
+    Operation {
+        name: "mobile.restore_disabled",
+        aliases: &[],
+    },
+    Operation {
+        name: "mobile.revoke",
+        aliases: &[],
+    },
+    Operation {
+        name: "mobile.status",
         aliases: &[],
     },
     Operation {
@@ -667,10 +707,6 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
-        name: "pm.approval.request",
-        aliases: &[],
-    },
-    Operation {
         name: "pm.approval.revoke",
         aliases: &[],
     },
@@ -723,6 +759,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "pm.branch_freshness.refresh",
+        aliases: &[],
+    },
+    Operation {
         name: "pm.status.set",
         aliases: &[],
     },
@@ -732,6 +772,14 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "pm.report.list",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.theme.record",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.theme.list",
         aliases: &[],
     },
     Operation {
@@ -864,6 +912,10 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "release.update.defer",
+        aliases: &[],
+    },
+    Operation {
+        name: "repository.branch_protection.update",
         aliases: &[],
     },
     Operation {
@@ -1001,6 +1053,10 @@ pub const OPERATIONS: &[Operation] = &[
     Operation {
         name: "worktree.gc_build_artifacts",
         aliases: &["worktree.gc-build-artifacts"],
+    },
+    Operation {
+        name: "worktree.remove_merged",
+        aliases: &["worktree.remove-merged"],
     },
 ];
 
@@ -1338,7 +1394,7 @@ mod tests {
             );
         }
         assert!(
-            index.contains("  worktree    1 operation(s); see gwtd --help worktree\n"),
+            index.contains("  worktree    2 operation(s); see gwtd --help worktree\n"),
             "{index}"
         );
     }

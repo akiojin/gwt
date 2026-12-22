@@ -10,3 +10,17 @@ export function focusFirstEnabledButton(element) {
   const button = [...element.querySelectorAll("button")].find(candidate => !candidate.disabled);
   button?.focus();
 }
+
+export function focusWithoutScroll(element) {
+  try {
+    element?.focus?.({ preventScroll: true });
+  } catch {
+    element?.focus?.();
+  }
+}
+
+export function revealNotification(entry) {
+  entry.setAttribute("tabindex", "-1");
+  entry.scrollIntoView?.({ block: "nearest" });
+  focusWithoutScroll(entry);
+}

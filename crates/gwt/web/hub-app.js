@@ -1,27 +1,66 @@
 import { createCloseProjectController } from "./close-project-confirm-modal.js";
+import { createProjectAutonomyControl } from "./project-autonomy.js";
 // The page served at `/` (Issue #4538 AC-3, Issue #7639). It has three views
 // and is never a workspace, dashboard, or tab strip:
 // - Home: the conversation with the Project Manager. It shows no project
 //   contents (design items 5 and 46).
-// - Projects: the picker — Open Folder, Clone, Recent, and the open Projects —
-//   opened from the header. Every Project entry is a real, path-free link that
-//   opens the Project in its own browser tab.
+// - Projects: the list of Projects — each one a name that opens it in its own
+//   browser tab — with adding a Project (Open Folder, Clone) as one group
+//   below it (Issue #8079). Every Project entry is a real, path-free link.
 // - Setup: the first-run setup (Issue #7731). It opens by itself while this
 //   machine still needs it, and from Settings at any time.
+// - Environments: the execution environments and accounts of this machine
+//   (Issue #7648 AC-7), the same screen a project page opens from its header.
 import { renderProjectCloneModal, createFolderPickerController, createOpenProjectPathForm } from "./project-clone-modal.js";
 import { HUB_URL_PATH, projectUrlPath, routeWebSocketUrl } from "./frontend-route.js";
-import { createProjectExecutionPolicyModel, mountProjectExecutionStatus } from "./project-execution-policy-model.js";
+import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createAppChrome } from "./app-chrome.js";
 import { createHomeConversation } from "./home-conversation.js";
-import { createFirstRunSetup } from "./first-run-setup.js";
+import { createHomeTasks } from "./home-tasks.js";
+import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js";
+import { createExecutionEnvironments } from "./execution-environments.js";
+import { createProviderUsageSurface } from "./provider-usage-surface.js";
 
 // The view a `/?view=…` link opens; anything else is Home.
-const HUB_VIEWS = Object.freeze(["home", "projects", "setup"]);
+const HUB_VIEWS = Object.freeze(["home", "tasks", "projects", "setup", "environments"]);
+// Issue #8079: the Projects search appears once the list is this long.
+const SEARCH_MIN_PROJECTS = 8;
+
+// The account sign-in terminal. xterm loads on first use: the Hub does not
+// draw terminals otherwise.
+const XTERM_MODULE = "/assets/xterm/xterm.mjs";
+function decodeBase64(base64) {
+  return Uint8Array.from(atob(base64), value => value.charCodeAt(0));
+}
+function openLoginTerminal(doc, element, onData) {
+  let terminal = null;
+  let input = null;
+  let disposed = false;
+  const pending = [];
+  import(XTERM_MODULE).then(({ Terminal }) => {
+    if (disposed) return;
+    const fontFamily = doc.defaultView.getComputedStyle(doc.documentElement).getPropertyValue("--font-mono").trim();
+    terminal = new Terminal({ cols: 80, rows: 24, fontSize: 13, scrollback: 0, ...(fontFamily ? { fontFamily } : {}) });
+    terminal.open(element);
+    terminal.focus();
+    input = terminal.onData(onData);
+    for (const data of pending.splice(0)) terminal.write(decodeBase64(data));
+  }).catch(error => doc.defaultView.console?.warn?.("[gwt hub] login terminal failed to load", error));
+  return {
+    appendOutput: data => (terminal ? terminal.write(decodeBase64(data)) : pending.push(data)),
+    dispose: () => {
+      disposed = true;
+      input?.dispose();
+      terminal?.dispose();
+    },
+  };
+}
 
 const HUB_RESULT_KINDS = new Set([
   "hub_state",
   "orphan_daemon_result",
+  "issue_monitor_toast",
   "project_open_error",
   "project_opened",
   "clone_project_parent_selected",
@@ -49,7 +88,7 @@ function initialCloneState() {
   };
 }
 
-function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}, setActiveSurface = () => {} }) {
+function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {} }) {
   const node = (tag, className, text) => {
     const element = doc.createElement(tag);
     if (className) element.className = className;
@@ -57,18 +96,7 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
     return element;
   };
 
-  const executionPolicies = new Map();
-  let releaseExecutionViews = [];
-  let catalogConnectionFresh = true;
-  function executionPolicy(key) {
-    if (!executionPolicies.has(key)) executionPolicies.set(key, createProjectExecutionPolicyModel(key));
-    return executionPolicies.get(key);
-  }
-  function executionView(project) {
-    const view = node("div", "gwt-hub__orphan-detail"); view.dataset.projectExecution = project.project_key;
-    releaseExecutionViews.push(mountProjectExecutionStatus(view, executionPolicy(project.project_key).model, { projectTitle: project.title }));
-    return view;
-  }
+  let releaseRowControls = [];
   let catalog = { app_version: "", projects: [], recent_projects: [] };
   let cloneState = initialCloneState();
   let socket = null;
@@ -77,10 +105,6 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   let cloneTab = null;
   const cloneResults = createUiStateStore(null);
   const catalogResults = createUiStateStore(null);
-  const executionResults = createUiStateStore(null);
-  executionResults.subscribe(status => status, status => {
-    if (status && executionPolicies.has(status.project_key)) executionPolicies.get(status.project_key).applyStatus(status);
-  });
   const openResults = createUiStateStore(null);
 
   // `data-hub` marks the page; the picker is the Projects view inside it.
@@ -92,15 +116,22 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   const header = node("header", "gwt-hub__header");
   const title = node("h1", "gwt-hub__title", "Projects");
   title.id = "gwt-hub-title";
-  header.append(title);
+  header.append(title, node("p", "gwt-hub__lead", "Projects open in a new browser tab."));
   // Projects are found by name; a path never reaches this page's markup.
   const search = node("input", "gwt-hub__search");
+  search.hidden = true;
   search.type = "search";
   search.placeholder = "Search projects…";
   search.setAttribute("aria-label", "Search projects");
   search.dataset.hubSearch = "";
   search.addEventListener("input", () => render());
 
+  // Issue #8079 AC-1: adding a Project is one group, below the lists.
+  const addSection = node("section", "gwt-hub__section gwt-hub__add");
+  addSection.dataset.hubAdd = "";
+  addSection.setAttribute("aria-labelledby", "gwt-hub-add-title");
+  const addTitle = node("h2", "gwt-hub__section-title", "Add a project");
+  addTitle.id = "gwt-hub-add-title";
   const actions = node("div", "gwt-hub__actions");
   const openFolder = node("button", "wizard-button primary", "Open Folder…");
   openFolder.type = "button";
@@ -109,7 +140,7 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   cloneButton.type = "button";
   cloneButton.dataset.hubAction = "clone";
   actions.append(openFolder, cloneButton);
-  actions.append(createOpenProjectPathForm(doc, (path) => {
+  addSection.append(addTitle, actions, createOpenProjectPathForm(doc, (path) => {
     beginOpenRequest();
     send({ kind: "reopen_recent_project", path });
   }));
@@ -132,14 +163,19 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   };
   const openSection = section("gwt-hub-open-title", "Open");
   openSection.list.dataset.hubList = "open";
-  const orphanSection = section("gwt-hub-orphans-title", "Projects awaiting shutdown");
+  // Issue #8079 AC-2: a closed Project whose shutdown did not finish. The
+  // section exists only while there is one; the page checks again on load.
+  const orphanSection = section("gwt-hub-orphans-title", "Still shutting down");
   orphanSection.list.dataset.hubList = "orphans";
-  const refreshOrphans = node("button", "text-button", "Refresh");
+  orphanSection.element.hidden = true;
+  orphanSection.list.before(node("p", "gwt-hub__section-copy", "These projects were closed but did not finish shutting down. Retry to finish it."));
+  const refreshOrphans = node("button", "text-button", "Check again");
   refreshOrphans.type = "button";
   refreshOrphans.dataset.hubAction = "refresh-orphans";
   refreshOrphans.addEventListener("click", () => send({ kind: "refresh_orphan_daemons" }));
   orphanSection.element.append(refreshOrphans);
-  const recentSection = section("gwt-hub-recent-title", "Recent");
+  // Projects known to this machine that are not open now.
+  const recentSection = section("gwt-hub-recent-title", "Closed projects");
   recentSection.list.dataset.hubList = "recent";
 
   const cloneModal = node("div", "modal-backdrop");
@@ -171,12 +207,25 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
 
   const home = createHomeConversation({
     document: doc, window: win, send,
-    onWaitingChange: waiting => setPm({ decisions: waiting ?? 0 }),
+    onPmChange: setPm,
     onOpenFolder: () => openFolderDialog(),
     onClone: mode => openCloneDialog(mode),
     onOpenProjects: () => showView("projects"),
+    onOpenTasks: () => showView("tasks"),
   });
   const homeView = home.element;
+  const tasks = createHomeTasks({ document: doc, window: win, projects: () => catalog.projects, onBack: () => showView("home") });
+  const tasksView = tasks.element;
+  tasksView.hidden = true;
+  let view = "home";
+  const tasksRefresh = createUiStateStore(null);
+  let lastTasksHomeRequest = 0;
+  tasksRefresh.subscribe(value => value, requestId => {
+    if (view === 'tasks' && Number.isSafeInteger(requestId) && requestId > lastTasksHomeRequest) {
+      lastTasksHomeRequest = requestId;
+      tasks.refresh();
+    }
+  });
   const setup = createFirstRunSetup({
     document: doc, send,
     onOpenFolder: () => openFolderDialog(),
@@ -186,23 +235,87 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
     onRequired: needed => { if (needed) showView("setup"); },
   });
   const setupView = setup.element;
-  projectsView.append(header, actions, search, openSection.element, recentSection.element, orphanSection.element);
-  root.append(notice, error, homeView, projectsView, setupView);
+  // Issue #7648 AC-7: the execution environments screen. Its definitions,
+  // the usage snapshot and the tool catalog reach this page as they reach a
+  // project page; nothing here is project-scoped, so it has no priority list.
+  const { applyProviderUsageUi, getAccountUsage, usageModel } = createProviderUsageSurface({ renderWorkspaceWindows: () => {} });
+  const supportedAgentsModel = createUiStateStore({ agents: null });
+  const environmentDefinitions = createUiStateStore({ view: null, refusal: null });
+  const poolLoginEvents = createUiStateStore(null);
+  const environments = createExecutionEnvironments({
+    document: doc, usageModel, supportedAgentsModel, getAccountUsage, send,
+    definitionsModel: environmentDefinitions,
+    loginEventModel: poolLoginEvents,
+    openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),
+    // Tool management lives in a project's Settings; here the setup's Tools step registers them.
+    toolActions: { agents: openLedger },
+    onOpenToolManagement: () => win.location.assign(firstRunSetupUrlPath("tools")),
+    onSetUsageCollection: (provider, enabled) => {
+      if (provider === "claude_code") send({ kind: "set_claude_account_usage_enabled", enabled });
+    },
+  });
+  const environmentsView = environments.element;
+  environmentsView.classList.add("gwt-hub__environments");
+  environmentsView.hidden = true;
+  // Answers to the screen's requests and the broadcasts it is drawn from.
+  function receiveEnvironments(event) {
+    switch (event?.kind) {
+      case "execution_environments":
+        environmentDefinitions.update(state => ({ ...state, view: event.view }));
+        return true;
+      case "execution_environment_error":
+        environmentDefinitions.update(state => ({ ...state, refusal: { message: event.message } }));
+        return true;
+      case "pool_account_login_started":
+      case "pool_account_login_output":
+      case "pool_account_login_finished":
+        poolLoginEvents.update(() => event);
+        return true;
+      case "provider_usage":
+        applyProviderUsageUi({
+          accounts: event.accounts || [],
+          sessions: (event.sessions || []).filter(session => session.active !== false),
+          consumption: event.consumption || [],
+          providers: event.providers || [],
+        });
+        return true;
+      case "supported_agent_list":
+        supportedAgentsModel.update(state => ({ ...state, agents: event.agents || [] }));
+        return true;
+      default:
+        return false;
+    }
+  }
+  projectsView.append(header, search, openSection.element, recentSection.element, orphanSection.element, addSection);
+  root.append(notice, error, homeView, tasksView, projectsView, setupView, environmentsView);
 
-  let view = "home";
   function showView(next) {
     view = HUB_VIEWS.includes(next) ? next : "home";
     root.dataset.hubView = view;
     homeView.hidden = view !== "home";
+    tasksView.hidden = view !== "tasks";
+    if (view === "tasks") tasks.open();
+    else tasks.dispose();
     projectsView.hidden = view !== "projects";
     setupView.hidden = view !== "setup";
+    const showEnvironments = view === "environments";
+    if (environmentsView.hidden === showEnvironments) {
+      environmentsView.hidden = !showEnvironments;
+      if (showEnvironments) {
+        environments.open("environments");
+        send({ kind: "list_supported_agents" });
+        environments.reload();
+      } else {
+        environments.closeLogin(false);
+      }
+    }
     // Home fills the screen and scrolls its own timeline.
     doc.body.classList.toggle("route-body--chat", view === "home");
     setActiveSurface(view);
   }
 
   function projectLink(project, className = "gwt-hub__project") {
-    const link = node("a", className, project.title || project.project_key);
+    const link = node("a", className, projectDisplayName(project));
     link.href = projectUrlPath(project.project_key);
     link.target = "_blank";
     link.rel = "noopener";
@@ -212,9 +325,9 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
 
   function renderList(list, all, emptyText, renderEntry) {
     list.replaceChildren();
-    const needle = search.value.trim().toLowerCase();
+    const needle = search.hidden ? "" : search.value.trim().toLowerCase();
     const entries = needle
-      ? all.filter(entry => String(entry.title || entry.project_key || "").toLowerCase().includes(needle))
+      ? all.filter(entry => projectDisplayName(entry).toLowerCase().includes(needle))
       : all;
     if (entries.length === 0) {
       list.append(node("li", "gwt-hub__empty", all.length ? "No project matches." : emptyText));
@@ -234,32 +347,62 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
     },
   });
 
+  // Issue #7728: the Hub list and Settings mount the same stop/start surface.
+  function autonomyControl(project) {
+    const control = createProjectAutonomyControl({
+      document: doc, projectTitle: projectDisplayName(project), onForceStopResult: showError,
+      send: (running, force_stop) => send({ kind: "set_project_autonomy", project_key: project.project_key, running, ...(force_stop && { force_stop }) }),
+    });
+    control.element.dataset.projectAutonomy = project.project_key;
+    control.update(project.autonomy);
+    releaseRowControls.push(() => control.unmount());
+    return control.element;
+  }
+
+  const HEALTH_LABELS = Object.freeze({ healthy: "Ready", wedged: "Wedged", degraded: "Unavailable" });
+  // One Project row: its name opens it; its states sit apart from the name
+  // and from each other (Issue #8079 AC-3).
+  function projectRow(project, ...trailing) {
+    const row = node("div", "gwt-hub__row");
+    row.dataset.projectRow = project.project_key;
+    row.append(projectLink(project), ...trailing);
+    return row;
+  }
+
   function render() {
-    for (const release of releaseExecutionViews) release();
-    releaseExecutionViews = [];
+    for (const release of releaseRowControls) release();
+    releaseRowControls = [];
     setVersion(catalog.app_version ? `v${catalog.app_version}` : "");
+    // Issue #8079 AC-2: an open Project is listed once, under Open.
+    const openKeys = new Set(catalog.projects.map(project => project.project_key));
+    const closed = catalog.recent_projects.filter(project => !project.project_key || !openKeys.has(project.project_key));
+    const searchable = catalog.projects.length + closed.length >= SEARCH_MIN_PROJECTS;
+    search.hidden = !searchable;
+    if (!searchable) search.value = "";
     renderList(openSection.list, catalog.projects, "No open projects", (project) => {
-      const row = node("div", "gwt-hub__project-actions");
-      const close = node("button", "text-button", "Close Project");
-      close.type = "button";
-      close.dataset.closeProject = project.project_key;
-      close.addEventListener("click", () => closeController.request(project.project_key, { projectWide: true }));
-      row.append(projectLink(project));
+      const status = node("span", "gwt-hub__project-status");
+      status.dataset.projectStatus = "";
       if (project.owner_health) {
         const health = project.owner_health;
-        const badge = node("span", "project-owner-health", health.state === "healthy" ? "Ready" : health.state === "wedged" ? "Wedged" : health.state === "degraded" ? "Unavailable" : "Connecting");
+        const badge = node("span", "project-owner-health", HEALTH_LABELS[health.state] || "Connecting");
         badge.dataset.projectHealth = project.project_key;
         badge.dataset.state = health.state;
         badge.title = health.detail || "";
         badge.setAttribute("role", "status");
-        row.append(badge);
+        status.append(badge);
       }
-      row.append(close, executionView(project));
-      return row;
+      status.append(autonomyControl(project));
+      const close = node("button", "text-button", "Close Project");
+      close.type = "button";
+      close.dataset.closeProject = project.project_key;
+      close.addEventListener("click", () => closeController.request(project.project_key, { projectWide: true }));
+      return projectRow(project, status, close);
     });
-    renderList(orphanSection.list, catalog.orphan_daemons || [], "No projects awaiting shutdown", (project) => {
+    const orphans = catalog.orphan_daemons || [];
+    orphanSection.element.hidden = orphans.length === 0;
+    renderList(orphanSection.list, orphans, "", (project) => {
       const row = node("div", "gwt-hub__orphan");
-      row.append(node("span", "gwt-hub__project", project.title || project.project_key));
+      row.append(node("span", "gwt-hub__project", projectDisplayName(project)));
       row.append(node("span", "gwt-hub__orphan-detail", project.detail));
       const retry = node("button", "text-button", "Retry shutdown");
       retry.type = "button";
@@ -273,13 +416,11 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
       row.append(retry);
       return row;
     });
-    renderList(recentSection.list, catalog.recent_projects, "No recent projects", (project) => {
-      if (project.project_key) {
-        const row = node("div", "gwt-hub__project-actions"); row.append(projectLink(project), executionView(project)); return row;
-      }
+    renderList(recentSection.list, closed, "No closed projects", (project) => {
+      if (project.project_key) return projectRow(project);
       // The runtime resolves the key off-thread; until then the entry is
       // shown but not linkable (a link must never carry a path).
-      const pending = node("span", "gwt-hub__project is-pending", project.title);
+      const pending = node("span", "gwt-hub__project is-pending", projectDisplayName(project));
       pending.setAttribute("aria-disabled", "true");
       return pending;
     });
@@ -288,7 +429,7 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   function showNotice(project) {
     const link = projectLink(project, "gwt-hub__notice-link");
     link.textContent = "Open in a new tab";
-    notice.replaceChildren(node("span", "", `Opened ${project.title || project.project_key}. `), link);
+    notice.replaceChildren(node("span", "", `Opened ${projectDisplayName(project)}. `), link);
     notice.hidden = false;
   }
 
@@ -298,18 +439,6 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   }
 
   function receiveCatalog(hub) {
-    // Recent links may duplicate an observed project without its runtime
-    // projection; the current project observation owns that shared row state.
-    const projects = new Map([...(hub?.recent_projects || []), ...(hub?.projects || [])].map(project => [project.project_key, project]));
-    for (const project of projects.values()) {
-      if (!project.project_key) continue;
-      if (project.execution) {
-        if (catalogConnectionFresh) executionPolicy(project.project_key).bindGeneration(project.execution.generation, { strict: false });
-        executionPolicy(project.project_key).applyStatus(project.execution);
-      }
-      else executionPolicy(project.project_key).connectionLost();
-    }
-    catalogConnectionFresh = false;
     catalog = {
       app_version: hub?.app_version || "",
       projects: Array.isArray(hub?.projects) ? hub.projects : [],
@@ -339,7 +468,6 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
       modalEl: cloneModal,
       dialogEl: cloneDialog,
       state: cloneState,
-      createNode: node,
       onClose: () => {
         if (cloneState.cloning) return;
         cloneState = { ...cloneState, open: false, searching: false, error: "", progress: "", existingProjectUrl: "" };
@@ -351,11 +479,16 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
       },
       onUrlChange: (url) => {
         cloneState = { ...cloneState, url };
+        renderClone();
       },
       onParentSelect: () => picker.begin("clone_parent"),
-      onParentChange: (parentPath) => { cloneState = { ...cloneState, parentPath }; },
+      onParentChange: (parentPath) => {
+        cloneState = { ...cloneState, parentPath };
+        renderClone();
+      },
       onSearchQueryChange: (query) => {
         cloneState = { ...cloneState, query };
+        renderClone();
       },
       onSearch: () => {
         const query = cloneState.query.trim();
@@ -457,20 +590,26 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
     if (!result) return;
     if (result.kind === "project_opened") showNotice(result);
     else if (result.kind === "orphan_daemon_result") showError(result.message);
-    else showError(result.message || "Could not open the project.");
+    else if (result.kind === "issue_monitor_toast") {
+      showError("An Issues request failed. Issue information may be out of date. Open the project and check Issues.");
+    } else if (/not a git repository/i.test(result.message)) {
+      showError("Home could not open this folder. It is not a Git repository. Choose a folder containing a Git repository.");
+    } else {
+      showError("Home could not open the project. Its workspace is unavailable here. Check the folder and your access, then try again.");
+    }
   });
 
   function receive(event) {
     if (event && picker.receive(event)) return;
+    if (event?.kind === 'home_conversation') tasksRefresh.update(() => event.request_id);
     if (event && home.receive(event)) return;
     if (event && setup.receive(event)) return;
     if (event && closeController.receive(event)) return;
-    if (event?.kind === "project_execution_status") {
-      executionResults.update(() => event.status);
-      return;
-    }
+    if (receiveEnvironments(event)) return;
     if (!event || !HUB_RESULT_KINDS.has(event.kind)) return;
-    if (event.kind === "orphan_daemon_result") {
+    if (event.kind === "issue_monitor_toast" && event.level === "error") {
+      openResults.update(() => ({ ...event }));
+    } else if (event.kind === "orphan_daemon_result") {
       openResults.update(() => ({ ...event }));
     } else if (event.kind === "hub_state") {
       catalogResults.update(() => ({ ...event.hub }));
@@ -484,6 +623,10 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   }
 
   function send(message) {
+    if (message.kind === "set_project_autonomy" && message.force_stop) {
+      if (socket?.readyState !== win.WebSocket.OPEN) return "unavailable";
+      try { socket.send(JSON.stringify(message)); return "sent"; } catch { return "unavailable"; }
+    }
     if (socket && socket.readyState === win.WebSocket.OPEN) {
       socket.send(JSON.stringify(message));
       return "sent";
@@ -497,11 +640,12 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   function connect() {
     if (reconnectTimer) win.clearTimeout(reconnectTimer);
     reconnectTimer = null;
+    setConnection("connecting");
     const connection = new win.WebSocket(routeWebSocketUrl(win.location.href, null));
     socket = connection;
     connection.addEventListener("open", () => {
       if (socket !== connection) return;
-      catalogConnectionFresh = true;
+      setConnection("connected");
       connection.send(JSON.stringify({ kind: "frontend_ready" }));
       closeController.reconnect();
       home.connected();
@@ -531,10 +675,11 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
     });
     connection.addEventListener("close", () => {
       if (socket !== connection) return;
+      setConnection("disconnected");
       closeController.connectionLost();
       home.connectionLost();
       setup.connectionLost();
-      for (const policy of executionPolicies.values()) policy.connectionLost();
+      environments.connectionLost();
       closeCloneTab();
       if (cloneState.cloning) {
         cloneState = { ...cloneState, cloning: false, progress: "", error: "Connection lost while cloning. Check the project list before retrying." };
@@ -580,21 +725,31 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
 
   render();
   showView("home");
-  return { root, cloneModal, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
+  // Issue #7646 AC-7: the agent ledger is served by a project page, so the
+  // header's Agents opens it on the first open project. With none open, the
+  // Projects view is where one is opened; nothing is opened on the user's behalf.
+  function openLedger() {
+    const project = catalog.projects.find(entry => entry?.project_key);
+    if (!project) { showView("projects"); return; }
+    win.location.assign(`${projectUrlPath(project.project_key)}?view=agents`);
+  }
+  return { root, cloneModal, openLedger, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
 }
 
 export function mountHubApp({ window: win, document: doc }) {
   doc.title = "gwt — Home";
   // Issue #7740: this page shares the header and footer; the version lives in
   // the footer. Issue #7639: the header's PM entry is Home and its Projects
-  // entry is the picker.
+  // entry is the picker. Issue #7646: its Agents entry is the agent ledger.
   let app = null;
   const chrome = createAppChrome({ document: doc, handlers: {
     pm: () => app?.showView("home"),
     projects: () => app?.showView("projects"),
+    agents: () => app?.openLedger(),
+    environments: () => app?.showView("environments"),
   } });
   const page = chrome.mountPage();
-  app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion,
+  app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion, setConnection: chrome.setConnection,
     setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface });
   doc.body.className = "route-body";
   doc.body.replaceChildren(page.header, app.root, app.cloneModal, app.closeModal, page.footer);

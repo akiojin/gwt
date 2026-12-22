@@ -473,12 +473,11 @@ fn issue_3809_scheduled_scan_preserves_child_activity_after_disk_rebase() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
     let (repo, prefs_path) = seed_scheduled_scan_claim_fixture(&temp, None);
     let sessions_dir = gwt_core::paths::gwt_sessions_dir();
     let session_id = "issue-3809-gui-holder";
@@ -667,8 +666,7 @@ fn app_runtime_launch_failed_fallback_lock_timeout_has_zero_commit() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -765,8 +763,7 @@ fn app_runtime_spawn_fallback_rechecks_new_daemon_fence_before_commit() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -818,8 +815,7 @@ fn app_runtime_lifecycle_recovery_blocked_preserves_corrupt_prefs() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -873,8 +869,7 @@ fn app_runtime_routine_control_fallback_preserves_effect_authority_and_journal()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     gwt::machine_agent_settings::set(
         Some(6),
         gwt::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
@@ -1226,8 +1221,7 @@ fn app_runtime_allowed_labels_fallback_persists_without_changing_mode() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -1499,8 +1493,7 @@ fn app_runtime_issue_monitor_queue_push_adds_only_to_the_local_terminal_queue() 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -1607,8 +1600,7 @@ fn app_runtime_issue_monitor_queue_remove_drops_only_the_local_terminal_entry() 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -1786,8 +1778,7 @@ fn app_runtime_local_driver_locked_latest_state_preserves_proposal_fence_result_
     let operation_now = gwt_core::operation_deadline::now();
     let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(operation_now);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -1831,6 +1822,7 @@ fn app_runtime_local_driver_locked_latest_state_preserves_proposal_fence_result_
         live_error: None,
         readiness_failures: Vec::new(),
         urgent_assignments: Default::default(),
+        issue_parents: Default::default(),
     };
     let now = "2026-07-28T00:00:00Z";
     let mut stale = test_monitor(gwt::IssueMonitorConfig::default());
@@ -1952,8 +1944,7 @@ fn app_runtime_local_driver_slow_persist_does_not_silently_drop_prepared_proposa
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -1987,6 +1978,7 @@ fn app_runtime_local_driver_slow_persist_does_not_silently_drop_prepared_proposa
         live_error: None,
         readiness_failures: Vec::new(),
         urgent_assignments: Default::default(),
+        issue_parents: Default::default(),
     };
     let now = "2026-07-28T00:00:00Z";
     let mut stale = test_monitor(gwt::IssueMonitorConfig::default());
@@ -2121,6 +2113,7 @@ fn app_runtime_local_driver_surfaces_remote_claim_failures_in_the_monitor_snapsh
         };
         let mut monitor = test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), prefs);
         monitor.terminal_queue_push(&[42], "operator", "2026-07-28T00:00:00Z");
+        monitor.record_candidate(owner_monitor_issue(42));
         monitor
             .prepare_pending_effect(
                 "claim-effect-42",
@@ -2300,7 +2293,11 @@ fn app_runtime_local_claim_result_cannot_revive_candidate_excluded_after_attempt
     assert!(monitor.mark_pending_effect_attempting(&key));
     let attempting = monitor.pending_effects()[0].clone();
 
-    issue.labels.push("gwt-spec".to_string());
+    issue.body = Some(format!(
+        "<!-- gwt-spec id={} version=1 -->\n{}",
+        issue.number,
+        issue.body.as_deref().unwrap_or_default()
+    ));
     issue.readiness = gwt::IssueMonitorReadiness::NotReady;
     monitor.record_candidate(issue);
     gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("persist excluded state");
@@ -2351,8 +2348,7 @@ fn app_runtime_local_driver_rejects_stale_process_attempting_without_disk_fence(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let prefs_path = temp.path().join("issue-monitor.json");
     let mut stale_effect = gwt::PendingIssueMonitorEffect::prepared(
         "claim:42:stale",
@@ -2409,8 +2405,7 @@ fn app_runtime_lifecycle_publish_failure_uses_latest_state_fallback_with_outbox_
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -2526,8 +2521,7 @@ fn app_runtime_recovery_blocked_control_never_recovers_or_mutates_corrupt_prefs(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -2588,8 +2582,7 @@ fn app_runtime_issue_monitor_cache_only_control_bounds_origin_probe() {
         super::super::TEST_ISSUE_MONITOR_FALLBACK_COMMIT_TIMEOUT,
     );
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -2700,6 +2693,35 @@ fn daemon_monitor_frames_update_each_owner_project() {
         .issue_monitor_daemon_inbox_events(&active_root, Vec::new())
         .iter()
         .any(|event| matches!(event.event, BackendEvent::IssueMonitorInbox { .. })));
+    let has_inbox = |events: Vec<OutboundEvent>| {
+        events
+            .iter()
+            .any(|event| matches!(event.event, BackendEvent::IssueMonitorInbox { .. }))
+    };
+    assert!(!has_inbox(
+        runtime.issue_monitor_daemon_inbox_events(&active_root, Vec::new())
+    ));
+    active.record_candidate(owner_monitor_issue(42));
+    assert!(has_inbox(runtime.issue_monitor_daemon_inbox_events(
+        &active_root,
+        active.inbox.clone()
+    )));
+    assert!(!has_inbox(runtime.issue_monitor_daemon_inbox_events(
+        &active_root,
+        active.inbox.clone()
+    )));
+    let context = runtime.project_context("active").expect("active context");
+    let _ = runtime.frontend_project_sync_events("new-client", &context);
+    assert!(has_inbox(runtime.issue_monitor_daemon_inbox_events(
+        &active_root,
+        active.inbox.clone()
+    )));
+    // A client-specific list updates the shared cache without broadcasting.
+    active.inbox[0].error_message = Some("launch is pending".into());
+    runtime.remember_issue_monitor_inbox(&active_root, &active.inbox);
+    assert!(has_inbox(
+        runtime.issue_monitor_daemon_inbox_events(&active_root, active.inbox)
+    ));
 }
 
 #[test]
@@ -3078,6 +3100,7 @@ fn deferred_update_cancels_a_scheduled_apply_after_its_raw_drain_was_cleared() {
         downloaded_at: since.to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::Automatic,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     let (mut runtime, user_events) = sample_runtime_with_events(temp.path(), tabs, Some("tab-0"));
@@ -3226,9 +3249,7 @@ fn list_issue_monitor_discards_old_requests_and_hydrates_parallel_clients() {
     let tab = sample_project_tab("active", "Project", root, ProjectKind::Git, &[]);
     let (mut runtime, events) = sample_runtime_with_events(temp.path(), vec![tab], Some("active"));
     runtime.persist().unwrap();
-    assert!(runtime
-        .persist_dispatcher
-        .wait_idle(std::time::Duration::from_secs(30)));
+    assert!(runtime.persist_dispatcher.wait_idle());
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
     let context = runtime.test_context();
@@ -3271,9 +3292,7 @@ fn list_issue_monitor_does_not_overwrite_a_newer_daemon_projection() {
     let tab = sample_project_tab("active", "Project", root.clone(), ProjectKind::Git, &[]);
     let (mut runtime, events) = sample_runtime_with_events(temp.path(), vec![tab], Some("active"));
     runtime.persist().unwrap();
-    assert!(runtime
-        .persist_dispatcher
-        .wait_idle(std::time::Duration::from_secs(30)));
+    assert!(runtime.persist_dispatcher.wait_idle());
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
     let monitor = test_monitor(gwt::IssueMonitorConfig::default());
@@ -3420,9 +3439,9 @@ fn list_issue_monitor_without_daemon_never_scans_remote_for_cold_or_stale_cache(
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "fail");
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "fail");
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo");
     init_repo_with_initial_commit(&repo);
@@ -3956,6 +3975,7 @@ fn app_runtime_manual_update_click_with_running_agent_enters_drain_instead_of_ap
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     gwt::update_settings::set(Some(false)).unwrap();
@@ -4089,6 +4109,7 @@ fn app_runtime_manual_drain_applies_gracefully_once_quiescent() {
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     gwt::update_settings::set(Some(false)).unwrap();
@@ -4267,8 +4288,7 @@ fn app_runtime_restart_after_manual_drain_restores_pre_drain_monitor_setting() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for enabled_before_drain in [true, false] {
         let temp = tempdir().expect("tempdir");
-        let _home = ScopedEnvVar::set("HOME", temp.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+        let _home = ScopedGwtHome::set(temp.path());
         gwt::machine_agent_settings::set(
             Some(2),
             gwt::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
@@ -4882,6 +4902,7 @@ fn issue_5343_reconnect_restores_staged_cta_and_elevation_notice() {
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::Automatic,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     let mut runtime = sample_runtime(temp.path(), Vec::new(), None);
@@ -4912,6 +4933,50 @@ fn issue_5343_reconnect_restores_staged_cta_and_elevation_notice() {
 }
 
 #[test]
+fn issue_3807_reconnect_hides_staged_cta_when_installed_bundle_is_already_newer() {
+    let temp = tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let payload = temp.path().join("update.pkg");
+    fs::write(&payload, "prepared installer").unwrap();
+    gwt_core::update::persist_pending_update_manifest(&gwt_core::update::PendingUpdateManifest {
+        version: "999.0.0".into(),
+        asset_url: "https://example.invalid/update.pkg".into(),
+        payload: gwt_core::update::PreparedPayload::Installer {
+            path: payload,
+            kind: gwt_core::update::InstallerKind::MacPkg,
+        },
+        downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
+        auto_apply_deferred: false,
+        target_exe: None,
+    })
+    .unwrap();
+    // The running process is older, but /Applications already holds v999.0.0.
+    let contents = temp.path().join("GWT.app").join("Contents");
+    fs::create_dir_all(contents.join("MacOS")).unwrap();
+    fs::write(
+        contents.join("Info.plist"),
+        "<plist><dict><key>CFBundleShortVersionString</key><string>999.0.0</string></dict></plist>",
+    )
+    .unwrap();
+    let installed_exe = contents.join("MacOS").join("gwt");
+    let mut runtime = sample_runtime(temp.path(), Vec::new(), None);
+
+    let events = runtime.staged_update_sync_events_for_exe("browser", Some(&installed_exe));
+    assert!(
+        events.is_empty(),
+        "an already-installed staged release must not restore the CTA: {events:?}"
+    );
+
+    let not_installed = temp.path().join("bin").join("gwt");
+    let events = runtime.staged_update_sync_events_for_exe("browser", Some(&not_installed));
+    assert!(events.iter().any(|event| matches!(
+        event.event,
+        BackendEvent::UpdateApplyPendingPersisted { .. }
+    )));
+}
+
+#[test]
 fn issue_5343_unknown_msi_scope_reconnect_names_reason_and_preserves_staged_payload() {
     let temp = tempdir().unwrap();
     let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
@@ -4927,6 +4992,7 @@ fn issue_5343_unknown_msi_scope_reconnect_names_reason_and_preserves_staged_payl
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::Automatic,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     let mut runtime = sample_runtime(temp.path(), Vec::new(), None);
@@ -5034,17 +5100,16 @@ fn app_runtime_full_issue_monitor_scan_migrates_legacy_git_failure_and_persists_
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Assert migration and admission outcomes, rather than native Git latency.
-    let _projection_timeout = ScopedEnvVar::set(
+    let _projection_timeout = ScopedEnvOverride::set(
         "GWT_TEST_ISSUE_MONITOR_FALLBACK_PROJECTION_TIMEOUT_MS",
         "10000",
     );
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -5171,12 +5236,11 @@ fn app_runtime_issue_monitor_reconciliation_error_survives_rebase_scan() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "merge_fail");
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "merge_fail");
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -5265,12 +5329,11 @@ fn app_runtime_full_issue_monitor_cache_fallback_does_not_migrate_legacy_failure
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "fail");
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "fail");
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -5322,8 +5385,7 @@ fn app_runtime_quick_issue_monitor_snapshot_does_not_migrate_legacy_failure() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -5379,12 +5441,11 @@ fn app_runtime_agent_failed_after_migration_keeps_new_same_failure() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "fail");
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "fail");
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -5424,6 +5485,7 @@ fn app_runtime_agent_failed_after_migration_keeps_new_same_failure() {
             issue_monitor_autonomous_handoff: None,
             issue_monitor_autonomous_submit_started: false,
             issue_monitor_review_dispatch: false,
+            pending_review_dispatch: None,
         },
     );
     let failure = legacy_issue_monitor_git_failure(&repo);
@@ -5489,12 +5551,11 @@ fn app_runtime_agent_failed_rebases_concurrent_daemon_migration_before_fresh_fai
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "fail");
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "fail");
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -5526,6 +5587,7 @@ fn app_runtime_agent_failed_rebases_concurrent_daemon_migration_before_fresh_fai
             issue_monitor_autonomous_handoff: None,
             issue_monitor_autonomous_submit_started: false,
             issue_monitor_review_dispatch: false,
+            pending_review_dispatch: None,
         },
     );
     let failure = legacy_issue_monitor_git_failure(&repo);
@@ -5543,7 +5605,9 @@ fn app_runtime_agent_failed_rebases_concurrent_daemon_migration_before_fresh_fai
     let writer_window = window_id.clone();
     let writer_failure = failure.clone();
     let writer_repo = repo.clone();
+    let writer_env = gwt_core::env::overrides();
     let writer = thread::spawn(move || {
+        let _writer_env = writer_env.install();
         // Keep callsite interest dynamic if a subscriber-free sibling registers the WARN first.
         let _interest_guard = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
         let subscriber = tracing_subscriber::registry().with(PrefsLockContentionLayer {
@@ -5940,8 +6004,7 @@ fn sibling_gui_fallback_transactions_keep_the_250ms_lock_budget_inside_a_longer_
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -6099,11 +6162,10 @@ fn app_runtime_issue_monitor_reorder_persists_and_reorders_cached_inbox() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "fail");
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "fail");
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -6243,8 +6305,7 @@ fn app_runtime_quick_register_issue_creates_cache_entry_without_queue_admission(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -6334,8 +6395,7 @@ fn app_runtime_quick_register_issue_creates_the_issue_without_labels() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -6372,8 +6432,7 @@ fn app_runtime_quick_register_issue_permission_error_includes_reason_and_fallbac
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -6421,8 +6480,7 @@ fn app_runtime_issue_monitor_auto_launch_uses_start_with_last_settings() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -6513,8 +6571,7 @@ fn issue_5140_expired_fallback_delivery_does_not_authorize_a_window() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -6573,13 +6630,12 @@ fn issue_7087_open_project_reconnects_after_daemon_restart_and_materializes_deli
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = gwt_core::test_support::socket_tempdir().expect("fixture home");
     let _home = ScopedGwtHome::set(temp.path());
-    // The subscribers resolve their endpoints on their own OS threads.
-    let _process_home = ScopedEnvVar::set("HOME", temp.path());
-    let _process_profile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
-    let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    // The subscribers resolve their endpoints on their own OS threads, which
+    // inherit this thread's overrides when they start.
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+    let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),
         "materializer-restart",
@@ -6613,6 +6669,10 @@ fn issue_7087_open_project_reconnects_after_daemon_restart_and_materializes_deli
                 // test-hygiene: allow-wall-clock-deadline This hang guard cannot establish subscription readiness.
                 Instant::now() < deadline,
                 "timed out waiting for {label}"
+            );
+            // SPEC #4740: the test judges the committed control, not how fast it commits.
+            let _control = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+                &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
             );
             gwt::daemon_publisher::publish_durable_issue_monitor_control(
                 &root,
@@ -6818,17 +6878,16 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Assert delivery admission and replay outcomes, rather than native Git latency.
-    let _projection_timeout = ScopedEnvVar::set(
+    let _projection_timeout = ScopedEnvOverride::set(
         "GWT_TEST_ISSUE_MONITOR_FALLBACK_PROJECTION_TIMEOUT_MS",
         "10000",
     );
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
-    let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+    let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),
         "durable-delivery",
@@ -6855,7 +6914,7 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
             .unwrap()
             .members
             .iter()
-            .filter(|member| member.enabled && member.agent_id.as_deref() == Some("codex"))
+            .filter(|member| member.agent_id.as_deref() == Some("codex"))
             .take(2)
             .map(|member| {
                 let mut profile = base.clone();
@@ -7084,7 +7143,6 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
                     .iter()
                     .any(|member| {
                         Some(&member.agent_member_id) == profile.agent_member_id.as_ref()
-                            && member.enabled
                             && member.assignment.is_none()
                     })
         })
@@ -7428,16 +7486,37 @@ fn assert_expired_launch_ack_cleanup(
     startup_timeout: bool,
     disabled_monitor: bool,
 ) {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let run = || {
+        run_expired_launch_ack_cleanup(
+            preserve_successor,
+            conflicting_owner,
+            startup_timeout,
+            disabled_monitor,
+        )
+    };
+    if startup_timeout {
+        assert_monitor_startup_timeout_log(run);
+    } else {
+        run();
+    }
+}
+
+fn run_expired_launch_ack_cleanup(
+    preserve_successor: bool,
+    conflicting_owner: bool,
+    startup_timeout: bool,
+    disabled_monitor: bool,
+) {
     use gwt::project_runtime::{
         events::{OwnerCommand, OwnerEvent},
         launch_payload::OwnerLaunchMetadata,
         test_support::OwnerLaunchStage,
     };
-    let _env_lock = env_test_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // This verifies ownership across ACKs, not the daemon's wall-clock latency.
-    let _control_budget = ScopedEnvVar::set(
+    let _control_budget = ScopedEnvOverride::set(
         "GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS",
         gwt_core::deadline_budget::HANG_GUARD
             .as_millis()
@@ -7539,6 +7618,12 @@ fn assert_expired_launch_ack_cleanup(
             .as_ref()
             .unwrap()
             .contains("startup timed out after 180s"));
+        assert_monitor_startup_failure_record(
+            42,
+            &finalized.id,
+            &pane.id,
+            "Issues startup timed out after 180s",
+        );
         return;
     }
     let checkpoint = owner_fixture_block_on(
@@ -7794,21 +7879,96 @@ fn issue_4735_monitor_off_before_ack_preserves_the_materialized_owner() {
 
 #[test]
 fn issue_7569_monitor_launch_refuses_a_live_close_after_the_cached_open_observation() {
-    assert_issue_7569_launch_denied(Some("CLOSED"), "Issue #42 is closed on GitHub");
+    assert_monitor_launch_denied(MonitorDenial::Closed, "Issue #42 is closed on GitHub");
 }
 
 #[test]
 fn issue_7569_monitor_defers_launch_without_a_fresh_open_state() {
-    assert_issue_7569_launch_denied(None, gwt_agent::TRANSIENT_LAUNCH_RETRY_HINT);
+    assert_monitor_launch_denied(
+        MonitorDenial::Unavailable,
+        gwt_agent::TRANSIENT_LAUNCH_RETRY_HINT,
+    );
 }
 
-fn assert_issue_7569_launch_denied(observed_state: Option<&str>, expected: &str) {
-    use gwt::project_runtime::{events::OwnerCommand, launch_payload::OwnerLaunchMetadata};
+#[test]
+fn issue_8855_unclaimed_monitor_admission_reports_the_failure_once() {
+    assert_monitor_launch_denied(
+        MonitorDenial::MissingProvenance,
+        "has no project root provenance",
+    );
+}
 
+#[test]
+fn issue_8855_unclaimed_monitor_requeue_has_no_launch_diagnostic() {
+    assert_monitor_launch_denied(MonitorDenial::Capacity, "Issues max_active reached");
+}
+
+#[derive(Clone, Copy)]
+enum MonitorDenial {
+    Closed,
+    Unavailable,
+    MissingProvenance,
+    Capacity,
+}
+
+fn assert_monitor_launch_denied(reason: MonitorDenial, expected: &str) {
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
+    // Capture before starting the owner so its worker inherits the subscriber.
+    let mut denial = None;
+    let events = capture_tracing_events(|| {
+        denial = Some(run_monitor_launch_denied(temp.path(), reason, expected));
+    });
+    let (id, detail) = denial.unwrap();
+    let sanitized = gwt::project_runtime::launch::sanitize_launch_log_error(&detail);
+    let logs: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.level == Level::ERROR
+                && event.target == "gwt::agent_launch"
+                && event.fields.get("window_id") == Some(&id)
+                && event.fields.get("stage").map(String::as_str) == Some("launch_complete")
+                && event.fields.get("message").map(String::as_str) == Some("window launch failed")
+        })
+        .collect();
+    let failures: Vec<_> = gwt_core::error_ledger::list_since(None)
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.kind == gwt_core::error_ledger::ErrorKind::LaunchFailure)
+        .collect();
+    if matches!(reason, MonitorDenial::Capacity) {
+        assert_eq!((failures.len(), logs.len()), (0, 0));
+        return;
+    }
+    assert_eq!(
+        (failures.len(), logs.len()),
+        (1, 1),
+        "ledger rows and error logs for {id}"
+    );
+    assert_eq!(failures[0].target.issue, Some(42));
+    assert_eq!(failures[0].target.window_id.as_deref(), Some(id.as_str()));
+    assert_eq!(failures[0].message, sanitized);
+    assert_eq!(logs[0].fields.get("error"), Some(&sanitized));
+}
+
+fn run_monitor_launch_denied(
+    temp: &Path,
+    reason: MonitorDenial,
+    expected: &str,
+) -> (String, String) {
+    use gwt::project_runtime::{
+        events::{OwnerCommand, OwnerEvent},
+        launch_payload::OwnerLaunchMetadata,
+    };
+
     let (root, owner, delivery_id) =
-        owner_monitor_fixture(temp.path(), 42, true, &["pane-contract-fixture"]);
+        owner_monitor_fixture(temp, 42, true, &["pane-contract-fixture"]);
+    let mut observed = owner.subscribe();
+    let observed_state = match reason {
+        MonitorDenial::Closed => Some("CLOSED"),
+        MonitorDenial::Unavailable => None,
+        MonitorDenial::MissingProvenance | MonitorDenial::Capacity => Some("OPEN"),
+    };
     let response = observed_state.map_or_else(
         || serde_json::json!({}),
         |state| {
@@ -7817,16 +7977,48 @@ fn assert_issue_7569_launch_denied(observed_state: Option<&str>, expected: &str)
         },
     );
     gwt::issue_cache::set_issue_launch_readback_fixture(&root, 42, &response.to_string());
-    let id = owner.pane_id("closed-issue");
+    if matches!(reason, MonitorDenial::Capacity) {
+        // Reserve the only available slot for an earlier delivery.
+        let path = gwt::issue_monitor_prefs_path_for_repo_path(&root);
+        let mut prefs = gwt::load_issue_monitor_prefs(&path).unwrap();
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+        let mut earlier = prefs.pending_launch_deliveries[0].clone();
+        earlier.issue_number = 41;
+        earlier.delivery_id = "launch:effect-41".into();
+        earlier.claim_id = "claim-41".into();
+        earlier.branch_name = "work/issue-41".into();
+        prefs.pending_launch_deliveries.insert(0, earlier);
+        prefs
+            .launching_issues
+            .push(gwt::issue_monitor::IssueMonitorLaunchingIssue {
+                issue_number: 41,
+                claimed_at: Some(now.clone()),
+            });
+        gwt::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        gwt::machine_agent_settings::set(
+            Some(1),
+            gwt::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+            &now,
+        )
+        .unwrap();
+    }
+    let id = owner.pane_id("denied-issue");
     let mut config = super::pane_control_tests::control_launch_config(&root, 42);
     config.launch_route = gwt_agent::LaunchRoute::Autonomous;
     let mut feedback = issue_monitor_feedback(42);
     feedback.issue_monitor_delivery_id = delivery_id;
-    feedback.issue_monitor_project_root = Some(root.clone());
+    if matches!(reason, MonitorDenial::MissingProvenance) {
+        // Codex checks provenance before claiming the delivery. The live
+        // Issue readback used by #7569 happens after the claim.
+        config.agent_id = gwt_agent::AgentId::Codex;
+        feedback.issue_monitor_project_root = None;
+    } else {
+        feedback.issue_monitor_project_root = Some(root.clone());
+    }
 
     let result = owner_fixture_block_on(owner.command(OwnerCommand::LaunchAgent {
         id: id.clone(),
-        operation_id: "closed-issue-launch".into(),
+        operation_id: "denied-issue-launch".into(),
         tab_id: id.split_once("::").unwrap().0.into(),
         config: Box::new(config),
         metadata: Box::new(OwnerLaunchMetadata {
@@ -7842,7 +8034,7 @@ fn assert_issue_7569_launch_denied(observed_state: Option<&str>, expected: &str)
         (true, Err(error)) => error,
         (false, Ok(receipt)) => receipt["monitor_failure_closed"]["detail"]
             .as_str()
-            .expect("transient retry receipt")
+            .expect("Monitor failure receipt")
             .to_string(),
         (_, outcome) => panic!("unexpected Monitor launch outcome: {outcome:?}"),
     };
@@ -7856,8 +8048,22 @@ fn assert_issue_7569_launch_denied(observed_state: Option<&str>, expected: &str)
         }),
         closed
     );
-    assert!(prefs.pending_launch_deliveries.is_empty());
+    if matches!(reason, MonitorDenial::Capacity) {
+        assert_eq!(prefs.pending_launch_deliveries.len(), 1);
+        assert_eq!(prefs.pending_launch_deliveries[0].issue_number, 41);
+    } else {
+        assert!(prefs.pending_launch_deliveries.is_empty());
+    }
     if !closed {
+        let mut failures = 0;
+        while let Ok(event) = observed.try_recv() {
+            if matches!(event, OwnerEvent::LaunchFailed { id: ref failed, .. } if failed == &id) {
+                failures += 1;
+            }
+        }
+        assert_eq!(failures, 1);
+    }
+    if matches!(reason, MonitorDenial::Unavailable | MonitorDenial::Capacity) {
         assert!(prefs
             .autonomous_records
             .iter()
@@ -7866,6 +8072,7 @@ fn assert_issue_7569_launch_denied(observed_state: Option<&str>, expected: &str)
     let inventory = owner_fixture_block_on(owner.command(OwnerCommand::ListPanes)).unwrap();
     assert_eq!(inventory["panes"], serde_json::json!([]));
     owner_fixture_block_on(owner.shutdown());
+    (id, detail)
 }
 
 #[test]
@@ -7944,8 +8151,10 @@ fn issue_5289_launch_worker_finishes_while_pm_prefs_lock_is_held() {
     let config = super::pane_control_tests::control_launch_config(&root, 42);
     let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&root);
     gwt::pm_registry::save_pm_prefs(&prefs_path, &Default::default()).unwrap();
+    // agents.lock also serializes the launch assignment. Hold only the PM
+    // authorization lock, just as with_pm_prefs_lock does for agents.json.
     let lock = gwt_core::operation_deadline::NamedFileLock::acquire(
-        &prefs_path.with_extension("lock"),
+        &prefs_path.with_file_name("pm.lock"),
         "pm_prefs",
     )
     .unwrap();
@@ -8000,7 +8209,7 @@ fn issue_monitor_delivery_into_a_worktree_with_a_live_agent_pane_adopts_it() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Assert delivery admission and replay outcomes, rather than native Git latency.
-    let _projection_timeout = ScopedEnvVar::set(
+    let _projection_timeout = ScopedEnvOverride::set(
         "GWT_TEST_ISSUE_MONITOR_FALLBACK_PROJECTION_TIMEOUT_MS",
         "10000",
     );
@@ -8030,10 +8239,10 @@ fn issue_monitor_delivery_into_a_worktree_with_a_live_agent_pane_adopts_it() {
     ] {
         let temp = tempdir().expect("tempdir");
         let _home = ScopedGwtHome::set(temp.path());
-        let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
-        let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-        let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-        let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+        let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+        let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _ready_nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
         let mut fixture = monitor_relaunch_fixture(
             temp.path(),
             case,
@@ -8452,10 +8661,10 @@ fn durable_delivery_fallback_commit_budget_is_an_explicit_runtime_dependency() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
-    let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+    let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),
         "budgeted-durable-delivery",
@@ -8822,23 +9031,22 @@ fn issue_5642_materializing_replay_preserves_the_unconsumed_initial_launch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // This verifies replay ownership, not the daemon's wall-clock ACK latency.
-    let _control_budget = ScopedEnvVar::set(
+    let _control_budget = ScopedEnvOverride::set(
         "GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS",
         gwt_core::deadline_budget::HANG_GUARD
             .as_millis()
             .to_string(),
     );
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
-    let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-    let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-    let _pane_url = ScopedEnvVar::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
+    let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+    let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+    let _pane_url = ScopedEnvOverride::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),
         "initial-worker-lifetime",
@@ -9088,16 +9296,16 @@ fn durable_issue_monitor_delivery_preserves_live_materializer_and_replays_after_
         return;
     }
     // Assert delivery admission and replay outcomes, rather than native Git latency.
-    let _projection_timeout = ScopedEnvVar::set(
+    let _projection_timeout = ScopedEnvOverride::set(
         "GWT_TEST_ISSUE_MONITOR_FALLBACK_PROJECTION_TIMEOUT_MS",
         "10000",
     );
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
-    let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+    let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),
         "live-materializer",
@@ -9539,12 +9747,11 @@ fn competing_issue_monitor_subscribers_materialize_one_durable_delivery() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
-    let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+    let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),
         "competing-subscribers",
@@ -9798,10 +10005,10 @@ fn durable_issue_monitor_delivery_restart_recovers_only_exact_bound_window() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
-    let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+    let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),
         "durable-delivery-restart",
@@ -10260,10 +10467,10 @@ fn app_runtime_issue_monitor_pending_launch_error_marks_issue_row_failed() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
-    let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+    let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),
         "pending-launch-error",
@@ -10498,17 +10705,16 @@ fn app_runtime_issue_monitor_auto_launch_uses_last_settings_runtime_target() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let codex_home = temp.path().join("codex-home");
     fs::create_dir_all(&codex_home).expect("create Codex home");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
-    let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
-    let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-    let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-    let _pane_url = ScopedEnvVar::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
+    let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+    let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+    let _pane_url = ScopedEnvOverride::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
 
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),
@@ -10687,17 +10893,16 @@ fn grok_monitor_auto_launch_delivers_initial_task_before_first_response() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    let _user_home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
-    let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-    let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-    let _pane_url = ScopedEnvVar::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
+    let _user_home = ScopedGwtHome::set(temp.path());
+    let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+    let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+    let _pane_url = ScopedEnvOverride::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
     let grok_home = temp.path().join("grok-home");
-    let _grok_home = ScopedEnvVar::set("GROK_HOME", &grok_home);
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join("codex-home"));
+    let _grok_home = ScopedEnvOverride::set("GROK_HOME", &grok_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join("codex-home"));
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),
         "grok-initial-task",
@@ -10976,16 +11181,15 @@ fn grok_live_native_initial_task_starts_first_response() {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")));
     let temp = tempdir().expect("isolated live Monitor");
     let _home = ScopedGwtHome::set(temp.path());
-    let _user_home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
-    let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-    let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-    let _pane_url = ScopedEnvVar::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
-    let _grok_home = ScopedEnvVar::set("GROK_HOME", &live_home);
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join("codex-home"));
+    let _user_home = ScopedGwtHome::set(temp.path());
+    let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+    let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+    let _pane_url = ScopedEnvOverride::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
+    let _grok_home = ScopedEnvOverride::set("GROK_HOME", &live_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join("codex-home"));
     // Declare before the fixture so its owner/process cleanup runs before
     // this guard removes the temporary repository's persisted trust grant.
     let _trust_cleanup: GrokTrustCleanup;

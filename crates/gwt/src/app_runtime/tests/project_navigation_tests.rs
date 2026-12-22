@@ -1137,8 +1137,7 @@ fn app_runtime_select_project_tab_broadcasts_fresh_project_pm_status() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let other = temp.path().join("other");
     fs::create_dir_all(&repo).expect("create repo");
@@ -1182,8 +1181,7 @@ fn app_runtime_close_project_preserves_other_project_pm_status() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let other = temp.path().join("other");
     fs::create_dir_all(&repo).expect("create repo");
@@ -1245,8 +1243,7 @@ fn pm_status_event_uses_sixty_second_default_for_missing_prefs() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
@@ -1378,8 +1375,7 @@ fn app_runtime_open_project_path_broadcasts_pm_status_exactly_once() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -1412,8 +1408,7 @@ fn app_runtime_runtime_status_uses_lightweight_events_for_non_structural_status(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let tab = sample_project_tab_with_window(
         "tab-1",
         "shell-1",
@@ -3422,6 +3417,146 @@ fn issue6682_view_receipt_is_single_use_and_client_bound() {
             .view_set_revision,
         revision
     );
+}
+
+#[test]
+fn issue8115_gui_and_physical_owner_require_the_same_viewless_launch_authority() {
+    use gwt::project_runtime::{events::OwnerCommand, launch_payload::OwnerLaunchMetadata};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (root, owner, delivery) = owner_monitor_fixture_with_prefs(
+        temp.path(),
+        42,
+        true,
+        &["pane-contract-fixture"],
+        gwt_core::deadline_budget::HANG_GUARD,
+        |prefs| prefs.autonomous_mode = true,
+    );
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent",
+        root.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Starting,
+    );
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").unwrap();
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .project_views
+        .clear_fixture_views();
+    let _ = fs::remove_file(gwt::project_execution_policy::observation_path(&root));
+    assert!(!gwt::project_execution_policy::actual_open(&root).unwrap());
+    let (spawner, _tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let mut config = pane_control_tests::control_launch_config(&root, 42);
+    let mut feedback = issue_monitor_feedback(42);
+    feedback.issue_monitor_project_root = Some(root.clone());
+    feedback.issue_monitor_session_mode = Some(config.session_mode);
+    feedback.issue_monitor_delivery_id = delivery;
+    let metadata = OwnerLaunchMetadata {
+        launch_feedback_context: Some(feedback),
+        ..Default::default()
+    };
+    let queue = |runtime: &mut AppRuntime, config: &gwt_agent::LaunchConfig| {
+        runtime.queue_project_owner_launch(
+            &context,
+            "tab-1::agent".into(),
+            Some(1),
+            Box::new(config.clone()),
+            Box::new(metadata.clone()),
+        )
+    };
+    let deny = |runtime: &mut AppRuntime, config: &gwt_agent::LaunchConfig, reason: &str| {
+        assert!(queue(runtime, config).is_err_and(|error| error.contains(reason)));
+        let command = OwnerCommand::LaunchAgent {
+            id: owner.pane_id("other"),
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            tab_id: context.project_key.to_string(),
+            config: Box::new(config.clone()),
+            metadata: Box::new(metadata.clone()),
+            cols: 80,
+            rows: 24,
+        };
+        assert!(owner_fixture_block_on(owner.command(command))
+            .is_err_and(|error| error.contains(reason)));
+    };
+    config.launch_route = gwt_agent::LaunchRoute::Manual;
+    deny(&mut runtime, &config, "selection_pending");
+    config.launch_route = gwt_agent::LaunchRoute::Autonomous;
+    queue(&mut runtime, &config).unwrap();
+    // Deliver the GUI's exact queued command through the physical owner's mailbox.
+    let pending = &runtime.pending_launch_completions["tab-1::agent"];
+    let command = match &pending.cancel_ack.blocking_lock().request {
+        super::super::RemoteLaunchRequestProof::Captured(request) => {
+            serde_json::from_value(request.clone()).unwrap()
+        }
+        _ => panic!("missing queued launch"),
+    };
+    let receipt = owner_fixture_block_on(owner.command(command)).unwrap();
+    assert!(receipt["incarnation"].is_u64(), "{receipt}");
+    gwt_core::project_execution_policy::choose(
+        &root,
+        &gwt_core::project_execution_policy::ChoiceRequest {
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            expected_revision: 0,
+            generation: 1,
+            choice: gwt_core::project_execution_policy::Choice::Stop,
+            consent_source_id: "human-stop".into(),
+            actor: "human".into(),
+            authorized_work_lineage: vec![],
+        },
+    )
+    .unwrap();
+    deny(&mut runtime, &config, "user_stop");
+}
+
+#[test]
+fn issue8115_viewless_monitor_delivery_starts_preparation_without_opening_other_work() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let tab = sample_project_tab("tab-1", "Repo", temp.path().into(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").unwrap();
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .project_views
+        .clear_fixture_views();
+    let root = &context.project_root;
+    let _ = std::fs::remove_file(gwt::project_execution_policy::observation_path(root));
+    let (spawner, _queued) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let mut monitor = test_monitor_with_prefs(
+        Default::default(),
+        gwt::IssueMonitorPrefs {
+            enabled: true,
+            autonomous_mode: true,
+            ..Default::default()
+        },
+    );
+    let now = "2026-11-29T05:14:00Z";
+    monitor.terminal_queue_push(&[42], "operator", now);
+    monitor.record_candidate(owner_monitor_issue(42));
+    assert!(monitor.apply_confirmed_claim(42, "claim", "host/session", "effect", now));
+    gwt::save_issue_monitor_prefs(
+        &gwt::issue_monitor_prefs_path_for_repo_path(root),
+        &monitor.prefs(),
+    )
+    .unwrap();
+    runtime.auto_launch_issue_monitor_delivery_events_for_project(
+        root,
+        42,
+        LinkedIssueKind::Issue,
+        monitor.pending_launch_delivery_id(42),
+        gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+    );
+    assert_eq!(runtime.issue_monitor_launch_preparations.len(), 1);
+    assert!(runtime
+        .project_execution_admission(&context, &["issue:42".into()])
+        .is_err());
+    assert!(!gwt::project_execution_policy::actual_open(root).unwrap());
 }
 
 /// Issue #7665: a Monitor launch that arrives before the Project view is

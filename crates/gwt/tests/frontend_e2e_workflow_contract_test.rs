@@ -73,6 +73,7 @@ fn frontend_step(name: &str) -> String {
 
 const INSTALLER: &str = "scripts/install-playwright-browsers.sh";
 const VERSION_FILE: &str = "scripts/playwright-version.txt";
+const HEADED_WEBVIEW_STEP: &str = "Measure headed WebView E2E";
 
 // ---------------------------------------------------------------------------
 // Workflow contracts
@@ -87,7 +88,7 @@ fn frontend_runs_only_browser_specs_in_the_pinned_official_image() {
         !job.contains("\n    container:"),
         "host regressions need the hosted runner's Git/Rust toolchain"
     );
-    let browser = frontend_step("Run WebView E2E (embedded Playwright specs)");
+    let browser = frontend_step(HEADED_WEBVIEW_STEP);
     assert!(browser.contains(VERSION_FILE));
     assert!(browser.contains("docker run --rm"));
     assert!(browser.contains("mcr.microsoft.com/playwright:v${version}-noble"));
@@ -154,18 +155,50 @@ fn frontend_unit_files_run_with_bounded_concurrency_on_the_host() {
 /// Replacing browser bootstrap must retain the embedded E2E suite itself.
 #[test]
 fn the_frontend_job_runs_the_embedded_e2e_suite() {
+    let step = frontend_step(HEADED_WEBVIEW_STEP);
     assert!(
-        frontend_step("Run WebView E2E (embedded Playwright specs)")
-            .contains("bash scripts/run-visual-tests.sh --workers=2"),
-        "the frontend job must retain all embedded Playwright specs with two workers"
+        step.contains("xvfb-run -a bash scripts/run-visual-tests.sh")
+            && step.contains("--workers=1 --retries=0 --headed")
+            && step.contains("headed_e2e_reporter.cjs"),
+        "the frontend job must give the whole headed suite exclusive use of the display"
     );
+}
+
+/// Issue #5170: the two themes overlap, each in its own container. Each
+/// container starts its own Xvfb, so a single worker still owns its display.
+#[test]
+fn the_embedded_e2e_themes_overlap_on_separate_displays() {
+    let step = frontend_step(HEADED_WEBVIEW_STEP);
+    assert_eq!(
+        step.matches("docker run --rm").count(),
+        1,
+        "one container definition must serve both themes:\n{step}"
+    );
+    for required in [
+        "for theme in dark light; do",
+        "--project=\"chromium-$theme\" --workers=1 --retries=0 --headed",
+        "GWT_HEADED_E2E_REPORT=\"/workspace/$evidence/report-$theme.json\"",
+        "--output=\"/workspace/$evidence/browser/$theme\"",
+        // Both themes finish before either result fails the step, so the
+        // surviving theme's evidence is retained.
+        "for pid in \"${pids[@]}\"; do wait \"$pid\" || failed=1; done",
+        "test \"$failed\" -eq 0",
+    ] {
+        assert!(step.contains(required), "missing `{required}`:\n{step}");
+    }
+    let launch = step.find("docker run --rm").unwrap();
+    let join = step.find("wait \"$pid\"").unwrap();
+    let verdict = step.find("a.equal(r.status, \"passed\")").unwrap();
+    assert!(launch < join && join < verdict);
+    // The artifact keeps the combined report the visual review reads.
+    assert!(step.contains("/report.json`, JSON.stringify(total)"));
 }
 
 /// The serial two-theme suite measured 14.7 minutes before image/bootstrap
 /// overhead. Keep a finite deadline with headroom for the full suite and retries.
 #[test]
 fn the_embedded_e2e_step_is_time_bounded() {
-    let minutes = frontend_step("Run WebView E2E (embedded Playwright specs)")
+    let minutes = frontend_step(HEADED_WEBVIEW_STEP)
         .lines()
         .find_map(|line| {
             line.trim()

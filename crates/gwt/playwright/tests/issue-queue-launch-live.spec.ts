@@ -1,10 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, realpath, rename, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startIssueQueueLaunchFixture } from "./_helpers/issue-queue-launch";
 import { gotoLiveGwt, liveGwtProjectUrl, sendLiveGwtEvent } from "./_helpers/live-gwt";
 import { operationOutput, readOperationOutput } from "./_helpers/operation-envelope.mjs";
+import { openWorks } from "./_helpers/works-entry";
 
 let rosterReadSequence = 0;
 async function readCanonicalRoster(page: Page): Promise<any> {
@@ -23,8 +25,18 @@ async function readCanonicalRoster(page: Page): Promise<any> {
   expect(Array.isArray(reply.roster.members)).toBe(true);
   return reply.roster;
 }
+// The roster transaction commits the matching project generation (#8576).
+async function projectAssignments(home: string, key: string): Promise<Record<string, any>> {
+  const machineState = join(home, ".gwt/machine-state");
+  const core = JSON.parse(await readFile(join(machineState, "roster.json"), "utf8"));
+  const file = JSON.parse(await readFile(join(home, ".gwt/projects", key, "project-state/agents.json"), "utf8"));
+  if (file.source_key !== undefined && file.source_key !== key) throw new Error("Wrong project Agent record");
+  const committed = file.pending && file.pending.transaction_id === core.sources?.[key]?.record_transaction_id
+    ? file.pending : file.record;
+  return committed?.agents?.assignments ?? {};
+}
 function durableRoster(roster: any) {
-  const fields = ["agent_member_id", "agent_id", "name", "enabled", "pm_eligible", "pm_project_key", "created_at",
+  const fields = ["agent_member_id", "agent_id", "name", "pm_eligible", "pm_project_key", "created_at",
     "origin_session_id", "last_issue_number", "last_spec_number", "last_owner_project_key", "assignment"];
   return { revision: roster.revision, members: roster.members.map((member: any) =>
     Object.fromEntries(fields.map(field => [field, member[field]]))) };
@@ -34,6 +46,93 @@ test.describe("Issue queue real backend launch", () => {
   test.skip(process.env.GWT_PLAYWRIGHT_QUEUE_LAUNCH !== "1", "requires checkout binaries and isolated provider fixture");
   test.setTimeout(240_000);
   test.use({ viewport: { width: 1600, height: 1100 } });
+
+  test("Issue #3788 Continue resolves a cloned Work with legacy history", async ({ page }, info) => {
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    const theme = info.project.name.includes("light") ? "light" : "dark";
+    const workId = "work-portable-3788";
+    const fixture = await startIssueQueueLaunchFixture(info, {
+      page,
+      prepare: async ({ home, project }) => {
+        for (const [kind, path, updated_at] of [
+          ["start", join(home, "unavailable-clone"), "2026-10-22T00:00:00Z"],
+          ["update", ".", "2026-10-22T00:01:00Z"],
+        ]) {
+          const id = randomUUID();
+          const digest = createHash("sha256").update(id).digest("hex");
+          const bucket = join(project, ".gwt", "work", "events", digest.slice(0, 2));
+          await mkdir(bucket, { recursive: true });
+          await writeFile(join(bucket, `${digest}.jsonl`), JSON.stringify({
+            id, work_item_id: workId, kind, updated_at,
+            execution_container: { branch: "main", worktree_path: path },
+          }) + "\n");
+        }
+      },
+    });
+    try {
+      await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
+      await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect.poll(async () => (await fixture.workItems()).work_items.find((row: any) => row.id === workId)?.events.length)
+        .toBe(2);
+      const operationId = randomUUID();
+      await sendLiveGwtEvent(page, { kind: "continue_work", operation_id: operationId, work_id: workId });
+      const reply = await page.waitForFunction(operationId =>
+        (window as any).__gwtPlaywrightMessages?.find(({ payload }: any) =>
+          payload.kind === "continue_work_outcome" && payload.operation_id === operationId)?.payload,
+        operationId).then(handle => handle.jsonValue());
+      // Selecting the local checkout lets Continue reach the independent owner guard.
+      expect(reply).toMatchObject({ error_code: "execution_owner_missing" });
+      await info.attach("continue-outcome", { body: JSON.stringify(reply), contentType: "application/json" });
+      await page.screenshot({ path: info.outputPath(`portable-continue-${theme}.png`) });
+    } finally {
+      try { await page.close(); } finally { await fixture.stop(); }
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test("Issue #7817 launch_now leaves a delivered PM check queued without starting its Agent", async ({ page }, info) => {
+    const issueNumber = 43;
+    const fixture = await startIssueQueueLaunchFixture(info, {
+      page,
+      issueNumber,
+      additionalIssueNumbers: [44],
+      initialBodies: {
+        43: "## Acceptance Criteria\n- [x] AC-1: Deliver the implementation.\n- [ ] AC-2: [main-verification] PM verifies main.",
+      },
+      monitorPreferences: {
+        merged_issue_settlements: [{
+          issue_number: issueNumber,
+          pr_number: 7,
+          merge_sha: "1234567890123456789012345678901234567890",
+          action: { kind: "await_close", unmet: ["AC-2"] },
+          settled_at: new Date().toISOString(),
+        }],
+      },
+    });
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    const theme = info.project.name.includes("light") ? "light" : "dark";
+    try {
+      await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
+      await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      const launchNow = await fixture.operationAsync("issue.monitor.launch_now", { number: issueNumber });
+      expect(JSON.parse(launchNow.output).priority_updated).toBe(true);
+      await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_push", issue_numbers: [44] });
+      await expect.poll(() => fixture.launchIssues(), { timeout: 90_000 }).toEqual([44]);
+      const status = fixture.fixtureOperation("issue.monitor.status");
+      const row = JSON.parse(status.output).inbox.find((item: any) => item.issue_number === issueNumber);
+      expect(row.exclusion_reason).toContain("delivered Issue is awaiting PM or main verification");
+      expect(row.launched_window_id).toBeUndefined();
+    } finally {
+      try { await page.close(); } finally { await fixture.stop(); }
+    }
+    expect(errors).toEqual([]);
+  });
 
   test("Issue #6996 five submissions immediately after GUI restart do not report finalizer waits as errors", async ({ page }, info) => {
     test.setTimeout(360_000);
@@ -130,9 +229,15 @@ test.describe("Issue queue real backend launch", () => {
       expect(beforeStart.enabled).toBe(false);
       expect(Object.values(beforeStart.terminal_queues ?? {}).flatMap((queue: any) => queue.entries)).toEqual([]);
       await expect(page.locator('[data-role="monitor-refill-guidance"]')).toBeVisible();
-      await expect(page.locator('[data-queue-column="queued"] .knowledge-empty')).toContainText("Start the Issues to begin Auto-refill.");
+      await expect(page.locator('[data-queue-column="queued"] .knowledge-empty')).toContainText("Start the project to begin Auto-refill.");
+      // Issue #7728: Issues has no own Start; the project stop/start in Settings starts it.
+      await expect(controls.getByRole("button", { name:"Start", exact:true })).toHaveCount(0);
+      await controls.getByRole("button", { name:"Issues settings", exact:true }).click();
+      const projectStart = settings.locator('[data-settings-launch-action="project-autonomy"] [data-project-autonomy-action="start"]');
+      await expect(projectStart).toBeVisible();
       const cursor = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence);
-      await controls.getByRole("button", { name:"Start", exact:true }).click();
+      await projectStart.click();
+      await page.locator('[data-surface="issues"]').click();
       const firstScan = await page.waitForFunction(({ cursor, previousScan }) => {
         return ((window as any).__gwtPlaywrightMessages ?? []).find(({ sequence, payload }: any) =>
           sequence > cursor && payload.kind === "issue_monitor_status" && payload.status.enabled
@@ -174,13 +279,11 @@ test.describe("Issue queue real backend launch", () => {
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       operation("issue.monitor.config.set", { max_active: 10 });
       operation("issue.monitor.schedule.read");
-      await expect.poll(async () => (await readCanonicalRoster(page)).members.filter((member: any) => member.enabled).length).toBe(10);
+      await expect.poll(async () => (await readCanonicalRoster(page)).members.length).toBe(10);
       const canonical = await readCanonicalRoster(page);
       expect(canonical.members).toHaveLength(10);
-      expect(canonical.total_enabled).toBe(10);
       const originalMembers = durableRoster(canonical).members;
-      // The seed ConfigSet changes the shared roster as well as machine policy.
-      // Restore its ten existing members through the normal roster writer.
+      // Lower the machine policy while preserving the ten registered members.
       const seed = join(fixture.home, "machine-policy-seed");
       await mkdir(seed);
       operation("issue.monitor.config.set", { max_active: 4 }, seed);
@@ -198,10 +301,8 @@ test.describe("Issue queue real backend launch", () => {
       expect(resizedReply.kind, resizedReply.message).toBe("agent_roster");
       expect(resizedReply.roster.project_key).toBe(reduced.project_key);
       expect(resizedReply.roster.error).toBeFalsy();
-      expect(resizedReply.roster.revision).toBeGreaterThan(reduced.revision);
+      expect(resizedReply.roster.revision).toBe(reduced.revision);
       expect(resizedReply.roster.members).toHaveLength(10);
-      expect(resizedReply.roster.members.filter((member: any) => member.enabled)).toHaveLength(10);
-      expect(resizedReply.roster.total_enabled).toBe(10);
       expect(durableRoster(resizedReply.roster).members).toEqual(originalMembers);
       expect(await machine()).toEqual(olderMachine);
       const roster = durableRoster(await readCanonicalRoster(page));
@@ -611,7 +712,7 @@ test.describe("Issue queue real backend launch", () => {
       expect(n1.current_hook_event.correlation_id).not.toBe(initialNormal.current_hook_event.correlation_id);
       await request({ kind: "issue_monitor_queue_push", issue_numbers: [fixture.targetIssueNumber] }, "issue_monitor_queue_result");
       const roster = (await request({ kind: "agent_roster", action: { kind: "read" } }, "agent_roster")).roster;
-      expect(roster.members.filter((member: any) => member.enabled)).toHaveLength(1);
+      expect(roster.members).toHaveLength(1);
       const member = roster.members.find((member: any) => member.assignment?.session_id === source.gwt_session_id);
       expect(member).toBeTruthy();
       const before = await session(source.gwt_session_id!);
@@ -2067,14 +2168,14 @@ request.catch(() => {});
       const roster = (await request({ kind: "agent_roster", action: { kind: "add" },
         expected_revision: initial.revision }, "agent_roster")).roster;
       expect(roster.error).toBeFalsy();
-      expect(roster.members.filter((member: any) => member.enabled)).toHaveLength(2);
+      expect(roster.members).toHaveLength(2);
       // Registration and launch eligibility are separate: explicitly select
       // both fixed-tool people while retaining the legacy profile's tuning.
       const preferences = JSON.parse((await fixture.monitorPreferencesBytes()).toString());
       const baseProfile = preferences.launch_profiles[0];
       expect(baseProfile.agent_id).toBe("codex");
       expect(baseProfile.agent_member_id).toBe(initial.members[0].agent_member_id);
-      const selectedProfiles = roster.members.filter((member: any) => member.enabled).map((member: any) => {
+      const selectedProfiles = roster.members.map((member: any) => {
         expect(member.agent_id).toBe("codex");
         return { ...baseProfile, agent_member_id: member.agent_member_id, agent_id: member.agent_id,
           skip_permissions: true, prefer_for: ["kind:issue"] };
@@ -2095,8 +2196,7 @@ request.catch(() => {});
       let observed = schedule();
       const source = owner(observed);
       expect(source).toBeTruthy();
-      const target = roster.members.find((member: any) => member.enabled
-        && member.agent_member_id !== source.agent_member_id);
+      const target = roster.members.find((member: any) => member.agent_member_id !== source.agent_member_id);
       expect(target).toBeTruthy();
       // A separate project changes only this person's common saved core. The
       // primary Monitor still owns its candidate order, permissions and routing.
@@ -2209,7 +2309,7 @@ request.catch(() => {});
         const main = current.getByRole("region", { name: "Main pane", exact: true });
         await expect(main.locator(".roster-capacity-note")).toContainText("Busy 1 / Team");
         await expect(main.locator(`.roster-row[data-member-id="${memberId}"] .roster-current`)).toContainText("In Works");
-        await current.locator('.op-rail__surface[data-surface="works"]').click();
+        await openWorks(current);
         await expect(main).toHaveAttribute("data-surface", "works");
         if (await main.locator(".works-full:not([hidden])").isVisible())
           await main.locator('.works-full [data-action="back"]').click();
@@ -2388,7 +2488,7 @@ request.catch(() => {});
       expect(agent.runtime_incarnation).toBeGreaterThan(0);
       expect(() => process.kill(launch.pid, 0)).not.toThrow();
       await info.attach(`local-live-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
-      await page.locator('.op-rail__surface[data-surface="works"]').click();
+      await openWorks(page);
       if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
         await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
       const main = page.getByRole("region", { name: "Main pane", exact: true });
@@ -2572,13 +2672,13 @@ request.catch(() => {});
       const roster = (await request({ kind: "agent_roster", action: { kind: "add" },
         expected_revision: initial.revision }, "agent_roster")).roster;
       expect(roster.error).toBeFalsy();
-      expect(roster.members.filter((member: any) => member.enabled)).toHaveLength(2);
+      expect(roster.members).toHaveLength(2);
       await sendLiveGwtEvent(page, { kind: "set_issue_monitor_max_active_agents", max_active_agents: 2 });
       await expect.poll(async () => JSON.parse(await readFile(
         join(fixture.home, ".gwt/machine-state/agent-settings.json"), "utf8")))
         .toMatchObject({ mode: "manual", manual_limit: 2 });
       const baseProfile = (await preferences()).launch_profiles[0];
-      const profiles = roster.members.filter((member: any) => member.enabled).map((member: any) => {
+      const profiles = roster.members.map((member: any) => {
         expect(member.agent_id).toBe("codex");
         return { ...baseProfile, agent_member_id: member.agent_member_id, agent_id: member.agent_id };
       });
@@ -2610,7 +2710,7 @@ request.catch(() => {});
       const automatic = schedule.members.find((member: any) => member.issues.some((issue: any) => issue.issue_number === 45));
       expect(automatic).toBeTruthy();
       const selected = (await readCanonicalRoster(page)).members.find((member: any) =>
-        member.enabled && member.assignment && member.agent_member_id !== automatic.agent_member_id);
+        member.assignment && member.agent_member_id !== automatic.agent_member_id);
       expect(selected).toBeTruthy();
       const selectedLaunch = launches.find(launch => launch.gwt_session_id === selected.assignment.session_id)!;
       const otherLaunch = launches.find(launch => launch.gwt_session_id !== selected.assignment.session_id)!;
@@ -3017,6 +3117,211 @@ request.catch(() => {});
     expect(errors, "zero console/page errors including owned fixture cleanup").toEqual([]);
   });
 
+  test("Issue #7273 saves and returns a shared slot, then resumes the saved Work once", async ({ page }, info) => {
+    const supportedHost = process.platform === "linux"
+      || (process.platform === "darwin" && (process.geteuid?.() ?? 0) !== 0);
+    test.skip(!supportedHost || process.env.GWT_PLAYWRIGHT_SWITCH_POSITIVE !== "1",
+      "requires the isolated Linux root process namespace or a non-root macOS Host");
+    test.setTimeout(12 * 60_000);
+    const sourceIssue = 43;
+    const blocker = 44;
+    const otherIssue = 45;
+    const resumeCondition = {
+      blocker_numbers: [blocker], reason: "Waiting for the fixture dependency",
+      next_action: "Resume the unfinished source implementation",
+    };
+    const fixture = await startIssueQueueLaunchFixture(info, {
+      page, issueNumber: sourceIssue, additionalIssueNumbers: [blocker], secondProject: { issueNumbers: [otherIssue] },
+      switching: true, positive: true, switchResumeCondition: resumeCondition, autonomousMode: true,
+      monitorPreferences: { max_active_agents: 1, autonomous_tuning: { max_attempts: 3, stuck_timeout_secs: 1800,
+        heartbeat_interval_secs: 120, merge_watch_timeout_secs: 3600, deliver_fix_loop_cap: 5,
+        retry_backoff_base_secs: 5, retry_backoff_cap_secs: 10 } },
+    });
+    const secondPage = await page.context().newPage().catch(async error => { await fixture.stop(); throw error; });
+    const theme = info.project.name.endsWith("light") ? "light" : "dark";
+    const errors: string[] = [];
+    for (const target of [page, secondPage]) {
+      target.on("pageerror", error => errors.push(error.message));
+      target.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    }
+    const preferences = async () => JSON.parse((await fixture.monitorPreferencesBytes()).toString());
+    const machine = async (file: string) => JSON.parse(await readFile(join(fixture.home, ".gwt/machine-state", file), "utf8"));
+    const assignments = async (key: string) => Object.values(await projectAssignments(fixture.home, key))
+      .filter((assignment: any) => assignment.role !== "pm");
+    const sourceOperation = randomUUID();
+    const savedIntent = async () => (await preferences()).agent_switch_intents?.[sourceOperation];
+    const actor = async (stage: string, session?: string | null) => (await fixture.actorEvents()).find((event: any) =>
+      event.stage === stage && (!session || event.gwt_session_id === session));
+    const status = (project?: string) => readOperationOutput("issue.monitor.status",
+      () => fixture.operationAsync("issue.monitor.status", {}, project));
+    const session = (id: string) => readFile(join(fixture.home, ".gwt/sessions", `${id}.toml`), "utf8");
+    const waitForScan = async (after: string, message: string) => expect.poll(async () => {
+      const prefs = await preferences();
+      return prefs.last_scan_at > after && !prefs.last_scan_error;
+    }, { timeout: 120_000, message }).toBe(true);
+    const windowId = async (target: Page, session: string) => target.evaluate(session => {
+      const messages = (window as any).__gwtPlaywrightMessages ?? [];
+      return messages.findLast(({ payload }: any) => payload.kind === "workspace_state")?.payload.workspace.tabs
+        .flatMap((tab: any) => tab.workspace.windows).find((window: any) => window.session_id === session)?.id;
+    }, session);
+    try {
+      const projectKey = fixture.fixtureOperation("issue.monitor.status").project_store.hash;
+      for (const [target, key] of [[page, projectKey], [secondPage, fixture.second.key]] as const) {
+        await target.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
+        await gotoLiveGwt(target, liveGwtProjectUrl(fixture.url, key), { enableTestBridge: true });
+        await expect(target.locator("html")).toHaveAttribute("data-theme", theme);
+      }
+      expect(fixture.second.key).not.toBe(projectKey);
+      await sendLiveGwtEvent(page, { kind: "set_issue_monitor_max_active_agents", max_active_agents: 1 });
+      await expect.poll(() => machine("agent-settings.json"), { timeout: 30_000 }).toMatchObject({ mode: "manual", manual_limit: 1 });
+
+      await expect.poll(() => page.evaluate(() => (window as any).__gwtPlaywrightMessages
+        ?.findLast(({ payload }: any) => payload.kind === "project_execution_status")?.payload.status.view_state),
+      { timeout: 60_000 }).toBe("open");
+      await sendLiveGwtEvent(page, { kind: "open_pm_agent" });
+      await expect.poll(() => actor("pm_ready"), { timeout: 90_000 }).toBeTruthy();
+      const pm = (await actor("pm_ready")).gwt_session_id as string;
+      await expect.poll(() => windowId(page, pm), { timeout: 60_000 }).toBeTruthy();
+      const pmWindow = await windowId(page, pm);
+      const workers = async () => (await fixture.launches()).filter(launch => launch.gwt_session_id !== pm);
+      const workerIssues = async () => (await fixture.launchIssues()).filter(Number.isFinite);
+      await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_push", issue_numbers: [sourceIssue] });
+      await expect.poll(workerIssues, { timeout: 90_000 }).toEqual([sourceIssue]);
+      const [source] = await workers();
+      await expect.poll(() => actor("idle", source.gwt_session_id), { timeout: 60_000 }).toBeTruthy();
+      const idle = await actor("idle", source.gwt_session_id);
+      expect(fixture.processAlive(idle.tree_child_pid)).toBe(true);
+      await expect.poll(() => assignments(projectKey)).toEqual([expect.objectContaining({
+        issue_number: sourceIssue, session_id: source.gwt_session_id,
+      })]);
+
+      // A is already running when it discovers a missing dependency. B is queued through its own Monitor.
+      const beforeDependency = (await preferences()).last_scan_at;
+      await fixture.updateIssue(sourceIssue, { body: "## Acceptance Criteria\n- [ ] AC-1: Resume saved work.\n\n## Dependencies\nBlocked-by: #44" });
+      await waitForScan(beforeDependency, "A observes its newly declared blocker after launch");
+      await sendLiveGwtEvent(secondPage, { kind: "issue_monitor_queue_push", issue_numbers: [otherIssue] });
+      await expect.poll(async () => {
+        const second = await status(fixture.second.project);
+        return second.inbox.some((row: any) => row.issue_number === otherIssue && row.state !== "launched")
+          && second.launch_capacity.admission_saturated;
+      }, { timeout: 120_000, message: "B is queued while A holds the common Manual slot" }).toBe(true);
+      expect(await workerIssues()).toEqual([sourceIssue]);
+
+      const roster = await readCanonicalRoster(page);
+      const member = roster.members.find((candidate: any) => candidate.assignment?.session_id === source.gwt_session_id);
+      expect(member).toBeTruthy();
+      await writeFile(join(fixture.home, "switch-request.json"), JSON.stringify({
+        project_root: fixture.project, operation_id: sourceOperation, member_id: member.agent_member_id,
+        expected_roster_revision: roster.revision, disposition: "save_and_return",
+      }));
+      await sendLiveGwtEvent(page, { kind: "terminal_input", id: pmWindow, data: "GWT_PM_FIXTURE_RETURN\r" });
+      await expect.poll(() => actor("pm_switch_reply", pm), { timeout: 60_000 }).toBeTruthy();
+      const request = await actor("pm_switch_reply", pm);
+      expect(request.envelope.ok, JSON.stringify(request.envelope)).toBe(true);
+      await expect.poll(() => actor("awaiting_normal_n2", source.gwt_session_id), { timeout: 60_000 }).toBeTruthy();
+      const ack = await actor("checkpoint_acked", source.gwt_session_id);
+      const checkpoint = fixture.savedSource(source.cwd);
+      expect(checkpoint).toMatchObject({ head: ack.head, remoteHead: ack.head, porcelain: "" });
+      const acknowledged = await savedIntent();
+      expect(acknowledged).toMatchObject({ stage: "checkpoint_verified", source_agent_id: "codex", checkpoint: {
+        verified_head: ack.head, work_id: ack.work_id, board_entry_id: ack.board_entry_id,
+      }, resume_condition: resumeCondition, runtime_stop: {
+        issue_number: sourceIssue, session_id: source.gwt_session_id, execution_identity: { session_id: source.gwt_session_id },
+        runtime_incarnation: expect.any(Number), child_pid: expect.any(Number),
+      } });
+      expect((await preferences()).monitor_runtime_stop_requests ?? []).toEqual([]);
+      expect(fixture.processAlive(source.pid)).toBe(true);
+      expect(fixture.processAlive(idle.tree_child_pid)).toBe(true);
+      expect(await workerIssues()).toEqual([sourceIssue]);
+      expect(await assignments(projectKey)).toEqual([expect.objectContaining({ session_id: source.gwt_session_id })]);
+
+      const gate = join(fixture.home, `normal-n2-${sourceOperation}.json`);
+      await writeFile(`${gate}.tmp`, JSON.stringify({ operation: sourceOperation }));
+      await rename(`${gate}.tmp`, gate);
+      await expect.poll(savedIntent, { timeout: 120_000 }).toMatchObject({
+        stage: "returned", runtime_exit_confirmed: true, runtime_stop: acknowledged.runtime_stop,
+      });
+      expect(fixture.processAlive(source.pid)).toBe(false);
+      expect(fixture.processAlive(idle.tree_child_pid)).toBe(false);
+      expect(await session(source.gwt_session_id!)).toMatch(/^status\s*=\s*"(?:Stopped|Interrupted)"/m);
+      expect(await assignments(projectKey)).toEqual([]);
+      expect((await fixture.workItems()).work_items.find((work: any) => work.id === ack.work_id)).toMatchObject({
+        owner: "Issue #43", status_category: "idle", board_refs: expect.arrayContaining([ack.board_entry_id]),
+      });
+      await expect.poll(workerIssues, { timeout: 180_000, message: "B is admitted by its ordinary Monitor" }).toEqual([sourceIssue, otherIssue]);
+      const [, other] = await workers();
+      await expect.poll(() => assignments(fixture.second.key)).toEqual([expect.objectContaining({
+        issue_number: otherIssue, session_id: other.gwt_session_id,
+      })]);
+      await expect.poll(() => windowId(secondPage, other.gwt_session_id!), { timeout: 60_000 }).toBeTruthy();
+      const otherWindow = await windowId(secondPage, other.gwt_session_id!);
+      expect(fixture.processAlive(other.pid)).toBe(true);
+
+      const beforeClosure = (await preferences()).last_scan_at;
+      await fixture.updateIssue(blocker, { state: "CLOSED" });
+      await expect.poll(async () => (await preferences()).closure_records?.find((record: any) =>
+        record.issue_number === blocker)?.state, { timeout: 120_000, message: "A observes the dependency close while B holds the slot" }).toBe("closed");
+      await waitForScan(beforeClosure, "ordinary Monitor scans A while B holds the only slot");
+      expect((await savedIntent()).stage).toBe("returned");
+      expect(await workerIssues()).toEqual([sourceIssue, otherIssue]);
+      expect(await assignments(projectKey)).toEqual([]);
+      expect(fixture.processAlive(other.pid)).toBe(true);
+      await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      const agents = page.getByRole("region", { name: "Main pane", exact: true })
+        .locator(".agents-surface:not(.agents-surface--preview)");
+      await agents.locator(`.roster-row[data-member-id="${member.agent_member_id}"]`).click();
+      const progress = agents.locator(".roster-switch-status");
+      const refresh = agents.getByRole("button", { name: "Refresh plans", exact: true });
+      await refresh.click();
+      await expect(progress).toHaveText("#43 · Slot returned. Waiting to resume…", { timeout: 30_000 });
+      await expect(progress).not.toContainText("Next issue");
+      await expect(agents.getByRole("button", { name: "Continue saved work", exact: true })).toHaveCount(0);
+      await info.attach(`shared-save-return-pending-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
+
+      await sendLiveGwtEvent(secondPage, { kind: "terminal_input", id: otherWindow, data: "GWT_FIXTURE_EXIT\r" });
+      await expect.poll(() => fixture.processAlive(other.pid), { timeout: 60_000 }).toBe(false);
+      await expect.poll(() => session(other.gwt_session_id!), { timeout: 60_000 }).toMatch(/^status\s*=\s*"(?:Stopped|Interrupted)"/m);
+      await expect.poll(() => assignments(fixture.second.key), { timeout: 60_000 }).toEqual([]);
+      await expect.poll(async () => {
+        const failed = (await preferences()).failed_issues?.find((entry: any) => entry.issue_number === sourceIssue);
+        if (failed) throw new Error(`Saved Work continuation failed: ${failed.message}`);
+        return workerIssues();
+      }, { timeout: 180_000, message: "A resumes without an explicit launch or requeue" }).toEqual([sourceIssue, otherIssue, sourceIssue]);
+      const [, , resumed] = await workers();
+      expect(resumed.pid).not.toBe(source.pid);
+      expect(await realpath(resumed.cwd)).toBe(await realpath(source.cwd));
+      expect(await readFile(join(resumed.cwd, "checkpoint-source.txt"), "utf8")).toContain(sourceOperation);
+      await expect.poll(savedIntent, { timeout: 60_000 }).toMatchObject({ stage: "completed" });
+      await expect.poll(async () => (await readCanonicalRoster(page)).members.find((candidate: any) =>
+        candidate.agent_member_id === member.agent_member_id)?.assignment).toMatchObject({ session_id: resumed.gwt_session_id });
+      const resumeEvents = async () => (await fixture.workItems()).work_items
+        .find((work: any) => work.id === ack.work_id)?.events.filter((event: any) => event.kind === "resume");
+      await expect.poll(resumeEvents, { timeout: 60_000, message: "the exact checkpointed Work records one resume" })
+        .toEqual([expect.objectContaining({ agent_session_id: resumed.gwt_session_id })]);
+      await expect.poll(async () => (await fixture.actorEvents()).find((event: any) =>
+        event.pid === resumed.pid && event.stage === "idle"), { timeout: 60_000 }).toBeTruthy();
+      expect(fixture.processAlive(resumed.pid)).toBe(true);
+      await waitForScan((await preferences()).last_scan_at, "a later coordinator scan does not replay continuation");
+      expect(await workerIssues()).toEqual([sourceIssue, otherIssue, sourceIssue]);
+      expect(await resumeEvents()).toHaveLength(1);
+      expect((await fixture.actorEvents()).filter((event: any) => event.stage === "checkpoint_acked")).toHaveLength(1);
+      expect((await fixture.actorEvents()).filter((event: any) => event.stage === "actor_failed")).toEqual([]);
+      await refresh.click();
+      await expect(progress).toContainText("#43 · Saved work resumed", { timeout: 30_000 });
+      await info.attach(`shared-save-return-completed-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
+      await info.attach("shared-save-return-evidence", { body: JSON.stringify({ source, other, resumed, ack, checkpoint,
+        intent: await savedIntent(), launches: await workerIssues() }, null, 2), contentType: "application/json" });
+    } catch (error) {
+      await info.attach("shared-save-return-failure", { body: JSON.stringify({ launches: await fixture.launches(),
+        actors: await fixture.actorEvents(), switchIntent: await savedIntent(), errors }, null, 2), contentType: "application/json" })
+        .catch(() => {});
+      throw error;
+    } finally {
+      try { await secondPage.close(); await page.close(); } finally { await fixture.stop(); }
+    }
+    expect(errors, "zero console/page errors including owned fixture cleanup").toEqual([]);
+  });
+
   test("Issue #7451 shared HOME returns one machine slot to a second project and resumes the original owner", async ({ page }, info) => {
     // Each admission after a refusal waits for the Monitor's ordinary retry backoff.
     test.setTimeout(1_500_000);
@@ -3169,7 +3474,7 @@ request.catch(() => {});
         { timeout: 60_000 }).toEqual([source.gwt_session_id]);
       const sourceRuntime = (await activity(page)).agents[0];
       const sourceWindow = sourceRuntime.window_id;
-      const sourceAssignment = (await machine("agent-registry.json")).project_assignments[firstKey];
+      const sourceAssignment = await projectAssignments(fixture.home, firstKey);
       expect(Object.values(sourceAssignment)).toEqual([expect.objectContaining({
         project_key: firstKey, issue_number: 43, session_id: source.gwt_session_id })]);
 
@@ -3196,7 +3501,7 @@ request.catch(() => {});
       expect(held.inbox.find((row: any) => row.issue_number === 45)?.state).not.toBe("launched");
       expect(await fixture.launchIssues()).toEqual([43]);
       expect(liveProcesses("original owner still live", sourceProcess)).toEqual([sourceProcess]);
-      expect((await machine("agent-registry.json")).project_assignments[fixture.second.key] ?? {}).toEqual({});
+      expect(await projectAssignments(fixture.home, fixture.second.key)).toEqual({});
       await shots("occupied");
 
       // 3. The original owner returns the slot; its Issue stays held.
@@ -3233,7 +3538,7 @@ request.catch(() => {});
       expect(liveProcesses("only the second project is live", sourceProcess, otherProcess)).toEqual([otherProcess]);
       expect(other.gwt_session_id).not.toBe(source.gwt_session_id);
       expect(await realpath(other.cwd)).not.toBe(await realpath(source.cwd));
-      await expect.poll(async () => Object.values((await machine("agent-registry.json")).project_assignments[fixture.second.key] ?? {}),
+      await expect.poll(async () => Object.values(await projectAssignments(fixture.home, fixture.second.key)),
         { timeout: 60_000 }).toEqual([expect.objectContaining({
         project_key: fixture.second.key, issue_number: 45, session_id: other.gwt_session_id })]);
       expect(await hold(), "admitting the other project does not release the operator hold").toBeTruthy();
@@ -3291,7 +3596,7 @@ request.catch(() => {});
       const observedAt = new Date().toISOString();
       const [launches, first, second, policy, registry, capacity, ownerClose] = await Promise.all([
         fixture.launches(), status(), status(fixture.second.project),
-        machine("agent-settings.json"), machine("agent-registry.json"), machine("agent-capacity.json"),
+        machine("agent-settings.json"), machine("roster.json"), machine("agent-capacity.json"),
         closeResult(),
       ].map(promise => promise.catch(failure => String(failure))));
       await info.attach("issue-7451-failure-state", { body: JSON.stringify({
@@ -3393,7 +3698,7 @@ request.catch(() => {});
       expect(typeof retained.id === "string" && retained.id.length > 0).toBe(true);
       // The stopped diagnostic remains in the catalog; Works only shows live census members.
       await expect(restored.locator(`.workspace-window[data-id="${retained.id}"]`)).toHaveCount(1);
-      await restored.locator('.op-rail__surface[data-surface="works"]').click();
+      await openWorks(restored);
       if (await restored.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
         await restored.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
       await expect(restored.locator(`.work-row[data-window-id="${retained.id}"]`)).toHaveCount(0);
@@ -3569,7 +3874,7 @@ request.catch(() => {});
       await expect.poll(async () => ["running", "idle"].includes((await agentWindow(restored, fresh.gwt_session_id!))?.status),
         { timeout: 60_000 }).toBe(true);
       const freshWindow = await agentWindow(restored, fresh.gwt_session_id!);
-      await restored.locator('.op-rail__surface[data-surface="works"]').click();
+      await openWorks(restored);
       if (await restored.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
         await restored.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
       const tile = restored.locator(`.work-row[data-window-id="${freshWindow.id}"]`);

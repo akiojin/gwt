@@ -749,18 +749,19 @@ mod tests {
         let holder = std::thread::spawn(move || {
             crate::cli::trusted_store::with_write_lease(&held_worktree, || {
                 acquired_tx.send(()).expect("signal acquired lease");
-                release_rx
-                    .recv_timeout(std::time::Duration::from_secs(2))
-                    .expect("release lease");
+                // The test thread decides when this ends: it sends the release
+                // or drops the sender when it fails.
+                release_rx.recv().expect("release lease");
                 Ok(())
             })
             .expect("hold write lease");
         });
         acquired_rx.recv().expect("lease acquired");
+        // test-hygiene: allow-short-duration Hook deadline the call waits out against a lease held until release; a late start only shortens the wait.
+        let hook_budget = std::time::Duration::from_millis(40);
         let started = std::time::Instant::now();
-        let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            started + std::time::Duration::from_millis(40),
-        );
+        let _deadline =
+            gwt_core::operation_deadline::ScopedOperationDeadline::enter(started + hook_budget);
 
         let armed = mark_from_prompt(worktree.path(), "session-deadline", "バグを修正して")
             .expect("WouldBlock fallback remains fail-open");
@@ -774,7 +775,7 @@ mod tests {
         // `prompt_write_lease_wait` is a pure function of the ambient deadline,
         // so checking it proves the clamp that the timing was only a proxy for.
         assert!(
-            prompt_write_lease_wait() <= std::time::Duration::from_millis(40),
+            prompt_write_lease_wait() <= hook_budget,
             "the lease wait must be clamped to the hook deadline, not the \
              standalone 300ms wait: {:?}",
             prompt_write_lease_wait()
@@ -863,6 +864,7 @@ mod tests {
             "fix this; don't open a pull request",
             "Before changing code, evaluate every remaining acceptance criterion. If all criteria are already satisfied, close Issue #4059 and finish without creating another implementation PR. Otherwise, implement only the remaining criteria.",
             "Before changing code, evaluate every remaining acceptance criterion against origin/develop, not against your work branch. A commit that exists only on the work branch is not delivered and does not satisfy a criterion. If origin/develop already satisfies all criteria, close Issue #4059 and finish without creating another implementation PR. Otherwise, implement only the remaining criteria.",
+            "Before changing code, evaluate every remaining acceptance criterion against origin/develop, not against your work branch. A commit that exists only on the work branch is not delivered and does not satisfy a criterion. If origin/develop already satisfies all criteria, check each proven criterion with its evidence, ask the Project Manager on the Board to certify Issue #4059 with issue.settle, and finish without creating another implementation PR. Otherwise, implement only the remaining criteria.",
         ] {
             assert_ne!(classify_prompt(prompt), Some(ObligationKind::Pr), "{prompt}");
         }
@@ -940,8 +942,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         let active = tempfile::tempdir().expect("Active obligation repository");
         materialize_execution(active.path(), 3442, "session-active-handoff", false);
@@ -986,8 +987,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let worktree = tempfile::tempdir().expect("transitioning obligation repository");
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
         let session_id = "session-transitioning-handoff";
@@ -1027,8 +1027,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let worktree = tempfile::tempdir().expect("tampered Completed obligation repository");
         let session_id = "session-tampered-completed-handoff";
         materialize_execution(worktree.path(), 3442, session_id, true);
@@ -1061,8 +1060,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let completed = tempfile::tempdir().expect("Completed obligation repository");
         let session_id = "session-completed-retry";
         materialize_execution(completed.path(), 3442, session_id, true);

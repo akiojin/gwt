@@ -6,6 +6,7 @@
  *   (b) after a window restart and an app restart the relaunched window is
  *       rebound to that same exact session.
  */
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -14,10 +15,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { readLatestOwnActivity, readProcessState, startExactRelaunchFixture, writeFixtureNodeCommand, type ExactRelaunchInvocation } from "./_helpers/exact-relaunch";
-import { gotoLiveGwt, liveGwtProjectUrl, sendLiveGwtEvent } from "./_helpers/live-gwt";
+import { gotoLiveGwt, liveGwtProjectUrl, openLiveDedicatedPm, sendLiveGwtEvent } from "./_helpers/live-gwt";
+import { openWorks } from "./_helpers/works-entry";
 
 type AgentWindow = { id: string; session_id: string; status: string; agent_id: string };
-type RosterMember = { agent_member_id: string; agent_id: string; name: string; enabled: boolean;
+type RosterMember = { agent_member_id: string; agent_id: string; name: string;
   assignment: { session_id: string | null; issue_number: number | null } | null;
   active_assignments?: { project_key: string; project_name: string | null; session_id: string | null; issue_number: number | null; state: string }[];
   saved_manual_profile?: { agent_id: string; agent_member_id: string; model: string | null; reasoning: string | null } | null;
@@ -183,7 +185,7 @@ test("Issue #7440 publishes Work and launches Codex on an existing branch linked
       })]),
       agents: expect.arrayContaining([expect.objectContaining({ session_id: pane.session_id, attached_by: "start" })]),
     })]));
-    await page.locator('.op-rail__surface[data-surface="works"]').click();
+    await openWorks(page);
     await expect(page.locator(`.work-row[data-window-id="${pane.id}"]`)).toBeVisible();
     await attachScreenshot(page, info, `existing-issue-work-${theme}`);
     expect(errors, "console and page errors during linked launch").toEqual([]);
@@ -214,7 +216,7 @@ test.describe("Issue #6767 final quota output (isolated checkout)", () => {
       const pane = await liveCodexWindow(page, sessionId);
       await expect.poll(async () => tomlString(await sessionRecord(fixture.home, sessionId), "agent_session_id"),
         { timeout: 60_000 }).toBe(launch.provider_session_id);
-      await page.locator('.op-rail__surface[data-surface="works"]').click();
+      await openWorks(page);
       await page.locator(`.work-row[data-window-id="${pane.id}"] .work-open`).click();
       await expect(page.locator(".xterm-screen:visible")).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
@@ -268,7 +270,7 @@ test.describe("Issue #3340 explicit STOP retention (isolated checkout)", () => {
       const launch = (await fixture.launches())[0];
       const sessionId = launch.gwt_session_id!;
       const pane = await liveCodexWindow(page, sessionId);
-      await page.locator('.op-rail__surface[data-surface="works"]').click();
+      await openWorks(page);
       await page.locator(`.work-row[data-window-id="${pane.id}"] .work-open`).click();
       const transcript = page.locator(".xterm-screen:visible");
       await expect(transcript).toBeVisible();
@@ -309,7 +311,7 @@ test.describe("Issue #3340 explicit STOP retention (isolated checkout)", () => {
       await expect.poll(() => codexWindows(page)).toEqual([]);
       expect(await fixture.launches()).toHaveLength(1);
       expect(await sessionRecord(fixture.home, sessionId)).not.toBe("");
-      await page.locator('.op-rail__surface[data-surface="works"]').click();
+      await openWorks(page);
       await attachScreenshot(page, info, `stopped-not-restored-${theme}`);
       expect(errors, "console/page errors across STOP retention and cold restart").toEqual([]);
     } finally {
@@ -580,7 +582,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
     const firstIssue = 43, secondIssue = 44;
     const fixture = await startExactRelaunchFixture(info, {
       page, freshNativeIds: true,
-      monitorPreferences: { max_active_agents: 2, max_active_agents_mode: "manual", max_active_agents_override: 2 },
+      monitorPreferences: { max_active_agents: 1 },
       async prepare({ home, project, env }) {
         const origin = join(home, "project-a.git");
         execFileSync("git", ["init", "--bare", "-q", origin], { cwd: project, env, encoding: "utf8" });
@@ -607,22 +609,18 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
         expect(secondKey).not.toBe(firstKey);
         const secondPreferences = join(home, ".gwt/projects", secondKey, "project-state");
         await mkdir(secondPreferences, { recursive: true });
-        await writeFile(join(secondPreferences, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
+        seedFixturePm(secondPreferences);
         await writeFile(join(secondPreferences, "issue-monitor.json"), JSON.stringify({ enabled: false,
-          max_active_agents: 2, max_active_agents_mode: "manual", max_active_agents_override: 2, priority_order: [] }));
+          max_active_agents: 1, priority_order: [] }));
         await writeFile(join(home, ".gwt/session.json"), JSON.stringify({ tabs: [
           { id: "shared-a", title: "Project A", project_root: project, kind: "git" },
           { id: "shared-b", title: "Project B", project_root: second, kind: "git" },
         ], active_tab_id: "shared-a", recent_projects: [] }));
-        // Reading the fixture's initial status already creates the shared Auto
-        // policy. A project JSON seed cannot change that machine authority.
-        const configured = JSON.parse(execFileSync(join(process.env.GWT_PLAYWRIGHT_CHECKOUT_ROOT!, "target/debug/gwtd"), [], {
-          cwd: project, env, encoding: "utf8", timeout: 30_000,
-          input: JSON.stringify({ schema_version: 1, operation: "issue.monitor.config.set", params: { max_active: 2 } }),
-        }));
-        expect(configured.ok).toBe(true);
-        expect(JSON.parse(await readFile(join(home, ".gwt/machine-state/agent-settings.json"), "utf8")))
-          .toMatchObject({ mode: "manual", manual_limit: 2 });
+        // The two live processes share one member across distinct projects.
+        // Set the independent machine allowance without adding a second identity.
+        const machinePath = join(home, ".gwt/machine-state/agent-settings.json");
+        const machine = JSON.parse(await readFile(machinePath, "utf8"));
+        await writeFile(machinePath, JSON.stringify({ ...machine, mode: "manual", manual_limit: 2 }));
       },
     });
     const secondPage = await page.context().newPage().catch(async error => {
@@ -643,14 +641,10 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       }
       await gotoLiveGwt(page, liveGwtProjectUrl(fixture.url, firstKey), { enableTestBridge: true });
       await openAgents(page);
-      let before = await readRoster(page);
-      const resizeSequence = await cursor(page);
-      await sendLiveGwtEvent(page, { kind: "agent_roster", expected_revision: before.revision,
-        action: { kind: "resize", size: 1 } });
-      before = await rosterAfter(page, resizeSequence, before.revision);
+      const before = await readRoster(page);
       expect(before.error).toBeNull();
-      expect(before.members.filter(member => member.enabled)).toHaveLength(1);
-      const memberId = before.members.find(member => member.agent_id === "codex" && member.enabled)!.agent_member_id;
+      expect(before.members).toHaveLength(1);
+      const memberId = before.members.find(member => member.agent_id === "codex")!.agent_member_id;
       await gotoLiveGwt(secondPage, liveGwtProjectUrl(fixture.url, secondKey), { enableTestBridge: true });
       await openAgents(secondPage);
       expect((await readRoster(secondPage)).members.some(member => member.agent_member_id === memberId)).toBe(true);
@@ -729,8 +723,14 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
     expect(secondErrors).toEqual([]);
   });
 
-  test("named registration and inline rename persist their UUID through rejection, reload and native restart", async ({ page }, info) => {
-    const fixture = await startExactRelaunchFixture(info, { page });
+  test("Issue #7775 legacy member waits for work and named registrations preserve identity", async ({ page }, info) => {
+    const legacyName = "Previously resting member";
+    const fixture = await startExactRelaunchFixture(info, { page, monitorPreferences: {
+      agent_roster: { schema_version: 1, revision: 7, members: [
+        { agent_member_id: "4a796866-efb0-43af-a5db-0d0f44a34cb5", agent_id: "codex", name: "First member", enabled: true, created_at: "2026-10-01T00:00:00Z" },
+        { agent_member_id: "4e501291-cfe9-4ac0-aca2-2b328a3cd1e9", agent_id: "codex", name: legacyName, enabled: false, created_at: "2026-10-02T00:00:00Z" },
+      ] },
+    } });
     const errors = capture(page);
     const theme = info.project.name.includes("light") ? "light" : "dark";
     await page.addInitScript(theme => {
@@ -744,6 +744,14 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
       await page.locator('.op-rail__surface[data-surface="agents"]').click();
       const before = await readRoster(page);
+      expect(before.capacity).toBe(2);
+      const legacyMember = before.members.find(member => member.name === legacyName)!;
+      expect(legacyMember).toBeDefined();
+      expect(legacyMember).not.toHaveProperty("enabled");
+      const legacyRow = surface.locator(`[data-member-id="${legacyMember.agent_member_id}"]`);
+      await expect(legacyRow.locator(".roster-state")).toHaveText("Waiting");
+      await expect(legacyRow.locator(".roster-purpose")).toHaveText("Waiting for the next issue");
+      await expect(surface.getByRole("button", { name: /Rest member|Reactivate/ })).toHaveCount(0);
       await expect(register).toBeDisabled();
       await name.fill(" ");
       await expect(surface.locator("#roster-registration-error > span")).toHaveText("Enter a display name.");
@@ -786,13 +794,11 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       const retryMember = retried.members.find(member => member.name === "Retry contributor")!;
       expect(retryMember.agent_member_id).toBeTruthy();
       await surface.locator(`.roster-row[data-member-id="${retryMember.agent_member_id}"]`).click();
-      const restSequence = await cursor(page);
-      await surface.locator('.roster-detail [data-action="rest"]').click();
-      const rested = await rosterAfter(page, restSequence, retried.revision);
-      expect(rested.members.find(value => value.agent_member_id === retryMember.agent_member_id)?.enabled).toBe(false);
+      await expect(surface.locator(`[data-member-id="${retryMember.agent_member_id}"] .roster-state`)).toHaveText("Waiting");
+      await expect(surface.getByRole("button", { name: /Rest member|Reactivate/ })).toHaveCount(0);
       await name.fill("  RETRY CONTRIBUTOR  ");
       await expect(name).toHaveAttribute("aria-invalid", "true");
-      await expect(surface.locator("#roster-registration-error > span")).toHaveText("Retry contributor is resting and uses this name. ");
+      await expect(surface.locator("#roster-registration-error > span")).toHaveText("Retry contributor is already registered and uses this name. ");
       await expect(surface.getByRole("button", { name: "Show member", exact: true })).toBeVisible();
       await expect(register).toBeDisabled();
       await name.fill("");
@@ -800,7 +806,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       const displayName = surface.getByRole("textbox", { name: "Display name", exact: true });
       const renameSequence = await cursor(page);
       await displayName.fill("Maple ");
-      const firstWord = await rosterAfter(page, renameSequence, rested.revision);
+      const firstWord = await rosterAfter(page, renameSequence, retried.revision);
       expect(firstWord.members.find(value => value.agent_member_id === member.agent_member_id)?.name).toBe("Maple");
       await expect(surface.locator(".roster-name-status")).toHaveText("Saved");
       await displayName.screenshot({ path: info.outputPath(`name-word-boundary-${theme}.png`) });
@@ -840,6 +846,8 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       await gotoLiveGwt(page, restarted, { enableTestBridge: true });
       await page.locator('.op-rail__surface[data-surface="agents"]').click();
       const restored = await readRoster(page);
+      expect(restored.members.find(value => value.name === legacyName)).toEqual(legacyMember);
+      await expect(legacyRow.locator(".roster-state")).toHaveText("Waiting");
       expect(restored.members.find(value => value.agent_member_id === member.agent_member_id)).toEqual(member);
       expect(restored.members.find(value => value.name === "Retry contributor")?.agent_member_id)
         .toBe(retried.members.find(value => value.name === "Retry contributor")?.agent_member_id);
@@ -906,7 +914,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         expect(preferences).not.toBe(primaryPreferences);
         secondPreferencesPath = join(preferences, "issue-monitor.json");
         await mkdir(preferences, { recursive: true });
-        await writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
+        seedFixturePm(preferences);
         await writeFile(secondPreferencesPath, JSON.stringify({ enabled: false,
           max_active_agents: 1, priority_order: [], launch_profile: secondDefaults }));
         await writeFile(join(home, ".gwt/session.json"), JSON.stringify({ tabs: [
@@ -965,6 +973,17 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       const facts = { name: tomlString(record, "agent_name"), provider: "codex", model: tomlString(record, "model") };
       expect(memberId).toBeTruthy(); expect(facts.name).toBeTruthy();
       const expected = `Recorded name: ${facts.name} · Tool: ${facts.provider} · Recorded model: ${facts.model || "—"}`;
+      const expectOnlyNewStores = async () => {
+        const machine = await readdir(join(fixture.home, ".gwt/machine-state"));
+        expect(machine).toContain("roster.json");
+        expect(machine).not.toContain("agent-registry.json");
+        for (const key of [firstProjectKey, secondProjectKey]) {
+          const project = await readdir(join(fixture.home, ".gwt/projects", key, "project-state"));
+          expect(project).toContain("agents.json");
+          expect(project).not.toContain("pm.json");
+        }
+      };
+      await expectOnlyNewStores();
       await page.locator('.op-rail__surface[data-surface="agents"]').click();
       await readRoster(page);
       await surface.locator(`.roster-row[data-member-id="${memberId}"] h3`).click();
@@ -1028,7 +1047,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         const source = sourceSnapshot.members.find(value => value.agent_member_id === memberId)!;
         const shared = sharedSnapshot.members.find(value => value.agent_member_id === memberId)!;
         expect(shared).toMatchObject({ agent_member_id: memberId, agent_id: source.agent_id, name: source.name,
-          enabled: source.enabled, assignment: null });
+          assignment: null });
         // Sequential reads can observe different live Session states; the
         // project-qualified assignment identity must remain the same.
         const identities = (member: RosterMember) => member.active_assignments?.map(assignment => ({
@@ -1194,7 +1213,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       const openedSettings = await latestWizard(secondPage, beforeSettings, true);
       expect(openedSettings.wizard.selected_agent_member_id).toBe(spare.agent_member_id);
       expect(openedSettings.wizard.selected_model).toBe("gpt-6.1-sol");
-      const registryPath = join(fixture.home, ".gwt/machine-state/agent-registry.json");
+      const registryPath = join(fixture.home, ".gwt/machine-state/roster.json");
       const savedSettings = async () => {
         const registry = JSON.parse(await readFile(registryPath, "utf8"));
         const preferences = JSON.parse(await readFile(secondPreferencesPath, "utf8"));
@@ -1341,15 +1360,15 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await page.setViewportSize({ width: 1280, height: 1000 });
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       // A separate registered PM preserves the original implementation candidate and its history.
-      const pmSettingsPath = join(fixture.home, ".gwt/projects", firstProjectKey, "project-state/pm.json");
-      const secondPmSettingsPath = join(dirname(secondPreferencesPath), "pm.json");
+      const pmSettingsPath = join(fixture.home, ".gwt/machine-state/pm-settings.json");
+      const firstProjectPm = join(fixture.home, ".gwt/projects", firstProjectKey, "project-state/agents.json");
+      const secondPmSettingsPath = join(dirname(secondPreferencesPath), "agents.json");
       const pmSettings = async (path: string) => JSON.parse(await readFile(path, "utf8")).settings;
       const pmStatus = async (target: Page, projectKey: string, after = -1, expected: Record<string, unknown> = {}) =>
         target.waitForFunction(({ projectKey, after, expected }) => ((window as any).__gwtPlaywrightMessages || []).findLast((entry: any) =>
           entry.sequence > after && entry.payload.kind === "pm_status" && entry.payload.project_key === projectKey
           && Object.entries(expected).every(([key, value]) => entry.payload[key] === value))?.payload,
         { projectKey, after, expected }).then(handle => handle.jsonValue());
-      const secondPmBefore = await pmSettings(secondPmSettingsPath);
       const secondStatusBefore = await pmStatus(secondPage, secondProjectKey);
       const firstPmBefore = await pmSettings(pmSettingsPath);
       const firstStatusBefore = await pmStatus(page, firstProjectKey);
@@ -1371,25 +1390,16 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         expect(reply.roster.error).toBeNull();
         return reply.roster as AgentRoster;
       };
-      const beforePmAdd = await readRoster(page);
-      await surface.getByRole("textbox", { name: "Name for new member", exact: true }).fill("Project A PM member");
-      await surface.getByRole("checkbox", { name: "PM eligible for new member", exact: true }).check();
-      const pmRoster = await pmMutation("add", () => surface.locator('.roster-capacity [data-action="add"]').click());
-      expect(pmRoster.members).toHaveLength(beforePmAdd.members.length + 1);
-      const pmMember = pmRoster.members.find(member => member.name === "Project A PM member")!;
-      expect(pmMember).toMatchObject({ agent_id: "codex", enabled: true, pm_eligible: true, assignment: null });
-      const pmMemberId = pmMember.agent_member_id;
+      const pmMemberId = await openLiveDedicatedPm(page, "Project A PM member");
       expect(pmMemberId).not.toBe(memberId);
       expect(pmMemberId).not.toBe(spare.agent_member_id);
-      await surface.locator(`.roster-row[data-member-id="${pmMemberId}"]`).click();
-      await pmMutation("select_pm", () => detail.locator('[data-action="select-pm"]').click());
       const beforePmRead = await cursor(page);
       await readRoster(page);
       await pmStatus(page, firstProjectKey, beforePmRead, { configured_member_id: pmMemberId });
       await surface.locator('[data-tab="past"]').click();
       await page.locator("#op-pm-settings-button").click();
       await expect(surface.locator('[data-tab="team"]')).toHaveAttribute("aria-selected", "true");
-      await expect(detail.locator('[data-action="select-pm"]')).toHaveText("Configured Project Manager");
+      await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
       await expect(detail).toContainText("Saved Project Manager profile");
       await expect(page.locator('[data-settings-tab="project-manager"], .workspace-window[data-preset="pm-settings"]')).toHaveCount(0);
       const operations = surface.locator('[data-role="pm-project-operations"]');
@@ -1403,18 +1413,30 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await expect.poll(async () => (await pmSettings(pmSettingsPath)).loop_interval_secs).toBe(90);
       if (!(await pmStatus(page, firstProjectKey)).paused) {
         afterPm = await cursor(page);
-        await operations.locator('[data-role="pm-pause-toggle"]').click();
+        // Issue #7728: the patrol pauses only through the one project stop.
+        await expect(operations.locator('[data-role="pm-pause-toggle"]')).toHaveCount(0);
+        await sendLiveGwtEvent(page, { kind: "set_project_autonomy", running: false });
         await pmStatus(page, firstProjectKey, afterPm, { paused: true });
       }
-      await expect.poll(async () => (await pmSettings(pmSettingsPath)).paused).toBe(true);
+      await expect.poll(async () => (await pmSettings(firstProjectPm)).paused).toBe(true);
       for (const enabled of [true, false]) {
         afterPm = await cursor(page);
         await autoStart.setChecked(enabled);
         await pmStatus(page, firstProjectKey, afterPm, { auto_start: enabled });
         await expect.poll(async () => (await pmSettings(pmSettingsPath)).auto_start).toBe(enabled);
       }
+      const reasoningLevel = detail.locator('[data-trait="reasoning_level"]');
+      await reasoningLevel.selectOption("low");
+      const updatedPm = await pmMutation("set_traits", () => detail.locator('[data-action="save-traits"]').click());
+      expect(updatedPm.members.find(member => member.agent_member_id === pmMemberId)).toMatchObject({
+        traits: { dedicated_pm: true, reasoning_level: "low" },
+      });
       let pmRevision = (await pmStatus(page, firstProjectKey)).profile_revision;
-      for (const [field, value] of [["agent_id", "codex"], ["model", "gpt-6.1-sol"], ["reasoning", "low"]]) {
+      for (const [field, value] of [["agent_id", "codex"], ["model", "gpt-6.1-sol"]]) {
+        if ((await pmStatus(page, firstProjectKey))[`configured_${field}`] === value) {
+          await expect(detail.locator(`[data-member-tuning-field="${field}"]`)).toHaveValue(value);
+          continue;
+        }
         const requestCount = pmProfileRequests.length;
         afterPm = await cursor(page);
         await detail.locator(`[data-member-tuning-field="${field}"]`).fill(value);
@@ -1438,8 +1460,8 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       }
       await checkCatalogRecovery("pm");
       const savedPm = await pmSettings(pmSettingsPath);
-      expect(savedPm).toMatchObject({ loop_interval_secs: 90, paused: true, auto_start: false,
-        launch_profile: { agent_id: "codex", model: "gpt-6.1-sol", reasoning: "low" } });
+      expect(savedPm).toMatchObject({ loop_interval_secs: 90, auto_start: false,
+        launch_profile: { agent_id: "codex", model: "gpt-6.1-sol" } });
       expect((await fixture.launches()).length).toBe(launchesBeforePm);
       const savedOriginalRecord = await sessionRecord(fixture.home, launch.gwt_session_id);
       for (const key of ["agent_member_id", "agent_name", "model", "reasoning_level", "agent_session_id"])
@@ -1448,25 +1470,28 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await assertSharedSaved();
       await page.reload();
       await pmStatus(page, firstProjectKey, -1, { configured_member_id: pmMemberId, configured_model: "gpt-6.1-sol",
-        configured_reasoning: "low", loop_interval_secs_decimal: "90", paused: true, auto_start: false });
+        loop_interval_secs_decimal: "90", paused: true, auto_start: false });
       await page.locator("#op-pm-settings-button").click();
       await expect(operations).toBeVisible();
       await expect(interval).toHaveValue("90");
       await expect(autoStart).not.toBeChecked();
-      await expect(operations.locator('[data-role="pm-pause-toggle"]')).toHaveText("Resume");
+      // Issue #8511: this PM is not running, so no patrol line is shown.
+      await expect(operations.locator('[data-role="pm-autonomy-status"]')).toBeHidden();
+      await expect(operations.locator('[data-role="pm-running-as"]')).toHaveText("Not running");
       await expect(detail.locator('[data-member-tuning-field="model"]')).toHaveValue("gpt-6.1-sol");
-      await expect(detail.locator('[data-member-tuning-field="reasoning"]')).toHaveValue("low");
+      await expect(reasoningLevel).toHaveValue("low");
       expect(await pmSettings(pmSettingsPath)).toEqual(savedPm);
+      await expectOnlyNewStores();
       await secondPage.reload();
       await secondPage.locator('.op-rail__surface[data-surface="agents"]').click();
-      const secondStatus = await pmStatus(secondPage, secondProjectKey);
-      for (const key of ["configured_member_id", "configured_agent_id", "configured_model", "configured_reasoning",
-        "loop_interval_secs_decimal", "paused", "auto_start"]) expect(secondStatus[key]).toEqual(secondStatusBefore[key]);
-      expect(await pmSettings(secondPmSettingsPath)).toEqual(secondPmBefore);
+      await pmStatus(secondPage, secondProjectKey, -1, { configured_member_id: pmMemberId,
+        configured_agent_id: "codex", configured_model: "gpt-6.1-sol",
+        loop_interval_secs_decimal: "90", paused: secondStatusBefore.paused, auto_start: false });
+      expect((await pmSettings(secondPmSettingsPath)).paused ?? false).toBe(secondStatusBefore.paused);
       await assertSharedSaved();
       expect((await fixture.launches()).length).toBe(launchesBeforePm);
       afterPm = await cursor(page);
-      await page.locator("#op-pm-entry").click();
+      await sendLiveGwtEvent(page, { kind: "open_pm_agent" });
       const runningPm = await pmStatus(page, firstProjectKey, afterPm, { is_running: true,
         running_member_id: pmMemberId, running_model: "gpt-6.1-sol", running_reasoning: "low" });
       await expect.poll(async () => (await fixture.launches()).length).toBe(launchesBeforePm + 1);
@@ -1497,6 +1522,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       expect(tomlString(pmRecord, "reasoning_level")).toBe("low");
       expect(tomlString(pmRecord, "agent_session_id")).toBe(pmLaunch.provider_session_id);
       const pmHistoryRoster = await readRoster(page);
+      await expectOnlyNewStores();
       const recordedPm = pmHistoryRoster.members.find(value => value.agent_member_id === pmMemberId)!;
       expect(recordedPm.history.find(value => value.session_id === pmLaunch.gwt_session_id)).toMatchObject({ role: "pm", model: "gpt-6.1-sol" });
       const originalRecord = await sessionRecord(fixture.home, launch.gwt_session_id);
@@ -1717,7 +1743,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
     };
     try {
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-      await page.locator('.op-rail__surface[data-surface="works"]').click();
+      await openWorks(page);
       await expect(surface).toHaveCSS("--works-preview-lines", "3");
       await page.locator('.op-rail__surface[data-surface="settings"]').click();
       const setting = page.getByRole("spinbutton", { name: "Works output lines", exact: true });
@@ -1726,7 +1752,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await expect(page.locator('[data-role="system-settings-status"]')).toContainText("Saved system settings");
       expect(await readFile(config, "utf8")).toMatch(/^works_preview_lines\s*=\s*10$/m);
       await page.screenshot({ path: info.outputPath("settings-native-works-output-lines.png") });
-      await page.locator('.op-rail__surface[data-surface="works"]').click();
+      await openWorks(page);
       await expect(surface).toHaveCSS("--works-preview-lines", "10");
       await launchCodex(page, fixture.branch);
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 90_000 }).toBe(1);
@@ -1736,7 +1762,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       expect(session).toBeTruthy();
       const checkOutput = async (stage: string, observedSession = session) => {
         const window = await liveCodexWindow(page, observedSession);
-        await page.locator('.op-rail__surface[data-surface="works"]').click();
+        await openWorks(page);
         if (await surface.locator(".works-full").isVisible()) await surface.locator('[data-action="back"]').click();
         const row = surface.locator(`.work-row[data-window-id="${window.id}"]`);
         await expect(row).toBeVisible({ timeout: 60_000 });
@@ -1789,7 +1815,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       expect(fixture.ownedPid).not.toBe(oldPid);
       await gotoLiveGwt(page, restarted, { enableTestBridge: true });
       await snapshot("after-restart");
-      await page.locator('.op-rail__surface[data-surface="works"]').click();
+      await openWorks(page);
       await expect(surface).toHaveCSS("--works-preview-lines", "10");
       expect(await readFile(config, "utf8")).toMatch(/^works_preview_lines\s*=\s*10$/m);
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 90_000 }).toBe(2);
@@ -1902,10 +1928,22 @@ const at = new Date().toISOString();`);
       }
       if (missed) {
         phase = 'pending-proof';
+        // Issue #7270: a deadline-degraded prompt published no Running, so it
+        // has no delivery to miss. The next real tool hook publishes Running
+        // and must leave that event pending when its delivery is rejected.
+        let pendingEvent = event;
+        if (degraded) {
+          pendingEvent = 'PostToolUse';
+          const rejected = invoke(['hook','event',pendingEvent],
+            {...process.env,GWT_HOOK_FORWARD_TOKEN:'works-fixture-rejected-token'},
+            JSON.stringify({session_id:native,hook_event_name:pendingEvent,cwd:process.cwd(),
+              tool_name:'Read',tool_input:{file_path:runtimePath}}));
+          if (rejected.error || rejected.status !== 0) throw new Error('rejected tool hook failed');
+        }
         const journal = JSON.parse(fs.readFileSync(journalPath,'utf8'));
         if (!journal.health.pending_runtime_state || journal.health.consecutive_failures < 1
           || journal.pending?.gwt_session_id !== process.env.GWT_SESSION_ID
-          || journal.pending?.source_event !== event || journal.pending?.status !== 'Running')
+          || journal.pending?.source_event !== pendingEvent || journal.pending?.status !== 'Running')
           throw new Error('missing real pending Running event');
         receipt('pending');
       }
@@ -1966,6 +2004,15 @@ for (const age of [300000, 60000, 0]) fs.appendFileSync(rollout, JSON.stringify(
 ` + claude.slice(transcriptEnd);
         await writeFixtureNodeCommand(bin, "claude", claude);
         execFileSync(process.execPath, ["--check", claudeScript]);
+        // Give the isolated PM a known default account before the first
+        // launch so the cold restart can resume its exact conversation.
+        // An explicit config override bypasses account selection.
+        delete env.CLAUDE_CONFIG_DIR;
+        await mkdir(join(home, ".claude"), { recursive: true });
+        await writeFile(join(home, ".claude", ".credentials.json"),
+          JSON.stringify({ claudeAiOauth: { accessToken: "fixture" } }));
+        await writeFile(join(home, ".claude.json"),
+          JSON.stringify({ oauthAccount: { accountUuid: "fixture-works-pm" } }));
         // Seed five completed minutes of transcript coverage for every participant.
         provider = provider.replace("// Like the real provider,", `
 for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollout, JSON.stringify({
@@ -2066,7 +2113,8 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
         }
         return true;
       }, { timeout: 45_000, message: "Today and Fleet match all five measured wire conversations" }).toBe(true);
-      await expect(main.locator('[data-metric="today-cost"], [data-metric="today-landed"]')).toHaveCount(0);
+      await expect(main.locator('[data-metric="today-cost"]')).toHaveCount(0);
+      await expect(main.locator('[data-metric="today-landed"]')).toHaveText("—");
       await expect(main.locator('[data-availability="today"]')).toHaveAttribute("data-state", "measured");
       await expect(main.locator('[data-availability="fleet"]')).toHaveAttribute("data-state", "partial");
       await expect(main.locator(".works-source-note")).toHaveCount(0);
@@ -2102,7 +2150,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       for (const [index, worker] of live.filter((window: any) => !window.is_pm).entries())
         await input(worker.id, index === 0 ? "GWT_FIXTURE_BEGIN_MISSED" : "GWT_FIXTURE_BEGIN");
       await input(pm.id, "GWT_FIXTURE_PM_BEGIN");
-      await page.locator('.op-rail__surface[data-surface="works"]').click();
+      await openWorks(page);
       await expect(rows).toHaveCount(5, { timeout: 60_000 });
       await expect(rows.last()).toBeInViewport({ ratio: 1 });
       expect(await rows.evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.windowId)))
@@ -2119,7 +2167,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       await assertAggregates();
       await expect.poll(async () => Number(await first.locator("svg").getAttribute("data-known-count"))).toBeGreaterThan(0);
       await expect.poll(() => first.locator("svg circle").evaluateAll(nodes => nodes.some(node => Number(node.getAttribute("cy")) < 53))).toBe(true);
-      const registration = JSON.parse(await readFile(join(fixture.preferences, "pm.json"), "utf8")).registration;
+      const registration = JSON.parse(await readFile(join(fixture.preferences, "agents.json"), "utf8")).registration;
       expect(registration.session_id).toBe(pm.session_id);
       const pmWorktree = registration.worktree_path;
       expect(pmWorktree).toBeTruthy();
@@ -2164,7 +2212,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
         exit_code: 0, signal: null, shutdown_requested: true, cleanup_completed: true, backstop: false,
       });
       await gotoLiveGwt(page, restarted, { enableTestBridge: true, suppressProjectSurfaces: true });
-      await page.locator('.op-rail__surface[data-surface="works"]').click();
+      await openWorks(page);
       await expect(rows).toHaveCount(5, { timeout: 90_000 });
       await expect(rows.first().locator(".work-name")).toHaveText(pmName);
       await expect(rows.first().locator(".work-name-host .window-role-badge")).toHaveText("PM");
@@ -2182,8 +2230,14 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       await page.screenshot({ path: info.outputPath("works-live-five-reloaded.png") });
       const images: { name: string; image: string }[] = [];
       for (const surface of ["pm", "agents", "works"]) {
-        if (surface === "pm") await page.locator("#op-pm-entry").click();
-        else await page.locator(`.op-rail__surface[data-surface="${surface}"]`).click();
+        if (surface === "pm") {
+          await page.locator("#op-pm-entry").click();
+          await page.getByRole("button", { name: "Open PM terminal" }).click();
+        } else if (surface === "works") {
+          await openWorks(page);
+        } else {
+          await page.locator(`.op-rail__surface[data-surface="${surface}"]`).click();
+        }
         await expect(main).toHaveAttribute("data-surface", surface);
         if (surface === "pm") {
           const header = main.locator('.workspace-window[data-pm="true"]');
@@ -2207,7 +2261,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
           expect(roster.members.map(member => member.agent_member_id).sort()).toEqual(expectedMemberIds);
           for (const expected of expectedMembers) {
             const member = roster.members.find(member => member.agent_member_id === expected.memberId)!;
-            expect(member).toMatchObject({ agent_id: expected.isPm ? "claude" : "codex", enabled: true });
+            expect(member).toMatchObject({ agent_id: expected.isPm ? "claude" : "codex" });
             if (expected.isPm) {
               expect(member).toMatchObject({ pm_eligible: true, pm_project_key: roster.project_key });
               await expect(main.locator(`.roster-list .roster-row[data-member-id="${expected.memberId}"] .roster-purpose`)).toHaveText("Project Manager");
@@ -2331,7 +2385,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
     try {
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await page.getByRole("button", { name: "Works", exact: true }).click();
+      await openWorks(page);
       if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
         await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
       await launchCodex(page, fixture.branch);
@@ -2358,11 +2412,11 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       expect(saved.kind, saved.message).toBe("issue_monitor_profiles");
       expect(saved.profiles).toContainEqual(expect.objectContaining(savedCandidate));
       const identities = (roster: AgentRoster) => roster.members.map(member => ({
-        agent_member_id: member.agent_member_id, agent_id: member.agent_id, name: member.name, enabled: member.enabled,
+        agent_member_id: member.agent_member_id, agent_id: member.agent_id, name: member.name,
       })).sort((left, right) => left.agent_member_id.localeCompare(right.agent_member_id));
       const assertCapacity = async (roster: AgentRoster) => {
         expect(roster.error).toBeFalsy();
-        expect(roster.capacity).toBe(roster.members.filter(member => member.enabled).length);
+        expect(roster.capacity).toBe(roster.members.length);
         const preferences = join(fixture.home, ".gwt", "projects", roster.project_key, "project-state", "issue-monitor.json");
         await expect.poll(async () => JSON.parse(await readFile(preferences, "utf8")).max_active_agents,
           { timeout: 30_000, message: "persisted max_active equals the latest roster capacity" }).toBe(roster.capacity);
@@ -2376,7 +2430,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
         const roster = await readRoster(target);
         await assertCapacity(roster);
         const member = roster.members.find(member => member.agent_member_id === memberId)!;
-        expect(member).toMatchObject({ name: memberName, agent_id: "codex", enabled: true });
+        expect(member).toMatchObject({ name: memberName, agent_id: "codex" });
         expect(currentWindow.agent_id).toBe("codex");
         const nativeHost = target.locator(`.works-full .works-terminal[data-window-id="${currentWindow.id}"]`);
         await expect(nativeHost).toBeVisible();
@@ -2410,26 +2464,20 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       await attachScreenshot(page, testInfo, `launched-${theme}`);
       const initialRoster = await checkMemberLinks(page, firstWindow, first.gwt_session_id!, "initial");
       await page.locator(".op-rail").getByRole("button", { name: "Agents", exact: true }).click();
-      const enabledBefore = new Set(initialRoster.members.filter(member => member.enabled).map(member => member.agent_member_id));
+      const registeredBefore = new Set(initialRoster.members.map(member => member.agent_member_id));
       await page.getByLabel("Name for new member", { exact: true }).fill("Relaunch helper");
       const beforeAdd = await cursor(page);
       await page.locator('.roster-capacity [data-action="add"]').click();
       const added = await rosterAfter(page, beforeAdd, initialRoster.revision);
       expect(added.capacity).toBe(initialRoster.capacity + 1); await assertCapacity(added);
       await expect(page.locator(".roster-count")).toHaveText(String(added.capacity));
-      const addedMember = added.members.find(member => member.enabled && !enabledBefore.has(member.agent_member_id))!;
+      const addedMember = added.members.find(member => !registeredBefore.has(member.agent_member_id))!;
       expect(addedMember?.name.trim()).toBeTruthy();
       expect(addedMember.agent_id).toBe("codex");
       await page.locator(`.roster-row[data-member-id="${addedMember.agent_member_id}"]`).click();
-      const beforeRest = await cursor(page);
-      await page.locator('.roster-detail [data-action="rest"]').click();
-      const rested = await rosterAfter(page, beforeRest, added.revision);
-      expect(rested.capacity).toBe(initialRoster.capacity); await assertCapacity(rested);
-      await expect(page.locator(".roster-count")).toHaveText(String(rested.capacity));
-      expect(rested.members.find(member => member.agent_member_id === addedMember.agent_member_id))
-        .toMatchObject({ name: addedMember.name, agent_id: "codex", enabled: false });
-      const savedRosterIdentities = identities(rested);
-      await page.getByRole("button", { name: "Works", exact: true }).click();
+      await expect(page.locator(`[data-member-id="${addedMember.agent_member_id}"] .roster-state`)).toHaveText("Waiting");
+      const savedRosterIdentities = identities(added);
+      await openWorks(page);
       if (!await page.locator(".works-full:not([hidden])").isVisible()) await row.locator(".work-open").click();
 
       // Window restart: the provider exits, then an explicit runtime restart
@@ -2491,7 +2539,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       errors = capture(restored);
       await gotoLiveGwt(restored, fixture.url, { enableTestBridge: true });
       await expect(restored.locator("html")).toHaveAttribute("data-theme", theme);
-      await restored.getByRole("button", { name: "Works", exact: true }).click();
+      await openWorks(restored);
       const third = await launchAt(3);
       expect(third.argv.slice(third.argv.indexOf("resume"))).toContain(native);
       expect(third.resume_session_id).toBe(native);
@@ -2514,10 +2562,10 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       const restoredRoster = await checkMemberLinks(restored, thirdWindow, third.gwt_session_id!, "app-restored");
       expect(identities(restoredRoster)).toEqual(savedRosterIdentities);
       expect(restoredRoster.members.find(member => member.agent_member_id === addedMember.agent_member_id))
-        .toMatchObject({ name: addedMember.name, agent_id: "codex", enabled: false });
+        .toMatchObject({ name: addedMember.name, agent_id: "codex" });
       await testInfo.attach("agent-member-continuity", { body: JSON.stringify({ member_id: memberId, name: memberName,
         sessions: [first.gwt_session_id, second.gwt_session_id, third.gwt_session_id], capacity: restoredRoster.capacity,
-        retained_resting_member: addedMember.agent_member_id }), contentType: "application/json" });
+        retained_member: addedMember.agent_member_id }), contentType: "application/json" });
       await attachScreenshot(restored, testInfo, `app-restarted-${theme}`);
       expect(errors, "console/page errors after app restart").toEqual([]);
     } finally {
@@ -2586,7 +2634,7 @@ fs.writeFileSync(path.join(process.env.HOME, 'attachment-raw-ready.json'), JSON.
       await expect.poll(async () => JSON.parse(await readFile(readyPath, "utf8").catch(() => "{}")), { timeout: 30_000 })
         .toMatchObject({ pid: launch.pid, session, raw: true });
       const window = await liveCodexWindow(page, session);
-      await page.locator('.op-rail__surface[data-surface="works"]').click();
+      await openWorks(page);
       const row = surface.locator(`.work-row[data-window-id="${window.id}"]`);
       await expect(row).toBeVisible();
       await row.getByRole("button", { name: "Open terminal" }).click();
@@ -2641,7 +2689,7 @@ fs.writeFileSync(path.join(process.env.HOME, 'attachment-raw-ready.json'), JSON.
       expect(afterRaw.subarray(beforeRaw.length)).toEqual(Buffer.from(`File: "${match![1]}"`, "utf8"));
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await page.locator('.op-rail__surface[data-surface="agents"]').click();
-      await page.locator('.op-rail__surface[data-surface="works"]').click();
+      await openWorks(page);
       expect((await liveCodexWindow(page, session)).id).toBe(window.id);
       await page.reload();
       expect((await liveCodexWindow(page, session)).id).toBe(window.id);

@@ -85,7 +85,7 @@ test.describe("Runtime health sort controls", () => {
     const perfValue = page.locator("#op-strip-runtime-health-value");
     const detail = page.locator("#op-runtime-health-detail");
 
-    await expect(perfValue).toHaveText("HOT 100% 5.0G");
+    await expect(perfValue).toHaveText("High · CPU 100% · Memory 5.0 GiB");
     await expect(perfCell).toHaveAttribute("title", CPU_UNITS);
     await expect(perfCell).toHaveAttribute("aria-label", CPU_UNITS);
 
@@ -105,7 +105,7 @@ test.describe("Runtime health sort controls", () => {
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await perfCell.focus();
     await expect(detail).toBeVisible();
-    await expect(perfValue).toHaveText("HOT 100% 5.0G");
+    await expect(perfValue).toHaveText("High · CPU 100% · Memory 5.0 GiB");
 
     await detail.getByRole("button", { name: "CPU" }).click();
     await page.waitForTimeout(200);
@@ -126,7 +126,7 @@ test.describe("Runtime health sort controls", () => {
       state: "ok", cpu_percent: 5, memory_bytes: 1024 ** 3, process_count: 1, runner_count: 0,
       processes: [{ pid: 704, role: "gwt", name: "latest-snapshot", cpu_percent: 5, memory_bytes: 1024 ** 3 }],
     } }));
-    await expect(perfValue).toHaveText("OK 5% 1.0G");
+    await expect(perfValue).toHaveText("Normal · CPU 5% · Memory 1.0 GiB");
     await expect(detail).toContainText("latest-snapshot");
     await expect(detail).not.toContainText("memory-hog");
     await expect(detail.locator(".op-runtime-health-detail__process-more")).toContainText("sorted by Mem");
@@ -152,7 +152,7 @@ test.describe("Runtime health sort controls", () => {
         return { before, immediate, renders, latest: value.textContent };
       } finally { observer.disconnect(); }
     });
-    expect(burst).toEqual({ before: "OK 5% 1.0G", immediate: "OK 5% 1.0G", renders: 1, latest: "HOT 50% 1.0G" });
+    expect(burst).toEqual({ before: "Normal · CPU 5% · Memory 1.0 GiB", immediate: "Normal · CPU 5% · Memory 1.0 GiB", renders: 1, latest: "High · CPU 50% · Memory 1.0 GiB" });
     await expect(detail).toContainText("burst-50");
     await expect(detail).not.toContainText("latest-snapshot");
     await expect(detail.locator(".op-runtime-health-detail__process-more")).toContainText("sorted by Mem");

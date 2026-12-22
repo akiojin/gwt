@@ -19,7 +19,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "9.172.0"
+version = "9.186.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/akiojin/gwt"
@@ -116,8 +116,8 @@ dunce = "1"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 # File system watcher (gwt-spec issue)
-notify = "8"
-notify-debouncer-mini = "0.7"
+notify = "9"
+notify-debouncer-mini = "0.8"
 
 # .gitignore filtering for the watcher
 ignore = "0.4"

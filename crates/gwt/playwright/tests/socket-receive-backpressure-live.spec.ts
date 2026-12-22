@@ -1,9 +1,11 @@
+import { backpressure } from "../launch-options.cjs";
 import { expect, test, type CDPSession, type Page, type TestInfo } from "@playwright/test";
 import type { WebSocket } from "ws";
 import type { IncomingMessage } from "node:http";
 import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { gotoLiveGwt } from "./_helpers/live-gwt";
+import { openWorks } from "./_helpers/works-entry";
 
 const THIRTY_MINUTES = 30 * 60 * 1000;
 const RECOVERY_TIMEOUT_MS = 15_000;
@@ -11,10 +13,7 @@ const durationMs = Number(process.env.GWT_SOCKET_LOAD_DURATION_MS ?? THIRTY_MINU
 const label = process.env.GWT_SOCKET_LOAD_LABEL ?? "after";
 const paneIds = Array.from({ length: 8 }, (_, index) => `socket-load-agent-${index + 1}`);
 
-test.use({ viewport: { width: 1680, height: 1000 }, launchOptions: {
-  // Exercise Chromium's native background policy, which automation disables.
-  ignoreDefaultArgs: ["--disable-background-timer-throttling", "--disable-renderer-backgrounding"],
-} });
+test.use({ viewport: { width: 1680, height: 1000 }, launchOptions: backpressure });
 
 test.describe("background receive backpressure (Issue #5531)", () => {
   test.skip(!process.env.GWT_PLAYWRIGHT_BASE_URL || !process.env.GWT_PLAYWRIGHT_CHECK_HOME,
@@ -84,7 +83,7 @@ test.describe("background receive backpressure (Issue #5531)", () => {
       await page.waitForFunction(() => document.visibilityState === "visible", undefined,
         { polling: 100, timeout: 10_000 });
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await page.locator('.op-rail__surface[data-surface="works"]').click();
+      await openWorks(page);
       if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
         await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
       const works = page.locator('.works-surface:not(.works-surface--preview) .work-row');

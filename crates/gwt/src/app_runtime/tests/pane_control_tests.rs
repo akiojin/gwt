@@ -114,17 +114,15 @@ pub(super) fn control_init_repo(project: &Path) {
     if !project.join(".git").exists() {
         init_repo(project);
     }
-    if !gwt_core::process::hidden_command("git")
+    if !fixture_git_command(project)
         .args(["rev-parse", "--verify", "HEAD"])
-        .current_dir(project)
         .output()
         .unwrap()
         .status
         .success()
     {
-        run_git(
-            project,
-            &[
+        let output = fixture_git_command(project)
+            .args([
                 "-c",
                 "user.name=Pane fixture",
                 "-c",
@@ -133,8 +131,10 @@ pub(super) fn control_init_repo(project: &Path) {
                 "--allow-empty",
                 "-qm",
                 "pane fixture",
-            ],
-        );
+            ])
+            .output()
+            .expect("commit pane fixture");
+        assert!(output.status.success(), "{output:?}");
     }
 }
 
@@ -309,24 +309,20 @@ pub(super) fn run_retained_owner_fixture() {
     .unwrap();
     assert_eq!(saved.status, gwt_agent::AgentStatus::Stopped);
     assert!(saved.restore_window_on_startup);
-    let bootstrap_saved = gwt_agent::Session::load(
-        &gwt_core::paths::gwt_sessions_dir()
-            .join(format!("{}.toml", bootstrap.session.as_ref().unwrap().id)),
-    )
-    .unwrap();
-    let retained_members = [
-        bootstrap_saved.agent_member_id.as_deref(),
-        saved.agent_member_id.as_deref(),
-    ];
+    // Keep the retained Session's member available for exact restore while
+    // fresh launches prefer the other members and their saved profiles.
     gwt::mutate_issue_monitor_prefs(
         &gwt::issue_monitor_prefs_path_for_repo_path(&project),
         |prefs| {
-            for member in &mut prefs.agent_roster.as_mut().unwrap().members {
-                if retained_members.contains(&Some(member.agent_member_id.as_str())) {
-                    member.enabled = false;
-                }
-            }
-            prefs.max_active_agents = prefs.agent_roster.as_ref().unwrap().enabled_count();
+            let retained = saved.agent_member_id.as_deref();
+            let roster = prefs.agent_roster.as_mut().unwrap();
+            roster
+                .members
+                .sort_by_key(|member| retained == Some(member.agent_member_id.as_str()));
+            roster.revision += 1;
+            let mut profiles = prefs.launch_profile_pool();
+            profiles.sort_by_key(|profile| retained == profile.agent_member_id.as_deref());
+            prefs.set_launch_profile_pool(profiles);
         },
     )
     .unwrap();
@@ -725,7 +721,7 @@ fn control_tracing_events(
 
 fn issue_3713_read_board(project: &Path, session: &str) {
     let _session =
-        gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session);
+        gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session);
     let mut env = gwt::cli::TestEnv::new(project.to_path_buf());
     let command =
         gwt::cli::parse_board_args(&["show".into(), "--all".into(), "--json".into()]).unwrap();
@@ -1394,7 +1390,7 @@ fn recover_restored_window_protects_replacement_and_normal_launches() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _custom_agents = ScopedEnvVar::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
+    let _custom_agents = ScopedEnvOverride::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
     let project = temp.path().join("project");
     let source = control_retained_husk(&project, "restored");
     let sessions = gwt_core::paths::gwt_sessions_dir();
@@ -1483,6 +1479,7 @@ fn recover_restored_window_protects_replacement_and_normal_launches() {
         "automatic restore",
     );
     mutation.restore();
+    let shim = missing_fixture_shim(&saved.worktree_path);
     let mut restore_events = owner.subscribe();
     let receipt = owner_fixture_block_on(owner.command(
         gwt::project_runtime::events::OwnerCommand::RestoreSavedSession {
@@ -1511,6 +1508,10 @@ fn recover_restored_window_protects_replacement_and_normal_launches() {
     let restored =
         owner_fixture_block_on(owner.probe(&source.id, receipt["incarnation"].as_u64().unwrap()))
             .unwrap();
+    assert!(
+        shim.is_file(),
+        "automatic restore prepares its saved worktree"
+    );
     let restored_saved = gwt_agent::Session::load(
         &sessions.join(format!("{}.toml", restored.session.as_ref().unwrap().id)),
     )
@@ -1587,7 +1588,7 @@ fn same_session_restore_retires_placeholder_so_authenticated_name_succeeds() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _custom_agents = ScopedEnvVar::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
+    let _custom_agents = ScopedEnvOverride::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
     let project = temp.path().join("project");
     control_init_repo(&project);
     seed_owner_fixture_roster(&project, 8);
@@ -1605,11 +1606,14 @@ fn same_session_restore_retires_placeholder_so_authenticated_name_succeeds() {
         gwt::project_runtime::test_support::ProjectOwnerHarness::start(&project),
     )
     .unwrap();
-    let source = control_owner_launch(
-        &previous,
-        "agent-source",
-        control_launch_config(&project, 4735),
-    );
+    let config = control_launch_config(&project, 4735);
+    let target = config.working_dir.clone().unwrap();
+    let shim = missing_fixture_shim(&target);
+    let unused = missing_fixture_shim(&project);
+    let source = control_owner_launch(&previous, "agent-source", config);
+    assert!(shim.is_file() && !unused.exists());
+    assert!(!target.join(".codex/hooks.json").exists());
+    fs::remove_file(&shim).unwrap();
     let source_id = source.session.as_ref().unwrap().id.clone();
     owner_fixture_block_on(previous.shutdown());
     assert!(source.pty.try_wait().unwrap().is_some());
@@ -1637,6 +1641,7 @@ fn same_session_restore_retires_placeholder_so_authenticated_name_succeeds() {
     )
     .unwrap();
     configure_owner_fixture_start_gate(&owner);
+    assert!(!shim.exists(), "attaching the owner alone must not repair");
     let restored_id = owner.pane_id("project-pane-restore");
     let receipt = owner_fixture_block_on(owner.command(
         gwt::project_runtime::events::OwnerCommand::RestoreSavedSession {
@@ -1653,6 +1658,10 @@ fn same_session_restore_retires_placeholder_so_authenticated_name_succeeds() {
     assert!(
         receipt.get("restore_refusal").is_none(),
         "actual restore must be admitted: {receipt:?}"
+    );
+    assert!(
+        shim.is_file() && !unused.exists(),
+        "UserRestart prepares only its own target"
     );
     let restored =
         owner_fixture_block_on(owner.probe(&restored_id, receipt["incarnation"].as_u64().unwrap()))
@@ -1705,6 +1714,10 @@ fn stopped_monitor_pane_close_publishes_complete_own_project_canvas() {
     let (foreign_owner, foreign) = control_owner_agent(&foreign_project, "agent-foreign", 5251);
     let before = owner_monitor_read(&project, 5248);
     let source = before.launch_identity(5248);
+    // SPEC #4740: the test judges the committed control, not how fast it commits.
+    let _control = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+        &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+    );
     gwt::daemon_publisher::publish_durable_issue_monitor_control(&project,
         gwt::runtime_daemon_events::issue_monitor_payload("control", serde_json::json!({"window_closed": {
             "window_id":target.id,"issue_number":5248,"claim_id":source.claim_id,"delivery_id":source.delivery_id,
@@ -3986,8 +3999,7 @@ fn agent_name_real_transport_preserves_inspection_metadata_and_active_assignment
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home_env = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home_env = ScopedGwtHome::set(temp.path());
     let _home = ScopedGwtHome::set(temp.path());
     let project = temp.path().join("project");
     let foreign = temp.path().join("foreign");
@@ -5676,6 +5688,19 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
         successor = owner_fixture_block_on(async {
             // test-hygiene: allow-wall-clock-deadline Bound authenticated successor activation; pending receipt completion proves readiness.
             tokio::time::timeout(Duration::from_secs(10), async {
+                // The reader updates the shared screen before the owner counts
+                // the bytes. Wait for publication before taking a fresh probe.
+                #[cfg(unix)]
+                loop {
+                    if matches!(
+                        events.recv().await.unwrap(),
+                        OwnerEvent::Output { id, incarnation, screen, .. }
+                            if id == successor.id && incarnation == successor.incarnation
+                                && screen.contains("running 1 test")
+                    ) {
+                        break;
+                    }
+                }
                 loop {
                     let current = owner
                         .probe(&successor.id, successor.incarnation)
@@ -5688,7 +5713,7 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
                 }
             })
             .await
-            .expect("the real successor must finish its readiness handshake")
+            .expect("the real successor must finish its readiness handshake and startup output")
         });
         let session = successor.session.as_ref().unwrap();
         assert_eq!(session.id == source_session.id, reuse_session);
@@ -5737,6 +5762,12 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
             gwt::issue_monitor_prefs_path_for_repo_path(&project),
             gwt::agent_registry::path(),
         ]);
+        // Issue #7667: the owner's Monitor census worker republishes
+        // `monitor_runtime_counts` into issue-monitor.json on its 5s wake once
+        // the retired source's tree exit is confirmed. That write is unrelated
+        // to the stale callbacks under test, so hold the worker between
+        // completed passes until the invariance assertions are done.
+        let census_pause = owner_fixture_block_on(owner.pause_runtime_reconciliation()).unwrap();
         let saved_files = snapshot_optional_files(&paths);
         let saved_work = tracked_workspace_work_store_snapshot(&project);
         let saved_rows = owner_fixture_block_on(owner.command(OwnerCommand::ListPanes)).unwrap()
@@ -5942,6 +5973,8 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
                 "stale callbacks must not publish successor output, status, hooks or retirement"
             );
         }
+        // The successor's own hook and close below may publish the census.
+        drop(census_pause);
         #[cfg(unix)]
         {
             successor.pty.write_input(b"GWT_CLI_CURRENT\r").unwrap();

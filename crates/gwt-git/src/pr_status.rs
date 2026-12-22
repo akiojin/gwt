@@ -7,6 +7,7 @@ use gwt_core::github_budget::{self, BudgetLedger, ThrottlePolicy};
 use gwt_core::github_quota::{GitHubQuota, RATE_LIMITED_ERROR_CODE};
 use gwt_core::timestamp::UtcTimestamp;
 use gwt_core::{GwtError, Result};
+use pulldown_cmark::{Event, Parser, Tag};
 use serde::{Deserialize, Serialize};
 
 /// Pull Request state.
@@ -750,11 +751,55 @@ impl PrInventoryItem {
 }
 
 fn looks_superseded(title: &str, body: &str) -> bool {
-    let mut haystack = String::with_capacity(title.len() + body.len() + 1);
-    haystack.push_str(title);
-    haystack.push('\n');
-    haystack.push_str(body);
-    haystack.to_ascii_lowercase().contains("superseded")
+    let title = title.trim().to_ascii_lowercase();
+    let title_suffix = title
+        .strip_suffix(')')
+        .and_then(|title| title.rsplit_once(" ("))
+        .map(|(_, suffix)| suffix);
+
+    names_superseding_pr(&title)
+        || title_suffix.is_some_and(names_superseding_pr)
+        || body_declares_supersession(body)
+}
+
+fn body_declares_supersession(body: &str) -> bool {
+    let is_declaration = |text: &str| {
+        let text = text.trim().trim_end_matches('.').to_ascii_lowercase();
+        let declaration = text
+            .strip_prefix("this pr is ")
+            .or_else(|| text.strip_prefix("this pr was "));
+        declaration == Some("superseded") || names_superseding_pr(declaration.unwrap_or(&text))
+    };
+    if !body.lines().any(is_declaration) {
+        return false;
+    }
+
+    // Check top-level paragraphs so examples in code blocks and quotes do not
+    // count as statements about this PR.
+    let mut depth = 0;
+    Parser::new(body)
+        .into_offset_iter()
+        .any(|(event, range)| match event {
+            Event::Start(tag) => {
+                let matches = depth == 0 && tag == Tag::Paragraph && is_declaration(&body[range]);
+                depth += 1;
+                matches
+            }
+            Event::End(_) => {
+                depth -= 1;
+                false
+            }
+            _ => false,
+        })
+}
+
+fn names_superseding_pr(declaration: &str) -> bool {
+    declaration
+        .strip_prefix("superseded by #")
+        .is_some_and(|number| {
+            number.bytes().all(|byte| byte.is_ascii_digit())
+                && number.parse::<u64>().is_ok_and(|number| number > 0)
+        })
 }
 
 fn owner_issue_is_closed(issues: &[PrClosingIssue]) -> bool {
@@ -834,11 +879,9 @@ pub fn ready_to_promote_blocker(fields: &PrInventoryFields) -> Option<&'static s
         Some(0) => {}
         Some(_) => return Some("unresolved_review_threads"),
     }
-    match fields.coderabbit_review_complete {
-        None => return Some("coderabbit_review_unknown"),
-        Some(false) => return Some("coderabbit_review_pending"),
-        Some(true) => {}
-    }
+    // Issue #7810 AC-1b (owner ruling 2026-11-23): a CodeRabbit review is
+    // not a merge condition. Branch-protection checks and the independent
+    // review verdict decide; `coderabbit_review_complete` is informational.
     match agent_visual_check(&fields.body) {
         AgentVisualCheck::Fail => return Some("agent_visual_check_failed"),
         AgentVisualCheck::Absent => return Some("agent_visual_check_unknown"),
@@ -959,7 +1002,7 @@ fn decide_for_class(fields: &PrInventoryFields, class: PrLifecycleClass) -> PrLi
     let default_action_executable =
         !external_merge_route_required && !(class.relaunches_owner() && blocker.is_some());
     let fallback = if external_merge_route_required {
-        Some("After owner delegation and review, use pr.auto_merge.enable with number, reviewed_head_sha and scoped instruction_id or approval_id; otherwise human merge required. Report once and wait for delegation or changed PR state.".to_string())
+        Some("After owner delegation and review, use pr.auto_merge.enable with number and reviewed_head_sha (no approval id needed); otherwise human merge required. Report once and wait for delegation or changed PR state.".to_string())
     } else {
         (!default_action_executable).then(|| PR_FALLBACK_WHEN_NOT_EXECUTABLE.to_string())
     };
@@ -1860,20 +1903,25 @@ fn parse_inventory_diff_batch(
     raw.is_empty().then_some(changed)
 }
 
-/// Budget/TTL-aware observation without advancing the resident PM's history.
-pub fn fetch_pr_inventory_cached(
+/// Budget/TTL-aware refresh of the cache file, without advancing the resident
+/// PM's history. Its caller reads the cache itself, so no inventory row is
+/// built and no conflict is measured: that costs `git` processes for every
+/// conflicting PR on each call, even inside the TTL.
+pub fn refresh_pr_inventory_cache(
     repo_path: &Path,
     cache_path: &Path,
     options: &PrInventoryOptions,
-) -> Result<PrInventoryRead> {
-    fetch_pr_inventory_cached_with(
+) -> Result<()> {
+    fetch_pr_inventory_cached_rows_with(
         repo_path,
         cache_path,
         &BudgetLedger::global(),
         UtcTimestamp::now(),
         options,
+        false,
         run_gh_command,
     )
+    .map(|_| ())
 }
 
 /// Fetch open PRs, classify them, and fold the read into the per-project
@@ -1991,11 +2039,35 @@ fn fetch_pr_inventory_cached_with<F>(
     ledger: &BudgetLedger,
     now: UtcTimestamp,
     options: &PrInventoryOptions,
+    run_gh: F,
+) -> Result<PrInventoryRead>
+where
+    F: Fn(&Path, &[&str]) -> Result<GhCliOutput> + Sync,
+{
+    fetch_pr_inventory_cached_rows_with(repo_path, cache_path, ledger, now, options, true, run_gh)
+}
+
+/// [`fetch_pr_inventory_cached_with`]; `rows: false` only refreshes the cache
+/// and answers with no items.
+fn fetch_pr_inventory_cached_rows_with<F>(
+    repo_path: &Path,
+    cache_path: &Path,
+    ledger: &BudgetLedger,
+    now: UtcTimestamp,
+    options: &PrInventoryOptions,
+    rows: bool,
     mut run_gh: F,
 ) -> Result<PrInventoryRead>
 where
     F: Fn(&Path, &[&str]) -> Result<GhCliOutput> + Sync,
 {
+    let items = |cache: &PrInventoryCache| -> Result<Vec<PrInventoryItem>> {
+        if rows {
+            Ok(conflict_measured(repo_path, cache.items(now, options)?))
+        } else {
+            Ok(Vec::new())
+        }
+    };
     let mut cache = PrInventoryCache::load(cache_path);
     let cache_age = cache.age_secs(now);
     if !options.refresh {
@@ -2005,7 +2077,7 @@ where
                 && cache.include.covers(options.include)
             {
                 return Ok(PrInventoryRead {
-                    items: conflict_measured(repo_path, cache.items(now, options)?),
+                    items: items(&cache)?,
                     source: "cache",
                     fetched_at: cache.fetched_at,
                     cache_age_secs: Some(age),
@@ -2026,7 +2098,11 @@ where
     });
     if let Some(reason) = throttle {
         if cache.fetched_at.is_some() {
-            let mut items = cache.items(now, options)?;
+            let mut items = if rows {
+                cache.items(now, options)?
+            } else {
+                Vec::new()
+            };
             for item in &mut items {
                 item.stale = true;
                 item.lifecycle = PrLifecycleClass::Undetermined.as_str().to_string();
@@ -2150,7 +2226,7 @@ where
         );
     }
     Ok(PrInventoryRead {
-        items: conflict_measured(repo_path, cache.items(now, options)?),
+        items: items(&cache)?,
         source: "github",
         fetched_at: Some(now),
         cache_age_secs: Some(0),
@@ -2211,9 +2287,7 @@ where
         // its review threads read.
         if !matches!(
             item.ready_to_promote_blocker.as_deref(),
-            Some("review_threads_unknown")
-                | Some("coderabbit_review_unknown")
-                | Some("agent_visual_check_unknown")
+            Some("review_threads_unknown") | Some("agent_visual_check_unknown")
         ) {
             continue;
         }
@@ -2261,6 +2335,8 @@ fn measure_conflicts(repo_path: &Path, items: &mut [PrInventoryItem]) {
         {
             continue;
         }
+        #[cfg(test)]
+        tests::observe_conflict_measurement();
         let base = if item.base_ref_name.is_empty() {
             SETTLEMENT_BASE_BRANCH.to_string()
         } else {
@@ -3816,6 +3892,35 @@ where
 pub struct OpenPrInventory {
     pub numbers_by_branch: std::collections::HashMap<String, u64>,
     pub auto_merge_requested: std::collections::BTreeSet<u64>,
+    /// Issue #8041: every open PR's head, for the review check published on it.
+    pub heads: Vec<OpenPrHead>,
+}
+
+/// One open PR's head as the inventory read reported it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPrHead {
+    pub number: u64,
+    pub head_ref: String,
+    pub head_sha: String,
+}
+
+fn open_pr_heads(rows: &[serde_json::Value]) -> Vec<OpenPrHead> {
+    rows.iter()
+        .filter_map(|row| {
+            let text = |key: &str| {
+                row["head"][key]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            };
+            Some(OpenPrHead {
+                number: row["number"].as_u64()?,
+                head_ref: text("ref")?,
+                head_sha: text("sha")?,
+            })
+        })
+        .collect()
 }
 
 /// [`try_fetch_open_pr_numbers_by_branch_for_monitor`] plus the auto-merge
@@ -3831,6 +3936,7 @@ where
     let rows = try_fetch_open_pr_rows_with(repo_path, run_gh)?;
     Ok(OpenPrInventory {
         numbers_by_branch: open_pr_numbers_by_branch(&rows),
+        heads: open_pr_heads(&rows),
         auto_merge_requested: rows
             .iter()
             .filter(|row| row.get("auto_merge").is_some_and(|value| !value.is_null()))
@@ -3938,7 +4044,7 @@ where
     F: FnMut(&Path, &[&str]) -> Result<GhCliOutput>,
 {
     let number_arg = number.to_string();
-    let fields = "number,title,url,state,isDraft,headRefName,baseRefName,mergeable,mergeStateStatus,statusCheckRollup";
+    let fields = "number,title,url,state,isDraft,headRefName,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,autoMergeRequest";
     let output = run_gh(repo_path, &["pr", "view", &number_arg, "--json", fields])?;
     if !output.success {
         return Err(GwtError::Git(format!(
@@ -4115,6 +4221,39 @@ fn pinned_pr_command_args(repository: Option<&str>, args: &[&str]) -> Vec<String
     args
 }
 
+/// GitHub can return concurrent workflow attempts together for the same head.
+fn remove_superseded_cancellations(rollup: &mut serde_json::Value) {
+    fn check_run(node: &serde_json::Value) -> Option<((&str, &str), UtcTimestamp)> {
+        if node.get("__typename")?.as_str()? != "CheckRun" {
+            return None;
+        }
+        let workflow = node.get("workflowName")?.as_str()?;
+        let name = node.get("name")?.as_str()?;
+        let started_at = parse_github_timestamp(node.get("startedAt")?.as_str())?;
+        (!workflow.is_empty() && !name.is_empty()).then_some(((workflow, name), started_at))
+    }
+
+    let Some(checks) = rollup.as_array_mut() else {
+        return;
+    };
+    let mut latest = BTreeMap::<_, UtcTimestamp>::new();
+    for (key, started_at) in checks.iter().filter_map(check_run) {
+        latest
+            .entry(key)
+            .and_modify(|previous| *previous = (*previous).max(started_at))
+            .or_insert(started_at);
+    }
+    let mut keep = checks
+        .iter()
+        .map(|node| {
+            node.get("conclusion").and_then(serde_json::Value::as_str) != Some("CANCELLED")
+                || check_run(node).is_none_or(|(key, started_at)| latest[&key] == started_at)
+        })
+        .collect::<Vec<_>>()
+        .into_iter();
+    checks.retain(|_| keep.next().unwrap_or(true));
+}
+
 fn fetch_pr_completion_snapshot_with<F>(
     repository: Option<&str>,
     repo_path: &Path,
@@ -4167,6 +4306,9 @@ where
     let state = parse_pr_status_json(&output.stdout)?.state;
     let now = UtcTimestamp::now();
     if state == PrState::Open {
+        if let Some(rollup) = value.get_mut("statusCheckRollup") {
+            remove_superseded_cancellations(rollup);
+        }
         let url = value
             .get("url")
             .and_then(serde_json::Value::as_str)
@@ -4262,6 +4404,18 @@ pub fn try_fetch_pr_diff(
     max_bytes: usize,
 ) -> Result<Option<String>> {
     try_fetch_pr_diff_with(repo_path, number, max_bytes, run_gh_command)
+}
+
+pub fn try_fetch_pr_diff_in_repository(
+    repo_path: &Path,
+    repository: &str,
+    number: u64,
+    max_bytes: usize,
+) -> Result<Option<String>> {
+    try_fetch_pr_diff_with(repo_path, number, max_bytes, |path, args| {
+        let args = pinned_pr_command_args(Some(repository), args);
+        run_gh_command(path, &args.iter().map(String::as_str).collect::<Vec<_>>())
+    })
 }
 
 fn try_fetch_pr_diff_with<F>(
@@ -4954,6 +5108,8 @@ pub struct PrGateReadback {
     pub status_check_rollup: String,
     pub head_sha: Option<String>,
     pub merge: PrMergeReadback,
+    /// Issue #7810: the PR's base branch, whose protection the gate applies.
+    pub base_ref: Option<String>,
 }
 
 pub fn try_fetch_pr_gate_readback(repo_path: &Path, number: u64) -> Result<PrGateReadback> {
@@ -4976,7 +5132,7 @@ where
             "view",
             &number,
             "--json",
-            "statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus",
+            "statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName",
         ],
     )?;
     if !output.success {
@@ -4991,6 +5147,16 @@ where
         status_check_rollup: extract_status_check_rollup(&output.stdout),
         head_sha: parse_pr_head_sha(&output.stdout),
         merge,
+        base_ref: serde_json::from_str::<serde_json::Value>(&output.stdout)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("baseRefName")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|base| !base.is_empty())
+                    .map(str::to_string)
+            }),
     })
 }
 
@@ -5013,12 +5179,12 @@ mod tests {
                     "view",
                     "7",
                     "--json",
-                    "statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus"
+                    "statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName"
                 ]
             );
             Ok(GhCliOutput {
                 success: true,
-                stdout: r#"{"statusCheckRollup":[{"name":"build","status":"IN_PROGRESS"}],"headRefOid":"abc","state":"open","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}"#.to_string(),
+                stdout: r#"{"statusCheckRollup":[{"name":"build","status":"IN_PROGRESS"}],"headRefOid":"abc","state":"open","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","baseRefName":"develop"}"#.to_string(),
                 stderr: String::new(),
             })
         })
@@ -5026,6 +5192,8 @@ mod tests {
         assert_eq!(calls, 1);
         assert!(readback.status_check_rollup.contains("\"build\""));
         assert_eq!(readback.head_sha.as_deref(), Some("abc"));
+        // Issue #7810: the gate reads the protection of the PR's own base.
+        assert_eq!(readback.base_ref.as_deref(), Some("develop"));
         assert_eq!(readback.merge.state, "OPEN");
         assert!(
             try_fetch_pr_gate_readback_with(Path::new("/repo"), 7, |_, _| Ok(GhCliOutput {
@@ -6277,7 +6445,7 @@ mod tests {
             Ok(GhCliOutput {
                 success: true,
                 stdout: "HTTP/2.0 200 OK\n\r\n".to_owned()
-                    + r#"[{"number":7,"head":{"ref":"work/issue-43"},"auto_merge":{"merge_method":"merge"}},{"number":8,"head":{"ref":"work/issue-44"},"auto_merge":null},{"number":9,"head":{"ref":"work/issue-45"}}]"#,
+                    + r#"[{"number":7,"head":{"ref":"work/issue-43","sha":"aaa111"},"auto_merge":{"merge_method":"merge"}},{"number":8,"head":{"ref":"work/issue-44"},"auto_merge":null},{"number":9,"head":{"ref":"work/issue-45"}}]"#,
                 stderr: String::new(),
             })
         })
@@ -6291,6 +6459,15 @@ mod tests {
                 .copied()
                 .collect::<Vec<_>>(),
             [7]
+        );
+        // Issue #8041: a head is listed only when both its ref and SHA are known.
+        assert_eq!(
+            inventory.heads,
+            [OpenPrHead {
+                number: 7,
+                head_ref: "work/issue-43".to_string(),
+                head_sha: "aaa111".to_string(),
+            }]
         );
     }
 
@@ -6789,17 +6966,23 @@ mod tests {
         ] {
             let mut value = monitor_lifecycle_payload();
             value["statusCheckRollup"] = checks;
+            value["autoMergeRequest"] = if expected == "MERGE-CANDIDATE" {
+                serde_json::json!({"enabledAt": "2026-11-26T00:00:00Z"})
+            } else {
+                serde_json::Value::Null
+            };
             let mut calls = 0;
             let (state, item) = try_fetch_pr_lifecycle_for_monitor_with(
                 Path::new("/repo"), 42, |_, args| {
                     calls += 1;
                     assert_eq!(&args[..4], &["pr", "view", "42", "--json"]);
-                    assert_eq!(args[4], "number,title,url,state,isDraft,headRefName,baseRefName,mergeable,mergeStateStatus,statusCheckRollup");
+                    assert_eq!(args[4], "number,title,url,state,isDraft,headRefName,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,autoMergeRequest");
                     Ok(GhCliOutput { success: true, stdout: value.to_string(), stderr: String::new() })
                 },
             ).unwrap();
             assert_eq!(state, PrState::Open);
             assert_eq!(item.lifecycle, expected);
+            assert_eq!(item.auto_merge_enabled, expected == "MERGE-CANDIDATE");
             assert_eq!(calls, 1);
             assert_eq!(item.unresolved_review_threads, None);
         }
@@ -6937,6 +7120,62 @@ mod tests {
     }
 
     #[test]
+    fn completion_snapshot_ignores_only_superseded_cancelled_checks() {
+        let check = |workflow, started_at, conclusion| {
+            serde_json::json!({
+                "__typename": "CheckRun", "name": "verify", "workflowName": workflow,
+                "startedAt": started_at, "status": "COMPLETED", "conclusion": conclusion
+            })
+        };
+        let old = check("CI", "2026-10-09T00:01:00Z", "CANCELLED");
+        let new = check("CI", "2026-10-09T00:02:00Z", "SUCCESS");
+        let blocker = |checks: Vec<serde_json::Value>| {
+            let payload = serde_json::json!({
+                "number": 42, "state": "OPEN", "isDraft": false, "headRefName": "work/issue-7310",
+                "headRefOid": "same-head", "url": "https://github.com/o/r/pull/42",
+                "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "statusCheckRollup": checks,
+                "body": "Agent Visual Check: n/a (no UI surface)"
+            });
+            fetch_pr_completion_snapshot_with(None, Path::new("/repo"), 42, |_, args| {
+                let stdout = if args[0] == "pr" {
+                    payload.to_string()
+                } else {
+                    serde_json::json!({"data":{"repository":{"pullRequest":{
+                        "reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}}
+                    }}}})
+                    .to_string()
+                };
+                Ok(GhCliOutput {
+                    success: true,
+                    stdout,
+                    stderr: String::new(),
+                })
+            })
+            .unwrap()
+            .inventory
+            .completion_blocker()
+        };
+        assert_eq!(blocker(vec![new.clone(), old.clone()]), None);
+        let red = Some("checks_not_green");
+        assert_eq!(blocker(vec![old.clone()]), red);
+        assert_eq!(
+            blocker(vec![
+                old.clone(),
+                check("Other CI", "2026-10-09T00:02:00Z", "SUCCESS")
+            ]),
+            red
+        );
+        assert_eq!(
+            blocker(vec![old, check("CI", "2026-10-09T00:02:00Z", "FAILURE")]),
+            red
+        );
+        assert_eq!(
+            blocker(vec![new, check("CI", "2026-10-09T00:03:00Z", "CANCELLED")]),
+            red
+        );
+    }
+
+    #[test]
     fn completion_snapshot_refuses_unknown_draft_and_unread_review() {
         let payload = serde_json::json!({"number":42,"state":"OPEN","headRefName":"work/issue-5034","headRefOid":"head","url":"https://github.com/o/r/pull/42","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}],"body":"Agent Visual Check: n/a (no UI surface)"});
         let read = |value: serde_json::Value| {
@@ -6975,6 +7214,26 @@ mod tests {
             snapshot.inventory.completion_blocker(),
             Some("review_threads_unknown")
         );
+    }
+
+    /// Issue #7810 AC-1b: a PR with no CodeRabbit review — unread, never
+    /// posted, or skipped by a rate limit — is promotable and completable on
+    /// its required checks alone.
+    #[test]
+    fn issue_7810_coderabbit_review_is_not_a_promotion_or_completion_condition() {
+        for coderabbit in [None, Some(false), Some(true)] {
+            let fields = PrInventoryFields {
+                coderabbit_review_complete: coderabbit,
+                ..promotable_fields()
+            };
+            assert_eq!(ready_to_promote_blocker(&fields), None, "{coderabbit:?}");
+            let row = inventory_item_from_fields(
+                fields,
+                UtcTimestamp::now(),
+                &PrInventoryOptions::default(),
+            );
+            assert_eq!(row.completion_blocker(), None, "{coderabbit:?}");
+        }
     }
 
     #[test]
@@ -7184,6 +7443,27 @@ mod tests {
         fields.body = "This PR is superseded by #100".to_string();
         let decision = classify_pr_lifecycle(&fields, "2026-08-30T00:00:00Z".parse().expect("now"));
         assert_eq!(decision.class, PrLifecycleClass::Superseded);
+    }
+
+    #[test]
+    fn superseded_checks_in_title_or_body_preserve_the_actual_lifecycle() {
+        let mut fields = sample_inventory_fields();
+        fields.title = "fix(build): ignore superseded cancelled checks in completion".to_string();
+        fields.ci_status = "PENDING".to_string();
+        let classify = |fields: &PrInventoryFields| classify_pr_lifecycle(fields, now_3868()).class;
+        assert_eq!(classify(&fields), PrLifecycleClass::InProgress);
+
+        fields.title = "fix(build): handle cancelled checks".to_string();
+        fields.body =
+            "Ignore superseded cancelled checks. A run can be superseded by #100.".to_string();
+        fields.ci_status = "FAILURE".to_string();
+        assert_eq!(classify(&fields), PrLifecycleClass::CiRed);
+
+        fields.mergeable = "CONFLICTING".to_string();
+        assert_eq!(classify(&fields), PrLifecycleClass::Conflicted);
+
+        fields.body = "Example:\n\n```text\nThis PR is superseded by #100\n```".to_string();
+        assert_eq!(classify(&fields), PrLifecycleClass::Conflicted);
     }
 
     #[test]
@@ -8666,6 +8946,60 @@ mod tests {
         format!("pr list --state open --limit 100 --json {INVENTORY_LIGHT_JSON_FIELDS}")
     }
 
+    thread_local! {
+        static CONFLICT_MEASUREMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn observe_conflict_measurement() {
+        CONFLICT_MEASUREMENTS.with(|count| count.set(count.get() + 1));
+    }
+
+    #[test]
+    fn a_cache_refresh_saves_the_snapshot_without_rows_or_conflict_measurement() {
+        // The PM Current card reads the cache file itself. Building rows for it
+        // spawned `git` for every conflicting PR on each five-second reload.
+        let measurements = || CONFLICT_MEASUREMENTS.with(std::cell::Cell::get);
+        let conflicting = || {
+            let mut row = light_row(1, "2026-09-01T00:00:00Z", "DIRTY");
+            row["mergeable"] = serde_json::json!("CONFLICTING");
+            row
+        };
+        let options = PrInventoryOptions::default();
+        let refresh = |tmp: &Path, gh: &mut FakeGh, rows: bool| {
+            let gh = std::sync::Mutex::new(gh);
+            fetch_pr_inventory_cached_rows_with(
+                Path::new("/tmp/repo"),
+                &tmp.join(PR_INVENTORY_CACHE_FILE),
+                &BudgetLedger::at(tmp),
+                now_3891(),
+                &options,
+                rows,
+                |_, args| gh.lock().unwrap().run(args),
+            )
+            .unwrap()
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut gh = FakeGh::new(vec![conflicting()]);
+        let before = measurements();
+        let read = refresh(tmp.path(), &mut gh, false);
+        assert!(read.items.is_empty());
+        assert_eq!(read.source, "github");
+        let cache = PrInventoryCache::load(&tmp.path().join(PR_INVENTORY_CACHE_FILE));
+        assert_eq!(cache.fetched_at, Some(now_3891()));
+        assert_eq!(cache.rows.len(), 1, "the snapshot is saved for its reader");
+        let calls = gh.calls.len();
+        let cached = refresh(tmp.path(), &mut gh, false);
+        assert_eq!(cached.source, "cache");
+        assert_eq!(gh.calls.len(), calls, "inside the TTL nothing is fetched");
+        assert_eq!(measurements(), before, "a refresh measures no conflict");
+
+        // The same snapshot read for its rows still measures the conflict.
+        let rows = refresh(tmp.path(), &mut gh, true);
+        assert_eq!(rows.items.len(), 1);
+        assert_eq!(measurements(), before + 1);
+    }
+
     #[test]
     fn missing_fallback_owner_does_not_hide_other_closed_owners() {
         let tmp = tempfile::tempdir().unwrap();
@@ -9740,20 +10074,6 @@ mod tests {
                 "unresolved_review_threads",
                 PrInventoryFields {
                     unresolved_review_threads: Some(2),
-                    ..promotable_fields()
-                },
-            ),
-            (
-                "coderabbit_review_unknown",
-                PrInventoryFields {
-                    coderabbit_review_complete: None,
-                    ..promotable_fields()
-                },
-            ),
-            (
-                "coderabbit_review_pending",
-                PrInventoryFields {
-                    coderabbit_review_complete: Some(false),
                     ..promotable_fields()
                 },
             ),

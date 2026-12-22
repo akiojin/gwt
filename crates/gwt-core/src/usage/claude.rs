@@ -193,15 +193,24 @@ fn creds_from_file(home: &Path) -> Option<ClaudeCreds> {
     parse_creds_json(&text)
 }
 
+/// The Keychain item Claude Code keeps its OAuth credentials in. With
+/// `CLAUDE_CONFIG_DIR` set, Claude Code suffixes the item with the first 8 hex
+/// digits of the directory's SHA-256, so every credential home has its own
+/// item (Issue #7841). `None` is the default home's item.
+pub fn claude_keychain_service(config_dir: Option<&Path>) -> String {
+    match config_dir {
+        None => "Claude Code-credentials".to_string(),
+        Some(dir) => {
+            let digest = format!("{:x}", Sha256::digest(dir.to_string_lossy().as_bytes()));
+            format!("Claude Code-credentials-{}", &digest[..8])
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
-fn creds_from_keychain() -> Option<ClaudeCreds> {
+fn creds_from_keychain(service: &str) -> Option<ClaudeCreds> {
     let out = crate::process::hidden_command("security")
-        .args([
-            "find-generic-password",
-            "-s",
-            "Claude Code-credentials",
-            "-w",
-        ])
+        .args(["find-generic-password", "-s", service, "-w"])
         .output()
         .ok()?;
     if !out.status.success() {
@@ -212,7 +221,7 @@ fn creds_from_keychain() -> Option<ClaudeCreds> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn creds_from_keychain() -> Option<ClaudeCreds> {
+fn creds_from_keychain(_service: &str) -> Option<ClaudeCreds> {
     None
 }
 
@@ -222,21 +231,40 @@ fn creds_from_keychain() -> Option<ClaudeCreds> {
 /// fallback. On other platforms the Keychain reader is a no-op and the file is
 /// authoritative.
 pub fn resolve_claude_creds(home: &Path) -> Option<ClaudeCreds> {
-    let mut creds = creds_from_keychain().or_else(|| creds_from_file(home))?;
+    resolve_claude_creds_in(home, None)
+}
+
+/// Resolve the credentials of the account whose `CLAUDE_CONFIG_DIR` is
+/// `config_dir` (Issue #7841). Only that home's own Keychain item and file are
+/// read, so another account's token is never used for it.
+pub fn resolve_claude_config_dir_creds(config_dir: &Path) -> Option<ClaudeCreds> {
+    resolve_claude_creds_in(config_dir, Some(config_dir))
+}
+
+fn resolve_claude_creds_in(home: &Path, config_dir: Option<&Path>) -> Option<ClaudeCreds> {
+    let mut creds = creds_from_keychain(&claude_keychain_service(config_dir))
+        .or_else(|| creds_from_file(home))?;
+    if let Some(identity) = read_profile_account_identity(home) {
+        creds.account_id = Some(identity);
+    }
+    Some(creds)
+}
+
+/// The opaque fingerprint of the account signed in to `home`, read only from
+/// Claude's profile metadata. Tokens are never read, so a token refresh keeps
+/// the value while a sign-in as another account changes it. `None` means the
+/// identity cannot be confirmed.
+pub fn read_profile_account_identity(home: &Path) -> Option<String> {
     // Claude stores account metadata separately from refreshed OAuth tokens.
     let profile = if home.file_name().is_some_and(|name| name == ".claude") {
         home.with_extension("json")
     } else {
         home.join(".claude.json")
     };
-    if let Some(identity) = fs::read_to_string(profile)
+    fs::read_to_string(profile)
         .ok()
         .and_then(|body| serde_json::from_str::<Value>(&body).ok())
         .and_then(|profile| stable_account_identity(&profile))
-    {
-        creds.account_id = Some(identity);
-    }
-    Some(creds)
 }
 
 /// Resolve only local credentials/metadata, exposing an opaque fingerprint.
@@ -307,6 +335,8 @@ pub async fn fetch_claude_account(
             match parse_oauth_usage(&body, now) {
                 Some(acc) => ProviderUsage {
                     provider: UsageProvider::ClaudeCode,
+                    pool_account_id: None,
+                    last_limit: None,
                     account_id,
                     account_label,
                     plan,
@@ -319,6 +349,8 @@ pub async fn fetch_claude_account(
                 },
                 None => ProviderUsage {
                     provider: UsageProvider::ClaudeCode,
+                    pool_account_id: None,
+                    last_limit: None,
                     account_id,
                     account_label,
                     plan,
@@ -335,6 +367,8 @@ pub async fn fetch_claude_account(
         }
         Ok(r) => ProviderUsage {
             provider: UsageProvider::ClaudeCode,
+            pool_account_id: None,
+            last_limit: None,
             account_id,
             account_label,
             plan,
@@ -347,6 +381,8 @@ pub async fn fetch_claude_account(
         },
         Err(_) => ProviderUsage {
             provider: UsageProvider::ClaudeCode,
+            pool_account_id: None,
+            last_limit: None,
             account_id,
             account_label,
             plan,
@@ -464,12 +500,12 @@ pub fn parse_claude_transcript(session_id: &str, jsonl: &str) -> SessionUsage {
 /// Code's own override) before falling back to `~/.claude`, mirroring how
 /// [`super::codex::codex_home`] honors `CODEX_HOME`.
 pub fn claude_home() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR") {
+    if let Ok(dir) = crate::env::var("CLAUDE_CONFIG_DIR") {
         if !dir.is_empty() {
             return Some(PathBuf::from(dir));
         }
     }
-    dirs::home_dir().map(|h| h.join(".claude"))
+    crate::paths::home_dir().map(|h| h.join(".claude"))
 }
 
 /// Locate the transcript file for a session id under `~/.claude/projects/*`.
@@ -531,6 +567,30 @@ pub fn read_claude_session(home: &Path, session_id: &str) -> Option<SessionUsage
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Issue #7841 T-301: an added account's home has a Keychain item of its
+    // own, never the default home's.
+    #[test]
+    fn each_credential_home_has_its_own_keychain_item() {
+        assert_eq!(claude_keychain_service(None), "Claude Code-credentials");
+        assert_eq!(
+            claude_keychain_service(Some(Path::new("/Users/me/.gwt/accounts/claude/claude-2"))),
+            "Claude Code-credentials-d8bb6d14"
+        );
+    }
+
+    #[test]
+    fn a_config_dir_without_its_own_credentials_has_none() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(resolve_claude_config_dir_creds(dir.path()).is_none());
+        fs::write(
+            dir.path().join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"token-2","subscriptionType":"max"}}"#,
+        )
+        .unwrap();
+        let creds = resolve_claude_config_dir_creds(dir.path()).expect("own credentials");
+        assert_eq!(creds.access_token, "token-2");
+    }
 
     #[test]
     fn parses_live_fable_weekly_limit() {
@@ -871,9 +931,26 @@ mod tests {
         let p2 = dir.path().join("projects/b");
         fs::create_dir_all(&p1).unwrap();
         fs::create_dir_all(&p2).unwrap();
-        fs::write(p1.join("old.jsonl"), "{}").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Written newest-first with explicit mtimes: only the mtime, not the
+        // write order, decides the result order.
         fs::write(p2.join("new.jsonl"), "{}").unwrap();
+        fs::write(p1.join("old.jsonl"), "{}").unwrap();
+        let base =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_780_000_000);
+        for (path, mtime) in [
+            (
+                p2.join("new.jsonl"),
+                base + std::time::Duration::from_secs(60),
+            ),
+            (p1.join("old.jsonl"), base),
+        ] {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_modified(mtime))
+                .unwrap();
+        }
         // Non-jsonl files are ignored.
         fs::write(p1.join("note.txt"), "x").unwrap();
         let cutoff = std::time::SystemTime::UNIX_EPOCH;

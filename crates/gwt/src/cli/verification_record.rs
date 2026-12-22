@@ -209,6 +209,10 @@ pub struct VerificationQuarantineRequest {
     pub test_identity: String,
     pub baseline_command: String,
     pub owner_issue: u64,
+    /// PR that carries the typed marker. Omitted (zero) before the first PR
+    /// exists (#7326): the marker is then bound to the `pr.create` body and
+    /// every later gate re-reads it from the created PR.
+    #[serde(default)]
     pub pr_number: u64,
 }
 
@@ -225,9 +229,6 @@ impl VerificationQuarantineRequest {
         }
         if self.owner_issue == 0 {
             return Err("verify quarantine owner_issue must be greater than zero".to_string());
-        }
-        if self.pr_number == 0 {
-            return Err("verify quarantine pr_number must be greater than zero".to_string());
         }
         let failed_args = split_command_line(&self.failed_command)?;
         if failed_args.first().map(String::as_str) != Some("cargo")
@@ -369,6 +370,9 @@ impl VerificationQuarantineRequest {
 pub enum PrQuarantineReferenceKind {
     Body,
     Comment,
+    /// First-PR quarantine (#7326): the marker must appear in the body
+    /// submitted to `pr.create`, then in the created PR for later gates.
+    CreateBody,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2898,6 +2902,15 @@ pub(crate) fn archive_untracked_work_events_for_recovery(worktree: &Path) -> io:
                 "Work event changed during execution recovery",
             ));
         }
+        // Issue #8121: the ingest folded this shard from the worktree store.
+        // Tell it the removal is ours before the file goes, so the missing
+        // source drops its fingerprint instead of forcing a full rebuild.
+        if let Err(error) = gwt_core::work_events_intake::retire_worktree_source(
+            &gwt_core::paths::gwt_workspace_work_events_intake_state_path_for_repo_path(worktree),
+            &gwt_core::work_events_intake::RetiredWorktreeSource::new(worktree, &dirty.path),
+        ) {
+            tracing::warn!(%error, path = %source.display(), "retired Work event source was not recorded");
+        }
         fs::remove_file(&source)?;
         archived += 1;
     }
@@ -3017,7 +3030,47 @@ pub(crate) fn work_event_dirty_paths(worktree: &Path) -> Result<Vec<WorkEventDir
 pub(crate) fn work_event_dirty_paths_for_diagnosis(
     worktree: &Path,
 ) -> Result<Vec<WorkEventDirtyPath>, ()> {
-    work_event_dirty_paths_for_diagnosis_at(worktree, std::time::SystemTime::now())
+    work_event_dirty_paths_for_diagnosis_at(worktree, std::time::SystemTime::now()).0
+}
+
+/// Worktree-local observations for one display projection. Delivery and
+/// execution operations still perform their usual independent checks.
+#[derive(Default)]
+pub(super) struct ProjectionWorkEventScans(WorkEventScanCache);
+
+impl ProjectionWorkEventScans {
+    pub(super) fn read(&mut self, worktree: &Path) -> Result<Vec<WorkEventDirtyPath>, ()> {
+        if let Some((_, paths)) = self.0.get(worktree) {
+            return Ok(paths.clone());
+        }
+        let (result, fingerprint) =
+            work_event_dirty_paths_for_diagnosis_at(worktree, std::time::SystemTime::now());
+        if let (Ok(paths), Some(fingerprint)) = (&result, fingerprint) {
+            self.0
+                .insert(worktree.to_path_buf(), (fingerprint, paths.clone()));
+        }
+        result
+    }
+
+    pub(super) fn dependencies(&self) -> WorkEventDiagnosisDependencies {
+        WorkEventDiagnosisDependencies(
+            self.0
+                .iter()
+                .map(|(path, (stamp, _))| (path.clone(), *stamp))
+                .collect(),
+        )
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct WorkEventDiagnosisDependencies(Vec<(PathBuf, [u8; 32])>);
+
+impl WorkEventDiagnosisDependencies {
+    pub(super) fn unchanged(&self) -> bool {
+        self.0.iter().all(|(path, stamp)| {
+            work_event_store_fingerprint(path).is_some_and(|(current, _)| current == *stamp)
+        })
+    }
 }
 
 /// Timestamps younger than this cannot prove that no later write shares
@@ -3039,35 +3092,43 @@ fn work_event_scan_cache() -> std::sync::MutexGuard<'static, WorkEventScanCache>
 fn work_event_dirty_paths_for_diagnosis_at(
     worktree: &Path,
     now: std::time::SystemTime,
-) -> Result<Vec<WorkEventDirtyPath>, ()> {
+) -> (Result<Vec<WorkEventDirtyPath>, ()>, Option<[u8; 32]>) {
     let before = work_event_store_fingerprint(worktree);
     if let Some((digest, _)) = &before {
         if let Some((cached, dirty)) = work_event_scan_cache().get(worktree) {
             if cached == digest {
-                return Ok(dirty.clone());
+                return (Ok(dirty.clone()), Some(*digest));
             }
         }
     }
     let scanned = work_event_dirty_paths(worktree);
-    let mut cache = work_event_scan_cache();
-    cache.remove(worktree);
+    work_event_scan_cache().remove(worktree);
     // Reuse only a scan that nothing raced: the same facts before and after,
     // all older than the timestamp resolution.
-    if let (Ok(dirty), Some((digest, newest)), Some(after)) =
-        (&scanned, before, work_event_store_fingerprint(worktree))
-    {
+    if let (Ok(dirty), Some((digest, newest))) = (&scanned, before) {
         let settled = newest.is_none_or(|newest| {
             now.duration_since(newest)
                 .is_ok_and(|age| age >= WORK_EVENT_SCAN_SETTLE)
         });
-        if digest == after.0 && settled {
+        if settled && work_event_store_fingerprint(worktree).is_some_and(|after| digest == after.0)
+        {
+            // Never hold the process-wide cache lock across filesystem I/O.
+            let mut cache = work_event_scan_cache();
             if cache.len() >= WORK_EVENT_SCAN_CACHE_LIMIT {
                 cache.clear();
             }
-            cache.insert(worktree.to_path_buf(), (digest, dirty.clone()));
+            cache
+                .entry(worktree.to_path_buf())
+                .or_insert_with(|| (digest, dirty.clone()));
+            return (scanned, Some(digest));
         }
     }
-    scanned
+    (scanned, None)
+}
+
+#[cfg(test)]
+thread_local! {
+    static WORK_EVENT_FINGERPRINT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Digest and newest timestamp of the files that decide the Work event
@@ -3080,6 +3141,8 @@ fn work_event_dirty_paths_for_diagnosis_at(
 fn work_event_store_fingerprint(
     worktree: &Path,
 ) -> Option<([u8; 32], Option<std::time::SystemTime>)> {
+    #[cfg(test)]
+    WORK_EVENT_FINGERPRINT_READS.set(WORK_EVENT_FINGERPRINT_READS.get() + 1);
     let git_dir = gwt_core::repo_hash::resolve_git_dir(worktree)?;
     let common_dir = gwt_core::repo_hash::repository_common_dir(worktree)?;
     let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
@@ -3097,25 +3160,46 @@ fn work_event_store_fingerprint(
         paths.push(common_dir.join(branch_ref));
     }
     paths.extend(super::trusted_store::trusted_dir_for_worktree(worktree));
-    match fs::read_dir(&store) {
-        Ok(entries) => {
-            let mut children = entries
-                .map(|entry| entry.map(|entry| entry.path()))
-                .collect::<io::Result<Vec<_>>>()
-                .ok()?;
-            children.sort();
-            paths.extend(children);
+    // Unix DirEntry metadata may be relative to an open directory. Reject
+    // the whole observation if the path was rebound during enumeration.
+    #[cfg(unix)]
+    let store_identity = || {
+        use std::os::unix::fs::MetadataExt;
+        match fs::metadata(&store) {
+            Ok(m) => Some(Some((m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))),
+            Err(e) if e.kind() == ErrorKind::NotFound => Some(None),
+            Err(_) => None,
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
+    };
+    #[cfg(unix)]
+    let before = store_identity()?;
+    let mut children = match fs::read_dir(&store) {
+        Ok(entries) => entries.collect::<io::Result<Vec<_>>>().ok()?,
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
         Err(_) => return None,
-    }
+    };
+    // Every child has the same prefix. Only compare the final component.
+    children.sort_by_cached_key(fs::DirEntry::file_name);
 
     let mut hasher = Sha256::new();
     hasher.update(head.as_bytes());
     let mut newest = None;
-    for path in paths {
+    let fixed = paths.into_iter().map(|path| {
+        let metadata = fs::symlink_metadata(&path);
+        (path, metadata)
+    });
+    let children = children.into_iter().map(|entry| {
+        let path = entry.path();
+        #[cfg(unix)]
+        let metadata = entry.metadata();
+        // Windows DirEntry can contain attributes cached at enumeration.
+        #[cfg(not(unix))]
+        let metadata = fs::symlink_metadata(&path);
+        (path, metadata)
+    });
+    for (path, metadata) in fixed.chain(children) {
         hasher.update(path.to_string_lossy().as_bytes());
-        match fs::symlink_metadata(&path) {
+        match metadata {
             Ok(metadata) => {
                 let modified = metadata.modified().ok()?;
                 let since_epoch = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
@@ -3127,6 +3211,10 @@ fn work_event_store_fingerprint(
             Err(error) if error.kind() == ErrorKind::NotFound => hasher.update([0]),
             Err(_) => return None,
         }
+    }
+    #[cfg(unix)]
+    if before != store_identity()? {
+        return None;
     }
     Some((hasher.finalize().into(), newest))
 }
@@ -3260,7 +3348,11 @@ fn git_stdout(worktree: &Path, args: &[&str]) -> Result<String, ()> {
         .map_err(|_| ())
 }
 
-fn git_is_ancestor(worktree: &Path, ancestor: &str, descendant: &str) -> Result<bool, ()> {
+pub(crate) fn git_is_ancestor(
+    worktree: &Path,
+    ancestor: &str,
+    descendant: &str,
+) -> Result<bool, ()> {
     let output = gwt_core::process::hidden_command("git")
         .args(["merge-base", "--is-ancestor", ancestor, descendant])
         .current_dir(worktree)
@@ -4029,7 +4121,7 @@ fn execute_command_with_artifact_guard_cancellable(
     let temporary_base = crate::cli::verification_lease::command_temporary_base(worktree, command)?;
     fs::create_dir_all(&temporary_base).map_err(|error| error.to_string())?;
     let temp = tempfile::Builder::new()
-        .prefix("gwt-verify-")
+        .prefix(gwt_config::home::VERIFICATION_COMMAND_TEMP_PREFIX)
         .tempdir_in(temporary_base)
         .map_err(|error| error.to_string())?;
     let result = match host {
@@ -4080,6 +4172,25 @@ fn execute_command_with_artifact_guard_cancellable(
             if isolated_baseline {
                 gwt_core::process::scrub_git_env(&mut process);
                 process.env_remove("CARGO_TARGET_DIR");
+            }
+            if cfg!(windows) && args[0].eq_ignore_ascii_case("pnpm") {
+                // CreateProcess does not find npm's pnpm.cmd from the bare
+                // name. Resolve it with the same PATH and PATHEXT as the child.
+                let request = process.get_envs().fold(
+                    gwt_core::process::ProcessPlanRequest::new(process.get_program())
+                        .args(process.get_args())
+                        .current_dir(worktree),
+                    |request, (key, value)| match value {
+                        Some(value) => request.env(key, value),
+                        None => request.env_remove(key),
+                    },
+                );
+                process = match gwt_core::process::resolved_command(request) {
+                    Ok(process) => process,
+                    Err(error) => {
+                        return spawn_failure_result(output_worktree, command, &error.to_string());
+                    }
+                };
             }
             execute_inherited_command_cancellable(
                 &mut process,
@@ -4732,6 +4843,17 @@ fn prepare_quarantine_requests<E: CliEnv>(
             ));
             continue;
         }
+        if request.pr_number == 0 {
+            prepared.push(PreparedQuarantineRequest {
+                request: request.clone(),
+                pr_reference: PrQuarantineReference {
+                    kind: PrQuarantineReferenceKind::CreateBody,
+                    comment_id: None,
+                    marker: quarantine_marker(&request.test_identity, request.owner_issue),
+                },
+            });
+            continue;
+        }
         let context = match env.fetch_pr_quarantine_context(request.pr_number) {
             Ok(context) if context.number == request.pr_number => context,
             Ok(_) | Err(_) => {
@@ -5197,7 +5319,7 @@ where
         save(worktree, &running)
     })
     .map_err(|error| format!("failed to save verification start: {error}"))?;
-    if std::env::var_os(LIVE_GITHUB_OPT_IN_ENV).is_some() {
+    if gwt_core::env::var_os(LIVE_GITHUB_OPT_IN_ENV).is_some() {
         transcript.push_str(
             "warning: GWT_ALLOW_REAL_GH is set; verify.run does not pass it to child commands so tests keep their gh guard\n",
         );
@@ -5565,9 +5687,14 @@ where
                 match measure_baseline(worktree, &merge_base_sha, &prepared.request, &options.host, options.command_progress, options.attempt.map(|_| &check as &CancellationCheck<'_>))
                 {
                     Ok((baseline_exit_code, baseline_result_line)) => {
+                        let pr = if prepared.request.pr_number == 0 {
+                            "the PR create body".to_string()
+                        } else {
+                            format!("PR #{}", prepared.request.pr_number)
+                        };
                         transcript.push_str(&format!(
-                            "quarantine: {test_identity} is typed non-blocking via owner #{} and PR #{}; merge-base {merge_base_sha} reported exact PASS\n",
-                            prepared.request.owner_issue, prepared.request.pr_number
+                            "quarantine: {test_identity} is typed non-blocking via owner #{} and {pr}; merge-base {merge_base_sha} reported exact PASS\n",
+                            prepared.request.owner_issue
                         ));
                         quarantined_failures.push(TypedQuarantinedFailure {
                             failed_command: prepared.request.failed_command.clone(),
@@ -5932,6 +6059,40 @@ pub(crate) fn validate_current_quarantine_references<E: CliEnv>(
     }
     let mut contexts = std::collections::HashMap::new();
     for quarantine in &record.quarantined_failures {
+        if quarantine.pr_reference.kind == PrQuarantineReferenceKind::CreateBody {
+            // First-PR quarantine binds to whichever PR this gate delivers.
+            let Some(number) = expected_pr_number else {
+                return Err(format!(
+                    "typed quarantine for {} is bound to a PR create body; validate it against the created PR",
+                    quarantine.test_identity
+                ));
+            };
+            if let std::collections::hash_map::Entry::Vacant(entry) = contexts.entry(number) {
+                let context = env.fetch_pr_quarantine_context(number).map_err(|error| {
+                    format!("could not read current quarantine evidence from PR #{number}: {error}")
+                })?;
+                if context.number != number {
+                    return Err(format!(
+                        "PR quarantine response #{} does not match requested #{number}",
+                        context.number
+                    ));
+                }
+                entry.insert(context);
+            }
+            if find_pr_quarantine_reference(
+                &contexts[&number],
+                &quarantine.test_identity,
+                quarantine.owner_issue,
+            )
+            .is_none()
+            {
+                return Err(format!(
+                    "current PR #{number} does not contain the typed quarantine marker for {}",
+                    quarantine.test_identity
+                ));
+            }
+            continue;
+        }
         if expected_pr_number.is_some_and(|number| number != quarantine.pr_number) {
             return Err(format!(
                 "typed quarantine belongs to PR #{} instead of PR #{}",
@@ -5960,6 +6121,8 @@ pub(crate) fn validate_current_quarantine_references<E: CliEnv>(
         }
         let context = &contexts[&quarantine.pr_number];
         let marker_exists = match quarantine.pr_reference.kind {
+            // Handled above; unreachable for a PR-bound reference.
+            PrQuarantineReferenceKind::CreateBody => false,
             PrQuarantineReferenceKind::Body => context
                 .body
                 .lines()
@@ -5984,6 +6147,39 @@ pub(crate) fn validate_current_quarantine_references<E: CliEnv>(
         }
     }
     Ok(())
+}
+
+/// `pr.create` gate for typed quarantine (#7326). A Ready PR may be created
+/// from fresh quarantined evidence only when every quarantine was declared
+/// for the first PR and the submitted body carries each exact marker.
+pub(crate) fn pr_create_quarantine_refusal(
+    worktree: &Path,
+    session_id: &str,
+    record: &VerificationRunRecord,
+    body: &str,
+) -> Option<String> {
+    let status = evaluate_evidence(worktree, session_id, record.owner_number);
+    if status != EvidenceStatus::FreshWithQuarantine {
+        return Some(format!("PR handoff refused: {}", status.describe()));
+    }
+    for quarantine in &record.quarantined_failures {
+        if quarantine.pr_reference.kind != PrQuarantineReferenceKind::CreateBody {
+            return Some(format!(
+                "PR handoff refused: typed quarantine for {} is bound to PR #{}; creating a Ready PR requires a first-PR quarantine (omit pr_number in verify.plan) or normal passing verification",
+                quarantine.test_identity, quarantine.pr_number
+            ));
+        }
+        let marker = quarantine_marker(&quarantine.test_identity, quarantine.owner_issue);
+        if !body
+            .lines()
+            .any(|line| line_is_quarantine_marker(line, &marker))
+        {
+            return Some(format!(
+                "PR handoff refused: the PR body must contain the typed quarantine marker line `{marker}` (plain or as an HTML comment)"
+            ));
+        }
+    }
+    None
 }
 
 pub(crate) fn validate_completion_evidence<E: CliEnv>(
@@ -6102,7 +6298,8 @@ fn typed_quarantines_cover_all_failures(
             || quarantine.baseline_exit_code != 0
             || quarantine.baseline_result_line
                 != format!("test {} ... ok", quarantine.test_identity)
-            || quarantine.pr_number == 0
+            || (quarantine.pr_number == 0)
+                != (quarantine.pr_reference.kind == PrQuarantineReferenceKind::CreateBody)
             || quarantine.pr_reference.marker
                 != quarantine_marker(&quarantine.test_identity, quarantine.owner_issue)
             || matches!(
@@ -6111,7 +6308,7 @@ fn typed_quarantines_cover_all_failures(
             ) && quarantine.pr_reference.comment_id.is_none()
             || matches!(
                 quarantine.pr_reference.kind,
-                PrQuarantineReferenceKind::Body
+                PrQuarantineReferenceKind::Body | PrQuarantineReferenceKind::CreateBody
             ) && quarantine.pr_reference.comment_id.is_some()
             || !seen.insert((
                 quarantine.failed_command.as_str(),
@@ -6465,18 +6662,25 @@ fn snapshot_verification_caller_authority(
     worktree: &Path,
     session_id: &str,
 ) -> io::Result<VerificationCallerAuthority> {
-    snapshot_verification_caller_authority_with_session_loader(worktree, session_id, || {
-        let session_path = gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml"));
-        gwt_agent::Session::load(&session_path)
-    })
+    snapshot_verification_caller_authority_with_session_loader(
+        worktree,
+        session_id,
+        load_runtime_stop_requests,
+        || {
+            let session_path =
+                gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml"));
+            gwt_agent::Session::load(&session_path)
+        },
+    )
 }
 
 fn snapshot_verification_caller_authority_with_session_loader(
     worktree: &Path,
     session_id: &str,
+    load_stop_requests: RuntimeStopRequestLoader,
     load_session: impl FnOnce() -> io::Result<gwt_agent::Session>,
 ) -> io::Result<VerificationCallerAuthority> {
-    verify_runtime_not_revoked(worktree, session_id)?;
+    verify_runtime_not_revoked(worktree, session_id, load_stop_requests)?;
     let Some(execution) =
         execution_state::load(worktree).map_err(|_| verification_caller_authority_error())?
     else {
@@ -6503,8 +6707,10 @@ fn snapshot_verification_caller_authority_with_session_loader(
         .map_err(|_| verification_caller_authority_error())?
         .ok_or_else(verification_caller_authority_error)?;
 
+    // The strict load has already validated this ledger and the current
+    // worktree publication. Rechecking the same immutable ledger adds no
+    // fresh authority evidence.
     if !execution_state::integrity_ok(&execution)
-        || !execution_state::generation_ledger_integrity_ok(&ledger)
         || ledger.current_effective_status() != Some(execution.status)
         || !matches!(
             execution.status,
@@ -6587,9 +6793,20 @@ fn snapshot_verification_caller_authority_with_session_loader(
     })
 }
 
+type RuntimeStopRequests = Vec<crate::issue_monitor::IssueMonitorRuntimeStopRequest>;
+type RuntimeStopRequestLoader = fn(&Path) -> io::Result<RuntimeStopRequests>;
+
+pub(super) fn load_runtime_stop_requests(prefs_path: &Path) -> io::Result<RuntimeStopRequests> {
+    crate::load_issue_monitor_prefs(prefs_path).map(|prefs| prefs.monitor_runtime_stop_requests)
+}
+
 /// A stopped runtime cannot borrow a resumed Session's sidecar to regain a slot.
 /// Requests remain scoped to the captured process incarnation, not the ECR.
-fn verify_runtime_not_revoked(worktree: &Path, session_id: &str) -> io::Result<()> {
+fn verify_runtime_not_revoked(
+    worktree: &Path,
+    session_id: &str,
+    load_stop_requests: RuntimeStopRequestLoader,
+) -> io::Result<()> {
     let denied = || {
         io::Error::new(
             ErrorKind::PermissionDenied,
@@ -6600,9 +6817,8 @@ fn verify_runtime_not_revoked(worktree: &Path, session_id: &str) -> io::Result<(
             ),
         )
     };
-    let prefs =
-        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(worktree))
-            .map_err(|_| {
+    let requests = load_stop_requests(&crate::issue_monitor_prefs_path_for_repo_path(worktree))
+        .map_err(|_| {
             io::Error::new(
                 ErrorKind::PermissionDenied,
                 concat!(
@@ -6612,8 +6828,7 @@ fn verify_runtime_not_revoked(worktree: &Path, session_id: &str) -> io::Result<(
                 ),
             )
         })?;
-    let requests = prefs
-        .monitor_runtime_stop_requests
+    let requests = requests
         .iter()
         .filter(|request| request.session_id == session_id)
         .collect::<Vec<_>>();
@@ -6622,7 +6837,7 @@ fn verify_runtime_not_revoked(worktree: &Path, session_id: &str) -> io::Result<(
     }
     let recovery_source = crate::process::windows_recovery::capture_source();
     gwt_agent::validate_session_id_path_component(session_id).map_err(|_| denied())?;
-    let path = std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+    let path = gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
         .map(PathBuf::from)
         .ok_or_else(denied)?;
     let host_pid = path
@@ -6819,7 +7034,7 @@ struct VerificationCommandActivity {
 impl VerificationCommandActivity {
     fn start(worktree: Option<&Path>, command_pid: u32) -> Option<Self> {
         let worktree = worktree?;
-        let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
+        let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
         let context =
             VerificationCommandActivityContext::capture(worktree, &session_id, command_pid)?;
         #[cfg(test)]
@@ -7024,10 +7239,15 @@ pub(crate) fn snapshot_current_generation_caller_binding(
     worktree: &Path,
     session_id: Option<&str>,
 ) -> io::Result<Option<gwt_agent::SessionExecutionBinding>> {
-    snapshot_current_generation_caller_binding_with_session_loader(worktree, session_id, |id| {
-        let session_path = gwt_core::paths::gwt_sessions_dir().join(format!("{id}.toml"));
-        gwt_agent::Session::load(&session_path)
-    })
+    snapshot_current_generation_caller_binding_with_session_loader(
+        worktree,
+        session_id,
+        load_runtime_stop_requests,
+        |id| {
+            let session_path = gwt_core::paths::gwt_sessions_dir().join(format!("{id}.toml"));
+            gwt_agent::Session::load(&session_path)
+        },
+    )
 }
 
 /// Read-only projection diagnosis uses its already parsed Session snapshot.
@@ -7037,16 +7257,22 @@ pub(crate) fn snapshot_current_generation_caller_binding_for_projection(
     session_id: Option<&str>,
     session: Option<&gwt_agent::Session>,
 ) -> io::Result<Option<gwt_agent::SessionExecutionBinding>> {
-    snapshot_current_generation_caller_binding_with_session_loader(worktree, session_id, |_| {
-        session
-            .cloned()
-            .ok_or_else(verification_caller_authority_error)
-    })
+    snapshot_current_generation_caller_binding_with_session_loader(
+        worktree,
+        session_id,
+        execution_state::projection_runtime_stop_requests,
+        |_| {
+            session
+                .cloned()
+                .ok_or_else(verification_caller_authority_error)
+        },
+    )
 }
 
 fn snapshot_current_generation_caller_binding_with_session_loader(
     worktree: &Path,
     session_id: Option<&str>,
+    load_stop_requests: RuntimeStopRequestLoader,
     load_session: impl FnOnce(&str) -> io::Result<gwt_agent::Session>,
 ) -> io::Result<Option<gwt_agent::SessionExecutionBinding>> {
     let (_, current_binding) =
@@ -7058,10 +7284,12 @@ fn snapshot_current_generation_caller_binding_with_session_loader(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(verification_caller_authority_error)?;
-    let authority =
-        snapshot_verification_caller_authority_with_session_loader(worktree, session_id, || {
-            load_session(session_id)
-        })?;
+    let authority = snapshot_verification_caller_authority_with_session_loader(
+        worktree,
+        session_id,
+        load_stop_requests,
+        || load_session(session_id),
+    )?;
     if authority.execution_binding != current_binding {
         return Err(verification_caller_authority_error());
     }
@@ -7246,7 +7474,7 @@ pub(super) fn autonomous_confirmation_refusal(
     let source = match execution_state::session_launch_route(session_id) {
         Some(gwt_agent::LaunchRoute::Autonomous) => "launch_route: autonomous",
         Some(gwt_agent::LaunchRoute::Manual) => return None,
-        None if std::env::var_os(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV)
+        None if gwt_core::env::var_os(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV)
             .is_some() =>
         {
             "legacy GWT_AUTONOMOUS_EXECUTION"
@@ -7314,7 +7542,7 @@ pub(super) fn run_with_response<E: CliEnv>(
     out: &mut String,
     response: &mut Option<RunResponse>,
 ) -> Result<i32, SpecOpsError> {
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -7636,7 +7864,7 @@ pub(super) fn run_with_response<E: CliEnv>(
                     Ok(None)
                 } else {
                     attempt
-                        .set_admission_waiting(true)
+                        .set_admission_waiting(Some(command))
                         .map_err(|error| error.to_string())?;
                     let admission = crate::cli::verification_lease::admission::admit_for_attempt(
                         env,
@@ -7659,7 +7887,7 @@ pub(super) fn run_with_response<E: CliEnv>(
                         &heavy_attempt,
                     )?;
                     attempt
-                        .set_admission_waiting(false)
+                        .set_admission_waiting(None)
                         .map_err(|error| error.to_string())?;
                     if !cfg!(test) && admission.waited() >= std::time::Duration::from_secs(5) {
                         if let Some(watchdog) = attempt_watchdog.as_mut() {
@@ -7790,7 +8018,7 @@ pub(super) fn run_with_response<E: CliEnv>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedEnvVar, ScopedGwtHome};
 
     #[test]
     fn verify_transport_failure_returns_cause_and_recovery() {
@@ -7892,11 +8120,13 @@ pub(crate) mod tests {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
+        // test-hygiene: allow-wall-clock-deadline A deadlocked child emits no completion event; the bound kills it so it cannot outlive this test.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let timed_out = loop {
             if child.try_wait().unwrap().is_some() {
                 break false;
             }
+            // test-hygiene: allow-wall-clock-deadline The watchdog comparison that turns a deadlock into a failure with the child's output.
             if std::time::Instant::now() >= deadline {
                 child.kill().unwrap();
                 break true;
@@ -7928,17 +8158,17 @@ pub(crate) mod tests {
                 let home = tempfile::tempdir().unwrap();
                 let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
                 let original_home = dirs::home_dir().unwrap();
-                let _cargo_home = ScopedEnvVar::set(
+                let _cargo_home = ScopedEnvOverride::set(
                     "CARGO_HOME",
                     std::env::var_os("CARGO_HOME")
                         .unwrap_or_else(|| original_home.join(".cargo").into_os_string()),
                 );
-                let _rustup_home = ScopedEnvVar::set(
+                let _rustup_home = ScopedEnvOverride::set(
                     "RUSTUP_HOME",
                     std::env::var_os("RUSTUP_HOME")
                         .unwrap_or_else(|| original_home.join(".rustup").into_os_string()),
                 );
-                let _home_env = ScopedEnvVar::set("HOME", home.path());
+                let _home_env = ScopedEnvOverride::set("HOME", home.path());
                 fs::create_dir_all(home.path().join(".gwt")).unwrap();
                 fs::write(
                     gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -7978,7 +8208,7 @@ pub(crate) mod tests {
                     )
                     .unwrap();
                 let target = worktree.path().join("isolated target");
-                let _target = ScopedEnvVar::set("CARGO_TARGET_DIR", &target);
+                let _target = ScopedEnvOverride::set("CARGO_TARGET_DIR", &target);
                 let independent = worktree.path().join("independent-target");
                 let mut env = crate::cli::TestEnv::new(worktree.path().to_path_buf());
                 let recovery = |artifacts: Option<&lease::BuildArtifactGuard>| {
@@ -8238,10 +8468,9 @@ pub(crate) mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
-        crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+        crate::cli::trusted_store::init_cargo_repo_with_origin(dir.path());
         let git = |args: &[&str]| {
             let status = gwt_core::process::hidden_command("git")
                 .arg("-C")
@@ -8339,7 +8568,7 @@ pub(crate) mod tests {
         crate::cli::test_support::with_fake_gh("pre-pr-writer-probe", |worktree| {
             let home = tempfile::tempdir().unwrap();
             let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-            crate::cli::trusted_store::init_git_repo_with_origin(worktree);
+            crate::cli::trusted_store::init_cargo_repo_with_origin(worktree);
             assert!(gwt_core::process::hidden_command("git")
                 .current_dir(worktree)
                 .args(["update-ref", "refs/remotes/origin/develop", "HEAD"])
@@ -8384,7 +8613,7 @@ pub(crate) mod tests {
             crate::cli::trusted_store::with_write_lease(worktree, || Ok(())).unwrap();
             let trusted = crate::cli::trusted_store::trusted_dir_for_worktree(worktree).unwrap();
             fs::write(
-                std::env::var_os("GWT_FAKE_GH_STATE_FILE").unwrap(),
+                gwt_core::env::var_os("GWT_FAKE_GH_STATE_FILE").unwrap(),
                 trusted.join(".write-lease").to_str().unwrap(),
             )
             .unwrap();
@@ -8426,8 +8655,7 @@ pub(crate) mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -8475,8 +8703,7 @@ pub(crate) mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -8496,8 +8723,7 @@ pub(crate) mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -8626,6 +8852,47 @@ pub(crate) mod tests {
         assert!(
             transcript.contains("verify env probe <probe@example.com>"),
             "leading assignments must reach the child process: {transcript}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_verify_run_launches_bare_npm_global_pnpm() {
+        let project = tempfile::tempdir().unwrap();
+        let global_bin = project.path().join("npm global");
+        let package_bin = global_bin.join("node_modules/pnpm/bin");
+        fs::create_dir_all(&package_bin).unwrap();
+        fs::write(
+            global_bin.join("pnpm.cmd"),
+            "@echo off\r\nnode \"%dp0%\\node_modules\\pnpm\\bin\\pnpm.cjs\" %*\r\n",
+        )
+        .unwrap();
+        fs::write(
+            package_bin.join("pnpm.cjs"),
+            "console.log(JSON.stringify(process.argv.slice(2)));",
+        )
+        .unwrap();
+        let node = which::which("node.exe").expect("the Windows CI runner provides Node.js");
+        let path = std::env::join_paths([global_bin.as_path(), node.parent().unwrap()]).unwrap();
+        let command = format!(
+            "PATH=\"{}\" PATHEXT=.CMD;.EXE pnpm --filter \"@example/test app\" check:api",
+            path.to_string_lossy()
+        );
+
+        let (code, _, output, _) = execute_command_with_isolation(
+            project.path(),
+            &command,
+            true,
+            None,
+            &VerificationHost::Inherit,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(code, 0, "{output}");
+        assert!(
+            output.contains(r#"["--filter","@example/test app","check:api"]"#),
+            "{output}"
         );
     }
 
@@ -8965,9 +9232,11 @@ pub(crate) mod tests {
                 .env("GWT_VERIFY_TIMEOUT_GRANDCHILD", "1")
                 .spawn()
                 .unwrap();
+            // test-hygiene: allow-wall-clock-deadline This fixture body runs in its own process and is never told the test failed; the bound keeps it from orphaning.
             let safety = std::time::Instant::now() + std::time::Duration::from_secs(30);
             while !directory.join("grandchild.pid").exists() {
                 assert!(
+                    // test-hygiene: allow-wall-clock-deadline Self-termination of the separate fixture process when its grandchild never starts.
                     std::time::Instant::now() < safety,
                     "grandchild did not start"
                 );
@@ -8982,7 +9251,9 @@ pub(crate) mod tests {
             // Leave the grandchild to the bounded runner's completion cleanup.
             std::process::exit(0);
         }
+        // test-hygiene: allow-wall-clock-deadline The fixture's own lifetime is the contract: outliving it writes fixture-deadline-elapsed for the tests to assert on.
         let safety = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        // test-hygiene: allow-wall-clock-deadline Self-termination of the separate fixture process; no test can signal it after being killed.
         while !directory.join("release").exists() && std::time::Instant::now() < safety {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
@@ -9105,9 +9376,7 @@ pub(crate) mod tests {
                 if clock_calls == 1 {
                     return started;
                 }
-                let safety = Instant::now() + Duration::from_secs(30);
                 while !root.join("ready").exists() {
-                    assert!(Instant::now() < safety, "the fixture did not start");
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 started + Duration::from_secs(60)
@@ -9122,8 +9391,7 @@ pub(crate) mod tests {
             .trim()
             .parse::<u32>()
             .unwrap();
-        let safety = Instant::now() + Duration::from_secs(30);
-        while crate::process::is_process_alive(grandchild) && Instant::now() < safety {
+        while crate::process::is_process_alive(grandchild) {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert_eq!(result.0, 124, "{}", result.2);
@@ -9143,7 +9411,7 @@ pub(crate) mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let _node_options = gwt_core::test_support::ScopedEnvVar::unset("NODE_OPTIONS");
+        let _node_options = gwt_core::test_support::ScopedEnvOverride::unset("NODE_OPTIONS");
         let command = r#"node --test "scripts/coverage-summary.test.mjs""#;
         let timeout = command_timeout(command, None).expect("known Node gate must be bounded");
         let directory = tempfile::tempdir().unwrap();
@@ -9251,10 +9519,8 @@ pub(crate) mod tests {
             .trim()
             .parse::<u32>()
             .unwrap();
-        let safety = Instant::now() + Duration::from_secs(45);
         while crate::process::is_process_alive(grandchild)
             && !root.join("fixture-deadline-elapsed").exists()
-            && Instant::now() < safety
         {
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -9262,7 +9528,7 @@ pub(crate) mod tests {
         let survived = crate::process::is_process_alive(grandchild)
             || root.join("fixture-deadline-elapsed").exists();
         fs::write(root.join("release"), "release").unwrap();
-        while crate::process::is_process_alive(grandchild) && Instant::now() < safety {
+        while crate::process::is_process_alive(grandchild) {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert_eq!(result.0, 0, "{}", result.2);
@@ -9531,8 +9797,8 @@ pub(crate) mod tests {
                 None,
             )
         });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while !worktree.path().join("entered").exists() && std::time::Instant::now() < deadline {
+        // The build script enters, or Cargo exits without reaching it.
+        while !worktree.path().join("entered").exists() && !child.is_finished() {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         let entered = worktree.path().join("entered").exists();
@@ -9792,7 +10058,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _target = ScopedEnvVar::unset("CARGO_TARGET_DIR");
+        let _target = ScopedEnvOverride::unset("CARGO_TARGET_DIR");
         let temporary = dunce::canonicalize(std::env::temp_dir()).unwrap();
         let dir = tempfile::tempdir_in(temporary).unwrap();
         // Cargo metadata resolves the temporary-root symlink, unlike absolute overrides.
@@ -9838,7 +10104,7 @@ mod tests {
         };
         assert_eq!(targets(&commands), vec![expected_root.join("target")]);
         let ambient = dir.path().join("ambient target");
-        let _ambient = ScopedEnvVar::set("CARGO_TARGET_DIR", &ambient);
+        let _ambient = ScopedEnvOverride::set("CARGO_TARGET_DIR", &ambient);
         assert_eq!(targets(&[
             commands[0].clone(),
             r#"RUSTFLAGS="-D warnings" cargo nextest run -p gwt --lib"#.to_string(),
@@ -9858,7 +10124,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _target = ScopedEnvVar::unset("CARGO_TARGET_DIR");
+        let _target = ScopedEnvOverride::unset("CARGO_TARGET_DIR");
         let dir = tempfile::tempdir().unwrap();
         let package = dir.path().join("crates/gwt");
         fs::create_dir_all(&package).unwrap();
@@ -9901,7 +10167,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("isolated target");
-        let _target_dir = ScopedEnvVar::set("CARGO_TARGET_DIR", &target);
+        let _target_dir = ScopedEnvOverride::set("CARGO_TARGET_DIR", &target);
         let candidate = dir
             .path()
             .join("target/debug")
@@ -10015,7 +10281,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let expected_root = dunce::canonicalize(dir.path()).unwrap();
-        let _target = ScopedEnvVar::unset("CARGO_TARGET_DIR");
+        let _target = ScopedEnvOverride::unset("CARGO_TARGET_DIR");
         let package = dir.path().join("crates/gwt");
         fs::create_dir_all(package.join("src")).unwrap();
         fs::write(
@@ -10085,7 +10351,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("target");
-        let _target_dir = ScopedEnvVar::set("CARGO_TARGET_DIR", &target);
+        let _target_dir = ScopedEnvOverride::set("CARGO_TARGET_DIR", &target);
         let package = dir.path().join("crates/gwt");
         fs::create_dir_all(package.join("src/bin")).unwrap();
         fs::write(
@@ -10166,7 +10432,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         let temporary = dunce::canonicalize(std::env::temp_dir()).unwrap();
         let dir = tempfile::tempdir_in(temporary).unwrap();
         let expected_root = dunce::canonicalize(dir.path()).unwrap();
-        let _target = ScopedEnvVar::unset("CARGO_TARGET_DIR");
+        let _target = ScopedEnvOverride::unset("CARGO_TARGET_DIR");
         let candidate = dir
             .path()
             .join("target/debug")
@@ -10272,7 +10538,9 @@ fn default_integration_test_builds_a_guarded_binary() {
         let directory = PathBuf::from(directory);
         if std::env::var_os("GWT_VERIFY_OUTPUT_GRANDCHILD").is_some() {
             fs::write(directory.join("holding"), "ready").unwrap();
+            // test-hygiene: allow-wall-clock-deadline This grandchild is a separate process that is never told the test failed; the bound keeps it from orphaning.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            // test-hygiene: allow-wall-clock-deadline Self-termination of the output-holding grandchild when no release ever arrives.
             while !directory.join("release").exists() && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
@@ -10291,9 +10559,11 @@ fn default_integration_test_builds_a_guarded_binary() {
             .env("GWT_VERIFY_OUTPUT_GRANDCHILD", "1")
             .spawn()
             .unwrap();
+        // test-hygiene: allow-wall-clock-deadline This fixture body runs in its own process and is never told the test failed; the bound keeps it from orphaning.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !directory.join("holding").exists() {
             assert!(
+                // test-hygiene: allow-wall-clock-deadline Self-termination of the separate fixture process when its grandchild never starts.
                 std::time::Instant::now() < deadline,
                 "grandchild did not start"
             );
@@ -10322,6 +10592,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         });
         // Release only AFTER observing completion (or the failure deadline).
         // Thus no sleep duration determines when the grandchild closes output.
+        // test-hygiene: allow-wall-clock-deadline The bound is the contract: the grandchild self-releases after 60s, so an unbounded wait would pass a runner that waited for its EOF.
         let result = receiver.recv_timeout(std::time::Duration::from_secs(45));
         fs::write(directory.path().join("release"), "release").unwrap();
         runner.join().unwrap();
@@ -10632,28 +10903,31 @@ fn default_integration_test_builds_a_guarded_binary() {
             r#""{}" --exact {TEST_NAME} --nocapture"#,
             current_exe.display()
         );
-        let _probe = ScopedEnvVar::set(CHILD_PROBE, "1");
-        let _allow_live = ScopedEnvVar::set("GWT_ALLOW_REAL_GH", "1");
-        let _autonomous = ScopedEnvVar::set("GWT_AUTONOMOUS_EXECUTION", "1");
-        let _issue = ScopedEnvVar::set("GWT_AUTONOMOUS_ISSUE", "4878");
-        let _interactive = ScopedEnvVar::set("GCM_INTERACTIVE", "true");
+        let _probe = ScopedEnvOverride::set(CHILD_PROBE, "1");
+        let _allow_live = ScopedEnvOverride::set("GWT_ALLOW_REAL_GH", "1");
+        let _autonomous = ScopedEnvOverride::set("GWT_AUTONOMOUS_EXECUTION", "1");
+        let _issue = ScopedEnvOverride::set("GWT_AUTONOMOUS_ISSUE", "4878");
+        let _interactive = ScopedEnvOverride::set("GCM_INTERACTIVE", "true");
 
         let (record, transcript) = run_verification(dir.path(), "sess-env", &[command]).unwrap();
 
         assert!(record.all_passed, "{transcript}");
         assert_eq!(
-            std::env::var("GWT_AUTONOMOUS_EXECUTION").as_deref(),
+            gwt_core::env::var("GWT_AUTONOMOUS_EXECUTION").as_deref(),
             Ok("1")
         );
-        assert_eq!(std::env::var("GWT_AUTONOMOUS_ISSUE").as_deref(), Ok("4878"));
-        assert_eq!(std::env::var("GCM_INTERACTIVE").as_deref(), Ok("true"));
+        assert_eq!(
+            gwt_core::env::var("GWT_AUTONOMOUS_ISSUE").as_deref(),
+            Ok("4878")
+        );
+        assert_eq!(gwt_core::env::var("GCM_INTERACTIVE").as_deref(), Ok("true"));
         assert_eq!(
             transcript.matches("GWT_ALLOW_REAL_GH").count(),
             1,
             "one warning names the ignored opt-in: {transcript}"
         );
         assert_eq!(
-            std::env::var_os("GWT_ALLOW_REAL_GH").as_deref(),
+            gwt_core::env::var_os("GWT_ALLOW_REAL_GH").as_deref(),
             Some("1".as_ref()),
             "the operator's own environment is left alone"
         );
@@ -10668,9 +10942,9 @@ fn default_integration_test_builds_a_guarded_binary() {
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _parameters = ScopedEnvVar::unset("GIT_CONFIG_PARAMETERS");
-        let _autonomous = ScopedEnvVar::set("GWT_AUTONOMOUS_EXECUTION", "1");
-        let _issue = ScopedEnvVar::set("GWT_AUTONOMOUS_ISSUE", "4878");
+        let _parameters = ScopedEnvOverride::unset("GIT_CONFIG_PARAMETERS");
+        let _autonomous = ScopedEnvOverride::set("GWT_AUTONOMOUS_EXECUTION", "1");
+        let _issue = ScopedEnvOverride::set("GWT_AUTONOMOUS_ISSUE", "4878");
         assert_eq!(
             child_environment_contract()
                 .iter()
@@ -10788,7 +11062,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&askpass, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let _askpass = ScopedEnvVar::set("GIT_ASKPASS", &askpass);
+        let _askpass = ScopedEnvOverride::set("GIT_ASKPASS", &askpass);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
@@ -10818,7 +11092,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             marker.to_string_lossy().replace('\\', "/")
         );
         // Git -c settings inherited through hooks outrank GIT_CONFIG_COUNT.
-        let _parameters = ScopedEnvVar::set(
+        let _parameters = ScopedEnvOverride::set(
             "GIT_CONFIG_PARAMETERS",
             format!(
                 "'credential.helper={}'",
@@ -11168,7 +11442,8 @@ fn default_integration_test_builds_a_guarded_binary() {
         let holder = std::thread::spawn(move || {
             crate::cli::trusted_store::with_write_lease(&worktree, || {
                 acquired_tx.send(()).unwrap();
-                let _ = release_rx.recv_timeout(std::time::Duration::from_secs(10));
+                // Held until both writers returned; a dropped sender also releases.
+                let _ = release_rx.recv();
                 Ok(())
             })
             .unwrap();
@@ -11312,6 +11587,124 @@ fn default_integration_test_builds_a_guarded_binary() {
             evaluate_evidence_snapshot(dir.path(), "sess-quarantine", None, Some(&plan), &hashless,),
             EvidenceStatus::Tampered,
             "typed quarantine must never inherit the legacy hashless compatibility path"
+        );
+    }
+
+    /// Issue #7326 (#6210): a known flake must be quarantinable before the
+    /// first Ready PR exists. The request omits `pr_number`, the marker is
+    /// bound to the PR create body, and every later gate re-reads the real PR.
+    #[test]
+    fn first_pr_typed_quarantine_binds_to_the_create_body_then_the_created_pr() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname='quarantine-target-fixture'\nversion='0.0.0'\n[lib]\npath='lib.rs'\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("lib.rs"), "").unwrap();
+        let test_identity = "app_runtime::tests::bounded_sync";
+        let command = "cargo test -p definitely-missing-package --lib".to_string();
+        let baseline_command = format!("{command} {test_identity} -- --exact");
+        let request: VerificationQuarantineRequest = serde_json::from_value(serde_json::json!({
+            "failed_command": command,
+            "test_identity": test_identity,
+            "baseline_command": baseline_command,
+            "owner_issue": 3755,
+        }))
+        .expect("pr_number may be omitted before the first PR exists");
+        assert_eq!(request.pr_number, 0);
+        assert!(request.validate().is_ok());
+
+        // Preparation needs only the owner Issue; no PR context is fetched.
+        let mut env = crate::cli::TestEnv::new(dir.path().to_path_buf());
+        env.client.seed(gwt_github::IssueSnapshot {
+            author_login: None,
+            number: IssueNumber(3755),
+            title: "Flaky bounded sync".to_string(),
+            body: String::new(),
+            labels: Vec::new(),
+            state: gwt_github::IssueState::Open,
+            updated_at: gwt_github::client::UpdatedAt::new("2026-09-01T00:00:00Z"),
+            comments: Vec::new(),
+        });
+        let (mut plan_record, _) =
+            plan_and_run(dir.path(), "sess-first-pr", std::slice::from_ref(&command));
+        let mut plan = load_plan(dir.path()).unwrap().unwrap();
+        plan.quarantines = vec![request.clone()];
+        save_plan(dir.path(), &plan).unwrap();
+        let plan = load_plan(dir.path()).unwrap().unwrap();
+        let (prepared, diagnostics) = prepare_quarantine_requests(&mut env, Some(&plan));
+        assert_eq!(prepared.len(), 1, "{diagnostics}");
+        let marker = quarantine_marker(test_identity, 3755);
+        assert_eq!(
+            prepared[0].pr_reference,
+            PrQuarantineReference {
+                kind: PrQuarantineReferenceKind::CreateBody,
+                comment_id: None,
+                marker: marker.clone(),
+            }
+        );
+
+        plan_record.commands[0].output_tail =
+            format!("failures:\n    {test_identity}\n\ntest result: FAILED. 0 passed; 1 failed");
+        plan_record.quarantined_failures = vec![TypedQuarantinedFailure {
+            failed_command: command.clone(),
+            test_identity: test_identity.to_string(),
+            owner_issue: 3755,
+            head_sha: "head-sha".to_string(),
+            merge_base_sha: "base-sha".to_string(),
+            baseline_command,
+            baseline_exit_code: 0,
+            baseline_result_line: format!("test {test_identity} ... ok"),
+            pr_number: 0,
+            pr_reference: prepared[0].pr_reference.clone(),
+        }];
+        plan_record.verification_plan_hash = plan.content_hash.clone();
+        plan_record.verification_plan_snapshot = Some(plan);
+        save(dir.path(), &plan_record).unwrap();
+        let record = load(dir.path()).unwrap().unwrap();
+        assert_eq!(
+            evaluate_evidence(dir.path(), "sess-first-pr", None),
+            EvidenceStatus::FreshWithQuarantine
+        );
+
+        // pr.create: the submitted body must carry the exact typed marker.
+        let refusal = pr_create_quarantine_refusal(
+            dir.path(),
+            "sess-first-pr",
+            &record,
+            "User Verification Result: n/a (autonomous)\n",
+        )
+        .expect("a create body without the marker must refuse");
+        assert!(refusal.contains(&marker), "{refusal}");
+        assert_eq!(
+            pr_create_quarantine_refusal(
+                dir.path(),
+                "sess-first-pr",
+                &record,
+                &format!("## Verification\n<!-- {marker} -->\n"),
+            ),
+            None
+        );
+
+        // After creation the marker is re-read from the real PR.
+        assert!(validate_current_quarantine_references(&mut env, &record, None).is_err());
+        env.pr_quarantine_contexts.insert(
+            7,
+            crate::cli::pr::PrQuarantineContext {
+                number: 7,
+                body: "edited away".to_string(),
+                comments: Vec::new(),
+            },
+        );
+        assert!(validate_current_quarantine_references(&mut env, &record, Some(7)).is_err());
+        env.pr_quarantine_contexts.get_mut(&7).unwrap().body = format!("<!-- {marker} -->");
+        assert_eq!(
+            validate_current_quarantine_references(&mut env, &record, Some(7)),
+            Ok(())
         );
     }
 
@@ -11632,7 +12025,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             EvidenceStatus::FreshWithQuarantine
         );
 
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-quarantine-runner");
+        let _session =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-quarantine-runner");
         let marker = quarantine_marker("tests::flake", 3755);
         let mut env = crate::cli::TestEnv::new(dir.path().to_path_buf());
         env.prs.insert(
@@ -11754,7 +12148,11 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let original_home = tempfile::tempdir().unwrap();
+        // The subject is a process HOME that another writer moves underneath
+        // the fixture's own thread-local pin, so these stay process writes.
+        // test-hygiene: allow-process-env #4072 the process HOME under the fixture's pin is the subject
         let _home = ScopedEnvVar::set("HOME", original_home.path());
+        // test-hygiene: allow-process-env #4072 the process HOME under the fixture's pin is the subject
         let _userprofile = ScopedEnvVar::set("USERPROFILE", original_home.path());
         let fixture = WorkEventGitFixture::tracked_shards();
         let commands = ["git --version".to_string()];
@@ -11773,7 +12171,9 @@ fn default_integration_test_builds_a_guarded_binary() {
             RunOptions::default(),
             || {
                 changed_home = Some((
+                    // test-hygiene: allow-process-env #4072 the process HOME under the fixture's pin is the subject
                     ScopedEnvVar::set("HOME", other_home.path()),
+                    // test-hygiene: allow-process-env #4072 the process HOME under the fixture's pin is the subject
                     ScopedEnvVar::set("USERPROFILE", other_home.path()),
                 ));
             },
@@ -12335,10 +12735,17 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+        let excludes = home.path().join("empty-git-excludes");
+        fs::write(&excludes, b"").unwrap();
+        let output = gwt_core::test_support::fixture_git_command(dir.path())
+            .args(["config", "--local", "core.excludesFile"])
+            .arg(&excludes)
+            .output()
+            .expect("isolate the fixture's Git ignore rules");
+        assert!(output.status.success(), "{output:?}");
         let commands = vec!["git --version".to_string()];
         save_plan(
             dir.path(),
@@ -12377,7 +12784,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let dir = tempfile::tempdir().unwrap();
         let mut env = crate::cli::TestEnv::new(dir.path().to_path_buf());
         let err = crate::cli::run_collect(
@@ -12405,8 +12812,9 @@ fn default_integration_test_builds_a_guarded_binary() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-light");
-        let _node_options = ScopedEnvVar::unset("NODE_OPTIONS");
+        let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-light");
+        let _node_options = ScopedEnvOverride::unset("NODE_OPTIONS");
         let home = tempfile::tempdir().unwrap();
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
@@ -12540,11 +12948,11 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-preflight");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-preflight");
         let home = tempfile::tempdir().unwrap();
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let _home_env = ScopedEnvVar::set("HOME", home.path());
-        let _profile_env = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_env = ScopedEnvOverride::set("HOME", home.path());
+        let _profile_env = ScopedEnvOverride::set("USERPROFILE", home.path());
         fs::create_dir_all(home.path().join(".gwt")).unwrap();
         fs::write(
             gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -12670,18 +13078,19 @@ fn default_integration_test_builds_a_guarded_binary() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-mixed");
+        let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-mixed");
         let original_home = dirs::home_dir().unwrap();
         let cargo_home = std::env::var_os("CARGO_HOME")
             .unwrap_or_else(|| original_home.join(".cargo").into_os_string());
         let rustup_home = std::env::var_os("RUSTUP_HOME")
             .unwrap_or_else(|| original_home.join(".rustup").into_os_string());
-        let _cargo_home = ScopedEnvVar::set("CARGO_HOME", cargo_home);
-        let _rustup_home = ScopedEnvVar::set("RUSTUP_HOME", rustup_home);
+        let _cargo_home = ScopedEnvOverride::set("CARGO_HOME", cargo_home);
+        let _rustup_home = ScopedEnvOverride::set("RUSTUP_HOME", rustup_home);
         let home = tempfile::tempdir().unwrap();
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let _home_env = ScopedEnvVar::set("HOME", home.path());
-        let _profile_env = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_env = ScopedEnvOverride::set("HOME", home.path());
+        let _profile_env = ScopedEnvOverride::set("USERPROFILE", home.path());
         fs::create_dir_all(home.path().join(".gwt")).unwrap();
         fs::write(
             gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -12746,16 +13155,11 @@ fn default_integration_test_builds_a_guarded_binary() {
             .write(true)
             .open(coordinator.heavy_lock_path())
             .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while let Err(error) = fs2::FileExt::try_lock_exclusive(&probe) {
             assert_eq!(
                 error.raw_os_error(),
                 fs2::lock_contended_error().raw_os_error(),
                 "heavy release probe failed: {error}"
-            );
-            assert!(
-                std::time::Instant::now() < deadline,
-                "legacy heavy lock still held after release"
             );
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
@@ -12948,11 +13352,11 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-ob");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-ob");
         let home = tempfile::tempdir().unwrap();
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let _home_env = ScopedEnvVar::set("HOME", home.path());
-        let _profile_env = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_env = ScopedEnvOverride::set("HOME", home.path());
+        let _profile_env = ScopedEnvOverride::set("USERPROFILE", home.path());
         fs::create_dir_all(home.path().join(".gwt")).unwrap();
         fs::write(
             gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -13083,7 +13487,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             let remote = root.path().join("upstream.git");
             fs::create_dir_all(&repo).expect("create fixture repository");
 
-            let bare = gwt_core::process::hidden_command("git")
+            let bare = gwt_core::test_support::fixture_git_command(root.path())
                 .args(["init", "--bare", "-q"])
                 .arg(&remote)
                 .output()
@@ -13093,7 +13497,7 @@ fn default_integration_test_builds_a_guarded_binary() {
                 "initialize bare upstream: {}",
                 String::from_utf8_lossy(&bare.stderr)
             );
-            let init = gwt_core::process::hidden_command("git")
+            let init = gwt_core::test_support::fixture_git_command(root.path())
                 .args(["init", "-q", "-b", "main"])
                 .arg(&repo)
                 .output()
@@ -13113,6 +13517,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             fixture.git_ok(&["config", "user.email", "settlement@example.com"]);
             fixture.git_ok(&["config", "user.name", "Settlement Test"]);
             fixture.git_ok(&["config", "commit.gpgsign", "false"]);
+            // Settlement reads back this temporary file remote using normal Git.
+            fixture.git_ok(&["config", "--local", "protocol.file.allow", "always"]);
             fixture.git_ok(&[
                 "remote",
                 "add",
@@ -13131,9 +13537,8 @@ fn default_integration_test_builds_a_guarded_binary() {
         }
 
         fn git_output(&self, args: &[&str]) -> std::process::Output {
-            gwt_core::process::hidden_command("git")
+            gwt_core::test_support::fixture_git_command(&self.repo)
                 .args(args)
-                .current_dir(&self.repo)
                 .output()
                 .unwrap_or_else(|error| panic!("spawn git {args:?}: {error}"))
         }
@@ -13436,8 +13841,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let session_id = "session-command-progress";
@@ -13634,7 +14039,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         session_id: &str,
         command: VerifyCommand,
     ) -> Result<(i32, String), gwt_github::SpecOpsError> {
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
         let mut env = crate::cli::TestEnv::new(worktree.to_path_buf());
         crate::cli::run_collect(&mut env, crate::cli::CliCommand::Verify(command))
     }
@@ -13645,8 +14050,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().expect("generation-scoped caller authority repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -13704,8 +14108,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().expect("generation-scoped run authority repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -13758,8 +14161,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().expect("invalid durable Session repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let session_id = "session-invalid-authority-secret";
@@ -13833,8 +14235,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().expect("completed generation repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let owner = generation_scoped_owner();
@@ -13902,8 +14303,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().expect("blocked status recovery repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let owner_session = "session-4029-owner";
@@ -13998,8 +14398,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let session_id = "session-revoked-monitor-runtime";
@@ -14023,7 +14423,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         );
         let path = gwt_agent::runtime_state_path_for_pid(&sessions, pid, session_id);
         runtime.save(&path).unwrap();
-        let _runtime = ScopedEnvVar::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &path);
+        let _runtime = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &path);
         assert!(snapshot_verification_caller_authority(dir.path(), session_id).is_ok());
 
         let mut prefs = serde_json::to_value(crate::IssueMonitorPrefs::default()).unwrap();
@@ -14102,7 +14502,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             snapshot_verification_caller_authority(dir.path(), session_id).is_ok(),
             "a fresh OS process incarnation can resume without a full-matrix recovery"
         );
-        let _missing_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _missing_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
         assert!(
             snapshot_verification_caller_authority(dir.path(), session_id).is_err(),
             "a revoked Session cannot omit runtime evidence to regain admission"
@@ -14116,8 +14516,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         fs::create_dir_all(home.path().join(".gwt")).unwrap();
         fs::write(
             gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -14192,8 +14592,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         fs::create_dir_all(home.path().join(".gwt")).unwrap();
         fs::write(
             gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -14261,8 +14661,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().expect("verify.plan capability race repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let session_id = "session-plan-capability-race";
@@ -14298,8 +14697,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().expect("verify.run dispatch race repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let session_id = "session-run-dispatch-capability-race";
@@ -14350,8 +14748,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().expect("verify.run capability race repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let session_id = "session-run-capability-race";
@@ -14407,8 +14805,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().expect("generation-scoped verification repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -14434,8 +14832,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().expect("generation-scoped predecessor repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         // This recovery test needs successful admission in its private HOME,
@@ -14528,8 +14926,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().expect("legacy evidence repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let owner = generation_scoped_owner();
@@ -14582,8 +14980,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked();
         let owner = generation_scoped_owner();
         let session_id = "session-settlement-completed";
@@ -14624,8 +15021,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked();
         let session_id = "session-settlement-owner";
 
@@ -14664,8 +15060,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked();
         let session_id = "session-settlement-before-takeover";
 
@@ -14698,8 +15093,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked();
         let owner = generation_scoped_owner();
         let current_session = "legacy-current-writer";
@@ -14739,13 +15133,102 @@ fn default_integration_test_builds_a_guarded_binary() {
     }
 
     #[test]
+    fn session_launch_after_completed_execution_preserves_work_event_settlement() {
+        use crate::project_runtime::launch_payload::{ActiveAgentSession, WorkspaceResumeContext};
+        use crate::project_runtime::workspace::{
+            save_resumed_workspace_projection, save_start_work_workspace_projection,
+        };
+
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let fixture = WorkEventGitFixture::tracked();
+        let owner = generation_scoped_owner();
+        let previous_session = "session-before-completion";
+        initialize_generation_scoped_execution(&fixture.repo, previous_session);
+        seed_canonical_work(&fixture, previous_session, true);
+        fixture.stage_event_shards();
+        fixture.commit("chore(work): deliver terminal Work");
+        fixture.push();
+        assert!(matches!(
+            execution_state::settle(
+                &fixture.repo,
+                previous_session,
+                execution_state::ExecutionSettlement::Completed,
+            )
+            .unwrap(),
+            execution_state::SettleResult::Settled(_)
+        ));
+        let receipt =
+            save_work_event_settlement_record(&fixture.repo, previous_session, false).unwrap();
+        assert!(receipt.status.is_settled());
+
+        let mut session = ActiveAgentSession {
+            window_id: "window-start".into(),
+            session_id: "session-after-start".into(),
+            agent_id: "codex".into(),
+            branch_name: "main".into(),
+            display_name: "Codex".into(),
+            worktree_path: fixture.repo.clone(),
+            agent_project_root: fixture.repo.display().to_string(),
+            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+            tab_id: "tab".into(),
+        };
+        save_start_work_workspace_projection(
+            &fixture.repo,
+            &session,
+            "origin/main",
+            Some(owner.number),
+            Some(owner),
+            None,
+            None,
+        )
+        .unwrap();
+        session.window_id = "window-resume".into();
+        session.session_id = "session-after-resume".into();
+        save_resumed_workspace_projection(
+            &fixture.repo,
+            &session,
+            None,
+            Some(owner.number),
+            Some(owner),
+            &WorkspaceResumeContext {
+                title: None,
+                owner: None,
+                summary: None,
+                next_action: None,
+            },
+            None,
+        )
+        .unwrap();
+
+        let refreshed =
+            save_work_event_settlement_record(&fixture.repo, previous_session, false).unwrap();
+        assert!(refreshed.status.is_settled(), "{:?}", refreshed.status);
+        let diagnosis = execution_state::diagnose(&fixture.repo, None);
+        assert_eq!(diagnosis.settlement_severity, "clear");
+        assert!(diagnosis.settlement_dirty_paths.is_empty());
+        assert_eq!(work_event_settlement_refusal(&fixture.repo), None);
+        assert!(canonical_work_for_worktree_is_terminal(&fixture.repo));
+        let projection = gwt_core::workspace_projection::load_workspace_projection(&fixture.repo)
+            .unwrap()
+            .unwrap();
+        for session_id in ["session-after-start", "session-after-resume"] {
+            assert!(projection
+                .unassigned_agents()
+                .any(|agent| agent.session_id == session_id));
+        }
+    }
+
+    #[test]
     fn generation_scoped_work_settlement_rejects_predecessor_receipt() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked();
         let owner = generation_scoped_owner();
 
@@ -14825,8 +15308,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked();
         let owner = generation_scoped_owner();
         let predecessor_session = "delivered-predecessor";
@@ -14916,8 +15398,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked();
         let root_id = gwt_core::workspace_projection::canonical_work_id(
             &fixture.repo,
@@ -14967,8 +15448,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked();
         let owner = generation_scoped_owner();
         let predecessor_session = "session-predecessor-terminal-work";
@@ -15072,8 +15552,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked();
         let owner = generation_scoped_owner();
         let predecessor_session = "session-predecessor-undelivered";
@@ -15163,8 +15642,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked();
         let session_id = "session-terminal-work-escape";
 
@@ -15198,8 +15676,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked();
         let session_id = "session-terminal-work-undelivered";
 
@@ -15220,8 +15697,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked();
         let session_id = "session-live-work-still-gated";
 
@@ -15346,6 +15822,25 @@ fn default_integration_test_builds_a_guarded_binary() {
         );
         assert_eq!(fs::read(archive).unwrap(), original);
         assert!(!source.exists());
+        // Issue #8121: the removal, and only it, is recorded for the ingest.
+        let retired = gwt_core::work_events_intake::read_retired_worktree_sources(
+            &gwt_core::paths::gwt_workspace_work_events_intake_state_path_for_repo_path(
+                &fixture.repo,
+            ),
+        )
+        .into_iter()
+        .collect::<Vec<_>>();
+        let [retired] = retired.as_slice() else {
+            panic!("exactly the archived shard is retired: {retired:?}");
+        };
+        let worktree = dunce::canonicalize(&fixture.repo).unwrap();
+        assert_eq!(retired.worktree, worktree.display().to_string());
+        assert_eq!(
+            dunce::canonicalize(source.parent().unwrap())
+                .unwrap()
+                .join(source.file_name().unwrap()),
+            worktree.join(&retired.path)
+        );
         assert!(fixture.event_shard_path("invalid-event").exists());
         assert!(fixture.event_shard_path(&staged.id).exists());
         assert_eq!(
@@ -16001,8 +16496,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked();
         fixture.append_event("pending-terminal-update");
         let fingerprint_before = worktree_fingerprint(&fixture.repo);
@@ -16117,8 +16611,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked();
         let updated_at = UtcTimestamp::now();
         let mut event = gwt_core::workspace_projection::WorkEvent::new(
@@ -16203,8 +16696,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked_shards();
         let updated_at = UtcTimestamp::now();
         let mut event = gwt_core::workspace_projection::WorkEvent::new(
@@ -16355,7 +16847,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         )
         .unwrap();
         let trace_path = fixture.repo.join("git-trace.log");
-        let _trace = ScopedEnvVar::set("GIT_TRACE2_EVENT", &trace_path);
+        let _trace = ScopedEnvOverride::set("GIT_TRACE2_EVENT", &trace_path);
 
         let mut dirty = work_event_dirty_paths(&fixture.repo).unwrap();
         dirty.sort_by(|a, b| a.path.cmp(&b.path));
@@ -16366,19 +16858,68 @@ fn default_integration_test_builds_a_guarded_binary() {
         });
         expected.sort_by(|a, b| a.path.cmp(&b.path));
         assert_eq!(dirty, expected);
-        let trace = fs::read_to_string(trace_path).unwrap();
-        let repo = dunce::canonicalize(&fixture.repo).unwrap();
-        let repositories = trace
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        let trace = fs::read(trace_path).unwrap();
+        assert_eq!(
+            git_starts_on_repository(&trace, &fixture.repo),
+            1,
+            "one fresh Git operation: {}",
+            String::from_utf8_lossy(&trace)
+        );
+    }
+
+    /// Counts the Git processes a `GIT_TRACE2_EVENT` log shows opening `repo`.
+    fn git_starts_on_repository(trace: &[u8], repo: &Path) -> usize {
+        let repo = dunce::canonicalize(repo).unwrap();
+        trace
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .filter_map(
+                |line| match serde_json::from_slice::<serde_json::Value>(line) {
+                    Ok(event) => Some(event),
+                    // Git is still appending this line (Issue #8147).
+                    Err(error) if error.is_eof() => None,
+                    Err(error) => panic!("corrupt Git trace line: {error}"),
+                },
+            )
             .filter(|event| {
                 event["event"] == "def_repo"
                     && event["worktree"]
                         .as_str()
                         .is_some_and(|path| dunce::canonicalize(path).ok().as_ref() == Some(&repo))
             })
-            .count();
-        assert_eq!(repositories, 1, "one fresh Git operation: {trace}");
+            .count()
+    }
+
+    #[test]
+    fn git_starts_on_repository_skips_a_line_still_being_appended() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("作業");
+        fs::create_dir(&repo).unwrap();
+        let line = |event: &str| {
+            let mut line = serde_json::to_vec(&serde_json::json!({
+                "event": event,
+                "worktree": repo.to_str().unwrap(),
+            }))
+            .unwrap();
+            line.push(b'\n');
+            line
+        };
+        let mut complete = line("version");
+        complete.extend(line("def_repo"));
+        let pending = line("def_repo");
+
+        // Every cut short of the closing brace, including inside a character.
+        for written in 0..pending.len() - 1 {
+            let mut trace = complete.clone();
+            trace.extend(&pending[..written]);
+            assert_eq!(
+                git_starts_on_repository(&trace, &repo),
+                1,
+                "{written} bytes of the next line were written"
+            );
+        }
+        complete.extend(&pending);
+        assert_eq!(git_starts_on_repository(&complete, &repo), 2);
     }
 
     /// Issue #7616: a repeated diagnosis of an unchanged Work event store
@@ -16393,7 +16934,6 @@ fn default_integration_test_builds_a_guarded_binary() {
         fixture.write_event_shard("pending-first", b"{}\n");
         // Judge the fixture's fresh timestamps as settled without waiting.
         let now = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
-        let repo = dunce::canonicalize(&fixture.repo).unwrap();
         let scans = std::cell::Cell::new(0);
         let scan = || {
             scans.set(scans.get() + 1);
@@ -16401,22 +16941,14 @@ fn default_integration_test_builds_a_guarded_binary() {
                 ._root
                 .path()
                 .join(format!("git-trace-{}.log", scans.get()));
-            let _trace = ScopedEnvVar::set("GIT_TRACE2_EVENT", &trace_path);
-            let mut dirty = work_event_dirty_paths_for_diagnosis_at(&fixture.repo, now).unwrap();
+            let _trace = ScopedEnvOverride::set("GIT_TRACE2_EVENT", &trace_path);
+            let mut dirty = work_event_dirty_paths_for_diagnosis_at(&fixture.repo, now)
+                .0
+                .unwrap();
             dirty.sort_by(|a, b| a.path.cmp(&b.path));
-            // The trace variable is process-wide, so parallel tests write to
-            // it too: count only Git processes opened on this repository.
-            let git_started = fs::read_to_string(&trace_path)
-                .unwrap_or_default()
-                .lines()
-                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-                .filter(|event| {
-                    event["event"] == "def_repo"
-                        && event["worktree"].as_str().is_some_and(|path| {
-                            dunce::canonicalize(path).ok().as_ref() == Some(&repo)
-                        })
-                })
-                .count();
+            // A scan that starts no Git leaves no trace file.
+            let trace = fs::read(&trace_path).unwrap_or_default();
+            let git_started = git_starts_on_repository(&trace, &fixture.repo);
             (
                 dirty
                     .into_iter()
@@ -16446,13 +16978,83 @@ fn default_integration_test_builds_a_guarded_binary() {
     }
 
     #[test]
+    fn work_event_diagnosis_scan_skips_recheck_for_unsettled_store() {
+        let fixture = WorkEventGitFixture::tracked_shards();
+        fixture.write_event_shard("pending-first", b"{}\n");
+        WORK_EVENT_FINGERPRINT_READS.set(0);
+        let (dirty, stamp) =
+            work_event_dirty_paths_for_diagnosis_at(&fixture.repo, std::time::UNIX_EPOCH);
+        assert_eq!(dirty.unwrap().len(), 1);
+        assert!(stamp.is_none());
+        assert_eq!(WORK_EVENT_FINGERPRINT_READS.get(), 1);
+    }
+
+    #[test]
+    fn projection_dirty_scan_shares_one_observation_and_checks_the_next_build() {
+        let fixture = WorkEventGitFixture::tracked_shards();
+        fixture.write_event_shard("pending-first", b"{}\n");
+        // Publish a settled observation without wall-clock sleeps.
+        let now = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        let (first, stamp) = work_event_dirty_paths_for_diagnosis_at(&fixture.repo, now);
+        let first = first.unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(stamp.is_some());
+
+        let mut build = ProjectionWorkEventScans::default();
+        assert_eq!(build.read(&fixture.repo).unwrap(), first);
+        let dependencies = build.dependencies();
+        assert!(dependencies.unchanged());
+
+        fixture.write_event_shard("pending-second", b"{}\n");
+        assert_eq!(build.read(&fixture.repo).unwrap(), first);
+        assert!(
+            !dependencies.unchanged(),
+            "a concurrent writer vetoes caching the completed projection"
+        );
+
+        let mut next = ProjectionWorkEventScans::default();
+        let current = work_event_dirty_paths(&fixture.repo).unwrap();
+        assert_eq!(current.len(), 2);
+        assert_eq!(next.read(&fixture.repo).unwrap(), current);
+    }
+
+    #[test]
+    fn projection_dirty_scan_stays_live_when_the_store_cannot_be_fingerprinted() {
+        let fixture = WorkEventGitFixture::tracked_shards();
+        fixture.write_event_shard("pending-before-replacement", b"{}\n");
+        let now = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        let (first, stamp) = work_event_dirty_paths_for_diagnosis_at(&fixture.repo, now);
+        assert!(stamp.is_some());
+        let mut original = ProjectionWorkEventScans::default();
+        assert_eq!(original.read(&fixture.repo), first);
+        let dependencies = original.dependencies();
+        assert!(dependencies.unchanged());
+
+        let store = fixture.repo.join(WORK_EVENT_STORE_RELATIVE);
+        let backup = store.with_file_name("saved-events");
+        fs::rename(&store, &backup).unwrap();
+        fs::write(&store, b"temporary file where the store belongs\n").unwrap();
+        assert!(work_event_store_fingerprint(&fixture.repo).is_none());
+        assert!(!dependencies.unchanged());
+        let mut build = ProjectionWorkEventScans::default();
+        let direct = work_event_dirty_paths(&fixture.repo).unwrap();
+        assert_eq!(build.read(&fixture.repo), Ok(direct));
+
+        fs::remove_file(&store).unwrap();
+        fs::rename(backup, store).unwrap();
+        fixture.write_event_shard("pending-after-replacement", b"{}\n");
+        let direct = work_event_dirty_paths(&fixture.repo).unwrap();
+        assert_eq!(direct.len(), 2);
+        assert_eq!(build.read(&fixture.repo), Ok(direct));
+    }
+
+    #[test]
     fn pending_work_event_settlement_requires_every_exact_ignored_shard() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked_shards();
         fs::write(fixture.repo.join(".gitignore"), ".gwt/\n").expect("ignore managed root");
         fixture.git_ok(&["add", ".gitignore"]);
@@ -16541,8 +17143,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked_shards();
         let updated_at = UtcTimestamp::now();
         let mut event = gwt_core::workspace_projection::WorkEvent::new(
@@ -16604,8 +17205,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked_shards();
         let owner = generation_scoped_owner();
         let predecessor_session = "session-predecessor-open";
@@ -16708,8 +17308,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked_shards();
         let session_id = "session-shard-lost";
         initialize_generation_scoped_execution(&fixture.repo, session_id);
@@ -16811,8 +17410,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked_shards();
         let updated_at = UtcTimestamp::now();
         let mut first = gwt_core::workspace_projection::WorkEvent::new(
@@ -16876,8 +17474,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked_shards();
         let updated_at = UtcTimestamp::now();
         let mut event = gwt_core::workspace_projection::WorkEvent::new(
@@ -16974,8 +17571,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked_shards();
         let updated_at = UtcTimestamp::now();
         let mut first = gwt_core::workspace_projection::WorkEvent::new(
@@ -17042,8 +17638,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked_shards();
         let updated_at = UtcTimestamp::now();
         let mut event = gwt_core::workspace_projection::WorkEvent::new(
@@ -17121,8 +17716,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
 
         for index in 0..4 {
             let fixture = WorkEventGitFixture::tracked_shards();
@@ -17227,8 +17821,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked_shards();
         let updated_at = UtcTimestamp::now();
         let mut event = gwt_core::workspace_projection::WorkEvent::new(
@@ -17287,8 +17880,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked_shards();
         let updated_at = UtcTimestamp::now();
         let mut event = gwt_core::workspace_projection::WorkEvent::new(
@@ -17339,8 +17931,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked();
         let legacy = WorkEventSettlementRecord {
             schema_version: WORK_EVENT_SETTLEMENT_LEGACY_SCHEMA_VERSION,
@@ -17395,8 +17986,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = WorkEventGitFixture::tracked_shards();
         let updated_at = UtcTimestamp::now();
         let mut event = gwt_core::workspace_projection::WorkEvent::new(
@@ -17562,8 +18152,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let repo = tempfile::tempdir().expect("repository");
         crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
 
@@ -17633,8 +18222,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let repo = tempfile::tempdir().expect("repository");
         crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
 
@@ -17765,19 +18353,19 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let original_home = dirs::home_dir().unwrap();
-        let _cargo_home = ScopedEnvVar::set(
+        let _cargo_home = ScopedEnvOverride::set(
             "CARGO_HOME",
             std::env::var_os("CARGO_HOME")
                 .unwrap_or_else(|| original_home.join(".cargo").into_os_string()),
         );
-        let _rustup_home = ScopedEnvVar::set(
+        let _rustup_home = ScopedEnvOverride::set(
             "RUSTUP_HOME",
             std::env::var_os("RUSTUP_HOME")
                 .unwrap_or_else(|| original_home.join(".rustup").into_os_string()),
         );
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         fs::write(
@@ -17874,10 +18462,10 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().expect("explicit plan diff repository");
-        crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+        crate::cli::trusted_store::init_cargo_repo_with_origin(dir.path());
         let git = |args: &[&str]| {
             let status = gwt_core::process::hidden_command("git")
                 .arg("-C")

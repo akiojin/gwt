@@ -2,18 +2,14 @@
 
 Detailed logic for the SPEC creation/update phase of gwt-discussion.
 
-> **Preferred path (SPEC-2784):** When this discussion produces a *new*
-> SPEC owner, hand the title + body off to the `gwt-register-spec`
-> sub-skill instead of running `issue.spec.create` directly. The
-> sub-skill enforces the 2-step `create` → `issue.spec.edit` → roundtrip
-> verify flow that this reference once documented manually, so the
-> section-marker trap (an empty spec section after a bare create-body call)
-> cannot occur. Add `Register Spec` to the Action Bundle and let
-> gwt-register-spec own the registration.
->
-> The rest of this document remains as the recovery / manual path for
-> when the sub-skill is unavailable, or when *updating* an existing SPEC
-> rather than creating a new one.
+For a new SPEC owner, include `Register Spec` in the Action Bundle and
+pass the title and body to the design-required mode of `gwt-register-issue`.
+Use this reference for recovery or updates to an existing SPEC.
+
+When the repository keeps its specs as files (`specs/<area>/<id>.md`), the
+bundle is registered as a spec file through a pull request and the
+`issue.spec.*` commands below do not apply. See `SPEC store` and
+`references/spec-file.md` in `gwt-register-issue`.
 
 ## Prerequisites
 

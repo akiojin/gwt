@@ -1,3 +1,4 @@
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { gotoLiveGwt } from "./_helpers/live-gwt";
@@ -90,7 +91,7 @@ test.describe("Project open entry surfaces", () => {
     }
     const theme = testInfo.project.name.includes("light") ? "light" : "dark";
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    const trigger = page.locator("#op-palette-button");
+    const trigger = page.locator('.op-rail__item[data-cmd="open-logs"]');
     await expect(trigger).toBeEnabled();
     await trigger.focus();
     await expect(trigger).toBeFocused();
@@ -425,7 +426,7 @@ test('live backend-only context refuses a shell until a visible Project receipt'
       key = JSON.parse(envelope.output).project_key;
       expect(key).toMatch(/^[0-9a-f]{16}$/);
       const state = join(checkHome!, '.gwt', 'projects', key, 'project-state'); await mkdir(state, { recursive: true });
-      await writeFile(join(state, 'pm.json'), JSON.stringify({ settings: { auto_start: false } }));
+      seedFixturePm(state);
       await writeFile(join(state, 'issue-monitor.json'), JSON.stringify({ enabled: false, max_active_agents: 1, priority_order: [] }));
       await readLiveHubCatalog(page, base!, { send: { kind: 'reopen_recent_project', path: root },
         until: (catalog, projectKey) => catalog.projects.some(project => project.project_key === projectKey), arg: key });

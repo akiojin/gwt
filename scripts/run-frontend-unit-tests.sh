@@ -4,10 +4,12 @@ set -euo pipefail
 bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/close-project.test.mjs \
   crates/gwt/web/__tests__/project-execution-policy-model.test.mjs \
+  crates/gwt/web/__tests__/time-format.test.mjs \
   crates/gwt/web/__tests__/socket-project-scope.test.mjs \
   crates/gwt/web/__tests__/frontend-route.test.mjs \
   crates/gwt/web/__tests__/hub-app.test.mjs \
   crates/gwt/web/__tests__/home-conversation.test.mjs \
+  crates/gwt/web/__tests__/home-tasks-model.test.mjs \
   crates/gwt/web/__tests__/first-run-setup.test.mjs \
   crates/gwt/web/__tests__/project-themes.test.mjs \
   crates/gwt/web/__tests__/app-chrome.test.mjs \
@@ -63,7 +65,6 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/issue-other-surface.test.mjs \
   crates/gwt/web/__tests__/launch-pending-controller.test.mjs \
   crates/gwt/web/__tests__/workspace-resume-picker-pending.test.mjs \
-  crates/gwt/web/__tests__/recovery-center-modal.test.mjs \
   crates/gwt/web/__tests__/connection-overlay.test.mjs \
   crates/gwt/web/__tests__/update-button.test.mjs \
   crates/gwt/web/__tests__/terminal-context-menu.test.mjs \
@@ -100,6 +101,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/toast-host.test.mjs \
   crates/gwt/web/__tests__/notification-center.test.mjs \
   crates/gwt/web/__tests__/notification-fanout.test.mjs \
+  crates/gwt/web/__tests__/playwright-cleanup.test.mjs \
   crates/gwt/web/__tests__/playwright-embedded-routes.test.mjs \
   crates/gwt/web/__tests__/system-settings-interaction-guard-wiring.test.mjs \
   crates/gwt/web/__tests__/clone-modal-focus-guard.test.mjs \
@@ -109,4 +111,9 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/surface-window-reopen.test.mjs \
   crates/gwt/web/__tests__/logs-process-facet.test.mjs \
   crates/gwt/web/__tests__/logs-scope-facet.test.mjs \
-  crates/gwt/web/__tests__/window-runtime-state.test.mjs
+  crates/gwt/web/__tests__/window-runtime-state.test.mjs \
+  crates/gwt/web/__tests__/agent-avatar.test.mjs \
+  crates/gwt/web/__tests__/board-incremental.test.mjs \
+  crates/gwt/web/__tests__/branch-list-state.test.mjs \
+  crates/gwt/web/__tests__/launch-wizard-execution-environment.test.mjs \
+  crates/gwt/web/__tests__/terminal-input-commit.test.mjs

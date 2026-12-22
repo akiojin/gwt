@@ -2,8 +2,8 @@
  *
  * The PM is the one agent the user never launches through the wizard, so the
  * canonical editor lives in Settings and may be mounted in more than one
- * Settings window. The rail gear and command palette only route to that tab;
- * they do not own a second editor or state path.
+ * Settings window. The rail gear only routes to that tab; it does not own a
+ * second editor or state path.
  *
  * These are DOM-level contract assertions over the real index.html +
  * components.css plus wiring assertions over app.js / operator-shell.js — a
@@ -18,15 +18,36 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
 
-import { createMemberTuningModel } from "../agent-activity-model.js";
-import { createPmSettingsPanel } from "../pm-settings-panel.js";
-import { renderMemberTuningControls } from "../settings-surface.js";
+// React detects input-event support once at import time. Supply a browser
+// document so focus events do not select the legacy IE attachEvent path.
+const previousWindow = globalThis.window;
+const previousDocument = globalThis.document;
+const browser = parseHTML("<html><body></body></html>");
+browser.document.oninput = null;
+globalThis.window = browser.window;
+globalThis.document = browser.document;
+test.after(() => {
+  globalThis.window = previousWindow;
+  globalThis.document = previousDocument;
+});
+const { createMemberTuningModel } = await import("../agent-activity-model.js");
+const { createPmSettingsPanel, projectManagerState } = await import("../pm-settings-panel.js");
+const { renderMemberTuningControls } = await import("../settings-surface.js");
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(resolve(here, "../index.html"), "utf8");
 const componentsCss = readFileSync(resolve(here, "../styles/components.css"), "utf8");
 const appJs = readFileSync(resolve(here, "../app.js"), "utf8");
-const operatorShellJs = readFileSync(resolve(here, "../operator-shell.js"), "utf8");
+
+test("PM patrol uses the same project and monitor state on both surfaces", () => {
+  const running = { available: true, is_running: true };
+  const patrol = (pm, enabled, effective_state) => projectManagerState(pm, { enabled }, { effective_state }).patrol;
+  assert.equal(patrol(running,true,"running"),"Autonomous loop active");
+  assert.equal(patrol(running,false,"running"),"Issues monitoring stopped");
+  assert.equal(patrol(running,true,"stopped"),"Autonomous loop stopped with the project");
+  assert.equal(patrol({...running, paused:true},true,"running"),"Autonomous loop stopped with the project");
+  assert.equal(patrol({...running,is_running:false},true,"running"),"");
+});
 
 const RUNNING_STATUS = {
   project_key: "project", configured_member_id: "pm-member", profile_revision: "profile-token",
@@ -58,7 +79,7 @@ const GROK_RUNNING_STATUS = {
   running_reasoning: "high",
 };
 
-function fixture({ confirmAnswer = true, mounts = 1, executionModel } = {}) {
+function fixture({ unavailable = false, confirmAnswer = true, mounts = 1, projectName = () => "Readable project", executionModel } = {}) {
   const { document } = parseHTML(html);
   document.getElementById("pm-settings-panel")?.remove();
   const sent = [];
@@ -71,11 +92,11 @@ function fixture({ confirmAnswer = true, mounts = 1, executionModel } = {}) {
   };
   const tuningController = createMemberTuningModel("project", { onSave: event => sent.push(event), scheduleFrame: callback => { frames.add(callback); return () => frames.delete(callback); } });
   const panel = createPmSettingsPanel({
-    projectKey: "project", projectName: () => "Readable project", onOpenAgents: () => openedAgents.push(true), onOpenMember: memberId => openedMembers.push(memberId), onReloadProfile: () => reloaded.push(true),
+    projectKey: "project", projectName, onOpenAgents: () => openedAgents.push(true), onOpenMember: memberId => openedMembers.push(memberId), onReloadProfile: () => reloaded.push(true),
     document,
     executionModel, projectTitle: "Alpha",
     scheduleFrame(callback) { frames.add(callback); return () => frames.delete(callback); },
-    send: (event) => sent.push(event),
+    send: (event) => unavailable ? "unavailable" : sent.push(event),
     confirm: (message) => {
       confirmed.push(message);
       return confirmAnswer;
@@ -155,10 +176,9 @@ test("AC-6: PM Settings explains existing controls on focus and hover without ac
   panel.applyStatus(RUNNING_STATUS);
   const view = views[0];
   for (const [role, meaning] of [
-    ["pm-autonomy-status", /coordination.*Issues/i],
-    ["pm-pause-toggle", /keeping the Project Manager available/i],
+    ["pm-autonomy-status", /follows the project stop\/start/i],
     ["pm-loop-interval", /Minimum: 10 seconds/i],
-    ["pm-auto-start", /automatically.*opens/i], ["pm-restart", /new conversation/i],
+    ["pm-auto-start", /automatically.*opens.*all projects/i], ["pm-restart", /resume/i],
   ]) {
     const control = required(view, `[data-role="${role}"]`);
     const text = control.getAttribute("aria-description") || "";
@@ -223,7 +243,7 @@ test("FR-132: rail gear remains separate from the PM launcher without a standalo
     /document\.getElementById\("op-pm-entry"\)/,
     "PM ランチャーの click 配線は維持する",
   );
-  assert.match(appJs, /send\(\{\s*kind:\s*"open_pm_agent"\s*\}\)/);
+  assert.match(appJs, /openAgents\("ledger"\)/);
 });
 
 test("FR-132: gear and command route to Agents without mutation", () => {
@@ -245,7 +265,7 @@ test("own operations retain drafts and refuse writes on incomplete or foreign st
   panel.applyStatus({ ...RUNNING_STATUS, auto_start: undefined, loop_interval_secs: 90 });
   assert.equal(interval.value, "77"); assert.equal(auto.checked, false); assert.equal(interval.disabled, true);
   interval.dispatchEvent(changeEvent(document)); auto.dispatchEvent(changeEvent(document));
-  document.querySelector('[data-role="pm-pause-toggle"]').click(); assert.deepEqual(sent, []);
+  assert.deepEqual(sent, []);
   panel.applyStatus({ ...RUNNING_STATUS, project_key: "foreign", auto_start: true, loop_interval_secs: 99 });
   assert.equal(interval.value, "77"); assert.equal(auto.checked, false); assert.equal(interval.disabled, true);
   panel.applyStatus({ ...RUNNING_STATUS, configured_member_id: null, profile_revision: null, configured_agent_id: null, loop_interval_secs: 80 });
@@ -253,7 +273,7 @@ test("own operations retain drafts and refuse writes on incomplete or foreign st
 });
 
 test("FR-132: late and existing mounts share the latest frame snapshot while actions read synchronously", () => {
-  const { document, sent, panel, views, applyStatus, frames, flush } = fixture();
+  const { document, sent, panel, views, applyStatus, frames, flush, tuningController } = fixture();
   applyStatus({ ...RUNNING_STATUS, loop_interval_secs: 70 });
   applyStatus({
     ...RUNNING_STATUS,
@@ -278,8 +298,9 @@ test("FR-132: late and existing mounts share the latest frame snapshot while act
 
   for (const view of views) {
     assert.equal(required(view, '[data-role="pm-auto-start"]').checked, false);
-    assert.match(required(view, '[data-role="pm-configured-profile"]').textContent, /Codex/);
-    assert.match(required(view, '[data-role="pm-configured-profile"]').textContent, /gpt-5.1-codex-max/);
+    // Issue #8513: the saved profile is read from the one shared tuning target.
+    assert.equal(tuningController.model.read().targets["pm:pm-member"].canonical.agent_id, "codex");
+    assert.equal(tuningController.model.read().targets["pm:pm-member"].canonical.model, "gpt-5.1-codex-max");
     assert.equal(required(view, '[data-role="pm-loop-interval"]').value, "42");
   }
 
@@ -289,24 +310,28 @@ test("FR-132: late and existing mounts share the latest frame snapshot while act
   }
 
   applyStatus({ available: false });
-  required(views[0], '[data-role="pm-pause-toggle"]').click();
+  required(views[0], '[data-role="pm-restart"]').click();
   assert.deepEqual(sent, [], "an action rejects unavailable state before its frame renders");
+  const detachedInterval = required(views[0], '[data-role="pm-loop-interval"]');
   panel.unmount(views[0]);
   lateView.remove();
   applyStatus(RUNNING_STATUS); // Synchronous pruning releases the detached view.
   assert.equal(frames.size, 0, "unmount/prune cancels the last pending display frame");
   flush();
-  assert.equal(required(views[0], '[data-role="pm-loop-interval"]').value, "84");
+  assert.equal(detachedInterval.value, "84");
 });
 
 test("a failing PM settings mount does not leave another mount on the old snapshot", () => {
-  const { panel, views } = fixture({ mounts: 2 });
-  const runningLine = required(views[0], '[data-role="pm-running-as"]');
-  Object.defineProperty(runningLine, "textContent", {
-    configurable: true,
-    set() { throw new Error("failed settings renderer"); },
-  });
-
+  // Fail one mount during its view-model projection, before React commits.
+  let failNext = false;
+  const { panel, views } = fixture({ mounts: 2, projectName() {
+    if (failNext) {
+      failNext = false;
+      throw new Error("failed settings renderer");
+    }
+    return "Readable project";
+  } });
+  failNext = true;
   assert.throws(
     () => panel.applyStatus({ ...RUNNING_STATUS, loop_interval_secs: 84 }),
     /failed settings renderer/,
@@ -315,7 +340,7 @@ test("a failing PM settings mount does not leave another mount on the old snapsh
 });
 
 test("FR-132: active-project status replacement updates every mount without leaking the prior project", () => {
-  const { panel, views } = fixture({ mounts: 2 });
+  const { panel, views, tuningController } = fixture({ mounts: 2 });
   panel.applyStatus({
     ...RUNNING_STATUS,
     configured_agent_id: "claude",
@@ -332,8 +357,7 @@ test("FR-132: active-project status replacement updates every mount without leak
   });
 
   for (const view of views) {
-    assert.match(required(view, '[data-role="pm-configured-profile"]').textContent, /Codex/);
-    assert.match(required(view, '[data-role="pm-configured-profile"]').textContent, /gpt-5.1-codex-max/);
+    assert.equal(tuningController.model.read().targets["pm:pm-member"].canonical.model, "gpt-5.1-codex-max");
     assert.equal(required(view, '[data-role="pm-loop-interval"]').value, "75");
     assert.doesNotMatch(view.textContent, /claude-opus-4-1/);
   }
@@ -358,8 +382,8 @@ test("FR-026: Running as は稼働中エージェントを名乗る", () => {
 test("PM status preserves unlisted saved profile facts without mounting another editor", () => {
   const { document, sent, panel, tuningController } = fixture();
   panel.applyStatus({ ...GROK_RUNNING_STATUS, configured_reasoning: "provider-experimental" });
-  const profile = document.querySelector('[data-role="pm-configured-profile"]').textContent;
-  assert.match(profile, /team\/grok-code-fast/); assert.match(profile, /provider-experimental/);
+  const profile = tuningController.model.read().targets["pm:pm-member"].canonical;
+  assert.equal(profile.model, "team/grok-code-fast"); assert.equal(profile.reasoning, "provider-experimental");
   assert.equal(tuningController.model.read().targets["pm:pm-member"].draft.reasoning, "provider-experimental");
   assert.equal(Boolean(document.querySelector('[data-member-tuning-field]')), false); assert.equal(sent.length, 0);
 });
@@ -409,7 +433,7 @@ test("Issue #7030: shared PM editor restores Codex speed and keeps Claude speed 
 });
 
 test("FR-121: Running as は稼働中の agent/model/effort を configured 値と分けて表示する", () => {
-  const { document, panel } = fixture();
+  const { document, panel, tuningController } = fixture();
   panel.applyStatus({
     ...GROK_RUNNING_STATUS,
     configured_model: "team/grok-code-quality",
@@ -427,7 +451,8 @@ test("FR-121: Running as は稼働中の agent/model/effort を configured 値�
   );
   assert.match(running.textContent, /medium/i, "running effort を表示する");
 
-  assert.match(document.querySelector('[data-role="pm-configured-profile"]').textContent, /team\/grok-code-quality.*max/);
+  const saved = tuningController.model.read().targets["pm:pm-member"].canonical;
+  assert.equal(saved.model, "team/grok-code-quality"); assert.equal(saved.reasoning, "max");
 
 });
 
@@ -448,52 +473,30 @@ test("FR-026: Auto start トグルは set_pm_auto_start を送る", () => {
   assert.deepEqual(sent.at(-1), { kind: "set_pm_auto_start", enabled: true });
 });
 
-test("#3812 AC-5: Pause/Resume is unavailable before project hydration", () => {
-  const { views, sent } = fixture();
-  const toggle = required(views[0], '[data-role="pm-pause-toggle"]');
-  assert.ok(toggle.classList.contains("wizard-button"));
-  assert.equal(toggle.disabled, true);
-  toggle.click();
-  assert.deepEqual(sent, []);
-});
-
-test("#3812 AC-5: Pause/Resume shares backend state without changing PM residency or Issues", () => {
+// Issue #7728 AC-2: the patrol has no Pause/Resume of its own. It follows
+// the one project stop/start and only reports the state it is in.
+test("#7728 AC-2: the PM patrol follows the project stop/start without its own switch", () => {
   const { document, views, sent, panel } = fixture({ mounts: 2 });
-  panel.applyStatus({ ...RUNNING_STATUS, is_running: false, paused: false });
-  const toggle = required(views[0], '[data-role="pm-pause-toggle"]');
-  assert.equal(toggle.disabled, false, "pause is independent of PM registration");
-  assert.equal(toggle.textContent, "Pause");
-  toggle.click();
-  assert.deepEqual(sent, [{ kind: "set_pm_paused", paused: true }]);
-
   panel.applyStatus({ ...RUNNING_STATUS, paused: true });
   const lateView = document.createElement("section");
   document.body.appendChild(lateView);
   panel.mount(lateView);
   views.push(lateView);
   for (const view of views) {
-    const pausedToggle = required(view, '[data-role="pm-pause-toggle"]');
-    assert.equal(pausedToggle.textContent, "Resume");
-    assert.equal(pausedToggle.getAttribute("aria-pressed"), "true");
+    assert.equal(view.querySelector('[data-role="pm-pause-toggle"]'), null, "no independent pause control");
+    assert.equal([...view.querySelectorAll("button")].some(button => /^(Pause|Resume)$/.test(button.textContent)), false);
     const status = required(view, '[data-role="pm-autonomy-status"]');
     assert.ok(status.classList.contains("settings-status"));
-    assert.equal(status.textContent, "Autonomous loop paused");
+    assert.equal(status.textContent, "Autonomous loop stopped with the project");
     assert.equal(status.getAttribute("role"), "status");
     assert.equal(status.getAttribute("aria-live"), "polite");
-    assert.match(required(view, '[data-role="pm-running-as"]').textContent, /Running as:/);
+    assert.match(view.textContent, /follows the project stop\/start/);
   }
-
-  required(lateView, '[data-role="pm-pause-toggle"]').click();
-  assert.deepEqual(sent, [
-    { kind: "set_pm_paused", paused: true },
-    { kind: "set_pm_paused", paused: false },
-  ]);
   panel.applyStatus({ ...RUNNING_STATUS, paused: false });
   for (const view of views) {
-    assert.equal(required(view, '[data-role="pm-pause-toggle"]').textContent, "Pause");
-    assert.equal(required(view, '[data-role="pm-pause-toggle"]').getAttribute("aria-pressed"), "false");
     assert.equal(required(view, '[data-role="pm-autonomy-status"]').textContent, "Autonomous loop active");
   }
+  assert.equal(sent.some(message => message.kind === "set_pm_paused"), false);
 });
 
 test("FR-132: missing loop interval remains unknown and disabled", () => {
@@ -505,7 +508,7 @@ test("FR-132: missing loop interval remains unknown and disabled", () => {
   const input = views[0].querySelector('[data-role="pm-loop-interval"]');
   assert.ok(input, "loop interval input is required");
   assert.equal(input.type, "number");
-  assert.equal(input.min, "10");
+  assert.equal(input.getAttribute("min"), "10");
   assert.equal(input.value, "");
   assert.equal(input.disabled, true);
 });
@@ -604,20 +607,25 @@ test("FR-026: Restart は confirm を通ったときだけ restart_pm_agent を�
     false,
     "キャンセルしたら再起動しない",
   );
-  // 会話が引き継がれないことを明示する（Claude の履歴は Codex に載らない）。
-  assert.match(declined.confirmed[0], /new conversation/i);
+  assert.match(declined.confirmed[0], /resume/i);
 
   const accepted = fixture({ confirmAnswer: true });
   accepted.panel.applyStatus(RUNNING_STATUS);
   required(accepted.document, '[data-role="pm-restart"]').click();
   assert.deepEqual(accepted.sent.at(-1), { kind: "restart_pm_agent" });
+  const fresh = required(accepted.document, '[data-role="pm-restart-new"]');
+  fresh.click();
+  assert.match(accepted.confirmed.at(-1), /history is not carried over/i);
+  assert.deepEqual(accepted.sent.at(-1), { kind: "restart_pm_agent", new_conversation: true });
 });
 
 test("Issue #7542: a failed PM launch is shown as not running and keeps Restart available", () => {
   const { document, panel, sent } = fixture();
   const block = { kind: "launch_failed", permanent: false, restart_clears_it: true, reason: "the launch was refused", required_operation: "Press Restart Project Manager in Settings.", observed_at: "2026-11-17T10:00:00Z" };
   panel.applyStatus({ ...RUNNING_STATUS, is_running: false, running_agent_id: null, start_block: block });
-  const line = required(document, '[data-role="pm-start-block"]');
+  // Issue #8511: the start block is the one PM state line, not a second line.
+  assert.equal(document.querySelector('[data-role="pm-start-block"]'), null);
+  const line = required(document, '[data-role="pm-running-as"]');
   assert.equal(line.hidden, false);
   assert.equal(line.textContent, "The Project Manager is not running: the launch was refused. Press Restart Project Manager in Settings.");
   const restart = required(document, '[data-role="pm-restart"]');
@@ -628,6 +636,13 @@ test("Issue #7542: a failed PM launch is shown as not running and keeps Restart 
   panel.applyStatus({ ...RUNNING_STATUS, is_running: false, start_block: { ...block, kind: "migration_pending", permanent: true, restart_clears_it: false } });
   assert.match(line.textContent, /Restarting will not clear this/);
   assert.equal(restart.disabled, true);
+  const fresh = required(document, '[data-role="pm-restart-new"]');
+  assert.equal(fresh.disabled, true);
+  panel.applyStatus({ ...RUNNING_STATUS, is_running: false, start_block: { ...block, kind: "registration_review", permanent: true, restart_clears_it: false } });
+  assert.equal(restart.disabled, true);
+  assert.equal(fresh.disabled, false);
+  fresh.click();
+  assert.deepEqual(sent.at(-1), { kind: "restart_pm_agent", new_conversation: true });
 });
 
 test("Issue #7030: inherited PM model and effort do not create a false Pending chip", () => {
@@ -717,7 +732,7 @@ test("FR-026: PM 設定の CSS は Operator トークンのみを使う", () => 
 });
 
 test("FR-132: app owns one controller and applies pm_status to it", () => {
-  assert.match(appJs, /import \{ createPmSettingsPanel \} from "\/pm-settings-panel\.js"/);
+  assert.match(appJs, /import \{ createPmSettingsPanel, projectManagerState \} from "\/pm-settings-panel\.js"/);
   assert.equal(
     appJs.match(/\bcreatePmSettingsPanel\s*\(/g)?.length ?? 0,
     1,
@@ -736,11 +751,6 @@ test("FR-132: app owns one controller and applies pm_status to it", () => {
   );
 });
 
-test("FR-132: command palette exposes the pm-settings command", () => {
-  assert.match(operatorShellJs, /id: "pm-settings"/);
-  assert.match(appJs, /case "pm-settings":[\s\S]{0,320}return;/);
-});
-
 
 test("PM Settings routes its known member to Agents without sending a profile write", () => {
   const { document, sent, panel, openedMembers } = fixture(); panel.applyStatus(RUNNING_STATUS);
@@ -752,7 +762,6 @@ test("foreign PM status routes to its project before editing and cannot send thr
   const { document, sent, panel } = fixture(); panel.applyStatus({ ...RUNNING_STATUS, project_key: 'foreign' });
   assert.equal(document.querySelector('[data-role="pm-open-member"]').disabled, true);
   document.querySelector('[data-role="pm-auto-start"]').dispatchEvent(changeEvent(document));
-  document.querySelector('[data-role="pm-pause-toggle"]').click();
   assert.equal(sent.length, 0);
 });
 
@@ -763,12 +772,15 @@ test("unknown PM status disables shared profile authority, preserves the draft a
   const target = c.model.read().targets["pm:pm-member"];
   assert.equal(target.draft.model, "unfinished"); assert.equal(target.available, false);
   assert.match(document.querySelector('[data-role="pm-configured-profile"]').textContent, /unavailable/i);
-  document.querySelector('[data-role="pm-reload-profile"]').click(); assert.deepEqual(reloaded, [true]);
+  // Issue #8512: Reload profile lives once, in the member details.
+  assert.equal(document.querySelector('[data-role="pm-reload-profile"]'), null);
+  assert.match(document.querySelector('[data-role="pm-configured-profile"]').textContent, /Reload profile in the Project Manager's member details/);
   c.editTuning("pm", "pm-member", { model: "unsafe" }); assert.equal(sent.length, 1);
 });
 
 test("PM pending change includes member identity even when tool/model/reasoning match", () => {
   const { document, panel } = fixture(); panel.applyStatus({ ...RUNNING_STATUS, running_member_id: 'previous-pm' });
+  assert.match(document.querySelector('[data-role="pm-pending-chip"]').textContent, /Restart with New Conversation/);
   assert.equal(document.querySelector('[data-role="pm-pending-chip"]').hidden, false);
 });
 
@@ -776,7 +788,7 @@ test("PM Settings keeps operational controls and routes profile editing to Agent
   const { document, panel } = fixture(); panel.applyStatus(RUNNING_STATUS);
   assert.equal(Boolean(document.querySelector('[data-member-tuning-field]')), false);
   assert.ok(document.querySelector('[data-role="pm-open-member"]'));
-  for (const role of ['pm-running-as', 'pm-pending-chip', 'pm-auto-start', 'pm-pause-toggle', 'pm-loop-interval', 'pm-restart']) assert.ok(document.querySelector(`[data-role="${role}"]`));
+  for (const role of ['pm-running-as', 'pm-pending-chip', 'pm-auto-start', 'pm-loop-interval', 'pm-restart']) assert.ok(document.querySelector(`[data-role="${role}"]`));
 });
 
 test("PM tuning rejects missing project authority and incomplete own identity without overwriting its retained profile", () => {
@@ -825,12 +837,222 @@ test("a late PM receipt after authority revocation cannot restore edits or repla
   assert.equal(c.model.read().targets['pm:pm-member'].draft.model, 'reviewed draft');
 });
 
-test("PM settings shows the selected project execution separately from profile defaults", async () => {
+// Issue #8511: the project execution line (Waiting while a window is open) is
+// not a PM state; it lives with the project stop/start in Settings > Issues.
+test("PM settings do not show the project execution line", async () => {
   const { createProjectExecutionPolicyModel } = await import('../project-execution-policy-model.js');
   const policy = createProjectExecutionPolicyModel('alpha');
-  const { views, sent } = fixture({ executionModel: policy.model, mounts: 2 });
-  for (const view of views) assert.match(view.querySelector('[data-project-execution-status]')?.textContent || '', /Alpha.*Unknown/);
+  const { views, panel } = fixture({ executionModel: policy.model });
+  panel.applyStatus(RUNNING_STATUS);
   policy.applyStatus({ project_key: 'alpha', generation: 1, revision: 2, choice: 'continue', effective_state: 'waiting', start_reason: 'user_continue', observed_at: '2026-11-03T10:00:00Z' });
-  for (const view of views) assert.match(view.querySelector('[data-project-execution-status]').textContent, /Waiting.*Continue/);
+  assert.equal(views[0].querySelector('[data-project-execution-status]'), null);
+  assert.doesNotMatch(views[0].textContent, /Waiting|Saved choice/);
+  assert.match(appJs, /createProjectAutonomyControl: options => \{[\s\S]{0,240}mountProjectExecutionStatus\(control\.element/,
+    "the project execution line moves next to the project stop/start control");
+});
+
+// Issue #8513: the saved profile is shown once, in the PM member details; the
+// panel keeps only the guidance for when it is unavailable.
+test("PM settings do not repeat the saved profile shown in the member details", () => {
+  const { document, panel } = fixture();
+  panel.applyStatus(RUNNING_STATUS);
+  const line = document.querySelector('[data-role="pm-configured-profile"]');
+  assert.ok(!line || line.hidden, "no second saved-profile summary while the profile is known");
+  assert.doesNotMatch(document.body.textContent, /Saved profile:/);
+  panel.applyStatus({ ...RUNNING_STATUS, configured_member_id: null, profile_revision: null, configured_agent_id: null });
+  assert.equal(document.querySelector('[data-role="pm-configured-profile"]').hidden, false);
+});
+
+// Issue #8511: one PM state from pm_status; never "patrolling" while stopped.
+test("Agents shows exactly one PM state line, and the patrol line only while the PM runs", () => {
+  const { panel, views } = fixture();
+  const view = views[0];
+  const line = () => required(view, '[data-role="pm-running-as"]');
+  const patrol = () => required(view, '[data-role="pm-autonomy-status"]');
+  const block = { kind: "launch_failed", restart_clears_it: true, reason: "the launch was refused", required_operation: "Press Restart Project Manager.", observed_at: "2026-12-11T00:00:00Z" };
+  const cases = [
+    [RUNNING_STATUS, "running", /^Running as: Claude Code$/, "Autonomous loop active"],
+    [{ ...RUNNING_STATUS, paused: true }, "running", /^Running as/, "Autonomous loop stopped with the project"],
+    [{ ...RUNNING_STATUS, is_running: false, running_agent_id: null }, "stopped", /^Not running$/, null],
+    [{ ...RUNNING_STATUS, is_running: false, start_block: block }, "stopped", /not running: the launch was refused/, null],
+    [{ ...RUNNING_STATUS, is_running: false, start_block: { ...block, restart_clears_it: false } }, "blocked", /cannot start: the launch was refused\. Restarting will not clear this/, null],
+  ];
+  for (const [status, kind, text, patrolText] of cases) {
+    panel.applyStatus(status);
+    assert.equal(line().dataset.pmState, kind);
+    assert.match(line().textContent, text);
+    assert.equal(view.querySelectorAll('[data-role="pm-running-as"], [data-role="pm-start-block"]').length, 1);
+    if (patrolText) {
+      assert.equal(patrol().hidden, false);
+      assert.equal(patrol().textContent, patrolText);
+    } else {
+      assert.equal(patrol().hidden, true, `${kind}: a stopped PM is never shown as patrolling`);
+      assert.doesNotMatch(view.textContent, /Autonomous loop active/);
+    }
+  }
+  const order = [...view.querySelectorAll('[data-role]')].map(node => node.dataset.role);
+  assert.ok(order.indexOf("pm-restart") < order.indexOf("pm-configured-profile"), "Restart sits with the PM state at the top");
+  assert.ok(order.indexOf("pm-restart") < order.indexOf("pm-auto-start"));
+  assert.match(view.textContent, /When a project opens/, "Auto start is a next-open preference, apart from the state");
+});
+
+// Issue #7646 AC-6 (A-26): project settings carry a row naming the PM that
+// looks after this project, and it follows a reassignment in the ledger.
+test("PM settings name the Project Manager looking after this project and follow a reassignment", () => {
+  const { document, panel, flush } = fixture();
+  panel.applyStatus(RUNNING_STATUS);
+  const row = () => document.querySelector('[data-role="pm-watching"]');
+  assert.ok(row(), "the PM row is part of the project settings");
+  assert.match(row().textContent, /Project Manager for this project/);
+  panel.setPmMember({ name: "Hikari" }); flush();
+  assert.match(row().textContent, /Hikari is this device's Project Manager/);
+  assert.ok(row().querySelector(".roster-avatar"), "the row shows the PM's avatar");
+  panel.setPmMember({ name: "Aoi" }); flush();
+  assert.match(row().textContent, /Aoi is this device's Project Manager/);
+  assert.doesNotMatch(row().textContent, /Hikari/);
+});
+
+// Issue #8639 AC-1: before the first pm_status the panel is loading, not
+// unavailable. The buttons stay disabled and say why.
+test("#8639: the panel says it is loading until the first PM status arrives", () => {
+  const { panel, views: [view], flush } = fixture();
+  flush();
+  const status = required(view, '[data-role="pm-running-as"]');
+  assert.equal(status.textContent, "Loading Project Manager status…");
+  assert.equal(status.dataset.pmState, "loading");
+  for (const role of ["pm-restart", "pm-restart-new", "pm-repair", "pm-open-member"]) {
+    const button = required(view, `[data-role="${role}"]`);
+    assert.equal(button.disabled, true, `${role} waits for the status`);
+    assert.match(button.dataset.issueExplanation || "", /status loads/, `${role} says why it is disabled`);
+  }
+
+  panel.applyStatus(RUNNING_STATUS);
+  assert.doesNotMatch(status.textContent, /Loading/);
+  const restart = required(view, '[data-role="pm-restart"]');
+  assert.equal(restart.disabled, false);
+  assert.doesNotMatch(restart.dataset.issueExplanation, /status loads/);
+  assert.equal(required(view, '[data-role="pm-repair"]').hasAttribute("data-issue-explanation"), false);
+
+  panel.applyStatus({ available: false });
+  assert.equal(status.textContent, "Project Manager unavailable for this project.",
+    "a delivered unavailable status still says unavailable");
+});
+
+// Issue #8639 AC-2: an empty PM name only means "no PM" once the roster has
+// arrived; before that the First-run setup hint would send people the wrong way.
+test("#8639: the First-run setup hint waits for the roster", () => {
+  const { document, panel, flush } = fixture();
+  const row = () => document.querySelector('[data-role="pm-watching"]');
+  panel.setPmMember({ name: "" }); flush();
+  assert.doesNotMatch(row().textContent, /First-run setup/);
+  panel.setPmMember({ name: "", known: true }); flush();
+  assert.match(row().textContent, /First-run setup/);
+  panel.setPmMember({ name: "Hikari", known: true }); flush();
+  assert.match(row().textContent, /Hikari is this device's Project Manager/);
+  assert.match(appJs, /pmSettingsPanel\.setPmMember\(\{ name, avatar, known \}\)/,
+    "app.js tells the panel whether the roster has arrived");
+});
+
+test("#8553: patrol and drain changes preserve pending interval edits and validation", () => {
+  const { panel, views: [view], sent } = fixture();
+  panel.applyStatus(RUNNING_STATUS);
+  const interval = required(view, '[data-role="pm-loop-interval"]');
+  interval.value = "7";
+  interval.dispatchEvent(changeEvent(view.ownerDocument));
+  panel.applyMonitorStatus({ enabled: false });
+  assert.equal(required(view, '[data-role="pm-autonomy-status"]').textContent, "Issues monitoring stopped");
+  panel.applyExecutionStatus({ effective_state: "stopped" });
+  assert.equal(required(view, '[data-role="pm-autonomy-status"]').textContent, "Autonomous loop stopped with the project");
+  assert.equal(interval.value, "7");
+  assert.equal(interval.getAttribute("aria-invalid"), "true");
   assert.deepEqual(sent, []);
+});
+
+test("#8553: repair requires an explicit local Session and current registration revision", () => {
+  const { panel, views: [view], sent } = fixture();
+  const find = role => required(view, `[data-role="pm-repair${role}"]`);
+  assert.match(appJs, /case "pm_repair":\s*pmRepairModel.update/);
+  assert.match(appJs, /pmRepairModel.subscribe.*pmSettingsPanel.applyRepair\(event\)/);
+  panel.applyStatus({ ...RUNNING_STATUS, is_running: false });
+  find("").click();
+  assert.deepEqual(sent, [{ kind: "get_pm_repair", project_key: "project" }]);
+  const receipt = { project_key: "project", revision: "r1", reason: "Different project",
+    candidates: [{ session_id: "a", agent_id: "codex", created_at: "2026-12-14" }] };
+  panel.applyRepair({ ...receipt, project_key: "other" });
+  assert.doesNotMatch(view.textContent, /Different project/);
+  panel.applyRepair(receipt);
+  assert.match(view.textContent, /Different project/);
+  assert.ok(view.querySelector('[data-react-island="pm-registration-repair"]'));
+  const chooseSession = select => {
+    select.options[1].selected = true;
+    select.dispatchEvent(new view.ownerDocument.defaultView.Event("change", { bubbles: true }));
+  };
+  const previous = find("-session");
+  chooseSession(previous);
+  assert.equal(find("-register").disabled, false);
+  panel.applyRepair({ ...receipt, candidates: [...receipt.candidates] });
+  const select = find("-session");
+  assert.equal(select.options.length, 2);
+  assert.equal(find("-register").disabled, true);
+  chooseSession(select);
+  find("-register").click();
+  assert.deepEqual(sent.at(-1), { kind: "repair_pm_registration", project_key: "project", revision: "r1", session_id: "a" });
+  panel.applyRepair({ ...receipt, error: "Registration changed" });
+  assert.match(view.textContent, /Registration changed/);
+  assert.equal(view.querySelector('[data-role="pm-repair-register"]'), null);
+  find("").click();
+  panel.applyRepair({ ...receipt, reason: null });
+  assert.equal(view.querySelector('[data-role="pm-repair-unlink"]'), null);
+  find("").click();
+  panel.applyRepair({ ...receipt, revision: "r2", candidates: [] });
+  find("-unlink").click();
+  assert.deepEqual(sent.at(-1), { kind: "repair_pm_registration", project_key: "project", revision: "r2", session_id: null });
+  panel.applyRepair({ ...receipt, saved: true });
+  assert.equal(view.querySelector('[data-role="pm-repair-unlink"]'), null);
+});
+
+test("#8553: Agents offers the shared force-stop control only during a project drain", () => {
+  const { document } = parseHTML(html);
+  const sent = [];
+  const element = document.createElement("div");
+  let update, force;
+  const panel = createPmSettingsPanel({ document, projectKey: "project", send: event => sent.push(event),
+    createProjectAutonomyControl(options) {
+      force = options.send;
+      return { element, update: value => { update = value; }, unmount: () => element.remove() };
+    } });
+  const root = document.createElement("div");
+  document.body.append(root);
+  panel.mount(root);
+  panel.applyStatus({ ...RUNNING_STATUS, paused: true });
+  const drain = { deadline_ms: 100, targets: [{ issue_number: 1 }] };
+  panel.applyMonitorStatus({ enabled: false, active_count: 1, drain });
+  assert.equal(update.drain, drain);
+  assert.equal(element.isConnected, true);
+  const target = { deadline_ms: 100, target: drain.targets[0] };
+  force(false, target);
+  assert.deepEqual(sent, [{ kind: "set_project_autonomy", running: false, force_stop: target }]);
+  panel.applyMonitorStatus({ enabled: false, active_count: 0 });
+  assert.equal(element.isConnected, false);
+});
+
+test("#8530 PM restart shows project-scoped refusal and failed sends beside the controls", () => {
+  const { panel, document, flush } = fixture();
+  panel.applyStatus(RUNNING_STATUS);
+  panel.applyRestartRejected(null);
+  panel.applyRestartRejected({ project_key: "foreign", message: "Wrong project" });
+  flush();
+  assert.equal(document.querySelector("[data-role=pm-restart-error]"), null);
+  panel.applyRestartRejected({ project_key: "project", message: "Could not lock PM registration." });
+  panel.applyStatus(RUNNING_STATUS);
+  flush();
+  assert.match(required(document, "[data-role=pm-restart-error]").textContent, /lock PM registration/);
+  required(document, "[data-role=pm-restart]").click();
+  flush();
+  assert.equal(document.querySelector("[data-role=pm-restart-error]"), null);
+  const offline = fixture({ unavailable: true });
+  offline.panel.applyStatus(RUNNING_STATUS);
+  required(offline.document, "[data-role=pm-restart-new]").click();
+  offline.flush();
+  assert.match(required(offline.document, "[data-role=pm-restart-error]").textContent, /Reconnect/);
 });

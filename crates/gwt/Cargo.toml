@@ -94,7 +94,7 @@ gwt-clipboard.workspace = true
 gwt-skills.workspace = true
 gwt-terminal.workspace = true
 tracing.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml.workspace = true
 thiserror.workspace = true
@@ -105,6 +105,7 @@ futures-util.workspace = true
 dunce.workspace = true
 dirs.workspace = true
 time = { workspace = true, features = ["parsing"] }
+jiff = "1.1.1"
 semver.workspace = true
 toml.workspace = true
 which.workspace = true
@@ -114,7 +115,7 @@ axum = { version = "0.8", features = ["ws"] }
 # the cross-platform NSApp / GTK / Windows message-pump glue. The wry
 # WebView dependency was removed alongside the tray migration; muda is
 # still pulled in transitively by tray-icon for menu construction.
-tao = "0.37"
+tao = "0.38"
 base64.workspace = true
 regex.workspace = true
 quick-xml = "0.42.0"
@@ -126,8 +127,9 @@ sha2.workspace = true
 ring = "0.17"
 # SPEC #6476 T-003l1u: coordinator TLS material, same version/features as the
 # rustls/tokio-rustls already locked through reqwest; ring provider only.
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
 zeroize = "1"
 subtle = "2.6"
 hex.workspace = true
@@ -138,7 +140,7 @@ pulldown-cmark.workspace = true
 ammonia.workspace = true
 tempfile.workspace = true
 sysinfo = { workspace = true, features = ["disk"] }
-tray-icon = "0.26"
+tray-icon = "0.28"
 auto-launch = "0.6"
 whoami = "2.1"
 # SPEC #2920 Phase 4: the tray-icon crate needs RGBA bytes, so decode the
@@ -163,7 +165,8 @@ dispatch2 = "0.3"
 mac-usernotifications = "0.3.1"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSApplication", "NSButton", "NSButtonCell", "NSControl", "NSGraphics", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSScrollView", "NSText", "NSTextContainer", "NSTextView", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFDictionary", "CFNumber", "CFString"] }
+objc2-security = { version = "0.3", default-features = false, features = ["std", "SecBase", "SecItem"] }
 objc2-service-management = { version = "0.3", features = ["SMAppService", "objc2-foundation"] }
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
@@ -174,13 +177,13 @@ winresource.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62.2", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Com", "Win32_System_Ole", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-windows-registry = "0.100"
-windows-result = "0.100"
+windows-registry = "0.101"
+windows-result = "0.101"
 
 # Native reset consent must not delegate approval to PATH's zenity. Keep the
 # existing rfd/portal folder picker unchanged and fail promptly without DISPLAY.
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
+gtk = "0.19"
 
 [features]
 # Issue #3675 AC-2: arms the unsandboxed-gh spawn guard at process start (see
@@ -191,6 +194,7 @@ gtk = "0.18"
 test-gh-guard = ["dep:ctor", "gwt-core/test-support"]
 
 [dev-dependencies]
+gwt-skills = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
 # SPEC-3016 FR-003: shared test helpers live in gwt-core::test_support; the
@@ -202,7 +206,7 @@ ctor = "1.0.13"
 # ordering fixture (patched to vendor/vt100 like gwt-terminal).
 vt100 = "0.16"
 # SPEC #6476 T-003l1u: self-signed coordinator TLS fixtures.
-rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "pem", "ring"] }
 
 [package.metadata.cargo-machete]
 # Platform-specific build.rs dependencies for the macOS process census and Windows resources.

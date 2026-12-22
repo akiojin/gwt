@@ -250,6 +250,7 @@ fn legacy_holder_can_still_be_observed_and_released() {
         // writer back to a plain `fs::write`.
         let deadline = Instant::now() + Duration::from_secs(10);
         while !release_path.exists() && Instant::now() < deadline {
+            // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
             std::thread::sleep(Duration::from_millis(10));
         }
         let reason = std::fs::read_to_string(release_path).unwrap();

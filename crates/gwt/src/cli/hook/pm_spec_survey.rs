@@ -1,7 +1,7 @@
-//! Issue #4680 — the PM's `gwt-spec` survey record.
+//! Issue #4680 — the PM's SPEC survey record.
 //!
 //! The registration gate has to answer one question: has this PM established
-//! which `gwt-spec` owns the area before it registers a new Issue? The hook
+//! which SPEC owns the area before it registers a new Issue? The hook
 //! process that observes `issue.spec.list` and the hook process that later
 //! sees `issue.create` are different processes, so the answer cannot live in
 //! memory. It is written machine-local and branch-independent — writing it
@@ -82,7 +82,7 @@ struct SpecSurveyRecord {
     surveyed_at: String,
 }
 
-/// Record that the PM has just surveyed the open `gwt-spec` Issues.
+/// Record that the PM has just surveyed the open SPEC Issues.
 ///
 /// Failures are swallowed on purpose: a hook that cannot write its own
 /// bookkeeping must not deny the operation it was observing.

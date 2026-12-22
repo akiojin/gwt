@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { APP_URL, APP_PROJECT_KEY, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { liveGwtProjectUrl } from "./_helpers/live-gwt";
+import { openWorks } from "./_helpers/works-entry";
 
 const liveBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const appUrl = liveBase
@@ -92,7 +93,7 @@ test("disconnected terminal typing is discarded with a persistent retype notice"
     };
   });
   await page.goto(appUrl);
-  await page.getByRole("button", { name: "Works", exact: true }).click();
+  await openWorks(page);
   await page.locator('.work-row[data-window-id="agent-1"] .work-open').click();
   const tile = page.locator(".works-surface:not(.works-surface--preview) .works-terminal[data-window-id='agent-1']");
   await expect(tile).toBeVisible();
@@ -124,7 +125,10 @@ test("disconnected terminal typing is discarded with a persistent retype notice"
   const terminalStatus = page.locator(".works-surface:not(.works-surface--preview) .works-full-meta");
   await page.clock.runFor(1600);
   await expect(terminalStatus).toContainText("Input unavailable");
-  await expect(page.locator(".connection-overlay")).toBeVisible();
+  const overlay = page.locator(".react-island .connection-overlay");
+  await expect(overlay).toBeVisible();
+  await expect(overlay).toHaveRole("alert");
+  await expect(overlay).toContainText("Reconnecting...");
   await page.evaluate(() => window.__disconnectFixture.reconnect());
   await page.clock.runFor(100);
   await expect(page.locator(".connection-overlay")).toHaveCount(0);
@@ -147,5 +151,95 @@ test("disconnected terminal typing is discarded with a persistent retype notice"
   await notice.getByRole("button", { name: "Dismiss notification", exact: true }).click();
   await page.clock.runFor(500);
   await expect(notice).toHaveCount(0);
+  expect(errors, "zero console/page errors").toEqual([]);
+});
+
+test("#8126 repeated Project disconnects wait for a fresh workspace before showing recovery", async ({ page }, info) => {
+  test.skip(!!liveBase, "Uses the embedded Project endpoint");
+  await installEmbeddedRoutes(page);
+  const theme = info.project.name.includes("light") ? "light" : "dark";
+  await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
+  const sessions: import("@playwright/test").WebSocketRoute[] = [];
+  await page.routeWebSocket(/\/ws(?:\?|$)/, socket => {
+    if (new URL(socket.url()).searchParams.get("repo_hash") !== APP_PROJECT_KEY) return;
+    socket.onMessage(message => {
+      if (typeof message === "string" && JSON.parse(message).kind === "frontend_ready") sessions.push(socket);
+    });
+  });
+  await page.goto(APP_URL);
+  const status = page.locator("#op-status-strip [data-role='connection-label']");
+  const overlay = page.locator(".connection-overlay");
+  await expect.poll(() => sessions.length).toBe(1);
+  await sessions[0].close();
+  await expect.poll(() => sessions.length).toBe(2);
+  await sessions[1].close();
+  await expect(overlay).toBeVisible();
+  await expect.poll(() => sessions.length).toBe(3);
+  await expect(status).toHaveText("Disconnected");
+  await expect(overlay).toBeVisible();
+  await page.screenshot({ path: info.outputPath("waiting.png") });
+  sessions[2].send(JSON.stringify({
+    kind: "workspace_state",
+    workspace: {
+      app_version: "playwright", active_tab_id: "tab-1", recent_projects: [],
+      tabs: [{
+        id: "tab-1", title: "Recovery", project_key: APP_PROJECT_KEY, project_root: "/fixture", kind: "git",
+        workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [] },
+      }],
+    },
+  }));
+  await expect(status).toHaveText("Connected");
+  await expect(overlay).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("recovered.png") });
+});
+
+test("#8891 replacing a stable Project connection retries after the first interval", async ({ page }, info) => {
+  test.skip(!!liveBase, "Uses the embedded Project endpoint");
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await installEmbeddedRoutes(page);
+  await page.clock.install();
+  const theme = info.project.name.includes("light") ? "light" : "dark";
+  await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
+  const sessions: import("@playwright/test").WebSocketRoute[] = [];
+  await page.routeWebSocket(/\/ws(?:\?|$)/, socket => {
+    if (new URL(socket.url()).searchParams.get("repo_hash") !== APP_PROJECT_KEY) return;
+    socket.onMessage(message => {
+      if (typeof message === "string" && JSON.parse(message).kind === "frontend_ready" && !sessions.includes(socket)) sessions.push(socket);
+    });
+  });
+  const sync = (socket: import("@playwright/test").WebSocketRoute) => socket.send(JSON.stringify({
+    kind: "workspace_state",
+    workspace: {
+      app_version: "playwright", active_tab_id: "tab-1", recent_projects: [],
+      tabs: [{
+        id: "tab-1", title: "Recovery", project_key: APP_PROJECT_KEY, project_root: "/fixture", kind: "git",
+        workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [] },
+      }],
+    },
+  }));
+  await page.goto(APP_URL);
+  const status = page.locator("#op-status-strip [data-role='connection-label']");
+  await expect.poll(() => sessions.length).toBe(1);
+  await sessions[0].close();
+  await expect.poll(() => sessions.length).toBe(2);
+  await sessions[1].close();
+  await expect.poll(() => sessions.length).toBe(3);
+  sync(sessions[2]);
+  await expect(status).toHaveText("Connected");
+  await page.clock.fastForward(6000);
+  // A frame that does not continue the stream makes the page replace its connection.
+  sessions[2].send(Buffer.from([0]));
+  await expect.poll(() => sessions.length).toBe(4);
+  await sessions[3].close();
+  await expect(status).toHaveText("Disconnected");
+  await page.screenshot({ path: info.outputPath("replacement-lost.png") });
+  // The kept delay would be 4000ms. The first interval is 1000ms.
+  await expect.poll(() => sessions.length, { timeout: 2500 }).toBe(5);
+  sync(sessions[4]);
+  await expect(status).toHaveText("Connected");
+  await expect(page.locator(".connection-overlay")).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("recovered.png") });
   expect(errors, "zero console/page errors").toEqual([]);
 });

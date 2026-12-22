@@ -108,8 +108,7 @@ fn app_runtime_reconcile_workspace_worktrees_backfills_existing_worktree() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -118,9 +117,8 @@ fn app_runtime_reconcile_workspace_worktrees_backfills_existing_worktree() {
         ["config", "user.name", "Test User"].as_slice(),
         ["commit", "--allow-empty", "-m", "init"].as_slice(),
     ] {
-        let output = gwt_core::process::hidden_command("git")
+        let output = fixture_git_command(&repo)
             .args(args)
-            .current_dir(&repo)
             .output()
             .expect("run git");
         assert!(
@@ -131,7 +129,7 @@ fn app_runtime_reconcile_workspace_worktrees_backfills_existing_worktree() {
         );
     }
     let worktree = temp.path().join("repo-foo");
-    let output = gwt_core::process::hidden_command("git")
+    let output = fixture_git_command(&repo)
         .args([
             "worktree",
             "add",
@@ -140,7 +138,6 @@ fn app_runtime_reconcile_workspace_worktrees_backfills_existing_worktree() {
             "work/foo",
             worktree.to_str().unwrap(),
         ])
-        .current_dir(&repo)
         .output()
         .expect("git worktree add");
     assert!(
@@ -249,8 +246,7 @@ fn planned_orphan_intake_path_is_not_queued_for_auto_resume_while_prune_is_block
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     // Restore remains eligible only while this checkout has unlanded work.
@@ -396,8 +392,7 @@ fn app_runtime_active_work_projection_attaches_registry_sessions() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -532,7 +527,7 @@ fn attach_registry_sessions_caps_total_agents_on_the_wire() {
         pr_number: None,
         pr_url: None,
         pr_state: None,
-        board_refs: Vec::new(),
+        board_refs: Default::default(),
         agents,
         works: Vec::new(),
         lifecycle_state: "paused".to_string(),
@@ -624,7 +619,7 @@ fn attach_registry_sessions_keeps_latest_entry_per_agent_identity() {
         pr_number: None,
         pr_url: None,
         pr_state: None,
-        board_refs: Vec::new(),
+        board_refs: Default::default(),
         agents: vec![
             agent_with_conv(
                 "c1",
@@ -1144,7 +1139,7 @@ fn attach_registry_sessions_recomputes_agent_counters_after_identity_collapse() 
         pr_number: None,
         pr_url: None,
         pr_state: None,
-        board_refs: Vec::new(),
+        board_refs: Default::default(),
         agents: vec![
             agent_view(
                 "claude-old",
@@ -1242,7 +1237,7 @@ fn attach_registry_sessions_drops_ghost_agents_without_identity_or_sessions() {
         pr_number: None,
         pr_url: None,
         pr_state: None,
-        board_refs: Vec::new(),
+        board_refs: Default::default(),
         agents: vec![
             bare_agent("gwt-ghost", ""),
             bare_agent("gwt-named", "Claude Code"),
@@ -1373,7 +1368,7 @@ fn attach_registry_sessions_dedupes_agents_sharing_a_conversation() {
         pr_number: None,
         pr_url: None,
         pr_state: None,
-        board_refs: Vec::new(),
+        board_refs: Default::default(),
         agents: vec![
             // Resume-created record agent: no display_name recorded yet.
             agent_view("gwt-new", "", "2026-06-12T02:05:00Z", "conv-shared"),
@@ -1511,7 +1506,7 @@ fn attach_registry_sessions_filters_agents_from_other_workspace_rows() {
         pr_number: None,
         pr_url: None,
         pr_state: None,
-        board_refs: Vec::new(),
+        board_refs: Default::default(),
         agents: vec![
             agent_view(
                 &issue_session.id,
@@ -1766,7 +1761,7 @@ fn active_works_are_sorted_by_latest_update_descending() {
         pr_number: None,
         pr_url: None,
         pr_state: None,
-        board_refs: Vec::new(),
+        board_refs: Default::default(),
         agents: Vec::new(),
         works: Vec::new(),
         lifecycle_state: "paused".to_string(),
@@ -1846,7 +1841,7 @@ fn mark_merged_active_works_flags_cache_and_pr_state() {
         pr_number: None,
         pr_url: None,
         pr_state: pr_state.map(str::to_string),
-        board_refs: Vec::new(),
+        board_refs: Default::default(),
         agents: Vec::new(),
         works: Vec::new(),
         lifecycle_state: "paused".to_string(),
@@ -1919,7 +1914,7 @@ fn dirty_worktree_pr_state_merged_does_not_flag_or_cleanup() {
         pr_number: Some(123),
         pr_url: None,
         pr_state: Some("MERGED".to_string()),
-        board_refs: Vec::new(),
+        board_refs: Default::default(),
         agents: Vec::new(),
         works: Vec::new(),
         lifecycle_state: "paused".to_string(),
@@ -1993,8 +1988,7 @@ fn apply_work_merge_status_caches_and_flags_rows() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -2054,8 +2048,7 @@ fn spawn_work_merge_status_scan_skips_dirty_worktree_branch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     run_git(&repo, &["init", "-q", "-b", "develop"]);
@@ -2169,8 +2162,7 @@ fn spawn_work_merge_status_scan_treats_gwt_runtime_writes_as_clean() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(repo.join(".codex")).expect("create repo");
     run_git(&repo, &["init", "-q", "-b", "develop"]);
@@ -2301,8 +2293,7 @@ fn spawn_work_merge_status_scan_preserves_historical_merged_pr_cleanup_path() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let historical_worktree = temp.path().join("historical-worktree");
     fs::create_dir_all(&repo).expect("create repo");
@@ -2486,8 +2477,7 @@ fn work_merge_scan_unchanged_inputs_spawn_no_git() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -2699,8 +2689,7 @@ fn work_merge_scan_coalesces_requests_while_worker_is_active() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir(&repo).unwrap();
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -2749,8 +2738,7 @@ fn spawn_work_merge_status_scan_clears_stale_cache_when_no_targets_remain() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -2805,8 +2793,7 @@ fn apply_work_merge_status_caches_no_changes_cleanup_readiness() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3144,6 +3131,7 @@ fn stage_host_drain_update(temp: &Path, version: &str) {
         downloaded_at: "2026-10-13T00:00:00Z".into(),
         origin: gwt_core::update::PendingUpdateOrigin::Automatic,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
 }
@@ -3535,8 +3523,7 @@ fn app_runtime_spawn_agent_window_dedupes_inflight_launch_for_same_work() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3577,8 +3564,7 @@ fn resume_workspace_agent_replies_started_ack_to_requesting_client() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3636,8 +3622,6 @@ fn stop_window_runtime_records_paused_work_off_the_event_loop() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let (owner, pane) = pane_control_tests::control_owner_agent(&repo, "agent-1", 42);
@@ -3855,8 +3839,6 @@ fn stop_failure_close_retry_removes_the_exact_owner_window() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let (owner, pane) = pane_control_tests::control_owner_agent(&repo, "agent-1", 42);
@@ -4257,8 +4239,7 @@ fn issue_monitor_delivery_claim_reads_back_committed_claim_after_lost_ack() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -4831,8 +4812,6 @@ fn issue6096_capacity_resample_keeps_admission_until_its_slot_limit_drops() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (_runtime, repo, input) = issue6096_admission_fixture(temp.path());
     issue6096_write_capacity_sample(&repo, 2 * 1024 * 1024 * 1024);
@@ -4871,8 +4850,6 @@ fn issue6096_target_prefs_churn_is_settled_by_the_admission_decision() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (_runtime, repo, input) = issue6096_admission_fixture(temp.path());
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
@@ -4915,6 +4892,7 @@ fn issue6096_target_prefs_churn_is_settled_by_the_admission_decision() {
             hold: Some(gwt::issue_monitor::IssueMonitorOpenPrHold {
                 pr_number: 99,
                 lifecycle: "open".to_string(),
+                auto_merge_enabled: None,
             }),
         },
     );
@@ -4954,8 +4932,6 @@ fn issue6096_issue_cache_resync_keeps_admission_until_evidence_changes() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (_runtime, repo, input) = issue6096_admission_fixture(temp.path());
     let cache_root = issue_cache_root(&repo);
@@ -5012,7 +4988,7 @@ fn issue3165_spawn_admission_revalidates_hydrated_comment_sources() {
     let mut source = sample_issue_snapshot(
         42,
         "Comment-resident SPEC",
-        &["gwt-spec"],
+        &["design"],
         "<!-- gwt-spec id=42 version=1 -->\n\
          <!-- sections:\n\
          spec=comment:420\n\

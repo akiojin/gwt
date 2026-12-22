@@ -369,12 +369,12 @@ pub fn parse_codex_session(session_id: &str, jsonl: &str) -> SessionUsage {
 
 /// Resolve the effective Codex home directory.
 pub fn codex_home() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("CODEX_HOME") {
+    if let Ok(dir) = crate::env::var("CODEX_HOME") {
         if !dir.is_empty() {
             return Some(PathBuf::from(dir));
         }
     }
-    dirs::home_dir().map(|h| h.join(".codex"))
+    crate::paths::home_dir().map(|h| h.join(".codex"))
 }
 
 /// Find the most recently modified `rollout-*.jsonl` under `<home>/sessions`.
@@ -418,13 +418,46 @@ pub fn recent_rollouts(home: &Path, limit: usize) -> Vec<PathBuf> {
 }
 
 fn visit_rollouts(dir: &Path, f: &mut impl FnMut(PathBuf, std::time::SystemTime)) {
+    visit_rollouts_below(dir, &directory_identity, &mut Vec::new(), f);
+}
+
+#[cfg(unix)]
+fn directory_identity(dir: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(dir).map(|metadata| (metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn directory_identity(dir: &Path) -> std::io::Result<PathBuf> {
+    fs::canonicalize(dir)
+}
+
+/// `ancestors` holds the identities of the directories currently being walked,
+/// so a link back to one of them is not followed. Links elsewhere still are.
+fn visit_rollouts_below<Id: PartialEq>(
+    dir: &Path,
+    identify: &impl Fn(&Path) -> std::io::Result<Id>,
+    ancestors: &mut Vec<Option<Id>>,
+    f: &mut impl FnMut(PathBuf, std::time::SystemTime),
+) {
+    let identity = identify(dir).ok();
+    if identity.is_some() && ancestors.contains(&identity) {
+        return;
+    }
+    // Without every identity a link cannot be shown to leave the ancestors, so
+    // only real directories are walked: a cycle always goes through a link.
+    let unidentified = identity.is_none() || ancestors.contains(&None);
+    if unidentified && !ancestors.is_empty() && dir.is_symlink() {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
+    ancestors.push(identity);
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            visit_rollouts(&path, f);
+            visit_rollouts_below(&path, identify, ancestors, f);
         } else if path
             .file_name()
             .and_then(|n| n.to_str())
@@ -436,6 +469,7 @@ fn visit_rollouts(dir: &Path, f: &mut impl FnMut(PathBuf, std::time::SystemTime)
             }
         }
     }
+    ancestors.pop();
 }
 
 /// Match the full session id at the end of a rollout filename without allocating.
@@ -447,6 +481,14 @@ pub(super) fn rollout_matches_session(path: &Path, session_id: &str) -> bool {
             .and_then(|name| name.strip_suffix(".jsonl"))
             .and_then(|stem| stem.strip_suffix(session_id))
             .is_some_and(|prefix| prefix.ends_with('-'))
+}
+
+/// The conversation id (uuid) at the end of a rollout filename.
+pub fn rollout_session_id(path: &Path) -> Option<&str> {
+    let stem = path.file_name()?.to_str()?.strip_suffix(".jsonl")?;
+    let split = stem.len().checked_sub(36)?;
+    let (prefix, id) = (stem.get(..split)?, stem.get(split..)?);
+    prefix.ends_with('-').then_some(id)
 }
 
 /// Locate a rollout file for the exact session id (uuid).
@@ -529,6 +571,8 @@ pub(super) fn read_codex_account_with(
     let fetched_at = observed_at.filter(|_| authenticated_at.is_some());
     ProviderUsage {
         provider: UsageProvider::Codex,
+        pool_account_id: None,
+        last_limit: None,
         account_id,
         account_label,
         plan: acc.plan,
@@ -556,6 +600,17 @@ pub fn read_codex_session(home: &Path, session_id: &str) -> Option<SessionUsage>
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_rollout_names_its_conversation() {
+        let id = "019a1b2c-3d4e-7f60-8a9b-0c1d2e3f4a5b";
+        let path = PathBuf::from(format!(
+            "/s/2026/11/24/rollout-2026-11-24T01-02-03-{id}.jsonl"
+        ));
+        assert_eq!(rollout_session_id(&path), Some(id));
+        assert_eq!(rollout_session_id(Path::new("/s/short.jsonl")), None);
+        assert_eq!(rollout_session_id(Path::new("/s/notes.txt")), None);
+    }
+
     fn now() -> UtcTimestamp {
         UtcTimestamp::from_timestamp(1_780_000_000, 0).unwrap()
     }
@@ -572,6 +627,16 @@ mod tests {
             .open(auth)
             .unwrap()
             .set_times(fs::FileTimes::new().set_modified((now() - Duration::seconds(60)).into()))
+            .unwrap();
+    }
+
+    /// Pin a file's mtime so ordering tests do not sleep to tell files apart.
+    fn set_modified(path: &Path, at: UtcTimestamp) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(at.into()))
             .unwrap();
     }
 
@@ -939,9 +1004,12 @@ mod tests {
         fs::create_dir_all(&day).unwrap();
         let older = day.join("rollout-2026-06-02T08-00-00-aaaa.jsonl");
         let newer = day.join("rollout-2026-06-02T09-00-00-bbbb.jsonl");
-        fs::write(&older, serde_json::json!({"timestamp": (now() - Duration::seconds(1)).to_rfc3339(), "payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":1.0}},"info":{}}}).to_string()).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Written newest-first with explicit mtimes: only the mtime, not the
+        // write order, makes `newer` the newest.
         fs::write(&newer, serde_json::json!({"timestamp": now().to_rfc3339(), "payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":2.0}},"info":{}}}).to_string()).unwrap();
+        fs::write(&older, serde_json::json!({"timestamp": (now() - Duration::seconds(1)).to_rfc3339(), "payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":1.0}},"info":{}}}).to_string()).unwrap();
+        set_modified(&newer, now());
+        set_modified(&older, now() - Duration::seconds(60));
         let picked = newest_rollout(dir.path()).unwrap();
         assert_eq!(picked, newer);
         let acc = read_codex_account(dir.path(), now());
@@ -966,12 +1034,14 @@ mod tests {
             serde_json::json!({"timestamp": now().to_rfc3339(), "payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":7.0}},"info":{}}}).to_string(),
         )
         .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(
             &newer,
             r#"{"payload":{"type":"session_meta","payload":{"id":"bbbb"}}}"#,
         )
         .unwrap();
+        set_modified(&older, now() - Duration::seconds(60));
+        set_modified(&newer, now());
+        assert_eq!(newest_rollout(dir.path()).unwrap(), newer);
         let acc = read_codex_account(dir.path(), now());
         assert_eq!(acc.state, UsageState::Ok);
         assert_eq!(acc.windows[0].used_percent, 7.0);
@@ -1062,6 +1132,113 @@ mod tests {
         assert!(undated.windows.is_empty());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn rollout_walk_does_not_reenter_an_ancestor_through_a_symlink() {
+        // One link per tree: without the guard, two would branch exponentially.
+        for (link, target) in [("next", "."), ("2026/12/back", "../..")] {
+            let home = tempfile::tempdir().unwrap();
+            let sessions = home.path().join("sessions");
+            let day = sessions.join("2026/12");
+            fs::create_dir_all(&day).unwrap();
+            fs::write(sessions.join("rollout-root.jsonl"), "").unwrap();
+            fs::write(day.join("rollout-day.jsonl"), "").unwrap();
+            std::os::unix::fs::symlink(target, sessions.join(link)).unwrap();
+
+            let mut found = recent_rollouts(home.path(), usize::MAX);
+            found.sort();
+            assert_eq!(
+                found,
+                [
+                    day.join("rollout-day.jsonl"),
+                    sessions.join("rollout-root.jsonl")
+                ],
+                "{link} -> {target}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollout_walk_keeps_deep_trees_and_shared_links() {
+        let home = tempfile::tempdir().unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        fs::write(shared.path().join("rollout-shared.jsonl"), "").unwrap();
+        // `sessions` itself is a link in the homes gwt creates for extra accounts.
+        let store = home.path().join("store");
+        let deep = (0..64).fold(store.clone(), |dir, _| dir.join("d"));
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("rollout-deep.jsonl"), "").unwrap();
+        let sessions = home.path().join("sessions");
+        std::os::unix::fs::symlink(&store, &sessions).unwrap();
+        for link in ["one", "two"] {
+            std::os::unix::fs::symlink(shared.path(), store.join(link)).unwrap();
+        }
+
+        let mut found = recent_rollouts(home.path(), usize::MAX);
+        found.sort();
+        let deep_seen = (0..64).fold(sessions.clone(), |dir, _| dir.join("d"));
+        assert_eq!(
+            found,
+            [
+                deep_seen.join("rollout-deep.jsonl"),
+                sessions.join("one/rollout-shared.jsonl"),
+                sessions.join("two/rollout-shared.jsonl"),
+            ]
+        );
+    }
+
+    #[test]
+    fn rollout_walk_keeps_directories_that_cannot_be_identified() {
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join("sessions/2026/12");
+        fs::create_dir_all(&day).unwrap();
+        fs::write(day.join("rollout-day.jsonl"), "").unwrap();
+
+        let mut found = Vec::new();
+        visit_rollouts_below(
+            &home.path().join("sessions"),
+            &|_| Err::<PathBuf, _>(std::io::ErrorKind::Unsupported.into()),
+            &mut Vec::new(),
+            &mut |path, _| found.push(path),
+        );
+        assert_eq!(found, [day.join("rollout-day.jsonl")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollout_walk_does_not_reenter_an_ancestor_when_identification_fails() {
+        for (link, target) in [("next", "."), ("2026/12/back", "../..")] {
+            for only_the_root_fails in [false, true] {
+                let home = tempfile::tempdir().unwrap();
+                let sessions = home.path().join("sessions");
+                let day = sessions.join("2026/12");
+                fs::create_dir_all(&day).unwrap();
+                fs::write(day.join("rollout-day.jsonl"), "").unwrap();
+                std::os::unix::fs::symlink(target, sessions.join(link)).unwrap();
+
+                let mut found = Vec::new();
+                visit_rollouts_below(
+                    &sessions,
+                    &|dir| {
+                        if only_the_root_fails && dir != sessions {
+                            fs::canonicalize(dir)
+                        } else {
+                            Err(std::io::ErrorKind::Unsupported.into())
+                        }
+                    },
+                    &mut Vec::new(),
+                    &mut |path, _| found.push(path),
+                );
+                assert_eq!(
+                    found,
+                    [day.join("rollout-day.jsonl")],
+                    "{link} -> {target}, only the root fails: {only_the_root_fails}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn rollouts_modified_since_orders_newest_first_and_caps() {
         let dir = tempfile::tempdir().unwrap();
@@ -1069,9 +1246,12 @@ mod tests {
         fs::create_dir_all(&day).unwrap();
         let older = day.join("rollout-2026-05-28T08-00-00-aaaa.jsonl");
         let newer = day.join("rollout-2026-05-28T09-00-00-bbbb.jsonl");
-        fs::write(&older, "{}").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Written newest-first with explicit mtimes: only the mtime, not the
+        // write order, decides the result order.
         fs::write(&newer, "{}").unwrap();
+        fs::write(&older, "{}").unwrap();
+        set_modified(&newer, now());
+        set_modified(&older, now() - Duration::seconds(60));
         // Files that are not `rollout-*.jsonl` are ignored.
         fs::write(day.join("other.jsonl"), "{}").unwrap();
         let found = rollouts_modified_since(dir.path(), std::time::SystemTime::UNIX_EPOCH, 10);

@@ -361,10 +361,11 @@ Missing/false preferences retain Manual; an I/O/decode failure is safe-only
 withheld intake with no worker or send authority. Auto uses existing GH_TOKEN/GITHUB_TOKEN
 only; a GitHub CLI login alone leaves feedback unsent.
 No extra opt-in is required; Auto capacity is unrelated. Manual mode (missing/false preferences)
-keeps native **Send feedback** consent for external projects and the actual
+waits for the user's Send answer on a Decide card for external projects (a
+withheld report also appears there) and keeps the actual
 gwt repository's synchronous exemption. Raw Manual receipts never become Auto
 reports. JSON/env/repository flags cannot grant Auto authority. Continue project
-work independently of feedback; cancellation/no desktop retains Manual reports.
+work independently of feedback; an unanswered or declined card retains Manual reports.
 Keep the request id and use `feedback.status` when needed. Retry declined/failed
 Manual receipts or failed/withheld Auto snapshots through `feedback.retry`;
 never automatically resend an
@@ -452,7 +453,7 @@ lines. Merge existing relationships instead of discarding unrelated markers;
 when an agreed classification changes, remove its obsolete marker membership.
 
 Persist plain Issue bodies through `issue.edit`, then read `issue.view` back.
-For a `gwt-spec` owner, use `issue.spec.edit` on its `spec` section and read
+For a SPEC owner, use `issue.spec.edit` on its `spec` section and read
 `issue.spec.section` back, including when that section is stored in comments.
 Preserve the remaining sections and acceptance criteria. Confirm the saved
 marker destination and membership for every changed owner before handoff;
@@ -520,8 +521,11 @@ a missing, pending, or legacy deferred field is not such a request. Manual
 launches still require an explicit delivery request to drive to merge.
 
 Automated test / headed E2E / CI failures, known blockers, and all other Ready
-Gate conditions still require repair. For UI work, use the project's isolated
-headed E2E setup and record `Agent Visual Check: pass` separately from the user
+Gate conditions still require repair. When the project has a supported
+protected CI headed path, follow the gwt-verify Agent Visual Check runbook and
+review the exact-head artifacts before its required check can pass. For local
+headed UI verification, use the project's isolated setup and record
+`Agent Visual Check: pass` separately from the user
 result (`n/a (no UI surface)` otherwise). Select Playwright commands already in
 `verify.run`'s `params.commands` with `params.headed_e2e_commands`; the same fresh
 record must contain actual passing headed Chromium results for dark and light
@@ -602,8 +606,10 @@ headed/nextest/admission evidence. Run outstanding Light commands first,
 preserve Heavy commands' original relative order, and keep artifact restoration last.
 A timeout in the first remaining command's admission writes no replacement
 record and preserves any predecessor; a later timeout retains incomplete results.
-The full registered matrix and required headed Chromium evidence in dark/light
-must pass before `Overall: PASS` or Ready; retained results alone are incomplete.
+The full registered local matrix must pass before `Overall: PASS` or Ready.
+Local UI verification includes the required headed Chromium evidence in
+dark/light. Protected CI may collect that evidence after Ready; its exact-head
+check must pass before merge.
 
 ### Process ownership
 
@@ -621,6 +627,12 @@ first `cargo build -p gwt --bin gwtd` is a lease-free bootstrap step, never a
 heavy verification command. The order is build → `verify.plan` → `verify.run`:
 build the checkout binary without holding or waiting for any lease, and only
 then run canonical verification through it.
+
+Identity comes first: `pane.name` → `workspace.ensure` → `cargo build -p gwt --bin gwtd`.
+The Workspace identity gate refuses every other command, the bootstrap build
+included, until `workspace.ensure` succeeds, so run that first `pane.name` and
+`workspace.ensure` through the resolved installed gwtd. The checkout-binary
+rule below applies from the build onward.
 
 Decide first whether the checkout binary is needed. Only operations that
 execute checkout code need it: `execution.*`, `workspace.*`, `build.*`,
@@ -658,7 +670,7 @@ write `~/.gwt/projects/<repo-hash>/work-notes/{memory.md,discussions.md}`,
 shared by every worktree of the repository. Do not commit them — a
 legacy repo-local `.gwt/work/{memory.md,discussions.md}` is only a read
 fallback that is imported into the home file once. Durable team-shared
-learnings and decisions belong to GitHub (Issue / `gwt-spec` Issue),
+learnings and decisions belong to GitHub (Issue / SPEC Issue),
 not to the local notes.
 
 ## Language
@@ -912,10 +924,10 @@ dialog/browser/console は開かず、設定失効・読取不能は safe job �
 欠落/正常 false は Manual を維持し、I/O/decode 失敗は worker/送信権限のない安全な保留だけにします。
 Auto は既存 GH_TOKEN/GITHUB_TOKEN だけを使い、GitHub CLI ログインだけでは未送信になります。
 追加 opt-in は不要で、容量 Auto とは別です。設定欠落/false の Manual では外部 project の
-native **Send feedback** 同意と実 gwt の同期送信免除を維持します。原文 receipt を
+Decide カードでの利用者の Send 回答を待ち（withheld も Decide に表示）、実 gwt の同期送信免除を維持します。原文 receipt を
 Auto へ昇格しません。JSON/env/repository flag は Auto 権限になりません。
 feedback の受付・送信とは独立して本作業を続けてください。
-取消や desktop 不在でも報告は保全されます。request id を保持し、必要時に
+未回答や送信しない回答でも報告は保全されます。request id を保持し、必要時に
 `feedback.status` で確認します。Manual の declined/failed または Auto の
 failed/withheld だけ `feedback.retry` で再試行し、uncertain は自動再送しません。
 ローカルの blocker や連携には
@@ -1033,6 +1045,12 @@ gwtd をソースから build する checkout（gwt リポジトリ自身）で�
 lease を保持・待機せずに checkout binary を build し、その後にはじめて
 canonical 検証をその binary で実行します。
 
+identity が最初です: `pane.name` → `workspace.ensure` → `cargo build -p gwt --bin gwtd`。
+Workspace identity gate は `workspace.ensure` が成功するまで bootstrap build を
+含む他のすべてのコマンドを拒否するため、最初の `pane.name` と `workspace.ensure`
+は解決済みの installed gwtd で実行します。下記の checkout binary の規則は
+build 以降に適用されます。
+
 先に checkout binary が必要かを判断します。必要なのは checkout のコードを
 実行する operation だけです: `execution.*`、`workspace.*`、`build.*`、
 `verify.*`、および checkout で追加した operation。読み取りの `issue.*`、
@@ -1069,7 +1087,7 @@ base branch に届けます:
 書き込み、同一 repository の全 worktree で共有されます。これらを commit
 しないでください — legacy な repo-local `.gwt/work/{memory.md,discussions.md}`
 は読み取り fallback のみで、初回書き込み時に home 側へ import されます。
-チーム共有すべき durable な学び・決定は GitHub（Issue / `gwt-spec` Issue）
+チーム共有すべき durable な学び・決定は GitHub（Issue / SPEC Issue）
 に反映します。
 
 ## Language
@@ -1255,13 +1273,16 @@ mod tests {
     /// Issue #7697 AC-5: an agent told to enable auto-merge arms a PR before
     /// its independent review verdict, and required CI then merges it.
     #[test]
-    fn issue_7697_delivery_guidance_never_tells_an_agent_to_enable_auto_merge() {
+    fn issue_7697_generated_coordination_contract() {
         let contract = render_contract();
         assert!(contract.contains("**Never enable auto-merge yourself**"));
         assert!(contract
             .contains("armed by gwt Issues only after a PASS verdict for its head is recorded"));
         assert!(!contract.contains("enable `auto-merge` on it"));
+    }
 
+    #[test]
+    fn delivery_flow_enables_auto_merge_at_creation() {
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         for provider in [".claude", ".codex"] {
             let flow = std::fs::read_to_string(
@@ -1270,8 +1291,9 @@ mod tests {
                     .join("skills/gwt-manage-pr/references/deliver-flow.md"),
             )
             .expect("deliver flow");
-            assert!(flow.contains("nor the agent enables auto-merge"));
-            assert!(flow.contains("gwt Issues only after a PASS verdict for its head is recorded"));
+            assert!(flow.contains("enable auto-merge at creation"));
+            assert!(!flow.contains("nor the agent enables auto-merge"));
+            assert!(!flow.contains("gwt Issues only after a PASS verdict for its head is recorded"));
             assert!(!flow.contains("arms the merge"));
         }
     }
@@ -1517,6 +1539,9 @@ mod tests {
         assert!(SKILL_BODY_JA.contains("canonical `verify.run` だけ"));
     }
 
+    const BOOTSTRAP_IDENTITY_FIRST: &str =
+        "`pane.name` \u{2192} `workspace.ensure` \u{2192} `cargo build -p gwt --bin gwtd`";
+
     /// Issue #4352 AC-1 / AC-3: the gwtd bootstrap order is defined once in
     /// the canonical source, names which operations need the checkout
     /// binary, and reaches both generated mirrors byte-identically.
@@ -1547,6 +1572,15 @@ mod tests {
         }
         assert!(SKILL_BODY_EN.contains("lease-free bootstrap step"));
         assert!(SKILL_BODY_JA.contains("lease \u{4e0d}\u{8981}\u{306e} bootstrap step"));
+        // Issue #7335 (#6252): the identity gate refuses the bootstrap build
+        // until `workspace.ensure` succeeds, so the documented order must put
+        // identity first and route it through the installed gwtd.
+        for body in [SKILL_BODY_EN, SKILL_BODY_JA, &render_contract()] {
+            assert!(
+                body.contains(BOOTSTRAP_IDENTITY_FIRST),
+                "bootstrap order must set identity before the build"
+            );
+        }
 
         let tmp = TempDir::new().unwrap();
         generate_coordination_guidance(tmp.path()).unwrap();

@@ -138,9 +138,10 @@ pub(super) fn hold_process_close_finalizer_worker_for_test() -> std_mpsc::Sender
         let _ = release_receiver.recv();
     }))
     .unwrap_or_else(|()| panic!("enqueue process close finalizer barrier"));
-    started_receiver
-        .recv_timeout(Duration::from_secs(5))
-        .expect("process close finalizer worker reached barrier");
+    gwt_core::test_support::recv_event(
+        &started_receiver,
+        "process close finalizer worker reached barrier",
+    );
     release_sender
 }
 
@@ -313,6 +314,9 @@ impl AppRuntime {
                     | OwnerCommand::Resize {
                         id, incarnation, ..
                     }
+                    | OwnerCommand::SwitchExecutionAccount {
+                        id, incarnation, ..
+                    }
                     | OwnerCommand::Close { id, incarnation }
                     | OwnerCommand::Stop { id, incarnation } => Some((id, incarnation)),
                     _ => None,
@@ -477,6 +481,7 @@ impl AppRuntime {
             super::RemoteRuntimeCommandKind::Input { .. } => "input",
             super::RemoteRuntimeCommandKind::Resize => "resize",
             super::RemoteRuntimeCommandKind::Stop => "stop",
+            super::RemoteRuntimeCommandKind::SwitchExecutionAccount => "switch_execution_account",
             super::RemoteRuntimeCommandKind::AttachmentInput(_) => {
                 unreachable!("attachment refusal returned above")
             }
@@ -1393,18 +1398,18 @@ mod submit_split_tests {
     #[test]
     fn same_operation_recovery_writes_only_submit_and_honors_a_late_ack() {
         use gwt::pm_registry::{self, PmDeliveryReceiptStatus};
-        use gwt_core::test_support::{env_lock, ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{env_lock, ScopedEnvOverride, ScopedGwtHome};
 
         let _env_lock = env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _gwt_home = ScopedGwtHome::set(home.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "target-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "target-session");
         let repo = home.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         let operation_id = "72fc3cd4-ad49-43e3-bf3d-d791357643a3";
-        let body = "protected body";
+        let body = "protected body\n\nsecond paragraph\n";
         let prompt = pm_registry::protected_pm_delivery_prompt(operation_id, body).unwrap();
         let receipt_path = pm_registry::pm_delivery_receipts_path_for_repo_path(&repo);
         pm_registry::prepare_pm_delivery_receipt(
@@ -1438,9 +1443,12 @@ mod submit_split_tests {
                 }
             } else {
                 body_writes.set(body_writes.get() + 1);
-                composer
-                    .borrow_mut()
-                    .push_str(std::str::from_utf8(bytes).unwrap());
+                let pasted = std::str::from_utf8(bytes)
+                    .unwrap()
+                    .strip_prefix("\x1b[200~")
+                    .and_then(|text| text.strip_suffix("\x1b[201~"))
+                    .expect("the complete multiline body is one bracketed paste");
+                composer.borrow_mut().push_str(pasted);
             }
             Ok(())
         };
@@ -1454,7 +1462,7 @@ mod submit_split_tests {
             )
         };
         let first =
-            drive_verified_pane_submit(&prompt, false, 2, &mut receive, |_| {}, verified).unwrap();
+            drive_verified_pane_submit(&prompt, true, 2, &mut receive, |_| {}, verified).unwrap();
         assert!(matches!(
             first,
             VerifiedPaneSubmitOutcome::Unverified { .. }

@@ -348,6 +348,9 @@ mod tests {
     #[test]
     fn a_run_token_is_unique_per_call() {
         let first = new_run_token();
+        // The token carries a millisecond timestamp, so real time has to pass
+        // between the calls. A late wake-up only moves the second call later.
+        // test-hygiene: allow-short-duration Real time the timestamp needs; a late wake-up cannot make the tokens equal.
         std::thread::sleep(std::time::Duration::from_millis(2));
         assert_ne!(first, new_run_token());
     }

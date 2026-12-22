@@ -84,6 +84,6 @@ test("Playwright embedded routes serve every app.js transitive root module impor
 });
 
 test("Playwright embedded route import graph follows relative web module imports", () => {
-  const imports = reachableRootModuleImports("close-project-confirm-modal.js");
+  const imports = reachableRootModuleImports("project-clone-modal.js");
   assert.ok(imports.includes("focus-trap.js"));
 });

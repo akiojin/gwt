@@ -11,12 +11,8 @@ use gwt_core::logging::{current_log_file, init, LogLevel, LoggingConfig};
 
 #[test]
 fn process_line_events_are_excluded_from_canonical_log_file() {
-    // This test validates the target filter layered on top of the explicit
-    // LoggingConfig default. Ignore launch-scoped RUST_LOG overrides so an
-    // unrelated target directive cannot suppress both control events. This
-    // integration binary contains only this test, so process-local removal is
-    // sufficient and keeps default-feature builds independent of test helpers.
-    std::env::remove_var("RUST_LOG");
+    // Exercise the explicit LoggingConfig default despite any launch directive.
+    let _rust_log = gwt_core::env::ScopedEnvOverride::unset("RUST_LOG");
     let dir = tempfile::tempdir().expect("tempdir");
     let config = LoggingConfig {
         log_dir: dir.path().to_path_buf(),
@@ -56,9 +52,17 @@ fn process_line_events_are_excluded_from_canonical_log_file() {
     drop(handles);
 
     let log_path = current_log_file(dir.path());
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // `drop(handles)` waits for the writer thread only for a bounded time,
+    // so the flushed content itself is the event: poll until it appears.
+    let started = Instant::now();
     let mut content = std::fs::read_to_string(&log_path).unwrap_or_default();
-    while !content.contains("summary should appear on disk") && Instant::now() < deadline {
+    while !content.contains("summary should appear on disk") {
+        assert!(
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the flushed log content decides the verdict.
+            started.elapsed() < gwt_core::deadline_budget::HANG_GUARD,
+            "expected summary start event in log file, got: {content}"
+        );
+        // test-hygiene: allow-short-duration Polling interval while the flushed log becomes visible; the content decides.
         std::thread::sleep(Duration::from_millis(20));
         content = std::fs::read_to_string(&log_path).unwrap_or_default();
     }

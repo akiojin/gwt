@@ -21,6 +21,13 @@ import { createUiStateStore } from "../ui-state-store.js";
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(resolve(here, "../index.html"), "utf8");
 
+// SPEC #5016 AC-HS1: the derived operator summary lives in the page metadata.
+// A Home (non-project) instance needs no real document to derive it.
+const operatorSummary = (createProjectPageMetadata, scheduleFrame = run => { run(); return () => {}; }) =>
+  createProjectPageMetadata({ project: false, scheduleFrame, send() {},
+    document: { title: "", addEventListener() {}, querySelector: () => null },
+    window: { addEventListener() {}, navigator: {} } });
+
 test("Issues strip batches the latest status while model reads and other subscribers stay synchronous", async () => {
   const { subscribeIssueMonitorStatus } = await importOperatorShell();
   const fixture = await mountFixture();
@@ -30,7 +37,13 @@ test("Issues strip batches the latest status while model reads and other subscri
   });
   let unsubscribe = () => {};
   try {
-    unsubscribe = subscribeIssueMonitorStatus(fixture.document, model);
+    // SPEC #5016 AC-HS1: the strip reads the derived operator summary fed by the model.
+    const { createProjectPageMetadata } = await import("../project-page-metadata.js");
+    const operator = operatorSummary(createProjectPageMetadata,
+      callback => { frames.add(callback); return () => frames.delete(callback); });
+    const bridge = model.subscribe(state => state, state => operator.applyMonitor(state));
+    const strip = subscribeIssueMonitorStatus(fixture.document, operator.summary);
+    unsubscribe = () => { strip(); bridge(); };
     const cell = fixture.document.getElementById("op-strip-issue-monitor");
     const value = fixture.document.getElementById("op-strip-issue-monitor-value");
     assert.equal(value.textContent, "Off", "initial status renders immediately");
@@ -52,7 +65,7 @@ test("Issues strip batches the latest status while model reads and other subscri
     assert.equal(frames.size, 1);
     const flush = () => { const callbacks = [...frames]; frames.clear(); callbacks.forEach(callback => callback()); };
     flush();
-    assert.equal(value.textContent, "Run Q49 A1/1");
+    assert.equal(value.textContent, "Running · 49 queued · 1 of 1 active");
     assert.equal(renders, 1);
     model.update(state => ({ ...state, unrelated: true }));
     flush();
@@ -69,7 +82,7 @@ test("Issues strip batches the latest status while model reads and other subscri
     }
     model.update(state => ({ ...state, status: { ...state.status, quota_hold: { provider: "codex", reset_at: "tomorrow" } } }));
     flush();
-    assert.equal(value.textContent, "Hold Q49 A1/1");
+    assert.equal(value.textContent, "On hold · 49 queued · 1 of 1 active");
     assert.match(cell.title, /Provider codex.*Reset tomorrow/);
     model.update(state => ({ ...state, status: { enabled: true, state: "error", last_error: "scan failed" } }));
     flush();
@@ -78,11 +91,11 @@ test("Issues strip batches the latest status while model reads and other subscri
     model.update(state => ({ ...state, status: { enabled: true, state: "idle" },
       counts: { queue: 0, active: 0, maxActive: 1 } }));
     flush();
-    assert.equal(value.textContent, "Idle Q0 A0/1");
+    assert.equal(value.textContent, "Idle · 0 queued · 0 of 1 active");
     assert.equal(cell.classList.contains("op-status-strip__cell--alert"), false);
     model.update(state => ({ ...state, status: { ...state.status, state: "scan_waiting" } }));
     flush();
-    assert.equal(value.textContent, "Idle Q0 A0/1");
+    assert.equal(value.textContent, "Idle · 0 queued · 0 of 1 active");
     assert.equal(cell.dataset.state, "scan_waiting", "equal labels must not hide a changed semantic state");
     const commands = [];
     fixture.document.addEventListener("op:command", event => commands.push(event.detail.id));
@@ -92,7 +105,7 @@ test("Issues strip batches the latest status while model reads and other subscri
     assert.equal(frames.size, 1);
     unsubscribe();
     assert.equal(frames.size, 0);
-    assert.equal(value.textContent, "Idle Q0 A0/1");
+    assert.equal(value.textContent, "Idle · 0 queued · 0 of 1 active");
   } finally { unsubscribe(); model.dispose(); fixture.dispose(); }
 });
 
@@ -163,7 +176,7 @@ test("FR-039 (安心): applyTelemetryCounts が waiting を WAITING cell に反�
   assert.ok(value, "expected #op-strip-waiting value in the strip");
   assert.ok(cell, "expected .op-status-strip__cell--waiting cell in the strip");
   // SPEC #5016 AC-HS1: the cell shows the server BLOCK count under the same pulse contract.
-  assert.equal(cell.querySelector(".op-status-strip__label").textContent, "BLOCK");
+  assert.equal(cell.querySelector(".op-status-strip__label").textContent, "Blocked");
   assert.equal(value.getAttribute("aria-label"), "Agents that need you, including stopped and errored agents");
 
   applyTelemetryCounts(document, { waiting: 2 });
@@ -192,7 +205,8 @@ test("Issues status strip cell stays visible and requests the canonical Issue en
     assert.ok(cell, "expected Issues status cell in the strip");
     assert.ok(value, "expected Issues status value in the strip");
     assert.equal(cell.getAttribute("aria-label"), "Open Issues: Off");
-    assert.match(cell.getAttribute("title"), /^Open Issues.*Issues: Off/);
+    assert.match(cell.getAttribute("title"), /^Open Issues.*Auto-run: Off/);
+    assert.match(cell.getAttribute("title"), /starts agents on queued Issues automatically/, "Issue #8516: title says what Auto-run is");
 
     const commands = [];
     document.addEventListener("op:command", (event) => {
@@ -207,10 +221,11 @@ test("Issues status strip cell stays visible and requests the canonical Issue en
       max_active_agents: 2,
     });
 
-    assert.equal(value.textContent, "Run Q3 A1/2");
+    assert.equal(value.textContent, "Running · 3 queued · 1 of 2 active");
     assert.equal(cell.dataset.state, "launching");
-    assert.equal(cell.getAttribute("aria-label"), "Open Issues: Run Q3 A1/2");
-    assert.match(cell.getAttribute("title"), /^Open Issues.*Run Q3 A1\/2/);
+    assert.equal(cell.getAttribute("aria-label"), "Open Issues: Running · 3 queued · 1 of 2 active");
+    assert.match(cell.getAttribute("title"), /^Open Issues.*Running · 3 queued · 1 of 2 active.*starts agents on queued Issues automatically/,
+      "Issue #8516: the full value stays in title when the strip ellipsizes it");
     assert.equal(cell.classList.contains("op-status-strip__cell--alert"), false);
 
     renderIssueMonitorStatus(document, {
@@ -222,7 +237,7 @@ test("Issues status strip cell stays visible and requests the canonical Issue en
       last_error: "issue #3165: failed",
     });
 
-    assert.equal(value.textContent, "Error Q3 A0/2");
+    assert.equal(value.textContent, "Error · 3 queued · 0 of 2 active");
     assert.equal(cell.dataset.state, "error");
     assert.equal(cell.classList.contains("op-status-strip__cell--alert"), true);
     assert.match(cell.getAttribute("title") ?? "", /issue #3165: failed/);
@@ -264,10 +279,10 @@ test("Issues status strip distinguishes and clears a quota hold", async () => {
     max_active_agents: 2,
   });
 
-  assert.equal(value.textContent, "Idle Q3 A0/2");
+  assert.equal(value.textContent, "Idle · 3 queued · 0 of 2 active");
   assert.equal(cell.dataset.state, "idle");
   assert.doesNotMatch(cell.getAttribute("title") ?? "", /Provider|Reset/);
-  assert.equal(quotaHoldValue, "Hold Q3 A0/2");
+  assert.equal(quotaHoldValue, "On hold · 3 queued · 0 of 2 active");
   assert.doesNotMatch(quotaHoldValue, /Idle/i);
   assert.equal(quotaHoldState, "quota_hold");
   assert.match(quotaHoldTitle, /Provider codex/);
@@ -294,7 +309,7 @@ test("Issues status strip preserves higher-priority states around quota-hold met
     quota_hold: quotaHold,
   });
 
-  assert.equal(value.textContent, "Error Q3 A0/2");
+  assert.equal(value.textContent, "Error · 3 queued · 0 of 2 active");
   assert.equal(cell.dataset.state, "error");
   assert.equal(cell.classList.contains("op-status-strip__cell--alert"), true);
   assert.match(cell.getAttribute("title") ?? "", /issue #3785: failed/);
@@ -324,7 +339,7 @@ test("Issues status strip preserves higher-priority states around quota-hold met
       quota_hold: quotaHold,
     });
 
-    assert.equal(value.textContent, "Hold Q3 A1/2");
+    assert.equal(value.textContent, "On hold · 3 queued · 1 of 2 active");
     assert.equal(cell.dataset.state, "quota_hold");
     assert.match(cell.getAttribute("title") ?? "", /Provider codex/);
     assert.match(cell.getAttribute("title") ?? "", /Reset 2026-09-04T09:30:00Z/);
@@ -339,7 +354,7 @@ test("Issues status strip preserves higher-priority states around quota-hold met
     quota_hold: {},
   });
 
-  assert.equal(value.textContent, "Run Q3 A1/2");
+  assert.equal(value.textContent, "Running · 3 queued · 1 of 2 active");
   assert.equal(cell.dataset.state, "active");
   assert.doesNotMatch(cell.getAttribute("title") ?? "", /Provider|Reset|undefined/);
 });

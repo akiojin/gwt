@@ -18,6 +18,7 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
+    ffi::OsStr,
     io::Read,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
@@ -656,9 +657,179 @@ pub fn validate_pm_settings(operation: &str, params: &Value) -> Result<(), ApiEr
                 }
             }
         }
+        "repository.branch_protection.update" => {
+            if !matches!(params["branch"].as_str(), Some("develop" | "main"))
+                || fields.len() < 2
+                || fields.iter().any(|(key, value)| {
+                    key != "branch"
+                        && (!BRANCH_PROTECTION_TOGGLES.contains(&key.as_str())
+                            || !value.is_boolean())
+                })
+            {
+                return Err(invalid());
+            }
+        }
         _ => return Err(invalid()),
     }
     Ok(())
+}
+
+/// Issue #7311: the typed protection fields a PM may change. `strict` lives in
+/// `required_status_checks`; the rest are top-level PUT booleans.
+const BRANCH_PROTECTION_TOGGLES: &[&str] = &[
+    "allow_force_pushes",
+    "required_conversation_resolution",
+    "enforce_admins",
+    "strict",
+];
+
+/// `{enabled: bool}` protection flags carried through the full-replacement PUT.
+const BRANCH_PROTECTION_FLAGS: &[&str] = &[
+    "enforce_admins",
+    "required_linear_history",
+    "allow_force_pushes",
+    "allow_deletions",
+    "block_creations",
+    "required_conversation_resolution",
+    "lock_branch",
+    "allow_fork_syncing",
+];
+
+/// Inverse of [`branch_protection_put_body`], used to prove a recorded
+/// snapshot is already in canonical PUT form.
+fn put_body_as_protection(body: &Value) -> Value {
+    let actors = |value: &Value| {
+        if !value.is_object() {
+            return value.clone();
+        }
+        let wrap = |key: &str, field: &str| {
+            value[key].as_array().map_or(Value::Null, |names| {
+                names.iter().map(|name| json!({ field: name })).collect()
+            })
+        };
+        json!({"users":wrap("users","login"),"teams":wrap("teams","slug"),"apps":wrap("apps","slug")})
+    };
+    let mut protection = serde_json::Map::new();
+    for key in BRANCH_PROTECTION_FLAGS {
+        protection.insert((*key).into(), json!({"enabled": body[*key]}));
+    }
+    protection.insert(
+        "required_status_checks".into(),
+        body["required_status_checks"].clone(),
+    );
+    protection.insert("restrictions".into(), actors(&body["restrictions"]));
+    let mut reviews = body["required_pull_request_reviews"].clone();
+    if let Some(fields) = reviews.as_object_mut() {
+        for key in ["dismissal_restrictions", "bypass_pull_request_allowances"] {
+            if let Some(restriction) = fields.get(key).map(actors) {
+                fields.insert(key.into(), restriction);
+            }
+        }
+    }
+    protection.insert("required_pull_request_reviews".into(), reviews);
+    Value::Object(protection)
+}
+
+/// Project a `GET .../branches/{branch}/protection` body into the exact
+/// `PUT` body shape, so a full replacement keeps every unrequested field.
+/// Fails closed on any field that cannot be carried faithfully.
+fn branch_protection_put_body(value: &Value) -> Option<Value> {
+    let names = |value: Option<&Value>, key: &str| -> Option<Value> {
+        let mut names = match value {
+            None | Some(Value::Null) => Vec::new(),
+            Some(list) => list
+                .as_array()?
+                .iter()
+                .map(|item| item[key].as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()?,
+        };
+        names.sort();
+        Some(json!(names))
+    };
+    let actors = |value: &Value| -> Option<Value> {
+        value.as_object()?;
+        Some(json!({
+            "users": names(value.get("users"), "login")?,
+            "teams": names(value.get("teams"), "slug")?,
+            "apps": names(value.get("apps"), "slug")?,
+        }))
+    };
+    let mut body = serde_json::Map::new();
+    body.insert(
+        "required_status_checks".into(),
+        match value.get("required_status_checks") {
+            None | Some(Value::Null) => Value::Null,
+            Some(checks) => {
+                let mut list = checks["checks"]
+                    .as_array()?
+                    .iter()
+                    .map(|check| {
+                        let context = check["context"].as_str().filter(|c| !c.is_empty())?;
+                        let app_id = match &check["app_id"] {
+                            Value::Null => -1,
+                            id => id.as_i64().filter(|id| *id >= -1)?,
+                        };
+                        Some((context.to_owned(), app_id))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                list.sort();
+                json!({
+                    "strict": checks["strict"].as_bool()?,
+                    "checks": list
+                        .into_iter()
+                        .map(|(context, app_id)| json!({"context":context,"app_id":app_id}))
+                        .collect::<Vec<_>>(),
+                })
+            }
+        },
+    );
+    body.insert(
+        "required_pull_request_reviews".into(),
+        match value.get("required_pull_request_reviews") {
+            None | Some(Value::Null) => Value::Null,
+            Some(reviews) => {
+                let mut out = serde_json::Map::new();
+                for key in [
+                    "dismiss_stale_reviews",
+                    "require_code_owner_reviews",
+                    "require_last_push_approval",
+                ] {
+                    out.insert(
+                        key.into(),
+                        Value::Bool(match reviews.get(key) {
+                            None => false,
+                            Some(flag) => flag.as_bool()?,
+                        }),
+                    );
+                }
+                out.insert(
+                    "required_approving_review_count".into(),
+                    json!(reviews["required_approving_review_count"].as_u64()?),
+                );
+                for key in ["dismissal_restrictions", "bypass_pull_request_allowances"] {
+                    if let Some(restriction) = reviews.get(key) {
+                        out.insert(key.into(), actors(restriction)?);
+                    }
+                }
+                Value::Object(out)
+            }
+        },
+    );
+    body.insert(
+        "restrictions".into(),
+        match value.get("restrictions") {
+            None | Some(Value::Null) => Value::Null,
+            Some(restrictions) => actors(restrictions)?,
+        },
+    );
+    for key in BRANCH_PROTECTION_FLAGS {
+        let enabled = match value.get(*key) {
+            None => false,
+            Some(flag) => flag["enabled"].as_bool()?,
+        };
+        body.insert((*key).into(), Value::Bool(enabled));
+    }
+    Some(Value::Object(body))
 }
 
 fn valid_topics(value: &Value) -> bool {
@@ -725,7 +896,7 @@ impl HttpIssueClient<ReqwestTransport> {
     pub fn from_runtime_environment(owner: &str, repo: &str) -> Result<Self, ApiError> {
         if Self::OWNER_ENV_KEYS
             .iter()
-            .all(|key| std::env::var(key).is_err())
+            .all(|key| gwt_core::env::var(key).is_err())
         {
             return Self::from_gh_auth(owner, repo);
         }
@@ -739,7 +910,7 @@ impl HttpIssueClient<ReqwestTransport> {
     /// Construct an [`HttpIssueClient`] using `gh auth token` for credentials
     /// and the default [`ReqwestTransport`].
     pub fn from_gh_auth(owner: &str, repo: &str) -> Result<Self, ApiError> {
-        let token = resolve_gh_token()?;
+        let token = resolve_gh_token(OsStr::new("gh"))?;
         let transport = ReqwestTransport::new().map_err(|e| ApiError::Network(e.to_string()))?;
         Ok(Self::with_transport(transport, token, owner, repo).with_global_budget())
     }
@@ -750,7 +921,7 @@ impl HttpIssueClient<ReqwestTransport> {
         deadline: &ResolutionDeadline,
     ) -> Result<Self, ApiError> {
         deadline.remaining("owner client construction")?;
-        let token = resolve_gh_token_with_deadline(deadline)?;
+        let token = resolve_gh_token_with_deadline(OsStr::new("gh"), deadline)?;
         let transport =
             ReqwestTransport::new().map_err(|error| ApiError::Network(error.to_string()))?;
         deadline.remaining("owner client construction")?;
@@ -763,7 +934,7 @@ impl HttpIssueClient<ReqwestTransport> {
         deadline: &ResolutionDeadline,
     ) -> Result<Self, ApiError> {
         deadline.remaining("owner client construction")?;
-        let values = Self::OWNER_ENV_KEYS.map(std::env::var);
+        let values = Self::OWNER_ENV_KEYS.map(gwt_core::env::var);
         if values.iter().all(Result::is_err) {
             return Self::from_gh_auth_with_deadline(owner, repo, deadline);
         }
@@ -1665,6 +1836,10 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             ),
             "repository.settings.set" if params.get("topics").is_some() => format!("{root}/topics"),
             "repository.settings.set" => root,
+            "repository.branch_protection.update" => format!(
+                "{root}/branches/{}/protection",
+                params["branch"].as_str().expect("validated branch")
+            ),
             _ => unreachable!("validated operation"),
         };
         let body = self.workflow_get(
@@ -1684,6 +1859,9 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         before: &Value,
     ) -> Result<Value, ApiError> {
         validate_pm_settings(operation, params)?;
+        if operation == "repository.branch_protection.update" {
+            return self.branch_protection_mutate(params, before);
+        }
         let invalid = || {
             pm_settings_error(operation, "settings identity or requested change was not confirmed; inspect remote state before retrying")
         };
@@ -1817,6 +1995,12 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         };
         let repository = format!("{}/{}", self.owner, self.repo);
         let mut projected = match operation {
+            "repository.branch_protection.update" => {
+                let mut projected = branch_protection_put_body(value).ok_or_else(invalid)?;
+                projected["repository"] = repository.into();
+                projected["branch"] = params["branch"].clone();
+                return Ok(projected);
+            }
             "pr.reopen" | "pr.review.submit" => {
                 let repo = value
                     .pointer("/base/repo/full_name")
@@ -1907,6 +2091,101 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             }
         }
         Ok(projected)
+    }
+
+    /// Issue #7311: rewrite only the requested protection fields through the
+    /// full-replacement PUT, then confirm every field of the response.
+    fn branch_protection_mutate(&self, params: &Value, before: &Value) -> Result<Value, ApiError> {
+        let operation = "repository.branch_protection.update";
+        let unconfirmed = || {
+            pm_settings_error(operation, "branch protection identity or requested change was not confirmed; inspect remote state before retrying")
+        };
+        let branch = params["branch"].as_str().expect("validated branch");
+        let mut desired = before.as_object().cloned().ok_or_else(unconfirmed)?;
+        if desired
+            .remove("repository")
+            .as_ref()
+            .and_then(Value::as_str)
+            != Some(format!("{}/{}", self.owner, self.repo).as_str())
+            || desired.remove("branch").as_ref().and_then(Value::as_str) != Some(branch)
+        {
+            return Err(unconfirmed());
+        }
+        let mut desired = Value::Object(desired);
+        // The authorized snapshot must already be a faithful PUT body.
+        if branch_protection_put_body(&put_body_as_protection(&desired)).as_ref() != Some(&desired)
+        {
+            return Err(unconfirmed());
+        }
+        for (key, value) in params.as_object().expect("validated params") {
+            match key.as_str() {
+                "branch" => {}
+                "strict" => {
+                    let checks = desired["required_status_checks"]
+                        .as_object_mut()
+                        .ok_or_else(|| {
+                            pm_settings_error(
+                                operation,
+                                "strict requires existing required status checks; add a context with repository.required_checks.update first",
+                            )
+                        })?;
+                    checks.insert("strict".into(), value.clone());
+                }
+                _ => desired[key] = value.clone(),
+            }
+        }
+        let path = format!(
+            "/repos/{}/{}/branches/{branch}/protection",
+            self.owner, self.repo
+        );
+        let response = self.rest_put(&path, desired.clone())?;
+        let value: Value = serde_json::from_str(&response.body).map_err(|_| unconfirmed())?;
+        let actual = branch_protection_put_body(&value).ok_or_else(unconfirmed)?;
+        if actual != desired {
+            return Err(unconfirmed());
+        }
+        let mut after = actual;
+        after["repository"] = format!("{}/{}", self.owner, self.repo).into();
+        after["branch"] = branch.into();
+        Ok(after)
+    }
+
+    fn resolve_duplicate_issue_id(&self, number: IssueNumber) -> Result<u64, ApiError> {
+        let operation = "resolve duplicate issue ID";
+        self.admit(&REST_BUDGET_ARGS)?;
+        self.settle(
+            &REST_BUDGET_ARGS,
+            (|| {
+                let response = self
+                    .transport
+                    .execute(HttpRequest {
+                        method: HttpMethod::Get,
+                        url: format!(
+                            "{}/repos/{}/{}/issues/{}",
+                            self.rest_base, self.owner, self.repo, number.0
+                        ),
+                        headers: self.auth_headers(),
+                        body: None,
+                    })
+                    .map_err(|error| ApiError::Network(error.to_string()))?;
+                if response.status == 404 {
+                    return Err(ApiError::NotFound(number));
+                }
+                check_status(&response)?;
+                let issue = parse_owner_json(&response.body, operation)?;
+                if !issue["pull_request"].is_null() {
+                    return Err(ApiError::PullRequestInsteadOfIssue(number));
+                }
+                let id = required_u64(&issue, "id", operation)?;
+                if id == 0 || issue["number"].as_u64() != Some(number.0) {
+                    return Err(ApiError::Parse {
+                        operation: operation.into(),
+                        message: format!("invalid identity for duplicate target {number}"),
+                    });
+                }
+                Ok(id)
+            })(),
+        )
     }
 
     fn rest_put(&self, path: &str, body: Value) -> Result<HttpResponse, ApiError> {
@@ -2453,12 +2732,12 @@ fn validate_loopback_endpoint(endpoint: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn resolve_gh_token() -> Result<String, ApiError> {
+fn resolve_gh_token(program: &OsStr) -> Result<String, ApiError> {
     let hub = gwt_core::process_console::global();
     let output = gwt_core::process_console::spawn_logged_blocking(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
-        "gh",
+        program,
         &["auth", "token"],
         gwt_core::process_console::SpawnOptions::new("gh auth token").forward_output(false),
     )
@@ -2483,13 +2762,16 @@ fn noninteractive_token(
         .ok_or(ApiError::Unauthorized)
 }
 
-fn resolve_gh_token_with_deadline(deadline: &ResolutionDeadline) -> Result<String, ApiError> {
+fn resolve_gh_token_with_deadline(
+    program: &OsStr,
+    deadline: &ResolutionDeadline,
+) -> Result<String, ApiError> {
     deadline.remaining("gh auth token")?;
     let hub = gwt_core::process_console::global();
     let output = gwt_core::process_console::spawn_logged_blocking_with_deadline(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
-        "gh",
+        program,
         &["auth", "token"],
         gwt_core::process_console::SpawnOptions::new("gh auth token").forward_output(false),
         deadline.expires_at(),
@@ -2543,10 +2825,8 @@ mod transport_tests {
         );
     }
 
-    #[cfg(unix)]
-    use std::{ffi::OsString, sync::Mutex};
     use std::{
-        io::Write,
+        io::Read,
         net::TcpListener,
         sync::Arc,
         thread,
@@ -2560,9 +2840,6 @@ mod transport_tests {
     #[cfg(unix)]
     use super::{resolve_gh_token, resolve_gh_token_with_deadline};
     use crate::client::{IssueClient, IssueNumber, OwnerMutationError};
-
-    #[cfg(unix)]
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     struct ResponseLossTransport;
 
@@ -2596,62 +2873,50 @@ mod transport_tests {
         assert!(matches!(error, OwnerMutationError::RemoteOutcomeUnknown(_)));
     }
 
-    fn delayed_loopback_request(delay: Duration) -> (HttpRequest, thread::JoinHandle<()>) {
+    /// A loopback endpoint that accepts the request and never answers it. The
+    /// server thread ends when the client hangs up, so no response can race
+    /// the client's deadline and the test never waits out a fixed delay.
+    fn unanswered_loopback_request() -> (HttpRequest, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("loopback listener");
         let address = listener.local_addr().expect("loopback address");
         let server = thread::spawn(move || {
             listener
                 .set_nonblocking(true)
                 .expect("nonblocking loopback listener");
-            let accept_deadline = Instant::now() + Duration::from_secs(2);
+            // test-hygiene: allow-wall-clock-deadline HANG_GUARD only bounds a client that never connects; the accepted connection decides the verdict.
+            let accept_deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
             let mut stream = loop {
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
                     Err(error)
                         if error.kind() == std::io::ErrorKind::WouldBlock
+                            // test-hygiene: allow-wall-clock-deadline Reads the hang guard declared above.
                             && Instant::now() < accept_deadline =>
                     {
+                        // test-hygiene: allow-short-duration polling interval inside the accept deadline loop; no assertion reads it
                         thread::sleep(Duration::from_millis(5));
                     }
                     Err(error) => panic!("loopback request failed: {error}"),
                 }
             };
-            thread::sleep(delay);
-            let _ = stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            // BSD-derived hosts hand the listener's nonblocking mode to the
+            // accepted socket; the hangup below is observed with blocking reads.
+            stream
+                .set_nonblocking(false)
+                .expect("blocking loopback stream");
+            stream
+                .set_read_timeout(Some(gwt_core::deadline_budget::HANG_GUARD))
+                .expect("loopback hang guard");
+            let mut request = [0_u8; 1024];
+            while matches!(stream.read(&mut request), Ok(read) if read > 0) {}
         });
         let request = HttpRequest {
             method: HttpMethod::Get,
-            url: format!("http://{address}/delayed"),
+            url: format!("http://{address}/unanswered"),
             headers: Vec::new(),
             body: None,
         };
         (request, server)
-    }
-
-    #[cfg(unix)]
-    struct ScopedEnvVar {
-        name: &'static str,
-        previous: Option<OsString>,
-    }
-
-    #[cfg(unix)]
-    impl ScopedEnvVar {
-        fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let previous = std::env::var_os(name);
-            std::env::set_var(name, value);
-            Self { name, previous }
-        }
-    }
-
-    #[cfg(unix)]
-    impl Drop for ScopedEnvVar {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => std::env::set_var(self.name, value),
-                None => std::env::remove_var(self.name),
-            }
-        }
     }
 
     #[test]
@@ -2712,7 +2977,7 @@ mod transport_tests {
 
     #[test]
     fn reqwest_execute_stops_delayed_loopback_response_at_scoped_deadline() {
-        let (request, server) = delayed_loopback_request(Duration::from_secs(1));
+        let (request, server) = unanswered_loopback_request();
         let transport = ReqwestTransport::new().expect("transport");
         let started = Instant::now();
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
@@ -2721,13 +2986,14 @@ mod transport_tests {
 
         let result = transport.execute(request);
         let elapsed = started.elapsed();
-        server.join().expect("delayed loopback server");
-        let error = result.expect_err("scoped deadline must stop a delayed response");
+        server.join().expect("unanswered loopback server");
+        let error = result.expect_err("scoped deadline must stop an unanswered request");
 
         assert!(matches!(error, HttpError::Timeout(_)), "{error:?}");
         assert!(
-            elapsed < Duration::from_millis(750),
-            "delayed response outlived the scoped deadline: {elapsed:?}"
+            // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a request that ignores the scoped 200ms deadline also times out, but only at reqwest's 30s default; both report Timeout and no event exposes which fired.
+            elapsed < Duration::from_secs(15),
+            "request outlived the scoped deadline: {elapsed:?}"
         );
     }
 
@@ -2753,9 +3019,9 @@ mod transport_tests {
 
     #[test]
     fn reqwest_execute_with_deadline_uses_earlier_scoped_deadline() {
-        let (request, server) = delayed_loopback_request(Duration::from_secs(1));
+        let (request, server) = unanswered_loopback_request();
         let transport = ReqwestTransport::new().expect("transport");
-        let explicit = ResolutionDeadline::new(Duration::from_secs(1), Duration::from_secs(2));
+        let explicit = ResolutionDeadline::new(Duration::from_secs(1), Duration::from_secs(60));
         let started = Instant::now();
         let _ambient = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
             started + Duration::from_millis(200),
@@ -2763,13 +3029,14 @@ mod transport_tests {
 
         let error = transport
             .execute_with_deadline(request, &explicit)
-            .expect_err("earlier scoped deadline must stop a delayed response");
+            .expect_err("earlier scoped deadline must stop an unanswered request");
         let elapsed = started.elapsed();
-        server.join().expect("delayed loopback server");
+        server.join().expect("unanswered loopback server");
 
         assert!(matches!(error, HttpError::Timeout(_)), "{error:?}");
         assert!(
-            elapsed < Duration::from_millis(750),
+            // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a request that follows the explicit 60s deadline instead of the earlier scoped 200ms one also reports Timeout; no event exposes which fired.
+            elapsed < Duration::from_secs(15),
             "explicit deadline outlived the earlier scoped deadline: {elapsed:?}"
         );
     }
@@ -2777,7 +3044,8 @@ mod transport_tests {
     #[test]
     fn corpus_generation_rejects_an_expired_absolute_deadline() {
         let deadline = ResolutionDeadline::at(
-            std::time::Instant::now() - Duration::from_millis(1),
+            // test-hygiene: allow-wall-clock-deadline An already-expired instant exercises the real expiry comparison; nothing waits on it.
+            std::time::Instant::now() - Duration::from_secs(1),
             Duration::from_secs(1),
         );
 
@@ -2789,29 +3057,57 @@ mod transport_tests {
 
     #[cfg(unix)]
     #[test]
+    fn stalled_gh_auth_is_terminated_at_the_absolute_deadline() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().expect("fake gh directory");
+        let executable = directory.path().join("gh");
+        std::fs::write(
+            &executable,
+            "#!/bin/sh\n/bin/sleep 60\nprintf 'late-token\\n'\n",
+        )
+        .expect("fake gh script");
+        let mut permissions = std::fs::metadata(&executable)
+            .expect("fake gh metadata")
+            .permissions();
+        permissions.set_mode(0o700);
+        std::fs::set_permissions(&executable, permissions).expect("fake gh permissions");
+
+        let started = Instant::now();
+        let deadline =
+            ResolutionDeadline::new(Duration::from_millis(100), Duration::from_millis(150));
+        let result = resolve_gh_token_with_deadline(executable.as_os_str(), &deadline);
+
+        let error = match result {
+            Err(error) => error,
+            Ok(_) => panic!("stalled auth must fail"),
+        };
+        assert!(matches!(error, super::ApiError::Timeout { .. }));
+        // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a wait that reports Timeout only after the stalled child's own 60s exit cannot return before 30s; no event exposes which happened.
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn gh_auth_token_stdout_is_capture_only_for_both_paths() {
         use std::os::unix::fs::PermissionsExt;
 
-        let _env_lock = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let fake_bin = tempfile::tempdir().expect("fake bin");
         let fake_gh = fake_bin.path().join("gh");
-        std::fs::write(&fake_gh, "#!/bin/sh\nprintf '%s\\n' \"$GWT_TEST_SECRET\"\n")
+        let secret = "unstructured-secret-value-without-known-prefix-92731";
+        std::fs::write(&fake_gh, format!("#!/bin/sh\nprintf '%s\\n' '{secret}'\n"))
             .expect("write fake gh");
         std::fs::set_permissions(&fake_gh, std::fs::Permissions::from_mode(0o755))
             .expect("make fake gh executable");
-        let secret = "unstructured-secret-value-without-known-prefix-92731";
-        let _path = ScopedEnvVar::set("PATH", fake_bin.path());
-        let _secret = ScopedEnvVar::set("GWT_TEST_SECRET", secret);
+        let program = fake_gh.as_os_str();
         let installed_hub = gwt_core::process_console::ProcessConsoleHub::new();
         let _ = gwt_core::process_console::set_global(installed_hub);
         let hub = gwt_core::process_console::global();
 
-        assert_eq!(resolve_gh_token().expect("normal token"), secret);
+        assert_eq!(resolve_gh_token(program).expect("normal token"), secret);
         let deadline = ResolutionDeadline::new(Duration::from_millis(100), Duration::from_secs(1));
         assert_eq!(
-            resolve_gh_token_with_deadline(&deadline).expect("deadline token"),
+            resolve_gh_token_with_deadline(program, &deadline).expect("deadline token"),
             secret
         );
 
@@ -2823,11 +3119,17 @@ mod transport_tests {
     }
 }
 
-/// A theme is an Issue that has sub-issues; any other node yields `None`.
+/// A theme is an Issue that has sub-issues or carries the theme label; any
+/// other node yields `None`.
 fn parse_theme_issue(node: &Value, repository: &str) -> Option<ThemeIssue> {
     let text = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_string();
     let total = node["subIssuesSummary"]["total"].as_u64().unwrap_or(0);
-    if total == 0 {
+    let recorded = node["labels"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|label| label["name"].as_str() == Some(super::THEME_LABEL));
+    if total == 0 && !recorded {
         return None;
     }
     let sub_issues = node["subIssues"]["nodes"]
@@ -3102,7 +3404,7 @@ fn parse_owner_issue(
         );
     }
     labels.sort();
-    let kind = if labels.iter().any(|label| label == "gwt-spec") {
+    let kind = if crate::body::is_spec_body(&body) {
         RepositoryIssueKind::Spec
     } else {
         RepositoryIssueKind::Plain
@@ -3373,6 +3675,7 @@ query($owner:String!,$repo:String!,$after:String){
     issues(states:OPEN, first:100, after:$after, orderBy:{field:UPDATED_AT,direction:DESC}){
       nodes{
         number title body url
+        labels(first:20){ nodes{ name } }
         subIssuesSummary{ total completed }
         subIssues(first:100){ nodes{ number title state url repository{ nameWithOwner } } }
       }
@@ -3383,11 +3686,11 @@ query($owner:String!,$repo:String!,$after:String){
 "#;
 
 const LIST_SPEC_ISSUES_QUERY: &str = r#"
-query($owner:String!,$repo:String!,$after:String){
+query($owner:String!,$repo:String!,$after:String,$states:[IssueState!]){
   rateLimit{cost remaining resetAt nodeCount}
   repository(owner:$owner, name:$repo){
-    issues(labels:["gwt-spec"], first:100, after:$after, orderBy:{field:UPDATED_AT,direction:DESC}){
-      nodes{ number title state updatedAt labels(first:20){nodes{name}} }
+    issues(states:$states, first:100, after:$after, orderBy:{field:UPDATED_AT,direction:DESC}){
+      nodes{ number title body state updatedAt labels(first:20){nodes{name}} }
       pageInfo{ hasNextPage endCursor }
     }
   }
@@ -3837,6 +4140,9 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         if state == IssueState::Closed {
             if let Some(reason) = reason {
                 payload["state_reason"] = json!(reason.as_str());
+                if let IssueCloseReason::Duplicate(target) = reason {
+                    payload["duplicate_issue_id"] = json!(self.resolve_duplicate_issue_id(target)?);
+                }
             }
         }
         let resp = self.rest_patch(&path, payload)?;
@@ -3868,26 +4174,27 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
     }
 
     fn list_spec_issues(&self, filter: &SpecListFilter) -> Result<Vec<SpecSummary>, ApiError> {
-        let value = self.graphql(
-            LIST_SPEC_ISSUES_QUERY,
-            json!({
-                "owner": self.owner,
-                "repo": self.repo,
-                "after": serde_json::Value::Null,
-            }),
-        )?;
-        let nodes = value
-            .get("data")
-            .and_then(|d| d.get("repository"))
-            .and_then(|r| r.get("issues"))
-            .and_then(|i| i.get("nodes"))
-            .and_then(|n| n.as_array())
-            .cloned()
-            .unwrap_or_default();
-
-        let mut out: Vec<SpecSummary> = nodes
-            .into_iter()
-            .filter_map(|v| {
+        let mut after: Option<String> = None;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        let states = filter.state.map(|state| match state {
+            IssueState::Open => ["OPEN"],
+            IssueState::Closed => ["CLOSED"],
+        });
+        loop {
+            let value = self.graphql(
+                LIST_SPEC_ISSUES_QUERY,
+                json!({"owner":self.owner,"repo":self.repo,"after":after,"states":states}),
+            )?;
+            let (nodes, more, next) = page_connection(
+                &value,
+                &["data", "repository", "issues"],
+                "list_spec_issues",
+            )?;
+            out.extend(nodes.iter().filter_map(|v| {
+                if !crate::body::is_spec_body(v.get("body")?.as_str()?) {
+                    return None;
+                }
                 let number = v.get("number").and_then(serde_json::Value::as_u64)?;
                 let title = v
                     .get("title")
@@ -3923,16 +4230,18 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
                     labels,
                     updated_at: UpdatedAt(updated_at),
                 })
-            })
-            .collect();
-
-        // Apply filters.
-        if let Some(phase) = &filter.phase {
-            out.retain(|s| {
-                s.labels
-                    .iter()
-                    .any(|l| l == &format!("phase/{phase}") || l == phase.as_str())
-            });
+            }));
+            if !more {
+                break;
+            }
+            after = Some(
+                next.filter(|s| !s.is_empty() && seen.insert(s.to_string()))
+                    .ok_or_else(|| ApiError::PartialPage {
+                        operation: "list_spec_issues".into(),
+                        completed_pages: seen.len(),
+                    })?
+                    .to_owned(),
+            );
         }
         if let Some(state) = filter.state {
             out.retain(|s| s.state == state);

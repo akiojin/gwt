@@ -15,26 +15,139 @@
 pub mod admin;
 pub mod credential;
 pub mod registration_client;
+pub mod signal;
+pub mod transport;
 
 mod config;
 pub use config::{HostConfigError, MobileHostConfig};
 
-use crate::mobile_connection::MobileAuthorization;
+use self::registration_client::RegistrationClientError;
+use crate::mobile_connection::{AuthorizationError, DeviceUpdateError, MobileAuthorization};
 use std::{
     sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
 
+/// PC-only view of a paired device. Keep keys and storage fields out of the response.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceSummary {
+    pub device_id: String,
+    pub name: String,
+    pub project: String,
+    pub expires_at: u64,
+    pub revoked: bool,
+}
+
 /// One PC runtime's shared authority. Starts disabled and deliberately cannot
 /// be cloned. Trusted PC/transport adapters must use this same authority;
 /// obtaining it neither enables access nor authenticates a registration.
 #[derive(Default)]
 pub struct MobileHost {
+    // The sole receiver lives for one registration. Dropping the Host closes it.
+    registration: tokio::sync::watch::Sender<()>,
     authorization: Arc<RwLock<MobileAuthorization>>,
+    unsaved_revocation: bool,
+    // Keep the private device store exclusive across registration restarts.
+    device_store: Option<crate::mobile_coordinator::storage::LockedDirectory>,
+}
+
+/// PC-only snapshot. This flag does not authorize any operation.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MobileStatus {
+    pub enabled: bool,
 }
 
 impl MobileHost {
+    pub(crate) fn has_registration(&self) -> bool {
+        self.registration.receiver_count() != 0
+    }
+
+    pub(crate) fn begin_registration(
+        &mut self,
+    ) -> Result<tokio::sync::watch::Receiver<()>, RegistrationClientError> {
+        if self.has_registration() {
+            return Err(RegistrationClientError::AlreadyRunning);
+        }
+        if self.unsaved_revocation {
+            return Err(AuthorizationError::Disabled.into());
+        }
+        Ok(self.registration.subscribe())
+    }
+
+    /// Stop PC access. Only a durable snapshot can safely replace the live
+    /// device list on a later restore.
+    pub fn disable(&mut self) {
+        if !self.unsaved_revocation {
+            *self = Self::default();
+            return;
+        }
+        // Wake the registration task but keep its receiver counted until exit.
+        self.registration.send_replace(());
+        self.disable_authority();
+    }
+
+    fn disable_authority(&self) {
+        self.authorization
+            .write()
+            .unwrap_or_else(|error| error.into_inner())
+            .disable();
+    }
+
+    /// Read the live authority, which can retain revocations not yet saved to disk.
+    /// An unavailable store must not look like an empty device list.
+    pub fn device_summaries(&self) -> Result<Vec<DeviceSummary>, AuthorizationError> {
+        self.device_store
+            .as_ref()
+            .ok_or(AuthorizationError::Unavailable)?
+            .checked_path()
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        let authority = self
+            .authorization
+            .read()
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        Ok(authority
+            .devices()
+            .into_iter()
+            .map(|device| DeviceSummary {
+                device_id: device.id().to_owned(),
+                name: device.name().to_owned(),
+                project: device.project().to_owned(),
+                expires_at: device.expires_at(),
+                revoked: device.is_revoked(),
+            })
+            .collect())
+    }
+
+    /// Trusted PC only. Keep the revocation even if the private store fails.
+    /// A successful return requires a durable snapshot under the original lock.
+    pub fn revoke_device(&mut self, device_id: Uuid) -> Result<(), DeviceUpdateError> {
+        let store = self
+            .device_store
+            .as_ref()
+            .ok_or(AuthorizationError::Unavailable)?;
+        let mut authority = self
+            .authorization
+            .write()
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        authority.revoke(&device_id.to_string())?;
+        let persist = || -> std::io::Result<()> {
+            let directory = store.checked_path().map_err(std::io::Error::other)?;
+            authority.save(&directory.join("devices.json"))?;
+            store.checked_path().map_err(std::io::Error::other)?;
+            Ok(())
+        };
+        let result = persist();
+        self.unsaved_revocation = result.is_err();
+        if let Err(error) = result {
+            authority.disable();
+            return Err(DeviceUpdateError::Storage(error));
+        }
+        Ok(())
+    }
+
     pub fn authorization(&self) -> &Arc<RwLock<MobileAuthorization>> {
         &self.authorization
     }
@@ -44,10 +157,7 @@ impl Drop for MobileHost {
     fn drop(&mut self) {
         // Retained connections and queued native workers may outlive the PC
         // runtime. Invalidate them without taking their session locks or RPCs.
-        self.authorization
-            .write()
-            .unwrap_or_else(|error| error.into_inner())
-            .disable();
+        self.disable_authority();
     }
 }
 

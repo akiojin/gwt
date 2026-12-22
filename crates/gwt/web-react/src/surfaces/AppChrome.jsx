@@ -30,10 +30,17 @@ function Entry({ entry, menuOpen, onActivate }) {
       aria-expanded={expanded === undefined ? undefined : String(expanded)}
       onClick={event => onActivate(entry, event.currentTarget)}
     >
-      {entry.avatar ? <span className="app-head__avatar" aria-hidden="true">{entry.avatar}</span> : null}
+      {entry.avatar ? (
+        <span className="app-head__avatar" aria-hidden="true">
+          {entry.avatarImage ? <img className="agent-avatar-image" src={entry.avatarImage} alt="" /> : entry.avatar}
+        </span>
+      ) : null}
       <span className="app-head__label">{entry.label}</span>
       {entry.count === undefined ? null : (
-        <span className="app-head__count" hidden={!entry.count} data-has-error={String(Boolean(entry.hasError))}>{entry.count}</span>
+        <span className="app-head__count" hidden={!entry.count}>{entry.count}</span>
+      )}
+      {entry.hasError === undefined ? null : (
+        <span className="app-head__error" hidden={!entry.hasError} aria-hidden="true">!</span>
       )}
     </button>
   );
@@ -43,7 +50,7 @@ function Entry({ entry, menuOpen, onActivate }) {
 // a disabled entry cannot be chosen. The popover is fixed to the viewport and
 // portalled to <body>: the row scrolls sideways and the header stacks below
 // the rail, so a child of the row would be clipped or covered.
-export function AppHeaderNav({ store, onChoose }) {
+export function AppHeaderNav({ store, onChoose, teamHost }) {
   const model = useStoreSelector(store, selectModel);
   const [open, setOpen] = useState(null);
   const popoverRef = useRef(null);
@@ -101,13 +108,24 @@ export function AppHeaderNav({ store, onChoose }) {
   };
 
   const shown = open ? model.entries.find(entry => entry.id === open.id) : null;
+  const renderEntry = entry => (
+    <Entry key={entry.id} entry={entry} menuOpen={open?.id === entry.id} onActivate={activate} />
+  );
+  const nav = (
+    <nav className="app-head__nav" aria-label={model.navLabel}>
+      {model.entries.filter(entry => !entry.pinned).map(renderEntry)}
+    </nav>
+  );
+  const team = (
+    <div className="app-head__nav app-head__team">
+      {model.entries.filter(entry => entry.pinned).map(renderEntry)}
+    </div>
+  );
+  // The project shell owns the scrolling row and adds its own controls there.
   return (
     <>
-      <nav className="app-head__nav" aria-label={model.navLabel}>
-        {model.entries.map(entry => (
-          <Entry key={entry.id} entry={entry} menuOpen={open?.id === entry.id} onActivate={activate} />
-        ))}
-      </nav>
+      {teamHost ? nav : <div className="app-head__row">{nav}</div>}
+      {teamHost ? createPortal(team, teamHost) : team}
       {shown ? createPortal(
         <div
           className="app-head-popover"
@@ -143,9 +161,7 @@ export function AppHeader({ store, onChoose }) {
   return (
     <header className="app-head">
       <span className="app-head__brand">{model.brand}</span>
-      <div className="app-head__row">
-        <AppHeaderNav store={store} onChoose={onChoose} />
-      </div>
+      <AppHeaderNav store={store} onChoose={onChoose} />
     </header>
   );
 }
@@ -154,13 +170,19 @@ export function AppFooterPm({ store }) {
   return <span className="app-foot__pm">{useStoreSelector(store, selectFooterPm)}</span>;
 }
 
-// The footer carries the version and the PM name only (design item 155).
+// Hub and not-found pages have no project telemetry.
 export function AppFooter({ store }) {
   const version = useStoreSelector(store, selectFooterVersion);
+  const connection = useStoreSelector(store, state => state.footer.connection);
   return (
     <footer className="app-foot">
-      {version ? <span className="app-foot__version">{version}</span> : null}
-      <AppFooterPm store={store} />
+      <div className="op-status-strip" role="status" aria-label="Operator status strip">
+        <span className="op-status-strip__label">{connection}</span>
+      </div>
+      <div className="app-foot__info">
+        {version ? <span className="app-foot__version">{version}</span> : null}
+        <AppFooterPm store={store} />
+      </div>
     </footer>
   );
 }

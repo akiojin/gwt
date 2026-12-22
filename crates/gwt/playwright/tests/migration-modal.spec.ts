@@ -33,12 +33,14 @@ test("shared migration state preserves tab fences and modal actions", async ({ p
   const detected = { kind: "migration_detected", tab_id: "migration-fixture", project_root: "/fixture/project", branch: "develop" };
   const modal = page.locator("#migration-modal");
   const dialog = modal.locator(".modal-shell");
-  const trigger = page.locator("#op-palette-button");
+  const trigger = page.locator('.op-rail__item[data-cmd="open-logs"]');
   await trigger.focus();
   await inject({ ...detected, has_locked: true });
   await expect(modal).toHaveClass(/open/);
   await expect(dialog).toHaveAttribute("role", "dialog");
   await expect(dialog).toHaveAttribute("aria-modal", "true");
+  await expect(dialog).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(dialog).toBeFocused();
   await expect(dialog.getByRole("button")).toHaveCount(1);
   await expect(dialog.getByRole("button", { name: "Migrate", exact: true })).toBeDisabled();
@@ -58,6 +60,7 @@ test("shared migration state preserves tab fences and modal actions", async ({ p
   await dialog.focus();
   const burst = async (last: number, suspendRaf: boolean) => page.evaluate(async ({ tabId, last, suspendRaf }) => {
     const dialog = document.querySelector('#migration-modal .modal-shell')!;
+    const progress = dialog.querySelector('progress')!;
     const before = dialog.innerHTML;
     const focused = document.activeElement;
     const originalRaf = window.requestAnimationFrame;
@@ -69,11 +72,11 @@ test("shared migration state preserves tab fences and modal actions", async ({ p
     try {
       const rendered = new Promise<void>((resolve, reject) => {
         observer = new MutationObserver(records => {
-          renders += records.reduce((count, record) => count + [...record.addedNodes]
-            .filter(node => node.nodeName === 'PROGRESS').length, 0);
-          if (dialog.querySelector('progress')?.getAttribute('value') === String(last)) resolve();
+          renders += records.length;
+          if (progress.getAttribute('value') === String(last)) resolve();
         });
-        observer.observe(dialog, { childList: true });
+        // React keeps the labelled progress element mounted across frames.
+        observer.observe(progress, { attributes: true, attributeFilter: ['value'] });
         timer = setTimeout(() => reject(new Error('migration frame did not render within one second')), 1000);
       });
       for (let percent = last - 49; percent <= last; percent += 1) {

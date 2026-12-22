@@ -400,9 +400,65 @@ pub(crate) fn is_ui_surface_path(path: &str) -> bool {
 pub fn has_frontend_changes(worktree: &Path) -> Result<bool, String> {
     let base = integration_merge_base(worktree)
         .ok_or_else(|| "frontend classification requires a readable git merge-base".to_string())?;
+    let moved = unchanged_ui_move_paths(worktree, &base)?;
     Ok(changed_source_paths_since(worktree, &base)?
         .iter()
-        .any(|path| is_ui_surface_path(path)))
+        .any(|path| is_ui_surface_path(path) && !moved.contains(path)))
+}
+
+/// Whether a rename with no content change still leaves the UI as it was.
+///
+/// Issue #7305 (#5954): a byte-identical move between two UI paths renders
+/// nothing a human has not already seen. A move out of (or into) the UI
+/// surface removes or adds one, so it stays a UI change.
+pub(crate) fn is_unchanged_ui_move(from: &str, to: &str) -> bool {
+    is_ui_surface_path(from) && is_ui_surface_path(to)
+}
+
+/// Both endpoints of every byte-identical rename between UI paths from `base`
+/// to the tracked worktree. An untracked file at either endpoint is new
+/// content, so that path is never exempt.
+fn unchanged_ui_move_paths(worktree: &Path, base: &str) -> Result<BTreeSet<String>, String> {
+    let output = checked_git_output(
+        worktree,
+        &[
+            "diff",
+            "--find-renames=100%",
+            "--diff-filter=R",
+            "--name-status",
+            "-z",
+            base,
+        ],
+    )?;
+    let untracked = checked_git_output(
+        worktree,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    )?;
+    let untracked: BTreeSet<&[u8]> = untracked
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .collect();
+    let fields: Vec<&[u8]> = output
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty())
+        .collect();
+    let mut moved = BTreeSet::new();
+    for entry in fields.chunks(3) {
+        let [status, from, to] = entry else {
+            return Err("git diff returned an unreadable rename record".to_string());
+        };
+        if *status != b"R100" || untracked.contains(from) || untracked.contains(to) {
+            continue;
+        }
+        let (Ok(from), Ok(to)) = (std::str::from_utf8(from), std::str::from_utf8(to)) else {
+            continue;
+        };
+        if is_unchanged_ui_move(from, to) {
+            moved.insert(from.to_string());
+            moved.insert(to.to_string());
+        }
+    }
+    Ok(moved)
 }
 
 fn is_docs_path(path: &str) -> bool {
@@ -651,11 +707,22 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
                 .as_sequence()
                 .is_some_and(|needs| needs.iter().any(|n| n.as_str() == Some(dependency)))
     };
+    // Issue #5170 (pr-ci-throughput FR-021): a change whose files are all spec
+    // Markdown skips these jobs. Nothing they build or test reads a spec
+    // file, so the delegation still holds. Only the exact decision is
+    // accepted; any other condition could skip a change these jobs cover.
+    let status_guard = |job: &Value, status: &str, decision: &str| {
+        let condition = job["if"].as_str();
+        condition == Some(&format!("${{{{ {status} }}}}"))
+            || condition == Some(&format!("${{{{ {status} && {decision} != 'true' }}}}"))
+    };
+    let test_decision = "needs.source-sync.outputs.specs_only";
+    let coverage_decision = "needs.specs-only.outputs.specs_only";
     let rust_gate = &test["jobs"]["test-rust-required"];
     require(
         rust_gate["name"].as_str() == Some("Test (Rust)")
             && depends(rust_gate, "test")
-            && rust_gate["if"].as_str() == Some("${{ !cancelled() }}")
+            && status_guard(rust_gate, "!cancelled()", test_decision)
             && contains(rust_gate, "test \"$RUST_RESULT\" = success")
             && rust_gate["steps"][0]["env"]["RUST_RESULT"].as_str()
                 == Some("${{ needs.test.result }}"),
@@ -697,12 +764,16 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
             && lint_gate.get("if").is_none(),
         "independent Clippy & Rustfmt job",
     )?;
+    // Issue #5170 (pr-ci-throughput FR-021): the job always runs, and on a
+    // specs-only pull request it skips its Rust steps, which read no spec
+    // file. Only that exact decision is accepted as a step condition.
+    let lint_specs_skip = "${{ steps.specs.outputs.specs_only != 'true' }}";
+    let lint_step = |command: &str| {
+        contains(lint_gate, command) || contains_guarded(lint_gate, command, Some(lint_specs_skip))
+    };
     require(
-        contains(lint_gate, CI_CLIPPY_GATE)
-            && contains(
-                lint_gate,
-                "cargo doc --workspace --no-deps --document-private-items",
-            ),
+        lint_step(CI_CLIPPY_GATE)
+            && lint_step("cargo doc --workspace --no-deps --document-private-items"),
         "required clippy/rustdoc",
     )?;
     require(
@@ -722,6 +793,8 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
                     .as_str()
                     .is_some_and(|u| u.starts_with("nosborn/github-action-markdown-cli@"))
                     && s["with"]["files"].as_str() == Some(".")
+                    // A specs-only change is exactly what this step checks.
+                    && s.get("if").is_none()
             })
         }),
         "required markdown lint",
@@ -778,10 +851,10 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
         coverage_shard["strategy"]["fail-fast"].as_bool() == Some(false)
             && coverage_shard["strategy"]["matrix"]["shard"]
                 .as_sequence().is_some_and(|shards| {
-                    shards.iter().filter_map(serde_yaml::Value::as_u64).collect::<Vec<_>>() == [1, 2, 3, 4, 5, 6]
+                    shards.iter().filter_map(serde_yaml::Value::as_u64).collect::<Vec<_>>() == [1, 2]
                 })
-            && coverage_job["needs"].as_str() == Some("coverage-shard")
-            && contains_guarded(coverage_shard, "node scripts/coverage-summary.mjs --nextest --partition slice:${{ matrix.shard }}/6 --export-dir target/coverage-export -- --workspace --all-features", Some(modern))
+            && depends(coverage_job, "coverage-shard")
+            && contains_guarded(coverage_shard, "node scripts/coverage-summary.mjs --nextest --partition slice:${{ matrix.shard }}/2 --export-dir target/coverage-export -- --workspace --all-features", Some(modern))
             && contains_guarded(coverage_shard, "node scripts/coverage-summary.mjs --output-path target/coverage-export/coverage-summary.json --nextest -- --workspace --all-features", Some(legacy_first))
             && contains(coverage_job, "test \"$COVERAGE_SHARDS_RESULT\" = success")
             && coverage_job["steps"].as_sequence().is_some_and(|steps| steps.iter().any(|s| {
@@ -790,8 +863,8 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
         "complete non-advisory coverage shards",
     )?;
     for (command, condition) in [
-        ("python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 6", Some(modern)),
-        ("node scripts/coverage-summary.mjs --report-from target/coverage-shards --shards 6 --output-path target/coverage-summary.json", Some(modern)),
+        ("python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 2", Some(modern)),
+        ("node scripts/coverage-summary.mjs --report-from target/coverage-shards --shards 2 --output-path target/coverage-summary.json", Some(modern)),
         ("cp target/coverage-shards/workspace-tests-1/coverage-summary.json target/coverage-summary.json", Some(legacy)),
         ("node scripts/check-coverage-threshold.mjs target/coverage-summary.json 90 --scope \"crates/(gwt-core|gwt)/\"", None),
         ("node scripts/check-coverage-threshold.mjs target/coverage-summary.json 80 --scope-exclude \"crates/(gwt-core|gwt)/\"", None),
@@ -825,6 +898,21 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
         _ => None,
     }
     };
+    // Issue #5170: the lint job classifies a spec-titled pull request inside
+    // itself. A failed classification leaves the output unset, so the Rust
+    // steps, which skip only on the literal `true`, still run.
+    let lint_specs_decision = |s: &Value| {
+        s["id"].as_str() == Some("specs")
+            && s["if"].as_str()
+                == Some("${{ startsWith(github.event.pull_request.title, 'docs(specs)') }}")
+            && s["continue-on-error"].as_bool() == Some(true)
+            && s["run"].as_str().is_some_and(|run| {
+                run.lines().last().map(str::trim)
+                    == Some(
+                        "python3 scripts/ci_specs_only.py <<<\"$files\" | tee -a \"$GITHUB_OUTPUT\"",
+                    )
+            })
+    };
     for (job, is_coverage) in [
         (&test["jobs"]["test"], false),
         (rust_gate, false),
@@ -844,9 +932,14 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
                                     .is_some_and(|u| u.starts_with("nosborn/"))
                         })
                         .all(|s| {
+                            let is_lint = std::ptr::eq(job, lint_gate);
+                            if is_lint && lint_specs_decision(s) {
+                                return true;
+                            }
                             s.get("continue-on-error").is_none()
                                 && s.get("if").is_none_or(|_| {
-                                    home_guard_condition(s).is_some_and(|condition| {
+                                    (is_lint && s["if"].as_str() == Some(lint_specs_skip))
+                                        || home_guard_condition(s).is_some_and(|condition| {
                                         s["if"].as_str() == Some(condition)
                                     }) || (is_coverage
                                         && coverage_condition(s).is_some_and(|condition| {
@@ -860,6 +953,7 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
                                             "Build checkout binaries for the live Issues regression",
                                             "Install Chromium for the live Issues regression",
                                             "Verify Issues operator hold in both themes",
+                                            "Gate in-budget perf routes in both themes",
                                             "Voice accuracy regression (optional local dataset)",
                                         ]
                                         .contains(&n)
@@ -872,13 +966,13 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
         )?;
     }
     require(
-        coverage_job["if"].as_str() == Some("${{ always() }}")
-            && coverage_shard.get("if").is_none()
+        status_guard(coverage_job, "always()", coverage_decision)
+            && (coverage_shard.get("if").is_none()
+                || status_guard(coverage_shard, "!cancelled()", coverage_decision))
             // A source-sync failure must not skip the workspace tests. This
             // status-only guard overrides implicit success() without filtering sources.
-            && test["jobs"]["test"].get("if").is_none_or(|condition| {
-                condition.as_str() == Some("${{ !cancelled() }}")
-            }),
+            && (test["jobs"]["test"].get("if").is_none()
+                || status_guard(&test["jobs"]["test"], "!cancelled()", test_decision)),
         "unconditional delegated jobs",
     )?;
     Ok(())
@@ -927,6 +1021,10 @@ fn derive_for_host_excluding(
     let mut skills = false;
     let mut frontend = false;
     let mut ui_surface = false;
+    // Fail-closed: an unreadable rename set exempts nothing.
+    let moved = integration_merge_base(worktree)
+        .and_then(|base| unchanged_ui_move_paths(worktree, &base).ok())
+        .unwrap_or_default();
     let mut docs_files: Vec<String> = Vec::new();
     let mut other = false;
     let mut node_tests = BTreeSet::new();
@@ -947,7 +1045,7 @@ fn derive_for_host_excluding(
             }
         } else if is_frontend_path(path) {
             frontend = true;
-            ui_surface |= is_ui_surface_path(path);
+            ui_surface |= is_ui_surface_path(path) && !moved.contains(path);
         } else if is_rust_path(path) {
             match crate_of(path) {
                 Some(name) => {
@@ -976,6 +1074,23 @@ fn derive_for_host_excluding(
     };
 
     let code_changed = !rust_crates.is_empty() || workspace_rust || skills || frontend || other;
+    // Issue #7304: the Rust matrix only means something in a Cargo
+    // workspace. Elsewhere, refuse rather than register cargo commands that
+    // can never run, and name the paths the agent must cover explicitly.
+    if code_changed && !worktree.join("Cargo.toml").is_file() {
+        let uncovered: Vec<&str> = paths
+            .iter()
+            .filter(|path| !is_docs_path(path))
+            .filter(|path| {
+                !(is_node_script_path(path) && !node_test_paths(worktree, path).is_empty())
+            })
+            .map(String::as_str)
+            .collect();
+        return Err(format!(
+            "verify.plan derive cannot cover this checkout: there is no Cargo.toml at the worktree root, so the Rust matrix does not apply, and no project-neutral runner covers {}; register this project's own verification commands with verify.plan params.commands",
+            uncovered.join(", ")
+        ));
+    }
     if code_changed {
         push_unique(&mut commands, "rustc --version".to_string());
         push_unique(&mut commands, CI_FMT_GATE.to_string());
@@ -1253,6 +1368,11 @@ mod tests {
         assert!(validate_pre_pr_ci(dir.path(), &required).is_ok());
         for (before, after) in [
             ("grep -q '^  coverage-shard:'", "grep -q '^  optional-shard:'"),
+            // Issue #5170: only the exact specs-only decision may skip coverage.
+            (
+                "needs.specs-only.outputs.specs_only != 'true'",
+                "needs.specs-only.outputs.specs_only == 'true'",
+            ),
             ("steps.cache-mode.outputs.rolling == 'true'", "steps.cache-mode.outputs.rolling == 'unknown'"),
             ("python3 scripts/ci_coverage_cache.py restore", "echo skip content verification"),
             (
@@ -1315,10 +1435,25 @@ mod tests {
         let original =
             std::fs::read_to_string(dir.path().join(".github/workflows/test.yml")).unwrap();
         let job_header = "  test:\n    name: Test (Rust workspace ${{ matrix.shard }}/6)\n";
-        let guarded = format!("{job_header}    if: ${{{{ !cancelled() }}}}\n");
+        let guarded = format!(
+            "{job_header}    if: ${{{{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}}}\n"
+        );
         for (condition, accepted) in [
             ("", true),
             ("    if: ${{ !cancelled() }}\n", true),
+            // Issue #5170: the specs-only decision is the one accepted filter.
+            (
+                "    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}\n",
+                true,
+            ),
+            (
+                "    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only == 'true' }}\n",
+                false,
+            ),
+            (
+                "    if: ${{ !cancelled() && needs.source-sync.outputs.docs_only != 'true' }}\n",
+                false,
+            ),
             ("    if: github.event_name == 'pull_request'\n", false),
             (
                 "    if: ${{ !cancelled() && needs.source-sync.outputs.base_only == 'false' }}\n",
@@ -1354,6 +1489,16 @@ mod tests {
                 "    name: Clippy & Rustfmt\n    needs: coverage\n",
             ),
             original.replace("Clippy & Rustfmt", "Optional lint"),
+            // Issue #5170: a Rust step may skip only on the exact decision.
+            original.replace(
+                "      - name: Run Clippy\n        if: ${{ steps.specs.outputs.specs_only != 'true' }}\n",
+                "      - name: Run Clippy\n        if: ${{ steps.specs.outputs.specs_only == 'false' }}\n",
+            ),
+            // The Markdown check must not skip on the change it exists for.
+            original.replace(
+                "      - name: Run Markdownlint\n",
+                "      - name: Run Markdownlint\n        if: ${{ steps.specs.outputs.specs_only != 'true' }}\n",
+            ),
         ] {
             write(dir.path(), ".github/workflows/lint.yml", &mutation);
             assert!(derive_pre_pr_for_host(
@@ -1440,9 +1585,9 @@ mod tests {
         let coverage =
             std::fs::read_to_string(dir.path().join(".github/workflows/coverage.yml")).unwrap();
         for (before, after) in [
-            ("shard: [1, 2, 3, 4, 5, 6]", "shard: [1, 2, 3, 4, 5]"),
+            ("shard: [1, 2]", "shard: [1]"),
             (
-                "python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 6",
+                "python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 2",
                 "echo no inventory check",
             ),
         ] {
@@ -1580,6 +1725,19 @@ mod tests {
     /// `origin/develop`, work continuing on a feature branch (the shape
     /// gwt launches produce).
     fn fixture(worktree: &Path) {
+        crate::cli::trusted_store::init_git_repo_with_origin(worktree);
+        write(worktree, "Cargo.toml", "[workspace]\n");
+        git(worktree, &["add", "Cargo.toml"]);
+        git(worktree, &["commit", "-qm", "chore: cargo workspace"]);
+        git(
+            worktree,
+            &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+        );
+        git(worktree, &["checkout", "-q", "-b", "work/fixture"]);
+    }
+
+    /// The same shape for a project that is not a Cargo workspace.
+    fn bare_fixture(worktree: &Path) {
         crate::cli::trusted_store::init_git_repo_with_origin(worktree);
         git(
             worktree,
@@ -1832,6 +1990,56 @@ mod tests {
         }
     }
 
+    /// Issue #7305 (#5954): a PR that only moves existing mock / stylesheet
+    /// files byte-for-byte between UI paths renders nothing new, so it must
+    /// not raise the headed visual gate. Any content change, a move out of the
+    /// UI surface, or a move with an untracked file left at the old path keeps
+    /// the fail-closed UI classification.
+    #[test]
+    fn byte_identical_moves_between_ui_paths_are_not_a_ui_surface() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_cargo_repo_with_origin(dir.path());
+        write(dir.path(), "wireframes/home.html", "<main>home</main>\n");
+        write(dir.path(), "app/globals.css", "body { margin: 0; }\n");
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-qm", "feat: mocks"]);
+        git(
+            dir.path(),
+            &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+        );
+        git(dir.path(), &["checkout", "-q", "-b", "work/fixture"]);
+        git(dir.path(), &["mv", "wireframes", "docs-mocks"]);
+        write(dir.path(), "styles/.keep", "");
+        git(dir.path(), &["mv", "app/globals.css", "styles/globals.css"]);
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-qm", "chore: move mocks"]);
+
+        assert!(
+            !has_frontend_changes(dir.path()).unwrap(),
+            "byte-identical moves between UI paths render nothing new"
+        );
+        assert!(
+            !derive_for_host(dir.path(), VerificationHost::Other)
+                .unwrap()
+                .surfaces
+                .contains(&"frontend".to_string()),
+            "the derived plan must not declare a UI surface for pure moves"
+        );
+
+        write(dir.path(), "app/globals.css", "body { margin: 1px; }\n");
+        assert!(
+            has_frontend_changes(dir.path()).unwrap(),
+            "an untracked file at a moved-from path is a new UI surface"
+        );
+        std::fs::remove_file(dir.path().join("app/globals.css")).unwrap();
+
+        write(dir.path(), "styles/globals.css", "body { margin: 2px; }\n");
+        assert!(
+            has_frontend_changes(dir.path()).unwrap(),
+            "a moved file whose content changed is a UI change"
+        );
+    }
+
     #[test]
     fn frontend_detection_refuses_unknown_git_or_base() {
         let dir = tempfile::tempdir().unwrap();
@@ -1872,6 +2080,45 @@ mod tests {
         let plain = tempfile::tempdir().unwrap();
         let err = derive(plain.path()).unwrap_err();
         assert!(err.contains("git worktree"), "{err}");
+    }
+
+    // Issue #7304 (#5953): a checkout without a root `Cargo.toml` is not a
+    // Cargo workspace, so derivation never proposes cargo commands there.
+    // Tool-neutral surfaces still derive; anything only the Rust matrix
+    // could cover refuses instead of registering a matrix that cannot run.
+    #[test]
+    fn non_cargo_checkout_never_derives_cargo_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        bare_fixture(dir.path());
+        write(dir.path(), "package.json", "{}\n");
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-qm", "chore: node project"]);
+        git(
+            dir.path(),
+            &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+        );
+        write(dir.path(), "README.md", "# readme\n");
+        write(dir.path(), "scripts/tool.mjs", "export {};\n");
+        write(
+            dir.path(),
+            "scripts/tool.test.mjs",
+            "import './tool.mjs';\n",
+        );
+        let plan = derive(dir.path()).unwrap();
+        assert_eq!(
+            plan.commands,
+            vec![
+                r#"node --test "scripts/tool.test.mjs""#.to_string(),
+                r#"bunx markdownlint-cli2 "README.md""#.to_string(),
+            ]
+        );
+
+        write(dir.path(), "src/app.ts", "export {};\n");
+        let err = derive(dir.path()).unwrap_err();
+        assert!(err.contains("Cargo.toml"), "{err}");
+        assert!(err.contains("src/app.ts"), "{err}");
+        assert!(err.contains("params.commands"), "{err}");
+        assert!(!err.contains("cargo test"), "{err}");
     }
 
     #[test]
@@ -2350,8 +2597,12 @@ mod tests {
     fn derived_rustdoc_gate_tracks_the_ci_rustdoc_gate() {
         let ci_gate = workflow_job_steps("lint.yml", "lint")
             .iter()
-            .filter_map(workflow_env_prefixed_run)
-            .find(|run| run.contains("cargo doc"))
+            .filter(|step| {
+                step.get("run")
+                    .and_then(|run| run.as_str())
+                    .is_some_and(|run| run.contains("cargo doc"))
+            })
+            .find_map(workflow_env_prefixed_run)
             .expect("CI's lint gate no longer runs `cargo doc` — update derivation (#3698)");
         assert_eq!(
             ci_gate, CI_RUSTDOC_GATE,

@@ -9,7 +9,7 @@ gwt-config = { path = "../gwt-config" }
 thiserror = { workspace = true }
 dirs = "7"
 which = "8"
-sha2 = { workspace = true }
+sha2 = { workspace = true, features = ["compress"] }
 hex = { workspace = true }
 reqwest = { workspace = true }
 flate2 = { workspace = true }
@@ -18,7 +18,7 @@ zip = { workspace = true }
 semver = { workspace = true }
 fs2 = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 toml = { workspace = true }
 time = { workspace = true, features = ["large-dates", "local-offset", "parsing"] }
 tokio = { workspace = true }
@@ -34,12 +34,18 @@ regex = { workspace = true }
 pulldown-cmark = { workspace = true }
 base64 = { workspace = true }
 libc = { workspace = true }
+memchr = "2"
 sysinfo = { workspace = true }
-tempfile = { workspace = true, optional = true }
+tempfile = { workspace = true }
+
+# sha2 0.10 enables ARM SHA instructions through this feature.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+sha2 = { workspace = true, features = ["asm"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-core-foundation = "0.10"
-fsevent-sys = "5.2"
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFString"] }
+objc2-core-services = { version = "0.3", default-features = false, features = ["std", "FSEvents", "dispatch2"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
@@ -66,14 +72,13 @@ tokio = { workspace = true, features = ["test-util"] }
 # `gwt_core::test_support` (env lock, `ScopedEnvVar`, `ScopedGwtHome`)
 # available to `crates/gwt-core/tests/` without `--all-features`.
 gwt-core = { path = ".", features = ["test-support"] }
-tempfile = { workspace = true }
 fs2 = { workspace = true }
 serde_json = { workspace = true }
 
 [features]
 # Exposes `gwt_core::test_support` (env lock + ScopedEnvVar) to dependent
 # crates' tests. Enable from dev-dependencies only (SPEC-3016 FR-003).
-test-support = ["gwt-config/test-support", "dep:tempfile"]
+test-support = ["gwt-config/test-support"]
 
 [package.metadata.cargo-machete]
 # build.rs parses skill YAML frontmatter with this build dependency.

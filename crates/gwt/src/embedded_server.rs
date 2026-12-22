@@ -10,8 +10,9 @@ pub(crate) use gwt::agent_capability::{
 #[cfg(test)]
 use gwt::project_transport::send_agent_self_close_acceptance_for_test as send_agent_self_close_acceptance;
 use gwt::project_transport::{
-    access_log_middleware, agent_bridge_bind_ip, agent_router, client_session, AccessLogPolicy,
-    AccessLogSink, TransportEvent, TransportState,
+    access_log_middleware, agent_bridge_bind_ip, agent_router,
+    client_session_with_projection_splices, AccessLogPolicy, AccessLogSink,
+    ProjectionSpliceVersion, TransportEvent, TransportState,
 };
 #[cfg(test)]
 pub(crate) use gwt::project_transport::{
@@ -43,12 +44,19 @@ use axum::{
     Json, Router,
 };
 use futures_util::StreamExt;
+use gwt::mobile_host::registration_client::RegistrationClientError;
+use gwt::mobile_transport::{ConfiguredReconnect, MobileSessionLauncher, RegistrationTask};
 use gwt::FrontendEvent;
 #[cfg(test)]
 use gwt::RuntimeHookEvent;
 use gwt_core::repo_hash::ProjectKey;
 use serde::{Deserialize, Serialize};
-use tokio::{io::AsyncWriteExt, net::TcpListener, runtime::Runtime, sync::oneshot};
+use tokio::{
+    io::AsyncWriteExt,
+    net::TcpListener,
+    runtime::Runtime,
+    sync::{oneshot, watch},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -146,6 +154,10 @@ pub struct EmbeddedServer {
     agent_capability_issuer: AgentCapabilityIssuer,
     shutdown_tx: Option<oneshot::Sender<()>>,
     agent_shutdown_tx: Option<oneshot::Sender<()>>,
+    /// Issue #6476: authenticated mobile sessions run on this server's runtime
+    /// with its clients and transport, and stop with it.
+    mobile_sessions: MobileSessionLauncher,
+    mobile_stop_tx: watch::Sender<bool>,
     // Same rationale as `ServerState::access_log`: tests read it via the
     // `access_log()` accessor; production code (main bootstrap) does not yet
     // surface the sink to the UI.
@@ -320,6 +332,14 @@ impl EmbeddedServer {
         // This router is deliberately capability-only; future agent routes can
         // be added here and reuse the same authenticated principal boundary.
         let agent_app = agent_router(server_state.transport(), access_log.clone());
+        let (mobile_stop_tx, mobile_stop_rx) = watch::channel(false);
+        let mobile_sessions = MobileSessionLauncher::new(
+            runtime.handle().clone(),
+            server_state.transport(),
+            server_state.clients.clone(),
+            mobile_stop_rx,
+            unix_now_secs,
+        );
 
         // SPEC-3016: every embedded frontend asset route (entrypoints, root
         // JS modules, vendor JS/CSS, stylesheets, fonts) is registered from
@@ -337,13 +357,18 @@ impl EmbeddedServer {
                 "/internal/attachments/upload",
                 post(attachment_upload_handler),
             )
+            .route(
+                "/internal/mobile/control",
+                post(mobile_control_handler).layer(DefaultBodyLimit::max(1024)),
+            )
             .route("/ws", get(websocket_handler))
             // Issue #4538 AC-1: per-project URLs share the entrypoint.
             .route(
                 "/p/{repo_hash}",
                 get(
-                    |axum::extract::Path(repo_hash): axum::extract::Path<String>| async move {
-                        embedded_web::project_route_response(&repo_hash)
+                    |axum::extract::Path(repo_hash): axum::extract::Path<String>,
+                     headers: HeaderMap| async move {
+                        embedded_web::project_route_response(&repo_hash, &headers)
                     },
                 ),
             )
@@ -443,6 +468,8 @@ impl EmbeddedServer {
             agent_capability_issuer,
             shutdown_tx: Some(shutdown_tx),
             agent_shutdown_tx: Some(agent_shutdown_tx),
+            mobile_sessions,
+            mobile_stop_tx,
             access_log,
         })
     }
@@ -464,12 +491,32 @@ impl EmbeddedServer {
     }
 
     pub(super) fn shutdown(&mut self) {
+        self.mobile_stop_tx.send_replace(true);
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
         if let Some(tx) = self.agent_shutdown_tx.take() {
             let _ = tx.send(());
         }
+    }
+
+    /// Explicit trusted PC control only. Use the application's own authority
+    /// so that final input dispatch checks the same Host as registration.
+    #[allow(dead_code)] // The PC enable action is a separate slice of #6476.
+    pub(crate) fn start_mobile_reconnects(
+        &self,
+        app: &mut crate::app_runtime::AppRuntime,
+        registration: ConfiguredReconnect,
+    ) -> Result<RegistrationTask, RegistrationClientError> {
+        self.mobile_sessions
+            .start_configured_reconnects(&mut app.mobile_host, registration)
+    }
+
+    /// Starts authenticated mobile sessions whose terminal input reaches the
+    /// runtime as `UserEvent::MobileInput`.
+    #[cfg(test)]
+    pub(crate) fn mobile_sessions(&self) -> MobileSessionLauncher {
+        self.mobile_sessions.clone()
     }
 
     pub(crate) fn agent_capability_issuer(&self) -> AgentCapabilityIssuer {
@@ -485,12 +532,22 @@ impl EmbeddedServer {
     }
 }
 
+/// Trusted Unix time for mobile session authorization, as for mobile input.
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
 fn route_root_js_modules(mut router: Router<ServerState>) -> Router<ServerState> {
     for asset in embedded_web::root_js_module_assets() {
         let asset = *asset;
         router = router.route(
             asset.path,
-            get(move || async move { embedded_web::root_js_module_response(asset) }),
+            get(move |headers: HeaderMap| async move {
+                embedded_web::root_js_module_response(asset, &headers)
+            }),
         );
     }
     router
@@ -502,7 +559,9 @@ fn route_static_assets(mut router: Router<ServerState>) -> Router<ServerState> {
     for asset in embedded_web::static_assets() {
         router = router.route(
             asset.route,
-            get(move || async move { embedded_web::static_asset_response(asset) }),
+            get(move |headers: HeaderMap| async move {
+                embedded_web::static_asset_response(asset, &headers)
+            }),
         );
     }
     router
@@ -789,6 +848,124 @@ async fn project_open_control_handler(
     }
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum MobileControl {
+    RestoreDisabled {
+        binding: gwt::mobile_connection::HostBinding,
+        project: String,
+    },
+    Status {},
+    ListDevices {},
+    Disable {},
+    Revoke {
+        device_id: Uuid,
+    },
+}
+
+pub(super) enum MobileControlReply {
+    Ack,
+    Status(gwt::mobile_host::MobileStatus),
+    Devices(Vec<gwt::mobile_host::DeviceSummary>),
+}
+
+async fn mobile_control_handler(
+    State(state): State<ServerState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    request: Request,
+) -> Response {
+    let headers = request.headers();
+    if !peer.ip().is_loopback() || headers.contains_key(ORIGIN) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut tokens = headers.get_all(AUTHORIZATION).iter();
+    let token = tokens.next().and_then(|value| value.to_str().ok());
+    if tokens.next().is_some()
+        || gwt::project_open_control::authorize_control_request(
+            token,
+            state.control_token.as_deref(),
+        )
+        .is_err()
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Ok(Json(command)) = Json::from_request(request, &state).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let (reply, mut result) = tokio::sync::mpsc::channel(1);
+    state.proxy.send(UserEvent::MobileControl(command, reply));
+    match tokio::time::timeout(state.project_open_timeout, result.recv()).await {
+        Ok(Some(MobileControlReply::Status(status))) => (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(status),
+        )
+            .into_response(),
+        Ok(Some(MobileControlReply::Devices(devices))) => (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(devices),
+        )
+            .into_response(),
+        Ok(Some(MobileControlReply::Ack)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(None) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(_) => StatusCode::GATEWAY_TIMEOUT.into_response(),
+    }
+}
+
+impl MobileControl {
+    pub(super) fn apply(
+        self,
+        host: &mut gwt::mobile_host::MobileHost,
+        reply: tokio::sync::mpsc::Sender<MobileControlReply>,
+    ) {
+        match self {
+            Self::RestoreDisabled { binding, project } => {
+                use gwt::mobile_host::{HostConfigError, MobileHostConfig};
+                let (Some(home), Ok(project)) = (
+                    gwt_config::home::user_home(),
+                    gwt_core::repo_hash::ProjectKey::parse(&project),
+                ) else {
+                    return;
+                };
+                let Ok(config) = MobileHostConfig::load(&home, &binding, &project, || {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|time| time.as_secs())
+                        .map_err(|_| HostConfigError::ClockUnavailable)
+                }) else {
+                    return;
+                };
+                if host.restore_disabled(config).is_err() {
+                    return;
+                }
+            }
+            Self::Status {} => {
+                if let Ok(authority) = host.authorization().read() {
+                    let _ = reply.try_send(MobileControlReply::Status(
+                        gwt::mobile_host::MobileStatus {
+                            enabled: authority.is_enabled(),
+                        },
+                    ));
+                }
+                return;
+            }
+            Self::ListDevices {} => {
+                if let Ok(devices) = host.device_summaries() {
+                    let _ = reply.try_send(MobileControlReply::Devices(devices));
+                }
+                return;
+            }
+            Self::Disable {} => host.disable(),
+            Self::Revoke { device_id } => {
+                if host.revoke_device(device_id).is_err() {
+                    // Closing without an ACK reports 503 without exposing storage details.
+                    return;
+                }
+            }
+        }
+        let _ = reply.try_send(MobileControlReply::Ack);
+    }
+}
+
 async fn pane_layout_place_control_handler(
     State(state): State<ServerState>,
     request: Request,
@@ -965,6 +1142,7 @@ async fn open_project_through_runtime(
 #[derive(Default, Deserialize)]
 struct WebsocketQuery {
     repo_hash: Option<String>,
+    projection_splice: Option<String>,
 }
 
 impl WebsocketQuery {
@@ -987,11 +1165,17 @@ async fn websocket_handler(
     if !websocket_origin_authorized(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let projection_splice = query
+        .projection_splice
+        .as_deref()
+        .and_then(ProjectionSpliceVersion::from_query);
     let scope = match query.scope() {
         Ok(scope) => scope,
         Err(status) => return status.into_response(),
     };
-    ws.on_upgrade(move |socket| client_session(socket, state.transport(), scope))
+    ws.on_upgrade(move |socket| {
+        client_session_with_projection_splices(socket, state.transport(), scope, projection_splice)
+    })
 }
 
 fn handle_frontend_message(
@@ -1003,14 +1187,27 @@ fn handle_frontend_message(
 ) {
     let (id, data) = match event {
         FrontendEvent::TerminalInput { id, data } => (id, data),
-        FrontendEvent::StartupFirstFrame { navigation_ms } => {
+        FrontendEvent::StartupFirstFrame {
+            navigation_ms,
+            project_switch,
+        } => {
+            let scope = state.clients.scope(client_id);
+            if project_switch && matches!(scope, Some(ClientScope::Project(_))) {
+                if let Ok(elapsed) = std::time::Duration::try_from_secs_f64(navigation_ms / 1_000.0)
+                {
+                    gwt::perf::record_route(gwt::perf::PerfRoute::ProjectSwitch, elapsed);
+                }
+            }
             gwt::perf::startup::first_frame(navigation_ms);
             // Keep the shell/event-loop readiness acknowledgement separate
             // from the paint observation when restore is still draining.
             state.proxy.send(UserEvent::Frontend {
                 client_id: client_id.to_string(),
-                client_scope: state.clients.scope(client_id),
-                event: FrontendEvent::StartupFirstFrame { navigation_ms },
+                client_scope: scope,
+                event: FrontendEvent::StartupFirstFrame {
+                    navigation_ms,
+                    project_switch,
+                },
                 received_at,
             });
             return;
@@ -1110,7 +1307,6 @@ mod tests {
     };
     use futures_util::{Sink, SinkExt, StreamExt};
     use gwt::{BackendEvent, FrontendEvent, RuntimeHookEvent, RuntimeHookEventKind};
-    use gwt_core::test_support::ScopedEnvVar;
     use reqwest::StatusCode as HttpStatusCode;
     use tokio::runtime::Runtime;
     use tokio_tungstenite::{
@@ -1128,6 +1324,18 @@ mod tests {
         AgentFrontendRequest, AgentSelfCloseDirectAcceptance, ClientHub, EmbeddedServer,
         HookForwardTarget, ServerState,
     };
+
+    /// A runtime whose worker and blocking threads see the calling thread's
+    /// environment pins: the server handles requests away from the test thread,
+    /// where a thread-local pin would otherwise not apply (SPEC #4072).
+    fn fixture_runtime() -> Runtime {
+        let fixture_env = gwt_core::env::overrides();
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .on_thread_start(move || std::mem::forget(fixture_env.install()))
+            .build()
+            .expect("tokio runtime")
+    }
 
     struct FailingMessageSink;
 
@@ -1284,6 +1492,7 @@ mod tests {
         runtime.block_on(send_agent_self_close_acceptance(
             &mut sink,
             direct_acceptance_for_test(events.clone(), "send-timeout-ticket"),
+            // test-hygiene: allow-short-duration Send timeout waited out against a sink that never becomes ready; a longer value only slows the test.
             Duration::from_millis(10),
         ));
 
@@ -1352,6 +1561,24 @@ mod tests {
     }
 
     #[test]
+    fn shutdown_stops_the_mobile_session_launcher() {
+        let runtime = Runtime::new().expect("tokio runtime");
+        let (proxy, _events) = AppEventProxy::stub();
+        let mut server = EmbeddedServer::start(
+            &runtime,
+            proxy,
+            ClientHub::default(),
+            AttachmentUploadStore::in_system_temp(),
+        )
+        .expect("embedded server");
+        let launcher = server.mobile_sessions();
+        assert!(!launcher.is_stopped());
+        server.shutdown();
+        assert!(launcher.is_stopped());
+        assert!(server.mobile_sessions().is_stopped());
+    }
+
+    #[test]
     fn correlated_agent_self_close_acceptance_uses_only_the_origin_socket() {
         let runtime = Runtime::new().expect("tokio runtime");
         let (proxy, events) = AppEventProxy::stub();
@@ -1387,17 +1614,13 @@ mod tests {
             );
             let (mut socket, _) = connect_async(request).await.expect("agent pane WebSocket");
 
-            let pane_queue = tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    let queue = clients.first_agent_queue_for_test();
-                    if let Some(queue) = queue {
-                        break queue;
-                    }
-                    tokio::task::yield_now().await;
+            let pane_queue = loop {
+                let queue = clients.first_agent_queue_for_test();
+                if let Some(queue) = queue {
+                    break queue;
                 }
-            })
-            .await
-            .expect("pane client registration");
+                tokio::task::yield_now().await;
+            };
             assert!(!pane_queue.enqueue_workspace_for_test(Arc::from(
                 serde_json::json!({
                     "kind": "workspace_state",
@@ -1413,9 +1636,9 @@ mod tests {
                 })
                 .to_string()
             )));
-            let workspace = tokio::time::timeout(Duration::from_secs(1), socket.next())
+            let workspace = socket
+                .next()
                 .await
-                .expect("scoped workspace response")
                 .expect("workspace frame")
                 .expect("valid workspace frame");
             assert!(matches!(workspace, WebSocketMessage::Text(_)));
@@ -1433,37 +1656,33 @@ mod tests {
                 .await
                 .expect("send correlated close");
 
-            let (grant, responder) = tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    let dispatched = {
-                        let mut recorded = events
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let position = recorded
-                            .iter()
-                            .position(|event| matches!(event, UserEvent::AgentFrontend { .. }));
-                        position.map(|position| recorded.remove(position))
-                    };
-                    if let Some(UserEvent::AgentFrontend {
-                        grant,
-                        request:
-                            AgentFrontendRequest::CloseWindow {
-                                id,
-                                request_id: Some(correlation),
-                                responder: Some(responder),
-                            },
-                        ..
-                    }) = dispatched
-                    {
-                        assert_eq!(id, window_id);
-                        assert_eq!(correlation, request_id);
-                        break (grant, responder);
-                    }
-                    tokio::task::yield_now().await;
+            let (grant, responder) = loop {
+                let dispatched = {
+                    let mut recorded = events
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let position = recorded
+                        .iter()
+                        .position(|event| matches!(event, UserEvent::AgentFrontend { .. }));
+                    position.map(|position| recorded.remove(position))
+                };
+                if let Some(UserEvent::AgentFrontend {
+                    grant,
+                    request:
+                        AgentFrontendRequest::CloseWindow {
+                            id,
+                            request_id: Some(correlation),
+                            responder: Some(responder),
+                        },
+                    ..
+                }) = dispatched
+                {
+                    assert_eq!(id, window_id);
+                    assert_eq!(correlation, request_id);
+                    break (grant, responder);
                 }
-            })
-            .await
-            .expect("agent close dispatch");
+                tokio::task::yield_now().await;
+            };
             let ticket = issuer
                 .begin_self_close_if_current(&grant)
                 .expect("accept current self-close generation");
@@ -1479,9 +1698,9 @@ mod tests {
                 ))
                 .expect("origin response task is waiting");
 
-            let response = tokio::time::timeout(Duration::from_secs(1), socket.next())
+            let response = socket
+                .next()
                 .await
-                .expect("direct close acceptance")
                 .expect("acceptance frame")
                 .expect("valid acceptance frame");
             let WebSocketMessage::Text(response) = response else {
@@ -1498,17 +1717,13 @@ mod tests {
                 "the direct acceptance must not pass through ClientHub"
             );
 
-            tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    let ticket = finalizer_commits.lock().unwrap().pop();
-                    if let Some(ticket) = ticket {
-                        break ticket;
-                    }
-                    tokio::task::yield_now().await;
+            loop {
+                let ticket = finalizer_commits.lock().unwrap().pop();
+                if let Some(ticket) = ticket {
+                    break ticket;
                 }
-            })
-            .await
-            .expect("accepted response attempt must schedule finalization")
+                tokio::task::yield_now().await;
+            }
         });
         assert!(issuer.finish_self_close(&ticket));
         server.shutdown();
@@ -1548,17 +1763,13 @@ mod tests {
                     .expect("bearer header value"),
             );
             let (mut socket, _) = connect_async(request).await.expect("agent pane WebSocket");
-            let pane_queue = tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    let queue = clients.first_agent_queue_for_test();
-                    if let Some(queue) = queue {
-                        break queue;
-                    }
-                    tokio::task::yield_now().await;
+            let pane_queue = loop {
+                let queue = clients.first_agent_queue_for_test();
+                if let Some(queue) = queue {
+                    break queue;
                 }
-            })
-            .await
-            .expect("pane client registration");
+                tokio::task::yield_now().await;
+            };
             assert!(!pane_queue.enqueue_workspace_for_test(Arc::from(
                 serde_json::json!({
                     "kind": "workspace_state",
@@ -1579,9 +1790,9 @@ mod tests {
                 })
                 .to_string()
             )));
-            let _workspace = tokio::time::timeout(Duration::from_secs(1), socket.next())
+            let _workspace = socket
+                .next()
                 .await
-                .expect("scoped workspace response")
                 .expect("workspace frame")
                 .expect("valid workspace frame");
 
@@ -1599,39 +1810,35 @@ mod tests {
                 .await
                 .expect("send PM request");
 
-            let responder = tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    let dispatched = {
-                        let mut recorded = events
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let position = recorded
-                            .iter()
-                            .position(|event| matches!(event, UserEvent::AgentFrontend { .. }));
-                        position.map(|position| recorded.remove(position))
-                    };
-                    if let Some(UserEvent::AgentFrontend {
-                        grant,
-                        request:
-                            AgentFrontendRequest::PmSendInput {
-                                operation_id: routed_operation,
-                                window_id: routed_window,
-                                responder: Some(responder),
-                                ..
-                            },
-                        ..
-                    }) = dispatched
-                    {
-                        assert_eq!(grant.principal().session_id(), "pm-session");
-                        assert_eq!(routed_operation, operation_id);
-                        assert_eq!(routed_window, window_id);
-                        break responder;
-                    }
-                    tokio::task::yield_now().await;
+            let responder = loop {
+                let dispatched = {
+                    let mut recorded = events
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let position = recorded
+                        .iter()
+                        .position(|event| matches!(event, UserEvent::AgentFrontend { .. }));
+                    position.map(|position| recorded.remove(position))
+                };
+                if let Some(UserEvent::AgentFrontend {
+                    grant,
+                    request:
+                        AgentFrontendRequest::PmSendInput {
+                            operation_id: routed_operation,
+                            window_id: routed_window,
+                            responder: Some(responder),
+                            ..
+                        },
+                    ..
+                }) = dispatched
+                {
+                    assert_eq!(grant.principal().session_id(), "pm-session");
+                    assert_eq!(routed_operation, operation_id);
+                    assert_eq!(routed_window, window_id);
+                    break responder;
                 }
-            })
-            .await
-            .expect("PM runtime dispatch");
+                tokio::task::yield_now().await;
+            };
             responder
                 .send(BackendEvent::PmMessageSendResult {
                     operation_id: operation_id.to_string(),
@@ -1641,9 +1848,9 @@ mod tests {
                 })
                 .expect("origin response task is waiting");
 
-            let response = tokio::time::timeout(Duration::from_secs(1), socket.next())
+            let response = socket
+                .next()
                 .await
-                .expect("direct PM terminal result")
                 .expect("terminal frame")
                 .expect("valid terminal frame");
             let WebSocketMessage::Text(response) = response else {
@@ -1712,35 +1919,32 @@ mod tests {
                 .await
                 .expect("send Monitor scan request");
 
-            let client_id = tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    let dispatched = {
-                        let mut recorded = events
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let position = recorded
-                            .iter()
-                            .position(|event| matches!(event, UserEvent::AgentFrontend { .. }));
-                        position.map(|position| recorded.remove(position))
-                    };
-                    if let Some(UserEvent::AgentFrontend {
-                        client_id,
-                        grant,
-                        request:
-                            AgentFrontendRequest::IssueMonitorScanNow {
-                                expected_project_scope: routed_scope,
-                            },
-                    }) = dispatched
-                    {
-                        assert_eq!(grant.principal().session_id(), "pm-session");
-                        assert_eq!(routed_scope, expected_project_scope);
-                        break client_id;
-                    }
-                    tokio::task::yield_now().await;
+            let client_id = loop {
+                let dispatched = {
+                    let mut recorded = events
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let position = recorded
+                        .iter()
+                        .position(|event| matches!(event, UserEvent::AgentFrontend { .. }));
+                    position.map(|position| recorded.remove(position))
+                };
+                if let Some(UserEvent::AgentFrontend {
+                    client_id,
+                    grant,
+                    request:
+                        AgentFrontendRequest::IssueMonitorScanNow {
+                            expected_project_scope: routed_scope,
+                            launch_now: None,
+                        },
+                }) = dispatched
+                {
+                    assert_eq!(grant.principal().session_id(), "pm-session");
+                    assert_eq!(routed_scope, expected_project_scope);
+                    break client_id;
                 }
-            })
-            .await
-            .expect("Monitor scan runtime dispatch");
+                tokio::task::yield_now().await;
+            };
 
             clients.dispatch(vec![OutboundEvent::reply(
                 client_id,
@@ -1749,9 +1953,9 @@ mod tests {
                     reason: None,
                 },
             )]);
-            let response = tokio::time::timeout(Duration::from_secs(1), socket.next())
+            let response = socket
+                .next()
                 .await
-                .expect("origin Monitor result")
                 .expect("Monitor result frame")
                 .expect("valid Monitor result frame");
             let WebSocketMessage::Text(response) = response else {
@@ -1801,17 +2005,13 @@ mod tests {
                     .expect("bearer header value"),
             );
             let (mut socket, _) = connect_async(request).await.expect("agent pane WebSocket");
-            let pane_queue = tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    let queue = clients.first_agent_queue_for_test();
-                    if let Some(queue) = queue {
-                        break queue;
-                    }
-                    tokio::task::yield_now().await;
+            let pane_queue = loop {
+                let queue = clients.first_agent_queue_for_test();
+                if let Some(queue) = queue {
+                    break queue;
                 }
-            })
-            .await
-            .expect("pane client registration");
+                tokio::task::yield_now().await;
+            };
             assert!(!pane_queue.enqueue_workspace_for_test(Arc::from(
                 serde_json::json!({
                     "kind": "workspace_state",
@@ -1829,9 +2029,9 @@ mod tests {
                 })
                 .to_string()
             )));
-            let _workspace = tokio::time::timeout(Duration::from_secs(1), socket.next())
+            let _workspace = socket
+                .next()
                 .await
-                .expect("scoped workspace response")
                 .expect("workspace frame")
                 .expect("valid workspace frame");
 
@@ -1850,9 +2050,7 @@ mod tests {
                 ))
                 .await
                 .expect("send close after rotation");
-            let _ = tokio::time::timeout(Duration::from_secs(1), socket.next())
-                .await
-                .expect("rotated correlated socket must close");
+            let _ = socket.next().await;
         });
 
         assert!(
@@ -1990,8 +2188,7 @@ mod tests {
         // The durable authority check runs on spawn_blocking threads where the
         // thread-local ScopedGwtHome does not apply, so isolate HOME itself.
         let home = tempfile::tempdir().expect("isolated home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         let runtime = Runtime::new().expect("tokio runtime");
         let (proxy, events) = AppEventProxy::stub();
@@ -2051,29 +2248,25 @@ mod tests {
                 ))
                 .await
                 .expect("send list_windows on settled socket");
-            tokio::time::timeout(Duration::from_secs(2), async {
-                loop {
-                    if events
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .iter()
-                        .any(|event| {
-                            matches!(
-                                event,
-                                UserEvent::AgentFrontend {
-                                    request: AgentFrontendRequest::ListWindows,
-                                    ..
-                                }
-                            )
-                        })
-                    {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
+            loop {
+                if events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .any(|event| {
+                        matches!(
+                            event,
+                            UserEvent::AgentFrontend {
+                                request: AgentFrontendRequest::ListWindows,
+                                ..
+                            }
+                        )
+                    })
+                {
+                    break;
                 }
-            })
-            .await
-            .expect("settled observation request must reach runtime dispatch");
+                tokio::task::yield_now().await;
+            }
 
             socket
                 .send(WebSocketMessage::Text(
@@ -2087,19 +2280,15 @@ mod tests {
                 ))
                 .await
                 .expect("send pane input on settled socket");
-            let close = tokio::time::timeout(Duration::from_secs(2), async {
-                loop {
-                    match socket.next().await {
-                        Some(Ok(WebSocketMessage::Close(frame))) => break frame,
-                        Some(Ok(_)) => continue,
-                        other => {
-                            panic!("settled mutation must end in a close frame, got {other:?}")
-                        }
+            let close = loop {
+                match socket.next().await {
+                    Some(Ok(WebSocketMessage::Close(frame))) => break frame,
+                    Some(Ok(_)) => continue,
+                    other => {
+                        panic!("settled mutation must end in a close frame, got {other:?}")
                     }
                 }
-            })
-            .await
-            .expect("settled mutation must be fenced")
+            }
             .expect("explicit close frame");
             assert_eq!(u16::from(close.code), 1008);
             assert_eq!(close.reason, "execution binding is no longer current");
@@ -2166,20 +2355,16 @@ mod tests {
                 .send(WebSocketMessage::Text(ready.clone().into()))
                 .await
                 .expect("send ready on original socket");
-            tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    if !events
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .is_empty()
-                    {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
+            loop {
+                if !events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty()
+                {
+                    break;
                 }
-            })
-            .await
-            .expect("original ready dispatch");
+                tokio::task::yield_now().await;
+            }
             events
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2192,9 +2377,7 @@ mod tests {
                 .send(WebSocketMessage::Text(ready.clone().into()))
                 .await
                 .expect("send ready after rotation");
-            let _ = tokio::time::timeout(Duration::from_secs(1), original_socket.next())
-                .await
-                .expect("rotated socket must be closed by the server");
+            let _ = original_socket.next().await;
             assert!(
                 events
                     .lock()
@@ -2210,20 +2393,16 @@ mod tests {
                 .send(WebSocketMessage::Text(ready.clone().into()))
                 .await
                 .expect("send ready on current socket");
-            tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    if !events
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .is_empty()
-                    {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
+            loop {
+                if !events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty()
+                {
+                    break;
                 }
-            })
-            .await
-            .expect("current ready dispatch");
+                tokio::task::yield_now().await;
+            }
             events
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2234,9 +2413,7 @@ mod tests {
                 .send(WebSocketMessage::Text(ready.into()))
                 .await
                 .expect("send ready after revoke");
-            let _ = tokio::time::timeout(Duration::from_secs(1), current_socket.next())
-                .await
-                .expect("revoked socket must be closed by the server");
+            let _ = current_socket.next().await;
             assert!(
                 events
                     .lock()
@@ -2713,8 +2890,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).expect("create repository");
         for args in [
@@ -2871,9 +3047,10 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let _runtime_path = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _runtime_path = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+        );
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         for args in [
@@ -2932,8 +3109,11 @@ mod tests {
         };
         session.set_execution_binding(Some(before.clone())).unwrap();
         session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
-        let runtime = Runtime::new().unwrap();
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            &session.id,
+        );
+        let runtime = fixture_runtime();
         let (proxy, _) = AppEventProxy::stub();
         let mut server = EmbeddedServer::start(
             &runtime,
@@ -2946,8 +3126,14 @@ mod tests {
         let target = issuer
             .issue_bound(&repo, &session.id, before.clone())
             .unwrap();
-        let _bridge_url = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, &target.url);
-        let _bridge_token = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, &target.token);
+        let _bridge_url = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
+            &target.url,
+        );
+        let _bridge_token = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
+            &target.token,
+        );
         let mut env = gwt::cli::TestEnv::new(repo.clone());
         let code = gwt::cli::run(
             &mut env,
@@ -3035,9 +3221,10 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let _runtime_path = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _runtime_path = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+        );
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         for args in [
@@ -3109,8 +3296,11 @@ mod tests {
         assert!(owners.is_dir(), "fixture never wrote an owner ledger");
         std::fs::remove_dir_all(&owners).unwrap();
 
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
-        let runtime = Runtime::new().unwrap();
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            &session.id,
+        );
+        let runtime = fixture_runtime();
         let (proxy, _) = AppEventProxy::stub();
         let mut server = EmbeddedServer::start(
             &runtime,
@@ -3246,8 +3436,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = tempfile::tempdir().expect("fixture root");
         let repo = fixture.path().join("repo");
         std::fs::create_dir_all(&repo).expect("create repository fixture");
@@ -3379,7 +3568,7 @@ mod tests {
         )
         .expect("save materialized Work");
 
-        let runtime = Runtime::new().expect("tokio runtime");
+        let runtime = fixture_runtime();
         let (proxy_a, events_a) = AppEventProxy::stub();
         let mut server_a = EmbeddedServer::start(
             &runtime,
@@ -3441,9 +3630,9 @@ mod tests {
                 ))
                 .await
                 .expect("send input through old Host socket");
-            let close = tokio::time::timeout(Duration::from_secs(2), old_host_socket.next())
+            let close = old_host_socket
+                .next()
                 .await
-                .expect("old Host socket must be fenced")
                 .expect("old Host close frame")
                 .expect("valid old Host close frame");
             let WebSocketMessage::Close(Some(close)) = close else {
@@ -3492,9 +3681,9 @@ mod tests {
                 ))
                 .await
                 .expect("send input through the stale reconnect socket");
-            let close = tokio::time::timeout(Duration::from_secs(2), stale_socket.next())
+            let close = stale_socket
+                .next()
                 .await
-                .expect("stale reconnect socket must be fenced")
                 .expect("stale reconnect close frame")
                 .expect("valid stale reconnect close frame");
             let WebSocketMessage::Close(Some(close)) = close else {
@@ -3541,21 +3730,17 @@ mod tests {
                 ))
                 .await
                 .expect("send input through current Host socket");
-            tokio::time::timeout(Duration::from_secs(2), async {
-                loop {
-                    if events_b
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .iter()
-                        .any(|event| matches!(event, UserEvent::AgentFrontend { .. }))
-                    {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
+            loop {
+                if events_b
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .any(|event| matches!(event, UserEvent::AgentFrontend { .. }))
+                {
+                    break;
                 }
-            })
-            .await
-            .expect("current Host input reaches runtime dispatch queue");
+                tokio::task::yield_now().await;
+            }
             current_host_socket
                 .close(None)
                 .await
@@ -3719,9 +3904,9 @@ mod tests {
                 ))
                 .await
                 .expect("send input after Session corruption");
-            let close = tokio::time::timeout(Duration::from_secs(2), current_host_socket.next())
+            let close = current_host_socket
+                .next()
                 .await
-                .expect("current Host socket must fail closed")
                 .expect("current Host close frame")
                 .expect("valid current Host close frame");
             let WebSocketMessage::Close(Some(close)) = close else {
@@ -3887,8 +4072,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).expect("create repository");
         for args in [
@@ -4041,7 +4225,7 @@ mod tests {
         )
         .expect("save active build lifecycle");
 
-        let runtime = Runtime::new().expect("tokio runtime");
+        let runtime = fixture_runtime();
         let (proxy, events) = AppEventProxy::stub();
         let mut server = EmbeddedServer::start(
             &runtime,
@@ -4115,7 +4299,7 @@ mod tests {
         state
             .clients
             .register_scoped("client-1".into(), ClientScope::Project(project.clone()));
-        let received_at = Instant::now() - Duration::from_millis(100);
+        let received_at = Instant::now();
 
         handle_frontend_message(
             &state,
@@ -4164,12 +4348,7 @@ mod tests {
                 let scoped_url = match &expected { ClientScope::Project(key) => format!("{url}?repo_hash={key}"), ClientScope::Hub => url.clone() };
                 let (mut socket, _) = connect_async(scoped_url).await.unwrap();
                 socket.send(WebSocketMessage::Text(r#"{"kind":"frontend_ready","repo_hash":"fedcba9876543210"}"#.into())).await.unwrap();
-                tokio::time::timeout(Duration::from_secs(5), async {
-                    loop {
-                        if !events.lock().unwrap().is_empty() { break; }
-                        tokio::task::yield_now().await;
-                    }
-                }).await.unwrap();
+                while events.lock().unwrap().is_empty() { tokio::task::yield_now().await; }
                 {
                     let registration = clients.scopes_for_test();
                     assert_eq!(registration.len(), 1);
@@ -4177,10 +4356,60 @@ mod tests {
                 }
                 events.lock().unwrap().clear();
                 socket.close(None).await.unwrap();
-                tokio::time::timeout(Duration::from_secs(5), async {
-                    while clients.has_clients() { tokio::task::yield_now().await; }
-                }).await.unwrap();
+                while clients.has_clients() { tokio::task::yield_now().await; }
             }
+        });
+        server.shutdown();
+    }
+
+    // Issue #7346 (#6492): a client-requested normal close must complete the
+    // closing handshake. Dropping the socket without echoing the Close frame
+    // surfaces as abnormal 1006 on the client.
+    #[test]
+    fn websocket_client_normal_close_receives_close_handshake_reply() {
+        let runtime = Runtime::new().unwrap();
+        let (proxy, _events) = AppEventProxy::stub();
+        let clients = ClientHub::default();
+        let mut server = EmbeddedServer::start(
+            &runtime,
+            proxy,
+            clients.clone(),
+            AttachmentUploadStore::in_system_temp(),
+        )
+        .unwrap();
+        let url = server
+            .agent_capability_issuer()
+            .pane_websocket_url()
+            .to_string();
+        runtime.block_on(async {
+            let scoped_url = format!("{url}?repo_hash={}", project_a());
+            let (mut socket, _) = connect_async(scoped_url).await.unwrap();
+            socket
+                .send(WebSocketMessage::Text(
+                    r#"{"kind":"frontend_ready"}"#.into(),
+                ))
+                .await
+                .unwrap();
+            socket
+                .close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                    code:
+                        tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal,
+                    reason: "observation complete".into(),
+                }))
+                .await
+                .unwrap();
+            // No wall-clock deadline: a server that drops the socket ends the
+            // stream with an error or None, so this loop always terminates.
+            let reply = loop {
+                match socket.next().await {
+                    Some(Ok(WebSocketMessage::Close(frame))) => break Ok(frame),
+                    Some(Ok(_)) => continue,
+                    Some(Err(error)) => break Err(error.to_string()),
+                    None => break Err("stream ended without Close reply".to_string()),
+                }
+            };
+            let frame = reply.expect("server must complete the closing handshake");
+            assert_eq!(frame.map(|frame| u16::from(frame.code)), Some(1000));
         });
         server.shutdown();
     }
@@ -4294,10 +4523,7 @@ mod tests {
             .map(|tail| tail.split('{').next().unwrap())
             .collect();
         // Explicit CLI apply uses the same host-wide update state as the GUI.
-        assert_eq!(
-            direct_globals,
-            ["UpdateProgress", "UpdateReady", "UpdateAutoApply"]
-        );
+        assert_eq!(direct_globals, ["UpdateAutoApply"]);
         let health = include_str!("runtime_health_poller.rs")
             .split("#[cfg(test)]")
             .next()
@@ -4328,7 +4554,8 @@ mod tests {
         );
         assert_eq!(
             super::WebsocketQuery {
-                repo_hash: Some(project_a().to_string())
+                repo_hash: Some(project_a().to_string()),
+                ..Default::default()
             }
             .scope()
             .unwrap(),
@@ -4337,7 +4564,8 @@ mod tests {
         for hash in ["", "../project", "0123456789ABCDEF", "0123456789abcde"] {
             assert_eq!(
                 super::WebsocketQuery {
-                    repo_hash: Some(hash.into())
+                    repo_hash: Some(hash.into()),
+                    ..Default::default()
                 }
                 .scope()
                 .unwrap_err(),
@@ -4607,7 +4835,7 @@ mod tests {
         // loaded runner spent it inside a file lock after the reservation, and
         // the retry reserved a second transaction. The provider ACK below ends
         // the delivery instead of an expiry into the Unconfirmed replay path.
-        let _wake_budget = ScopedEnvVar::set(
+        let _wake_budget = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_BUDGET_PM_WAKE_DELIVERY_MS",
             gwt_core::deadline_budget::HANG_GUARD
                 .as_millis()
@@ -5501,8 +5729,8 @@ mod tests {
         answer: impl FnOnce(std::path::PathBuf, crate::app_runtime::ProjectOpenReply) + Send + 'static,
     ) -> std::thread::JoinHandle<()> {
         std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while Instant::now() < deadline {
+            // The authorized request always reaches the runtime; the event decides.
+            loop {
                 let request = {
                     let mut events = events.lock().expect("events");
                     events
@@ -5516,8 +5744,327 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            panic!("control open request never reached the runtime");
         })
+    }
+
+    #[test]
+    fn mobile_control_only_accepts_authenticated_pc_commands() {
+        let runtime = Runtime::new().unwrap();
+        let (inner, events) = AppEventProxy::stub();
+        let (sent, received) = std::sync::mpsc::channel();
+        let proxy = AppEventProxy::Notifying {
+            inner: Box::new(inner),
+            sent: sent.clone(),
+        };
+        let mut server = EmbeddedServer::start_with_control_token(
+            &runtime,
+            proxy,
+            "pc-token",
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        let client = reqwest::blocking::Client::new();
+        let endpoint = format!("{}internal/mobile/control", server.url());
+        let request = || client.post(&endpoint).bearer_auth("pc-token");
+        let disable = serde_json::json!({"operation":"disable"});
+        let device_id = uuid::Uuid::new_v4();
+        let revoke = serde_json::json!({"operation":"revoke","device_id":device_id});
+        let list = serde_json::json!({"operation":"list_devices"});
+        let host_id = uuid::Uuid::new_v4();
+        let restore = serde_json::json!({
+            "operation": "restore_disabled",
+            "binding": {
+                "host_id": host_id,
+                "coordinator_origin": "https://coordinator.example",
+            },
+            "project": "0123456789abcdef",
+        });
+        let status = serde_json::json!({"operation":"status"});
+        let mut unexpected = restore.clone();
+        unexpected["path"] = serde_json::json!("elsewhere");
+        for (request, status) in [
+            (
+                client.post(&endpoint).json(&restore),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                request().header(ORIGIN, "null").json(&restore),
+                StatusCode::FORBIDDEN,
+            ),
+            (request().json(&unexpected), StatusCode::BAD_REQUEST),
+            (
+                client.post(&endpoint).json(&status),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                request().header(ORIGIN, "null").json(&status),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                request().json(&serde_json::json!({"operation":"status","extra":true})),
+                StatusCode::BAD_REQUEST,
+            ),
+            (client.post(&endpoint).json(&list), StatusCode::UNAUTHORIZED),
+            (
+                request().header(ORIGIN, "null").json(&list),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                request().json(&serde_json::json!({"operation":"list_devices","path":"other"})),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                client.post(&endpoint).json(&revoke),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                request().header(ORIGIN, "null").json(&revoke),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                request().json(&serde_json::json!({"operation":"revoke","device_id":"bad"})),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                request().json(
+                    &serde_json::json!({"operation":"revoke","device_id":device_id,"path":"other"}),
+                ),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                client.post(&endpoint).json(&disable),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                request()
+                    .header(AUTHORIZATION, "Bearer other")
+                    .json(&disable),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                request().header(ORIGIN, "null").json(&disable),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                request().json(&serde_json::json!({"operation":"enable"})),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                request().json(&serde_json::json!({"operation":"disable","extra":true})),
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            assert_eq!(request.send().unwrap().status(), status);
+        }
+        assert!(events.lock().unwrap().is_empty());
+
+        let dispatch = |body: &serde_json::Value| {
+            let valid = request().json(body);
+            let wake = sent.clone();
+            let response = std::thread::spawn(move || {
+                let response = valid.send();
+                // Wake the test even if the server rejects before dispatch.
+                let _ = wake.send(());
+                response.unwrap()
+            });
+            received.recv().unwrap();
+            let Some(UserEvent::MobileControl(command, reply)) = events.lock().unwrap().pop()
+            else {
+                panic!("expected PC control");
+            };
+            (command, reply, response)
+        };
+        let mut host = gwt::mobile_host::MobileHost::default();
+        for enabled in [false, true] {
+            if enabled {
+                host.authorization().write().unwrap().enable();
+            }
+            let (command, reply, response) = dispatch(&status);
+            command.apply(&mut host, reply);
+            let response = response.join().unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            assert_eq!(
+                response.json::<serde_json::Value>().unwrap(),
+                serde_json::json!({"enabled":enabled})
+            );
+            received.recv().unwrap();
+            assert_eq!(host.authorization().read().unwrap().is_enabled(), enabled);
+        }
+        host.disable();
+        #[cfg(unix)]
+        {
+            use gwt::{
+                mobile_connection::{HostBinding, MobileAuthorization},
+                mobile_coordinator::storage::CoordinatorStore,
+                mobile_host::credential::import_host_credential,
+            };
+            use std::{fs, os::unix::fs::PermissionsExt};
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            let source = tempfile::tempdir().unwrap();
+            fs::set_permissions(source.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            let mut store = CoordinatorStore::initialize(source.path(), 100).unwrap();
+            let project = gwt_core::repo_hash::ProjectKey::parse("0123456789abcdef").unwrap();
+            let binding: HostBinding = serde_json::from_value(restore["binding"].clone()).unwrap();
+            let issued = store
+                .issue(
+                    "https://coordinator.example",
+                    host_id,
+                    std::slice::from_ref(&project),
+                    u64::MAX,
+                    100,
+                )
+                .unwrap();
+            for name in [".gwt", ".gwt/mobile", ".gwt/mobile/host"] {
+                let path = home.path().join(name);
+                fs::create_dir(&path).unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let dir = home.path().join(".gwt/mobile/host");
+            let imported =
+                import_host_credential(home.path(), &issued.path, &binding, &project, || Ok(100))
+                    .unwrap();
+            let config = dir.join("config.json");
+            fs::write(&config,serde_json::json!({"schema_version":1,"binding":binding,"project":project.as_str(),"identity":imported.identity}).to_string()).unwrap();
+            fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+            let devices = dir.join("devices.json");
+            MobileAuthorization::load_bound(&devices, &binding)
+                .unwrap()
+                .save(&devices)
+                .unwrap();
+            let mut foreign = restore.clone();
+            foreign["project"] = serde_json::json!("aaaaaaaaaaaaaaaa");
+            for (body, status) in [
+                (&foreign, StatusCode::SERVICE_UNAVAILABLE),
+                (&restore, StatusCode::NO_CONTENT),
+                (&restore, StatusCode::SERVICE_UNAVAILABLE),
+            ] {
+                let before = host.authorization().clone();
+                let (command, reply, response) = dispatch(body);
+                command.apply(&mut host, reply);
+                assert_eq!(response.join().unwrap().status(), status);
+                received.recv().unwrap();
+                assert_eq!(
+                    std::sync::Arc::ptr_eq(&before, host.authorization()),
+                    !status.is_success()
+                );
+                assert!(!host.authorization().read().unwrap().is_enabled());
+            }
+            assert!(host.device_summaries().unwrap().is_empty());
+            host.disable();
+
+            let mut approved = MobileAuthorization::load_bound(&devices, &binding).unwrap();
+            approved.enable();
+            let key = ring::agreement::EphemeralPrivateKey::generate(
+                &ring::agreement::ECDH_P256,
+                &ring::rand::SystemRandom::new(),
+            )
+            .unwrap()
+            .compute_public_key()
+            .unwrap();
+            let pairing = approved
+                .request_pairing("Phone", key.as_ref(), project, 100)
+                .unwrap();
+            let phone = approved.approve(&pairing.id, 100).unwrap();
+            approved.save(&devices).unwrap();
+            let (command, reply, response) = dispatch(&restore);
+            command.apply(&mut host, reply);
+            assert_eq!(response.join().unwrap().status(), StatusCode::NO_CONTENT);
+            received.recv().unwrap();
+
+            let revoke_phone = serde_json::json!({"operation":"revoke","device_id":phone.id()});
+            let lock = dir.join("registry.lock");
+            // An in-memory revocation alone must never produce a successful HTTP reply.
+            for (mode, expected, persisted) in [
+                (0o644, StatusCode::SERVICE_UNAVAILABLE, false),
+                (0o600, StatusCode::NO_CONTENT, true),
+            ] {
+                fs::set_permissions(&lock, fs::Permissions::from_mode(mode)).unwrap();
+                let (command, reply, response) = dispatch(&revoke_phone);
+                command.apply(&mut host, reply);
+                assert_eq!(response.join().unwrap().status(), expected);
+                received.recv().unwrap();
+                let live = host.authorization().read().unwrap();
+                assert!(live.devices()[0].is_revoked());
+                assert!(!live.is_enabled());
+                let saved = MobileAuthorization::load_bound(&devices, &binding).unwrap();
+                assert_eq!(saved.devices()[0].is_revoked(), persisted);
+            }
+            host.disable();
+        }
+        let (command, reply, response) = dispatch(&list);
+        command.apply(&mut host, reply);
+        assert_eq!(
+            response.join().unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        received.recv().unwrap();
+
+        let (command, reply, response) = dispatch(&list);
+        assert!(matches!(command, super::MobileControl::ListDevices {}));
+        reply
+            .try_send(super::MobileControlReply::Devices(vec![
+                gwt::mobile_host::DeviceSummary {
+                    device_id: device_id.to_string(),
+                    name: "Phone".into(),
+                    project: "project".into(),
+                    expires_at: 100,
+                    revoked: true,
+                },
+            ]))
+            .unwrap();
+        let response = response.join().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert_eq!(
+            response.json::<serde_json::Value>().unwrap(),
+            serde_json::json!([{
+                "device_id":device_id,"name":"Phone","project":"project","expires_at":100,"revoked":true
+            }])
+        );
+        received.recv().unwrap();
+
+        let (command, reply, response) = dispatch(&revoke);
+        assert!(
+            matches!(command, super::MobileControl::Revoke { device_id: id } if id == device_id)
+        );
+        // No restored store: the runtime must not acknowledge a durable revocation.
+        command.apply(&mut host, reply);
+        assert_eq!(
+            response.join().unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        received.recv().unwrap(); // completion wake
+        let (command, reply, response) = dispatch(&disable);
+        let prior = host.authorization().clone();
+        prior.write().unwrap().enable();
+        assert!(prior.read().unwrap().is_enabled());
+        command.apply(&mut host, reply);
+        assert_eq!(response.join().unwrap().status(), StatusCode::NO_CONTENT);
+        assert!(!prior.read().unwrap().is_enabled());
+        assert!(!host.authorization().read().unwrap().is_enabled());
+        server.shutdown();
+    }
+
+    #[tokio::test]
+    async fn mobile_control_ignores_forwarded_loopback() {
+        let (mut state, events) = sample_server_state();
+        state.control_token = Some("pc-token".into());
+        let request = axum::http::Request::builder()
+            .header(AUTHORIZATION, "Bearer pc-token")
+            .header("x-forwarded-for", "127.0.0.1")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(r#"{"operation":"disable"}"#))
+            .unwrap();
+        let response = super::mobile_control_handler(
+            axum::extract::State(state),
+            axum::extract::ConnectInfo("192.0.2.1:1234".parse().unwrap()),
+            request,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(events.lock().unwrap().is_empty());
     }
 
     // Issue #4538 AC-4 / AC-5: the control request is authorized and fully
@@ -5566,6 +6113,7 @@ mod tests {
                 downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
                 origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
                 auto_apply_deferred: false,
+                target_exe: None,
             },
         )
         .unwrap();

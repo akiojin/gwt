@@ -5,10 +5,14 @@ import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
 import { INDEX_SCOPE_IDS, buildIndexHealthSummary, renderIndexSettingsPanel } from "../index-settings-panel.js";
 
+const previousWindow = globalThis.window;
+test.afterEach(() => { globalThis.window = previousWindow; });
+
 function fixture() {
   const { document } = parseHTML(
     `<!doctype html><body><section id="panel"></section></body>`,
   );
+  globalThis.window = document.defaultView;
   const sent = [];
   return {
     document,
@@ -179,7 +183,7 @@ test("renderIndexSettingsPanel renders one row per scope and one column per work
 
   // Repo-shared issues row spans all worktree columns and reports ready.
   const issuesCell = scopeRows[0].querySelector(".settings-index-cell");
-  assert.equal(issuesCell.colSpan, 2);
+  assert.equal(issuesCell.getAttribute("colSpan"), "2");
   assert.match(issuesCell.textContent, /ready/);
 
   // The unhealthy specs cell carries the failure reason.
@@ -189,21 +193,21 @@ test("renderIndexSettingsPanel renders one row per scope and one column per work
 
   // memory row is repo-shared and renders a single column-spanning cell.
   const memoryCell = scopeRows[6].querySelector(".settings-index-cell");
-  assert.equal(memoryCell.colSpan, 2);
+  assert.equal(memoryCell.getAttribute("colSpan"), "2");
 
   // discussions row is repo-shared and reports the Discussion semantic index.
   const discussionsCell = scopeRows[3].querySelector(".settings-index-cell");
-  assert.equal(discussionsCell.colSpan, 2);
+  assert.equal(discussionsCell.getAttribute("colSpan"), "2");
   assert.match(discussionsCell.textContent, /8 docs/);
 
   // board row is repo-shared and reports the Board semantic index.
   const boardCell = scopeRows[2].querySelector(".settings-index-cell");
-  assert.equal(boardCell.colSpan, 2);
+  assert.equal(boardCell.getAttribute("colSpan"), "2");
   assert.match(boardCell.textContent, /21 docs/);
 
   // files row has one cell per worktree, in worktree-hash sort order.
   const reportsCell = scopeRows[5].querySelector(".settings-index-cell");
-  assert.equal(reportsCell.colSpan, 2);
+  assert.equal(reportsCell.getAttribute("colSpan"), "2");
   assert.match(reportsCell.textContent, /6 docs/);
 
   const filesCells = scopeRows[7].querySelectorAll(".settings-index-cell");
@@ -246,6 +250,17 @@ test("Rebuild button dispatches rebuild_index_cell with scope + worktree hash", 
     ".settings-index-cell[data-scope='files'] .settings-index-rebuild",
   );
   assert.ok(cellRebuild, "expected per-cell Rebuild button");
+  // Inserting a preceding column must not move keyboard focus to another worktree.
+  renderIndexSettingsPanel({
+    panel: ctx.panel,
+    status: {
+      scopes: { files: { wtAhash: { healthy: true, document_count: 23 } } },
+      worktrees: { other: { branch: "other" }, wtAhash: { branch: "develop" } },
+    },
+    projectRoot: "/abs/repo", send: ctx.send, document: ctx.document,
+  });
+  assert.equal(cellRebuild.isConnected, true, "retain the worktree action on a health update");
+  assert.match(cellRebuild.closest("td").textContent, /23 docs/);
   cellRebuild.click();
   assert.deepEqual(ctx.sent, [
     {

@@ -17,7 +17,7 @@ test("Issue #4224 reauthentication needs human attention while quota remains que
     expect(await realpath(checkHome)).not.toBe(await realpath(homedir()));
     expect(new URL(base).origin).toBe(new URL(marker.url).origin);
     const preferences = join(checkHome, ".gwt/projects", marker.repo_hash, "project-state");
-    expect(JSON.parse(await readFile(join(preferences, "pm.json"), "utf8")).settings.auto_start).toBe(false);
+    expect(JSON.parse(await readFile(join(checkHome, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
     expect(JSON.parse(await readFile(join(preferences, "issue-monitor.json"), "utf8")).enabled).toBe(false);
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -69,7 +69,7 @@ test("Issue #4224 reauthentication needs human attention while quota remains que
     }, items);
     const auth = surface.locator('[data-queue-column="backlog"] .knowledge-row[data-issue-number="422401"]');
     await expect(auth).toBeVisible();
-    await expect(auth.locator(".knowledge-row-badge")).toHaveText("Needs human");
+    await expect(auth.locator(".knowledge-row-badge")).toHaveText("Needs your attention");
     await expect(auth.locator('[data-key="reason"]')).toHaveText(authReason);
     const quota = surface.locator('[data-queue-column="queued"] .knowledge-row[data-issue-number="422402"]');
     await expect(quota).toBeVisible();

@@ -428,6 +428,7 @@ mod tests {
             downloaded_at: "2026-10-01T00:00:00Z".into(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         update::persist_pending_update_manifest(&manifest).unwrap();
         let outcome = ensure(
@@ -502,6 +503,7 @@ mod tests {
             attempt: 1,
             recorded_at: "2026-10-01T01:00:00Z".into(),
             message: Some("payload copy failed".into()),
+            notify_on_gui_startup: false,
         })
         .unwrap();
         let failed = status_json_with_local(&outcome, &generation, home.path());

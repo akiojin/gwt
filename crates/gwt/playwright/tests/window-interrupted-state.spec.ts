@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { openWorks } from "./_helpers/works-entry";
 
 const interruptedBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const interruptedAppUrl = interruptedBase ? new URL(new URL(APP_URL).pathname, interruptedBase).href : APP_URL;
@@ -71,7 +72,7 @@ test.beforeEach(async ({ page }, testInfo) => {
   });
   if (!interruptedBase) await installEmbeddedRoutes(page);
   await page.goto(interruptedAppUrl);
-  await page.getByRole("button", { name: "Works", exact: true }).click();
+  await openWorks(page);
   await page.locator('.work-row[data-window-id="agent-1"] .work-open').click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 });
@@ -126,6 +127,11 @@ test("operation failure preserves runtime state while a true PTY error still ren
   await expect(agentWindow.locator(".status-chip")).not.toHaveClass(/\berror\b/);
   await expect(page.locator(".toast-alerts__item").filter({ hasText: "Agent error" })).toHaveCount(0);
   await testInfo.attach("operation-failure", { body: await page.screenshot({ path: testInfo.outputPath("operation-failure.png") }), contentType: "image/png" });
+  await inject({ kind: "terminal_status", id: "agent-1", status: "stopped", detail: null });
+  await expect(agentWindow.locator(".status-label")).toHaveText("Stopped");
+  await expect(page.locator(".toast-alerts__item").filter({ hasText: "Agent error" })).toHaveCount(0);
+  await testInfo.attach("stopped", { body: await page.screenshot({ path: testInfo.outputPath("stopped.png") }), contentType: "image/png" });
+  await inject({ kind: "terminal_status", id: "agent-1", status: "running", detail: null });
   const error = events.find((event: any) => event.kind === "terminal_status" && event.status === "error");
   expect(error).toBeTruthy();
   await inject({ ...error, id: "agent-1" });
@@ -207,7 +213,8 @@ test("Issue #7542: a failed PM launch is shown as not running with a working Res
     },
   });
   const panel = page.locator("#pm-start-block-mount");
-  const line = panel.locator('[data-role="pm-start-block"]');
+  // Issue #8511: the start block is the one PM state line.
+  const line = panel.locator('[data-role="pm-running-as"]');
   await expect(line).toBeVisible();
   await expect(line).toHaveText(
     "The Project Manager is not running: Configured PM still holds its reservation. "

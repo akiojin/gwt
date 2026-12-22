@@ -30,8 +30,10 @@ dunce.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+nix = { version = "0.32", features = ["event"] }
+
 [dev-dependencies]
-filetime = "0.2"
 gwt-core = { workspace = true, features = ["test-support"] }
 gwt-docker = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

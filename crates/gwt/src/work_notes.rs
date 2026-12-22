@@ -4,7 +4,7 @@
 //! live branch-independently under `~/.gwt/projects/<repo-hash>/work-notes/`
 //! — the same placement convention as Board / Work state — and are shared by
 //! every worktree of a repository. Durable team-shared outcomes belong to
-//! GitHub (Issue / `gwt-spec` Issue); these files are machine-local scratch.
+//! GitHub (Issue / SPEC Issue); these files are machine-local scratch.
 //!
 //! Writers always target the home file and serialize through
 //! [`with_work_notes_lock`] because parallel intake sessions share one home

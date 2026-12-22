@@ -10,49 +10,17 @@
 //! - Reminder text carries the DO / DO-NOT guard clauses required by
 //!   FR-036.
 
-use gwt_core::timestamp::UtcTimestamp;
+use gwt_core::{test_support::ScopedGwtHome, timestamp::UtcTimestamp};
 
 use gwt::cli::hook::board_reminder;
 use serde_json::Value;
-use std::{ffi::OsString, path::Path};
 
 const BOARD_REMINDER_SOURCE: &str = include_str!("../src/cli/hook/board_reminder/mod.rs");
 
-struct ScopedEnvVar {
-    key: &'static str,
-    previous: Option<OsString>,
-}
-
-impl ScopedEnvVar {
-    fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for ScopedEnvVar {
-    fn drop(&mut self) {
-        if let Some(previous) = self.previous.as_ref() {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
-
-fn env_lock() -> &'static gwt_core::test_support::EnvLock {
-    gwt_core::test_support::env_lock()
-}
-
-fn with_isolated_home<T>(run: impl FnOnce(&Path) -> T) -> T {
-    let _guard = env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+fn with_isolated_home(run: impl FnOnce()) {
     let home = tempfile::tempdir().expect("home");
-    let _home = ScopedEnvVar::set("HOME", home.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-    run(home.path())
+    let _home = ScopedGwtHome::set(home.path());
+    run();
 }
 
 fn run(event: &str) -> (String, usize) {
@@ -90,7 +58,7 @@ fn post_tool_use_emits_nothing() {
 fn reminder_payload_shape_matches_claude_code_contract() {
     use gwt_agent::{AgentId, Session};
 
-    with_isolated_home(|_| {
+    with_isolated_home(|| {
         let dir = tempfile::tempdir().unwrap();
         let session = {
             let mut s = Session::new(dir.path(), "feature/test", AgentId::Codex);
@@ -142,7 +110,7 @@ fn compute_plan_uses_invocation_context_for_projection_reuse() {
 fn stop_payload_uses_system_message_contract() {
     use gwt_agent::{AgentId, Session};
 
-    with_isolated_home(|_| {
+    with_isolated_home(|| {
         let dir = tempfile::tempdir().unwrap();
         let session = {
             let mut s = Session::new(dir.path(), "feature/test", AgentId::Codex);
@@ -167,7 +135,7 @@ fn issue_4359_autonomous_stop_requires_continuation_without_pm_reply() {
     use gwt_agent::{AgentId, LaunchRoute, Session};
     use gwt_core::coordination::{post_entry, AuthorKind, BoardEntry, BoardEntryKind};
 
-    with_isolated_home(|_| {
+    with_isolated_home(|| {
         let dir = tempfile::tempdir().unwrap();
         let mut session = Session::new(dir.path(), "work/test", AgentId::Codex);
         session.launch_route = LaunchRoute::Autonomous;

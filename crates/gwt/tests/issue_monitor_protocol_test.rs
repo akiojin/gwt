@@ -224,6 +224,7 @@ fn frontend_issue_monitor_events_use_snake_case_wire_shape() {
         event,
         FrontendEvent::AgentIssueMonitorScanNow {
             expected_project_scope,
+            launch_now: None,
         } if expected_project_scope == "scope-123"
     ));
 
@@ -290,12 +291,14 @@ fn backend_issue_monitor_status_serializes_for_monitor_card() {
             terminal_queue: Vec::new(),
             terminal_queue_auto_refill: false,
             terminal_queue_auto_refill_limit: 0,
+            terminal_queue_refill_hold: None,
             allowed_labels: Vec::new(),
             label_excluded_count: 0,
             label_excluded_issues: Vec::new(),
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
             active_count: 1,
+            drain: None,
             needs_human_count: Some(0),
             max_active_agents: 3,
             total_candidates: 8,
@@ -397,6 +400,7 @@ fn backend_issue_monitor_inbox_and_toast_are_serializable() {
     let inbox = serde_json::to_value(BackendEvent::IssueMonitorInbox { items: vec![item] })
         .expect("serialize inbox");
     let toast = serde_json::to_value(BackendEvent::IssueMonitorToast {
+        host_notice: false,
         notification_transition: None,
         notification_transition_id: None,
         level: "info".to_string(),
@@ -404,6 +408,33 @@ fn backend_issue_monitor_inbox_and_toast_are_serializable() {
         issue_number: Some(42),
     })
     .expect("serialize toast");
+    // Issue #8522: the producer names one of the three categories on every toast.
+    let category = |level: &str, transition| {
+        serde_json::to_value(BackendEvent::IssueMonitorToast {
+            host_notice: false,
+            notification_transition: transition,
+            notification_transition_id: None,
+            level: level.to_string(),
+            message: String::new(),
+            issue_number: None,
+        })
+        .expect("serialize categorized toast")["notice_category"]
+            .clone()
+    };
+    for level in ["info", "warn", "error", "success", "unknown", ""] {
+        assert_eq!(category(level, None), "info", "level {level}");
+    }
+    assert_eq!(category("done", None), "report");
+    for level in ["info", "warn", "error", "done"] {
+        assert_eq!(
+            category(
+                level,
+                Some(gwt::issue_monitor::MonitorNotificationTransition::NeedsHuman)
+            ),
+            "decision",
+            "level {level}"
+        );
+    }
     let launch_failed = serde_json::to_value(BackendEvent::IssueMonitorLaunchFailed {
         issue_number: 42,
         message: "Launch failed".to_string(),
@@ -509,8 +540,6 @@ fn knowledge_list_item_monitor_projection_is_backward_compatible() {
         "related_work_count": 0,
         "related_session_count": 0,
         "match_score": null,
-        "phase": null,
-        "has_unknown_phase": false,
         "is_spec": false
     });
     let legacy_item: KnowledgeListItem =
@@ -532,11 +561,7 @@ fn knowledge_list_item_monitor_projection_is_backward_compatible() {
         related_work_count: 0,
         related_session_count: 0,
         match_score: None,
-        phase: None,
-        has_unknown_phase: false,
         is_spec: false,
-        autonomous_target: false,
-        autonomous_target_label: String::new(),
         parent_spec: None,
         monitor_state: Some(MonitorInboxState::SourceExcluded),
         queue_position: Some(3),

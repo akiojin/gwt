@@ -7,21 +7,27 @@
 //! readback. `Closes #N` only fires on the default branch, so without this the
 //! Issue stays open until a release PR merges.
 //!
+//! Issue #8528 — this module is also the only writer of an Issue's open or
+//! closed state. A merge is an observation; an Issue with acceptance criteria
+//! completes only when the Project Manager certified every one of them.
+//!
 //! [`IssueMonitorEffectPayload::SettleMergedIssue`]: crate::IssueMonitorEffectPayload::SettleMergedIssue
 
 use std::{
     collections::BTreeMap,
-    path::Path,
+    io,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use gwt_github::client::{
-    FetchResult, IssueClient, IssueSnapshot, OwnerMutationError, OwnerMutationResult,
-    OwnerRepositoryClient, RepositoryIdentity, ResolutionDeadline,
+    FetchResult, IssueClient, IssueCloseReason, IssueSnapshot, OwnerMutationError,
+    OwnerMutationResult, OwnerRepositoryClient, RepositoryIdentity, ResolutionDeadline,
 };
-use gwt_github::{IssueNumber, IssueState};
+use gwt_github::{ApiError, IssueNumber, IssueState};
 
 use crate::issue_monitor::MergedIssueSettlementAction;
+use crate::issue_monitor_gate::AcceptanceCriteria;
 
 /// Marker prefix of every settlement comment. The full marker carries the PR
 /// number and merge SHA so a retried effect can prove its comment landed.
@@ -45,6 +51,218 @@ pub fn remove_closed_queue_label<C: IssueClient + ?Sized>(
     };
     client.remove_label_mutation(snapshot.number, label)?;
     Ok(true)
+}
+
+/// Issue #8528: the Project Manager's judgment of one acceptance criterion.
+/// `text` binds it to the criterion as it read then, so a later edit of that
+/// criterion needs a new judgment.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CertifiedCriterion {
+    pub id: String,
+    pub text: String,
+    pub met: bool,
+    pub evidence: String,
+}
+
+/// Issue #8528: the durable certification of one Issue, the only input that
+/// lets a settlement complete an Issue with acceptance criteria.
+///
+/// It has its own file per Issue rather than a field in the Monitor prefs,
+/// which older running binaries rewrite.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct IssueCertification {
+    pub issue_number: u64,
+    pub certified_by: String,
+    pub certified_at: String,
+    pub criteria: Vec<CertifiedCriterion>,
+    /// A settlement already used this certification, so it cannot complete
+    /// the Issue again after a reopen.
+    #[serde(default)]
+    pub settled: bool,
+}
+
+fn certification_path(project_root: &Path, issue_number: u64) -> PathBuf {
+    crate::issue_monitor_prefs_path_for_repo_path(project_root)
+        .with_file_name("issue-certifications")
+        .join(format!("{issue_number}.json"))
+}
+
+pub fn load_certification(
+    project_root: &Path,
+    issue_number: u64,
+) -> io::Result<Option<IssueCertification>> {
+    match std::fs::read(certification_path(project_root, issue_number)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(io::Error::other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn save_certification(
+    project_root: &Path,
+    certification: &IssueCertification,
+) -> io::Result<()> {
+    let path = certification_path(project_root, certification.issue_number);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    gwt_core::atomic_file::write_atomic(&path, &serde_json::to_vec_pretty(certification)?)
+}
+
+/// Mark the certification used once its Issue changed state. The state change
+/// already happened, so a failure is reported and never undoes it.
+pub fn retire_certification(project_root: &Path, issue_number: u64) {
+    let retired =
+        load_certification(project_root, issue_number).and_then(
+            |certification| match certification {
+                Some(certification) if !certification.settled => save_certification(
+                    project_root,
+                    &IssueCertification {
+                        settled: true,
+                        ..certification
+                    },
+                ),
+                _ => Ok(()),
+            },
+        );
+    if let Err(error) = retired {
+        tracing::warn!(issue_number, %error, "Issue certification could not be marked settled");
+    }
+}
+
+/// The text a settlement reads acceptance criteria from: the body, or the
+/// parsed sections of a SPEC Issue.
+pub fn acceptance_source(snapshot: &IssueSnapshot) -> Result<String, ApiError> {
+    if !gwt_github::body::is_spec_body(&snapshot.body) {
+        return Ok(snapshot.body.clone());
+    }
+    let comments = snapshot
+        .comments
+        .iter()
+        .map(|comment| gwt_github::body::Comment {
+            id: comment.id.0,
+            body: comment.body.clone(),
+        })
+        .collect::<Vec<_>>();
+    gwt_github::SpecBody::parse(&snapshot.body, &comments)
+        .map(|spec| crate::issue_monitor_worker::acceptance_source_text(&snapshot.body, &spec))
+        .map_err(|error| {
+            ApiError::Unexpected(format!("cannot read Issue acceptance criteria: {error}"))
+        })
+}
+
+/// The saved certification a settlement may still use. An unreadable one
+/// certifies nothing.
+fn unsettled_certification(project_root: &Path, issue_number: u64) -> Option<IssueCertification> {
+    load_certification(project_root, issue_number)
+        .unwrap_or_else(|error| {
+            tracing::warn!(issue_number, %error, "Issue certification is unreadable");
+            None
+        })
+        .filter(|certification| !certification.settled)
+}
+
+/// Add the earlier judgments that `judged` does not replace, so criteria can
+/// be certified one at a time. A judgment of an older wording is dropped.
+pub fn keep_earlier_judgments(
+    project_root: &Path,
+    issue_number: u64,
+    criteria: &AcceptanceCriteria,
+    judged: &mut Vec<CertifiedCriterion>,
+) {
+    let earlier = unsettled_certification(project_root, issue_number)
+        .into_iter()
+        .flat_map(|certification| certification.criteria)
+        .filter(|earlier| {
+            !judged.iter().any(|new| new.id == earlier.id)
+                && criteria
+                    .criterion_texts
+                    .iter()
+                    .any(|(id, text)| *id == earlier.id && *text == earlier.text)
+        })
+        .collect::<Vec<_>>();
+    judged.extend(earlier);
+}
+
+/// The criteria that still keep an Issue from completing: every one that is
+/// unchecked, or that the Project Manager has not certified as met with its
+/// current text.
+pub fn outstanding_criteria(
+    project_root: &Path,
+    issue_number: u64,
+    criteria: &AcceptanceCriteria,
+) -> Vec<String> {
+    let certification = unsettled_certification(project_root, issue_number);
+    let certified = |id: &str, text: &str| {
+        certification.as_ref().is_some_and(|certification| {
+            certification
+                .criteria
+                .iter()
+                .any(|judged| judged.met && judged.id == id && judged.text == text)
+        })
+    };
+    let mut outstanding = criteria.unchecked.clone();
+    for (id, text) in &criteria.criterion_texts {
+        if !certified(id, text) && !outstanding.contains(id) {
+            outstanding.push(id.clone());
+        }
+    }
+    outstanding
+}
+
+/// Proof that a settlement may complete an Issue. Only
+/// [`certify_completion`] creates it.
+#[derive(Debug)]
+pub struct CertifiedCompletion(());
+
+/// Check that `snapshot` may be completed. The refusal names the criteria
+/// that are not certified. An Issue without criteria has nothing to certify.
+pub fn certify_completion(
+    project_root: &Path,
+    snapshot: &IssueSnapshot,
+) -> Result<CertifiedCompletion, String> {
+    let source = acceptance_source(snapshot).map_err(|error| error.to_string())?;
+    let criteria = crate::issue_monitor_gate::classify_acceptance_criteria(&source);
+    let number = snapshot.number.0;
+    let outstanding = outstanding_criteria(project_root, number, &criteria);
+    if criteria.machine_checkable && !outstanding.is_empty() {
+        return Err(format!(
+            "Issue #{number} cannot be completed: {} not checked and certified. The Project Manager certifies each criterion with issue.settle.",
+            outstanding.join(", ")
+        ));
+    }
+    Ok(CertifiedCompletion(()))
+}
+
+/// The state one Issue is settled to.
+#[derive(Debug)]
+pub enum IssueSettlement {
+    Completed(CertifiedCompletion),
+    /// The work is given up, which is not a completion.
+    NotPlanned,
+    Duplicate(IssueNumber),
+    Reopened,
+}
+
+/// Issue #8528: the one writer of an Issue's open or closed state, together
+/// with the merge settlement below. Every other path asks it.
+pub fn settle_issue<C: IssueClient + ?Sized>(
+    client: &C,
+    number: IssueNumber,
+    settlement: IssueSettlement,
+) -> Result<IssueSnapshot, ApiError> {
+    let (state, reason) = match settlement {
+        IssueSettlement::Completed(_) => (IssueState::Closed, Some(IssueCloseReason::Completed)),
+        IssueSettlement::NotPlanned => (IssueState::Closed, Some(IssueCloseReason::NotPlanned)),
+        IssueSettlement::Duplicate(target) => (
+            IssueState::Closed,
+            Some(IssueCloseReason::Duplicate(target)),
+        ),
+        IssueSettlement::Reopened => (IssueState::Open, None),
+    };
+    client.set_state(number, state, reason)
 }
 
 /// Connect timeout cap for the settlement mutation.
@@ -98,7 +316,7 @@ pub fn render_settlement_comment(
             body.push_str(&format!(
                 "PR #{pr_number}（merge commit `{sha}`）が develop に merge されたため、gwt Issues が Issue #{issue_number} を close します。\n"
             ));
-            body.push_str("\n受け入れ基準はすべて `[x]` です。\n");
+            body.push_str("\n受け入れ基準はすべて `[x]` で、PM が認定済みです。\n");
         }
         MergedIssueSettlementAction::AwaitClose { unmet } => {
             body.push_str(&format!(
@@ -134,6 +352,28 @@ pub fn render_settlement_comment(
     body.push_str("\nManaged by gwt Issues.\n");
     crate::session_launch::stamp_github_body(
         &body,
+        Some(&crate::session_launch::issues_github_writer()),
+    )
+}
+
+/// The settlement comment of a merge whose criteria are all checked but not
+/// certified yet.
+fn render_awaiting_certification_comment(
+    issue_number: u64,
+    pr_number: u64,
+    merge_sha: Option<&str>,
+    action: &MergedIssueSettlementAction,
+) -> String {
+    let unmet = match action {
+        MergedIssueSettlementAction::AwaitClose { unmet } => unmet.join(", "),
+        _ => String::new(),
+    };
+    crate::session_launch::stamp_github_body(
+        &format!(
+            "{}\n\nmerge 済み・PM の認定待ち: PR #{pr_number}（merge commit `{}`）が merge されました。merge だけでは完了にしないため、Issue #{issue_number} は open のままです。PM が証拠を確認し、`issue.settle` で基準ごとに認定すると close します。\n\n未認定の AC: {unmet}\n\nManaged by gwt Issues.\n",
+            settlement_marker(pr_number, merge_sha),
+            merge_sha.unwrap_or("unknown"),
+        ),
         Some(&crate::session_launch::issues_github_writer()),
     )
 }
@@ -294,29 +534,7 @@ pub fn settle_merged_issue<C: IssueClient + OwnerRepositoryClient>(
     }
     // Issue #5126: journaled Close effects may predate an Issue edit or an
     // upgrade. Recheck the live checklist even if a prior marker already landed.
-    let source = if snapshot
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("gwt-spec"))
-    {
-        let comments = snapshot
-            .comments
-            .iter()
-            .map(|comment| gwt_github::body::Comment {
-                id: comment.id.0,
-                body: comment.body.clone(),
-            })
-            .collect::<Vec<_>>();
-        gwt_github::SpecBody::parse(&snapshot.body, &comments)
-            .map(|spec| crate::issue_monitor_worker::acceptance_source_text(&snapshot.body, &spec))
-            .map_err(|error| {
-                OwnerMutationError::PreSubmit(gwt_github::ApiError::Unexpected(format!(
-                    "cannot read merged Issue acceptance criteria: {error}"
-                )))
-            })?
-    } else {
-        snapshot.body.clone()
-    };
+    let source = acceptance_source(&snapshot).map_err(OwnerMutationError::PreSubmit)?;
     let criteria = crate::issue_monitor_gate::classify_acceptance_criteria(&source);
     let effective_action = match action {
         MergedIssueSettlementAction::UnmetAcceptance { .. }
@@ -349,6 +567,10 @@ pub fn settle_merged_issue<C: IssueClient + OwnerRepositoryClient>(
                 }
             })
         }
+        MergedIssueSettlementAction::Close { .. } => {
+            let unmet = outstanding_criteria(repo_path, issue_number, &criteria);
+            (!unmet.is_empty()).then_some(MergedIssueSettlementAction::AwaitClose { unmet })
+        }
         MergedIssueSettlementAction::ContinueWork { .. }
         | MergedIssueSettlementAction::AwaitMeasurement { .. }
         | MergedIssueSettlementAction::AwaitVerification { .. } => {
@@ -364,6 +586,11 @@ pub fn settle_merged_issue<C: IssueClient + OwnerRepositoryClient>(
         }
         _ => None,
     };
+    let awaiting_certification = matches!(action, MergedIssueSettlementAction::Close { .. })
+        && matches!(
+            effective_action,
+            Some(MergedIssueSettlementAction::AwaitClose { .. })
+        );
     let rechecked_acceptance = effective_action.map(|action| (action, source));
     let action = rechecked_acceptance
         .as_ref()
@@ -402,7 +629,11 @@ pub fn settle_merged_issue<C: IssueClient + OwnerRepositoryClient>(
             }
         }
     }
-    let comment = render_settlement_comment(issue_number, pr_number, merge_sha, action);
+    let comment = if awaiting_certification {
+        render_awaiting_certification_comment(issue_number, pr_number, merge_sha, action)
+    } else {
+        render_settlement_comment(issue_number, pr_number, merge_sha, action)
+    };
     let commented = if already_commented
         && (rechecked_acceptance.is_none()
             || snapshot
@@ -422,6 +653,7 @@ pub fn settle_merged_issue<C: IssueClient + OwnerRepositoryClient>(
         // Recheck authority at the last boundary before submitting the close.
         close_guard()?;
         client.close_issue_verified(repository, number, &deadline)?;
+        retire_certification(repo_path, issue_number);
         true
     } else {
         false
@@ -474,6 +706,25 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    fn certify(project_root: &Path, issue_number: u64) {
+        save_certification(
+            project_root,
+            &IssueCertification {
+                issue_number,
+                certified_by: "pm".into(),
+                certified_at: "2026-09-01T00:00:00Z".into(),
+                criteria: vec![CertifiedCriterion {
+                    id: "AC-1".into(),
+                    text: "done".into(),
+                    met: true,
+                    evidence: "PR #7".into(),
+                }],
+                settled: false,
+            },
+        )
+        .unwrap();
     }
 
     fn seed_open_issue(client: &FakeIssueClient, number: u64, comments: Vec<&str>) {
@@ -538,13 +789,14 @@ mod tests {
         // Issue #3917 AC-1: close + comment carrying merge SHA and PR number.
         let client = FakeIssueClient::new();
         let repo = delivery_repo();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path().join("home"));
+        certify(repo.path(), 42);
         seed_open_issue(&client, 42, vec![]);
         // The same acceptance source as the scan, including comment-resident SPECs.
         let FetchResult::Updated(mut snapshot) = client.fetch(IssueNumber(42), None).unwrap()
         else {
             panic!("snapshot")
         };
-        snapshot.labels = vec!["gwt-spec".to_string()];
         snapshot.body =
             "<!-- gwt-spec id=42 version=1 -->\n<!-- sections:\nspec=comment:1\n-->".to_string();
         snapshot.comments.push(CommentSnapshot {
@@ -590,10 +842,72 @@ mod tests {
         );
     }
 
+    /// Issue #8528: one merge delivered two bundled Issues. The merge alone
+    /// completes neither; only the one the PM certified closes.
+    #[test]
+    fn a_bundled_merge_closes_only_the_certified_issue() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let client = FakeIssueClient::new();
+        let repo = delivery_repo();
+        seed_open_issue(&client, 42, vec![]);
+        seed_open_issue(&client, 43, vec![]);
+        let settle = |number| {
+            settle_merged_issue(
+                &client,
+                &repository(),
+                repo.path(),
+                number,
+                7,
+                Some("abc123"),
+                &MergedIssueSettlementAction::Close { delegated: false },
+                || Ok(()),
+            )
+            .expect("settled")
+        };
+
+        assert!(
+            !settle(42).closed,
+            "a merge is an observation, not a completion"
+        );
+        assert_eq!(client.owner_mutation_count(), 0);
+
+        certify(repo.path(), 42);
+        assert!(settle(42).closed);
+        let bundled = settle(43);
+        assert!(!bundled.closed);
+        assert_eq!(
+            bundled.rechecked_acceptance.map(|(action, _)| action),
+            Some(MergedIssueSettlementAction::AwaitClose {
+                unmet: vec!["AC-1".into()]
+            })
+        );
+        assert_eq!(client.owner_mutation_count(), 1, "only #42 was closed");
+        assert!(client
+            .comments(IssueNumber(43))
+            .iter()
+            .any(|comment| comment.body.contains("issue.settle")));
+
+        // A used certification does not complete the Issue again.
+        seed_open_issue(&client, 42, vec![]);
+        assert!(!settle(42).closed);
+        // A criterion edited after its certification needs a new judgment.
+        certify(repo.path(), 43);
+        let FetchResult::Updated(mut snapshot) = client.fetch(IssueNumber(43), None).unwrap()
+        else {
+            panic!("snapshot")
+        };
+        snapshot.body = snapshot.body.replace("done", "done and measured");
+        client.seed(snapshot);
+        assert!(!settle(43).closed);
+    }
+
     #[test]
     fn retry_skips_the_comment_when_its_marker_already_landed() {
         let client = FakeIssueClient::new();
         let repo = delivery_repo();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path().join("home"));
+        certify(repo.path(), 42);
         let marker = settlement_marker(7, Some("abc123"));
         seed_open_issue(&client, 42, vec![&format!("{marker}\n\nearlier attempt")]);
         let outcome = settle_merged_issue(
@@ -744,6 +1058,8 @@ mod tests {
     fn close_rechecks_unchecked_acceptance_even_with_a_previous_marker() {
         let client = FakeIssueClient::new();
         let repo = delivery_repo();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path().join("home"));
+        certify(repo.path(), 42);
         let marker = settlement_marker(7, Some("abc123"));
         seed_open_issue(&client, 42, vec![&marker]);
         let FetchResult::Updated(mut snapshot) = client.fetch(IssueNumber(42), None).unwrap()
@@ -785,10 +1101,10 @@ mod tests {
         else {
             panic!("snapshot")
         };
-        snapshot.labels = vec!["gwt-spec".to_string()];
-        snapshot
-            .body
-            .push_str("\n<!-- gwt-spec id=42 version=1 -->\n<!-- sections:\nspec=comment:99\n-->");
+        snapshot.body = format!(
+            "<!-- gwt-spec id=42 version=1 -->\n<!-- sections:\nspec=comment:99\n-->\n{}",
+            snapshot.body
+        );
         client.seed(snapshot);
         let unreadable = settle_merged_issue(
             &client,
@@ -1025,6 +1341,8 @@ mod tests {
     #[test]
     fn close_rechecks_source_delivery_even_after_its_settlement_comment() {
         let repo = delivery_repo();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path().join("home"));
+        certify(repo.path(), 42);
         let head = push_unlanded_commit(repo.path(), "source.rs");
         let client = FakeIssueClient::new();
         let marker = settlement_marker(7, Some("abc123"));
@@ -1147,6 +1465,8 @@ mod tests {
     #[test]
     fn close_is_not_submitted_when_delivery_warning_cannot_be_saved() {
         let repo = delivery_repo();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path().join("home"));
+        certify(repo.path(), 42);
         push_unlanded_commit(repo.path(), "source.rs");
         let client = FakeIssueClient::new();
         let marker = settlement_marker(7, Some("abc123"));

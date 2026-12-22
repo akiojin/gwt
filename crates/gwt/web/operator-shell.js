@@ -1,6 +1,6 @@
 // SPEC-2356 — Operator Design System: chrome shell wiring.
 // Imports the small theme/hotkey modules and assembles the project bar
-// theme toggle, command palette, hotkey overlay, mission briefing intro,
+// theme toggle, hotkey overlay, mission briefing intro,
 // status strip live clock, and Living Telemetry counter logic.
 
 import { createThemeManager, createBrowserEnv } from "/theme-manager.js";
@@ -30,27 +30,16 @@ export function initOperatorShell(deps = {}) {
   if (shellDegraded) hideMissionBriefingImmediately(doc);
   else safeWire("mission briefing", () => wireMissionBriefing({ doc, win }), markDegraded);
   safeWire("hotkey overlay", () => wireHotkeyOverlay({ doc, hotkey }), markDegraded);
-  const palette = safeWire(
-    "command palette",
-    () => wireCommandPalette({ doc, hotkey }),
-    markDegraded,
-    null,
-  );
-  safeWire(
-    "global hotkeys",
-    () => wireGlobalHotkeys({ doc, hotkey, palette }),
-    markDegraded,
-  );
+  safeWire("global hotkeys", () => wireGlobalHotkeys({ doc, hotkey }), markDegraded);
 
-  return { themeManager, hotkey, palette };
+  return { themeManager, hotkey };
 }
 
-function safeWire(label, fn, onError, fallback = undefined) {
+function safeWire(label, fn, onError) {
   try {
-    return fn();
+    fn();
   } catch (error) {
     onError(label, error);
-    return fallback;
   }
 }
 
@@ -114,12 +103,10 @@ function wireThemeToggle(opts) {
 // ------------------------------------------------------------
 // Command Rail command items
 // ------------------------------------------------------------
-// SPEC-3038: rail items carrying a `data-cmd` attribute (Start Work / Board /
-// Logs) dispatch onto the operator command bus; id-wired items (#tile-button
-// etc.) keep their app.js handlers untouched.
-
+// Index in project navigation and Logs / Env vars in App tools use the
+// same command bus. The other buttons keep their own handlers.
 function wireRailCommands({ doc }) {
-  const items = doc.querySelectorAll(".op-rail .op-rail__item[data-cmd]");
+  const items = doc.querySelectorAll(".workspace-tools .op-rail__item[data-cmd]");
   items.forEach((el) => {
     el.addEventListener("click", () => {
       doc.dispatchEvent(new CustomEvent("op:command", { detail: { id: el.dataset.cmd } }));
@@ -195,7 +182,7 @@ export function applyTelemetryCounts(doc, counts = {}) {
   const runningInline = Number(counts.running_inline ?? 0);
   const inlineSlot = doc.getElementById("op-strip-running-inline");
   if (inlineSlot) {
-    inlineSlot.textContent = `${runningInline} inline`;
+    inlineSlot.textContent = `${runningInline} in Issues`;
     inlineSlot.hidden = !(runningInline > 0);
   }
   const runningCell = doc.querySelector(".op-status-strip__cell--running");
@@ -213,25 +200,28 @@ export function applyTelemetryCounts(doc, counts = {}) {
   if ("branches" in counts) setText("op-strip-branches", counts.branches ?? "—");
 }
 
+// SPEC #5016 AC-HS1: `model` is the derived operator summary; the stuck
+// summary is read from it, never from the Work projection.
 export function subscribeWorkAttentionSummary(doc, model) {
-  return model.subscribeFrame(state => state?.projection?.attentionSummary?.summary ?? "", summary => {
+  return model.subscribeFrame(state => state?.stuck ?? "", summary => {
     const cell = doc.querySelector(".op-status-strip__cell--waiting");
     if (cell) cell.title = summary;
   });
 }
 
+// SPEC #5016 AC-HS1/HS2: `model` is the derived operator summary. The strip
+// reads its Auto-run status, queue counts and combined attention value only.
 export function subscribeIssueMonitorStatus(doc, model) {
   let selected;
   let selectedKey;
   return model.subscribeFrame(state => {
-    // SPEC #5016 AC-HS1/HS2: read only the model's combined attention value.
-    const summary = state.decisionAttention?.summary;
+    const summary = state.awaitingDecision?.summary ?? "";
+    const counts = { queue: state.queued ?? 0, active: state.active ?? 0, maxActive: state.maxActive ?? 1 };
     // Subscribe to the strip's presentation, not unrelated Monitor settings.
-    const key = JSON.stringify([issueMonitorStatusStripView(state.status ?? {},
-      state.counts ?? { queue: 0, active: 0, maxActive: 1 }), summary]);
+    const key = JSON.stringify([issueMonitorStatusStripView(state.autoRun ?? {}, counts), summary]);
     if (!selected || selectedKey !== key) {
       selectedKey = key;
-      selected = { status: state.status, counts: state.counts, summary };
+      selected = { status: state.autoRun, counts, summary };
     }
     return selected;
   }, state => renderIssueMonitorStatus(doc, state, state.summary));
@@ -246,7 +236,7 @@ export function renderIssueMonitorStatus(doc, { status = {}, counts = { queue: 0
   const view = issueMonitorStatusStripView(status, counts);
   value.textContent = view.value;
   const needsHuman = doc.getElementById("op-strip-needs-human");
-  const needsHumanLabel = view.needsHuman == null ? "" : `Needs human ${view.needsHuman}`;
+  const needsHumanLabel = view.needsHuman == null ? "" : `Needs attention: ${view.needsHuman}`;
   if (needsHuman) {
     needsHuman.hidden = !needsHumanLabel;
     needsHuman.textContent = needsHumanLabel;
@@ -254,7 +244,8 @@ export function renderIssueMonitorStatus(doc, { status = {}, counts = { queue: 0
   const attention = attentionSummary || needsHumanLabel;
   cell.dataset.state = view.state;
   cell.setAttribute("aria-label", [`Open Issues: ${view.value}`, attention].filter(Boolean).join(". "));
-  cell.setAttribute("title", ["Open Issues", view.title, attention].filter(Boolean).join(" | "));
+  // Issue #8516: say what Auto-run is; the full value stays here when the strip ellipsizes it.
+  cell.setAttribute("title", ["Open Issues", view.title, attention, "Auto-run starts agents on queued Issues automatically."].filter(Boolean).join(" | "));
   if (view.alert) {
     cell.classList.add("op-status-strip__cell--alert");
   } else {
@@ -307,18 +298,18 @@ function issueMonitorStatusStripView(status, counts) {
       state,
       value: "Off",
       needsHuman,
-      title: "Issues: Off",
+      title: "Auto-run: Off",
       alert: false,
     };
   }
 
   let label = "Idle";
   if (state === "error") label = "Error";
-  else if (state === "auth_required") label = "Auth";
-  else if (state === "launching" || state === "active") label = "Run";
-  else if (state === "quota_hold") label = "Hold";
+  else if (state === "auth_required") label = "Sign-in needed";
+  else if (state === "launching" || state === "active") label = "Running";
+  else if (state === "quota_hold") label = "On hold";
 
-  const value = `${label} Q${queue} A${active}/${maxActive}`;
+  const value = `${label} · ${queue} queued · ${active} of ${maxActive} active`;
   const lastError = typeof status.last_error === "string" ? status.last_error.trim() : "";
   const quotaHoldDetail = state === "quota_hold"
     ? `Provider ${quotaHold.provider} | Reset ${quotaHold.reset_at}`
@@ -328,7 +319,7 @@ function issueMonitorStatusStripView(status, counts) {
     state,
     value,
     needsHuman,
-    title: detail ? `Issues: ${value} | ${detail}` : `Issues: ${value}`,
+    title: detail ? `Auto-run: ${value} | ${detail}` : `Auto-run: ${value}`,
     alert: state === "error" || state === "auth_required",
   };
 }
@@ -363,13 +354,15 @@ export function applyRuntimeHealth(doc, snapshot = {}, options = {}) {
 
   const queue = snapshot.queue || {};
   const state = runtimeHealthState(snapshot.state);
-  const stateLabel = runtimeHealthStateLabel(state);
+  const readings = [runtimeHealthStateLabel(state, true)];
   const cpuLabel = formatRuntimeAggregateCpu(snapshot.cpu_percent);
-  const memoryLabel = formatRuntimeMemory(snapshot.memory_bytes);
+  const memoryLabel = formatRuntimeMemory(snapshot.memory_bytes, true);
+  if (cpuLabel !== "--") readings.push(`CPU ${cpuLabel}`);
+  if (memoryLabel !== "--") readings.push(`Memory ${memoryLabel}`);
   cell.dataset.state = state;
   cell.hidden = false;
-  value.textContent = `${stateLabel} ${cpuLabel} ${memoryLabel}`;
-  const accessibleLabel = `Runtime performance ${stateLabel} ${cpuLabel} ${memoryLabel}. ${RUNTIME_HEALTH_CPU_UNITS}`;
+  value.textContent = readings.join(" · ");
+  const accessibleLabel = `Runtime performance ${value.textContent}. ${RUNTIME_HEALTH_CPU_UNITS}`;
   cell.setAttribute("aria-label", accessibleLabel);
   value.setAttribute("aria-label", accessibleLabel);
   cell.setAttribute("title", runtimeHealthTitle(snapshot, queue));
@@ -382,16 +375,16 @@ function runtimeHealthState(state) {
   return ["warming", "ok", "warn", "hot"].includes(state) ? state : "ok";
 }
 
-function runtimeHealthStateLabel(state) {
+function runtimeHealthStateLabel(state, expanded = false) {
   switch (runtimeHealthState(state)) {
     case "hot":
-      return "HOT";
+      return "High";
     case "warn":
-      return "WARN";
+      return "Elevated";
     case "warming":
-      return "WARM";
+      return expanded ? "Warming up" : "Warming";
     default:
-      return "OK";
+      return expanded ? "Normal" : "OK";
   }
 }
 
@@ -405,12 +398,12 @@ function formatRuntimeAggregateCpu(cpu) {
   return formatRuntimeCpu(Math.min(100, Math.max(0, cpu)));
 }
 
-function formatRuntimeMemory(bytes) {
+function formatRuntimeMemory(bytes, expanded = false) {
   const value = Number(bytes) || 0;
   if (value <= 0) return "--";
   const mib = value / (1024 * 1024);
-  if (mib < 1024) return `${Math.round(mib)}M`;
-  return `${(mib / 1024).toFixed(1)}G`;
+  if (mib < 1024) return `${Math.round(mib)}${expanded ? " MiB" : "M"}`;
+  return `${(mib / 1024).toFixed(1)}${expanded ? " GiB" : "G"}`;
 }
 
 function signedDelta(value) {
@@ -421,11 +414,11 @@ function signedDelta(value) {
 function runtimeHealthTitle(snapshot, queue) {
   return [
     RUNTIME_HEALTH_CPU_UNITS,
-    `state: ${runtimeHealthState(snapshot.state)}`,
-    `processes: ${Number(snapshot.process_count) || 0}`,
-    `runners: ${Number(snapshot.runner_count) || 0}`,
-    `queued: ${Number(queue.queued_entries) || 0}`,
-    `dropped: ${signedDelta(queue.dropped_lossy_delta)}`,
+    `State: ${runtimeHealthStateLabel(snapshot.state)}`,
+    `Processes: ${Number(snapshot.process_count) || 0}`,
+    `Runners: ${Number(snapshot.runner_count) || 0}`,
+    `Queued events: ${Number(queue.queued_entries) || 0}`,
+    `Dropped events: ${signedDelta(queue.dropped_lossy_delta)}`,
   ].join(" | ");
 }
 
@@ -508,13 +501,13 @@ function renderRuntimeHealthDetail(doc, snapshot, queue, options) {
 
   const summary = doc.createElement("div");
   summary.className = "op-runtime-health-detail__summary";
-  appendRuntimeHealthChip(doc, summary, "STATE", runtimeHealthStateLabel(snapshot.state));
+  appendRuntimeHealthChip(doc, summary, "State", runtimeHealthStateLabel(snapshot.state));
   appendRuntimeHealthChip(doc, summary, "CPU", formatRuntimeAggregateCpu(snapshot.cpu_percent));
-  appendRuntimeHealthChip(doc, summary, "MEM", formatRuntimeMemory(snapshot.memory_bytes));
+  appendRuntimeHealthChip(doc, summary, "Memory", formatRuntimeMemory(snapshot.memory_bytes));
   appendRuntimeHealthChip(
     doc,
     summary,
-    "PROC",
+    "Processes",
     `${Number(snapshot.process_count) || 0}/${Number(snapshot.runner_count) || 0}`,
   );
   detail.appendChild(summary);
@@ -896,26 +889,6 @@ function wireMissionBriefing({ doc, win }) {
     return;
   }
 
-  // SPEC-2356 — stamp the briefing with the current session timestamp + a
-  // 6-char session-id-style hash so the splash reads like a mission-control
-  // boot log, not just a static splash. The hash is mathematically derived
-  // from the boot timestamp so two simultaneous sessions render distinct
-  // strings without spinning up any randomness source.
-  const stamp = doc.getElementById("op-briefing-stamp");
-  if (stamp) {
-    const now = new Date();
-    const datePart = `${now.getFullYear()}.${pad2(now.getMonth() + 1)}.${pad2(now.getDate())}`;
-    const timePart = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
-    let hashSrc = now.getTime();
-    let hash = "";
-    while (hash.length < 6) {
-      hashSrc = (hashSrc * 9301 + 49297) % 0xfffff;
-      hash += hashSrc.toString(16).padStart(5, "0").slice(-2);
-    }
-    const sessionId = hash.slice(0, 6).toUpperCase();
-    stamp.textContent = `T+0 · ${datePart} ${timePart} · SESSION ${sessionId}`;
-  }
-
   const reduced = matchReduced(doc);
   const totalDelay = reduced.matches ? 250 : 1450;
 
@@ -938,8 +911,6 @@ function wireMissionBriefing({ doc, win }) {
 
   const earlyDismiss = (event) => {
     if (overlay.hidden) return;
-    // Only fast-forward once, after the staged lines have started rendering
-    // so the user actually sees that something happened.
     if (event && event.type === "keydown" && event.key === "Tab") return;
     exitNow();
   };
@@ -1000,210 +971,10 @@ function wireHotkeyOverlay({ doc, hotkey }) {
 }
 
 // ------------------------------------------------------------
-// Command Palette
-// ------------------------------------------------------------
-
-function wireCommandPalette({ doc, hotkey }) {
-  const overlay = doc.getElementById("op-palette-backdrop");
-  const input = doc.getElementById("op-palette-input");
-  const list = doc.getElementById("op-palette-list");
-  const button = doc.getElementById("op-palette-button");
-  if (!overlay || !input || !list) return null;
-
-  const actions = createActionRegistry(doc);
-  let selectedIndex = 0;
-  let visible = [];
-
-  function open() {
-    overlay.dataset.open = "true";
-    overlay.removeAttribute("aria-hidden");
-    // SPEC-2356 — combobox accessibility: announce that the popup is now open
-    // so screen readers attach the listbox to the input.
-    input.setAttribute("aria-expanded", "true");
-    input.value = "";
-    selectedIndex = 0;
-    render();
-    setTimeout(() => input.focus(), 0);
-  }
-
-  function close() {
-    delete overlay.dataset.open;
-    overlay.setAttribute("aria-hidden", "true");
-    input.setAttribute("aria-expanded", "false");
-    input.removeAttribute("aria-activedescendant");
-    if (doc.activeElement === input) input.blur();
-  }
-
-  function render() {
-    const query = input.value.trim().toLowerCase();
-    visible = actions.filter(query);
-    if (selectedIndex >= visible.length) selectedIndex = Math.max(0, visible.length - 1);
-    while (list.firstChild) list.removeChild(list.firstChild);
-    if (visible.length === 0) {
-      const empty = doc.createElement("li");
-      empty.className = "op-palette__empty";
-      empty.textContent = query
-        ? `No commands match "` + query + `"`
-        : "No commands registered yet.";
-      list.appendChild(empty);
-      return;
-    }
-    const groups = new Map();
-    for (const a of visible) {
-      const key = a.group ?? "Commands";
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(a);
-    }
-    let idx = 0;
-    for (const [group, items] of groups) {
-      const head = doc.createElement("li");
-      head.className = "op-palette__group";
-      head.textContent = group;
-      list.appendChild(head);
-      for (const a of items) {
-        const li = doc.createElement("li");
-        li.className = "op-palette__row";
-        li.dataset.index = String(idx);
-        li.dataset.selected = idx === selectedIndex ? "true" : "false";
-        // SPEC-2356 — combobox/listbox a11y: each row is an option with a
-        // stable id so the input can target it via aria-activedescendant.
-        li.id = `op-palette-row-${idx}`;
-        li.setAttribute("role", "option");
-        li.setAttribute("aria-selected", idx === selectedIndex ? "true" : "false");
-        li.innerHTML = `<span></span><span class="op-palette__hint"></span>`;
-        li.firstChild.textContent = a.label;
-        li.lastChild.textContent = a.hint ?? "";
-        li.addEventListener("mousemove", () => {
-          if (selectedIndex !== idx) {
-            selectedIndex = idx;
-            updateSelection();
-          }
-        });
-        const myIdx = idx;
-        li.addEventListener("click", () => {
-          execute(visible[myIdx]);
-        });
-        list.appendChild(li);
-        idx += 1;
-      }
-    }
-  }
-
-  function updateSelection() {
-    const rows = list.querySelectorAll(".op-palette__row");
-    rows.forEach((row, i) => {
-      const isSelected = i === selectedIndex;
-      row.dataset.selected = isSelected ? "true" : "false";
-      row.setAttribute("aria-selected", isSelected ? "true" : "false");
-      if (isSelected) {
-        row.scrollIntoView({ block: "nearest" });
-        // SPEC-2356 — point the combobox input at the active option so screen
-        // readers announce the highlighted command without moving DOM focus.
-        input.setAttribute("aria-activedescendant", row.id);
-      }
-    });
-    if (rows.length === 0) input.removeAttribute("aria-activedescendant");
-  }
-
-  function execute(action) {
-    if (!action) return;
-    close();
-    try { action.handler(); } catch (e) { console.error("palette action threw", e); }
-  }
-
-  input.addEventListener("input", () => {
-    selectedIndex = 0;
-    render();
-  });
-
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { close(); e.preventDefault(); return; }
-    if (e.key === "ArrowDown") {
-      selectedIndex = Math.min(selectedIndex + 1, visible.length - 1);
-      updateSelection();
-      e.preventDefault();
-    } else if (e.key === "ArrowUp") {
-      selectedIndex = Math.max(selectedIndex - 1, 0);
-      updateSelection();
-      e.preventDefault();
-    } else if (e.key === "Enter") {
-      execute(visible[selectedIndex]);
-      e.preventDefault();
-    }
-  });
-
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) close();
-  });
-
-  button?.addEventListener("click", open);
-
-  hotkey.register("cmd+k", () => { open(); return true; });
-  hotkey.register("cmd+p", () => { open(); return true; });
-
-  return {
-    open, close,
-    register: (action) => actions.register(action),
-    unregister: (id) => actions.unregister(id),
-  };
-}
-
-function createActionRegistry(doc) {
-  const items = new Map();
-
-  // Default surface commands. Frontend modules dispatch these via DOM events
-  // so we don't need a hard import dependency between operator-shell and app.
-  const dispatch = (id) => () => doc.dispatchEvent(new CustomEvent("op:command", { detail: { id } }));
-
-  const seed = [
-    { id: "open-board", label: "Focus Board surface", hint: "⌘B", group: "Navigate", handler: dispatch("open-board") },
-    { id: "open-git", label: "Focus Work", hint: "⌘G", group: "Navigate", handler: dispatch("open-git") },
-    { id: "open-logs", label: "Focus Logs surface", hint: "⌘L", group: "Navigate", handler: dispatch("open-logs") },
-    { id: "open-recovery-center", label: "Open Recovery Center", hint: "Durable delivery", group: "Navigate", handler: dispatch("open-recovery-center") },
-    { id: "open-help", label: "Show hotkey reference", hint: "⌘?", group: "Navigate", handler: dispatch("open-help") },
-    // SPEC-3431 FR-026: the rail gear only appears on hover, so the palette is
-    // the keyboard-reachable entry to PM settings.
-    { id: "pm-settings", label: "Project Manager settings", hint: "Agent · auto start", group: "Navigate", handler: dispatch("pm-settings") },
-    { id: "spawn-shell", label: "Spawn shell window", group: "Spawn", handler: dispatch("spawn-shell") },
-    { id: "open-branches", label: "Open Issues", hint: "Issues and other work", group: "Spawn", handler: dispatch("open-branches") },
-    { id: "open-index", label: "Open Index search", group: "Spawn", handler: dispatch("open-index") },
-    { id: "theme-cycle", label: "Cycle theme (auto → dark → light)", group: "View", handler: dispatch("theme-cycle") },
-  ];
-  seed.forEach((a) => items.set(a.id, a));
-
-  return {
-    register(action) {
-      if (!action || !action.id) throw new Error("action requires id");
-      items.set(action.id, action);
-    },
-    unregister(id) {
-      items.delete(id);
-    },
-    filter(query) {
-      const all = Array.from(items.values());
-      if (!query) return all;
-      const score = (a) => {
-        const haystack = `${a.label} ${a.id} ${a.group ?? ""}`.toLowerCase();
-        if (haystack.startsWith(query)) return 100;
-        if (haystack.includes(query)) return 50;
-        const tokens = query.split(/\s+/).filter(Boolean);
-        let acc = 0;
-        for (const t of tokens) if (haystack.includes(t)) acc += 10;
-        return acc;
-      };
-      return all.map((a) => ({ a, s: score(a) }))
-        .filter(({ s }) => s > 0)
-        .sort((x, y) => y.s - x.s)
-        .map(({ a }) => a);
-    },
-  };
-}
-
-// ------------------------------------------------------------
 // Global hotkeys (delegate to operator command bus)
 // ------------------------------------------------------------
 
-function wireGlobalHotkeys({ doc, hotkey, palette }) {
+function wireGlobalHotkeys({ doc, hotkey }) {
   const send = (id) => () => {
     doc.dispatchEvent(new CustomEvent("op:command", { detail: { id } }));
     return true;
@@ -1215,12 +986,6 @@ function wireGlobalHotkeys({ doc, hotkey, palette }) {
   // SPEC-2356 Phase 9: Cmd+\\ sidebar toggle hotkey is removed in favor of the
   // hover-reveal peek 帯. Chrome visibility is now driven entirely by pointer
   // hover / keyboard focus / pointer tap.
-
-  if (typeof palette?.close === "function") {
-    doc.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") palette.close();
-    });
-  }
 
   hotkey.attach(doc);
 }
@@ -1341,5 +1106,5 @@ function applyProjectOwnerHealth(doc, health = {}) {
   cell.hidden = false;
   cell.title = health.detail || "";
   const value = cell.querySelector("[data-project-owner-health-value]");
-  if (value) value.textContent = state === "healthy" ? "Ready" : state === "wedged" ? "Wedged" : state === "degraded" ? "Unavailable" : "Connecting";
+  if (value) value.textContent = state === "healthy" ? "Ready" : state === "wedged" ? "Not responding" : state === "degraded" ? "Unavailable" : "Connecting";
 }

@@ -559,7 +559,7 @@ pub fn authenticated_pm_pane_send_input_events(
     let Some(body) = text.strip_suffix('\r') else {
         return finish(
             "failed",
-            Some("pm.message.send requires one line terminated by a carriage return".to_string()),
+            Some("pm.message.send payload requires a carriage return terminator".to_string()),
         );
     };
     if body.len() > PM_DELIVERY_MAX_BODY_BYTES {
@@ -753,15 +753,16 @@ pub fn authenticated_pm_pane_send_input_events(
             let target_entry = expected_entry.as_ref().ok_or_else(|| {
                 "pm.message.send refused: target has no captured physical writer".to_string()
             })?;
+            let (current_revision, unsent_user_input, _) = expected_pty
+                .ordinary_input_observation()
+                .ok_or_else(|| "PM input revision is unavailable; readback-only".to_string())?;
             let ordinary_revision = replay
                 .as_ref()
-                .map(|guard| guard.ordinary_revision)
-                .or_else(|| expected_pty.ordinary_input_revision())
-                .ok_or_else(|| "PM input revision is unavailable; readback-only".to_string())?;
-            if expected_pty.ordinary_input_revision() != Some(ordinary_revision)
-                || expected_pty.has_unsent_user_input()
-            {
-                return Err("PM input changed; readback-only recovery".to_string());
+                .map_or(current_revision, |guard| guard.ordinary_revision);
+            if current_revision != ordinary_revision || unsent_user_input {
+                return Err(format!(
+                    "PM input blocks delivery; readback-only recovery (expected_revision={ordinary_revision}, current_revision={current_revision}, unsent_user_input={unsent_user_input})"
+                ));
             }
             let reservation = Arc::clone(expected_pty)
                 .reserve_input_transaction()
@@ -778,6 +779,12 @@ pub fn authenticated_pm_pane_send_input_events(
             // body is written through, so the paste wrapping and
             // the write see the same composer state.
             let bracketed_paste = reservation.bracketed_paste_enabled();
+            let multiline_body = split_pane_submit(payload).0.contains(['\r', '\n']);
+            const MULTILINE_PASTE_REQUIRED: &str =
+                "pm.message.send requires bracketed paste for a multiline body";
+            if multiline_body && !bracketed_paste {
+                return Err(MULTILINE_PASTE_REQUIRED.to_string());
+            }
             let outcome = drive_verified_pane_submit(
                 payload,
                 bracketed_paste,
@@ -895,7 +902,7 @@ pub fn authenticated_pm_pane_send_input_events(
                                         body_attempted = true;
                                     }
                                 };
-                                reservation.with_unchanged_ordinary_input(ordinary_revision, || {
+                                reservation.with_unchanged_ordinary_input_diagnostics(ordinary_revision, || {
                                     // Recheck after the body/submit settle and at
                                     // every retry, including submit-only recovery.
                                     if target_is_grok {
@@ -904,6 +911,11 @@ pub fn authenticated_pm_pane_send_input_events(
                                         } else {
                                             expected_pty.ensure_grok_prompt_input_ready()?;
                                         }
+                                    }
+                                    if multiline_body && !owned_submit && !reservation.bracketed_paste_enabled() {
+                                        return Err(gwt_terminal::TerminalError::PtyIoError {
+                                            details: MULTILINE_PASTE_REQUIRED.to_string(),
+                                        });
                                     }
                                     commit(&mut mark_attempted)
                                 })
@@ -1335,7 +1347,10 @@ fn prepare_pane_name_for_window(
                 crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
                     &pane.project_root,
                 ))
-                .is_ok_and(|prefs| prefs.environment_lists_tool(tool))
+                .is_ok_and(|prefs| {
+                    prefs.environment_lists_tool(tool)
+                        || prefs.member_environment_overrides_tool(member_id, tool)
+                })
             })
         {
             return Err("Registered Agent has a different fixed tool".into());
@@ -2679,6 +2694,11 @@ pub fn write_current_raw_input(
     entry: &Arc<PtyWriterEntry>,
     bytes: &[u8],
 ) -> Result<(), String> {
+    // Only record WebSocket submits. Raw keystrokes must not write to the perf log.
+    let _route = bytes
+        .iter()
+        .any(|byte| matches!(byte, b'\r' | b'\n'))
+        .then(|| crate::perf::RouteTimer::start(crate::perf::PerfRoute::PromptSend));
     write_current_raw_input_with_session(writers, id, entry, bytes, None)
 }
 
@@ -2745,6 +2765,13 @@ pub(crate) fn write_current_attachment_input(
     use super::events::OwnerAttachmentInputOutcome;
     let mut attempted = false;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Issue #7701: a human attachment outranks an unconfirmed wake.
+        super::pm_delivery::release_retained_wake(
+            entry,
+            None,
+            super::pm_delivery::RetainedWakeRelease::HumanInput,
+            Instant::now(),
+        )?;
         let reservation = with_current_writer(writers, id, entry, |handle| {
             Arc::clone(handle)
                 .reserve_input_transaction()
@@ -2790,6 +2817,7 @@ pub fn write_current_pane_input(
             write_current_raw_input_with_session(writers, id, entry, body.as_bytes(), held_session)
         };
     };
+    let _route = crate::perf::RouteTimer::start(crate::perf::PerfRoute::PromptSend);
     let reservation = with_current_writer(writers, id, entry, |handle| {
         Arc::clone(handle)
             .reserve_input_transaction()
@@ -3250,6 +3278,7 @@ impl AgentDispatchCapture {
                         }
                         AgentFrontendRequest::IssueMonitorScanNow {
                             expected_project_scope,
+                            launch_now,
                         } => issue_monitor_scan_now_events(
                             &self.root,
                             &self.panes,
@@ -3257,6 +3286,7 @@ impl AgentDispatchCapture {
                             client_id,
                             &principal,
                             &expected_project_scope,
+                            launch_now,
                         ),
                         AgentFrontendRequest::PmSendInput { .. } => Vec::new(),
                     }
@@ -3344,6 +3374,11 @@ impl AgentDispatchCapture {
                 .ok_or("close target changed before dispatch")?;
             if captured.id != id {
                 return Err("close target changed before dispatch".into());
+            }
+            // A requester that left while this worker was stalled can no longer
+            // observe the result; the Owner keeps the same incarnation instead.
+            if self.clients.scope(&client_id).is_none() {
+                return Err("requester disconnected before close acceptance".into());
             }
             captured.accepted = true;
             if let Some(runtime) = captured.runtime.as_ref() {
@@ -3544,6 +3579,7 @@ fn issue_monitor_scan_now_events(
     client_id: String,
     principal: &AgentSessionPrincipal,
     expected_scope: &str,
+    launch_now: Option<u64>,
 ) -> Vec<OutboundEvent> {
     let result =
         issue_monitor_scan_permission(root, panes, project_available, principal, expected_scope)
@@ -3553,7 +3589,10 @@ fn issue_monitor_scan_now_events(
                     root,
                     crate::runtime_daemon_events::issue_monitor_payload(
                         "control",
-                        serde_json::json!({"scan_now_if_idle":{}}),
+                        match launch_now {
+                            Some(number) => serde_json::json!({"launch_now": {"issue_number": number}}),
+                            None => serde_json::json!({"scan_now_if_idle":{}}),
+                        },
                         std::process::id(),
                     ),
                 )
@@ -3773,7 +3812,9 @@ pub(crate) fn owned_process_window_state(
         placement: previous.map_or(crate::persistence::WindowPlacement::Surface, |row| {
             row.placement.clone()
         }),
-        persist: true,
+        // Launch-scoped shells have no Session to restore. A restartable shell
+        // uses its stable workspace ID instead of the operation's digest.
+        persist: session.is_some() || !crate::persistence::is_owner_operation_pane_id(raw),
         agent_id: active.map(|active| active.agent_id.clone()),
         agent_name: session.and_then(|session| session.agent_name.clone()),
         agent_color: None,

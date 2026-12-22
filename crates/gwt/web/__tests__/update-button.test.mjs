@@ -11,17 +11,30 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
-import { createUpdateCtaController } from "../update-cta.js";
+import {
+  createUpdateCtaController,
+  UPDATE_APPLY_FAILURE_STAGES,
+  updateApplyFailureNotice,
+  updateApplyResultNotice,
+} from "../update-cta.js";
+
+const previousWindow = globalThis.window;
+test.afterEach(() => { globalThis.window = previousWindow; });
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
 const indexHtml = readFileSync(resolve(here, "../index.html"), "utf8");
 const appCss = readFileSync(resolve(here, "../styles/app.css"), "utf8");
 const componentsCss = readFileSync(resolve(here, "../styles/components.css"), "utf8");
+const backendUpdateSources = ["../../src/main.rs", "../../src/app_runtime/settings_update.rs"]
+  .map(path => readFileSync(resolve(here, path), "utf8"));
 
 function createManualCheckFixture() {
   const fixture = createFixture();
   const { document } = parseHTML(indexHtml);
+  assert.equal(document.getElementById("update-check").childElementCount, 0);
+  assert.equal(document.getElementById("update-check-detail").childElementCount, 0);
+  globalThis.window = document.defaultView;
   fixture.document = document;
   fixture.options.document = document;
   fixture.controller = createUpdateCtaController(fixture.options);
@@ -86,11 +99,12 @@ test("manual update check displays errors and the rate-limit retry deadline", ()
 
 test("manual update check offers mismatch retry through the existing modal and manual installation", () => {
   const fixture = createManualCheckFixture();
-  fixture.controller.handleUpdateCheckResult({
+  const available = {
     checking: false,
     result: { state: "available", current: "9.149.5", latest: "9.150.0", release_url: "https://github.com/akiojin/gwt/releases/tag/v9.150.0", asset_url: "https://github.com/akiojin/gwt/releases/download/v9.150.0/gwt.dmg" },
     previous_failure: { outcome: "failure", to_version: "9.150.0", observed_version: "9.149.0" },
-  });
+  };
+  fixture.controller.handleUpdateCheckResult(available);
   assert.match(fixture.document.getElementById("update-check-status").textContent, /Update available: v9.150.0/);
   assert.equal(fixture.document.getElementById("update-check-failure").textContent, "Previous update failed: expected v9.150.0, observed v9.149.0 after restart.");
   const detail = fixture.document.getElementById("update-check-detail");
@@ -104,6 +118,12 @@ test("manual update check offers mismatch retry through the existing modal and m
   const retry = fixture.document.getElementById("update-check-retry");
   assert.equal(retry.hidden, false);
   assert.equal(detail.contains(retry), true);
+  fixture.controller.handleUpdateCheckResult({ checking: true });
+  assert.equal(detail.hidden, false);
+  assert.equal(retry.disabled, true);
+  assert.equal(install.href, "https://github.com/akiojin/gwt/releases/tag/v9.150.0");
+  fixture.controller.handleUpdateCheckResult(available);
+  assert.equal(retry.disabled, false);
   retry.click();
   assert.equal(fixture.document.getElementById("update-modal").dataset.state, "downloading");
   assert.deepEqual(fixture.sent, [{ kind: "apply_update_start" }]);
@@ -202,14 +222,14 @@ test("manual rediscovery preserves the active phase and scheduled Retry never ca
   assert.equal(retry.hidden, true);
   retry.click();
   assert.deepEqual(fixture.sent, [], "Retry must never invoke scheduled cancellation");
-  cta.click();
+  fixture.document.querySelector("[data-update-cta-cancel]").click();
   assert.deepEqual(fixture.sent, [{ kind: "cancel_update_auto_apply" }]);
   controller.handleUpdateAutoApply({ version: "9.150.0", phase: "postponed" });
   controller.handleUpdateCheckResult(manual);
-  assert.equal(cta.dataset.status, "draining");
+  assert.equal(fixture.document.getElementById("update-cta").dataset.status, "draining");
   controller.handleUpdateAutoApply({ version: "9.150.0", phase: "applying" });
   controller.handleUpdateCheckResult(manual);
-  assert.equal(cta.dataset.status, "applying");
+  assert.equal(fixture.document.getElementById("update-cta").dataset.status, "applying");
 });
 
 test("update_state renders one reusable update CTA", () => {
@@ -507,6 +527,7 @@ function createFixture({ confirmResult = true, now, scheduleFrame = callback => 
   const { document } = parseHTML(
     '<!doctype html><html><body><div id="operator-notice-stack"></div></body></html>',
   );
+  globalThis.window = document.defaultView;
   const sent = [];
   const confirmCalls = [];
   const versionUpdates = [];
@@ -628,7 +649,7 @@ test("update progress batches the latest snapshot without delaying mount, cancel
   controller.beginDownloadingFor("9.26.0");
   controller.handleUpdateProgress({ downloaded: 80 * mb, total: 100 * mb });
   fixture.document.querySelector("[data-update-modal-cancel]").click();
-  assert.deepEqual(fixture.sent.at(-1), { kind: "cancel_update_download" }, "cancel sends synchronously");
+  assert.deepEqual(fixture.sent.at(-1), { kind: "cancel_update_download", version: "9.26.0" }, "cancel sends synchronously");
   assert.equal(fixture.document.getElementById("update-modal"), null);
   flush();
   assert.equal(fixture.document.getElementById("update-modal"), null, "pending progress cannot reopen the modal");
@@ -656,11 +677,18 @@ test("phase19: cancel during download sends cancel_update_download and returns C
 
   assert.deepEqual(fixture.sent, [
     { kind: "apply_update_start" },
-    { kind: "cancel_update_download" },
+    { kind: "cancel_update_download", version: "9.26.0" },
   ]);
   assert.equal(fixture.document.getElementById("update-modal"), null);
   const cta = fixture.document.getElementById("update-cta");
   assert.equal(cta.dataset.status, "available");
+  cta.click();
+  controller.handleUpdateReady({ version: "9.26.0" });
+  assert.equal(fixture.document.getElementById("update-modal").dataset.state, "downloading");
+  controller.handleUpdateDownloadStatus({ version: "9.26.0", cancelled: true });
+  controller.handleUpdateDownloadStatus({ version: "9.26.0", cancelled: false });
+  controller.handleUpdateReady({ version: "9.26.0" });
+  assert.equal(fixture.document.getElementById("update-modal").dataset.state, "ready");
 });
 
 test("phase19: update_ready transitions modal to ready state with [Later] [Restart now]", () => {
@@ -1386,11 +1414,9 @@ test("issue #4376: the draining CTA names its blockers and the modal offers Stop
   assert.equal(fixture.document.getElementById("update-cta").textContent, "Update v9.99.0 ready — Restart now");
 });
 
-// Issue #3906 AC-7 / #4076 AC-5: the backend announces the cancel grace; the
-// CTA turns into the cancel control, and the cancellation returns it to the
-// staged state.
-test("issue #4076: update_auto_apply phases drive the CTA and the cancel sends cancel_update_auto_apply", () => {
-  const fixture = createFixture({ now: () => Date.parse("2026-09-07T02:00:00Z") });
+test("issue #7250: scheduled auto-apply shows a countdown and a dedicated cancel button", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const fixture = createFixture();
   const controller = createUpdateCtaController(fixture.options);
   controller.handleUpdateApplyPendingPersisted({ version: "9.91.0" });
   controller.handleIssueMonitorStatus({
@@ -1401,18 +1427,29 @@ test("issue #4076: update_auto_apply phases drive the CTA and the cancel sends c
   let cta = fixture.document.getElementById("update-cta");
   assert.equal(cta.dataset.status, "scheduled");
   assert.equal(cta.className, "update-cta is-scheduled");
-  assert.equal(cta.textContent, "Update v9.91.0 applies in 60 s — click to cancel");
-  assert.equal(cta.disabled, false);
+  assert.equal(cta.textContent, "Update v9.91.0 applies in 60 s");
+  const cancel = fixture.document.querySelector("[data-update-cta-cancel]");
+  assert.equal(cancel.tagName, "BUTTON");
+  assert.equal(cancel.textContent, "Cancel automatic update");
+  assert.equal(cta.contains(cancel), false);
   assert.equal(fixture.document.getElementById("update-modal") === null, true);
 
   cta.click();
+  assert.deepEqual(fixture.sent, []);
+  t.mock.timers.tick(17000);
+  controller.handleUpdateAutoApply({ version: "9.91.0", phase: "scheduled", grace_secs: 60 });
+  assert.equal(cta.textContent, "Update v9.91.0 applies in 43 s");
+  cancel.click();
+  cancel.click();
   assert.deepEqual(fixture.sent, [{ kind: "cancel_update_auto_apply" }]);
+  t.mock.timers.tick(1000);
   assert.equal(fixture.document.getElementById("update-cta").textContent, "Cancelling automatic update…");
 
   controller.handleUpdateAutoApply({ version: "9.91.0", phase: "cancelled" });
   cta = fixture.document.getElementById("update-cta");
   assert.equal(cta.dataset.status, "ready");
   assert.equal(cta.textContent, "Update v9.91.0 ready — Restart now");
+  assert.equal(fixture.document.querySelector("[data-update-cta-cancel]"), null);
 
   controller.handleUpdateAutoApply({ version: "9.91.0", phase: "scheduled", grace_secs: 60 });
   controller.handleUpdateAutoApply({ version: "9.91.0", phase: "postponed" });
@@ -1427,6 +1464,7 @@ test("issue #4076: update_auto_apply phases drive the CTA and the cancel sends c
   assert.equal(cta.disabled, true);
 
   assert.match(cssRule(".update-cta.is-scheduled"), /var\(--color-state-needs-input\)/);
+  assert.match(cssRule(".update-cta__cancel"), /var\(--color-text\)/);
   assert.match(
     appSource,
     /case "update_auto_apply":[\s\S]{0,200}applyUpdateAutoApply\(/,
@@ -1488,4 +1526,97 @@ test("issue #5343: a different ready target clears the administrator reason", ()
   assert.equal(cta.textContent, "Update v9.107.0 ready — Restart now");
   controller.handleUpdateApplyPendingPersisted({ version: "9.106.0" });
   assert.equal(cta.textContent, "Update v9.106.0 ready — Restart now");
+});
+
+// Issue #7248 AC-1: every stage the backend can attach to update_apply_error.
+test("issue #7248: the failure stage inventory covers every backend update_apply_error stage", () => {
+  const emitted = new Set();
+  const patterns = [
+    /update_download_failure\(\s*"([^"]+)"/g,
+    /update_apply_error_failed\(\s*"([^"]+)"/g,
+    /UpdateApplyError \{[^}]*?stage: Some\("([^"]+)"/gs,
+    /spawn_update_apply_resolution\([^;]*?"([^"]+)",\s*"[a-z_]+",?\s*\)/gs,
+  ];
+  for (const source of backendUpdateSources) {
+    for (const pattern of patterns) {
+      for (const match of source.matchAll(pattern)) emitted.add(match[1]);
+    }
+  }
+  assert.ok(emitted.size >= 8, `expected the backend stage scan to find stages, got ${[...emitted]}`);
+  for (const stage of emitted) {
+    assert.ok(UPDATE_APPLY_FAILURE_STAGES.includes(stage), `stage "${stage}" is missing from UPDATE_APPLY_FAILURE_STAGES`);
+  }
+  assert.ok(UPDATE_APPLY_FAILURE_STAGES.includes(null), "message-only failures carry no stage");
+});
+
+// Issue #7248 AC-3: each stage has a stable notification row with the log route.
+test("issue #7248: every failure stage maps to a keyed notification notice with reason and log", () => {
+  const keys = new Set();
+  for (const stage of UPDATE_APPLY_FAILURE_STAGES) {
+    const payload = { stage, reason: `reason for ${stage}`, log_path: "/home/.gwt/logs/update.log" };
+    const notice = updateApplyFailureNotice(payload);
+    assert.equal(notice.key, `update-apply-error:${stage || "unknown"}`);
+    keys.add(notice.key);
+    assert.equal(notice.title, stage ? `Update failed: ${stage}` : "Update failed");
+    assert.equal(notice.message, `reason for ${stage}`);
+    assert.match(notice.details, /Log: \/home\/\.gwt\/logs\/update\.log/);
+  }
+  assert.equal(keys.size, UPDATE_APPLY_FAILURE_STAGES.length, "stages never share a row");
+  assert.equal(updateApplyFailureNotice({ message: "legacy" }).message, "legacy");
+  assert.equal(updateApplyFailureNotice(null), null);
+});
+
+test("issue #7248: a settled apply failure names expected and observed versions", () => {
+  const notice = updateApplyResultNotice({
+    outcome: "failure", from_version: "1.0.0", to_version: "1.1.0", observed_version: "1.0.0",
+    attempt: 2, recorded_at: "2026-11-11T00:00:00Z", message: "mismatch",
+  });
+  assert.equal(notice.key, "update-apply-result:2026-11-11T00:00:00Z");
+  assert.equal(notice.title, "Update failed: v1.0.0 → v1.1.0");
+  assert.match(notice.message, /expected v1\.1\.0, observed v1\.0\.0/);
+  assert.match(notice.details, /mismatch/);
+  assert.equal(updateApplyResultNotice({ outcome: "success", to_version: "1.1.0" }), null);
+  assert.equal(updateApplyResultNotice(null), null);
+});
+
+test("issue #7248: app.js records every apply failure outside the CTA status gate", () => {
+  const block = appSource.match(/case "update_apply_error":[\s\S]*?break;/)?.[0];
+  assert.ok(block);
+  assert.match(block, /updateApplyFailureModel\.update\(\(\) => failure\)/);
+  assert.match(block, /applyUpdateApplyError\(failure\)/);
+  const failureSink = appSource.match(/updateApplyFailureModel\.subscribe\([\s\S]*?\n      \}\);/)?.[0];
+  assert.match(failureSink, /notificationCenter\.recordError\(\{ category: "info", \.\.\.updateApplyFailureNotice\(failure\) \}\)/);
+  assert.match(failureSink, /applyUpdateApplyFailure\(failure\)/);
+  assert.doesNotMatch(failureSink, /status/, "the history sink never reads the CTA status");
+  const resultSink = appSource.match(/updateApplyResultModel\.subscribe\([\s\S]*?\n      \}\);/)?.[0];
+  assert.match(resultSink, /recordUpdateFailureNotice\(updateApplyResultNotice\(result\)\)/);
+  assert.match(appSource, /updateApplyResultModel\.update\(\(\) => event\.previous_failure \?\? null\)/);
+  const settings = appSource.match(/case "update_settings":[\s\S]*?break;/)?.[0];
+  assert.match(settings, /updateApplyResultModel\.update\(\(\) => event\.status\?\.last_apply_result \?\? null\)/);
+});
+
+test("React update CTA keeps the action through ready and applying transitions", async () => {
+  const { mountIsland } = await import("../react/islands.js");
+  const { document, window } = parseHTML("<html><body><div></div></body></html>");
+  globalThis.window = window;
+  const shell = document.querySelector("div");
+  const calls = [];
+  const actions = { onApply: () => calls.push("apply"), onDismiss: () => calls.push("dismiss") };
+  const island = mountIsland("update-cta", shell, { ...actions, status: "available", text: "Update available" });
+  try {
+    const button = shell.querySelector("#update-cta");
+    assert.ok(button);
+    island.update({ ...actions, status: "ready", text: "Restart now" });
+    assert.equal(shell.querySelector("#update-cta"), button);
+    assert.equal(button.getAttribute("aria-label"), "Restart now");
+    button.dispatchEvent(new window.Event("click", { bubbles: true }));
+    assert.deepEqual(calls, ["apply"]);
+    island.update({ ...actions, status: "applying", text: "Applying update..." });
+    assert.equal(shell.querySelector("#update-cta"), button);
+    assert.equal(button.disabled, true);
+    assert.equal(shell.querySelector("[data-update-cta-dismiss]"), null);
+  } finally {
+    island.unmount();
+  }
+  assert.equal(shell.childElementCount, 0);
 });

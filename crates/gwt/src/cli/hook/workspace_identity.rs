@@ -183,7 +183,7 @@ pub(crate) fn handle_user_prompt_submit_for_session(session: &Session) -> Result
 }
 
 fn current_session_from_env() -> Result<Option<Session>, HookError> {
-    let Some(session_id) = std::env::var_os(GWT_SESSION_ID_ENV) else {
+    let Some(session_id) = gwt_core::env::var_os(GWT_SESSION_ID_ENV) else {
         return Ok(None);
     };
     let session_id = session_id.to_string_lossy();
@@ -430,21 +430,14 @@ mod tests {
             .open(work_items_path.with_extension("lock"))
             .expect("open Work lease");
         lease.lock_exclusive().expect("hold Work lease");
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            lease.unlock().expect("release Work lease");
-        });
 
-        let started = std::time::Instant::now();
+        // The lease stays held until the hook is back, so the hook can only
+        // return by giving up on it; a hook that waited for the lease would
+        // never return.
         handle_user_prompt_submit_for_session(&session)
             .expect("contended split repair must fail open");
-        let elapsed = started.elapsed();
-        release.join().expect("join Work lease holder");
+        lease.unlock().expect("release Work lease");
 
-        assert!(
-            elapsed < std::time::Duration::from_millis(200),
-            "UserPromptSubmit waited {elapsed:?} for the Work lease"
-        );
         let after = load_workspace_projection(&project_root)
             .expect("load projection")
             .expect("projection present");

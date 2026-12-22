@@ -28,91 +28,33 @@ pub struct PmReportsVersion {
     pub revision: u64,
 }
 
-/// Render-only HTML is derived from durable report Markdown on the host.
-#[derive(Debug, Clone, Serialize)]
-pub struct PmReportView {
-    #[serde(flatten)]
-    pub report: gwt_core::pm_report::PmReport,
-    pub body_html: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub details_html: Option<String>,
-}
-
-impl From<gwt_core::pm_report::PmReport> for PmReportView {
-    fn from(report: gwt_core::pm_report::PmReport) -> Self {
-        let body_html = if report.structured.is_some() {
-            String::new()
-        } else {
-            crate::board_remote::markdown::markdown_to_html(&report.body)
-        };
-        let details_html = report.structured.as_ref().map(|structured| {
-            let mut html = crate::board_remote::markdown::markdown_to_html(&structured.details);
-            if !structured.refs.is_empty() {
-                html.push_str(&crate::board_remote::markdown::markdown_to_html(
-                    &structured
-                        .refs
-                        .iter()
-                        .map(|reference| {
-                            let web_url = reqwest::Url::parse(reference).is_ok_and(|url| {
-                                matches!(url.scheme(), "http" | "https") && url.has_host()
-                            }) && !reference
-                                .chars()
-                                .any(|ch| ch.is_whitespace() || matches!(ch, '<' | '>'));
-                            if web_url {
-                                format!("- <{reference}>")
-                            } else {
-                                let literal =
-                                    reference.chars().fold(String::new(), |mut text, ch| {
-                                        if ch.is_ascii_punctuation() {
-                                            text.push('\\');
-                                        }
-                                        text.push(ch);
-                                        text
-                                    });
-                                format!("- {literal}")
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                ));
-            }
-            html
-        });
-        Self {
-            report,
-            body_html,
-            details_html,
-        }
-    }
-}
-
-/// PM replies are Markdown; their render-only HTML comes from the same host
-/// sanitizer as Reports. User text stays plain so the client never parses it.
-fn serialize_pm_conversation_snapshot<S: serde::Serializer>(
-    snapshot: &crate::pm_conversation::PmConversationSnapshot,
+fn serialize_board_entries<S: serde::Serializer>(
+    entries: &[BoardEntry],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    use crate::pm_conversation::PmConversationRole;
-    let mut rendered = serde_json::to_value(snapshot).map_err(serde::ser::Error::custom)?;
-    for (message, value) in snapshot
-        .messages
+    // SPEC #5016 AC-019 (T-HTML-3): Board bodies travel as a typed node tree;
+    // host-built HTML never reaches the wire.
+    use crate::board_remote::markdown_tree::memoized_tree_value;
+    let mut rendered = serde_json::to_value(entries).map_err(serde::ser::Error::custom)?;
+    for (entry, value) in entries
         .iter()
-        .zip(rendered["messages"].as_array_mut().into_iter().flatten())
+        .zip(rendered.as_array_mut().into_iter().flatten())
     {
-        if message.role == PmConversationRole::Assistant {
-            value["text_html"] = serde_json::Value::String(
-                crate::board_remote::markdown::markdown_to_html(&message.text),
-            );
+        if let Some(object) = value.as_object_mut() {
+            object.remove("body_html");
+            object.insert("body_tree".to_string(), memoized_tree_value(&entry.body));
         }
     }
-    rendered.serialize(serializer)
+    serde::Serialize::serialize(&rendered, serializer)
 }
 
 fn serialize_release_notes_entries<S: serde::Serializer>(
     entries: &[gwt_core::release_notes::ReleaseEntry],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    use crate::board_remote::markdown::{render_markdown_html, MarkdownHtmlProfile};
+    // SPEC #5016 AC-019 (T-HTML-3): send a typed node tree; the client maps
+    // it to elements, so no HTML is assembled for the view.
+    use crate::board_remote::markdown_tree::markdown_to_tree;
     let mut rendered = serde_json::to_value(entries).map_err(serde::ser::Error::custom)?;
     for (entry, value) in entries
         .iter()
@@ -128,10 +70,8 @@ fn serialize_release_notes_entries<S: serde::Serializer>(
                 .iter()
                 .map(|item| format!("- {item}\n"))
                 .collect::<String>();
-            value["body_html"] = serde_json::Value::String(render_markdown_html(
-                &markdown,
-                MarkdownHtmlProfile::ReleaseNotes,
-            ));
+            value["body_tree"] = serde_json::to_value(markdown_to_tree(&markdown))
+                .map_err(serde::ser::Error::custom)?;
         }
     }
     rendered.serialize(serializer)
@@ -148,6 +88,7 @@ use crate::{
         AgentKanbanLane, PersistedWindowState, ProjectKind, WindowProcessStatus, WindowSurfaceOwner,
     },
     preset::WindowPreset,
+    project_notifications::NotificationCategory,
 };
 
 #[derive(Deserialize)]
@@ -362,38 +303,6 @@ pub enum ContinueWorkOutcomeKind {
     Failed,
 }
 
-/// Public Recovery Center state. This deliberately mirrors only the three
-/// user-facing lifecycle states and never carries durable authority details.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RecoveryCenterItemState {
-    Pending,
-    Acknowledged,
-    Conflicted,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RecoveryCenterLoadStatus {
-    Ready,
-    NotFound,
-    Error,
-}
-
-/// Allowlisted Recovery Center row. `action_handle` is process-local and
-/// opaque; the remaining fields are presentation data derived from the
-/// sanitized Board payload already accepted by RecoveryStore.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct RecoveryCenterItemView {
-    pub action_handle: String,
-    pub state: RecoveryCenterItemState,
-    pub worktree_form: gwt_core::coordination::BoardWorktreeForm,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    pub summary: String,
-    pub updated_at: String,
-}
-
 /// SPEC #1921 Phase 86 (#3813): wire shape of the agent process-tree
 /// resource policy shared by `update_system_settings` and the
 /// `system_settings` / `system_settings_updated` replies. Numeric `null`
@@ -480,6 +389,24 @@ fn deserialize_roster_revision<'de, D: serde::Deserializer<'de>>(
     })
 }
 
+fn deserialize_agent_switch_action<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<crate::issue_monitor::AgentSwitchAction, D::Error> {
+    use crate::issue_monitor::AgentSwitchAction;
+
+    let action = AgentSwitchAction::deserialize(deserializer)?;
+    match &action {
+        AgentSwitchAction::Request {
+            disposition,
+            target_issue_number,
+            ..
+        } if !disposition.permits_target(*target_issue_number) => Err(serde::de::Error::custom(
+            "Agent switch target does not match its disposition",
+        )),
+        _ => Ok(action),
+    }
+}
+
 /// A browser can reopen or cancel tracking, but cannot supply actor or provenance.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -534,6 +461,22 @@ pub enum PmRequestTaskResult {
     },
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(transparent)]
+pub struct CopilotAccountToken(String);
+
+impl CopilotAccountToken {
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for CopilotAccountToken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("[redacted]")
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FrontendEvent {
@@ -558,18 +501,6 @@ pub enum FrontendEvent {
         visible: bool,
         focused: bool,
     },
-    /// Explicit, client-scoped Recovery Center refresh. Durable identities are
-    /// discovered from the active project and never accepted from the client.
-    LoadRecoveryCenter {
-        request_id: String,
-    },
-    /// Resolve one process-local row handle. Only acknowledged rows may yield
-    /// a public Board entry id.
-    OpenRecoveryCenterBoardEntry {
-        request_id: String,
-        generation: u64,
-        action_handle: String,
-    },
     /// Toggle Claude account-usage collection (SPEC-2970 FR-009).
     SetClaudeAccountUsageEnabled {
         enabled: bool,
@@ -591,12 +522,21 @@ pub enum FrontendEvent {
         action: crate::issue_monitor::AgentScheduleAction,
     },
     AgentSwitch {
+        #[serde(deserialize_with = "deserialize_agent_switch_action")]
         action: crate::issue_monitor::AgentSwitchAction,
     },
-    StartupAutoResumeReady {},
+    /// The page mounted its initial surfaces. `navigation_ms` is the page's
+    /// own time since its navigation started (Issue #8105); an older
+    /// frontend omits it.
+    StartupAutoResumeReady {
+        #[serde(default)]
+        navigation_ms: Option<f64>,
+    },
     /// Initial workspace has had a browser rendering opportunity (#3808).
     StartupFirstFrame {
         navigation_ms: f64,
+        #[serde(default)]
+        project_switch: bool,
     },
     /// xterm can accept input; the backend also requires a live PTY writer.
     StartupTerminalReady {
@@ -641,8 +581,19 @@ pub enum FrontendEvent {
         fast_mode: Option<bool>,
     },
     /// SPEC-3431 FR-026: stop the live PM and bring it back on the configured
-    /// profile. Starts a NEW conversation — a history cannot cross agents.
-    RestartPmAgent,
+    /// profile. Resume the last conversation unless explicitly discarded.
+    RestartPmAgent {
+        #[serde(default)]
+        new_conversation: bool,
+    },
+    GetPmRepair {
+        project_key: String,
+    },
+    RepairPmRegistration {
+        project_key: String,
+        revision: String,
+        session_id: Option<String>,
+    },
     OpenProjectDialog,
     SelectCloneProjectParent,
     GithubRepositorySearch {
@@ -767,11 +718,6 @@ pub enum FrontendEvent {
     StopWindow {
         id: String,
     },
-    /// SPEC-2356 安心 Addendum (FR-042): stop every running agent window's
-    /// runtime, keeping all windows on the canvas. The confirm-before-stop
-    /// prompt is the frontend's responsibility; the backend just executes the
-    /// per-window stop for each currently-running agent window.
-    StopAllWindows {},
     /// SPEC-2356 安心 Addendum (FR-044): relaunch the window's agent in place
     /// using its existing preset / persisted Session, preserving the window id
     /// and appending to (never wiping) the prior terminal output. Works for a
@@ -792,6 +738,13 @@ pub enum FrontendEvent {
     /// for the Home conversation. Hub connections only.
     LoadHomeConversation {
         request_id: u64,
+        #[serde(default)]
+        history: std::collections::BTreeMap<String, String>,
+    },
+    /// Issue #7654: read how many decisions every open project's queue has
+    /// waiting, so a project page counts what Home shows without a PM window.
+    LoadDecisionCounts {
+        request_id: u64,
     },
     /// Issue #7639: send one message from Home to the PM of an open project.
     /// The host resolves the PM pane from the project; the client never names
@@ -800,6 +753,8 @@ pub enum FrontendEvent {
         project_key: String,
         text: String,
         request_id: u64,
+        #[serde(default)]
+        attachments: Vec<FileAttachment>,
     },
     /// Issue #7742: answer one waiting decision of an open project from Home.
     /// The queue belongs to the project, so no PM has to be running.
@@ -819,6 +774,10 @@ pub enum FrontendEvent {
     /// sub-issues) and what was completed today, for the Themes screen.
     LoadThemes {
         request_id: u64,
+    },
+    /// Read the current project's bounded landed-PR observation.
+    LoadLandedMetric {
+        request_id: String,
     },
     /// Issue #7643: delete one theme. The host closes the GitHub Issue as not
     /// planned, only when the number names a current theme; the screen
@@ -862,6 +821,8 @@ pub enum FrontendEvent {
     UpdatePmRequestTask {
         id: String,
         request_id: u64,
+        #[serde(default)]
+        task_key: Option<String>,
         request: PmRequestTaskUpdateRequest,
     },
     CompletePmRequestTask {
@@ -911,6 +872,9 @@ pub enum FrontendEvent {
         /// Non-secret guard that binds the caller's persisted prefs target to
         /// the server-derived capability scope. It is never routing authority.
         expected_project_scope: String,
+        /// Only a PM launch_now command carries a target. A plain scan never adds a session.
+        #[serde(default)]
+        launch_now: Option<u64>,
     },
     PasteImage {
         id: String,
@@ -1024,27 +988,11 @@ pub enum FrontendEvent {
         request_id: Option<u64>,
         number: u64,
     },
-    /// SPEC-2017 US-8 — Kanban D&D writes a phase change back to the
-    /// owning GitHub Issue. `target_phase=None` means Backlog (every
-    /// `phase/*` label is removed); `Some("draft" | "planning" |
-    /// "implementation" | "review" | "done")` means assign exactly that
-    /// canonical phase. The frontend includes `request_id` so the
-    /// matching [`BackendEvent::KnowledgeBridgePhaseUpdated`] response
-    /// can clear the pending optimistic-UI entry.
-    UpdateKnowledgeBridgePhase {
+    EditIssueSubtask {
         id: String,
         request_id: u64,
-        issue_number: u64,
-        target_phase: Option<String>,
-    },
-    /// Issue #7729 AC-1: include an Issue in, or exclude it from, autonomous
-    /// runs from the Issue detail. Answered by
-    /// [`BackendEvent::KnowledgeBridgePhaseUpdated`] with the fresh entry.
-    SetIssueAutonomousTarget {
-        id: String,
-        request_id: u64,
-        issue_number: u64,
-        enabled: bool,
+        number: u64,
+        change: crate::knowledge_bridge::IssueSubtaskChange,
     },
     RunBranchCleanup {
         id: String,
@@ -1221,6 +1169,16 @@ pub enum FrontendEvent {
     SetIssueMonitorEnabled {
         enabled: bool,
     },
+    /// Issue #7728: the one project stop/start. Stopping halts Issues
+    /// new assignments and the PM patrol together; running sessions drain.
+    /// The Hub names its Project; a Project connection may omit the key.
+    SetProjectAutonomy {
+        #[serde(default)]
+        project_key: Option<String>,
+        running: bool,
+        #[serde(default)]
+        force_stop: Option<crate::issue_monitor::ProjectForceStop>,
+    },
     /// SPEC #3200 T-047/FR-024: arm/disarm unattended autonomous mode.
     SetIssueMonitorAutonomousMode {
         enabled: bool,
@@ -1265,6 +1223,42 @@ pub enum FrontendEvent {
     /// current project's priority list. Response is
     /// [`BackendEvent::ExecutionEnvironments`].
     GetExecutionEnvironments,
+    AddPoolAccount {
+        tool: String,
+    },
+    SignInPoolAccount {
+        account_id: String,
+    },
+    SaveCopilotAccount {
+        #[serde(default)]
+        account_id: Option<String>,
+        login: String,
+        token: CopilotAccountToken,
+    },
+    MovePoolAccount {
+        account_id: String,
+        direction: PoolAccountDirection,
+    },
+    UsePoolAccount {
+        account_id: String,
+    },
+    DeletePoolAccount {
+        account_id: String,
+    },
+    ResumeNextPoolAccount {
+        id: String,
+    },
+    PoolAccountLoginInput {
+        login_id: String,
+        data: String,
+    },
+    ClosePoolAccountLogin {
+        login_id: String,
+    },
+    GetProjectEnvironmentSet,
+    SetProjectEnvironmentSet {
+        name: Option<String>,
+    },
     /// Register an account reached through a tool that reads its own settings.
     AddExecutionEnvironment {
         account_id: String,
@@ -1294,6 +1288,13 @@ pub enum FrontendEvent {
     /// environments. The order is the priority; an empty list is refused.
     SetPmExecutionEnvironments {
         environment_ids: Vec<String>,
+    },
+    /// Replace a registered agent's priority list. Empty inherits the project.
+    SetAgentExecutionEnvironments {
+        member_id: String,
+        environment_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        downgrade_environment_ids: Vec<String>,
     },
     IssueMonitorProfilesSet {
         profiles: Vec<crate::IssueMonitorLaunchProfilePatch>,
@@ -1389,8 +1390,11 @@ pub enum FrontendEvent {
     ApplyUpdateStart,
     /// SPEC-2041 Phase 19 (FR-055): user pressed Cancel on the downloading
     /// modal. Backend aborts the in-flight download and removes any partial
-    /// payload. Currently a best-effort no-op until async download lands.
-    CancelUpdateDownload,
+    /// payload.
+    CancelUpdateDownload {
+        #[serde(default)]
+        version: Option<String>,
+    },
     /// SPEC-2041 Phase 19 (FR-059..061): user pressed `Later`. Binary stays
     /// preserved; backend emits [`BackendEvent::UpdateApplyPendingPersisted`]
     /// so the CTA morphs to ready state and same-session polling stops.
@@ -1607,17 +1611,6 @@ pub enum FrontendEvent {
     /// replies with the authoritative status on success.
     UpdateAutostart {
         enabled: bool,
-    },
-    /// SPEC-2359 US-41: classify Workspace projections under `~/.gwt/projects/`
-    /// and either preview (`dry_run = true`) or apply (`dry_run = false`) the
-    /// archive→delete transitions. `ids` limits the action to specific
-    /// `WorkspaceProjection::id` values; an empty list means "every classified
-    /// entry". Backend replies with [`BackendEvent::WorkspaceProjectionPruneResult`].
-    WorkspaceProjectionPrune {
-        #[serde(default)]
-        dry_run: bool,
-        #[serde(default)]
-        ids: Vec<String>,
     },
     /// Diagnostics > Stop UI Trace: persist the browser-side metadata-only
     /// trace payload as a project-scoped JSONL artifact. Backend replies with
@@ -1853,6 +1846,8 @@ pub struct ProfileEntryView {
     pub disabled_env: Vec<String>,
     pub is_default: bool,
     pub is_active: bool,
+    #[serde(default)]
+    pub assigned_project_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1875,6 +1870,18 @@ pub enum ProjectOwnerHealthState {
     Wedged,
 }
 
+/// Issue #7728: what the one project stop/start controls. The frontend
+/// derives Running / Stop pending / Stopped from these inputs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectAutonomyView {
+    pub monitor_enabled: bool,
+    pub pm_paused: bool,
+    /// Agents Issues launched that are still finishing their work.
+    pub active_agents: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drain: Option<crate::issue_monitor::ProjectDrain>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProjectOwnerHealthView {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1884,8 +1891,16 @@ pub struct ProjectOwnerHealthView {
     pub detail: Option<String>,
 }
 
+/// Issue #7654: one open project's waiting decisions, as its queue counts
+/// them. `None` when the queue could not be read: unknown, never zero.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DecisionCountView {
+    pub project_key: String,
+    pub waiting_count: Option<usize>,
+}
+
 /// Issue #7639: what one open project contributes to the Home conversation.
-/// Only decisions: project work status and counts stay on the project's own
+/// Project work status and counts stay on the project's own
 /// page (design item 5). Issue #7742: they are the project's gwtd decision
 /// queue, so Home, the header and the Decide screen show the same decisions.
 #[derive(Debug, Clone, Serialize)]
@@ -1894,11 +1909,24 @@ pub struct HomeProjectConversationView {
     pub title: String,
     /// Whether a PM session is registered for this project and can be sent to.
     pub pm_available: bool,
+    /// The registered PM session stopped or was interrupted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pm_interrupted: bool,
     /// The queue's own waiting count; Home never recounts the items.
     pub waiting_count: usize,
     pub decisions: Vec<gwt_core::decision_queue::DecisionItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<crate::pm_conversation::HomeConversationPage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// The machine's designated PM, shown in the Home conversation and header.
+#[derive(Debug, Clone, Serialize)]
+pub struct HomePmView {
+    pub name: String,
+    #[serde(skip_serializing_if = "crate::agent_names::AgentAvatar::is_unset")]
+    pub avatar: crate::agent_names::AgentAvatar,
 }
 
 impl HomeProjectConversationView {
@@ -1916,8 +1944,10 @@ impl HomeProjectConversationView {
             project_key,
             title,
             pm_available,
+            pm_interrupted: false,
             waiting_count: queue.waiting_count,
             decisions: queue.items,
+            conversation: None,
             error,
         }
     }
@@ -1927,6 +1957,8 @@ impl HomeProjectConversationView {
 #[derive(Debug, Clone, Serialize)]
 pub struct HubProjectView {
     pub execution: Option<ProjectExecutionStatusView>,
+    /// Issue #7728: the inputs of the project's autonomy state.
+    pub autonomy: Option<ProjectAutonomyView>,
     pub owner_health: Option<ProjectOwnerHealthView>,
     pub id: String,
     pub project_key: String,
@@ -2271,7 +2303,7 @@ pub struct ActiveWorkItemView {
     pub pr_number: Option<u64>,
     pub pr_url: Option<String>,
     pub pr_state: Option<String>,
-    pub board_refs: Vec<String>,
+    pub board_refs: std::sync::Arc<[String]>,
     pub agents: Vec<ActiveWorkAgentView>,
     /// Launch-scoped Works grouped under this canonical-branch Workspace.
     /// Empty for legacy payloads; consumers must not infer an operation target
@@ -2356,6 +2388,11 @@ pub struct LocalAgentActivityAgentView {
     pub is_pm: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_task: Option<String>,
+    /// Present only with a fresh PM report. Without a trigger, action is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_trigger: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_action: Option<String>,
     /// Issue #7035 AC-1: an independent review window holds an Issues slot
     /// without a roster member, so the Agents surface lists it separately.
     #[serde(default)]
@@ -2366,6 +2403,9 @@ pub struct LocalAgentActivityAgentView {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActiveWorkProjectionView {
+    /// Verified Work successor links, independent of the bounded Board references.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub board_predecessors: std::collections::BTreeMap<String, String>,
     pub id: String,
     pub title: String,
     pub status_category: String,
@@ -2649,13 +2689,69 @@ pub struct AgentWorkFactsView {
     pub warning_count: Option<usize>,
 }
 
-/// Issue #7741: an account an execution environment belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolAccountDirection {
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PoolAccountProviderView {
+    pub tool: String,
+    pub tool_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct PoolAccountDeletionImpact {
+    pub sessions: Vec<String>,
+    pub unknown_sessions: Vec<String>,
+    pub agents: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PoolExecutionAccountView {
+    pub account_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PoolAccountSessionView {
+    pub id: String,
+    pub title: String,
+    pub is_pm: bool,
+    pub execution_account: PoolExecutionAccountView,
+    pub account_switches: Vec<gwt_agent::session::AccountSwitch>,
+}
+
+/// Issue #7841: whether an account's credential home is signed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountSignInView {
+    SignedIn,
+    SignedOut,
+    /// gwt cannot tell without starting a sign-in.
+    Unknown,
+}
+
+/// Issue #7741: an account an execution environment belongs to. Accounts of
+/// one tool form its pool, in priority order (Issue #7841).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExecutionAccountView {
     pub id: String,
     pub name: String,
     pub tool: String,
     pub tool_name: String,
+    pub sign_in: AccountSignInView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in_identity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in_blocked_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delete_blocked_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delete_impact: Option<PoolAccountDeletionImpact>,
 }
 
 /// A project that has an execution environment on its list.
@@ -2689,6 +2785,8 @@ pub struct ExecutionEnvironmentView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_settings: Option<crate::execution_environments::ToolSettings>,
     pub projects: Vec<ExecutionEnvironmentProjectView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delete_impact: Option<PoolAccountDeletionImpact>,
 }
 
 /// One account and tool pair the Add screen offers.
@@ -2736,9 +2834,13 @@ pub struct PmExecutionEnvironmentsView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExecutionEnvironmentsView {
     pub accounts: Vec<ExecutionAccountView>,
+    pub pool_providers: Vec<PoolAccountProviderView>,
+    pub active_sessions: Vec<PoolAccountSessionView>,
     pub environments: Vec<ExecutionEnvironmentView>,
     pub via_options: Vec<ExecutionEnvironmentViaOptionView>,
     pub pm: PmExecutionEnvironmentsView,
+    pub agent_priorities:
+        std::collections::BTreeMap<String, crate::execution_environments::AgentEnvironmentPriority>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectExecutionEnvironmentsView>,
 }
@@ -2826,20 +2928,6 @@ pub enum BackendEvent {
         project_root: String,
         panes: Vec<FleetPaneView>,
     },
-    RecoveryCenterState {
-        request_id: String,
-        generation: u64,
-        status: RecoveryCenterLoadStatus,
-        items: Vec<RecoveryCenterItemView>,
-    },
-    RecoveryCenterBoardEntry {
-        request_id: String,
-        generation: u64,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        board_entry_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
     /// Project-scoped persistent membership and assignment history.
     AgentRoster {
         roster: AgentRosterView,
@@ -2875,6 +2963,15 @@ pub enum BackendEvent {
         accounts: Vec<gwt_core::usage::ProviderUsage>,
         sessions: Vec<gwt_core::usage::SessionUsage>,
         consumption: Vec<gwt_core::usage::ProviderConsumption>,
+        /// SPEC #7347: every provider to list, in display order.
+        #[serde(default)]
+        providers: Vec<gwt_core::usage::UsageSourceDescriptor>,
+    },
+    LandedMetric {
+        project_key: String,
+        request_id: String,
+        count: Option<usize>,
+        valid_for_ms: u64,
     },
     RuntimeHealth {
         snapshot: RuntimeHealthSnapshotView,
@@ -2895,13 +2992,20 @@ pub enum BackendEvent {
     PmConversation {
         id: String,
         session_id: Option<String>,
-        #[serde(serialize_with = "serialize_pm_conversation_snapshot")]
         snapshot: crate::pm_conversation::PmConversationSnapshot,
     },
     /// Issue #7639: client-scoped reply to [`FrontendEvent::LoadHomeConversation`].
     HomeConversation {
         request_id: u64,
+        /// Omitted when the worker never started, null when no PM is designated.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pm: Option<Option<HomePmView>>,
         projects: Vec<HomeProjectConversationView>,
+    },
+    /// Issue #7654: client-scoped reply to [`FrontendEvent::LoadDecisionCounts`].
+    DecisionCounts {
+        request_id: u64,
+        projects: Vec<DecisionCountView>,
     },
     PmReports {
         id: String,
@@ -2909,7 +3013,7 @@ pub enum BackendEvent {
         request_id: u64,
         version: Option<PmReportsVersion>,
         snapshot: bool,
-        reports: Vec<PmReportView>,
+        reports: Vec<gwt_core::pm_report::PmReport>,
         #[serde(skip_serializing_if = "Option::is_none")]
         current: Option<Box<crate::pm_current::PmCurrentSnapshot>>,
         error: Option<String>,
@@ -3054,6 +3158,17 @@ pub enum BackendEvent {
         profile_revision: Option<String>,
         profile: Option<crate::pm_registry::PmLaunchProfile>,
     },
+    PmRestartRejected {
+        project_key: String,
+        message: String,
+    },
+    PmRepair {
+        project_key: String,
+        #[serde(flatten)]
+        state: crate::agent_registry::PmRepairState,
+        error: Option<String>,
+        saved: bool,
+    },
     PmStatus {
         project_key: String,
         configured_member_id: Option<String>,
@@ -3131,6 +3246,17 @@ pub enum BackendEvent {
     ExecutionEnvironments {
         view: Box<ExecutionEnvironmentsView>,
     },
+    PoolAccountLoginStarted {
+        login_id: String,
+        account_id: String,
+    },
+    PoolAccountLoginOutput {
+        login_id: String,
+        data_base64: String,
+    },
+    PoolAccountLoginFinished {
+        login_id: String,
+    },
     /// An execution environment request was refused. `message` says why and
     /// what to do instead.
     ExecutionEnvironmentError {
@@ -3169,14 +3295,17 @@ pub enum BackendEvent {
         issue_number: u64,
         message: String,
     },
+    /// Serialized with the `notice_category`, so no producer can omit it.
+    #[serde(serialize_with = "serialize_issue_monitor_toast")]
     IssueMonitorToast {
-        #[serde(skip_serializing_if = "Option::is_none")]
         notification_transition_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         notification_transition: Option<MonitorNotificationTransition>,
         level: String,
         message: String,
         issue_number: Option<u64>,
+        /// Issue #3922: true only for host-wide notices that reach every page;
+        /// project pages label every other toast with their own project name.
+        host_notice: bool,
     },
     AttachmentProgress {
         id: String,
@@ -3214,18 +3343,26 @@ pub enum BackendEvent {
     },
     BoardEntries {
         id: String,
+        #[serde(serialize_with = "serialize_board_entries")]
         entries: Vec<BoardEntry>,
         #[serde(default)]
         has_more_before: bool,
     },
     BoardHistoryPage {
         id: String,
+        #[serde(serialize_with = "serialize_board_entries")]
         entries: Vec<BoardEntry>,
         has_more_before: bool,
     },
     ProfileSnapshot {
         id: String,
         snapshot: ProfileSnapshotView,
+    },
+    ProjectEnvironmentSet {
+        project_root: String,
+        names: Vec<String>,
+        assigned: Option<String>,
+        error: Option<String>,
     },
     LogEntries {
         id: String,
@@ -3234,6 +3371,10 @@ pub enum BackendEvent {
     LogEntryAppended {
         entry: LogEvent,
     },
+    /// Issue #5016 AC-14: this client's queue dropped one or more
+    /// `log_entry_appended` under pressure. The live Logs slice now has a hole,
+    /// so the receiver re-reads it. Produced only by the client queue.
+    LogStreamGap {},
     KnowledgeRevision {
         id: String,
         knowledge_kind: KnowledgeKind,
@@ -3292,21 +3433,6 @@ pub enum BackendEvent {
         knowledge_kind: KnowledgeKind,
         request_id: Option<u64>,
         detail: KnowledgeDetailView,
-    },
-    /// SPEC-2017 US-8 — Result of an
-    /// [`FrontendEvent::UpdateKnowledgeBridgePhase`] request. On
-    /// success the backend returns the freshly-rebuilt cache entry so
-    /// the optimistic Kanban card can be replaced with authoritative
-    /// labels and counters; on failure it returns a human-readable
-    /// `message` so the frontend can roll back from `dndSnapshot` and
-    /// surface a toast. `request_id` mirrors the originating frame so
-    /// the `pendingPhaseUpdates` map can be reconciled even when
-    /// multiple drops are in flight.
-    KnowledgeBridgePhaseUpdated {
-        id: String,
-        request_id: u64,
-        issue_number: u64,
-        result: KnowledgePhaseUpdateResult,
     },
     BranchCleanupResult {
         id: String,
@@ -3496,6 +3622,11 @@ pub enum BackendEvent {
         version: String,
         /// On-disk path to the prepared payload (extracted binary or installer).
         asset_path: String,
+    },
+    /// A transfer was admitted or its cancellation was processed.
+    UpdateDownloadStatus {
+        version: String,
+        cancelled: bool,
     },
     /// SPEC-2041 Phase 19 (FR-059): `Later` was confirmed. The downloaded
     /// binary is preserved (in-memory today; persistent across restarts once
@@ -3755,22 +3886,6 @@ pub enum BackendEvent {
     AutostartError {
         message: String,
     },
-    /// SPEC-2359 US-41: response to [`FrontendEvent::WorkspaceProjectionPrune`].
-    /// `mode` is `"dry_run"` or `"applied"`; counts reflect the plan executed
-    /// against `~/.gwt/projects/*/workspace/`.
-    WorkspaceProjectionPruneResult {
-        mode: String,
-        archived: usize,
-        deleted: usize,
-        skipped: usize,
-    },
-    /// SPEC-2359 US-41: error reply for
-    /// [`FrontendEvent::WorkspaceProjectionPrune`] when the backend cannot
-    /// classify or apply the plan (e.g. unreadable projection file, IO error
-    /// during delete).
-    WorkspaceProjectionPruneError {
-        message: String,
-    },
     /// Diagnostics trace artifact was written to the project log directory.
     UiTraceSaved {
         path: String,
@@ -3803,6 +3918,41 @@ pub enum BackendEvent {
         id: String,
         message: String,
     },
+}
+
+/// Issue #8522: the wire form of `BackendEvent::IssueMonitorToast`.
+fn serialize_issue_monitor_toast<S: serde::Serializer>(
+    notification_transition_id: &Option<String>,
+    notification_transition: &Option<MonitorNotificationTransition>,
+    level: &str,
+    message: &str,
+    issue_number: &Option<u64>,
+    host_notice: &bool,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Wire<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notification_transition_id: &'a Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notification_transition: &'a Option<MonitorNotificationTransition>,
+        notice_category: NotificationCategory,
+        level: &'a str,
+        message: &'a str,
+        issue_number: &'a Option<u64>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        host_notice: bool,
+    }
+    Wire {
+        notification_transition_id,
+        notification_transition,
+        notice_category: NotificationCategory::for_monitor_notice(level, *notification_transition),
+        level,
+        message,
+        issue_number,
+        host_notice: *host_notice,
+    }
+    .serialize(serializer)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3876,6 +4026,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "decision_counts",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "themes",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -3910,10 +4065,12 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Issue #5016 AC-14: ends the pending Close Project intent; dropping it
+    // left the dialog waiting until the next reconnect.
     BackendEventPolicy::new(
         "project_closed",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::PreserveOrder,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "project_view_challenge",
@@ -3945,10 +4102,12 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::EphemeralStatus,
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
+    // Issue #5016 AC-14: the only reply to a refresh/reap request; when the
+    // worker cannot start, dropping it leaves Retry disabled.
     BackendEventPolicy::new(
         "orphan_daemon_result",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::PreserveOrder,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "hub_state",
@@ -3974,16 +4133,6 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         "active_work_projection_patch",
         BackendEventDeliveryClass::IdempotentLatest,
         BackendEventBackpressurePolicy::LatestWins,
-    ),
-    BackendEventPolicy::new(
-        "recovery_center_state",
-        BackendEventDeliveryClass::Snapshot,
-        BackendEventBackpressurePolicy::ClientScopedSnapshot,
-    ),
-    BackendEventPolicy::new(
-        "recovery_center_board_entry",
-        BackendEventDeliveryClass::Snapshot,
-        BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
         "window_list",
@@ -4031,6 +4180,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::LatestWins,
     ),
     BackendEventPolicy::new(
+        "landed_metric",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
         "runtime_health",
         BackendEventDeliveryClass::IdempotentLatest,
         BackendEventBackpressurePolicy::LatestWins,
@@ -4057,8 +4211,8 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     BackendEventPolicy::new(
         "terminal_status",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
         "pane_name_result",
@@ -4118,6 +4272,16 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::LatestWins,
     ),
     BackendEventPolicy::new(
+        "pm_restart_rejected",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "pm_repair",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "issue_monitor_profiles",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -4169,8 +4333,8 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     BackendEventPolicy::new(
         "window_state",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
         "branch_entries",
@@ -4202,6 +4366,13 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Streamed,
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
+    // Issue #5016 AC-14: one pending gap notice per client is enough; it only
+    // asks the receiver to re-read the Logs slice.
+    BackendEventPolicy::new(
+        "log_stream_gap",
+        BackendEventDeliveryClass::IdempotentLatest,
+        BackendEventBackpressurePolicy::LatestWins,
+    ),
     BackendEventPolicy::new(
         "knowledge_entries",
         BackendEventDeliveryClass::Snapshot,
@@ -4232,15 +4403,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
-    BackendEventPolicy::new(
-        "knowledge_bridge_phase_updated",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
-    ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "branch_cleanup_result",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "branch_cleanup_progress",
@@ -4277,15 +4444,17 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "clone_project_parent_selected",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "github_repository_search_results",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "github_repository_search_error",
@@ -4297,10 +4466,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Streamed,
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "clone_project_done",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "clone_project_error",
@@ -4370,6 +4540,13 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::BestEffort,
     ),
     BackendEventPolicy::new(
+        "update_download_status",
+        // Like other critical lifecycle outcomes, admission and cancellation
+        // must reach the client in order even under stream backpressure.
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    BackendEventPolicy::new(
         "update_auto_apply",
         BackendEventDeliveryClass::EphemeralStatus,
         BackendEventBackpressurePolicy::BestEffort,
@@ -4394,15 +4571,17 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "custom_agent_saved",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "custom_agent_deleted",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "backend_connection_result",
@@ -4426,18 +4605,20 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     BackendEventPolicy::new(
         "supported_agent_maintenance",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "agent_backend_saved",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "agent_backend_deleted",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "agent_backend_error",
@@ -4454,10 +4635,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Streamed,
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "migration_done",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "migration_error",
@@ -4469,20 +4651,22 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "hook_doctor",
-        BackendEventDeliveryClass::Streamed,
-        BackendEventBackpressurePolicy::PreserveOrder,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "system_settings",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "system_settings_updated",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "system_settings_error",
@@ -4499,20 +4683,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
-    BackendEventPolicy::new(
-        "workspace_projection_prune_result",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
-    ),
-    BackendEventPolicy::new(
-        "workspace_projection_prune_error",
-        BackendEventDeliveryClass::Error,
-        BackendEventBackpressurePolicy::FailOpenError,
-    ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "ui_trace_saved",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "ui_trace_error",
@@ -4560,8 +4735,6 @@ impl BackendEvent {
             BackendEvent::ActiveWorkProjectionPatch { .. } => "active_work_projection_patch",
             BackendEvent::WindowList { .. } => "window_list",
             BackendEvent::FleetPaneList { .. } => "fleet_pane_list",
-            BackendEvent::RecoveryCenterState { .. } => "recovery_center_state",
-            BackendEvent::RecoveryCenterBoardEntry { .. } => "recovery_center_board_entry",
             BackendEvent::AgentRoster { .. } => "agent_roster",
             BackendEvent::AgentRosterError { .. } => "agent_roster_error",
             BackendEvent::AgentSchedule { .. } => "agent_schedule",
@@ -4569,6 +4742,7 @@ impl BackendEvent {
             BackendEvent::AgentSwitch { .. } => "agent_switch",
             BackendEvent::AgentSwitchError { .. } => "agent_switch_error",
             BackendEvent::ProviderUsage { .. } => "provider_usage",
+            BackendEvent::LandedMetric { .. } => "landed_metric",
             BackendEvent::RuntimeHealth { .. } => "runtime_health",
             BackendEvent::TerminalOutput { .. } => "terminal_output",
             BackendEvent::TerminalPreview { .. } => "terminal_preview",
@@ -4576,6 +4750,7 @@ impl BackendEvent {
             BackendEvent::PmConversation { .. } => "pm_conversation",
             BackendEvent::PmReports { .. } => "pm_reports",
             BackendEvent::HomeConversation { .. } => "home_conversation",
+            BackendEvent::DecisionCounts { .. } => "decision_counts",
             BackendEvent::PmRequestTask { .. } => "pm_request_task",
             BackendEvent::DecisionResult { .. } => "decision_result",
             BackendEvent::PaneSyncComplete { .. } => "pane_sync_complete",
@@ -4593,6 +4768,8 @@ impl BackendEvent {
             BackendEvent::FleetPaneCloseResult { .. } => "fleet_pane_close_result",
             BackendEvent::WorkCloseResult { .. } => "work_close_result",
             BackendEvent::PmStatus { .. } => "pm_status",
+            BackendEvent::PmRestartRejected { .. } => "pm_restart_rejected",
+            BackendEvent::PmRepair { .. } => "pm_repair",
             BackendEvent::PmLaunchProfileResult { .. } => "pm_launch_profile_result",
             BackendEvent::IssueMonitorStatus { .. } => "issue_monitor_status",
             BackendEvent::IssueMonitorProfiles { .. } => "issue_monitor_profiles",
@@ -4601,6 +4778,9 @@ impl BackendEvent {
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
             BackendEvent::FirstRunSetupError { .. } => "first_run_setup_error",
             BackendEvent::ExecutionEnvironments { .. } => "execution_environments",
+            BackendEvent::PoolAccountLoginStarted { .. } => "pool_account_login_started",
+            BackendEvent::PoolAccountLoginOutput { .. } => "pool_account_login_output",
+            BackendEvent::PoolAccountLoginFinished { .. } => "pool_account_login_finished",
             BackendEvent::ExecutionEnvironmentError { .. } => "execution_environment_error",
             BackendEvent::IssueMonitorProfilesWriteFailed { .. } => {
                 "issue_monitor_profiles_write_failed"
@@ -4620,8 +4800,10 @@ impl BackendEvent {
             BackendEvent::BoardEntries { .. } => "board_entries",
             BackendEvent::BoardHistoryPage { .. } => "board_history_page",
             BackendEvent::ProfileSnapshot { .. } => "profile_snapshot",
+            BackendEvent::ProjectEnvironmentSet { .. } => "project_environment_set",
             BackendEvent::LogEntries { .. } => "log_entries",
             BackendEvent::LogEntryAppended { .. } => "log_entry_appended",
+            BackendEvent::LogStreamGap {} => "log_stream_gap",
             BackendEvent::KnowledgeEntries { .. } => "knowledge_entries",
             BackendEvent::KnowledgeRevision { .. } => "knowledge_revision",
             BackendEvent::KnowledgeSearchResults { .. } => "knowledge_search_results",
@@ -4629,7 +4811,6 @@ impl BackendEvent {
             BackendEvent::ProjectIndexSearchError { .. } => "project_index_search_error",
             BackendEvent::WorkAdvisoryResult { .. } => "work_advisory_result",
             BackendEvent::KnowledgeDetail { .. } => "knowledge_detail",
-            BackendEvent::KnowledgeBridgePhaseUpdated { .. } => "knowledge_bridge_phase_updated",
             BackendEvent::BranchCleanupResult { .. } => "branch_cleanup_result",
             BackendEvent::BranchCleanupProgress { .. } => "branch_cleanup_progress",
             BackendEvent::BranchError { .. } => "branch_error",
@@ -4665,6 +4846,7 @@ impl BackendEvent {
             BackendEvent::UpdateCheckResult { .. } => "update_check_result",
             BackendEvent::UpdateProgress { .. } => "update_progress",
             BackendEvent::UpdateReady { .. } => "update_ready",
+            BackendEvent::UpdateDownloadStatus { .. } => "update_download_status",
             BackendEvent::UpdateAutoApply { .. } => "update_auto_apply",
             BackendEvent::UpdateApplyPendingPersisted { .. } => "update_apply_pending_persisted",
             BackendEvent::UpdateApplyError { .. } => "update_apply_error",
@@ -4694,12 +4876,6 @@ impl BackendEvent {
             BackendEvent::SystemSettingsError { .. } => "system_settings_error",
             BackendEvent::AutostartStatus { .. } => "autostart_status",
             BackendEvent::AutostartError { .. } => "autostart_error",
-            BackendEvent::WorkspaceProjectionPruneResult { .. } => {
-                "workspace_projection_prune_result"
-            }
-            BackendEvent::WorkspaceProjectionPruneError { .. } => {
-                "workspace_projection_prune_error"
-            }
             BackendEvent::UiTraceSaved { .. } => "ui_trace_saved",
             BackendEvent::UiTraceError { .. } => "ui_trace_error",
             BackendEvent::ReleaseNotesPayload { .. } => "release_notes_payload",
@@ -4724,24 +4900,6 @@ pub enum CustomAgentErrorCode {
     InvalidInput,
     NotFound,
     Probe,
-}
-
-/// SPEC-2017 US-8 — Outcome of an
-/// [`FrontendEvent::UpdateKnowledgeBridgePhase`] request, embedded in
-/// [`BackendEvent::KnowledgeBridgePhaseUpdated`]. Tagged so the
-/// frontend can branch on `result.kind === "ok" | "error"` without
-/// pattern-matching on optional fields.
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum KnowledgePhaseUpdateResult {
-    /// Phase write-back succeeded. `fresh_entry` is the rebuilt cache
-    /// entry (with the new labels / state / phase) so the optimistic
-    /// Kanban card can be overwritten with authoritative data.
-    Ok { fresh_entry: Box<KnowledgeListItem> },
-    /// Phase write-back failed. `message` is human-readable so the
-    /// toast / log can show it directly; the frontend rolls back the
-    /// optimistic UI from `state.dndSnapshot`.
-    Error { message: String },
 }
 
 #[cfg(test)]
@@ -4779,8 +4937,7 @@ mod tests {
         BackendEventBackpressurePolicy, BackendEventDeliveryClass, BranchEntriesPhase,
         ContinueWorkOutcomeKind, FrontendEvent, IndexSearchMatchMode, IndexSearchResult,
         IndexSearchScope, IndexSearchTarget, LogScopeSelection, ProfileEntryView,
-        ProfileEnvEntryView, ProfileSnapshotView, RecoveryCenterItemState, RecoveryCenterItemView,
-        RecoveryCenterLoadStatus, UiTracePayload, BACKEND_EVENT_POLICIES,
+        ProfileEnvEntryView, ProfileSnapshotView, UiTracePayload, BACKEND_EVENT_POLICIES,
     };
 
     #[test]
@@ -4869,7 +5026,7 @@ mod tests {
     }
 
     #[test]
-    fn pm_reports_wire_uses_safe_shared_markdown_and_client_scoped_snapshot() {
+    fn pm_reports_wire_sends_durable_reports_without_host_html_and_client_scoped_snapshot() {
         let request: FrontendEvent = serde_json::from_value(serde_json::json!({
             "kind": "load_pm_reports", "id": "pm"
         }))
@@ -4893,72 +5050,56 @@ mod tests {
             decisions: None,
             request_id: 7, version: Some(version.clone()), snapshot: false,
             current: None,
-            reports: vec![super::PmReportView::from(gwt_core::pm_report::PmReport {
+            reports: vec![gwt_core::pm_report::PmReport {
                 structured: None,
                 id: "one".into(), kind: gwt_core::pm_report::PmReportKind::Progress, question: None,
                 body: "# Report\n\n**Ready** and `code`\n\n- Item\n\n```sh\ncargo test\n```\n<script>bad()</script>".into(),
                 created_at: gwt_core::timestamp::UtcTimestamp::now(),
-            }), super::PmReportView::from(serde_json::from_value::<gwt_core::pm_report::PmReport>(serde_json::json!({
+            }, serde_json::from_value::<gwt_core::pm_report::PmReport>(serde_json::json!({
                 "id": "qa", "kind": "qa", "question": "Can we ship?",
                 "body": "**Yes.** Checks passed.", "created_at": "2026-10-13T00:00:00Z"
-            })).unwrap()), super::PmReportView::from(serde_json::from_value::<gwt_core::pm_report::PmReport>(serde_json::json!({
+            })).unwrap(), serde_json::from_value::<gwt_core::pm_report::PmReport>(serde_json::json!({
                 "id": "structured", "kind": "progress", "body": "Ready",
                 "created_at": "2026-10-13T00:00:00Z",
                 "structured": {"summary": {"result": "Ready"}, "details": "**Details** <script>bad()</script>",
                     "refs": ["https://example.com/issues/3431?a=1&b=2", "http://example.com/evidence",
                         "Issue #3431", "<b>literal</b>", "[label](https://example.com/not-a-url-ref)", "javascript:alert(1)"]}
-            })).unwrap())],
+            })).unwrap()],
         };
         let value = serde_json::to_value(&event).unwrap();
         assert_eq!(value["request_id"], 7);
         assert_eq!(value["version"], serde_json::to_value(version).unwrap());
         assert_eq!(value["snapshot"], false);
-        let html = value["reports"][0]["body_html"].as_str().unwrap();
-        for expected in [
-            "<h1>Report</h1>",
-            "<strong>Ready</strong>",
-            "<code>code</code>",
-            "<li>Item</li>",
-            "<pre><code",
-        ] {
-            assert!(html.contains(expected), "missing {expected}: {html}");
+        // SPEC #5016 AC-019: the host sends the durable report, never
+        // render-only HTML assembled for a view.
+        for (index, report) in value["reports"].as_array().unwrap().iter().enumerate() {
+            let keys = report
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>();
+            assert!(
+                keys.iter().all(|key| !key.ends_with("_html")),
+                "report {index} carries host-rendered HTML: {keys:?}"
+            );
         }
-        assert!(!html.contains("<script>"));
+        assert_eq!(
+            value["reports"][0]["body"],
+            "# Report\n\n**Ready** and `code`\n\n- Item\n\n```sh\ncargo test\n```\n<script>bad()</script>"
+        );
         assert_eq!(value["reports"][0]["kind"], "progress");
         assert_eq!(value["reports"][1]["kind"], "qa");
         assert_eq!(value["reports"][1]["question"], "Can we ship?");
-        assert!(value["reports"][1]["body_html"]
-            .as_str()
-            .unwrap()
-            .contains("<strong>Yes.</strong>"));
-        let details = value["reports"][2]["details_html"].as_str().unwrap();
-        assert!(details.contains("href=\"https://example.com/issues/3431?a=1&amp;b=2\""));
-        assert!(details.contains("href=\"http://example.com/evidence\""));
-        assert_eq!(details.matches("<a ").count(), 2);
-        assert!(details.contains("Issue #3431"));
-        assert!(details.contains("&lt;b&gt;literal&lt;/b&gt;"));
-        assert!(details.contains("[label](https://example.com/not-a-url-ref)"));
-        assert!(!details.contains("<script>"));
-        assert!(!details.contains("href=\"javascript:"));
+        assert_eq!(value["reports"][1]["body"], "**Yes.** Checks passed.");
+        assert_eq!(
+            value["reports"][2]["structured"]["details"],
+            "**Details** <script>bad()</script>"
+        );
         assert_eq!(
             value["reports"][2]["structured"]["refs"][0],
             "https://example.com/issues/3431?a=1&b=2"
         );
-        let BackendEvent::PmReports { reports, .. } = &event else {
-            unreachable!()
-        };
-        for incomplete_details in [
-            "```\nunclosed code block",
-            "Visible evidence\n\n<!-- hidden",
-        ] {
-            let mut report = reports[2].report.clone();
-            report.structured.as_mut().unwrap().details = incomplete_details.into();
-            let projected = super::PmReportView::from(report);
-            let html = projected.details_html.unwrap();
-            assert_eq!(html.matches("<a ").count(), 2, "{incomplete_details}");
-            assert!(html.contains("href=\"https://example.com/issues/3431?a=1&amp;b=2\""));
-            assert!(html.contains("href=\"http://example.com/evidence\""));
-        }
         assert_eq!(
             event.delivery_policy().delivery,
             BackendEventDeliveryClass::Snapshot
@@ -5035,7 +5176,7 @@ mod tests {
     }
 
     #[test]
-    fn release_notes_wire_uses_shared_markdown_preserving_literal_html() {
+    fn release_notes_wire_sends_a_typed_markdown_tree_preserving_literal_html() {
         let event = BackendEvent::ReleaseNotesPayload {
             id: "notes".into(),
             focus_version: None,
@@ -5052,13 +5193,16 @@ mod tests {
         let value = serde_json::to_value(event).unwrap();
         let section = &value["entries"][0]["sections"][0];
         assert_eq!(section["heading"], "Fixed");
-        let html = section["body_html"]
-            .as_str()
-            .expect("derived Markdown HTML");
-        assert!(html.contains("<strong>Ready</strong>"));
-        assert!(html.contains("<code>code</code>"));
-        assert!(html.contains("&lt;script&gt;literal&lt;/script&gt;"));
-        assert!(!html.contains("<script>"));
+        // SPEC #5016 AC-019 (T-HTML-3): a typed node tree, never HTML.
+        assert!(section.get("body_html").is_none(), "{section}");
+        let item = &section["body_tree"][0]["items"][0]["children"][0]["children"];
+        assert_eq!(section["body_tree"][0]["type"], "list");
+        assert_eq!(item[0]["type"], "strong");
+        assert_eq!(item[0]["children"][0]["text"], "Ready");
+        assert_eq!(item[2]["type"], "code");
+        assert_eq!(item[2]["text"], "code");
+        assert_eq!(item[3]["text"], " <script>literal</script>");
+        assert!(!value.to_string().contains("_html"), "{value}");
     }
 
     #[test]
@@ -5651,7 +5795,28 @@ mod tests {
         }))
         .expect("deserialize startup auto-resume readiness");
 
-        assert!(matches!(event, FrontendEvent::StartupAutoResumeReady {}));
+        assert!(matches!(
+            event,
+            FrontendEvent::StartupAutoResumeReady {
+                navigation_ms: None
+            }
+        ));
+    }
+
+    #[test]
+    fn frontend_event_startup_auto_resume_ready_carries_navigation_time() {
+        let event = serde_json::from_value::<FrontendEvent>(serde_json::json!({
+            "kind": "startup_auto_resume_ready",
+            "navigation_ms": 887.5
+        }))
+        .expect("deserialize startup auto-resume readiness");
+
+        assert!(matches!(
+            event,
+            FrontendEvent::StartupAutoResumeReady {
+                navigation_ms: Some(ms)
+            } if ms == 887.5
+        ));
     }
 
     #[test]
@@ -6035,6 +6200,30 @@ mod tests {
             data_base64: "ZWNobw==".to_string(),
         };
         assert_eq!(event.delivery_policy().kind, "terminal_output");
+
+        let refusal = BackendEvent::PmRestartRejected {
+            project_key: "project".into(),
+            message: "Restart request declined.".into(),
+        };
+        assert_eq!(
+            refusal.delivery_policy().backpressure,
+            BackendEventBackpressurePolicy::ClientScopedSnapshot
+        );
+        assert_eq!(
+            serde_json::to_value(refusal).unwrap()["kind"],
+            "pm_restart_rejected"
+        );
+
+        let repair = BackendEvent::PmRepair {
+            project_key: "project".into(),
+            state: Default::default(),
+            error: None,
+            saved: true,
+        };
+        assert_eq!(
+            repair.delivery_policy().backpressure,
+            BackendEventBackpressurePolicy::ClientScopedSnapshot
+        );
     }
 
     /// Issue #7731: the first-run setup's requests and its reply on the wire.
@@ -6096,7 +6285,7 @@ mod tests {
         .expect("Home reads every open project's decisions with one request");
         assert!(matches!(
             load,
-            FrontendEvent::LoadHomeConversation { request_id: 3 }
+            FrontendEvent::LoadHomeConversation { request_id: 3, history } if history.is_empty()
         ));
         let send: FrontendEvent = serde_json::from_value(serde_json::json!({
             "kind": "home_pm_send",
@@ -6113,7 +6302,8 @@ mod tests {
     }
 
     #[test]
-    fn home_conversation_carries_decisions_only() {
+    fn home_conversation_carries_pm_identity_and_decisions() {
+        use super::HomePmView;
         use crate::HomeProjectConversationView;
         let item: gwt_core::decision_queue::DecisionItem =
             serde_json::from_value(serde_json::json!({
@@ -6133,6 +6323,14 @@ mod tests {
         );
         let event = BackendEvent::HomeConversation {
             request_id: 3,
+            pm: Some(Some(HomePmView {
+                name: "Cedar".into(),
+                avatar: crate::agent_names::AgentAvatar {
+                    kind: crate::agent_names::AgentAvatarKind::Preset,
+                    preset_id: Some("fox".into()),
+                    image: None,
+                },
+            })),
             projects: vec![
                 view,
                 HomeProjectConversationView::from_queue(
@@ -6147,6 +6345,8 @@ mod tests {
         let value = serde_json::to_value(event).expect("serialize");
         assert_eq!(value["kind"], "home_conversation");
         assert_eq!(value["request_id"], 3);
+        assert_eq!(value["pm"]["name"], "Cedar");
+        assert_eq!(value["pm"]["avatar"]["preset_id"], "fox");
         let alpha = &value["projects"][0];
         assert_eq!(alpha["title"], "Alpha");
         assert_eq!(alpha["pm_available"], true);
@@ -6172,7 +6372,7 @@ mod tests {
     }
 
     #[test]
-    fn pm_conversation_renders_only_assistant_markdown_on_the_host() {
+    fn pm_conversation_sends_durable_text_without_host_html() {
         use crate::pm_conversation::{
             PmConversationAvailability, PmConversationMessage, PmConversationRole,
             PmConversationSnapshot,
@@ -6185,12 +6385,14 @@ mod tests {
                     id: "u1".to_owned(),
                     role: PmConversationRole::User,
                     text: "# not a heading <b>raw</b>".to_owned(),
+                    timestamp: None,
                     source_key: Some("b".repeat(64)),
                 },
                 PmConversationMessage {
                     id: "a1".to_owned(),
                     role: PmConversationRole::Assistant,
-                    text: "# Plan\n\n- one\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```sh\ncargo test\n```\n\n<script>alert(1)</script>".to_owned(),
+                    text: "# Plan\n\n- **one** `code`\n\n1. ordered\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```sh\ncargo test\n```\n\n<script>alert(1)</script>".to_owned(),
+                    timestamp: None,
                     source_key: None,
                 },
             ],
@@ -6208,11 +6410,32 @@ mod tests {
         assert!(messages[0].get("text_html").is_none());
         assert_eq!(messages[1]["text"], snapshot.messages[1].text);
         assert!(messages[1].get("source_key").is_none());
-        let html = messages[1]["text_html"].as_str().unwrap();
-        for tag in ["<h1>", "<li>", "<table>", "<pre>"] {
-            assert!(html.contains(tag), "{tag} missing from {html}");
+        // SPEC #5016 AC-019: the host sends durable text and typed nodes, never
+        // render-only HTML assembled for a view.
+        assert!(messages[1].get("text_html").is_none());
+        assert_eq!(value["snapshot"], serde_json::to_value(&snapshot).unwrap());
+        let page = crate::pm_conversation::HomeConversationPage {
+            latest: snapshot.clone(),
+            older_messages: snapshot.messages.clone(),
+            has_older: false,
+        };
+        let home = serde_json::to_value(page).unwrap();
+        for rows in [
+            &value["snapshot"]["messages"],
+            &home["messages"],
+            &home["older_messages"],
+        ] {
+            assert!(rows[0].get("text_tree").is_none());
+            let tree = &rows[1]["text_tree"];
+            assert_eq!(tree[0]["type"], "heading");
+            let list = &tree[1]["items"][0]["children"][0]["children"];
+            assert_eq!(list[0]["type"], "strong");
+            assert_eq!(list[2]["type"], "code");
+            assert_eq!(tree[2]["ordered"], true);
+            assert_eq!(tree[3]["type"], "table");
+            assert_eq!(tree[4]["type"], "code_block");
+            assert_eq!(tree[5]["children"][0]["type"], "text");
         }
-        assert!(!html.contains("<script"), "{html}");
         assert_eq!(value["snapshot"]["availability"], "ready");
     }
 
@@ -6278,6 +6501,7 @@ mod tests {
     fn active_work_projection_uses_distinct_wire_event_from_canvas_workspace_state() {
         let event = BackendEvent::ActiveWorkProjection {
             projection: Box::new(super::ActiveWorkProjectionView {
+                board_predecessors: Default::default(),
                 id: "work-1".to_string(),
                 title: "Implement Start Work".to_string(),
                 status_category: "active".to_string(),
@@ -6345,7 +6569,7 @@ mod tests {
                     pr_number: Some(2538),
                     pr_url: Some("https://github.com/akiojin/gwt/pull/2538".to_string()),
                     pr_state: Some("OPEN".to_string()),
-                    board_refs: vec!["board-1".to_string()],
+                    board_refs: vec!["board-1".to_string()].into(),
                     agents: Vec::new(),
                     works: Vec::new(),
                     lifecycle_state: "active".to_string(),
@@ -6601,8 +6825,6 @@ mod tests {
         for action in [
             serde_json::json!({"kind":"read"}),
             serde_json::json!({"kind":"add"}),
-            serde_json::json!({"kind":"rest","member_id":"member-1"}),
-            serde_json::json!({"kind":"activate","member_id":"member-1"}),
             serde_json::json!({"kind":"rename","member_id":"member-1","name":"Maple"}),
             serde_json::json!({"kind":"move","member_id":"member-1","direction":"up"}),
             serde_json::json!({"kind":"move","member_id":"member-1","direction":"down"}),
@@ -6611,11 +6833,27 @@ mod tests {
             serde_json::json!({"kind":"set_traits","member_id":"member-1","traits":{
                 "reasoning_level":"max","speed":"fastest","personality":"Verify before changing."
             }}),
+            serde_json::json!({"kind":"set_avatar","member_id":"member-1","avatar":{"kind":"default"}}),
+            serde_json::json!({"kind":"set_avatar","member_id":"member-1","avatar":{
+                "kind":"preset","preset_id":"fox"
+            }}),
+            serde_json::json!({"kind":"set_avatar","member_id":"member-1","avatar":{
+                "kind":"upload","image":"data:image/png;base64,iVBORw0KGgo="
+            }}),
         ] {
             let parsed = serde_json::from_value::<FrontendEvent>(serde_json::json!({
                 "kind":"agent_roster", "action":action, "expected_revision":3
             }));
             assert!(parsed.is_ok(), "roster action was rejected: {parsed:?}");
+        }
+        for kind in ["rest", "activate"] {
+            let parsed = serde_json::from_value::<FrontendEvent>(serde_json::json!({
+                "kind":"agent_roster", "action":{"kind":kind,"member_id":"member-1"}
+            }));
+            assert!(
+                parsed.is_err(),
+                "removed roster action was accepted: {parsed:?}"
+            );
         }
         let event: FrontendEvent = serde_json::from_value(serde_json::json!({
             "kind":"agent_roster", "action":{"kind":"read"}, "request_id":"name-write-1"
@@ -7329,6 +7567,44 @@ mod tests {
     }
 
     #[test]
+    fn board_entries_wire_sends_a_typed_markdown_tree_without_host_html() {
+        // SPEC #5016 AC-019 (T-HTML-3): Board bodies travel as a typed tree.
+        let mut entry = BoardEntry::new(
+            AuthorKind::Agent,
+            "codex",
+            BoardEntryKind::Status,
+            "**Done** <script>x</script> [bad](javascript:alert(1))",
+            None,
+            None,
+            vec![],
+            vec![],
+        );
+        entry.body_html = Some("<p>stale host html</p>".to_string());
+        for event in [
+            BackendEvent::BoardEntries {
+                id: "board-1".to_string(),
+                entries: vec![entry.clone()],
+                has_more_before: false,
+            },
+            BackendEvent::BoardHistoryPage {
+                id: "board-1".to_string(),
+                entries: vec![entry.clone()],
+                has_more_before: false,
+            },
+        ] {
+            let value = serde_json::to_value(&event).expect("serialize board entries");
+            let text = value.to_string();
+            assert!(!text.contains("_html"), "{text}");
+            let tree = &value["entries"][0]["body_tree"];
+            assert_eq!(tree[0]["type"], "paragraph", "{text}");
+            assert_eq!(tree[0]["children"][0]["type"], "strong", "{text}");
+            assert!(text.contains("<script>x</script>"), "{text}");
+            assert!(!text.contains("\"type\":\"link\""), "{text}");
+            assert_eq!(value["entries"][0]["body"], entry.body, "{text}");
+        }
+    }
+
+    #[test]
     fn board_entries_serializes_typed_mentions_contract() {
         let entry = BoardEntry::new(
             AuthorKind::Agent,
@@ -7486,6 +7762,7 @@ mod tests {
                     disabled_env: vec!["SECRET".to_string()],
                     is_default: true,
                     is_active: true,
+                    assigned_project_count: 0,
                 }],
                 os_env: vec![ProfileEnvEntryView {
                     key: "PATH".to_string(),
@@ -7709,20 +7986,6 @@ mod tests {
     }
 
     #[test]
-    fn frontend_event_workspace_projection_prune_round_trips() {
-        let payload = r#"{"kind":"workspace_projection_prune","dry_run":true,"ids":["w1","w2"]}"#;
-        let event: FrontendEvent =
-            serde_json::from_str(payload).expect("deserialize WorkspaceProjectionPrune");
-        match event {
-            FrontendEvent::WorkspaceProjectionPrune { dry_run, ids } => {
-                assert!(dry_run);
-                assert_eq!(ids, vec!["w1".to_string(), "w2".to_string()]);
-            }
-            other => panic!("unexpected variant: {other:?}"),
-        }
-    }
-
-    #[test]
     fn frontend_event_launch_wizard_goto_step_round_trips() {
         // SPEC-2014 FR-128 / SC-084: progress rail クリックの goto_step action。
         use crate::launch_wizard::{LaunchWizardAction, WizardPhase};
@@ -7778,45 +8041,6 @@ mod tests {
                 serde_json::from_value(value).expect("deserialize holder decision action");
             assert_eq!(round_tripped, action);
         }
-    }
-
-    #[test]
-    fn frontend_event_workspace_projection_prune_defaults() {
-        let payload = r#"{"kind":"workspace_projection_prune"}"#;
-        let event: FrontendEvent = serde_json::from_str(payload).expect("deserialize defaults");
-        match event {
-            FrontendEvent::WorkspaceProjectionPrune { dry_run, ids } => {
-                assert!(!dry_run);
-                assert!(ids.is_empty());
-            }
-            other => panic!("unexpected variant: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn backend_event_workspace_projection_prune_result_serializes() {
-        let event = BackendEvent::WorkspaceProjectionPruneResult {
-            mode: "dry_run".to_string(),
-            archived: 3,
-            deleted: 1,
-            skipped: 5,
-        };
-        let value = serde_json::to_value(&event).expect("serialize");
-        assert_eq!(value["kind"], "workspace_projection_prune_result");
-        assert_eq!(value["mode"], "dry_run");
-        assert_eq!(value["archived"], 3);
-        assert_eq!(value["deleted"], 1);
-        assert_eq!(value["skipped"], 5);
-    }
-
-    #[test]
-    fn backend_event_workspace_projection_prune_error_serializes() {
-        let event = BackendEvent::WorkspaceProjectionPruneError {
-            message: "scan failed: permission denied".to_string(),
-        };
-        let value = serde_json::to_value(&event).expect("serialize");
-        assert_eq!(value["kind"], "workspace_projection_prune_error");
-        assert_eq!(value["message"], "scan failed: permission denied");
     }
 
     #[test]
@@ -8002,88 +8226,6 @@ mod tests {
         assert_eq!(value["message"], "trace payload missing entries");
     }
 
-    #[test]
-    fn recovery_center_frontend_events_carry_only_correlation_and_opaque_handles() {
-        let load = serde_json::from_value::<FrontendEvent>(serde_json::json!({
-            "kind": "load_recovery_center",
-            "request_id": "request-1"
-        }))
-        .expect("deserialize recovery center load");
-        assert!(matches!(
-            load,
-            FrontendEvent::LoadRecoveryCenter { request_id } if request_id == "request-1"
-        ));
-
-        let open = serde_json::from_value::<FrontendEvent>(serde_json::json!({
-            "kind": "open_recovery_center_board_entry",
-            "request_id": "request-2",
-            "generation": 7,
-            "action_handle": "opaque-row-handle"
-        }))
-        .expect("deserialize recovery center Board action");
-        assert!(matches!(
-            open,
-            FrontendEvent::OpenRecoveryCenterBoardEntry {
-                request_id,
-                generation: 7,
-                action_handle,
-            } if request_id == "request-2" && action_handle == "opaque-row-handle"
-        ));
-    }
-
-    #[test]
-    fn recovery_center_backend_projection_is_public_safe_and_uses_canonical_facets() {
-        let event = BackendEvent::RecoveryCenterState {
-            request_id: "request-1".to_string(),
-            generation: 3,
-            status: RecoveryCenterLoadStatus::Ready,
-            items: vec![RecoveryCenterItemView {
-                action_handle: "opaque-row-handle".to_string(),
-                state: RecoveryCenterItemState::Acknowledged,
-                worktree_form: gwt_core::coordination::BoardWorktreeForm::BranchBacked,
-                title: Some("Delivery recovered".to_string()),
-                summary: "Public Board summary".to_string(),
-                updated_at: "2026-08-10T00:00:00Z".to_string(),
-            }],
-        };
-
-        let value = serde_json::to_value(event).expect("serialize recovery center state");
-        assert_eq!(value["kind"], "recovery_center_state");
-        assert_eq!(value["status"], "ready");
-        assert_eq!(value["items"][0]["state"], "acknowledged");
-        assert_eq!(value["items"][0]["worktree_form"], "branch-backed");
-        assert_eq!(value["items"][0]["action_handle"], "opaque-row-handle");
-        let encoded = serde_json::to_string(&value).expect("encode projection");
-        for forbidden in [
-            "session_id",
-            "project_root",
-            "recovery_id",
-            "intent_id",
-            "provider_receipt",
-            "payload_digest",
-            "private_error",
-        ] {
-            assert!(
-                !encoded.contains(forbidden),
-                "Recovery Center wire projection leaked private field {forbidden}: {encoded}"
-            );
-        }
-    }
-
-    #[test]
-    fn recovery_center_board_action_returns_only_public_board_entry_identity() {
-        let event = BackendEvent::RecoveryCenterBoardEntry {
-            request_id: "request-2".to_string(),
-            generation: 3,
-            board_entry_id: Some("public-board-entry".to_string()),
-            error: None,
-        };
-        let value = serde_json::to_value(event).expect("serialize recovery center action");
-        assert_eq!(value["kind"], "recovery_center_board_entry");
-        assert_eq!(value["board_entry_id"], "public-board-entry");
-        assert_eq!(value.as_object().expect("object").len(), 4);
-    }
-
     // SPEC-2356 安心 Addendum (FR-041): StopWindow is a distinct kill-switch
     // event that carries the window id only — it never removes the window.
     #[test]
@@ -8098,18 +8240,6 @@ mod tests {
             event,
             FrontendEvent::StopWindow { id } if id == "tab-1::agent-1"
         ));
-    }
-
-    // SPEC-2356 安心 Addendum (FR-042): StopAllWindows carries no payload; the
-    // backend decides which windows are running agents.
-    #[test]
-    fn stop_all_windows_deserializes_empty_payload_contract() {
-        let event = serde_json::from_value::<FrontendEvent>(serde_json::json!({
-            "kind": "stop_all_windows"
-        }))
-        .expect("deserialize stop_all_windows");
-
-        assert!(matches!(event, FrontendEvent::StopAllWindows {}));
     }
 
     // SPEC-2356 安心 Addendum (FR-044): RestartWindow carries the window id of a

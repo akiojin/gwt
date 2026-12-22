@@ -168,7 +168,7 @@ fn windows_official_provider_launch_uses_installed_direct_runner() {
     let sessions_dir = fixture.profile.join(".gwt").join("sessions");
     std::fs::create_dir_all(&sessions_dir).expect("create isolated Session directory");
     let _hook_bin =
-        gwt_core::test_support::ScopedEnvVar::set("GWT_HOOK_BIN", env!("CARGO_BIN_EXE_gwtd"));
+        gwt_core::test_support::ScopedEnvOverride::set("GWT_HOOK_BIN", env!("CARGO_BIN_EXE_gwtd"));
     let installed_bin = install_fixture_provider(&fixture, provider);
     let launch_env = launch_env_with_real_gwtd(&fixture, &installed_bin);
     let registry_requests_after_install = fixture.requests().len();
@@ -358,11 +358,17 @@ fn prepare_public_ws_agent_route(
         .join(scope.repo_hash)
         .join("project-state");
     std::fs::create_dir_all(&preferences).expect("create isolated public WS project preferences");
-    // Use the ordinary per-project PM preference before this admitted project
-    // opens. The native tree acceptance owns exactly one agent pane per app.
-    std::fs::write(
-        preferences.join("pm.json"),
-        r#"{"settings":{"auto_start":false}}"#,
+    // Seed the machine policy before the first project opens. The native
+    // tree acceptance owns exactly one agent pane per app.
+    gwt::pm_registry::save_pm_prefs(
+        &preferences.join("agents.json"),
+        &gwt::pm_registry::PmPrefs {
+            settings: gwt::pm_registry::PmSettings {
+                auto_start: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
     )
     .expect("disable automatic PM launch in the isolated public WS profile");
     let sessions_dir = home.join(".gwt").join("sessions");
@@ -371,6 +377,29 @@ fn prepare_public_ws_agent_route(
         .expect("install isolated loopback npmrc for the real gwt route");
     let provider_session_id = format!("phase75-public-{}-installed", provider.agent_id().command());
     let mut source = Session::new(&workspace, "master", provider.agent_id());
+    if source.agent_id == AgentId::ClaudeCode {
+        // Resume the fixture's own default account. Production must refuse
+        // a Board origin without a recorded Claude account (#8552).
+        let claude = home.join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::write(
+            claude.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#,
+        )
+        .unwrap();
+        // The resumed conversation must belong to the signed-in owner (#8574).
+        std::fs::write(
+            home.join(".claude.json"),
+            r#"{"oauthAccount":{"accountUuid":"fixture-account"}}"#,
+        )
+        .unwrap();
+        source.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: "claude".into(),
+            env_key: "CLAUDE_CONFIG_DIR".into(),
+            credential_home: None,
+            owner_identity: gwt_core::usage::claude::read_profile_account_identity(&claude),
+        });
+    }
     source.agent_session_id = Some(format!("source-{provider_session_id}"));
     source.tool_version = Some(npm_fixture.exact_version.clone());
     source

@@ -38,10 +38,13 @@ pub(crate) mod index;
 pub(crate) mod intake_inspection;
 pub(crate) mod intake_outcome;
 pub(crate) mod issue;
+pub use issue::force_stop_project_launch;
+pub use mobile::MobileCommand;
 mod issue_spec;
 mod json_envelope;
 pub mod launch_packet;
 pub(crate) mod memory;
+mod mobile;
 pub mod open;
 pub mod operation_catalog;
 pub(crate) mod operation_warnings;
@@ -97,7 +100,9 @@ pub fn run_feedback_private_role(argv: &[String]) -> Option<i32> {
 
 pub use actions::{ActionsCommand, ActionsDispatchCall, ActionsRerunTarget, ReleasePolicyContext};
 pub use board::{BoardCommand, BoardPostCommand};
-pub use commands::{IssueCommand, IssueLabelAction, IssueMonitorPriorityPosition, PrCommand};
+pub use commands::{
+    CriterionJudgment, IssueCommand, IssueLabelAction, IssueMonitorPriorityPosition, PrCommand,
+};
 pub use completion_pr::CompletionPrCandidate;
 pub use diagnostics::DiagnosticsCommand;
 pub use discuss::DiscussAction;
@@ -153,6 +158,7 @@ pub enum CliCommand {
     Plan(PlanCommand),
     Build(BuildCommand),
     Register(RegisterCommand),
+    Mobile(MobileCommand),
     Update(UpdateCommand),
     PmAuthorization(pm_authorization::PmAuthorizationCommand),
     /// SPEC-3248 P8b: `verify.run` tool-generated verification records.
@@ -184,6 +190,8 @@ pub enum AgentRegistryCommand {
     Status { source_key: Option<String> },
     Reconcile(Box<crate::agent_registry::RegistryReconcileRequest>),
     RestoreSchema3,
+    RestoreSchema4,
+    RestoreSchema5,
 }
 
 /// SPEC-2077 command model for `daemon.*` JSON operations.
@@ -594,6 +602,8 @@ pub(crate) fn run_collect<E: CliEnv>(
                     crate::agent_registry::reconcile(&request)
                 }
                 AgentRegistryCommand::RestoreSchema3 => crate::agent_registry::restore_schema3(),
+                AgentRegistryCommand::RestoreSchema4 => crate::agent_registry::restore_schema4(),
+                AgentRegistryCommand::RestoreSchema5 => crate::agent_registry::restore_schema5(),
             }
             .map_err(io_as_api_error)?;
             out.push_str(&serde_json::to_string_pretty(&status).map_err(serde_as_api_error)?);
@@ -692,6 +702,7 @@ pub(crate) fn run_collect<E: CliEnv>(
         }
         CliCommand::Diagnostics(inner) => diagnostics::run(env, inner, &mut out)?,
         CliCommand::PmAuthorization(inner) => pm_authorization::run(env, inner, &mut out)?,
+        CliCommand::Mobile(inner) => mobile::run(inner, &mut out)?,
         CliCommand::Update(UpdateCommand::SettingsStatus { project_root }) => {
             update::run_settings_status(env, project_root.as_deref(), &mut out)?
         }
@@ -831,7 +842,7 @@ mod tests {
         );
 
         assert!(out.contains("#42 [OPEN] Coverage gate"));
-        assert!(out.contains("labels: gwt-spec, coverage"));
+        assert!(out.contains("labels: design, coverage"));
         assert!(out.contains("=== comment:7 (2026-04-20T01:00:00Z) ==="));
         assert!(out.contains("#128 [OPEN] Enforce coverage"));
         assert!(out.contains("ci: SUCCESS"));

@@ -1,6 +1,54 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleModel, createMemberTuningModel } from "../agent-activity-model.js";
+import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleModel, createMemberTuningModel, createLandedMetricModel } from "../agent-activity-model.js";
+
+test("Landed metrics reject foreign, late and disconnected responses and expire conservatively", () => {
+  let mono = 1000, wall = 10000, project = "project", timer;
+  const sent = [], ids = ["one", "two", "three"];
+  const metric = createLandedMetricModel({
+    projectKey: () => project, now: () => mono, wallNow: () => wall,
+    requestId: () => ids.shift(), send: message => { sent.push(message); return "sent"; },
+    setTimer: (callback, delay) => { timer = { callback, delay }; return timer; },
+    clearTimer: () => {},
+  });
+  assert.equal(metric.request(), true);
+  assert.equal(metric.apply({ project_key: "other", request_id: "one", count: 3, valid_for_ms: 1000 }), false);
+  assert.equal(metric.apply({ project_key: "project", request_id: "old", count: 3, valid_for_ms: 1000 }), false);
+  mono += 200; wall += 200;
+  assert.equal(metric.apply({ project_key: "project", request_id: "one", count: 0, valid_for_ms: 1000 }), true);
+  assert.equal(metric.model.read().count, 0);
+  assert.equal(timer.delay, 800, "subtract the full request/response duration");
+  mono += 800; wall += 800; timer.callback();
+  assert.equal(metric.model.read().count, null);
+  assert.equal(metric.request(), true);
+  metric.clear();
+  assert.equal(metric.apply({ project_key: "project", request_id: "two", count: 2, valid_for_ms: 1000 }), false);
+  assert.equal(metric.request(), true);
+  project = "another";
+  assert.equal(metric.apply({ project_key: "project", request_id: "three", count: 2, valid_for_ms: 1000 }), false);
+  assert.equal(metric.model.read().count, null);
+});
+
+test("Landed expiry preserves a newer request and send failures remain unknown", () => {
+  let mono = 0, wall = 10000, timer, calls = 0;
+  const metric = createLandedMetricModel({
+    projectKey: () => "project", now: () => mono, wallNow: () => wall,
+    requestId: () => String(++calls), send: () => "sent",
+    setTimer: callback => { timer = callback; return callback; }, clearTimer: () => {},
+  });
+  metric.request();
+  assert.equal(metric.apply({ project_key: "project", request_id: "1", count: 1, valid_for_ms: 1000 }), true);
+  mono = 900; wall += 900;
+  metric.request();
+  mono = 1000; wall += 100; timer();
+  assert.equal(metric.model.read().count, null);
+  assert.equal(metric.apply({ project_key: "project", request_id: "2", count: 2, valid_for_ms: 1000 }), true);
+  assert.equal(metric.model.read().count, 2);
+  const unavailable = createLandedMetricModel({ projectKey: () => "project", requestId: () => "x",
+    now: () => 0, wallNow: () => 0, send: () => { throw new Error("closed"); } });
+  assert.equal(unavailable.request(), false);
+  assert.equal(unavailable.model.read().count, null);
+});
 
 test("plans accept only canonical project revisions and keep the current plan until readback", () => {
   const { model, applyAgentScheduleSnapshot, applyAgentScheduleError,
@@ -636,6 +684,25 @@ test("switch refresh selects the latest timestamped operation without terminal r
   assert.deepEqual(model.read().intents, [latest], "an old progress receipt cannot undo the final result");
 });
 
+test("saved work tracks return, resume, and recovery without a target issue", async () => {
+  const { createAgentSwitchModel } = await import("../agent-activity-model.js");
+  const { model, applyAgentSwitchSnapshot, beginAgentSwitchRequest } = createAgentSwitchModel("project");
+  const intent = { operation_id: "return", member_id: "m1", source_issue_number: 4777, disposition: "save_and_return" };
+  const observe = stage => {
+    applyAgentSwitchSnapshot({ project_key: "project", intents: [{ ...intent, stage }] });
+    return model.read().intents[0]?.stage;
+  };
+  assert.equal(observe("checkpoint_verified"), "checkpoint_verified");
+  assert.equal(beginAgentSwitchRequest({ kind: "cancel", operation_id: intent.operation_id }), false);
+  assert.equal(observe("stopping_current"), "stopping_current");
+  assert.equal(observe("returned"), "returned");
+  assert.equal(observe("resuming"), "resuming");
+  assert.equal(observe("returned"), "returned");
+  assert.equal(observe("checkpoint_verified"), "returned");
+  assert.equal(observe("completed"), "completed");
+  assert.equal(observe("resuming"), "completed");
+});
+
 
 test("only a correlated Unknown read may release an absent local switch for a new explicit request", async t => {
   const crypto = globalThis.crypto, descriptor = Object.getOwnPropertyDescriptor(crypto, "randomUUID");
@@ -682,4 +749,29 @@ test("server Unknown keeps saved-source recovery against old progress and accept
   assert.deepEqual(model.read().intents, [unknown], "a delayed read cannot hide canonical Unknown recovery");
   receipt({ ...unknown, stage: "cancelled", can_resume_saved: false });
   assert.equal(model.read().intents[0].stage, "cancelled", "the explicit saved-source recovery receipt remains observable");
+});
+
+test("AC16 equal usage pushes keep the roster and Works telemetry snapshots", async () => {
+  const { selectWorksTelemetry, retainWorksTelemetry } = await import("../agent-activity-model.js");
+  const { model, applyAgentRosterSnapshot, applyAgentRosterUsage } = createAgentRosterModel("project");
+  applyAgentRosterSnapshot({ project_key: "project", revision: 1, members: [{ agent_member_id: "m1", name: "One" }] });
+  const usage = tokens => [{ project_path: "/repo", state: { kind: "ok" }, active: true, provider: "codex", provider_session_id: "c1",
+    session_id: "s1", agent_member_id: "m1", input_tokens: tokens, cache_read_tokens: 0, cache_creation_tokens: 0, output_tokens: 0,
+    telemetry: { minute_buckets: [{ started_at: "2026-11-14T00:00:00Z", tokens }] } }];
+  applyAgentRosterUsage(usage(5), "/repo");
+  const roster = model.read();
+  assert.equal(roster.members[0].tokens, 5);
+  applyAgentRosterUsage(usage(5), "/repo");
+  applyAgentRosterUsage([...usage(9).map(row => ({ ...row, project_path: "/other" })), ...usage(5)], "/repo");
+  assert.equal(model.read(), roster, "an equal member usage push keeps the roster snapshot");
+  applyAgentRosterUsage(usage(6), "/repo");
+  assert.equal(model.read().members[0].tokens, 6, "a changed member usage still reaches the roster");
+
+  const select = tokens => selectWorksTelemetry({ projectRoot: "/repo", sessions: usage(tokens),
+    agents: [{ window_id: "w1", session_id: "s1" }], bySession: { s1: { branch: "work/one" } } });
+  const telemetry = select(5);
+  assert.equal(retainWorksTelemetry(telemetry, select(5)), telemetry, "equal telemetry keeps the rendered snapshot");
+  const changed = select(6);
+  assert.equal(retainWorksTelemetry(telemetry, changed), changed);
+  assert.equal(retainWorksTelemetry(null, telemetry), telemetry);
 });

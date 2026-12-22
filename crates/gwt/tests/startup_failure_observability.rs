@@ -86,6 +86,7 @@ fn wait_with_deadline(child: &mut Child) -> Option<i32> {
                      the startup failure path under test was not reached"
                 );
             }
+            // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
             None => std::thread::sleep(Duration::from_millis(25)),
         }
     }

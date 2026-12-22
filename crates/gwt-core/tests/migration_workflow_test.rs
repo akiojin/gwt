@@ -803,6 +803,15 @@ mod store_consolidation {
                 temp.path(),
                 &["init", "--bare", bare.to_str().expect("bare")],
             );
+            // Issue #8042: the push below makes the bare repo's receive-pack
+            // start `git maintenance run --auto --detach`. Its worktree-prune
+            // task deletes `worktrees/<id>` entries without a `gitdir` file,
+            // which is the state `git worktree add` leaves before writing
+            // `locked`, so the background prune raced the add below. The
+            // setting lives in the bare repo's config because local transport
+            // drops `-c` overrides before spawning receive-pack.
+            run_git(&bare, &["config", "maintenance.auto", "false"]);
+            run_git(&bare, &["config", "gc.auto", "0"]);
             run_git(&bare, &["remote", "add", "origin", origin]);
             run_git(
                 &layout_root,
@@ -1311,9 +1320,12 @@ mod store_consolidation {
                 apply_store_consolidation(&layout_root, &manifest_hash, TEST_SESSION).is_err(),
             );
         });
-        let refused = receiver
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the migration must refuse instead of blocking on a live writer");
+        // The refusal itself is the event; a migration that blocks on the
+        // live writer never sends and is stopped by the shared hang guard.
+        let refused = gwt_core::test_support::recv_event(
+            &receiver,
+            "the migration to refuse instead of blocking on a live writer",
+        );
 
         assert!(refused, "a held canonical lock must fail the migration");
         assert!(

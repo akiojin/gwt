@@ -633,11 +633,24 @@ pub fn read_issue_monitor_status(
     read_issue_monitor_status_with_timeout(project_root, DEFAULT_TIMEOUT)
 }
 
+#[cfg(test)]
+thread_local! {
+    static ISSUE_MONITOR_STATUS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Status reads this thread has asked of the daemon.
+#[cfg(test)]
+pub(crate) fn issue_monitor_status_reads_for_test() -> usize {
+    ISSUE_MONITOR_STATUS_READS.with(std::cell::Cell::get)
+}
+
 /// CLI operations may wait beyond the GUI hot-path budget for an atomic snapshot.
 pub(crate) fn read_issue_monitor_status_with_timeout(
     project_root: &Path,
     timeout: Duration,
 ) -> Result<Option<Value>, IssueMonitorControlPublishError> {
+    #[cfg(test)]
+    ISSUE_MONITOR_STATUS_READS.with(|reads| reads.set(reads.get() + 1));
     let started = std::time::Instant::now();
     let Some(endpoint) = resolve_issue_monitor_endpoint_with_liveness(project_root, &is_alive)
         .map_err(|error| match error {
@@ -723,7 +736,7 @@ fn read_issue_monitor_status_from_endpoint(
 
 fn publish_issue_monitor_control_to_endpoint(
     endpoint: DaemonEndpoint,
-    payload: Value,
+    mut payload: Value,
     timeout: Duration,
     started: std::time::Instant,
 ) -> Result<(), IssueMonitorControlPublishError> {
@@ -745,6 +758,12 @@ fn publish_issue_monitor_control_to_endpoint(
         .build()
         .map_err(|error| OutcomeUnknown(format!("tokio runtime build failed: {error}")))?;
     let remaining = remaining_budget()?;
+    let control = &payload["payload"];
+    let receipt_id = (control.get("wait").is_some() || control.get("review_verdict").is_some())
+        .then(|| uuid::Uuid::new_v4().to_string());
+    if let Some(id) = &receipt_id {
+        payload["ack_receipt_id"] = Value::String(id.clone());
+    }
     runtime.block_on(async move {
         let deadline = tokio::time::Instant::now() + remaining;
         let mut busy_backoff = Duration::from_millis(5);
@@ -768,15 +787,38 @@ fn publish_issue_monitor_control_to_endpoint(
                     ))
                 })?
                 .map_err(|error| OutcomeUnknown(format!("publish send failed: {error}")))?;
-            let response: DaemonFrame = tokio::time::timeout_at(deadline, client.read_frame())
+            let response = tokio::time::timeout_at(deadline, client.read_frame())
                 .await
                 .map_err(|_| {
                     OutcomeUnknown(format!(
                         "publish ack timeout after {}ms",
                         timeout.as_millis()
                     ))
-                })?
-                .map_err(OutcomeUnknown)?;
+                })
+                .and_then(|frame| frame.map_err(OutcomeUnknown));
+            let response = match response {
+                Ok(frame) => frame,
+                Err(error) => {
+                    // This single read goes back to the exact authenticated daemon.
+                    // An unavailable or missing receipt still leaves the outcome unknown.
+                    let Some(id) = receipt_id else {
+                        return Err(error);
+                    };
+                    let receipt = tokio::time::timeout(timeout, async {
+                        let mut observer = DaemonClient::connect(&endpoint).await?;
+                        observer
+                            .send_frame(&ClientFrame::IssueMonitorControlReceipt { id })
+                            .await?;
+                        observer.read_frame::<DaemonFrame>().await
+                    })
+                    .await;
+                    return if matches!(receipt, Ok(Ok(DaemonFrame::Ack))) {
+                        Ok(())
+                    } else {
+                        Err(error)
+                    };
+                }
+            };
             match response {
                 DaemonFrame::Ack => return Ok(()),
                 DaemonFrame::Error { message }
@@ -964,7 +1006,7 @@ mod issue_monitor_status_tests {
 /// on purpose — that is exactly the gate this regression is about.
 #[cfg(test)]
 mod window_snapshot_publish_tests {
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::ScopedGwtHome;
     use tempfile::TempDir;
 
     use crate::runtime_daemon_events::IssueMonitorControlPublishError;
@@ -979,8 +1021,7 @@ mod window_snapshot_publish_tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
 
         let snapshot = crate::IssueMonitorWindowSnapshot {
             project_tab_id: "tab-1".to_string(),
@@ -1024,7 +1065,7 @@ mod persistent_event_publish_tests {
             persist_endpoint, ClientFrame, DaemonEndpoint, DaemonFrame, IpcHandshakeRequest,
             IpcHandshakeResponse, RuntimeScope, RuntimeTarget, DAEMON_PROTOCOL_VERSION,
         },
-        test_support::ScopedEnvVar,
+        test_support::ScopedGwtHome,
     };
     use serde_json::{json, Value};
     use tempfile::TempDir;
@@ -1033,6 +1074,106 @@ mod persistent_event_publish_tests {
     use super::{CachedEndpointError, PersistentEventPublisher, MAX_CACHED_PROJECT_ROOTS};
     use crate::cli::daemon::transport::IpcListener;
 
+    #[tokio::test]
+    async fn committed_wait_and_review_verdict_survive_ack_timeout() {
+        let temp = gwt_core::test_support::socket_tempdir().unwrap();
+        let scope = RuntimeScope::from_project_root(temp.path(), RuntimeTarget::Host).unwrap();
+        let bind = temp.path().join("control-receipt.sock");
+        #[cfg(windows)]
+        let bind = std::path::PathBuf::from(gwt_core::daemon::windows_pipe_name_for(
+            &bind.to_string_lossy(),
+        ));
+        let mut listener =
+            IpcListener::bind(gwt_core::test_support::checked_socket_path(&bind)).unwrap();
+        let endpoint = DaemonEndpoint::new(
+            scope,
+            std::process::id(),
+            bind.to_string_lossy().into_owned(),
+            "test-token".into(),
+            "test-daemon".into(),
+        );
+        let server = tokio::spawn(async move {
+            for committed in [true, true, false] {
+                let mut request_id = Value::Null;
+                let mut publish_connection = None;
+                for publish in [true, false] {
+                    let (reader, mut writer) = listener.accept().await.unwrap().into_split();
+                    let mut lines = BufReader::new(reader).lines();
+                    let _: IpcHandshakeRequest =
+                        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+                    let handshake = IpcHandshakeResponse {
+                        protocol_version: DAEMON_PROTOCOL_VERSION,
+                        daemon_version: "test-daemon".into(),
+                        accepted: true,
+                        rejection_reason: None,
+                    };
+                    writer
+                        .write_all(
+                            format!("{}\n", serde_json::to_string(&handshake).unwrap()).as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                    let frame: Value =
+                        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+                    if publish {
+                        assert_eq!(frame["type"], "publish");
+                        request_id = frame["payload"]["ack_receipt_id"].clone();
+                        // Keep the connection open without an ACK until the read-only query.
+                        publish_connection = Some((lines, writer));
+                    } else {
+                        assert_eq!(frame["type"], "issue_monitor_control_receipt");
+                        assert!(request_id.is_string());
+                        assert_eq!(frame["id"], request_id);
+                        let reply = if committed {
+                            DaemonFrame::Ack
+                        } else {
+                            DaemonFrame::Error {
+                                message: "no commit receipt".into(),
+                            }
+                        };
+                        writer
+                            .write_all(
+                                format!("{}\n", serde_json::to_string(&reply).unwrap()).as_bytes(),
+                            )
+                            .await
+                            .unwrap();
+                    }
+                }
+                drop(publish_connection);
+            }
+        });
+
+        for (command, committed) in [
+            (json!({"wait": {"issue_number": 42}}), true),
+            (json!({"review_verdict": {"issue_number": 42}}), true),
+            (json!({"wait": {"issue_number": 43}}), false),
+        ] {
+            let payload =
+                crate::runtime_daemon_events::issue_monitor_payload("control", command, 1);
+            let endpoint = endpoint.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                super::publish_issue_monitor_control_to_endpoint(
+                    endpoint,
+                    payload,
+                    Duration::from_secs(2),
+                    std::time::Instant::now(),
+                )
+            })
+            .await
+            .unwrap();
+            if committed {
+                assert_eq!(result, Ok(()));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(super::IssueMonitorControlPublishError::OutcomeUnknown(message))
+                        if message.contains("publish ack timeout")
+                ));
+            }
+        }
+        server.await.unwrap();
+    }
+
     #[test]
     fn persistent_event_publisher_reuses_connection_without_resolving_each_frame() {
         let _env_lock = crate::env_test_lock()
@@ -1040,8 +1181,7 @@ mod persistent_event_publish_tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().unwrap();
         let home = gwt_core::test_support::socket_tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host).unwrap();
         let endpoint_path = scope.endpoint_path(&gwt_core::paths::gwt_home());
         let (endpoint, server) = start_test_daemon(scope, &home.path().join("reuse.sock"), 2);
@@ -1070,8 +1210,7 @@ mod persistent_event_publish_tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().unwrap();
         let home = gwt_core::test_support::socket_tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host).unwrap();
         let endpoint_path = scope.endpoint_path(&gwt_core::paths::gwt_home());
         let (endpoint, first_server) =
@@ -1107,14 +1246,14 @@ mod persistent_event_publish_tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().unwrap();
         let home = gwt_core::test_support::socket_tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let mut publisher = PersistentEventPublisher::new().unwrap();
         publisher.timeout = Duration::from_secs(5);
         for index in 0..MAX_CACHED_PROJECT_ROOTS {
             publisher.unavailable.insert(
                 home.path().join(format!("unused-root-{index}")),
                 CachedEndpointError {
+                    // test-hygiene: allow-wall-clock-deadline Input value, not a wait: a retry time this test never reaches.
                     retry_at: std::time::Instant::now() + Duration::from_secs(3600),
                     message: "daemon not running".to_string(),
                 },
@@ -1134,6 +1273,7 @@ mod persistent_event_publish_tests {
             .unavailable
             .get_mut(project.path())
             .unwrap()
+            // test-hygiene: allow-wall-clock-deadline Input value, not a wait: a retry time this test never reaches.
             .retry_at = std::time::Instant::now() + Duration::from_secs(3600);
         let cached = publisher.publish(project.path(), "runtime", json!(2));
         // Advance only the stored deadline; expiry must not rely on scheduling
@@ -1176,7 +1316,8 @@ mod persistent_event_publish_tests {
             runtime.block_on(async move {
                 // A hang guard, not a timing assertion: all ordering comes
                 // from completed ACKs and joining the closed first server.
-                tokio::time::timeout(Duration::from_secs(10), async move {
+                // test-hygiene: allow-wall-clock-deadline Hang guard only; completed ACKs decide the verdict.
+                tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async move {
                     let stream = listener.accept().await.unwrap();
                     let (reader, mut writer) = stream.into_split();
                     let mut reader = BufReader::new(reader);
@@ -1261,8 +1402,7 @@ mod tests {
         let home = TempDir::new().expect("home tempdir");
         std::fs::create_dir_all(project.path()).expect("project dir");
 
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
 
         let err = publish_event_with_timeout(
             project.path(),
@@ -1284,8 +1424,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
             .expect("runtime scope");
         let endpoint = DaemonEndpoint::new(
@@ -1346,8 +1485,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
             .expect("runtime scope");
         std::fs::create_dir_all(scope.endpoint_path(&gwt_core::paths::gwt_home()))
@@ -1375,8 +1513,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
             .expect("runtime scope");
         let endpoint_path = scope.endpoint_path(&gwt_core::paths::gwt_home());
@@ -1406,8 +1543,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
             .expect("runtime scope");
         let mut endpoint = DaemonEndpoint::new(
@@ -1452,8 +1588,7 @@ mod tests {
         let project = TempDir::new().expect("project tempdir");
         let other_project = TempDir::new().expect("other project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
             .expect("runtime scope");
         let other_scope =
@@ -1497,8 +1632,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
 
         let missing = publish_issue_monitor_control_with_timeout_and_liveness(
             project.path(),
@@ -1540,8 +1674,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
         crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default())
             .expect("seed prefs");
@@ -1577,8 +1710,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
         crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default())
             .expect("seed prefs");
@@ -1651,8 +1783,7 @@ mod tests {
         let project = TempDir::new().expect("project tempdir");
         let sibling = TempDir::new().expect("sibling worktree tempdir");
         let home = gwt_core::test_support::socket_tempdir().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let caller_scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
             .expect("caller runtime scope");
         let sibling_scope = RuntimeScope::new(
@@ -1693,8 +1824,9 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let server_stop = Arc::clone(&stop);
         let server = std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            while !server_stop.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            // The publisher decides when this ends: it either connects or
+            // returns, and the caller then raises the stop flag.
+            while !server_stop.load(Ordering::Acquire) {
                 let (stream, _) = match listener.accept() {
                     Ok(accepted) => accepted,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -1797,8 +1929,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
         crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default())
             .expect("seed prefs");
@@ -1833,8 +1964,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().unwrap();
         let home = TempDir::new().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host).unwrap();
         let endpoint = DaemonEndpoint::new(
             scope.clone(),
@@ -1873,8 +2003,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
             .expect("runtime scope");
         let endpoint = DaemonEndpoint::new(
@@ -1896,8 +2025,10 @@ mod tests {
         let error = publish_issue_monitor_control_with_timeout_and_liveness(
             project.path(),
             json!({"enabled": false}),
+            // test-hygiene: allow-short-duration Publish budget the bootstrap below must exhaust; the sleep is longer by construction and load only lengthens it.
             Duration::from_millis(5),
             |_| {
+                // test-hygiene: allow-short-duration Bootstrap work that outlasts the 5ms budget above; sleeping never returns early.
                 std::thread::sleep(Duration::from_millis(10));
                 true
             },
@@ -1919,8 +2050,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = gwt_core::test_support::socket_tempdir().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
             .expect("runtime scope");
         let socket_path = home.path().join("busy-retry.sock");
@@ -2042,8 +2172,6 @@ mod tests {
         ));
     }
 
-    /// Minimal scoped env-var helper used by tests in this module to
-    /// avoid pulling in the workspace-wide test_support graph.
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::ScopedGwtHome;
     use std::path::Path;
 }

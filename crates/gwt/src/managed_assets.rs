@@ -36,8 +36,7 @@ pub const MANAGED_CODEX_HOOK_DISCOVERY_MODE: CodexHookDiscoveryMode = CodexHookD
 /// Issue #4283: this used to be keyed on the repository's main worktree root,
 /// so a single exclusive lock covered every worktree of the repository. Almost
 /// everything a materialization writes is worktree-local, yet every pane
-/// launch, every fresh-worktree SessionStart self-heal and every startup
-/// hook-config self-heal held that one lock for the whole ~350 ms of work. The
+/// launch and every SessionStart self-heal held that one lock for the whole ~350 ms of work. The
 /// fleet serialized on it — `phase:pane.create.managed_assets` measured a p50
 /// of 34,001 ms against a 330–660 ms uncontended cost. Keying on the worktree
 /// leaves only the genuinely shared writes serialized, under
@@ -68,6 +67,23 @@ fn canonical_lock_identity(worktree: &Path) -> PathBuf {
 
 fn managed_asset_lock_dir() -> PathBuf {
     gwt_core::paths::gwt_home().join("locks/managed-assets")
+}
+
+/// Shell preparation shares the target lock with agent launches, without
+/// distributing provider assets or registering trust.
+pub(crate) fn prepare_shell_git_hooks(
+    worktree: &Path,
+    current: impl FnOnce() -> bool,
+) -> io::Result<()> {
+    with_managed_asset_lock(worktree, || {
+        if !current() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "shell launch cancelled before Git hook preparation",
+            ));
+        }
+        gwt_skills::materialize_managed_git_hooks(worktree).map(|_| ())
+    })
 }
 
 fn with_managed_asset_lock<T>(
@@ -250,8 +266,8 @@ pub fn cleanup_worktree_with_codex_project_trust<T>(
 ) -> io::Result<T> {
     let Some(config_path) = process_stable_codex_config_path_for_worktree_with(
         worktree,
-        std::env::var_os("CODEX_HOME").as_deref(),
-        dirs::home_dir().as_deref(),
+        gwt_core::env::var_os("CODEX_HOME").as_deref(),
+        gwt_core::paths::home_dir().as_deref(),
     ) else {
         return cleanup();
     };
@@ -276,8 +292,8 @@ pub fn cleanup_worktree_with_codex_project_trust<T>(
 /// Relative process homes keep their existing user-owned lifecycle.
 pub fn garbage_collect_shared_codex_hook_trust() -> io::Result<usize> {
     let Some(config_path) = process_stable_codex_config_path_with(
-        std::env::var_os("CODEX_HOME").as_deref(),
-        dirs::home_dir().as_deref(),
+        gwt_core::env::var_os("CODEX_HOME").as_deref(),
+        gwt_core::paths::home_dir().as_deref(),
     ) else {
         return Ok(0);
     };
@@ -401,7 +417,7 @@ fn materialize_pm_project_policy(
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| io::Error::other("PM worktree has no project store"))?
-        .join("project-state/pm.json");
+        .join("project-state/agents.json");
     let prefs = crate::pm_registry::load_pm_prefs(&prefs_path)?;
     let mut policy = String::new();
     for relative in prefs.settings.project_policy_files {
@@ -1903,7 +1919,7 @@ pub fn managed_hook_bin() -> io::Result<String> {
     if let Some(hook_bin) = gwt_skills::settings_local::hook_bin_override() {
         return Ok(hook_bin);
     }
-    if let Some(hook_bin) = std::env::var_os("GWT_HOOK_BIN")
+    if let Some(hook_bin) = gwt_core::env::var_os("GWT_HOOK_BIN")
         .filter(|value| !value.is_empty())
         .map(|value| value.to_string_lossy().into_owned())
     {
@@ -1926,7 +1942,7 @@ pub fn resolve_public_gwt_bin_path() -> io::Result<PathBuf> {
         .map_err(|error| io::Error::other(format!("current_exe: {error}")))?;
     Ok(resolve_public_gwt_bin_with_lookup(
         &current_exe,
-        |command| which::which(command).ok(),
+        crate::cli::gwtd_resolver::hook_binary_on_path,
     ))
 }
 
@@ -2052,6 +2068,8 @@ fn same_path(left: &Path, right: &Path) -> bool {
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use gwt_core::test_support::ScopedEnvOverride;
+
     use super::{
         is_bunx_temp_executable, is_named_gwt_binary, is_named_gwtd_binary,
         is_worktree_local_build_binary, normalized_path_segments,
@@ -2091,8 +2109,25 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "PROJECT-ONLY-SENTINEL").unwrap();
         }
-        super::refresh_managed_gwt_assets_for_pm_worktree_locked(&worktree).unwrap();
         let runtime = worktree.parent().unwrap().join("runtime");
+        let (_, initial) = gwt_skills::hook_probe::observe(|| {
+            super::refresh_managed_gwt_assets_for_pm_worktree_locked(&worktree).unwrap()
+        });
+        let (_, launch) = gwt_skills::hook_probe::observe(|| {
+            super::refresh_managed_gwt_assets_for_agent(&worktree, &gwt_agent::AgentId::Codex)
+                .unwrap()
+        });
+        let config = dunce::canonicalize(runtime.join(".codex/hooks.json")).unwrap();
+        for (calls, writes) in [(&initial, 1), (&launch, 0)] {
+            let count = |label| {
+                calls
+                    .iter()
+                    .filter(|(kind, path)| *kind == label && path == &config)
+                    .count()
+            };
+            assert_eq!(count("config"), 1, "{calls:?}");
+            assert_eq!(count("write"), writes, "{calls:?}");
+        }
         assert!(
             runtime.join(".claude/skills/gwt-pm/SKILL.md").is_file(),
             "PM configuration must be materialized outside the project checkout"
@@ -2118,7 +2153,7 @@ mod tests {
             .unwrap()
             .parent()
             .unwrap()
-            .join("project-state/pm.json");
+            .join("project-state/agents.json");
         std::fs::write(
             &prefs,
             r#"{"settings":{"project_policy_files":["AGENTS.md"]}}"#,
@@ -2732,12 +2767,9 @@ mod tests {
 
     #[test]
     fn shared_codex_hook_collection_uses_the_process_home() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let codex_home = dir.path().join("shared-codex");
-        let _codex_home = gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", &codex_home);
+        let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
         let worktree = tempfile::tempdir().unwrap();
         gwt_skills::generate_codex_hooks(worktree.path()).unwrap();
         let config = codex_home.join("config.toml");
@@ -2793,17 +2825,13 @@ mod tests {
 
     #[test]
     fn cleanup_ignores_a_process_codex_home_inside_the_removed_worktree() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().expect("tempdir");
         let worktree = dir.path().join("worktree");
         let nested_codex_home = worktree.join(".codex");
         std::fs::create_dir_all(&nested_codex_home).expect("create nested Codex home");
         std::fs::write(nested_codex_home.join("config.toml"), "projects = [\n")
             .expect("write malformed nested config");
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", &nested_codex_home);
+        let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &nested_codex_home);
 
         super::cleanup_worktree_with_codex_project_trust(&worktree, || {
             std::fs::remove_dir_all(&worktree)
@@ -2816,9 +2844,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn cleanup_detects_an_uncreated_nested_codex_home_through_a_symlink_alias() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().expect("tempdir");
         let real_parent = dir.path().join("real");
         let worktree = real_parent.join("worktree");
@@ -2826,8 +2851,7 @@ mod tests {
         let alias_parent = dir.path().join("alias");
         std::os::unix::fs::symlink(&real_parent, &alias_parent).expect("create parent alias");
         let aliased_codex_home = alias_parent.join("worktree/.codex");
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", &aliased_codex_home);
+        let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &aliased_codex_home);
 
         super::cleanup_worktree_with_codex_project_trust(&worktree, || {
             if worktree.join(".codex").exists() {
@@ -3158,6 +3182,7 @@ mod tests {
         let env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // test-hygiene: allow-process-env #4072 asserts a thread-local hook pin ignores another thread's process env
         let ambient = ScopedEnvVar::unset("GWT_HOOK_BIN");
         let (ready_tx, ready_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -3174,6 +3199,7 @@ mod tests {
 
         let selected = ready_rx.recv().expect("materialization selected its pin");
         let explicit_pin = "gwt-3839-explicit-pin";
+        // test-hygiene: allow-process-env #4072 asserts a thread-local hook pin ignores another thread's process env
         let competing = ScopedEnvVar::set("GWT_HOOK_BIN", explicit_pin);
         release_tx.send(()).expect("release materialization");
         let result = worker.join();

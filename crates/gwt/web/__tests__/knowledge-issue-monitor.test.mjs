@@ -34,7 +34,7 @@ function knowledgeEntry(number, monitorState, queuePosition = null, options = {}
     title: `Issue ${number}`,
     state: options.state || "open",
     meta: "",
-    labels: options.isSpec ? ["gwt-spec"] : ["bug"],
+    labels: options.isSpec ? ["design"] : ["bug"],
     linked_branch_count: 0,
     related_work_count: 0,
     related_session_count: 0,
@@ -110,6 +110,19 @@ async function makeFixture(options = {}) {
   return { body, document, mod, sent, surface, load, windowMap, notices, opened, reports, setLiveAgents, activity };
 }
 
+// SPEC #5016 AC-HS1: the strip reads only the derived operator summary, which the
+// app feeds from the Issues model. Return one cleanup for both.
+async function stripFromDerivedSummary(subscribeIssueMonitorStatus, document, monitorModel) {
+  const { createProjectPageMetadata } = await import("../project-page-metadata.js");
+  const operator = createProjectPageMetadata({ project: false, send() {},
+    scheduleFrame: run => { run(); return () => {}; },
+    document: { title: "", addEventListener() {}, querySelector: () => null },
+    window: { addEventListener() {}, navigator: {} } });
+  const bridge = monitorModel.subscribe(state => state, state => operator.applyMonitor(state));
+  const strip = subscribeIssueMonitorStatus(document, operator.summary);
+  return () => { strip(); bridge(); };
+}
+
 test("Issue #3165: missing saved settings explain why Start has not launched an agent", async (t) => {
   const { body, surface, sent } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
@@ -124,11 +137,9 @@ test("Issue #3165: missing saved settings explain why Start has not launched an 
     assert.equal(guidance.textContent,
       "Agent not started: no saved Agent settings. Save Agent settings, then select Start.");
   }
-  const cursor = sent.length;
-  body.querySelector('[data-action="monitor-toggle"]').click();
-  assert.deepEqual(sent.slice(cursor), [{ kind: "set_issue_monitor_enabled", enabled: true }]);
-  assert.equal(guidance.hidden, false, "opening settings is not monitoring success");
-  assert.equal(body.querySelector('[data-action="monitor-toggle"]').textContent, "Start");
+  // Issue #7728 AC-2: Start lives in the one project stop/start, not here.
+  assert.equal(body.querySelector('[data-action="monitor-toggle"]'), null);
+  assert.equal(body.querySelector('[data-role="monitor-state"]').textContent, "Not assigning");
   surface.applyIssueMonitorStatus({ ...status, launch_profile_source: "saved" });
   assert.equal(guidance.hidden, true, "saving settings clears the recovery text");
   surface.applyIssueMonitorStatus({ ...status, launch_profile_source: "default", active_count: 1 });
@@ -325,7 +336,7 @@ test("monitor state renderer is exhaustive and never aliases an unknown state to
     ["blocked_by_claim", ["Blocked by claim", "needs-input"]],
     ["blocked_by_dependency", ["Blocked by dependency", "needs-input"]],
     ["skipped", ["Skipped", "idle"]],
-    ["needs_human", ["Needs human", "needs-input"]],
+    ["needs_human", ["Needs your attention", "needs-input"]],
   ]);
 
   for (const [state, [label, tone]] of expected) {
@@ -372,13 +383,13 @@ test("Monitor Queue and slots read one immutable model projection in both views"
   strip.id = "op-strip-issue-monitor";
   strip.innerHTML = '<span id="op-strip-issue-monitor-value"></span>';
   document.body.appendChild(strip);
-  t.after(subscribeIssueMonitorStatus(document, surface.issueMonitorModel));
+  t.after(await stripFromDerivedSummary(subscribeIssueMonitorStatus, document, surface.issueMonitorModel));
   const assertCounts = (queue, active, maxActive) => {
     assert.equal(body.querySelector('[data-metric="queue"]').textContent, `Queue ${queue}`);
     assert.equal(body.querySelector('[data-metric="capacity"]').textContent, `${active} of ${maxActive}`);
     assert.match(body.querySelector('[data-metric="active"]').getAttribute("aria-description"),
       new RegExp(`Issues agent capacity: ${active}/${maxActive}`));
-    assert.equal(strip.textContent, `Run Q${queue} A${active}/${maxActive}`);
+    assert.equal(strip.textContent, `Running · ${queue} queued · ${active} of ${maxActive} active`);
   };
   surface.applyIssueMonitorStatus({ enabled: true, state: "active", queue_len: 3, active_count: 1, max_active_agents: 2,
     counts: { queue: 99, active: 99, maxActive: 99 } });
@@ -414,7 +425,7 @@ test("awaiting attention derives one union count that the strip and Issues pill 
   strip.id = "op-strip-issue-monitor";
   strip.innerHTML = '<span id="op-strip-issue-monitor-value"></span>';
   document.body.appendChild(strip);
-  t.after(subscribeIssueMonitorStatus(document, surface.issueMonitorModel));
+  t.after(await stripFromDerivedSummary(subscribeIssueMonitorStatus, document, surface.issueMonitorModel));
   assert.equal(surface.issueMonitorModel.read().decisionAttention?.count, null,
     "no inbox snapshot is unknown, not zero");
   const steering = { reason: "Retry budget needs PM steering", requested_at: "2026-11-13T00:00:00Z", count: 2 };
@@ -462,7 +473,7 @@ test("awaiting attention adds each PM window's unanswered decisions once", async
   strip.id = "op-strip-issue-monitor";
   strip.innerHTML = '<span id="op-strip-issue-monitor-value"></span>';
   document.body.appendChild(strip);
-  t.after(subscribeIssueMonitorStatus(document, surface.issueMonitorModel));
+  t.after(await stripFromDerivedSummary(subscribeIssueMonitorStatus, document, surface.issueMonitorModel));
   surface.applyPmDecisions("pm-1", { waiting: 2, ids: ["d-1", "d-2"] });
   assert.equal(surface.issueMonitorModel.read().decisionAttention.summary,
     "Awaiting attention 2 | PM decisions 2", "decisions count before any inbox snapshot");
@@ -501,7 +512,7 @@ test("awaiting attention counts an Issue with an unresolved review once", async 
   strip.id = "op-strip-issue-monitor";
   strip.innerHTML = '<span id="op-strip-issue-monitor-value"></span>';
   document.body.appendChild(strip);
-  t.after(subscribeIssueMonitorStatus(document, surface.issueMonitorModel));
+  t.after(await stripFromDerivedSummary(subscribeIssueMonitorStatus, document, surface.issueMonitorModel));
   surface.applyIssueMonitorInbox([71, 72].map(number => ({
     issue: { number, title: `Issue ${number}`, state: "open" },
     state: number === 71 ? "needs_human" : "queued",
@@ -955,7 +966,7 @@ test("Issue #3620: the Operator strip preserves a zero effective worker cap", as
   const { document } = parseHTML('<div id="op-strip-issue-monitor"><span id="op-strip-issue-monitor-value"></span></div>');
   renderIssueMonitorStatus(document, { status: { enabled: true, state: "idle" },
     counts: { queue: 2, active: 0, maxActive: 0 } });
-  assert.equal(document.getElementById("op-strip-issue-monitor-value").textContent, "Idle Q2 A0/0");
+  assert.equal(document.getElementById("op-strip-issue-monitor-value").textContent, "Idle · 2 queued · 0 of 0 active");
 });
 
 test("Issues band preserves higher-priority states around quota-hold metadata", async (t) => {
@@ -1115,11 +1126,7 @@ test("Issue rows render monitor projections and send controls from the full cano
     '[data-action="monitor-capacity-auto"]',
   ]) assert.equal(body.querySelector(selector), null, `${selector} belongs in Settings`);
 
-  body.querySelector('[data-action="monitor-toggle"]').click();
-  assert.deepEqual(sent.at(-1), {
-    kind: "set_issue_monitor_enabled",
-    enabled: true,
-  });
+  assert.equal(body.querySelector('[data-action="monitor-toggle"]'), null, "Issues has no own Start/Stop");
   body.querySelector('[data-action="monitor-autonomous"]').click();
   assert.deepEqual(sent.at(-1), {
     kind: "set_issue_monitor_autonomous_mode",
@@ -1143,7 +1150,7 @@ test("Issue rows render monitor projections and send controls from the full cano
   });
 
   assert.equal(monitorBand(body).text(), "Stopped | Queue 3 | Active 0 · 0 issues · PM 0");
-  assert.equal(body.querySelector('[data-action="monitor-toggle"]').textContent, "Start");
+  assert.equal(body.querySelector('[data-role="monitor-state"]').textContent, "Not assigning");
   // Issue #3561: the click above only sent the request; the switch still shows
   // the server state (Off) until a status confirms the change.
   assert.equal(
@@ -1239,15 +1246,13 @@ test("Issue #3561: Autonomous switch exposes aria-checked and shows server state
   assert.equal(toggle.getAttribute("aria-checked"), "true");
   assert.equal(stateWord(), "On");
 
-  // AC-5: Start/Stop is an action button (label = what the press does, state
-  // lives in the Issues band pill) and it does not move on click either.
-  const startStop = body.querySelector('[data-action="monitor-toggle"]');
-  assert.equal(startStop.textContent, "Start");
-  startStop.click();
-  assert.deepEqual(sent.at(-1), { kind: "set_issue_monitor_enabled", enabled: true });
-  assert.equal(startStop.textContent, "Start");
+  // Issue #7728 AC-2: assignment is a read-only state here; the project
+  // stop/start in Settings and the project list is the only action.
+  const assignment = body.querySelector('[data-role="monitor-state"]');
+  assert.equal(body.querySelector('[data-action="monitor-toggle"]'), null);
+  assert.equal(assignment.textContent, "Not assigning");
   surface.applyIssueMonitorStatus(status(true, { enabled: true, state: "idle" }));
-  assert.equal(startStop.textContent, "Stop");
+  assert.equal(assignment.textContent, "Assigning");
   assert.equal(monitorBand(body).pill.textContent, "Waiting · Empty");
 });
 
@@ -1286,7 +1291,9 @@ test("FR-017 / #5284: current Issues error is read in the center through the lab
 
   surface.applyIssueMonitorStatus({ enabled: true, state: "error", queue_len: 0, active_count: 0, max_active_agents: 1, last_error: "issue #3785: scan failed" });
   assert.deepEqual(spies.reported, [
-    { key: monitorDiagnostic({ message: "issue #3785: scan failed" }).key, title: "Issues", message: "issue #3785: scan failed" },
+    { key: monitorDiagnostic({ message: "issue #3785: scan failed" }).key, title: "Issues",
+      message: "The Issues scan failed. Issue information may be out of date. Check Issues before starting more work.",
+      details: "issue #3785: scan failed" },
   ]);
   assert.equal(body.querySelector(".surface-error-indicator"), null, "still nothing in the surface");
   body.querySelector('[data-action="monitor-diagnostics"]').click();
@@ -1369,13 +1376,15 @@ test("A fleet outage is shown even while a per-issue error occupies the error li
   });
 
   assert.equal(pill.textContent, "⚠ Error");
+  assert.match(spies.reported[0].message, /No implementation agent.*waiting.*Check/);
+  assert.doesNotMatch(spies.reported[0].message, /2026-08-17T/);
   assert.equal(pill.dataset.notificationKey, "issue-monitor:agent_blackout", "the outage outranks the per-issue error");
   assert.equal(pill.title, "Details in notifications");
   // FR-017 (user ruling 2026-09-04): errors are read in the notification
   // center. The outage reports under its own key, so it never competes for the
   // single `last_error` slot the per-issue failure already holds.
   assert.deepEqual(
-    spies.reported.map((entry) => [entry.key, entry.message]),
+    spies.reported.map((entry) => [entry.key, entry.details]),
     [
       [
         "issue-monitor:agent_blackout",
@@ -1464,7 +1473,7 @@ test("Issue board has four queue columns, labelled controls and one filter row",
   assert.ok(controls.querySelector('[data-action="monitor-auto-refill"]'));
   assert.ok(controls.querySelector('[data-action="monitor-autonomous"]'));
   for (const [action, label] of [["monitor-auto-refill", "Auto-refill"], ["monitor-autonomous", "Autonomous"],
-    ["monitor-toggle", "Start"], ["monitor-settings", "Issues settings"]]) {
+    ["monitor-settings", "Issues settings"]]) {
     assert.ok(controls.querySelector(`[data-action="${action}"]`).textContent.includes(label), `${action} has a visible label`);
   }
 
@@ -1499,43 +1508,11 @@ test("AC-M1: approved header reads status, actions, then one filter row", async 
   surface.applyIssueMonitorStatus({});
   assert.equal(verification.textContent,"Unavailable", "missing observations clear stale measured values");
   surface.applyIssueMonitorStatus({enabled:true,state:"idle",active_count:1,max_active_agents:3,max_active_agents_override:3});
-  const limit = controls.querySelector('[data-action="monitor-limit"]');
-  assert.equal(limit.value,"3");
-  limit.value="4";
-  limit.dispatchEvent(new window.Event("change",{bubbles:true}));
-  assert.deepEqual(sent.at(-1),{kind:"set_issue_monitor_max_active_agents",max_active_agents:4});
-  assert.equal(controls.querySelector('[data-action="monitor-toggle"]').classList.contains("destructive"),true);
-  limit.value="5";
-  limit.dispatchEvent(new window.Event("input",{bubbles:true}));
-  surface.applyIssueMonitorStatus({max_active_agents:3,max_active_agents_override:3});
-  assert.equal(limit.value,"5","periodic status retains the draft");
-  limit.dispatchEvent(new window.Event("change",{bubbles:true}));
-  assert.equal(limit.value,"3","change waits for server confirmation");
-  surface.applyIssueMonitorStatus({agent_roster_capacity:2,max_active_agents:1,max_active_agents_override:9});
-  assert.equal(limit.value,"2","roster-managed capacity takes priority over machine override");
-  assert.equal(limit.disabled,true);
-  surface.applyIssueMonitorStatus({max_active_agents:3,max_active_agents_override:3});
-  assert.equal(limit.disabled,false,"omitted roster capacity does not retain stale ownership");
-  limit.dispatchEvent(new window.Event("input",{bubbles:true}));
-  limit.dispatchEvent(new window.Event("blur"));
-  surface.applyIssueMonitorStatus({max_active_agents:6,max_active_agents_override:6});
-  assert.equal(limit.value,"6","an unchanged final draft cannot mask later confirmed updates");
-});
-
-test("Issue #6732: Agent limit can return to Auto while the roster owns project slots", async (t) => {
-  const { body, surface, sent } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  surface.applyIssueMonitorStatus({agent_roster_capacity:2,max_active_agents:2,max_active_agents_override:8});
-  const auto = body.querySelector('[data-action="monitor-limit-auto"]');
-  assert.ok(auto, "Agent limit exposes an Auto action");
-  assert.ok(auto.classList.contains("wizard-button") && auto.classList.contains("is-compact"));
-  assert.equal(auto.getAttribute("aria-label"), "Set Agent limit to Auto");
-  assert.equal(auto.disabled,false,"roster-managed slots do not prevent returning to Auto");
-  auto.click();
-  assert.deepEqual(sent.at(-1),{kind:"set_issue_monitor_max_active_agents",max_active_agents:null});
-  assert.equal(auto.disabled,false,"the action waits for server confirmation");
-  surface.applyIssueMonitorStatus({agent_roster_capacity:2,max_active_agents:2,max_active_agents_override:null});
-  assert.equal(auto.disabled,true,"the confirmed automatic limit is already selected");
+  assert.ok(!controls.querySelector('[data-action="monitor-limit"]'));
+  assert.ok(!controls.querySelector('[data-action="monitor-limit-auto"]'));
+  assert.equal(controls.querySelector('[data-role="monitor-state"]').dataset.state,"running");
+  surface.applyIssueMonitorStatus({max_active_agents:3, agent_capacity:{own_live_agents:1, other_live_agents:2}});
+  assert.match(controls.querySelector('[data-role="agent-consumption"]').textContent,/This project 1 · Other projects 2/);
 });
 
 test("AC-M2: column rules, five-item Backlog and explicit card provenance match the mock", async (t) => {
@@ -1599,14 +1576,30 @@ test("Issue #6922: stopped Auto-refill explains Start beside the switch and in t
   assert.ok(hint(), "the stopped explanation is visible near Issues controls");
   assert.equal(hint().hidden, false);
   assert.equal(hint().getAttribute("role"), "status");
-  assert.equal(hint().textContent, "Start the Issues to begin Auto-refill.");
-  assert.match(empty().textContent, /Start the Issues to begin Auto-refill/);
+  assert.equal(hint().textContent, "Start the project to begin Auto-refill.");
+  assert.match(empty().textContent, /Start the project to begin Auto-refill/);
   surface.applyIssueMonitorStatus({enabled:true});
   assert.equal(hint().hidden, true);
-  assert.doesNotMatch(empty().textContent, /Start the Issues/);
+  assert.doesNotMatch(empty().textContent, /Start the project/);
   surface.applyIssueMonitorStatus({enabled:false,terminal_queue_auto_refill:false});
   assert.equal(hint().hidden, true);
   assert.match(empty().textContent, /turn on Auto-refill/);
+});
+
+test("Issue #7813: empty Queued column states why Auto-refill adds nothing", async (t) => {
+  const { body, surface, load } = await makeFixture();
+  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
+  surface.applyKnowledgeReceiveEvent({kind:"knowledge_entries",id:"win-1",knowledge_kind:"issue",request_id:load.request_id,
+    entries:[],refresh_enabled:true});
+  const empty = () => body.querySelector('[data-queue-column="queued"] .knowledge-empty');
+  surface.applyIssueMonitorStatus({enabled:true,terminal_queue_auto_refill:true,terminal_queue_auto_refill_limit:4,terminal_queue:[]});
+  assert.match(empty().textContent, /next Issues scan/);
+  surface.applyIssueMonitorStatus({terminal_queue_refill_hold:"limit_reached"});
+  assert.doesNotMatch(empty().textContent, /next Issues scan/);
+  assert.match(empty().textContent, /refill limit \(4\)/);
+  surface.applyIssueMonitorStatus({terminal_queue_refill_hold:"no_candidates"});
+  assert.doesNotMatch(empty().textContent, /next Issues scan/);
+  assert.match(empty().textContent, /no eligible Backlog issue/);
 });
 
 test("Issue queue drops include hold-labeled cards and retain server projection", async (t) => {

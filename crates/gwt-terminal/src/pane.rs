@@ -310,6 +310,8 @@ pub struct Pane {
     /// Reconnects frequently request the same idle screen. Serialize it once
     /// until output or a successful resize changes the parser state.
     snapshot_cache: OnceLock<Vec<u8>>,
+    /// The first layout completes even when the child was spawned at that size.
+    has_completed_resize: bool,
 }
 
 /// A pane whose trusted gate helper is running but whose target is still
@@ -349,6 +351,7 @@ impl PendingPane {
             incomplete_output_tail: Vec::new(),
             query_prefix: Vec::new(),
             snapshot_cache: OnceLock::new(),
+            has_completed_resize: false,
         })
     }
 
@@ -461,6 +464,7 @@ impl Pane {
             incomplete_output_tail: Vec::new(),
             query_prefix: Vec::new(),
             snapshot_cache: OnceLock::new(),
+            has_completed_resize: false,
         })
     }
 
@@ -786,25 +790,12 @@ impl Pane {
         self.last_exit.as_ref()
     }
 
-    /// Join the last `max_lines` non-empty screen rows into a single line.
-    ///
-    /// The final frame is the only readable trace of what the child was doing
-    /// when it went away. Shared by the logged exit record (Issue #3341) and
-    /// the persistent error detail (Issue #3274) so both describe the same
-    /// frame instead of drifting apart.
+    /// Join the last `max_lines` non-empty screen rows with spaces.
     pub fn screen_tail(&self, max_lines: usize) -> Option<String> {
         if max_lines == 0 {
             return None;
         }
-        let contents = self.parser.screen().contents();
-        let lines: Vec<&str> = contents
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
-        let start = lines.len().saturating_sub(max_lines);
-        let tail = lines[start..].join(" ");
-        (!tail.is_empty()).then_some(tail)
+        screen_tail_text(&self.parser.screen().contents(), max_lines, " ")
     }
 
     /// Record the child exit in the Process facet log stream, mirroring the
@@ -855,20 +846,30 @@ impl Pane {
 
     /// Resize the pane (PTY + vt100 parser).
     ///
-    /// Emits an `info` event at `target = gwt::resize::pane` capturing the
-    /// requested dimensions and total wall time so SPEC-2014 Phase C can tell
+    /// The first layout and geometry changes emit an `info` event at
+    /// `gwt::resize::pane` with dimensions and wall time so SPEC-2014 Phase C can tell
     /// PTY ConPTY stalls (logged at `gwt::resize::pty`) apart from
     /// `resize_parser_preserving_state` regressions inside the parser.
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), TerminalError> {
         let started = std::time::Instant::now();
-        // Require a fresh child redraw after changing the observed geometry.
+        let same_layout = self.has_completed_resize && self.screen().size() == (rows, cols);
+        if !same_layout {
+            self.pty
+                .set_grok_prompt_readiness(GrokPromptReadiness::Unknown);
+        }
+        let native = self.pty.resize_and_check_unchanged(cols, rows);
+        if same_layout && matches!(native, Ok(true)) {
+            return Ok(());
+        }
+        // Errors and a released master cannot confirm the last observed grid.
         self.pty
             .set_grok_prompt_readiness(GrokPromptReadiness::Unknown);
-        self.pty.resize(cols, rows)?;
+        native?;
         self.snapshot_cache.take();
         let pty_elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let parser_started = std::time::Instant::now();
         resize_parser_preserving_state(&mut self.parser, rows, cols);
+        self.has_completed_resize = true;
         let parser_elapsed_ms =
             u64::try_from(parser_started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let total_elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -893,6 +894,18 @@ impl Pane {
     pub fn reader(&self) -> Result<Box<dyn std::io::Read + Send>, TerminalError> {
         self.pty.reader()
     }
+}
+
+/// Join the last `max_lines` non-empty rows of a rendered terminal screen.
+pub fn screen_tail_text(contents: &str, max_lines: usize, separator: &str) -> Option<String> {
+    let lines: Vec<&str> = contents
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let start = lines.len().saturating_sub(max_lines);
+    let tail = lines[start..].join(separator);
+    (!tail.is_empty()).then_some(tail)
 }
 
 #[cfg(test)]
@@ -994,7 +1007,7 @@ mod tests {
             {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(100));
         }
         pane.last_exit()
             .cloned()
@@ -1296,7 +1309,7 @@ mod tests {
                 );
                 return;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(100));
         }
         panic!("killed child was not reaped");
     }
@@ -2428,8 +2441,7 @@ mod tests {
         answer_cursor_position_query(pane.pty());
 
         let reader = pane.reader().expect("reader failed");
-        let output =
-            read_until_contains(reader, Duration::from_secs(5), "vt100-test").expect("read failed");
+        let output = read_until_contains(reader, "vt100-test").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(
             text.contains("vt100-test"),
@@ -2445,8 +2457,7 @@ mod tests {
 
         let reader = pane.reader().expect("reader failed");
         pane.write_input(b"pane-input\n").expect("write failed");
-        let output =
-            read_until_contains(reader, Duration::from_secs(5), "pane-input").expect("read failed");
+        let output = read_until_contains(reader, "pane-input").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(
             text.contains("pane-input"),
@@ -2459,12 +2470,28 @@ mod tests {
         let _pty_guard = lock_pty_test();
         let mut pane = test_pane("test-5", sleep_command("60"));
 
-        pane.resize(120, 48).expect("resize should succeed");
+        let pty = pane.shared_pty();
+        pane.snapshot_bytes();
+        pane.resize(80, 24).expect("first layout");
+        assert!(pane.snapshot_cache.get().is_none());
 
-        // vt100 parser should reflect new size
-        let screen = pane.screen();
-        assert_eq!(screen.size(), (48, 120));
+        pane.resize(120, 48).expect("changed layout");
+        assert_eq!(pane.screen().size(), (48, 120));
+        let snapshot = pane.snapshot_bytes();
+        pty.set_grok_prompt_readiness(GrokPromptReadiness::Visible);
+        pane.resize(120, 48).expect("repeat layout");
+        assert_eq!(pane.snapshot_cache.get(), Some(&snapshot));
+        assert!(pty.ensure_grok_prompt_input_ready().is_ok());
 
+        pty.resize(90, 30).expect("resize through shared master");
+        assert!(pty.ensure_grok_prompt_input_ready().is_err());
+        pane.resize(120, 48).expect("repair external resize");
+        assert!(pty.resize_and_check_unchanged(120, 48).unwrap());
+        assert!(pane.snapshot_cache.get().is_none());
+
+        pty.release_descriptors();
+        pane.resize(100, 40).expect("layout after release");
+        assert_eq!(pane.screen().size(), (40, 100));
         let _ = pane.kill();
     }
 
@@ -2669,6 +2696,7 @@ mod tests {
         let mut pane = test_pane("test-exit-once", exit_code_command(3));
 
         let first = wait_for_exit(&mut pane);
+        // test-hygiene: allow-short-duration lets the clock advance so a re-stamp would differ; no ordering depends on it
         std::thread::sleep(Duration::from_millis(20));
         let _ = pane.check_status();
 
@@ -2709,6 +2737,19 @@ mod tests {
         let _ = pane.kill();
     }
 
+    #[test]
+    fn screen_tail_text_preserves_the_requested_separator() {
+        let screen = "first\n  second  \n\n third\n";
+        assert_eq!(
+            super::screen_tail_text(screen, 2, "\n").as_deref(),
+            Some("second\nthird")
+        );
+        assert_eq!(
+            super::screen_tail_text(screen, 2, " ").as_deref(),
+            Some("second third")
+        );
+    }
+
     /// Issue #3341: gwt logged every `git` spawn but nothing at all for the
     /// agent PTY that matters most. A clean `exit 0` in particular reached no
     /// log line, and the final screen tail was kept only for `Error` exits, so
@@ -2718,7 +2759,7 @@ mod tests {
         let _pty_guard = lock_pty_test();
         let capture = SummaryFieldCapture::default();
         let mut pane = test_pane("test-exit-log", success_command());
-        pane.process_bytes(b"thinking about the next step\r\n");
+        pane.process_bytes(b"old output\r\nfirst\r\n second\r\n\r\nthird\r\n");
 
         {
             use tracing_subscriber::layer::SubscriberExt as _;
@@ -2743,7 +2784,7 @@ mod tests {
         );
         assert_eq!(
             capture.field("screen_tail").as_deref(),
-            Some("thinking about the next step"),
+            Some("first second third"),
             "a clean exit must still log the final screen tail"
         );
         assert_eq!(
@@ -2806,8 +2847,9 @@ mod tests {
     /// reader — a reader clone is a descriptor of its own and would mask what
     /// these tests measure.
     #[cfg(unix)]
-    fn wait_for_exit_without_reader(pane: &mut Pane, within: Duration) {
-        let deadline = std::time::Instant::now() + within;
+    fn wait_for_exit_without_reader(pane: &mut Pane) {
+        // test-hygiene: allow-wall-clock-deadline HANG_GUARD only bounds a child that never exits; the observed status decides the verdict.
+        let deadline = std::time::Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
         loop {
             if pane
                 .check_status()
@@ -2815,10 +2857,9 @@ mod tests {
             {
                 return;
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "child did not exit within {within:?}"
-            );
+            // test-hygiene: allow-wall-clock-deadline Reads the hang guard declared above.
+            assert!(std::time::Instant::now() < deadline, "child did not exit");
+            // test-hygiene: allow-short-duration polling interval inside a deadline loop; the bound is the deadline, not this sleep
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -2837,7 +2878,7 @@ mod tests {
             "spawning a pane must open PTY descriptors: {baseline} -> {while_running}"
         );
 
-        wait_for_exit_without_reader(&mut pane, Duration::from_secs(5));
+        wait_for_exit_without_reader(&mut pane);
 
         assert_eq!(
             open_tty_fds(),
@@ -2864,7 +2905,7 @@ mod tests {
 
         for cycle in 0..CYCLES {
             let mut pane = test_pane(&format!("fd-cycle-{cycle}"), success_command());
-            wait_for_exit_without_reader(&mut pane, Duration::from_secs(5));
+            wait_for_exit_without_reader(&mut pane);
             drop(pane);
             if cycle % SAMPLE_EVERY == SAMPLE_EVERY - 1 {
                 samples.push((cycle + 1, open_tty_fds()));

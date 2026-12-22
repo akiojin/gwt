@@ -337,6 +337,39 @@ pub enum SessionLaunchOrigin {
     UserRestart,
 }
 
+/// Account and credential location selected for this launch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionAccount {
+    pub account_id: String,
+    /// Environment variable name for selecting the credential home.
+    pub env_key: String,
+    /// `None` uses the tool's default credential home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_home: Option<String>,
+    /// Opaque fingerprint of the provider account signed in when the
+    /// conversation started. It holds no token. `None` means the owner was
+    /// not confirmed, so the conversation is never resumed automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_identity: Option<String>,
+}
+
+/// Reason the account changed when starting a session again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountSwitchReason {
+    RateLimit,
+    Manual,
+}
+
+/// A dated change between account ids for a provider conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSwitch {
+    pub from: String,
+    pub to: String,
+    pub reason: AccountSwitchReason,
+    pub at: UtcTimestamp,
+}
+
 /// Represents a single agent session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
@@ -398,6 +431,10 @@ pub struct Session {
     /// Sessions keep this absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_binding: Option<SessionExecutionBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_account: Option<ExecutionAccount>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_switches: Vec<AccountSwitch>,
     #[serde(default)]
     pub docker_lifecycle_intent: DockerLifecycleIntent,
     #[serde(default)]
@@ -620,6 +657,8 @@ impl Session {
             docker_service: None,
             docker_runtime_binding: None,
             execution_binding: None,
+            execution_account: None,
+            account_switches: Vec::new(),
             docker_lifecycle_intent: DockerLifecycleIntent::Connect,
             linked_issue_number: None,
             review_dispatch: false,
@@ -3299,6 +3338,10 @@ fn hook_event_status(event: &str) -> Option<AgentStatus> {
 
 #[cfg(test)]
 mod tests {
+    use gwt_core::{
+        operation_deadline::ScopedNamedLockContentionObserver, test_support::recv_event,
+    };
+
     use super::*;
 
     #[test]
@@ -3415,7 +3458,7 @@ mod tests {
             "UserPromptSubmit",
             None,
             Some(&canonical),
-            Duration::from_millis(25),
+            SESSION_LEASE_WAIT,
         )
         .expect("backfill canonical root");
         assert_eq!(
@@ -3429,7 +3472,7 @@ mod tests {
             "UserPromptSubmit",
             None,
             Some(&replacement),
-            Duration::from_millis(25),
+            SESSION_LEASE_WAIT,
         )
         .expect("preserve canonical root");
         assert_eq!(
@@ -4554,30 +4597,40 @@ display_name = "Codex"
             )
             .expect("leased operation")
         });
-        lease_acquired_rx
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .expect("Session lease acquired");
+        recv_event(&lease_acquired_rx, "the Session lease to be acquired");
 
+        let (contended_tx, contended_rx) = std::sync::mpsc::sync_channel(1);
         let (rotation_tx, rotation_rx) = std::sync::mpsc::sync_channel(1);
         let sessions_dir = dir.path().to_path_buf();
         let rotated_session_id = session_id.clone();
         let rotation_worker = std::thread::spawn(move || {
+            let _contention = ScopedNamedLockContentionObserver::set(
+                &session_lock_path(&sessions_dir, &rotated_session_id),
+                move || {
+                    contended_tx
+                        .send(())
+                        .expect("report Session lease contention")
+                },
+            );
             let rotated = rotate_session_execution_capability(&sessions_dir, &rotated_session_id);
             rotation_tx.send(rotated).expect("report Host rotation");
         });
+        recv_event(
+            &contended_rx,
+            "Host rotation to find the Session lease held",
+        );
         assert!(
-            rotation_rx
-                .recv_timeout(std::time::Duration::from_millis(100))
-                .is_err(),
+            matches!(
+                rotation_rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            ),
             "Host epoch rotation must wait while an authorized operation holds the Session lease"
         );
 
         release_lease_tx.send(()).expect("release Session lease");
         lease_worker.join().expect("join leased operation");
-        let rotated = rotation_rx
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .expect("Host rotation resumes")
-            .expect("rotate Host epoch");
+        let rotated =
+            recv_event(&rotation_rx, "Host rotation after release").expect("rotate Host epoch");
         rotation_worker.join().expect("join Host rotation");
         assert_eq!(
             rotated.capability_generation,
@@ -4603,22 +4656,20 @@ display_name = "Codex"
                 std::time::Duration::from_secs(1),
                 |_| {
                     lease_acquired_tx.send(()).expect("signal Session lease");
-                    // Release obsolete blocking writers on RED; assertions
-                    // check their result rather than elapsed wall-clock time.
-                    let _ = release_lease_rx.recv_timeout(Duration::from_secs(10));
+                    // Hold the lease until both contended callers reported;
+                    // the assertions check their results, not elapsed time.
+                    recv_event(&release_lease_rx, "the contended callers to settle");
                     Ok(())
                 },
             )
             .expect("hold Session lease")
         });
-        lease_acquired_rx
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .expect("Session lease acquired");
+        recv_event(&lease_acquired_rx, "the Session lease to be acquired");
 
         let timeout = with_session_lease_wait(
             dir.path(),
             &session_id,
-            std::time::Duration::from_millis(25),
+            std::time::Duration::from_millis(100),
             |_| Ok(()),
         )
         .expect_err("contended Session lease must return a bounded retry error");
@@ -4881,6 +4932,33 @@ display_name = "Codex"
         let session: Session = toml::from_str(legacy).expect("deserialize legacy");
 
         assert!(session.project_state_root.is_none());
+        assert!(session.execution_account.is_none());
+        assert!(session.account_switches.is_empty());
+    }
+
+    #[test]
+    fn session_account_and_switch_history_round_trip() {
+        let mut session = Session::new("/tmp/wt", "main", AgentId::Codex);
+        let account = ExecutionAccount {
+            account_id: "codex-2".into(),
+            env_key: "CODEX_HOME".into(),
+            credential_home: Some("/tmp/accounts/codex/codex-2".into()),
+            owner_identity: None,
+        };
+        let switch = AccountSwitch {
+            from: "codex-1".into(),
+            to: account.account_id.clone(),
+            reason: AccountSwitchReason::RateLimit,
+            at: session.created_at,
+        };
+        session.execution_account = Some(account.clone());
+        session.account_switches.push(switch.clone());
+
+        let persisted = toml::to_string(&session).expect("serialize account metadata");
+        assert!(persisted.contains("reason = \"rate_limit\""));
+        let restored: Session = toml::from_str(&persisted).expect("deserialize account metadata");
+        assert_eq!(restored.execution_account, Some(account));
+        assert_eq!(restored.account_switches, [switch]);
     }
 
     #[test]

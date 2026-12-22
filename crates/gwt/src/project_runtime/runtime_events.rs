@@ -1,5 +1,6 @@
 //! Runtime failure and screen policy shared by the physical project owner and read-only GUI adapters.
 use gwt_core::timestamp::UtcTimestamp;
+pub use gwt_terminal::pane::screen_tail_text;
 
 use crate as gwt;
 
@@ -95,6 +96,46 @@ pub fn provider_usage_limit_failure(
     }
 }
 
+/// Issue #7841: keep a usage limit a session just hit under the pool account
+/// the session runs on, so Accounts can show when that account last hit its
+/// limit and when it said access returns. Any other failure records nothing.
+pub fn account_limit_for(
+    session: &gwt_agent::Session,
+    failure: &crate::IssueMonitorFailure,
+    detected_at: UtcTimestamp,
+) -> Option<gwt_core::usage::account_limits::AccountLimit> {
+    let crate::IssueMonitorFailure::ProviderUsageLimit { resets_at, .. } = failure else {
+        return None;
+    };
+    let provider = quota_provider(Some(session.agent_id.command()))?;
+    Some(gwt_core::usage::account_limits::AccountLimit {
+        provider,
+        account_id: session.execution_account.as_ref().map_or_else(
+            || provider.agent_command().to_string(),
+            |account| account.account_id.clone(),
+        ),
+        observation: gwt_core::usage::LimitObservation {
+            detected_at,
+            resets_at: resets_at.as_deref().and_then(UtcTimestamp::parse_rfc3339),
+        },
+    })
+}
+
+/// Record [`account_limit_for`] in the host's account limit file.
+pub fn record_account_limit(
+    session: &gwt_agent::Session,
+    failure: &crate::IssueMonitorFailure,
+    detected_at: UtcTimestamp,
+) {
+    let Some(limit) = account_limit_for(session, failure, detected_at) else {
+        return;
+    };
+    let path = gwt_core::usage::account_limits::account_limits_path();
+    if let Err(error) = gwt_core::usage::account_limits::record_account_limit(&path, limit) {
+        tracing::warn!(%error, path = %path.display(), "the account's usage limit could not be recorded");
+    }
+}
+
 /// The agent id to report as the exhausted account, falling back to the
 /// notice's hint and finally to `unknown` — never to a guess.
 pub fn provider_label(
@@ -107,11 +148,10 @@ pub fn provider_label(
     {
         return agent_id.to_string();
     }
-    match notice.provider {
-        Some(gwt_core::usage::UsageProvider::Codex) => "codex".to_string(),
-        Some(gwt_core::usage::UsageProvider::ClaudeCode) => "claude".to_string(),
-        None => "unknown".to_string(),
-    }
+    notice
+        .provider
+        .map_or("unknown", gwt_core::usage::UsageProvider::agent_command)
+        .to_string()
 }
 
 /// Classify the provider's exact late-resume writer race without promoting
@@ -160,6 +200,24 @@ enum AgentErrorDetailKind {
     RecognizedActionable,
 }
 
+pub(crate) fn codex_windows_sandbox_startup_error(output: &str) -> Option<String> {
+    let signature =
+        "Could not read Windows sandbox configuration and requirements from the app server.";
+    // Codex pre-wraps its history lines to the current terminal width.
+    let matches_signature = output.match_indices("Could").any(|(start, _)| {
+        let mut words = output[start..].split_whitespace();
+        signature
+            .split_whitespace()
+            .all(|word| words.next() == Some(word))
+    });
+    matches_signature.then(|| {
+        format!(
+            "Agent startup failed: {signature}; {}",
+            gwt_agent::TRANSIENT_LAUNCH_RETRY_HINT
+        )
+    })
+}
+
 fn tagged_agent_error_detail(
     base: Option<String>,
     tail: Option<&str>,
@@ -182,16 +240,8 @@ fn tagged_agent_error_detail(
             RecognizedActionable,
         );
     }
-    let sandbox_error =
-        "Could not read Windows sandbox configuration and requirements from the app server.";
-    if tail.contains(sandbox_error) {
-        return (
-            Some(format!(
-                "Agent startup failed: {sandbox_error}; {}",
-                gwt_agent::TRANSIENT_LAUNCH_RETRY_HINT
-            )),
-            RecognizedActionable,
-        );
+    if let Some(detail) = codex_windows_sandbox_startup_error(tail) {
+        return (Some(detail), RecognizedActionable);
     }
     // Issue #4445: an npm shim whose target executable was renamed away by the
     // provider's auto-update reports a localized shell message and a bare exit
@@ -260,16 +310,6 @@ impl OrdinaryAgentErrorDetail {
         let tail = screen_tail_text(final_screen, 3, " ")?;
         tagged_agent_error_detail(self.base_detail.clone(), Some(&tail)).0
     }
-}
-
-pub fn screen_tail_text(contents: &str, lines: usize, separator: &str) -> Option<String> {
-    let screen_lines: Vec<&str> = contents
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    let tail = screen_lines[screen_lines.len().saturating_sub(lines)..].join(separator);
-    (!tail.is_empty()).then_some(tail)
 }
 
 pub fn issue_monitor_launch_failed_payload(
@@ -383,6 +423,8 @@ pub(crate) struct ProviderCapacityResume {
 /// never carry the leases, grants or process handles that apply its effects.
 #[derive(Clone, Default)]
 pub struct RuntimePolicyState {
+    pub pending_account_post: Option<std::sync::Arc<()>>,
+    pub restart_account_dialog: bool,
     pub approval: Option<ApprovalPromptState>,
     pub approval_settle_at: Option<std::time::Instant>,
     pub quota_candidate_since: Option<gwt_core::timestamp::UtcTimestamp>,
@@ -393,8 +435,24 @@ pub struct RuntimePolicyState {
     pub last_heartbeat: Option<gwt_core::timestamp::UtcTimestamp>,
 }
 
+impl RuntimePolicyState {
+    pub fn retry_account_escalation(
+        &mut self,
+        episode: std::time::Instant,
+        now: std::time::Instant,
+    ) {
+        if self
+            .approval
+            .is_some_and(|p| p.account_dialog_since == Some(episode) && !p.resolution_started)
+        {
+            self.approval_settle_at = Some(now + std::time::Duration::from_secs(5));
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct ApprovalPromptState {
+    pub account_dialog_since: Option<std::time::Instant>,
     pub active_fingerprint: Option<u64>,
     pub resolving_fingerprint: Option<u64>,
     pub resolution_started: bool,
@@ -546,6 +604,7 @@ pub fn classify_exit(
         input.has_agent_session,
     );
     if matches!(input.raw_status, Error | Stopped) {
+        state.pending_account_post = None;
         state.approval = None;
         state.approval_settle_at = None;
     }
@@ -580,6 +639,7 @@ pub struct ScreenPolicyInput<'a> {
 
 #[derive(Default)]
 pub struct ScreenPolicyOutcome {
+    pub recover_account_dialog: bool,
     pub detail: Option<String>,
     pub clear_detail: bool,
     pub failure: Option<crate::IssueMonitorFailure>,
@@ -596,6 +656,46 @@ pub fn observe_screen_policy(
         return outcome;
     }
     let provider = approval_provider(input.agent_id);
+    let account_wait = state
+        .approval
+        .and_then(|prompt| prompt.account_dialog_since)
+        .is_some();
+    if input
+        .screen
+        .is_some_and(|screen| crate::window_state::claude_account_dialog(provider, screen))
+    {
+        // An account transfer needs a human decision, never a tool approval.
+        // Do not classify scrollback behind it as a quota or API failure.
+        if !account_wait {
+            state.approval = Some(ApprovalPromptState {
+                account_dialog_since: Some(input.monotonic_now),
+                ..Default::default()
+            });
+            state.approval_settle_at =
+                Some(input.monotonic_now + std::time::Duration::from_secs(5));
+        } else if state
+            .approval_settle_at
+            .is_some_and(|due| input.monotonic_now >= due)
+        {
+            state.approval_settle_at = None;
+            outcome.recover_account_dialog = true;
+        }
+        state.quota_candidate_since = None;
+        state.api_error = None;
+        if !account_wait {
+            outcome.detail = Some(
+                "Claude Code requires confirmation to continue a session from another account"
+                    .into(),
+            );
+        }
+        return outcome;
+    }
+    if account_wait && input.screen.is_some() {
+        state.pending_account_post = None;
+        state.approval_settle_at = None;
+        state.approval = None;
+        outcome.clear_detail = true;
+    }
     let prompt = input
         .screen
         .and_then(|screen| crate::window_state::approval_prompt_fingerprint(provider, screen));
@@ -687,10 +787,7 @@ pub fn observe_screen_policy(
         .screen
         .and_then(gwt_core::usage::limit_notice::detect_provider_auth_notice)
         .filter(|provider| Some(*provider) == quota_provider(input.agent_id))
-        .map(|provider| match provider {
-            gwt_core::usage::UsageProvider::Codex => "codex",
-            gwt_core::usage::UsageProvider::ClaudeCode => "claude",
-        });
+        .map(gwt_core::usage::UsageProvider::agent_command);
     if let Some(agent_id) = auth_agent {
         state.quota_hold = None;
         state.quota_candidate_since = None;
@@ -763,6 +860,128 @@ mod tests {
     use crate as gwt;
 
     #[test]
+    fn claude_account_dialog_wait_is_private_and_requires_the_current_complete_screen() {
+        use super::{
+            composed_policy_status, observe_screen_policy, RuntimePolicyState, ScreenPolicyInput,
+        };
+        use crate::{WindowPreset, WindowProcessStatus};
+
+        let mut state = RuntimePolicyState::default();
+        let observe = |state: &mut RuntimePolicyState, agent, screen: &str| {
+            observe_screen_policy(
+                state,
+                ScreenPolicyInput {
+                    window_id: "owner::agent",
+                    preset: WindowPreset::Agent,
+                    agent_id: Some(agent),
+                    screen: Some(screen),
+                    accounts: &[],
+                    now: gwt_core::timestamp::UtcTimestamp::now(),
+                    monotonic_now: std::time::Instant::now(),
+                },
+            )
+        };
+        let status = |state: &RuntimePolicyState| {
+            composed_policy_status(
+                state,
+                WindowProcessStatus::Running,
+                WindowPreset::Agent,
+                Some(WindowProcessStatus::Running),
+                true,
+            )
+        };
+        let partial =
+            "This session belongs to another\naccount\n❯ 1. Exit Claude Code\n  2. Change login";
+        let dialog = format!("{partial}\n  3. Copy to private@example.test and continue\nEnter to confirm · Esc to cancel");
+        observe(&mut state, "codex", &dialog);
+        assert_eq!(status(&state), WindowProcessStatus::Running);
+        observe(&mut state, "claude", partial);
+        assert_eq!(status(&state), WindowProcessStatus::Running);
+
+        let wait = observe(&mut state, "claude", &dialog);
+        assert_eq!(status(&state), WindowProcessStatus::Waiting);
+        assert_eq!(
+            wait.detail.as_deref(),
+            Some("Claude Code requires confirmation to continue a session from another account")
+        );
+        assert!(wait.permission_prompt.is_none() && wait.failure.is_none());
+        assert!(observe(&mut state, "claude", &dialog).detail.is_none());
+
+        let due = state.approval_settle_at.expect("account recheck armed");
+        let episode = state.approval.unwrap().account_dialog_since.unwrap();
+        let mut recheck = |at| {
+            observe_screen_policy(
+                &mut state,
+                ScreenPolicyInput {
+                    window_id: "owner::agent",
+                    preset: WindowPreset::Agent,
+                    agent_id: Some("claude"),
+                    screen: Some(&dialog),
+                    accounts: &[],
+                    now: gwt_core::timestamp::UtcTimestamp::now(),
+                    monotonic_now: at,
+                },
+            )
+            .recover_account_dialog
+        };
+        assert!(!recheck(due - std::time::Duration::from_secs(1)));
+        assert!(recheck(due));
+        assert!(!recheck(due));
+        state.retry_account_escalation(episode, due);
+        assert!(state.approval_settle_at.unwrap() > due);
+
+        let remembered = dialog.replace(
+            "Enter to confirm",
+            "4. Don't ask again for A → B\nEnter to confirm",
+        );
+        observe(&mut state, "claude", &remembered);
+        assert_eq!(status(&state), WindowProcessStatus::Waiting);
+        let resumed = observe(&mut state, "claude", &format!("{remembered}\nWorking…"));
+        assert!(resumed.clear_detail);
+        assert_eq!(status(&state), WindowProcessStatus::Running);
+        state.retry_account_escalation(episode, due);
+        assert!(state.approval_settle_at.is_none());
+    }
+
+    // Issue #7841 T-301: a limit a session hit belongs to the pool account
+    // the session runs on; a session without one ran on the default account.
+    #[test]
+    fn a_usage_limit_is_kept_under_the_session_account() {
+        let detected_at =
+            gwt_core::timestamp::UtcTimestamp::parse_rfc3339("2026-11-24T02:00:00Z").unwrap();
+        let limit = crate::IssueMonitorFailure::ProviderUsageLimit {
+            provider: "claude".into(),
+            resets_at: Some("2026-11-24T06:00:00Z".into()),
+            evidence: None,
+        };
+        let mut session = gwt_agent::Session::new(
+            std::path::Path::new("/repo"),
+            "work/limit",
+            gwt_agent::AgentId::ClaudeCode,
+        );
+        let default = super::account_limit_for(&session, &limit, detected_at).unwrap();
+        assert_eq!(default.provider, gwt_core::usage::UsageProvider::ClaudeCode);
+        assert_eq!(default.account_id, "claude");
+        assert_eq!(
+            default.observation.resets_at,
+            gwt_core::timestamp::UtcTimestamp::parse_rfc3339("2026-11-24T06:00:00Z")
+        );
+
+        session.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: "claude-2".into(),
+            env_key: "CLAUDE_CONFIG_DIR".into(),
+            credential_home: Some("/home/.gwt/accounts/claude/claude-2".into()),
+            owner_identity: None,
+        });
+        let pooled = super::account_limit_for(&session, &limit, detected_at).unwrap();
+        assert_eq!(pooled.account_id, "claude-2");
+        assert_eq!(pooled.observation.detected_at, detected_at);
+
+        let other = crate::IssueMonitorFailure::CodexDirectoryTrustPrompt;
+        assert!(super::account_limit_for(&session, &other, detected_at).is_none());
+    }
+
+    #[test]
     fn late_agent_detail_refines_final_output_from_the_original_base() {
         use super::{classify_exit, ExitPolicyInput, RuntimePolicyState};
         let now =
@@ -781,7 +1000,10 @@ mod tests {
             accounts: &[],
             now,
         };
-        let initial = classify_exit(&mut RuntimePolicyState::default(), input("partial output"));
+        let initial = classify_exit(
+            &mut RuntimePolicyState::default(),
+            input("old output\nfirst\n second\n\nthird\n"),
+        );
         let context = initial
             .ordinary_error_detail
             .expect("ordinary generic exit");
@@ -792,15 +1014,19 @@ mod tests {
         assert_eq!(context.observed_at, now);
         assert_eq!(
             initial.detail.as_deref(),
-            Some("Process exited with status 1 — last output: partial output")
+            Some("Process exited with status 1 — last output: first second third")
         );
         assert!(context.promote("", Some("codex"), None).is_none());
         assert_eq!(
             context
-                .promote("unexpected fatal: config parse error", Some("codex"), None)
+                .promote(
+                    "old output\nfirst\n second\n\nunexpected fatal: config parse error\n",
+                    Some("codex"),
+                    None,
+                )
                 .as_deref(),
             Some(
-                "Process exited with status 1 — last output: unexpected fatal: config parse error"
+                "Process exited with status 1 — last output: first second unexpected fatal: config parse error"
             )
         );
         let promoted = context
@@ -810,7 +1036,7 @@ mod tests {
             Some(promoted.clone()),
             super::compose_agent_error_detail(None, Some(super::EXACT_RESUME_FAILURE_SIGNATURE))
         );
-        assert!(!promoted.contains("partial output"));
+        assert!(!promoted.contains("first second third"));
         assert!(!promoted.contains("last output:"));
         let recognized = classify_exit(
             &mut RuntimePolicyState::default(),

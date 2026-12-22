@@ -1631,6 +1631,24 @@ pub fn post_entry_outcome(worktree_root: &Path, entry: BoardEntry) -> Result<Boa
     append_event_outcome(worktree_root, &CoordinationEvent::MessageAppended { entry })
 }
 
+/// Revalidate transient input after waiting for the Board lock. The predicate
+/// must be non-blocking and must not acquire another lock.
+pub fn post_entry_if_current(
+    worktree_root: &Path,
+    mut entry: BoardEntry,
+    is_current: impl FnOnce() -> bool,
+) -> Result<Option<BoardPostOutcome>> {
+    entry.normalize_audience();
+    entry.normalize_recovery_origin();
+    with_append_lock(worktree_root, || {
+        if !is_current() {
+            return Ok(None);
+        }
+        append_event_locked_outcome(worktree_root, &CoordinationEvent::MessageAppended { entry })
+            .map(Some)
+    })
+}
+
 /// Append a caller-identified recovery entry exactly once.
 ///
 /// Legacy import, segmented-history identity scan, duplicate arbitration, and
@@ -1849,6 +1867,12 @@ fn append_event_outcome(
     worktree_root: &Path,
     event: &CoordinationEvent,
 ) -> Result<BoardPostOutcome> {
+    with_append_lock(worktree_root, || {
+        append_event_locked_outcome(worktree_root, event)
+    })
+}
+
+fn with_append_lock<T>(worktree_root: &Path, append: impl FnOnce() -> Result<T>) -> Result<T> {
     with_coordination_lock(worktree_root, "board.append", || {
         if exact_legacy_import_transaction_pending(&coordination_dir(worktree_root))? {
             return Err(GwtError::Other(
@@ -1857,7 +1881,7 @@ fn append_event_outcome(
             ));
         }
         ensure_repo_local_files(worktree_root)?;
-        append_event_locked_outcome(worktree_root, event)
+        append()
     })
 }
 
@@ -2499,6 +2523,19 @@ fn rebuild_event_manifest_from_segments(coordination_root: &Path) -> Result<Even
     })
 }
 
+fn coordination_git_command() -> std::process::Command {
+    let mut command = crate::process::hidden_command("git");
+    crate::process::scrub_git_env(&mut command);
+
+    // A test's thread-local HOME is not inherited by the Git child.
+    #[cfg(test)]
+    if let Some(home) = crate::test_support::gwt_home_override() {
+        command.env("HOME", &home).env("USERPROFILE", &home);
+    }
+
+    command
+}
+
 fn discover_legacy_coordination_dirs(worktree_root: &Path) -> Vec<PathBuf> {
     let repo_root = coordination_repo_root(worktree_root);
     discover_legacy_coordination_dirs_with_repo_root(worktree_root, repo_root.as_deref())
@@ -2515,10 +2552,9 @@ fn discover_legacy_coordination_dirs_with_repo_root(
 
     let list_root = repo_root.unwrap_or(worktree_root);
     note_coordination_git_spawn();
-    let mut cmd = crate::process::hidden_command("git");
+    let mut cmd = coordination_git_command();
     cmd.args(["worktree", "list", "--porcelain"])
         .current_dir(list_root);
-    crate::process::scrub_git_env(&mut cmd);
     let output = cmd.output();
     let mut dirs = match output {
         Ok(output) if output.status.success() => {
@@ -3868,6 +3904,116 @@ fn load_prompt_reminder_from_prepared(
     ))
 }
 
+/// One forward page of the durable Board log, starting after an explicitly
+/// acknowledged position. A page never reads the historical manifest or projection.
+pub struct BoardReadPage {
+    pub entries: Vec<BoardEntry>,
+    pub cursor: PromptBoardCursor,
+    pub has_more: bool,
+}
+
+pub fn load_board_read_page(
+    worktree_root: &Path,
+    cursor: PromptBoardCursor,
+    limit: usize,
+) -> Result<BoardReadPage> {
+    const PAGE_BYTES: u64 = 128 * 1024;
+
+    crate::operation_deadline::ensure_remaining("Board unread page")?;
+    let root = project_coordination_root_from_local_files(worktree_root)
+        .unwrap_or_else(|| legacy_coordination_dir(worktree_root));
+    let dir = coordination_events_segments_dir_from_root(&root);
+    let mut index = 1;
+    let mut offset = cursor.offset;
+    if let Some(segment) = cursor.segment.as_deref() {
+        validate_exact_legacy_import_target_file(segment)?;
+        index = segment
+            .trim_end_matches(".jsonl")
+            .parse()
+            .expect("validated index");
+    }
+    let mut page = BoardReadPage {
+        entries: Vec::new(),
+        cursor,
+        has_more: false,
+    };
+
+    // At most one rollover per page. The current file remains authoritative
+    // even when the writer has not yet published the next manifest.
+    for _ in 0..2 {
+        let segment = segment_file_name(index);
+        let mut file = match File::open(dir.join(&segment)) {
+            Ok(file) => file,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && page.cursor.segment.as_deref() != Some(segment.as_str()) =>
+            {
+                if index == 1 {
+                    let legacy_root = legacy_coordination_dir(worktree_root);
+                    if coordination_legacy_events_path_from_root(&root).try_exists()?
+                        || coordination_legacy_events_path_from_root(&legacy_root).try_exists()?
+                        || coordination_events_segments_dir_from_root(&legacy_root)
+                            .join(initial_segment_file_name())
+                            .try_exists()?
+                    {
+                        return Err(GwtError::Other("Board history requires migration".into()));
+                    }
+                }
+                return Ok(page);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let len = file.metadata()?.len();
+        if offset > len {
+            return Err(GwtError::Other(
+                "Board unread cursor is beyond the end of its segment".into(),
+            ));
+        }
+        if offset == len {
+            page.cursor = PromptBoardCursor {
+                segment: Some(segment),
+                offset,
+            };
+            index = index
+                .checked_add(1)
+                .ok_or_else(|| GwtError::Other("Board segment index overflow".into()))?;
+            offset = 0;
+            continue;
+        }
+        file.seek(SeekFrom::Start(offset))?;
+        let mut reader = BufReader::new(file.take(PAGE_BYTES.min(len - offset)));
+        let mut row = Vec::new();
+        while page.entries.len() < limit {
+            crate::operation_deadline::ensure_remaining("Board unread page")?;
+            row.clear();
+            if reader.read_until(b'\n', &mut row)? == 0 || !row.ends_with(b"\n") {
+                break;
+            }
+            let mut event = serde_json::from_slice(&row).map_err(json_error)?;
+            normalize_coordination_event(&mut event);
+            let CoordinationEvent::MessageAppended { entry } = event;
+            page.entries.push(entry);
+            offset += row.len() as u64;
+        }
+        if page.entries.is_empty() {
+            return Err(GwtError::Other(
+                "Board unread row is incomplete or exceeds the page budget".into(),
+            ));
+        }
+        page.cursor = PromptBoardCursor {
+            segment: Some(segment),
+            offset,
+        };
+        page.has_more = offset < reader.get_ref().get_ref().metadata()?.len()
+            || dir
+                .join(segment_file_name(index.saturating_add(1)))
+                .try_exists()?;
+        return Ok(page);
+    }
+    page.has_more = dir.join(segment_file_name(index)).try_exists()?;
+    Ok(page)
+}
+
 /// Prompt-only bounded view. The append log is authoritative even when a
 /// committed post failed to refresh the manifest or hot projection. Do not
 /// invoke storage initialization or repair on this deadline-bounded path.
@@ -4469,7 +4615,7 @@ mod tests {
 
     use super::*;
     use crate::paths::gwt_project_dir_for_repo_path;
-    use crate::test_support::{env_lock, ScopedEnvVar};
+    use crate::test_support::ScopedGwtHome;
 
     #[test]
     fn discussion_sync_kind_allowlist_is_fixed() {
@@ -4495,6 +4641,7 @@ mod tests {
         let delays = replace_retry_delays(Duration::from_millis(500)).collect::<Vec<_>>();
         assert_eq!(
             delays.first().copied(),
+            // test-hygiene: allow-short-duration retry schedule arithmetic input; nothing waits on it
             Some(Duration::from_millis(1)),
             "the first retry must not cost more than the operation it retries"
         );
@@ -4528,6 +4675,7 @@ mod tests {
     fn replace_retry_schedule_fits_a_prompt_sized_budget() {
         // The UserPromptSubmit deadline leaves far less than 500ms by the time
         // the reminder sidecar is written; the schedule must not overrun it.
+        // test-hygiene: allow-short-duration retry schedule arithmetic input; nothing waits on it
         let budget = Duration::from_millis(40);
         let delays = replace_retry_delays(budget).collect::<Vec<_>>();
         assert!(!delays.is_empty(), "a 40ms budget still allows retries");
@@ -6873,24 +7021,12 @@ mod tests {
 
     #[test]
     fn git_repo_without_origin_uses_project_scoped_coordination_dir() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
 
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let mut init_cmd = crate::process::hidden_command("git");
-        init_cmd.args(["init", "--quiet"]).current_dir(&repo);
-        crate::process::scrub_git_env(&mut init_cmd);
-        let output = init_cmd.output().unwrap();
-        assert!(
-            output.status.success(),
-            "git init failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        run_git(&repo, &["init", "--quiet"]);
 
         let before = COORDINATION_GIT_SPAWNS.with(std::cell::Cell::get);
         assert_eq!(
@@ -7060,13 +7196,9 @@ mod tests {
 
     #[test]
     fn workspace_home_with_child_bare_repo_shares_board_storage_with_worktree() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let workspace = tempfile::tempdir().unwrap();
         let gwt_home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", gwt_home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", gwt_home.path());
+        let _home_guard = ScopedGwtHome::set(gwt_home.path());
         let (_bare_repo, worktree) =
             make_workspace_home_with_child_bare_and_worktree(workspace.path());
 
@@ -7102,13 +7234,9 @@ mod tests {
 
     #[test]
     fn workspace_home_legacy_coordination_is_migrated_to_project_scoped_board() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let workspace = tempfile::tempdir().unwrap();
         let gwt_home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", gwt_home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", gwt_home.path());
+        let _home_guard = ScopedGwtHome::set(gwt_home.path());
         let (_bare_repo, worktree) =
             make_workspace_home_with_child_bare_and_worktree(workspace.path());
 
@@ -7192,9 +7320,8 @@ mod tests {
     }
 
     fn run_git(cwd: &Path, args: &[&str]) {
-        let mut cmd = crate::process::hidden_command("git");
+        let mut cmd = coordination_git_command();
         cmd.args(args).current_dir(cwd);
-        crate::process::scrub_git_env(&mut cmd);
         let output = cmd.output().expect("git command");
         assert!(
             output.status.success(),
@@ -7356,8 +7483,12 @@ mod tests {
         write_prompt_board_fixture(&root, &events);
         reset_prompt_board_read_test_counters();
         let started = std::time::Instant::now();
+        // A deadline selects the bounded prompt path. The decode count below
+        // proves the bound; elapsed time is printed for diagnosis only, because
+        // a latency threshold here measures host load.
         let _deadline = crate::operation_deadline::ScopedOperationDeadline::enter(
-            started + Duration::from_millis(200),
+            // test-hygiene: allow-wall-clock-deadline HANG_GUARD only bounds a wedged 12,000-entry fixture.
+            started + crate::deadline_budget::HANG_GUARD,
         );
         let read = LocalProvider
             .load_prompt_reminder_for_repo_hash(
@@ -7379,7 +7510,6 @@ mod tests {
         assert_eq!(decoded, PROMPT_BOARD_ENTRY_LIMIT);
         assert_eq!(read.recent_entries.len(), PROMPT_BOARD_ENTRY_LIMIT);
         assert_eq!(read.recent_entries.last().unwrap().id, "fixture-11999");
-        assert!(elapsed < Duration::from_millis(200), "{elapsed:?}");
     }
 
     #[test]
@@ -7571,12 +7701,8 @@ mod tests {
 
     #[test]
     fn prompt_board_read_uses_one_prepared_root_and_skips_migrated_git_discovery() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         run_git(&repo, &["init", "--quiet"]);
@@ -7608,12 +7734,8 @@ mod tests {
 
     #[test]
     fn prompt_board_read_uses_session_repo_hash_without_git_root_resolution() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         run_git(&repo, &["init", "--quiet"]);
@@ -7649,12 +7771,8 @@ mod tests {
 
     #[test]
     fn prompt_reminder_state_uses_session_repo_hash_without_git_root_resolution() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         run_git(&repo, &["init", "--quiet"]);
@@ -7684,12 +7802,8 @@ mod tests {
 
     #[test]
     fn prompt_reminder_stale_repo_hash_keeps_board_and_sidecar_in_current_scope() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         run_git(&repo, &["init", "--quiet"]);
@@ -7795,22 +7909,35 @@ mod tests {
 
     #[test]
     fn startup_common_dir_coordination_fallback_is_logged_and_scrubs_env() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        const REPO: &str = "GWT_TEST_COORDINATION_GIT_REPO";
+        if let Some(repo) = std::env::var_os(REPO).map(PathBuf::from) {
+            let before = crate::process::thread_git_spawn_count();
+            assert_eq!(
+                resolve_coordination_repo_root(&repo.join("nested")),
+                Some(dunce::canonicalize(&repo).unwrap())
+            );
+            assert_eq!(crate::process::thread_git_spawn_count() - before, 1);
+            return;
+        }
         let repo = tempfile::tempdir().unwrap();
         run_git(repo.path(), &["init", "--quiet"]);
         let nested = repo.path().join("nested");
         std::fs::create_dir(&nested).unwrap();
         let foreign = tempfile::tempdir().unwrap();
         run_git(foreign.path(), &["init", "--quiet"]);
-        let _git_dir = ScopedEnvVar::set("GIT_DIR", foreign.path().join(".git"));
-        let before = crate::process::thread_git_spawn_count();
-        assert_eq!(
-            resolve_coordination_repo_root(&nested),
-            Some(dunce::canonicalize(repo.path()).unwrap())
+        let output = crate::process::hidden_command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "coordination::tests::startup_common_dir_coordination_fallback_is_logged_and_scrubs_env",
+            ])
+            .env(REPO, repo.path())
+            .env("GIT_DIR", foreign.path().join(".git"))
+            .output()
+            .expect("run isolated coordination repository fixture");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "isolated coordination repository fixture failed: {output:?}"
         );
-        assert_eq!(crate::process::thread_git_spawn_count() - before, 1);
     }
 
     #[test]
@@ -7885,12 +8012,8 @@ mod tests {
 
     #[test]
     fn coordination_root_cache_board_mutation_git_spawn_measurement() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         run_git(&repo, &["init", "--quiet"]);
@@ -7909,12 +8032,8 @@ mod tests {
         // Issue #4406: every GUI Board refresh used to run `git rev-parse`
         // per path helper plus `git worktree list` over every worktree, even
         // after the legacy migration had completed.
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         run_git(&repo, &["init", "--quiet"]);

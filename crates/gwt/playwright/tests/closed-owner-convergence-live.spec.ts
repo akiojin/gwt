@@ -7,7 +7,7 @@ import { startIssueQueueLaunchFixture } from "./_helpers/issue-queue-launch";
 import { gotoLiveGwt, sendLiveGwtEvent } from "./_helpers/live-gwt";
 import { startManagedBrowserSource } from "./_helpers/managed-browser-source";
 
-test.use({ headless: false, viewport: { width: 1600, height: 1100 } });
+test.use({ viewport: { width: 1600, height: 1100 } });
 
 test.describe("Issue #3590 closed owner terminal convergence", () => {
   test.skip(process.env.GWT_PLAYWRIGHT_CLOSED_OWNER !== "1",
@@ -60,7 +60,7 @@ test.describe("Issue #3590 closed owner terminal convergence", () => {
       // Select both fixed-tool members through the normal configuration path.
       const roster = (await request({ kind: "agent_roster", action: { kind: "read" } }, "agent_roster")).roster;
       const preferences = JSON.parse((await fixture.monitorPreferencesBytes()).toString());
-      const profiles = roster.members.filter((member: any) => member.enabled).map((member: any) => ({
+      const profiles = roster.members.map((member: any) => ({
         ...preferences.launch_profiles[0], agent_id: member.agent_id, agent_member_id: member.agent_member_id,
       }));
       expect(profiles).toHaveLength(2);

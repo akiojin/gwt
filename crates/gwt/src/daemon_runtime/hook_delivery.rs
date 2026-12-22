@@ -242,7 +242,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let profile = home.path().join("hook-profile.jsonl");
-        let _profile = gwt_core::test_support::ScopedEnvVar::set("GWT_HOOK_PROFILE_PATH", &profile);
+        let _profile =
+            gwt_core::test_support::ScopedEnvOverride::set("GWT_HOOK_PROFILE_PATH", &profile);
         let path = home.path().join("runtime/123/session-test.json");
         let runtime = event(RuntimeHookEventKind::RuntimeState, Some("Running"));
         for _ in 0..2 {

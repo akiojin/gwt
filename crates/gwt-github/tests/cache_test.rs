@@ -43,7 +43,7 @@ fn mk_snapshot(number: u64, body: String) -> IssueSnapshot {
         number: IssueNumber(number),
         title: format!("Spec {}", number),
         body,
-        labels: vec!["gwt-spec".to_string(), "phase/review".to_string()],
+        labels: vec!["design".to_string(), "category-review".to_string()],
         state: IssueState::Open,
         updated_at: UpdatedAt::new("t1"),
         comments: Vec::new(),
@@ -69,12 +69,12 @@ fn cache_revision_changes_only_with_persisted_content() {
     let changed = cache.revision().unwrap();
     assert_ne!(changed, initial);
     cache
-        .apply_phase_change(snapshot.number, vec!["phase/done".into()])
+        .apply_labels(snapshot.number, vec!["category-done".into()])
         .unwrap();
     let phase = cache.revision().unwrap();
     assert_ne!(phase, changed);
     cache
-        .apply_phase_change(snapshot.number, vec!["phase/done".into()])
+        .apply_labels(snapshot.number, vec!["category-done".into()])
         .unwrap();
     assert_eq!(cache.revision().unwrap(), phase);
     // The probe reads only the marker, even when a full entry is unreadable.
@@ -151,7 +151,7 @@ fn red_53_meta_json_round_trips() {
         UpdatedAt::new("2026-04-08T12:34:56Z")
     );
     assert_eq!(entry.snapshot.state, IssueState::Closed);
-    assert_eq!(entry.snapshot.labels, vec!["gwt-spec", "phase/review"]);
+    assert_eq!(entry.snapshot.labels, vec!["design", "category-review"]);
 
     let meta_path = tmp.path().join("99/meta.json");
     let mut legacy: serde_json::Value =
@@ -646,7 +646,7 @@ fn write_snapshot_prunes_stale_comment_files() {
         number: IssueNumber(7),
         title: "Spec 7".into(),
         body: mk_body_with_spec_and_tasks_in_body("s", "t"),
-        labels: vec!["gwt-spec".into()],
+        labels: vec!["design".into()],
         state: IssueState::Open,
         updated_at: UpdatedAt::new("t1"),
         comments: comment_ids
@@ -674,27 +674,27 @@ fn write_snapshot_prunes_stale_comment_files() {
     assert!(comments_dir.join("300.md").exists());
 }
 
-// SPEC-2017 T-008: apply_phase_change rewrites the labels array on the cached
+// SPEC-2017 T-008: apply_labels rewrites the labels array on the cached
 // meta.json atomically and leaves the rest of the entry intact. The next
 // load_entry must reflect the new labels without a remote refresh.
 #[test]
-fn apply_phase_change_overwrites_labels_and_persists_to_meta() {
+fn apply_labels_overwrites_labels_and_persists_to_meta() {
     let tmp = TempDir::new().unwrap();
     let cache = Cache::new(tmp.path().to_path_buf());
     let body = mk_body_with_spec_and_tasks_in_body("spec", "tasks");
     cache.write_snapshot(&mk_snapshot(7, body)).unwrap();
 
     cache
-        .apply_phase_change(
+        .apply_labels(
             IssueNumber(7),
-            vec!["gwt-spec".to_string(), "phase/implementation".to_string()],
+            vec!["design".to_string(), "category-implementation".to_string()],
         )
         .unwrap();
 
     let reloaded = cache.load_entry(IssueNumber(7)).unwrap();
     assert_eq!(
         reloaded.snapshot.labels,
-        vec!["gwt-spec".to_string(), "phase/implementation".to_string()],
+        vec!["design".to_string(), "category-implementation".to_string()],
     );
     // meta.json is the persisted source of truth; verify the file itself.
     let meta_bytes = fs::read(tmp.path().join("7/meta.json")).unwrap();
@@ -704,11 +704,11 @@ fn apply_phase_change_overwrites_labels_and_persists_to_meta() {
         .and_then(|v| v.as_array())
         .expect("meta.json should preserve the labels array");
     let label_strings: Vec<&str> = labels.iter().filter_map(|v| v.as_str()).collect();
-    assert_eq!(label_strings, vec!["gwt-spec", "phase/implementation"]);
+    assert_eq!(label_strings, vec!["design", "category-implementation"]);
 }
 
 #[test]
-fn apply_phase_change_invalidates_existing_validation_sidecar() {
+fn apply_labels_invalidates_existing_validation_sidecar() {
     let tmp = TempDir::new().unwrap();
     let cache = Cache::new(tmp.path().to_path_buf());
     let body = mk_body_with_spec_and_tasks_in_body("spec", "tasks");
@@ -721,7 +721,7 @@ fn apply_phase_change_invalidates_existing_validation_sidecar() {
     .unwrap();
 
     cache
-        .apply_phase_change(IssueNumber(7), vec!["phase/done".to_string()])
+        .apply_labels(IssueNumber(7), vec!["category-done".to_string()])
         .unwrap();
 
     assert!(
@@ -731,21 +731,21 @@ fn apply_phase_change_invalidates_existing_validation_sidecar() {
 }
 
 #[test]
-fn apply_phase_change_returns_error_when_entry_is_missing() {
-    // No prior write_snapshot for #404 — apply_phase_change must surface
+fn apply_labels_returns_error_when_entry_is_missing() {
+    // No prior write_snapshot for #404 — apply_labels must surface
     // a typed error so the caller can map it to a user-friendly message
     // instead of silently succeeding.
     let tmp = TempDir::new().unwrap();
     let cache = Cache::new(tmp.path().to_path_buf());
-    let result = cache.apply_phase_change(IssueNumber(404), vec!["phase/draft".to_string()]);
+    let result = cache.apply_labels(IssueNumber(404), vec!["category-draft".to_string()]);
     assert!(
         result.is_err(),
-        "apply_phase_change on a missing entry must error",
+        "apply_labels on a missing entry must error",
     );
 }
 
 #[test]
-fn apply_phase_change_does_not_disturb_body_or_sections() {
+fn apply_labels_does_not_disturb_body_or_sections() {
     // The cache also stores body.md and sections/*.md. A phase change
     // must not touch those — otherwise local edits in flight could be
     // clobbered by a phase write-back.
@@ -757,7 +757,7 @@ fn apply_phase_change_does_not_disturb_body_or_sections() {
         .unwrap();
 
     cache
-        .apply_phase_change(IssueNumber(11), vec!["phase/done".to_string()])
+        .apply_labels(IssueNumber(11), vec!["category-done".to_string()])
         .unwrap();
 
     let body_on_disk = fs::read_to_string(tmp.path().join("11/body.md")).unwrap();

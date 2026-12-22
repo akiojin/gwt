@@ -1,5 +1,5 @@
 import { createUiStateStore } from "./ui-state-store.js";
-import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { createDetachedIslandContainer, createIslandContainer, mountIsland } from "./react/islands.js";
 
 // Issue #7648 (SPEC #7007 T-030): the Execution environments screen is the
 // one place provider usage, reset times and limit state are shown. This
@@ -7,17 +7,28 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 // the supported agent catalog (SPEC #5017); it never invents an account, a
 // sign-in state or a pool member the backend did not report.
 
-export const USAGE_PROVIDER_NAME = Object.freeze({ codex: "Codex", claude_code: "Claude Code" });
+// SPEC #7347 FR-004: what a provider is called, its short label and its
+// default account come from the backend's provider list (`providers` of the
+// usage snapshot). Nothing here is keyed by a provider name, so a provider
+// the backend adds is listed and drawn without changes to this module.
+function providerDescriptor(providers, provider) {
+  return (providers || []).find(descriptor => descriptor?.provider === provider) || null;
+}
 
-// The supported-agent catalog id of the tool each provider account is
-// reached through, and the vendor the account belongs to.
-const PROVIDER_TOOL = Object.freeze({
-  codex: Object.freeze({ agentId: "codex", vendor: "OpenAI" }),
-  claude_code: Object.freeze({ agentId: "claude", vendor: "Anthropic" }),
+// The pool account a usage row belongs to (Issue #7841). A row from before
+// accounts were pooled describes the provider's default account.
+export function usagePoolAccountId(account, providers = []) {
+  return account?.pool_account_id || providerDescriptor(providers, account?.provider)?.default_account_id || null;
+}
+
+const SIGN_IN = Object.freeze({
+  signed_in: Object.freeze({ kind: "signed_in", label: "Signed in" }),
+  signed_out: Object.freeze({ kind: "signed_out", label: "Not signed in" }),
+  unknown: Object.freeze({ kind: "unknown", label: "Sign-in unknown" }),
 });
 
-function usageProviderName(provider) {
-  return USAGE_PROVIDER_NAME[provider] || String(provider || "Unknown");
+function usageProviderName(providers, provider) {
+  return providerDescriptor(providers, provider)?.display_name || String(provider || "Unknown");
 }
 
 function usageWindowPercent(window) {
@@ -30,14 +41,15 @@ function usageWindowPercent(window) {
 
 const readable = account => ["ok", "stale"].includes(account?.state?.kind);
 
-// The window nearest its limit. Claude's model-specific weekly windows are
-// sub-limits of the shared quota, so only the shared windows govern.
+// Model-specific weekly windows are sub-limits of the shared quota.
+const SUB_LIMIT_WINDOWS = new Set(["opus_weekly", "sonnet_weekly", "fable_weekly"]);
+
+// The window nearest its limit among the shared windows of a readable account.
 function usageGoverningWindow(account) {
-  if (account.provider === "claude_code" && !readable(account)) return null;
+  if (!readable(account)) return null;
   let governing = null;
   for (const window of account.windows || []) {
-    if (account.provider === "claude_code" &&
-        window.kind !== "five_hour" && window.kind !== "weekly") continue;
+    if (SUB_LIMIT_WINDOWS.has(window.kind)) continue;
     const percent = usageWindowPercent(window);
     if (percent == null) continue;
     if (!governing || percent > governing.percent) governing = { window, percent };
@@ -49,8 +61,9 @@ function usageSummaryPercent(account) {
   return usageGoverningWindow(account)?.percent ?? null;
 }
 
-function codexCreditStatus(account) {
-  if (account.provider !== "codex" || !account.credits || !readable(account)) return null;
+// Credits a full subscription falls back to (Codex reports them).
+function creditStatus(account) {
+  if (!account.credits || !readable(account)) return null;
   const full = (account.windows || []).some(window =>
     ["five_hour", "weekly"].includes(window.kind) && usageWindowPercent(window) === 100);
   return {
@@ -60,13 +73,13 @@ function codexCreditStatus(account) {
 }
 
 function usageDisplayLimitReached(account) {
-  const credits = codexCreditStatus(account);
+  const credits = creditStatus(account);
   return Boolean(!credits?.active && (account.limit_reached || credits?.exhausted));
 }
 
 function usageSeverity(account) {
   if (usageDisplayLimitReached(account)) return "danger";
-  if (codexCreditStatus(account)?.active) return "normal";
+  if (creditStatus(account)?.active) return "normal";
   const percent = usageSummaryPercent(account);
   if (percent == null) return "";
   if (percent >= 95) return "danger";
@@ -93,25 +106,42 @@ function accountStatus(account) {
       return { kind: "unavailable", label: state.reason ? `Unavailable — ${state.reason}` : "Unavailable" };
     case "stale":
       return { kind: "stale", label: `Last read ${Math.round((state.age_secs || 0) / 60)} min ago` };
+    case "unknown":
+      return { kind: "unknown", label: state.reason ? `Usage unknown (${state.reason})` : "Usage unknown" };
     default:
       return { kind: "ok", label: "Up to date" };
   }
 }
 
+// A limit gwt itself saw this account hit, kept even when the provider
+// reports no usage (Issue #7841 AC-2).
+function lastLimit(account) {
+  const limit = account.last_limit;
+  if (!limit?.detected_at) return null;
+  return { detectedAt: limit.detected_at, resetsAt: limit.resets_at || null };
+}
+
 // One row per account the backend reported: its usage, reset and limit
-// state, each read from the same snapshot.
-export function accountRows(snapshot) {
+// state, each read from the same snapshot. Rows are keyed by provider and
+// pool account; a row from before accounts were pooled is the default one.
+export function accountRows(snapshot, now = Date.now()) {
+  const providers = snapshot?.providers || [];
   return (snapshot?.accounts || []).map(account => {
     const status = accountStatus(account);
-    const credits = codexCreditStatus(account);
+    const credits = creditStatus(account);
     const governing = readable(account) ? usageGoverningWindow(account) : null;
-    const limitReached = usageDisplayLimitReached(account);
+    const limit = lastLimit(account);
+    // A provider that reports usage decides its own limit state; without
+    // usage, a limit gwt saw counts until the reset it announced.
+    const limitPending = !readable(account) && limit?.resetsAt != null && Date.parse(limit.resetsAt) > now;
+    const limitReached = usageDisplayLimitReached(account) || limitPending;
     let usage = null;
     if (credits?.active) usage = `Using credits · ${creditBalance(account.credits)}`;
     else if (governing) usage = `${Math.round(governing.percent)}% used`;
     return {
       provider: account.provider,
-      name: usageProviderName(account.provider),
+      poolAccountId: usagePoolAccountId(account, providers),
+      name: usageProviderName(providers, account.provider),
       accountLabel: account.account_label || null,
       plan: account.plan || null,
       status,
@@ -119,23 +149,107 @@ export function accountRows(snapshot) {
       usedPercent: credits?.active ? null : governing?.percent ?? null,
       resetsAt: governing?.window.resets_at || null,
       limitReached,
+      lastLimit: limit,
       usingCredits: Boolean(credits?.active),
-      severity: usageSeverity(account),
+      severity: limitPending ? "danger" : usageSeverity(account),
       collectionEnabled: status.kind !== "disabled",
     };
   });
 }
 
+// SPEC #7347 AC-1 / AC-2: one row per provider the backend lists, in its
+// order, with the default account's usage. A provider whose usage cannot be
+// read is listed as n/a with the reason, never hidden.
+export function providerRows(snapshot, now = Date.now()) {
+  const accounts = accountRows(snapshot, now);
+  return (snapshot?.providers || []).map(descriptor => {
+    const name = descriptor.display_name || descriptor.provider;
+    const own = accounts.filter(row => row.provider === descriptor.provider);
+    const account = own.find(row => row.poolAccountId === descriptor.default_account_id) || own[0] || null;
+    const kind = account?.status.kind;
+    const na = !account || kind === "unknown" || kind === "unavailable";
+    let naReason = null;
+    if (!account || kind === "unknown") {
+      naReason = `gwt has no way to read ${name} usage; its limits are unknown.`;
+    } else if (kind === "unavailable") {
+      const reason = account.status.label.replace(/^Unavailable(?: — )?/, "");
+      naReason = `${name} usage could not be read${reason ? ` (${reason})` : ""}; its limits are unknown.`;
+    }
+    return {
+      provider: descriptor.provider,
+      name,
+      shortLabel: descriptor.short_label || name.slice(0, 2).toUpperCase(),
+      account,
+      na,
+      naReason,
+      usage: na ? "n/a" : account.usage || account.status.label,
+      resetsAt: na ? null : account.resetsAt,
+      severity: na ? "" : account.severity,
+      limitReached: Boolean(account?.limitReached),
+    };
+  });
+}
+
+// Issue #7841: the registered accounts, one pool per tool in priority order,
+// each joined with its own usage row. The first account is the one in use.
+export function accountPools(view, usage) {
+  const pools = [];
+  const registered = Array.isArray(view?.pool_providers);
+  const availableTools = new Set((view?.pool_providers || []).filter(option => !option.blocked_reason).map(option => option.tool));
+  for (const account of view?.accounts || []) {
+    let pool = pools.find(candidate => candidate.tool === account.tool);
+    if (!pool) {
+      pool = { tool: account.tool, toolName: account.tool_name || account.tool, accounts: [] };
+      pools.push(pool);
+    }
+    // Pool account ids are unique, so the account's own row is found by id.
+    const row = usage.find(candidate => candidate.poolAccountId === account.id) || null;
+    const signIn = SIGN_IN[account.sign_in] || SIGN_IN.unknown;
+    const signedIn = signIn.kind === "signed_in";
+    pool.accounts.push({
+      id: account.id,
+      name: account.name,
+      tool: account.tool,
+      provider: row?.provider || null,
+      signIn,
+      signInIdentity: account.sign_in_identity,
+      registered,
+      signedIn,
+      managed: account.id !== account.tool,
+      canSignIn: !account.sign_in_blocked_reason && availableTools.has(account.tool),
+      deleteBlockedReason: account.delete_blocked_reason,
+      deleteImpact: account.delete_impact,
+      usage: row,
+    });
+  }
+  for (const pool of pools) {
+    const first = registered && pool.accounts.some(account => account.signIn.kind !== "unknown")
+      ? pool.accounts.find(account => account.signedIn)
+      : pool.accounts[0];
+    pool.accounts.forEach((account, index) => {
+      account.inUse = account === first;
+      account.canUse = account.signedIn && index > 0;
+      account.canMoveUp = index > 0;
+      account.canMoveDown = index < pool.accounts.length - 1;
+    });
+  }
+  return pools;
+}
+
 // One row per execution environment the backend has defined (Issue #7741).
 // Usage is the account's, so it is shown on the environment that runs the
-// account's own tool; a tool that reads its own settings reports none.
-export function environmentRows(view, snapshot, agents) {
-  const usage = accountRows(snapshot);
+// account's own tool; a tool that reads its own settings reports none. An
+// account's own environment runs its pool: it shows the pool's size and the
+// account in use (Issue #7841 AC-3).
+export function environmentRows(view, snapshot, agents, now = Date.now()) {
+  const usage = accountRows(snapshot, now);
+  const pools = accountPools(view, usage);
   const accounts = view?.accounts || [];
   return (view?.environments || []).map(environment => {
     const registered = accounts.find(account => account.id === environment.account_id) || null;
-    const account = environment.kind === "set"
-      ? usage.find(row => PROVIDER_TOOL[row.provider]?.agentId === registered?.tool) || null : null;
+    const pool = environment.kind === "set" ? pools.find(candidate => candidate.tool === registered?.tool) || null : null;
+    const inUse = pool?.accounts.find(account => account.inUse) || null;
+    const account = inUse?.usage || null;
     const agent = Array.isArray(agents)
       ? agents.find(candidate => candidate.id === environment.via_tool) || null : null;
     const availability = !environment.tool_installed ? "not_installed"
@@ -145,7 +259,9 @@ export function environmentRows(view, snapshot, agents) {
       id: environment.id,
       name: environment.name,
       kind: environment.kind,
-      accountName: environment.account_name,
+      accountName: inUse?.name || environment.account_name,
+      poolSize: pool ? pool.accounts.length : null,
+      inUseAccountId: inUse?.id || null,
       usageProvider: account?.provider || null,
       via: environment.via_tool_name,
       viaTool: environment.via_tool,
@@ -158,30 +274,54 @@ export function environmentRows(view, snapshot, agents) {
       readOnlyReason: environment.runtime_read_only_reason || null,
       toolSettings: environment.tool_settings || null,
       projects: environment.projects || [],
+      deleteImpact: environment.delete_impact,
     };
   });
 }
 
 const VIEWS = new Set(["environments", "accounts", "account", "add", "edit", "delete"]);
 
+// The ledger and Settings still own their DOM. Mount the same React
+// navigation before their content and release it with the owning screen.
+export function createToolNavigation(parent, actions) {
+  let island;
+  return {
+    show(current) {
+      if (island) island.update({ actions, current });
+      else if (current) {
+        const host = createIslandContainer(parent, parent.firstChild);
+        island = mountIsland("tool-navigation", host, { actions, current });
+      }
+    },
+    unmount: () => island?.unmount(),
+  };
+}
+
 // Execution environments host. Rendered by the React surface
 // `ExecutionEnvironments` (crates/gwt/web-react). The definitions come from
 // the backend (`execution_environments`); the usage snapshot and the tool
 // catalog stay owned by their models. This host only derives rows.
 export function createExecutionEnvironments({
-  document, usageModel, supportedAgentsModel, renderAccountUsage,
-  onOpenToolManagement, onSetUsageCollection, definitionsModel = null, send = () => {}, scheduleFrame,
+  document, usageModel, supportedAgentsModel, getAccountUsage,
+  toolActions, onOpenToolManagement, onSetUsageCollection, openLoginTerminal, loginEventModel, definitionsModel = null, send = () => {}, scheduleFrame,
 }) {
   let definitions = null;
+  let login = null;
   // Whether this screen is waiting for an answer to its own request.
   let pending = false;
   const derive = () => {
     const snapshot = usageModel.read();
     const agents = supportedAgentsModel?.read()?.agents ?? null;
+    const accounts = accountRows(snapshot);
     return {
       loaded: definitions != null,
-      accounts: accountRows(snapshot),
+      definitions,
+      accounts,
+      pools: accountPools(definitions, accounts),
+      poolProviders: definitions?.pool_providers,
+      activeSessions: definitions?.active_sessions || [],
       environments: environmentRows(definitions, snapshot, agents),
+      providerUsage: providerRows(snapshot),
       registeredAccounts: definitions?.accounts || [],
       viaOptions: definitions?.via_options || [],
     };
@@ -196,6 +336,7 @@ export function createExecutionEnvironments({
   let afterSave = null;
   function open(name = "environments", key = null) {
     if (!VIEWS.has(name)) return;
+    if (name !== "accounts") closeLogin(false);
     afterSave = null;
     model.update(state => ({
       ...state, error: null, saved: false,
@@ -206,7 +347,7 @@ export function createExecutionEnvironments({
     afterSave = next;
     pending = true;
     model.update(state => ({ ...state, saving: true, saved: false, error: null }));
-    send(message);
+    if (send(message) === "unavailable") applyError("The connection is unavailable. Try again when it reconnects.");
   }
   // `execution_environments`: the definitions after a read or a change.
   function applyView(view) {
@@ -216,6 +357,7 @@ export function createExecutionEnvironments({
     afterSave = null;
     model.update(state => ({
       ...state, ...derive(), error: null, saved: state.saving, saving: false,
+      login: state.login?.checking ? { ...state.login, checking: false } : state.login,
       view: next && state.saving ? next : state.view,
     }));
   }
@@ -227,18 +369,76 @@ export function createExecutionEnvironments({
     afterSave = null;
     model.update(state => ({ ...state, saving: false, saved: false, error: message }));
   }
+  function applyLoginEvent(event) {
+    if (event.kind === "pool_account_login_started") {
+      if (container.hidden) {
+        send({ kind: "close_pool_account_login", login_id: event.login_id });
+        return;
+      }
+      login = { id: event.login_id, chunks: [], terminal: null };
+      model.update(state => ({
+        ...state, error: null, view: { name: "accounts", key: null },
+        login: { id: event.login_id, accountId: event.account_id, finished: false },
+      }));
+      return;
+    }
+    if (event.login_id !== login?.id) return;
+    if (event.kind === "pool_account_login_output") {
+      if (login.terminal) login.terminal.appendOutput(event.data_base64);
+      else login.chunks.push(event.data_base64);
+    } else if (event.kind === "pool_account_login_finished") {
+      model.update(state => ({ ...state, login: { ...state.login, finished: true, checking: true } }));
+      reload();
+    }
+  }
+  function mountLoginTerminal(element, id) {
+    if (!openLoginTerminal || login?.id !== id) return undefined;
+    const current = login;
+    const terminal = openLoginTerminal(element, data => {
+      if (login === current && !model.read().login?.finished) send({ kind: "pool_account_login_input", login_id: id, data });
+    });
+    current.terminal = terminal;
+    for (const chunk of current.chunks) terminal.appendOutput(chunk);
+    current.chunks.length = 0;
+    return () => {
+      terminal.dispose();
+      current.terminal = null;
+    };
+  }
+  function closeLogin(refresh = true) {
+    if (!login) return;
+    const { id } = login;
+    login = null;
+    const finished = model.read().login?.finished;
+    model.update(state => ({ ...state, login: null }));
+    if (!finished) {
+      send({ kind: "close_pool_account_login", login_id: id });
+      if (refresh) reload();
+    }
+  }
   if (definitionsModel) {
     releases.push(definitionsModel.subscribe(state => state.view, view => { if (view) applyView(view); }));
     releases.push(definitionsModel.subscribe(state => state.refusal, refusal => { if (refusal) applyError(refusal.message); }));
   }
   const container = createDetachedIslandContainer(document);
+  if (loginEventModel) releases.push(loginEventModel.subscribe(state => state, event => { if (event) applyLoginEvent(event); }));
   const island = mountIsland("execution-environments", container, {
-    store: model, renderAccountUsage, onNavigate: open, onOpenToolManagement, onSetUsageCollection,
+    store: model, getAccountUsage, onNavigate: open, toolActions, onOpenToolManagement, onSetUsageCollection,
     onAdd: input => request({ kind: "add_execution_environment", ...input }, { name: "environments", key: null }),
     onUpdate: (id, change) => request({ kind: "update_execution_environment", environment_id: id, ...change }),
     onDelete: id => request({ kind: "delete_execution_environment", environment_id: id }, { name: "environments", key: null }),
+    onSetProjectEnvironments: ids => request({ kind: "set_project_execution_environments", environment_ids: ids }),
+    onAddPoolAccount: tool => request({ kind: "add_pool_account", tool }),
+    onSignInPoolAccount: account_id => request({ kind: "sign_in_pool_account", account_id }),
+    onSaveCopilotAccount: (account_id, login, token) => request({ kind: "save_copilot_account", account_id, login, token }),
+    onMovePoolAccount: (account_id, direction) => request({ kind: "move_pool_account", account_id, direction }),
+    onUsePoolAccount: account_id => request({ kind: "use_pool_account", account_id }),
+    onDeletePoolAccount: account_id => request({ kind: "delete_pool_account", account_id }),
+    onResumeNextPoolAccount: id => request({ kind: "resume_next_pool_account", id }),
+    onMountLoginTerminal: mountLoginTerminal, onCloseLogin: () => closeLogin(),
   });
   function dispose() {
+    closeLogin(false);
     for (const release of releases) release?.();
     island.unmount();
   }
@@ -246,5 +446,20 @@ export function createExecutionEnvironments({
     pending = true;
     send({ kind: "get_execution_environments" });
   }
-  return { element: container, open, reload, dispose };
+  function refreshVisibleAccounts() {
+    if (!container.hidden && !pending && model.read().view.name === "accounts") reload();
+  }
+  function connectionLost() {
+    loginEventModel?.update(() => null);
+    if (login || pending) {
+      const message = login
+        ? "The login terminal closed when the connection was lost."
+        : "The connection was lost before the request was confirmed.";
+      login = null;
+      pending = false;
+      afterSave = null;
+      model.update(state => ({ ...state, login: null, saving: false, error: message }));
+    }
+  }
+  return { element: container, open, reload, refreshVisibleAccounts, closeLogin, connectionLost, dispose };
 }
