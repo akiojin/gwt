@@ -1475,6 +1475,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         return false;
       }
 
+      // Measured from the first applied snapshot, not from the handshake.
+      function isProjectConnectionStable() {
+        return projectReadyAt !== null && performance.now() - projectReadyAt >= 5000;
+      }
+
       function handleSocketClose(recoverSnapshots = false) {
         if (typeof handleAttachmentTransportChange === "function") handleAttachmentTransportChange(false);
         closeProjectController.connectionLost();
@@ -1490,10 +1495,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (routeProjectMissing) return;
         setConnectionState(false);
         // An OPEN followed by another close must not restart a full sync
-        // every second. Measure stability from the first applied snapshot.
+        // every second.
         if (socketProjectKey) {
-          const stable = projectReadyAt !== null && performance.now() - projectReadyAt >= 5000;
-          projectRetryDelay = stable || !projectRetryDelay ? 1000 : Math.min(8000, projectRetryDelay * 2);
+          projectRetryDelay = isProjectConnectionStable() || !projectRetryDelay ? 1000 : Math.min(8000, projectRetryDelay * 2);
+          // Waiting to retry must not count as stable connection time.
+          projectReadyAt = null;
         }
         const timer = window.setTimeout(() => {
           if (reconnectTimer !== timer) return;
@@ -1613,7 +1619,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         reconnectTimer = null;
         if (previousSocket && previousSocket !== hubSocket && socketProjectKey
           && previousSocket !== socketInputHandoff?.socket) previousSocket.close();
-        if (socketProjectKey !== projectKey) projectRetryDelay = 0;
+        if (socketProjectKey !== projectKey || isProjectConnectionStable()) projectRetryDelay = 0;
         projectReadyAt = null;
         socketProjectKey = projectKey;
         const early = projectKey ? takeEarlyProjectSocket(projectKey) : null;
