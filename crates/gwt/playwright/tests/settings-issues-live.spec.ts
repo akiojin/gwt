@@ -615,7 +615,7 @@ test.describe("Issue #5322 Settings", () => {
         expect(await readFile(machineFile, "utf8")).toBe(machineBefore);
         for (const section of ["issues", "agents", "system"]) await screenshot(page, section, info);
         // The retained roster operation remains available outside Project settings.
-        await page.locator('.op-rail [data-surface="agents"]').click();
+        await page.locator('.app-head [data-destination=agents]').click();
         const roster = () => page.evaluate(() => ((window as any).__gwtPlaywrightMessages ?? [])
           .findLast(({ payload }: any) => payload.kind === "agent_roster")?.payload.roster);
         await expect.poll(async () => (await roster())?.revision).not.toBeUndefined();

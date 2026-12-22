@@ -42,14 +42,14 @@ test.describe("Surface rail", () => {
     await page.goto(surfaceAppUrl);
     await expect(windowById(page, "board-window")).toBeVisible();
     const rail = page.locator("#op-rail");
-    await expect(rail.locator("button")).toHaveText(["Themes", "Issues", "Agents", "Board", /Index/]);
+    await expect(rail.locator("button")).toHaveText(["Themes", "Issues", "Agent history", "Board", /Index/]);
     await page.locator('[data-destination="agents"]').click();
     await expect(page.locator('.agents-surface[data-view="ledger"]')).toBeVisible();
     await page.locator("#split-view-button").click();
     const selectors = page.locator(".split-pane__header select");
     await expect(selectors).toHaveCount(2);
     for (const picker of await selectors.all()) {
-      await expect(picker.locator("option:enabled")).toHaveText(["Themes", "Issues", "Works", "Agents", "Board"]);
+      await expect(picker.locator("option:enabled")).toHaveText(["Themes", "Issues", "Works", "Agent history", "Board"]);
     }
     await expect(selectors.first().locator("option:checked")).toHaveText("Choose project screen");
     await selectors.first().selectOption("agents");
@@ -299,7 +299,7 @@ test.describe("Surface rail", () => {
     await page.goto(surfaceAppUrl);
     const main = page.getByRole("region", { name: "Main pane", exact: true });
     const openPm = async () => {
-      await page.locator("#op-pm-entry").click();
+      await page.locator(".app-head [data-destination=agents]").click();
       await page.getByRole("button", { name: "Open PM terminal" }).click();
     };
     const expectPm = async () => {
@@ -328,7 +328,7 @@ test.describe("Surface rail", () => {
       expect((await sentMessages(page)).filter(message => message.kind === "create_window" && message.surface_owner === "pm")).toEqual([]);
       await expectSurfaceOnly(page);
     };
-    await page.locator("#op-pm-settings-button").click();
+    await page.locator(".app-head [data-destination=agents]").click();
     await expectPmOperations();
     await operations.evaluate(node => { (window as any).__ownedPmOperations = node; });
     await openPm();
@@ -336,14 +336,14 @@ test.describe("Surface rail", () => {
     await openWorks(page);
     await expect(main.locator(".work-row")).toHaveCount(4);
     await openPm();
-    await page.locator("#op-pm-settings-button").click();
+    await page.locator(".app-head [data-destination=agents]").click();
     await expectPmOperations();
     expect(await operations.evaluate(node => node === (window as any).__ownedPmOperations)).toBe(true);
     await page.reload();
     await openPm();
     await expectPm();
     await main.locator('[data-id="pm-window"] .xterm').evaluate(node => { (window as any).__ownedPmTerminal = node; });
-    await page.locator("#op-pm-settings-button").click();
+    await page.locator(".app-head [data-destination=agents]").click();
     await expectPmOperations();
     // The Agents editor does not depend on a Settings window remaining open.
     await page.evaluate(() => (window as any).__removeSurfaceAgent("settings-window"));
@@ -352,7 +352,7 @@ test.describe("Surface rail", () => {
     await openPm();
     await expectPm();
     expect(await main.locator('[data-id="pm-window"] .xterm').evaluate(node => node === (window as any).__ownedPmTerminal)).toBe(true);
-    await page.locator("#op-pm-settings-button").click();
+    await page.locator(".app-head [data-destination=agents]").click();
     await expectPmOperations();
     await expect(windowById(page, "settings-window")).toHaveCount(0);
     await openPm();
@@ -683,7 +683,7 @@ test.describe("Surface rail", () => {
       ["Autonomous", /human approval/i],
       ["Auto-refill", /queue/i], ["Refill limit", /on with 0.*default limit of 3/i], ["Allowed labels", /matching issues/i],
     ] as const) await explain(issues.locator("[data-settings-issues-controls]").getByLabel(name, { exact: true }), pattern);
-    await page.locator("#op-pm-settings-button").click();
+    await page.locator(".app-head [data-destination=agents]").click();
     await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "agents");
     const pm = page.locator('.agents-surface [data-role="pm-project-operations"]');
     await expect(pm).toBeVisible();
@@ -845,11 +845,11 @@ test.describe("Surface rail", () => {
     const entry = (surface: string) => rail.locator(`[data-surface='${surface}']`);
 
     await expect(windowById(page, "board-window")).toBeVisible({ timeout: 10_000 });
-    await expect(surfaces.locator(".op-rail__surface-label")).toHaveText(["Themes", "Issues", "Agents", "Board"]);
-    await expect(page.locator("#app-tools .op-rail__surface-label")).toHaveText(["PM", "Settings", "Logs", "Env vars"]);
+    await expect(surfaces.locator(".op-rail__surface-label")).toHaveText(["Themes", "Issues", "Agent history", "Board"]);
+    await expect(page.locator("#app-tools .op-rail__surface-label")).toHaveText(["Settings", "Logs", "Env vars"]);
     // Issue #7880 (design item 137): Works is folded into Issues.
     await expect(entry("works")).toHaveCount(0);
-    await expect(entry("pm")).toHaveText("PM");
+    await expect(entry("pm")).toHaveCount(0);
     for (const surface of ["themes", "issues", "agents", "board", "settings"]) {
       await expect(entry(surface).locator("svg")).toBeVisible();
     }
@@ -859,18 +859,7 @@ test.describe("Surface rail", () => {
     await expect(pressedSurfaces(page)).resolves.toEqual(["board"]);
     const railWidth = await rail.evaluate((element) => element.getBoundingClientRect().width);
     expect(railWidth).toBe(64);
-    // Move from another rail entry so a fresh headed context cannot reuse
-    // an unchanged OS pointer position before Chromium receives hover state.
-    await entry("agents").hover();
-    await entry("pm").hover();
-    const pmGear = page.locator("#op-pm-settings-button");
-    const railBounds = await rail.boundingBox();
-    const gearBounds = await pmGear.boundingBox();
-    expect(gearBounds!.x + gearBounds!.width + 2).toBeLessThanOrEqual(railBounds!.x + railBounds!.width);
-    await pmGear.focus();
-    await expect(pmGear).toHaveCSS("opacity", "1");
-    await page.keyboard.press("Tab");
-    await page.keyboard.press("Escape");
+    await expect(page.locator(".app-head [data-destination=pm]")).toBeVisible();
     // The pressed entry carries a 2px accent edge, not only a color change.
     await expect(entry("board")).toHaveCSS("border-left-width", "2px");
     const accent = await entry("board").evaluate(
@@ -897,14 +886,14 @@ test.describe("Surface rail", () => {
     await expect(windowById(page, "pm-window")).toBeHidden();
     await expect(page.locator(".work-row[data-window-id=pm-window]")).toHaveCount(1);
 
-    // The PM entry leads to Agents. The registered PM's identity selects its terminal.
+    // The header opens Agent roster. The registered PM's identity selects its terminal.
     await clearMessages(page);
-    await entry("pm").click();
+    await page.locator(".app-head [data-destination=agents]").click();
     await page.getByRole("button", { name: "Open PM terminal" }).click();
     await expect(page.getByRole("region", { name: "Main pane", exact: true }).locator('[data-id="pm-window"]')).toBeVisible();
     await windowById(page, "pm-window").locator(".titlebar").click();
     await expect.poll(() => pressedSurfaces(page)).toEqual([]);
-    await expect(entry("pm")).toHaveAttribute("aria-pressed", "true");
+    await expect(entry("pm")).toHaveCount(0);
 
     // Issues selects its own live host without Settings chrome.
     await clearMessages(page);

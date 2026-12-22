@@ -1,9 +1,8 @@
 /* SPEC-3431 FR-018〜FR-022 — Project Manager surfaces.
  *
- * The PM is the user's single conversational window, so the frontend owes it
- * three things the rest of the canvas does not get: a permanent launcher, a
- * one-click path that always lands on it, and chrome that tells it apart from
- * ordinary agent panes. These are structure/contract assertions over the real
+ * The header opens PM decisions and Agent roster exposes the terminal.
+ * The footer tracks PM status independently of the active surface.
+ * These are structure/contract assertions over the real
  * index.html + components.css, in the style of operator-chrome-structure.
  */
 
@@ -96,38 +95,10 @@ test("AC-11: opening an Issue never returns PM auxiliary Settings as its detail 
   assert.deepEqual(focused, ["issue"]);
 });
 
-test("FR-018: PM launcher は App 操作 グループ先頭にある", () => {
-  const document = doc();
-  const entry = document.getElementById("op-pm-entry");
-  assert.ok(entry, "App 操作に PM ランチャーが必要");
-  assert.ok(
-    entry.classList.contains("op-rail__item"),
-    "既存 rail の文法に乗ること",
-  );
-
-  const navigateGroup = entry.closest(".op-rail__group");
-  assert.equal(navigateGroup?.getAttribute("aria-label"), "Application tools");
-  const items = [...navigateGroup.querySelectorAll(".op-rail__item")];
-  assert.equal(items[0]?.id, "op-pm-entry", "PM が App 操作 の先頭に来ること");
-});
-
-test("FR-018: PM launcher はアクセシブルな名前を持つ", () => {
-  const document = doc();
-  const entry = document.getElementById("op-pm-entry");
-  assert.equal(entry.getAttribute("aria-label"), "Project Manager");
-  // アイコンは装飾なので支援技術から隠す。
-  assert.equal(
-    entry.querySelector(".op-rail__icon")?.getAttribute("aria-hidden"),
-    "true",
-  );
-
-  assert.equal(document.getElementById("canvas-pm-launcher"), null);
-});
-
-test("PM navigation uses the permanent rail without a floating canvas launcher", () => {
-  assert.ok(doc().getElementById("op-pm-entry"));
-  assert.equal(doc().getElementById("canvas-pm-launcher"), null);
-  assert.doesNotMatch(componentsCss, /\.canvas-pm-launcher/);
+test("#8519: the header owns PM navigation without a duplicate launcher", () => {
+  assert.equal(doc().querySelector("#op-pm-entry, #canvas-pm-launcher"), null);
+  assert.doesNotMatch(componentsCss, /\.canvas-pm-launcher|\.op-rail__pm-dot/);
+  assert.match(appJs, /pm: \(\) => openHomeDecisions\(\)/);
 });
 
 test("FR-020: PM の role トークンは両テーマに定義され raw color を使わない", () => {
@@ -196,24 +167,8 @@ test("FR-020: PM ウィンドウは左アクセント帯と塗り badge で識�
   assert.match(componentsCss, /\.workspace-window\[data-pm="true"\][^{]*\{[^}]*border-left/);
 });
 
-test("FR-021: rail の PM 状態は running / stopped / absent を持つ", () => {
-  const document = doc();
-  assert.equal(
-    document.getElementById("op-pm-entry").dataset.pmState,
-    "absent",
-    "PM 未起動が初期状態",
-  );
-  for (const state of ["running", "stopped"]) {
-    assert.ok(
-      componentsCss.includes(`[data-pm-state="${state}"]`),
-      `${state} のスタイルが必要`,
-    );
-  }
-  // light テーマで surface 差だけに頼らないため、状態はドットで表す。
-  assert.match(
-    componentsCss,
-    /\[data-pm-state="running"\]\s+\.op-rail__pm-dot\s*\{[^}]*background:\s*var\(--color-role-pm\)/,
-  );
+test("FR-021: PM starts absent in the shared footer", () => {
+  assert.equal(doc().getElementById("app-foot-pm").dataset.pmState, "absent");
 });
 
 test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
@@ -233,7 +188,7 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
       setStatus: pmStatus => pmLauncherModel.update(state => ({ ...state, pmStatus })),
     };
   `)(document, createUiStateStore, () => true, projectManagerState);
-  const entry = document.getElementById("op-pm-entry");
+  const entry = document.getElementById("app-foot-pm");
 
   setPaused(true);
   update({ windows: [] });
@@ -256,15 +211,11 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   assert.match(entry.title, /cannot start/);
   setStatus({ project_key: "p", available: true, paused: false, auto_start: true, loop_interval_secs: 60, is_running: true });
   assert.equal(entry.dataset.pmState, "running");
-  assert.match(
-    componentsCss,
-    /\[data-pm-paused="true"\]\s+\.op-rail__pm-dot\s*\{[^}]*background:\s*var\(--color-state-idle\)/,
-  );
   assert.match(appJs, /case "pm_status":[\s\S]{0,420}pmLauncherModel\.update\(state => \(\{ \.\.\.state, paused: Boolean\(event\.paused\), pmStatus: event \}\)\)/);
 });
 
-test("The PM rail opens Agents, which frames the exact PM terminal", () => {
-  assert.match(appJs, /getElementById\(id\)\?\.addEventListener\("click",[\s\S]*?openAgents\("ledger"\)/);
+test("The header opens Agent roster, which frames the exact PM terminal", () => {
+  assert.match(appJs, /agents: \(\) => openAgents\("ledger"\)/);
   assert.match(appJs, /if \(pm\?\.is_pm && pm\.session_id === sessionId\) requestWindowFrame\(windowId\)/);
 });
 

@@ -423,9 +423,9 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
   test("tapping the rail does not leave an explanation over the surface", async ({ page }, info) => {
     const errors = await openAgentsFixture(page, info.project.name);
     const explanation = page.locator("#rail-control-explanation");
-    // The shared header also has an Agents entry (Issue #7740); this is the rail's.
+    // The shared header also has an Agent roster entry (Issue #7740); this is the rail's.
     const rail = page.locator(".op-rail");
-    for (const name of ["Agents", "Board"]) {
+    for (const name of ["Agent history", "Board"]) {
       await rail.getByRole("button", { name, exact: true }).tap();
       await expect(rail.getByRole("button", { name, exact: true })).toHaveAttribute("aria-pressed", "true");
       await page.waitForTimeout(300);
@@ -433,8 +433,8 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
     }
     await page.screenshot({ path: info.outputPath("rail-tap-no-explanation.png") });
     await page.setViewportSize({ width: 1360, height: 900 });
-    await rail.getByRole("button", { name: "Agents", exact: true }).hover();
-    await expect(explanation).toHaveText("Agents: project members, capacity and assignment history");
+    await rail.getByRole("button", { name: "Agent history", exact: true }).hover();
+    await expect(explanation).toHaveText("Agent history: assignments and plans for this project");
     await page.mouse.move(700, 450);
     await expect(explanation).toBeHidden();
     await page.getByRole("button", { name: "Board", exact: true }).focus();

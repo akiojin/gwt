@@ -26,8 +26,8 @@ async function gotoPmReports(page: Page, projectKey?: string, base = BASE, keepT
   }, { timeout: 30_000 }).toBe(1);
   // Open the existing stopped PM through its normal rail entry; this
   // selects its surface without starting an agent.
-  await expect(page.locator('#op-pm-entry')).toHaveAttribute('data-pm-state', 'stopped');
-  await page.locator('#op-pm-entry').click();
+  await expect(page.locator('#app-foot-pm')).toHaveAttribute('data-pm-state', 'stopped');
+  await page.locator('.app-head [data-destination=agents]').click();
   if (!keepTasks) await page.locator('.pm-chat').getByRole('button', { name: 'Reports', exact: true }).click();
 }
 
@@ -92,7 +92,7 @@ test.describe('PM reports', () => {
         appendFileSync(history, report(37) + '\n');
         await refreshPmReports(page);
         await expect(messages).toHaveCount(38);
-        await page.locator('#op-pm-entry').click();
+        await page.locator('.app-head [data-destination=agents]').click();
         await expect(body).toBeVisible();
         await expect.poll(() => body.evaluate(node => node.scrollTop)).toBe(reading);
         await body.evaluate(node => { node.scrollTop = node.scrollHeight; node.dispatchEvent(new Event('scroll')); });
@@ -100,7 +100,7 @@ test.describe('PM reports', () => {
         appendFileSync(history, report(38) + '\n');
         await refreshPmReports(page);
         await expect(messages).toHaveCount(39);
-        await page.locator('#op-pm-entry').click();
+        await page.locator('.app-head [data-destination=agents]').click();
         await expect.poll(gap, { message: 'hidden tail intent survives new Reports' }).toBeLessThanOrEqual(2);
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
         const screenshot = info.outputPath(`reports-scroll-${theme}.png`);
@@ -332,7 +332,7 @@ test.describe('PM reports', () => {
         await page.screenshot({ path: screenshot });
         await info.attach('Chat opens the same PM terminal in Works', { path: screenshot, contentType: 'image/png' });
 
-        await page.locator('#op-pm-entry').click();
+        await page.locator('.app-head [data-destination=agents]').click();
         await expect(chat).toBeVisible();
         await expect(pane.getByRole('button', { name: 'Chat', exact: true })).toHaveAttribute('aria-pressed', 'true');
         await expect(draft).toHaveValue('Keep this unsent PM draft');
@@ -470,7 +470,7 @@ test.describe('PM reports', () => {
       await expect.poll(async () => (await metrics()).viewportY).toBe(reading);
       await openWorks(page);
       await emit('terminal_snapshot', 240);
-      await page.locator('#op-pm-entry').click();
+      await page.locator('.app-head [data-destination=agents]').click();
       await expect(pane.locator('.pm-conversation-log')).toBeVisible();
       await expect.poll(() => page.evaluate(id => window.__gwtTerminalTestApi!.bufferText(id!), id)).toContain('Execution line 240');
       await expect.poll(async () => (await metrics()).viewportY).toBe(reading);
@@ -509,8 +509,8 @@ test.describe('PM reports', () => {
       await expect.poll(() => page.evaluate(id => window.__gwtTerminalTestApi!.metrics(id!).isReady, id)).toBe(true);
       await pane.getByRole('button', { name: 'Reports', exact: true }).click();
       await expect(reports).toBeVisible();
-      await page.locator('#op-pm-entry').focus();
-      await expect(page.locator('#op-pm-entry')).toBeFocused();
+      await page.locator('.app-head [data-destination=agents]').focus();
+      await expect(page.locator('.app-head [data-destination=agents]')).toBeFocused();
 
       // Controlled inbound frames exercise the real checkout receive/model/view
       // deadline with rAF withheld, not real PTY throughput or OS background paint.
@@ -653,8 +653,8 @@ test.describe('PM reports', () => {
           await nativePage.goto(page.url());
           await expect.poll(() => nativePage.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
           await expect.poll(() => nativePage.evaluate(() => document.querySelectorAll('.pm-chat').length)).toBe(1);
-          await expect.poll(() => nativePage.evaluate(() => document.querySelector('#op-pm-entry')?.getAttribute('data-pm-state'))).toBe('stopped');
-          await nativePage.evaluate(() => (document.querySelector('#op-pm-entry') as HTMLElement).click());
+          await expect.poll(() => nativePage.evaluate(() => document.querySelector('#app-foot-pm')?.getAttribute('data-pm-state'))).toBe('stopped');
+          await nativePage.evaluate(() => (document.querySelector('.app-head [data-destination=agents]') as HTMLElement).click());
           await expect.poll(() => nativePage.evaluate(id => (window as any).__gwtPlaywrightMessages
             .some((entry: any) => entry.payload.kind === 'pm_reports' && entry.payload.id === id), id)).toBe(true);
           await expect.poll(() => nativePage.evaluate(() => document.querySelector('.pm-chat')?.textContent
@@ -852,8 +852,8 @@ test.describe('PM reports', () => {
         const phase = snapshot ? 'snapshot' : 'delta';
         const marker = `${phase} report ${info.project.name} ${randomUUID()}`;
         const fixture = JSON.parse(readFileSync(`${HOME}/issue-5023-isolated.json`, 'utf8'));
-        await page.locator('#op-pm-entry').focus();
-        await expect(page.locator('#op-pm-entry')).toBeFocused();
+        await page.locator('.app-head [data-destination=agents]').focus();
+        await expect(page.locator('.app-head [data-destination=agents]')).toBeFocused();
         await page.evaluate(({ id, marker, snapshot }) => {
           const pane = document.querySelector(`.workspace-window[data-id="${id}"]`)!;
           const report = pane.querySelector<HTMLElement>('.pm-chat')!;
@@ -2730,7 +2730,7 @@ test('Issue #3431 Home Tasks completes a saved request with evidence', async ({ 
     const startProject = page.locator('[data-settings-launch-action="project-autonomy"] [data-project-autonomy-action="start"]');
     await expect(startProject).toBeVisible();
     await startProject.click();
-    await expect(page.locator('#op-pm-entry')).toHaveAttribute('data-pm-state', 'stopped', { timeout: 30000 });
+    await expect(page.locator('#app-foot-pm')).toHaveAttribute('data-pm-state', 'stopped', { timeout: 30000 });
     await page.goto(target.url);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     const composer = page.getByRole('textbox', { name: 'Message to the Project Manager' });

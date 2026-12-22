@@ -83,13 +83,8 @@ test("Issue #8708 separates project navigation from application tools", () => {
   const tools = document.getElementById("app-tools");
   assert.deepEqual(Array.from(tools.querySelectorAll("button"), item =>
     item.dataset.surface || item.dataset.cmd || item.id),
-    ["pm", "op-pm-settings-button", "settings", "open-logs", "open-profile"]);
-  const pm = document.getElementById("op-pm-entry");
-  assert.equal(pm.dataset.surface, "pm");
-  assert.equal(pm.getAttribute("aria-pressed"), "false");
-  assert.ok(pm.querySelector("svg"), "the PM carries an SVG icon");
-  assert.equal(pm.querySelector(".op-rail__surface-label")?.textContent.trim(), "PM");
-  assert.equal(pm.classList.contains("op-rail__surface"), false, "the PM is not one of the surfaces");
+    ["settings", "open-logs", "open-profile"]);
+  assert.equal(document.querySelector('#op-pm-entry, #op-pm-settings-button, [data-surface="pm"]'), null);
   const items = Array.from(surfacesGroup.querySelectorAll("[data-surface]"));
   assert.deepEqual(
     items.map((item) => item.dataset.surface),
@@ -97,7 +92,7 @@ test("Issue #8708 separates project navigation from application tools", () => {
   );
   assert.deepEqual(
     items.map((item) => item.querySelector(".op-rail__surface-label")?.textContent.trim()),
-    ["Themes", "Issues", "Agents", "Board"],
+    ["Themes", "Issues", "Agent history", "Board"],
   );
   for (const item of items) {
     assert.equal(item.tagName, "BUTTON");
@@ -125,7 +120,7 @@ test("applySurfaceSelection presses exactly the selected surface", async () => {
   applySurfaceSelection(document, "agents");
   assert.deepEqual(pressed(), ["agents"]);
   applySurfaceSelection(document, "pm");
-  assert.deepEqual(pressed(), ["pm"]);
+  assert.deepEqual(pressed(), []);
   applySurfaceSelection(document, null);
   assert.deepEqual(pressed(), []);
 });
@@ -140,9 +135,6 @@ test("installSurfaceRail asks the host to open the clicked surface", async () =>
       .querySelector(`[data-surface="${surface}"]`)
       .dispatchEvent(new window.Event("click", { bubbles: true }));
   }
-  assert.deepEqual(opened, ["settings", "agents", "board", "issues"]);
-  // The PM keeps its own launcher wiring; the surface router never sees it.
-  document.getElementById("op-pm-entry").dispatchEvent(new window.Event("click", { bubbles: true }));
   assert.deepEqual(opened, ["settings", "agents", "board", "issues"]);
 });
 

@@ -228,14 +228,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
       const railExplanations = bindControlExplanations({ document, root: rail, id: "rail-control-explanation", placement: "right", passThrough: true });
 
-      // The application shortcut leads to the agent ledger for PM operations.
-      for (const id of ["op-pm-entry"]) {
-        document.getElementById(id)?.addEventListener("click", (event) => {
-          event.preventDefault();
-          openAgents("ledger");
-        });
-      }
-
       // SPEC-3064 Phase 3 (E5): the other wizard chrome element refs
       // (dialog/title/meta/summary/body/error/back/cancel/submit) moved to
       // /launch-wizard-surface.js; app.js keeps wizardModal for the modal
@@ -2664,23 +2656,16 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           }
         }
 
-        const railEntry = document.getElementById("op-pm-entry");
-        if (railEntry) {
-          // FR-021: absent (never started / closed) vs stopped (pane present
-          // but not running) vs running. Issue #8511: whether the PM runs comes
-          // from pm_status, the same source as the Agents PM state.
+        const footer = document.getElementById("app-foot-pm");
+        if (footer) {
           const pmState = pmStatus ? projectManagerState(pmStatus, monitor, execution) : null;
-          const footer = document.getElementById("app-foot-pm");
-          if (footer) footer.title = [pmState?.text, pmState?.patrol].filter(Boolean).join(" · ");
           const running = pmState ? pmState.kind === "running"
             : pmWindow && pmWindow.status !== "stopped" && pmWindow.status !== "error";
           const state = running ? "running" : pmWindow ? "stopped" : "absent";
-          railEntry.dataset.pmState = state;
-          railEntry.dataset.pmPaused = String(paused);
-          const status = state === "running" ? "" : pmState?.kind === "blocked" ? " (cannot start)"
-            : ` (${state === "stopped" ? "stopped" : "not running"})`;
-          railEntry.title = `Project Manager${status} · Open Agents`;
-          if (paused) railEntry.title += ". Autonomous loop paused";
+          footer.dataset.pmState = state;
+          footer.dataset.pmPaused = String(paused);
+          footer.title = [pmState?.text || `Project Manager (${state})`, pmState?.patrol,
+            paused && "Autonomous loop paused"].filter(Boolean).join(" · ");
         }
       });
 
@@ -4345,7 +4330,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           const project = (appState?.tabs || []).find(tab => tab.project_key === routeProjectKey);
           return project?.name || project?.title || project?.project_root?.split(/[\\/]/).pop() || "";
         },
-        onOpenAgents: memberId => { openSurface("agents"); agentsSurface?.openPmSettings(memberId); },
+        onOpenAgents: memberId => { openAgents("ledger"); agentsSurface?.openPmSettings(memberId); },
         onRender: () => agentsSurface?.syncPreview(),
         onOpenMember: memberId => { openSurface("agents"); agentsSurface.selectMember(memberId); },
         onNavigateProject: projectKey => window.location.assign(projectUrlPath(projectKey)),
@@ -6111,7 +6096,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           agentsSurface.selectMember(memberId);
         },
         onSelectPm: (target) => {
-          openAgents("project");
+          openAgents("ledger");
           agentsSurface.selectPm(target);
         },
         onSelectReview: (target) => {

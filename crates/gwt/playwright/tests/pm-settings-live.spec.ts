@@ -106,7 +106,7 @@ test.describe("Project Manager Settings", () => {
       const sharedStatus = page.locator(
         '#pm-settings-shared-test-mount [data-role="pm-autonomy-status"]',
       );
-      const launcher = page.locator("#op-pm-entry");
+      const footerPm = page.locator("#app-foot-pm");
 
       await expect(agents).toBeVisible();
       await expect(
@@ -117,7 +117,7 @@ test.describe("Project Manager Settings", () => {
       await expect(sharedMount).toHaveValue("60");
       const originalInterval = await interval.inputValue();
       await expect(panel.locator('[data-role="pm-pause-toggle"]')).toHaveCount(0);
-      const originalPmState = await launcher.getAttribute("data-pm-state");
+      const originalPmState = await footerPm.getAttribute("data-pm-state");
       const originalPmCount = await page.locator('.workspace-window[data-pm="true"]').count();
       const originalMonitorEnabled = await monitorEnabled(page);
       const originalPatrol = originalMonitorEnabled ? "Autonomous loop active" : "Issues monitoring stopped";
@@ -221,8 +221,8 @@ test.describe("Project Manager Settings", () => {
         await sendLiveGwtEvent(page, { kind: "set_project_autonomy", running: false });
         await waitForPmPaused(page, pauseCursor, true);
         await expectPatrol("Autonomous loop stopped with the project", true);
-        await expect(launcher).toHaveAttribute("data-pm-paused", "true");
-        await expect(launcher).toHaveAttribute("data-pm-state", originalPmState!);
+        await expect(footerPm).toHaveAttribute("data-pm-paused", "true");
+        await expect(footerPm).toHaveAttribute("data-pm-state", originalPmState!);
         await expect(page.locator('.workspace-window[data-pm="true"]')).toHaveCount(originalPmCount);
         expect(await monitorEnabled(page)).toBe(false);
 
@@ -233,7 +233,7 @@ test.describe("Project Manager Settings", () => {
         const reloadedInterval = pmInterval(page);
         await expect(reloadedInterval).toHaveValue("10");
         await expectPatrol("Autonomous loop stopped with the project");
-        await expect(launcher).toHaveAttribute("data-pm-paused", "true");
+        await expect(footerPm).toHaveAttribute("data-pm-paused", "true");
 
         const expectedTheme = testInfo.project.name.endsWith("light")
           ? "light"
@@ -264,8 +264,8 @@ test.describe("Project Manager Settings", () => {
           await waitForPmPaused(page, resumeCursor, false);
         }
         await expectPatrol(originalPatrol);
-        await expect(launcher).toHaveAttribute("data-pm-paused", "false");
-        await expect(launcher).toHaveAttribute("data-pm-state", originalPmState!);
+        await expect(footerPm).toHaveAttribute("data-pm-paused", "false");
+        await expect(footerPm).toHaveAttribute("data-pm-state", originalPmState!);
         await expect(page.locator('.workspace-window[data-pm="true"]')).toHaveCount(originalPmCount);
         expect(await monitorEnabled(page)).toBe(originalMonitorEnabled);
 
@@ -345,10 +345,7 @@ async function injectPmStatus(page: any, detail: unknown): Promise<void> {
 }
 
 async function openProjectManagerSettings(page: any): Promise<void> {
-  const launcher = page.locator(".pm-launcher-shell");
-  await expect(launcher).toBeVisible({ timeout: 10_000 });
-  await launcher.hover();
-  await page.locator("#op-pm-settings-button").click();
+  await page.locator(".app-head [data-destination=agents]").click();
   await expect(
     page.locator('.agents-surface:not(.agents-surface--preview)'),
   ).toBeVisible({ timeout: 10_000 });

@@ -57,7 +57,7 @@ test.describe("Issues Agent Settings sets", () => {
           sequence > cursor && payload.kind === "agent_roster" && payload.roster.revision > revision)?.payload.roster,
       { cursor, revision }).then(handle => handle.jsonValue());
       const rosterCursor = await sequence();
-      await page.locator('.op-rail [data-surface="agents"]').click();
+      await page.locator('.app-head [data-destination=agents]').click();
       await sendLiveGwtEvent(page, { kind: "agent_roster", action: { kind: "read" }, expected_revision: null });
       let roster = await freshRoster(rosterCursor);
       const registeredIds = new Set(roster.members.map((member: any) => member.agent_member_id));

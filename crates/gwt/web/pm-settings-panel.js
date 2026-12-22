@@ -441,13 +441,6 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       if (!entryDocument || boundDocuments.has(entryDocument)) return this;
       boundDocuments.add(entryDocument);
 
-      entryDocument
-        .getElementById("op-pm-settings-button")
-        ?.addEventListener("click", (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          openSettings(entryDocument);
-        });
       entryDocument.addEventListener("op:command", (event) => {
         if (event.detail?.id !== "pm-settings") return;
         openSettings(entryDocument);

@@ -47,8 +47,8 @@ test('compact PM Reports shares one scroll at 600, 1280 and 400 pixels', async (
       await sendLiveGwtEvent(page, { kind: 'frontend_ready' });
       return page.locator('.workspace-window .pm-chat').count();
     }, { timeout: 30_000 }).toBe(1);
-    await expect(page.locator('#op-pm-entry')).toHaveAttribute('data-pm-state', 'stopped');
-    await page.locator('#op-pm-entry').click();
+    await expect(page.locator('#app-foot-pm')).toHaveAttribute('data-pm-state', 'stopped');
+    await page.locator('.app-head [data-destination=agents]').click();
     const pane = page.locator('.workspace-window').filter({ has: page.locator('.pm-chat') });
     await pane.getByRole('button', { name: 'Reports', exact: true }).click();
     const card = pane.getByRole('region', { name: 'PM status', exact: true });

@@ -1,9 +1,7 @@
 /* SPEC-3431 FR-026 / FR-132 — shared Project Manager settings editor.
  *
- * The PM is the one agent the user never launches through the wizard, so the
- * canonical editor lives in Settings and may be mounted in more than one
- * Settings window. The rail gear only routes to that tab; it does not own a
- * second editor or state path.
+ * Agent roster hosts PM operations. The settings command and existing
+ * settings views share one controller.
  *
  * These are DOM-level contract assertions over the real index.html +
  * components.css plus wiring assertions over app.js / operator-shell.js — a
@@ -219,39 +217,18 @@ test("AC-6: PM Settings explains existing controls on focus and hover without ac
   assert.deepEqual(confirmed, []);
 });
 
-test("FR-132: rail gear remains separate from the PM launcher without a standalone overlay", () => {
+test("#8519: no standalone PM gear or overlay remains", () => {
   const { document } = parseHTML(html);
-  const gear = document.getElementById("op-pm-settings-button");
-  assert.ok(gear, "設定を開く歯車が必要");
-  // 歯車が PM ボタンの子だと、歯車クリックが PM の click に必ず bubble して
-  // 設定を開くたびに PM が起動してしまう。構造で排除する。
-  assert.equal(
-    document.getElementById("op-pm-entry").contains(gear),
-    false,
-    "歯車は PM ボタンの内側に置かない",
-  );
-  assert.equal(gear.classList.contains("op-rail__item"), false);
-  assert.equal(
-    document.getElementById("pm-settings-panel"),
-    null,
-    "standalone PM overlay must be removed",
-  );
-  assert.equal(gear.getAttribute("aria-controls"), null);
-
-  assert.match(
-    appJs,
-    /document\.getElementById\("op-pm-entry"\)/,
-    "PM ランチャーの click 配線は維持する",
-  );
+  assert.equal(document.querySelector("#op-pm-settings-button, #pm-settings-panel"), null);
+  assert.doesNotMatch(componentsCss, /\.pm-launcher-gear/);
   assert.match(appJs, /openAgents\("ledger"\)/);
 });
 
-test("FR-132: gear and command route to Agents without mutation", () => {
+test("FR-132: command route to Agents without mutation", () => {
   const { document, panel, sent, openedAgents } = fixture({ mounts: 0 });
   panel.bindEntryPoints({ document });
-  required(document, "#op-pm-settings-button").click();
   document.dispatchEvent(new document.defaultView.CustomEvent("op:command", { detail: { id: "pm-settings" } }));
-  assert.deepEqual(openedAgents, [true, true]);
+  assert.deepEqual(openedAgents, [true]);
   assert.deepEqual(sent, []);
 });
 
@@ -715,20 +692,6 @@ test("FR-121: Pending チップは agent/model が同じでも effort 差分を�
 
   const chip = document.querySelector('[data-role="pm-pending-chip"]');
   assert.equal(chip.hidden, false, "effort だけの変更も再起動待ちになる");
-});
-
-test("FR-026: PM 設定の CSS は Operator トークンのみを使う", () => {
-  const start = componentsCss.indexOf(".pm-launcher-shell");
-  assert.ok(start >= 0, "PM 設定の CSS が存在すること");
-  const block = componentsCss.slice(start);
-  assert.doesNotMatch(
-    block,
-    /#[0-9a-fA-F]{3,8}\b|\brgba?\(/,
-    "PM 設定の CSS は Operator トークンのみを使う",
-  );
-  // 歯車は常時表示すると rail のノイズになるので hover/focus で現れる。
-  assert.match(block, /\.pm-launcher-shell:hover \.pm-launcher-gear/);
-  assert.match(block, /\.pm-launcher-shell:focus-within \.pm-launcher-gear/);
 });
 
 test("FR-132: app owns one controller and applies pm_status to it", () => {
