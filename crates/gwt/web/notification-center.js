@@ -31,21 +31,10 @@ const HISTORY_LEVELS = ["info", "success", "warn", "error", "done", "neutral"];
 
 // Issue #7732 (SPEC #7007 item 211, US-5) — every notice is one of three
 // categories. A decision waits for the user, a completion report says that
-// work finished, and everything else is information.
+// work finished, and everything else is information. Issue #8522: the source
+// decides the category and names it with `category`; the center shows that
+// value and never infers one. A notice without a category is information.
 const NOTIFICATION_CATEGORIES = Object.freeze(["decision", "report", "info"]);
-
-/**
- * The one place a notice's category is decided, for every `record*` call. A
- * source that knows its category names it with `category`; the others are
- * read from what they already carry: a `needs_human` transition or an agent waiting for input is
- * a decision, a `done` notice is a completion report.
- */
-function notificationCategory(notice) {
-  if (NOTIFICATION_CATEGORIES.includes(notice?.category)) return notice.category;
-  if (notice?.transition === "needs_human" || notice?.kind === "needs_human"
-    || (notice?.kind === "attention" && notice.level === "warn")) return "decision";
-  return notice?.level === "done" ? "report" : "info";
-}
 const CATEGORY_LABEL = {
   decision: "Decision",
   report: "Completion report",
@@ -60,8 +49,8 @@ function countByCategory(rows) {
 
 /** Session history data, independent of the drawer or its DOM lifetime. */
 export function createNotificationHistory({ maxRetained = DEFAULT_MAX_RETAINED, now = () => new Date() } = {}) {
-  const store = createUiStateStore({ rows: [], dropped: 0, open: false, unreadCount: 0, unreadHasError: false,
-    categoryCounts: countByCategory([]) });
+  const store = createUiStateStore({ rows: [], dropped: 0, open: false, unreadCount: 0, unreadDecisions: 0,
+    unreadHasError: false, categoryCounts: countByCategory([]) });
   // Commands stay outside snapshots; retained row IDs own their callbacks.
   const activations = new Map();
   let nextId = 0;
@@ -73,6 +62,7 @@ export function createNotificationHistory({ maxRetained = DEFAULT_MAX_RETAINED, 
     for (const id of activations.keys()) if (!retained.has(id)) activations.delete(id);
     store.update(() => ({ ...next, rows, dropped: next.dropped + dropped,
       unreadCount: rows.filter(row => row.unread).length,
+      unreadDecisions: rows.filter(row => row.unread && row.category === "decision").length,
       categoryCounts: countByCategory(rows),
       unreadHasError: rows.some(row => row.unread && row.level === "error") }));
   }
@@ -106,7 +96,7 @@ export function createNotificationHistory({ maxRetained = DEFAULT_MAX_RETAINED, 
     }] : previous.occurrences;
     const row = { id, surface, key, identity, projectRoot,
       kind: surface ? incrementOccurrence ? "error" : "surface-notice" : notice.kind == null ? "" : String(notice.kind),
-      level, category: notificationCategory({ ...notice, level }),
+      level, category: NOTIFICATION_CATEGORIES.includes(notice.category) ? notice.category : "info",
       title: previous && incrementOccurrence && notice.title == null ? previous.title : title,
       message: previous && incrementOccurrence && notice.message == null ? previous.message : message,
       issueNumber: surface ? null : notice.issueNumber || null,
@@ -187,6 +177,7 @@ export function createNotificationCenter({
   const unreadListeners = new Set();
   const openListeners = new Set();
   const unreadCount = () => history.read().unreadCount;
+  const unreadDecisions = () => history.read().unreadDecisions;
   const unreadHasError = () => history.read().unreadHasError;
 
   function notifyUnread() {
@@ -236,7 +227,7 @@ export function createNotificationCenter({
 
   /**
    * Record one notification into the history.
-   * `notice` = { kind, level, title?, message?, issueNumber?, identity?, onActivate? }.
+   * `notice` = { kind, level, category?, title?, message?, issueNumber?, identity?, onActivate? }.
    * Callers' `id` / `timeoutMs` are deliberately NOT forwarded as toast ids and
    * the history never auto-expires; `id` only separates content identities.
    */
@@ -327,6 +318,7 @@ export function createNotificationCenter({
     toggle,
     isOpen: () => history.read().open,
     unreadCount,
+    unreadDecisions,
     unreadHasError,
     clearAll,
     onUnreadChange,

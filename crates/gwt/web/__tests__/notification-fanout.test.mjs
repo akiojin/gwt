@@ -78,11 +78,11 @@ function caseBlock(source, kind) {
 }
 
 // Every notificationCenter.record({...}) call in a snippet, as raw text.
-function recordCalls(snippet) {
+function recordCalls(snippet, method = "record") {
   const calls = [];
   let from = 0;
   while (true) {
-    const at = snippet.indexOf("notificationCenter.record(", from);
+    const at = snippet.indexOf(`notificationCenter.${method}(`, from);
     if (at < 0) break;
     let depth = 0;
     for (let i = at; i < snippet.length; i += 1) {
@@ -100,6 +100,14 @@ function recordCalls(snippet) {
   return calls;
 }
 
+// Issue #8522: the center never infers a category, so a source that names none
+// would silently turn a decision into information.
+test("every notice app.js records names its category", () => {
+  const calls = ["record", "recordSurfaceNotice", "recordError"].flatMap(method => recordCalls(appSource, method));
+  assert.ok(calls.length >= 11, `expected every record path (got ${calls.length})`);
+  for (const call of calls) assert.match(call, /\bcategory\b/, `no category: ${call}`);
+});
+
 // --- T-015: issue_monitor_toast fan-out (FR-011 / FR-012, Sc 2) ---
 
 test("issue_monitor_toast records into the notification center with Issues title and issue suffix", () => {
@@ -113,6 +121,7 @@ test("issue_monitor_toast records into the notification center with Issues title
   const call = calls[0];
   assert.match(call, /kind:\s*"issue-monitor"/);
   assert.match(call, /level:\s*event\?\.level/);
+  assert.match(call, /category:\s*event\?\.notice_category/, "Issue #8522: the backend's category is used as is");
   assert.match(call, /title:\s*projectTitle\(monitorNotice\?\.title \|\| "Issues"\)/, "typed Issues transitions use state wording");
   assert.match(block, /notification_transition/);
   assert.match(block, /source: "monitor"/);
@@ -384,7 +393,7 @@ test("issue_monitor_toast is never coalesced by the receive dispatcher (history 
 test("app.js reports Issue-surface errors to the center and renders nothing in the surface (FR-017)", () => {
   const call = appSource.match(/createKnowledgeKanbanSurface\(\{[\s\S]*?\n {6}\}\);/)?.[0];
   assert.ok(call, "createKnowledgeKanbanSurface call found");
-  assert.match(call, /reportSurfaceError:\s*\(error\)\s*=>\s*notificationCenter\.recordError\(\{ \.\.\.error, projectRoot: activeProjectTab\(\)\?\.project_root \}\)/);
+  assert.match(call, /reportSurfaceError:\s*\(error\)\s*=>\s*notificationCenter\.recordError\(\{ category: "info", \.\.\.error, projectRoot: activeProjectTab\(\)\?\.project_root \}\)/);
   assert.match(call, /resolveSurfaceError:\s*\(key\)\s*=>\s*notificationCenter\.resolveError\(key, activeProjectTab\(\)\?\.project_root\)/);
   // User ruling 2026-09-04: errors are read in ONE place. The Issue surface
   // gets no indicator and therefore no jump-to-center seam.

@@ -969,8 +969,31 @@ body {
   background: var(--color-state-needs-input);
 }
 
-.app-head__count[data-has-error="true"] {
+/* Issue 8522: on the bell the number is decisions, "!" is unread errors, and a
+   small dot is any other unread notice. */
+#op-notifications-button .app-head__count {
+  background: var(--color-state-needs-input);
+}
+
+.app-head__error {
+  width: var(--space-4);
+  height: var(--space-4);
+  border-radius: var(--radius-sm);
   background: var(--color-state-blocked);
+  color: var(--color-canvas);
+  font-weight: 700;
+  line-height: var(--space-4);
+  text-align: center;
+}
+
+#op-notifications-button:not([data-unread="0"]) .app-head__label:has(+ .app-head__count[hidden] + .app-head__error[hidden])::after {
+  content: "";
+  display: inline-block;
+  width: var(--space-2);
+  height: var(--space-2);
+  margin-left: var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--color-state-active);
 }
 
 .app-head-popover {

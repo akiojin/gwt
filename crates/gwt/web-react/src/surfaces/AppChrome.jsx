@@ -37,7 +37,10 @@ function Entry({ entry, menuOpen, onActivate }) {
       ) : null}
       <span className="app-head__label">{entry.label}</span>
       {entry.count === undefined ? null : (
-        <span className="app-head__count" hidden={!entry.count} data-has-error={String(Boolean(entry.hasError))}>{entry.count}</span>
+        <span className="app-head__count" hidden={!entry.count}>{entry.count}</span>
+      )}
+      {entry.hasError === undefined ? null : (
+        <span className="app-head__error" hidden={!entry.hasError} aria-hidden="true">!</span>
       )}
     </button>
   );

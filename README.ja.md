@@ -328,7 +328,7 @@ GitHub、Recent projects、開いているプロジェクトの一覧を表示�
 | ヘッダーの入口 | 開く先 |
 | --- | --- |
 | **PM** | Home（Project Manager との会話）の判断待ち。PM の名前とアバター、判断待ちの件数を表示します。 |
-| **Notifications** | 通知のドロワー。未読バッジ付きです。プロジェクトのページで使えます。 |
+| **Notifications** | 通知のドロワー。数字は未読の「判断」の件数、`!` は未読のエラー、点はそれ以外の未読を表します。プロジェクトのページで使えます。 |
 | **Projects** | プロジェクト一覧（`/?view=projects`）。 |
 | **Agents** | エージェント台帳（**Agents**：**Team** / **Past**）。Home では最初に開いているプロジェクトで開き、開いているプロジェクトが無ければ **Projects** を表示します。 |
 | **Environments** | **Execution environments**（エージェントが動く実行環境）。**Manage** の下に **Accounts** と **Tool management** があります。 |

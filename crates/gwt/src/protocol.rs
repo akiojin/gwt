@@ -88,6 +88,7 @@ use crate::{
         AgentKanbanLane, PersistedWindowState, ProjectKind, WindowProcessStatus, WindowSurfaceOwner,
     },
     preset::WindowPreset,
+    project_notifications::NotificationCategory,
 };
 
 #[derive(Deserialize)]
@@ -3294,17 +3295,16 @@ pub enum BackendEvent {
         issue_number: u64,
         message: String,
     },
+    /// Serialized with the `notice_category`, so no producer can omit it.
+    #[serde(serialize_with = "serialize_issue_monitor_toast")]
     IssueMonitorToast {
-        #[serde(skip_serializing_if = "Option::is_none")]
         notification_transition_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         notification_transition: Option<MonitorNotificationTransition>,
         level: String,
         message: String,
         issue_number: Option<u64>,
         /// Issue #3922: true only for host-wide notices that reach every page;
         /// project pages label every other toast with their own project name.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         host_notice: bool,
     },
     AttachmentProgress {
@@ -3918,6 +3918,41 @@ pub enum BackendEvent {
         id: String,
         message: String,
     },
+}
+
+/// Issue #8522: the wire form of `BackendEvent::IssueMonitorToast`.
+fn serialize_issue_monitor_toast<S: serde::Serializer>(
+    notification_transition_id: &Option<String>,
+    notification_transition: &Option<MonitorNotificationTransition>,
+    level: &str,
+    message: &str,
+    issue_number: &Option<u64>,
+    host_notice: &bool,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Wire<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notification_transition_id: &'a Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notification_transition: &'a Option<MonitorNotificationTransition>,
+        notice_category: NotificationCategory,
+        level: &'a str,
+        message: &'a str,
+        issue_number: &'a Option<u64>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        host_notice: bool,
+    }
+    Wire {
+        notification_transition_id,
+        notification_transition,
+        notice_category: NotificationCategory::for_monitor_notice(level, *notification_transition),
+        level,
+        message,
+        issue_number,
+        host_notice: *host_notice,
+    }
+    .serialize(serializer)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

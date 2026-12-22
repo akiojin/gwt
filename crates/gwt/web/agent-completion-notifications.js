@@ -132,6 +132,14 @@ export function monitorDiagnostic({ message, kind, stage, issue_number } = {}) {
     details: raw, stalled };
 }
 
+// Issue #8522: the server names a desktop intent's category in `notice_category`.
+// `category` is the older transition field and keeps its four values, so a
+// server that sends only that one still maps to the same three categories.
+function intentNoticeCategory(notice) {
+  if (notice.notice_category) return notice.notice_category;
+  return { needs_human: "decision", stopped: "report" }[notice.category] || "info";
+}
+
 // The server owns runtime timing, attention suppression, and recipient election.
 // This desktop-only sink never derives notifications from runtime snapshots.
 export function createAgentCompletionNotifier({
@@ -149,9 +157,10 @@ export function createAgentCompletionNotifier({
       || seenTransitions.has(notice.transition_id)) return null;
     seenTransitions.add(notice.transition_id);
     if (getDesktopNotificationPermission() !== "granted") return null;
+    const categorized = { ...notice, notice_category: intentNoticeCategory(notice) };
     try {
-      showDesktopNotification(notice);
-      return notice;
+      showDesktopNotification(categorized);
+      return categorized;
     } catch {
       // A browser can expose granted permission while its OS API is unavailable.
       windowRef?.console?.warn?.("gwt: desktop notification delivery failed");

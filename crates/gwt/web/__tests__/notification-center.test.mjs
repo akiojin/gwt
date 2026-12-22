@@ -739,11 +739,11 @@ function categoryCounts(document) {
 
 test("every notice has one of three categories, shown on its row", () => {
   const { document, center } = setup();
-  center.record({ kind: "issue-monitor", transition: "needs_human", level: "warn", title: "Needs human", issueNumber: 12 });
-  center.record({ kind: "attention", level: "done", title: "Agent finished" });
+  center.record({ kind: "issue-monitor", category: "decision", level: "warn", title: "Needs human", issueNumber: 12 });
+  center.record({ kind: "attention", category: "report", level: "done", title: "Agent finished" });
   center.record({ kind: "board-mention", title: "Mentioned on the Board" });
   center.recordError({ key: "surface:board", title: "Board failed to load" });
-  center.record({ kind: "attention", level: "warn", title: "Agent is waiting for input" });
+  center.record({ kind: "attention", category: "decision", level: "warn", title: "Agent is waiting for input" });
   center.record({ kind: "queue", category: "decision", title: "Named by its source" });
   center.record({ kind: "queue", category: "unknown", title: "Unrecognized category" });
 
@@ -755,6 +755,29 @@ test("every notice has one of three categories, shown on its row", () => {
   ]);
   assert.deepEqual(center.read().rows.map(row => row.category),
     ["info", "decision", "decision", "info", "info", "report", "decision"]);
+});
+
+// Issue #8522: the source decides the category; the center never infers one.
+test("a notice keeps its source's category whatever its level, kind or transition", () => {
+  const { center } = setup();
+  center.record({ kind: "attention", level: "warn", title: "No category" });
+  center.record({ kind: "issue-monitor", transition: "needs_human", level: "done", title: "No category either" });
+  center.record({ kind: "issue-monitor", category: "info", transition: "needs_human", level: "done", title: "Named info" });
+  center.recordError({ key: "decision-error", category: "decision", title: "Named decision" });
+  assert.deepEqual(center.read().rows.map(row => row.category), ["decision", "info", "info", "info"]);
+});
+
+test("unread decisions are counted apart from the other unread notices", () => {
+  const { center } = setup();
+  assert.equal(center.unreadDecisions(), 0);
+  center.record({ kind: "queue", category: "decision", title: "Decide", message: "one" });
+  center.record({ kind: "queue", category: "decision", title: "Decide", message: "two" });
+  center.record({ kind: "queue", category: "report", title: "Done" });
+  center.recordError({ key: "surface:board", title: "Board failed to load" });
+  assert.equal(center.unreadDecisions(), 2);
+  assert.equal(center.unreadCount(), 4);
+  center.open();
+  assert.equal(center.unreadDecisions(), 0);
 });
 
 test("the drawer counts the notices in each category, and a repeated notice counts once", () => {

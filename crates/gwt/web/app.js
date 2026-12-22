@@ -4004,9 +4004,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // SPEC #3206 FR-017: surface errors become notification-center error
         // rows (dedup by key, occurrence count, auto-read on resolve). Lazy:
         // the center is constructed after this factory.
-        reportSurfaceError: (error) => notificationCenter.recordError({ ...error, projectRoot: activeProjectTab()?.project_root }),
+        reportSurfaceError: (error) => notificationCenter.recordError({ category: "info", ...error, projectRoot: activeProjectTab()?.project_root }),
         resolveSurfaceError: (key) => notificationCenter.resolveError(key, activeProjectTab()?.project_root),
-        reportSurfaceNotice: (notice) => notificationCenter.recordSurfaceNotice({ ...notice, projectRoot: activeProjectTab()?.project_root }),
+        reportSurfaceNotice: (notice) => notificationCenter.recordSurfaceNotice({ category: "info", ...notice, projectRoot: activeProjectTab()?.project_root }),
         openSurfaceNotice: (key) => notificationCenter.open(key, activeProjectTab()?.project_root),
       });
       issueMonitorModel.subscribe(model => model.status, status =>
@@ -4063,7 +4063,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // stack and are recorded into the notification center history
         // (FR-011). Both bindings are created below; the arrow defers to them.
         pushAlertToast: (notice) => {
-          notificationCenter.record({ kind: "board-mention", ...notice });
+          notificationCenter.record({ kind: "board-mention", category: "info", ...notice });
           alertsToasts.push(notice);
         },
         sendWindowFocus: (id) => socketTransport.send({ kind: "focus_window", id }),
@@ -4133,6 +4133,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         const flavor = notice.flavor || "needs_input";
         const level = flavor === "error" ? "error" : flavor === "done" ? "done" : "warn";
         const timeoutMs = flavor === "error" ? 0 : flavor === "done" ? 8_000 : 14_000;
+        const category = flavor === "needs_input" ? "decision" : flavor === "done" ? "report" : "info";
         const alert = {
           id: notice.id,
           level,
@@ -4145,9 +4146,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // FR-011: recorded regardless of the toast; the history row keeps the
         // jump-to (Sc 7) and survives the window's toast being dismissed.
         if (flavor === "error") {
-          notificationCenter.recordSurfaceNotice({ key: notice.id, ...alert });
+          notificationCenter.recordSurfaceNotice({ key: notice.id, category, ...alert });
         } else {
-          notificationCenter.record({ kind: "attention", ...alert });
+          notificationCenter.record({ kind: "attention", category, ...alert });
         }
         alertsToasts.push(alert);
       }
@@ -4363,7 +4364,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       function recordUpdateFailureNotice(notice) {
         if (!notice || recordedUpdateResultKeys.has(notice.key)) return;
         recordedUpdateResultKeys.add(notice.key);
-        notificationCenter.recordError(notice);
+        notificationCenter.recordError({ category: "info", ...notice });
       }
       const updateApplyResultModel = createUiStateStore(null);
       updateApplyResultModel.subscribe(result => result, result => {
@@ -4375,12 +4376,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const updateApplyFailureModel = createUiStateStore(null);
       updateApplyFailureModel.subscribe(failure => failure, failure => {
         if (!failure) return;
-        notificationCenter.recordError(updateApplyFailureNotice(failure));
+        notificationCenter.recordError({ category: "info", ...updateApplyFailureNotice(failure) });
         applyUpdateApplyFailure(failure);
       });
       // Issue #7740: the bell is the shared header's Notifications entry.
       const syncNotificationBell = () => appChrome.setNotifications({
         count: notificationCenter.unreadCount(),
+        decisions: notificationCenter.unreadDecisions(),
         hasError: notificationCenter.unreadHasError(),
         open: notificationCenter.isOpen(),
       });
@@ -5203,7 +5205,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // typed presentation (impact + next action) is the headline; the
         // original travels as history details.
         const presentation = windowCommandErrorPresentation(event);
-        notificationCenter.recordError({ key: presentation.key, title: presentation.title, message: presentation.message, details: presentation.details });
+        notificationCenter.recordError({ key: presentation.key, category: "info", title: presentation.title, message: presentation.message, details: presentation.details });
         alertsToasts.push({ id: presentation.key, level: "error", title: presentation.title, message: presentation.message, timeoutMs: 8000 });
       });
 
@@ -5239,9 +5241,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             const transition = notificationForTransition({ source: "monitor", state: event.notification_transition, issueNumber: event.issue_number });
             const notice = { ...diagnostic, projectRoot, title: projectTitle(`${transition?.title || "Issues"}${event.issue_number ? ` #${event.issue_number}` : ""}`), level: "error", transition: event.notification_transition };
             if (diagnostic.stalled) notificationCenter.recordSurfaceNotice({
-              ...notice, occurrence: true, originalMessage: event.message,
+              ...notice, category: event.notice_category, occurrence: true, originalMessage: event.message,
             });
-            else notificationCenter.recordError(notice);
+            else notificationCenter.recordError({ ...notice, category: event.notice_category });
           }
           return;
         }
@@ -5253,6 +5255,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             projectRoot, occurrence: true,
             key: `issue-monitor:launch-requested:${event.issue_number}`,
             level: event.level,
+            category: event.notice_category,
             title: projectTitle(`Issues #${event.issue_number}`),
             message: event.message,
           });
@@ -5274,6 +5277,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           projectRoot,
           transition: event?.notification_transition,
           level: event?.level,
+          category: event?.notice_category,
           title: projectTitle(monitorNotice?.title || "Issues"),
           message: event?.message,
           issueNumber: event?.issue_number,

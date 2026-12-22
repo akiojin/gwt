@@ -25,7 +25,7 @@ const COPY = {
   },
   notifications: {
     // Issue #8516: these are error notifications, unlike the strip's agent errors.
-    unread: (count, hasError) => `Notifications (${count} unread${hasError ? ", includes error notifications" : ""})`,
+    unread: (count, decisions, hasError) => `Notifications (${count} unread${decisions ? `, ${decisions} decision${decisions === 1 ? "" : "s"}` : ""}${hasError ? ", includes error notifications" : ""})`,
   },
   destinations: {
     pm: { label: "PM", title: "Project Manager" },
@@ -102,15 +102,17 @@ function chromeView(state, handlers) {
       }
     } else if (destination.kind === "notifications") {
       const unread = countOf(state.unread);
+      const decisions = countOf(state.unreadDecisions);
       // The notification drawer and its tests address the entry by this id.
       view.elementId = "op-notifications-button";
       view.controls = "notification-center";
       view.expanded = Boolean(state.notificationsOpen);
       view.unread = String(unread);
       view.hasError = Boolean(state.unreadHasError);
-      view.count = unread > BADGE_MAX ? `${BADGE_MAX}+` : unread;
+      // Issue #8522 (item 211): the number is the decisions; errors have their own mark.
+      view.count = decisions > BADGE_MAX ? `${BADGE_MAX}+` : decisions;
       if (!view.reason && unread) {
-        view.title = COPY.notifications.unread(unread, view.hasError);
+        view.title = COPY.notifications.unread(unread, decisions, view.hasError);
         view.ariaLabel = view.title;
       }
     } else if (destination.kind === "menu") {
@@ -147,7 +149,7 @@ export function projectPm(roster, pmWindow) {
 export function createAppChrome({ document, handlers = {} }) {
   let state = {
     connection: "unavailable",
-    pmName: "", pmAvatar: null, decisions: null, unread: 0, unreadHasError: false, notificationsOpen: false, surface: null, version: "",
+    pmName: "", pmAvatar: null, decisions: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, surface: null, version: "",
   };
   const model = createUiStateStore(chromeView(state, handlers));
   const set = patch => {
@@ -169,8 +171,8 @@ export function createAppChrome({ document, handlers = {} }) {
       footer: mount("app-footer", createDetachedIslandContainer(document)),
     }),
     setPm: ({ name = "", decisions = null, avatar = null } = {}) => set({ pmName: name, decisions, pmAvatar: avatar }),
-    setNotifications: ({ count = 0, hasError = false, open = false } = {}) =>
-      set({ unread: count, unreadHasError: hasError, notificationsOpen: open }),
+    setNotifications: ({ count = 0, decisions = 0, hasError = false, open = false } = {}) =>
+      set({ unread: count, unreadDecisions: decisions, unreadHasError: hasError, notificationsOpen: open }),
     setActiveSurface: surface => set({ surface }),
     setConnection: connection => set({ connection }),
     setVersion: version => set({ version: version || "" }),
