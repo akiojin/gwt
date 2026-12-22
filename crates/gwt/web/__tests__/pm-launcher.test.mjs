@@ -185,7 +185,7 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
     return {
       update: updatePmLauncher,
       setPaused: paused => pmLauncherModel.update(state => ({ ...state, paused })),
-      setStatus: pmStatus => pmLauncherModel.update(state => ({ ...state, pmStatus })),
+      setStatus: pmStatus => pmLauncherModel.update(state => ({ ...state, projectStatus: projectManagerState(pmStatus) })),
     };
   `)(document, createUiStateStore, () => true, projectManagerState);
   const entry = document.getElementById("app-foot-pm");
@@ -211,7 +211,7 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   assert.match(entry.title, /cannot start/);
   setStatus({ project_key: "p", available: true, paused: false, auto_start: true, loop_interval_secs: 60, is_running: true });
   assert.equal(entry.dataset.pmState, "running");
-  assert.match(appJs, /case "pm_status":[\s\S]{0,420}pmLauncherModel\.update\(state => \(\{ \.\.\.state, paused: Boolean\(event\.paused\), pmStatus: event \}\)\)/);
+  assert.match(appJs, /pmSettingsPanel\.subscribeProjectStatus[\s\S]{0,200}pmLauncherModel\.update/);
 });
 
 test("The header opens Agent roster, which frames the exact PM terminal", () => {

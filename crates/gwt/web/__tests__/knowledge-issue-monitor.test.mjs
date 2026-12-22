@@ -148,6 +148,16 @@ test("Issue #3165: missing saved settings explain why Start has not launched an 
   assert.equal(guidance.hidden, true, "do not claim stopped while monitoring is enabled");
 });
 
+test("#8521: the shared Monitor snapshot releases an omitted drain even with active agents", async t => {
+  const { surface } = await makeFixture();
+  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
+  const status = { enabled: false, active_count: 1 };
+  surface.applyIssueMonitorStatus({ ...status, drain: { deadline_ms: 100 } });
+  assert.equal(surface.issueMonitorModel.read().status.drain.deadline_ms, 100);
+  surface.applyIssueMonitorStatus(status);
+  assert.equal(surface.issueMonitorModel.read().status.drain, null);
+});
+
 test("Issue #5287: inbox-first startup renders every column despite GUI error and enriches late cache rows", async (t) => {
   const { body, surface, load } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
@@ -377,6 +387,7 @@ test("Monitor Queue and slots read one immutable model projection in both views"
   const source = readFileSync(resolve(here, "../operator-shell.js"), "utf8")
     .replace('from "/theme-manager.js"', `from "${new URL("../theme-manager.js", import.meta.url).href}"`)
     .replace('from "/hotkey.js"', `from "${new URL("../hotkey.js", import.meta.url).href}"`)
+    .replace('from "/project-page-metadata.js"', `from "${new URL("../project-page-metadata.js", import.meta.url).href}"`)
     .replace('from "/theme-toggle.js"', `from "${new URL("../theme-toggle.js", import.meta.url).href}"`);
   const { subscribeIssueMonitorStatus } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
   const strip = document.createElement("div");
@@ -419,6 +430,7 @@ test("awaiting attention derives one union count that the strip and Issues pill 
   const source = readFileSync(resolve(here, "../operator-shell.js"), "utf8")
     .replace('from "/theme-manager.js"', `from "${new URL("../theme-manager.js", import.meta.url).href}"`)
     .replace('from "/hotkey.js"', `from "${new URL("../hotkey.js", import.meta.url).href}"`)
+    .replace('from "/project-page-metadata.js"', `from "${new URL("../project-page-metadata.js", import.meta.url).href}"`)
     .replace('from "/theme-toggle.js"', `from "${new URL("../theme-toggle.js", import.meta.url).href}"`);
   const { subscribeIssueMonitorStatus } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
   const strip = document.createElement("div");
@@ -467,6 +479,7 @@ test("awaiting attention adds each PM window's unanswered decisions once", async
   const source = readFileSync(resolve(here, "../operator-shell.js"), "utf8")
     .replace('from "/theme-manager.js"', `from "${new URL("../theme-manager.js", import.meta.url).href}"`)
     .replace('from "/hotkey.js"', `from "${new URL("../hotkey.js", import.meta.url).href}"`)
+    .replace('from "/project-page-metadata.js"', `from "${new URL("../project-page-metadata.js", import.meta.url).href}"`)
     .replace('from "/theme-toggle.js"', `from "${new URL("../theme-toggle.js", import.meta.url).href}"`);
   const { subscribeIssueMonitorStatus } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
   const strip = document.createElement("div");
@@ -506,6 +519,7 @@ test("awaiting attention counts an Issue with an unresolved review once", async 
   const source = readFileSync(resolve(here, "../operator-shell.js"), "utf8")
     .replace('from "/theme-manager.js"', `from "${new URL("../theme-manager.js", import.meta.url).href}"`)
     .replace('from "/hotkey.js"', `from "${new URL("../hotkey.js", import.meta.url).href}"`)
+    .replace('from "/project-page-metadata.js"', `from "${new URL("../project-page-metadata.js", import.meta.url).href}"`)
     .replace('from "/theme-toggle.js"', `from "${new URL("../theme-toggle.js", import.meta.url).href}"`);
   const { subscribeIssueMonitorStatus } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
   const strip = document.createElement("div");
@@ -961,6 +975,7 @@ test("Issue #3620: the Operator strip preserves a zero effective worker cap", as
   const source = readFileSync(resolve(here, "../operator-shell.js"), "utf8")
     .replace('from "/theme-manager.js"', `from "${new URL("../theme-manager.js", import.meta.url).href}"`)
     .replace('from "/hotkey.js"', `from "${new URL("../hotkey.js", import.meta.url).href}"`)
+    .replace('from "/project-page-metadata.js"', `from "${new URL("../project-page-metadata.js", import.meta.url).href}"`)
     .replace('from "/theme-toggle.js"', `from "${new URL("../theme-toggle.js", import.meta.url).href}"`);
   const { renderIssueMonitorStatus } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
   const { document } = parseHTML('<div id="op-strip-issue-monitor"><span id="op-strip-issue-monitor-value"></span></div>');

@@ -1693,6 +1693,8 @@ export function createKnowledgeKanbanSurface({
             tier_config_token: nextStatus?.tier_config_token ?? null,
             // Issue #3628: omitted (skip_serializing_if) once the fleet recovers.
             agent_blackout: nextStatus?.agent_blackout ?? null,
+            // A completed project drain is omitted on the wire.
+            drain: nextStatus?.drain ?? null,
             update_drain: nextStatus?.update_drain ?? null,
             autonomous_issues: Array.isArray(nextStatus?.autonomous_issues) ? nextStatus.autonomous_issues : [],
           };
