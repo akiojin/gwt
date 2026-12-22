@@ -1064,6 +1064,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn issue8115_disconnected_autonomous_project_skips_usage_ticks_and_refreshes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let mut monitor = gwt::IssueMonitorState::with_prefs(
+            Default::default(),
+            gwt::IssueMonitorPrefs {
+                enabled: true,
+                autonomous_mode: true,
+                ..Default::default()
+            },
+        );
+        monitor.terminal_queue_push(&[42], "owner", "2026-11-29T05:14:00Z");
+        gwt::save_issue_monitor_prefs(
+            &gwt::issue_monitor_prefs_path_for_repo_path(&root),
+            &monitor.prefs(),
+        )
+        .unwrap();
+        let clients = ClientHub::default();
+        let _queue = clients.register("gui".into());
+        clients.unregister("gui");
+        assert!(!clients.has_clients());
+
+        // The current-thread runtime starts no worker of its own. Even a poll
+        // that would publish nothing must not start the blocking collector.
+        let workers = Arc::new(AtomicUsize::new(0));
+        let started = workers.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .on_thread_start(move || {
+                started.fetch_add(1, Ordering::SeqCst);
+            })
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let refresh = Arc::new(Notify::new());
+            let poller = run(
+                clients,
+                refresh.clone(),
+                Arc::new(RwLock::new(vec![root])),
+                Arc::new(|_| panic!("usage published without a GUI")),
+            );
+            tokio::pin!(poller);
+            // Exercise the initial tick, another interval and a forced refresh.
+            tokio::select! {
+                biased;
+                _ = &mut poller => panic!("poller terminated"),
+                _ = async {
+                    tokio::time::sleep(Duration::from_secs(TICK_SECS + 1)).await;
+                    refresh.notify_one();
+                    tokio::task::yield_now().await;
+                } => {}
+            }
+        });
+        drop(runtime);
+        assert_eq!(workers.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn landed_local_day_respects_dst_and_unknown_timezone() {
         let at = UtcTimestamp::parse_rfc3339("2024-03-10T12:00:00Z").unwrap();
         let zone = jiff::tz::TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();

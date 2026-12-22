@@ -27681,6 +27681,16 @@ exit 1
             },
         };
         assert!(!permitted(&other));
+        other.payload = crate::IssueMonitorEffectPayload::SettleMergedIssue {
+            issue_number: 42,
+            pr_number: 43,
+            merge_sha: Some("abc".into()),
+            action: crate::MergedIssueSettlementAction::AwaitClose { unmet: Vec::new() },
+        };
+        assert!(!permitted(&other));
+        assert!(!crate::project_execution_policy::monitor_claim_permitted(
+            root, &other
+        ));
         let mut stale = claim.clone();
         if let crate::IssueMonitorEffectPayload::AcquireClaim { claim_id, .. } = &mut stale.payload
         {
@@ -27715,6 +27725,27 @@ exit 1
         assert!(submit && permitted(&attempt));
         assert_eq!(attempt.state, crate::IssueMonitorEffectState::Attempting);
         assert!(!permitted(&claim));
+
+        // A Stop after fencing must still prevent the first remote write.
+        gwt_core::project_execution_policy::choose(
+            root,
+            &gwt_core::project_execution_policy::ChoiceRequest {
+                operation_id: uuid::Uuid::new_v4().to_string(),
+                expected_revision: 0,
+                generation: 1,
+                choice: gwt_core::project_execution_policy::Choice::Stop,
+                consent_source_id: "human-stop".into(),
+                actor: "human".into(),
+                authorized_work_lineage: vec![],
+            },
+        )
+        .unwrap();
+        assert!(!permitted(&attempt));
+        let (replay, submit) =
+            super::select_issue_monitor_effect(&path, &mut restored, &permit, now)
+                .expect("uncertain claim still needs readback");
+        assert_eq!(replay, attempt);
+        assert!(!submit, "Stop permits readback only");
     }
 
     #[test]

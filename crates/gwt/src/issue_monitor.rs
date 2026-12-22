@@ -48227,6 +48227,27 @@ mod tests {
         assert!(!monitor_agent_permitted(root, &config, &metadata));
         config.launch_route = gwt_agent::LaunchRoute::Autonomous;
         assert!(monitor_agent_permitted(root, &config, &metadata));
+        assert!(!monitor_agent_permitted(
+            root,
+            &config,
+            &OwnerLaunchMetadata::default()
+        ));
+        let mut review = metadata.clone();
+        review
+            .launch_feedback_context
+            .as_mut()
+            .unwrap()
+            .issue_monitor_review_dispatch = true;
+        assert!(!monitor_agent_permitted(root, &config, &review));
+        let mut another_issue = config.clone();
+        another_issue.linked_issue_number = Some(43);
+        assert!(!monitor_agent_permitted(root, &another_issue, &metadata));
+        let mut revoked = monitor.prefs();
+        revoked.autonomous_mode = false;
+        save_issue_monitor_prefs(&path, &revoked).unwrap();
+        assert!(!monitor_agent_permitted(root, &config, &metadata));
+        save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        assert!(monitor_agent_permitted(root, &config, &metadata));
         metadata
             .launch_feedback_context
             .as_mut()
