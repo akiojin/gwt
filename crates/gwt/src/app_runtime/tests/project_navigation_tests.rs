@@ -3419,8 +3419,99 @@ fn issue6682_view_receipt_is_single_use_and_client_bound() {
     );
 }
 
-/// Issue #7665: a Monitor launch that arrives before the Project view is
-/// registered used to be dropped, leaving its claim `launching` with no window.
+#[test]
+fn issue8115_gui_and_physical_owner_require_the_same_viewless_launch_authority() {
+    use gwt::project_runtime::{events::OwnerCommand, launch_payload::OwnerLaunchMetadata};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (root, owner, delivery) = owner_monitor_fixture_with_prefs(
+        temp.path(),
+        42,
+        true,
+        &["pane-contract-fixture"],
+        gwt_core::deadline_budget::HANG_GUARD,
+        |prefs| prefs.autonomous_mode = true,
+    );
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent",
+        root.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Starting,
+    );
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").unwrap();
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .project_views
+        .clear_fixture_views();
+    let _ = fs::remove_file(gwt::project_execution_policy::observation_path(&root));
+    assert!(!gwt::project_execution_policy::actual_open(&root).unwrap());
+    let (spawner, _tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let mut config = pane_control_tests::control_launch_config(&root, 42);
+    let mut feedback = issue_monitor_feedback(42);
+    feedback.issue_monitor_project_root = Some(root.clone());
+    feedback.issue_monitor_session_mode = Some(config.session_mode);
+    feedback.issue_monitor_delivery_id = delivery;
+    let metadata = OwnerLaunchMetadata {
+        launch_feedback_context: Some(feedback),
+        ..Default::default()
+    };
+    let queue = |runtime: &mut AppRuntime, config: &gwt_agent::LaunchConfig| {
+        runtime.queue_project_owner_launch(
+            &context,
+            "tab-1::agent".into(),
+            Some(1),
+            Box::new(config.clone()),
+            Box::new(metadata.clone()),
+        )
+    };
+    let deny = |runtime: &mut AppRuntime, config: &gwt_agent::LaunchConfig, reason: &str| {
+        assert!(queue(runtime, config).is_err_and(|error| error.contains(reason)));
+        let command = OwnerCommand::LaunchAgent {
+            id: owner.pane_id("other"),
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            tab_id: context.project_key.to_string(),
+            config: Box::new(config.clone()),
+            metadata: Box::new(metadata.clone()),
+            cols: 80,
+            rows: 24,
+        };
+        assert!(owner_fixture_block_on(owner.command(command))
+            .is_err_and(|error| error.contains(reason)));
+    };
+    config.launch_route = gwt_agent::LaunchRoute::Manual;
+    deny(&mut runtime, &config, "selection_pending");
+    config.launch_route = gwt_agent::LaunchRoute::Autonomous;
+    queue(&mut runtime, &config).unwrap();
+    // Deliver the GUI's exact queued command through the physical owner's mailbox.
+    let pending = &runtime.pending_launch_completions["tab-1::agent"];
+    let command = match &pending.cancel_ack.blocking_lock().request {
+        super::super::RemoteLaunchRequestProof::Captured(request) => {
+            serde_json::from_value(request.clone()).unwrap()
+        }
+        _ => panic!("missing queued launch"),
+    };
+    let receipt = owner_fixture_block_on(owner.command(command)).unwrap();
+    assert!(receipt["incarnation"].is_u64(), "{receipt}");
+    gwt_core::project_execution_policy::choose(
+        &root,
+        &gwt_core::project_execution_policy::ChoiceRequest {
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            expected_revision: 0,
+            generation: 1,
+            choice: gwt_core::project_execution_policy::Choice::Stop,
+            consent_source_id: "human-stop".into(),
+            actor: "human".into(),
+            authorized_work_lineage: vec![],
+        },
+    )
+    .unwrap();
+    deny(&mut runtime, &config, "user_stop");
+}
+
 #[test]
 fn issue8115_viewless_monitor_delivery_starts_preparation_without_opening_other_work() {
     let temp = tempdir().unwrap();
@@ -3468,6 +3559,8 @@ fn issue8115_viewless_monitor_delivery_starts_preparation_without_opening_other_
     assert!(!gwt::project_execution_policy::actual_open(root).unwrap());
 }
 
+/// Issue #7665: a Monitor launch that arrives before the Project view is
+/// registered used to be dropped, leaving its claim `launching` with no window.
 #[test]
 fn issue7665_monitor_launch_withheld_without_a_view_resumes_when_the_view_registers() {
     let temp = tempdir().unwrap();

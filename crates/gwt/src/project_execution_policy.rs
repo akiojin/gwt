@@ -450,7 +450,10 @@ pub fn monitor_agent_permitted(
     };
     config.launch_route == gwt_agent::LaunchRoute::Autonomous
         && config.linked_issue_number == Some(issue)
-        && feedback.issue_monitor_project_root.as_deref() == Some(repo)
+        // Match the physical owner's project identity, including path aliases.
+        && feedback.issue_monitor_project_root.as_deref().is_some_and(|root| {
+            gwt_core::paths::project_scope_hash(root) == gwt_core::paths::project_scope_hash(repo)
+        })
         && feedback
             .issue_monitor_delivery_id
             .as_deref()

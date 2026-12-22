@@ -8010,7 +8010,7 @@ fn owner_monitor_fixture_with_prefs(
     (root, owner, delivery_id)
 }
 
-fn owner_monitor_issue(issue: u64) -> gwt::IssueMonitorIssue {
+pub(super) fn owner_monitor_issue(issue: u64) -> gwt::IssueMonitorIssue {
     gwt::IssueMonitorIssue {
         author_login: None,
         number: issue,

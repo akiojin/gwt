@@ -3389,6 +3389,75 @@ mod claim_renewal_tests {
     use super::*;
 
     #[test]
+    fn issue8115_local_claim_requires_an_autonomous_reservation_before_submission() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root);
+        let _budget =
+            ScopedLocalIssueMonitorPrefsTimeout::set(gwt_core::deadline_budget::HANG_GUARD);
+        let path = gwt::issue_monitor_prefs_path_for_repo_path(root);
+        let now = "2026-11-29T05:14:00Z";
+        let mut monitor = test_monitor_with_prefs(
+            Default::default(),
+            gwt::IssueMonitorPrefs {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        monitor.terminal_queue_push(&[42], "operator", now);
+        monitor.record_candidate(tests::owner_monitor_issue(42));
+        monitor
+            .prepare_pending_effect(
+                "claim:42",
+                gwt::IssueMonitorEffectPayload::AcquireClaim {
+                    issue_number: 42,
+                    claim_id: "claim-42".into(),
+                    owner: "host/session".into(),
+                    heartbeat_at: now.into(),
+                    expires_at: "2026-11-29T06:14:00Z".into(),
+                    launched_work_id: None,
+                },
+            )
+            .unwrap();
+        let remote = Arc::new(gwt_github::FakeIssueClient::new());
+        remote.seed(gwt_github::IssueSnapshot {
+            author_login: None,
+            number: gwt_github::IssueNumber(42),
+            title: "fixture".into(),
+            body: String::new(),
+            labels: Vec::new(),
+            state: gwt_github::IssueState::Open,
+            updated_at: gwt_github::UpdatedAt::new(now),
+            comments: Vec::new(),
+        });
+        let factory: RuntimeIssueClientFactory = Arc::new({
+            let remote = remote.clone();
+            move |_, _| Ok(remote.clone())
+        });
+        for enabled in [false, true] {
+            monitor.set_autonomous_mode(enabled);
+            gwt::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+            execute_local_issue_monitor_claim_effects(
+                &path,
+                root,
+                "owner",
+                "repo",
+                &mut monitor,
+                &factory,
+                false,
+            )
+            .unwrap();
+            assert_eq!(
+                remote
+                    .call_log()
+                    .iter()
+                    .any(|call| call.starts_with("create_comment:")),
+                enabled
+            );
+        }
+    }
+
+    #[test]
     fn local_project_claim_admission_keeps_cold_proposals_prepared_and_attempts_read_only() {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());

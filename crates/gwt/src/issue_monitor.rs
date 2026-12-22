@@ -48181,6 +48181,33 @@ mod tests {
             [3590, 4740].map(|number| monitor.claim_project_policy_hold(number)),
             [None, None]
         );
+        assert!(monitor.claim_admission(temp.path(), 9999).is_err());
+        gwt_core::project_execution_policy::choose(
+            temp.path(),
+            &gwt_core::project_execution_policy::ChoiceRequest {
+                operation_id: uuid::Uuid::new_v4().to_string(),
+                expected_revision: 0,
+                generation: 1,
+                choice: gwt_core::project_execution_policy::Choice::Stop,
+                consent_source_id: "human-stop".into(),
+                actor: "human".into(),
+                authorized_work_lineage: vec![],
+            },
+        )
+        .unwrap();
+        assert!(monitor
+            .claim_project_policy_hold(3590)
+            .unwrap()
+            .contains("user_stop"));
+        std::fs::write(
+            gwt_core::project_execution_policy::policy_path(temp.path()),
+            b"{",
+        )
+        .unwrap();
+        assert!(monitor
+            .claim_project_policy_hold(4740)
+            .unwrap()
+            .contains("policy_unreadable"));
     }
 
     #[test]
@@ -48239,6 +48266,14 @@ mod tests {
             .unwrap()
             .issue_monitor_review_dispatch = true;
         assert!(!monitor_agent_permitted(root, &config, &review));
+        let other_project = tempfile::tempdir().unwrap();
+        let mut foreign = metadata.clone();
+        foreign
+            .launch_feedback_context
+            .as_mut()
+            .unwrap()
+            .issue_monitor_project_root = Some(other_project.path().to_path_buf());
+        assert!(!monitor_agent_permitted(root, &config, &foreign));
         let mut another_issue = config.clone();
         another_issue.linked_issue_number = Some(43);
         assert!(!monitor_agent_permitted(root, &another_issue, &metadata));

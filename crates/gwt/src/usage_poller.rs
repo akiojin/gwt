@@ -1,7 +1,7 @@
 //! Background provider-usage poller (SPEC-2970).
 //!
 //! Runs as a tokio task for the lifetime of the GUI process but only does work
-//! while at least one WebSocket client is connected (FR-007). Each tick it
+//! while at least one browser client is connected (FR-007). Each tick it
 //! builds a [`UsageSnapshot`] and broadcasts it as
 //! [`BackendEvent::ProviderUsage`].
 //!
@@ -150,7 +150,8 @@ async fn run(
         };
         // FR-007: do nothing (no network, no credential access) when the GUI
         // is closed.
-        if !clients.has_clients() {
+        // An agent pane socket can outlive the last browser (#8115).
+        if !clients.browser_session_state().1 {
             continue;
         }
         let now = UtcTimestamp::now();
@@ -1088,7 +1089,9 @@ mod tests {
         let clients = ClientHub::default();
         let _queue = clients.register("gui".into());
         clients.unregister("gui");
-        assert!(!clients.has_clients());
+        let _pane = clients.register_pane_for_test("agent".into());
+        assert!(clients.has_clients());
+        assert!(!clients.browser_session_state().1);
 
         // The current-thread runtime starts no worker of its own. Even a poll
         // that would publish nothing must not start the blocking collector.
