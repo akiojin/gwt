@@ -118,7 +118,7 @@ function fixture({ routeProjectKey = null } = {}) {
     generateId: () => `release-${++releaseRequestSequence}`,
     scheduleFrame: callback => { callback(); return () => {}; },
   });
-  for (const name of ["showConnectionStatus", "activeProjectTab", "websocketUrl", "projectionSpliceWebSocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady", "takeEarlyProjectSocket", "takeEarlyHubSocket"]) {
+  for (const name of ["showConnectionStatus", "activeProjectTab", "websocketUrl", "projectionSpliceWebSocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "isProjectConnectionStable", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady", "takeEarlyProjectSocket", "takeEarlyHubSocket"]) {
     vm.runInContext(functionSource(name), context);
   }
   for (const name of ["mergeProjectCatalog", "receiveHubState", "showProjectRouteNotFound"]) {
@@ -1115,4 +1115,51 @@ test("#8126 Hub and catalog refresh cannot bypass a Project retry or carry it in
   assert.equal(context.connectionStates.at(-1), true);
   replacement.close();
   assert.equal(context.reconnectDelays.at(-1), 1000);
+});
+
+// Leaves the Project connected and synced after its retry delay reached 8000ms.
+function syncedAfterLongestRetry() {
+  const { context } = fixture({ routeProjectKey: projectA.project_key });
+  const clock = { now: 0 };
+  context.performance.now = () => clock.now;
+  context.connectSocket();
+  context.socket.open();
+  const sync = () => context.dispatcherOptions.at(-1).receive({ kind: "workspace_state", workspace: {} });
+  const retry = () => { context.reconnectCallbacks.pop()(); context.socket.open(); };
+  for (const delay of [1000, 2000, 4000, 8000]) {
+    context.socket.close();
+    assert.equal(context.reconnectDelays.at(-1), delay);
+    clock.now += delay;
+    retry();
+  }
+  sync();
+  return { context, clock, sync, retry };
+}
+
+test("#8891 replacing a stable Project connection restarts the retry delay", () => {
+  const { context, clock } = syncedAfterLongestRetry();
+  clock.now += 5000;
+  const stable = context.socket;
+  context.dispatcherOptions.at(-1).onResync("visible");
+  assert.notEqual(context.socket, stable);
+  context.socket.close();
+  assert.equal(context.reconnectDelays.at(-1), 1000);
+});
+
+test("#8891 replacing an unstable Project connection keeps the extended retry delay", () => {
+  const { context, clock, sync, retry } = syncedAfterLongestRetry();
+  clock.now += 4999;
+  context.dispatcherOptions.at(-1).onResync("visible");
+  context.socket.close();
+  assert.equal(context.reconnectDelays.at(-1), 8000);
+  // Time spent waiting to retry is not connection stability.
+  clock.now += 8000;
+  retry();
+  sync();
+  clock.now += 300;
+  context.socket.close();
+  clock.now += 8000;
+  retry();
+  context.socket.close();
+  assert.equal(context.reconnectDelays.at(-1), 8000);
 });
