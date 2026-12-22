@@ -34,10 +34,11 @@ unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX \
 echo "Running fast pre-push checks..."
 
 cargo fmt --all -- --check
-# `tasks/` はリポジトリの info/exclude で git 無視されるローカル作業領域
-# （AGENTS.md が tasks/todo.md の使用を指示している）。追跡対象でない
-# scratch を lint して push を止めないよう、ディレクトリごと除外する。
-bunx --bun markdownlint-cli . --config .markdownlint.json --ignore target --ignore CHANGELOG.md --ignore tasks
+# git 追跡下の Markdown だけをファイル名で渡す。`.` を渡すと markdownlint-cli は
+# --ignore を付けても target/ などを走査し、テストが残した共有 runtime への
+# symlink までたどって push が終わらなくなる（Issue #8687）。
+git ls-files -z -- '*.md' ':!CHANGELOG.md' |
+    xargs -0 bunx --bun markdownlint-cli --config .markdownlint.json
 bash scripts/validate-skill-frontmatter.sh
 
 echo "All pre-push checks passed."
