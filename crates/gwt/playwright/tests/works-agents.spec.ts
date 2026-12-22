@@ -651,6 +651,18 @@ test.describe("Works and Agents approved baseline", () => {
 
     await full(page).getByRole("button", { name: "Back to Works" }).click();
     await workRow(page, "agent-one").getByRole("button", { name: "View Aster in Agents" }).press("Enter");
+    const terminalAction = roster(page).getByRole("button", { name: "Open terminal in Works", exact: true });
+    await terminalAction.focus();
+    await page.keyboard.down("Space");
+    await page.evaluate(() => (window as any).__worksAgentsFixture.workspaceTitle("Updated before opening terminal"));
+    await expect(now).toContainText("Updated before opening terminal");
+    await expect(terminalAction).toBeFocused();
+    await page.keyboard.up("Space");
+    await expect(main(page)).toHaveAttribute("data-surface", "works");
+    expect(await full(page).locator(".xterm").evaluate(node => node === (window as any).__worksNativeTerminal)).toBe(true);
+
+    await full(page).getByRole("button", { name: "Back to Works" }).click();
+    await workRow(page, "agent-one").getByRole("button", { name: "View Aster in Agents" }).press("Enter");
     const memberOrder = () => roster(page).locator(".roster-row").evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.memberId));
     await page.evaluate(() => (window as any).__worksAgentsFixture.reorderMembers(["m-two", "m-one", "m-idle"]));
     await expect.poll(memberOrder).toEqual(["m-two", "m-one", "m-idle"]);
@@ -911,15 +923,24 @@ test.describe("Works and Agents approved baseline", () => {
       button("here").click();
       const removed = update([foreign]);
       button("other").click();
+
+      const terminal = surface.element.querySelector(".roster-open");
+      activityModel.update(() => ({ agents: [{ window_id: "w", session_id: "s1", runtime_incarnation: 5 }], count: 1 }));
+      terminal.click(); // The old button must reject the successor even before the frame runs.
+      for (const frame of [...frames]) { frames.delete(frame); frame(); }
+      const successor = surface.element.querySelector(".roster-open");
+      const replaced = !terminal.isConnected && successor.isConnected;
+      successor.click();
       surface.dispose();
+      const released = !successor.isConnected && !surface.element.querySelector(".roster-actions");
       rosterModel.update(() => roster([]));
       activityModel.update(() => ({ agents: [], count: 0 }));
       windowCatalogModel.update(() => ({ catalog: { appState: {} } }));
       const left = surface.element.querySelectorAll("[data-assignment-project]").length;
       surface.element.remove();
-      return { added, removed, actions, left, pending: frames.size };
+      return { added, removed, actions, replaced, released, left, pending: frames.size };
     });
-    expect(result).toEqual({ added: true, removed: true, actions: ["s1", "other"], left: 0, pending: 0 });
+    expect(result).toEqual({ added: true, removed: true, actions: ["s1", "other", "s1"], replaced: true, released: true, left: 0, pending: 0 });
   });
 
   test("Assignment history retains updated sessions and clears them on disposal", async ({ page }) => {

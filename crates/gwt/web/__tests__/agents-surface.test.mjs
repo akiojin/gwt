@@ -734,6 +734,7 @@ test("an observation timestamp alone preserves roster detail, controls and selec
   const f = await fixture();
   const detail = f.surface.element.querySelector(".roster-detail").firstElementChild;
   const currentControl = f.surface.element.querySelector(".roster-now button");
+  const terminal = f.surface.element.querySelector(".roster-open");
   const row = f.surface.element.querySelector('.roster-row[data-member-id="m1"]');
   for (let i = 0; i < 8; i++) f.activityModel.update(state => ({ ...state, snapshot: { observed_at: `2026-10-25T00:00:0${i}Z` } }));
   assert.equal(f.frames.size, 0, "census watermarks do not schedule presentation work");
@@ -748,10 +749,12 @@ test("an observation timestamp alone preserves roster detail, controls and selec
   f.windowCatalogModel.update(() => ({ catalog: null }));
   assert.deepEqual({
     connected: currentControl.isConnected,
+    terminal: terminal.isConnected,
+    actions: f.surface.element.querySelectorAll(".roster-actions").length,
     rows: f.surface.element.querySelectorAll(".roster-now").length,
     sections: f.surface.element.querySelectorAll(".roster-current-work").length,
     pending: f.frames.size,
-  }, { connected: false, rows: 0, sections: 0, pending: 0 });
+  }, { connected: false, terminal: false, actions: 0, rows: 0, sections: 0, pending: 0 });
 });
 
 test("one member row shows both project assignments without granting foreign terminal access", async () => {
