@@ -515,13 +515,48 @@ impl TaskDraft {
     }
 }
 
+impl Receipt {
+    // The reader has already checked that revisions are consecutive and one-based.
+    fn matches_action(&self, action: Action) -> bool {
+        let request = Request {
+            operation_id: self.operation_id.clone(),
+            expected_revision: self.revision - 1,
+            reason: self.reason.clone(),
+            action,
+        };
+        request
+            .digest(&self.actor)
+            .is_ok_and(|digest| digest == self.request_digest)
+    }
+}
+
 impl Snapshot {
     fn intake_matches_receipts(&self) -> bool {
         // Only the first capture makes a turn pending. Replaying it after
         // classification must not put the turn back in the inbox.
+        let mut imports = BTreeSet::new();
         let mut pending_by_source = BTreeMap::new();
         for receipt in &self.receipts {
             match receipt.action.as_str() {
+                "import_history" => {
+                    let (Some(id), [root]) = (&receipt.source_id, receipt.tasks.as_slice()) else {
+                        return false;
+                    };
+                    let Some(source) = self.unverified_history.get(id) else {
+                        return false;
+                    };
+                    // The current task may have been edited since the original import.
+                    if !imports.insert(id)
+                        || root.source_id != *id
+                        || root.parent_id.is_some()
+                        || !receipt.matches_action(Action::ImportHistory {
+                            source: source.clone(),
+                            root: root.draft.clone(),
+                        })
+                    {
+                        return false;
+                    }
+                }
                 "capture" => {
                     let Some(id) = &receipt.source_id else {
                         return false;
@@ -530,19 +565,9 @@ impl Snapshot {
                         return false;
                     };
                     // The prompt hash alone cannot bind the text to its original turn.
-                    // Receipt revisions are validated as consecutive and one-based.
-                    let request = Request {
-                        operation_id: receipt.operation_id.clone(),
-                        expected_revision: receipt.revision - 1,
-                        reason: receipt.reason.clone(),
-                        action: Action::Capture {
-                            source: source.clone(),
-                        },
-                    };
-                    if !request
-                        .digest(&receipt.actor)
-                        .is_ok_and(|digest| digest == receipt.request_digest)
-                    {
+                    if !receipt.matches_action(Action::Capture {
+                        source: source.clone(),
+                    }) {
                         return false;
                     }
                     pending_by_source.entry(id).or_insert(true);
@@ -560,7 +585,8 @@ impl Snapshot {
                 _ => {}
             }
         }
-        pending_by_source.keys().copied().eq(self.sources.keys())
+        imports.len() == self.unverified_history.len()
+            && pending_by_source.keys().copied().eq(self.sources.keys())
             && pending_by_source
                 .into_iter()
                 .filter_map(|(id, pending)| pending.then_some(id))
@@ -1570,6 +1596,31 @@ mod tests {
             foreign_store.read(),
             Err(TaskError::ForeignProject)
         ));
+    }
+
+    #[test]
+    fn imported_original_must_match_the_first_receipt_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        let import = json!({
+            "kind":"import_history",
+            "source":{"id":"legacy","project_key":"project-a","original":"original request",
+                "status":"unknown","completion_evidence":[]},
+            "root":draft("first")
+        });
+        apply(&db, "import", 0, import.clone()).unwrap();
+        let mut saved = db.read().unwrap().unwrap();
+        saved.unverified_history.get_mut("legacy").unwrap().original = Some("replacement".into());
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        let restarted = store(&dir);
+        assert!(matches!(restarted.read(), Err(TaskError::Unreadable(_))));
+        assert!(matches!(
+            apply(&restarted, "import", 0, import),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
     }
 
     #[test]
