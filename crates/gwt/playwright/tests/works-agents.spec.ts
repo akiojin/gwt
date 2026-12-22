@@ -878,6 +878,50 @@ test.describe("Works and Agents approved baseline", () => {
     await page.screenshot({ path: info.outputPath("works-output-lines-10.png") });
   });
 
+  test("Project assignments retain focused buttons across additions and removals and release them on disposal", async ({ page }) => {
+    const result = await page.evaluate(async () => {
+      const load = (path: string) => import(path);
+      const { createAgentsSurface } = await load("/agents-surface.js");
+      const { createUiStateStore } = await load("/ui-state-store.js");
+      const frames = new Set<() => void>();
+      const options = { scheduleFrame(fn: () => void) { frames.add(fn); return () => frames.delete(fn); } };
+      const foreign = { project_key: "other", project_name: "Beta", session_id: "remote" };
+      const local = { project_key: "here", project_name: "Alpha", session_id: "s1" };
+      const member = { member_id: "one", name: "One", assignment: { session_id: "s1" } };
+      const roster = (active_assignments: typeof local[]) => ({ project_key: "here", revision: 1, members: [{ ...member, active_assignments }] });
+      const rosterModel = createUiStateStore(roster([foreign]), options);
+      const activityModel = createUiStateStore({ agents: [{ window_id: "w", session_id: "s1", runtime_incarnation: 4 }], count: 1 }, options);
+      const windowCatalogModel = createUiStateStore({ catalog: { appState: { tabs: [{ workspace: {
+        windows: [{ id: "w", session_id: "s1", agent_member_id: "one" }],
+      } }] } } }, options);
+      const actions: string[] = [];
+      const surface = createAgentsSurface({ document, rosterModel, activityModel, windowCatalogModel,
+        onOpenWork: ({ session_id }: { session_id: string }) => actions.push(session_id),
+        onNavigateProject: (project: string) => actions.push(project) });
+      document.body.append(surface.element);
+      const button = (key: string) => surface.element.querySelector(`[data-assignment-project="${key}"]`);
+      const original = button("other");
+      original.focus();
+      const update = (items: typeof local[]) => {
+        rosterModel.update(() => roster(items));
+        for (const frame of [...frames]) { frames.delete(frame); frame(); }
+        return original === button("other") && document.activeElement === original;
+      };
+      const added = update([local, foreign]);
+      button("here").click();
+      const removed = update([foreign]);
+      button("other").click();
+      surface.dispose();
+      rosterModel.update(() => roster([]));
+      activityModel.update(() => ({ agents: [], count: 0 }));
+      windowCatalogModel.update(() => ({ catalog: { appState: {} } }));
+      const left = surface.element.querySelectorAll("[data-assignment-project]").length;
+      surface.element.remove();
+      return { added, removed, actions, left, pending: frames.size };
+    });
+    expect(result).toEqual({ added: true, removed: true, actions: ["s1", "other"], left: 0, pending: 0 });
+  });
+
   test("Assignment history retains updated sessions and clears them on disposal", async ({ page }) => {
     const result = await page.evaluate(async () => {
       const load = (path: string) => import(path);
