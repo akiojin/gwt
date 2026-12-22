@@ -154,10 +154,36 @@ function ReviewRow({ target, glyph, implementers, disabled, onOpen }) {
   );
 }
 
-export function AgentHistoryPlans({ store, reviewHost, reviews, disabled, onOpenReview }) {
+function TeamCapacity({ summaryHost, scaleHost, memberCount, available, recommended, registered, busy, format }) {
+  const scale = Math.max(memberCount, recommended || 0, available || 0, 1) * 1.25;
+  const hasLimit = Number.isFinite(recommended);
+  return (
+    <>
+      {createPortal(<>
+        <b className="roster-count">{memberCount}</b>
+        <span> registered members<br />Members available for implementation <b className="roster-capacity-value">{format(available)}</b></span>
+        <small className="settings-help roster-capacity-help">Registered members enabled for implementation work. It is not a limit on how many run at once.</small>
+      </>, summaryHost)}
+      {createPortal(<>
+        <div className="roster-capacity-bar" role="meter" aria-label="Registered members"
+          aria-valuemin={0} aria-valuemax={scale} aria-valuenow={memberCount}>
+          <span className="roster-capacity-fill" style={{ width: `${memberCount / scale * 100}%` }} />
+          <span className="roster-capacity-limit" hidden={!hasLimit} style={{ left: `${(recommended || 0) / scale * 100}%` }} />
+        </div>
+        <small className="roster-capacity-note">
+          Registered {format(registered)} · Busy {format(busy)} / Team {memberCount} · Recommended capacity {format(recommended)}
+          {hasLimit && memberCount > recommended ? " · Above recommended capacity" : ""}
+        </small>
+      </>, scaleHost)}
+    </>
+  );
+}
+
+export function AgentHistoryPlans({ store, capacity, reviewHost, reviews, disabled, onOpenReview }) {
   return (
     <>
       <MemoHistoryPlans store={store} />
+      {capacity && <TeamCapacity {...capacity} />}
       {reviewHost && createPortal(reviews.map(({ target, glyph, implementers }) => (
         <ReviewRow key={JSON.stringify([target.hostId, target.projectKey, target.window_id, target.session_id, target.runtime_incarnation])}
           target={target} glyph={glyph} implementers={implementers} disabled={disabled} onOpen={onOpenReview} />
