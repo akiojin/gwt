@@ -2,12 +2,13 @@
 id: board-window
 title: Board ウィンドウ — chat timeline・投稿・Board 優先スクロール
 area: gui
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on:
   - coordination-domain
 issues:
+  - 8358
   - 2018
 supersedes_issues:
   - 2018
@@ -122,7 +123,7 @@ Board timeline の Agent 投稿から投稿元 Agent を特定し、live window 
 - **FR-010**: GUI Board composer は `Shift+Enter` で投稿し、通常 `Enter` は改行として扱う。
 - **FR-011**: GUI Board composer は IME composition 中の `Shift+Enter` を投稿として扱わない。
 - **FR-012**: GUI runtime は project-scoped Board projection file の更新を監視し、同一 project tab 内の open Board window へ最新 snapshot を broadcast する。
-- **FR-013**: Board projection watcher が失敗しても GUI runtime は継続し、既存の `load_board` と `runtime_hook_event` refresh を fallback として維持する。
+- **FR-013**: Board projection watcher が失敗しても GUI runtime は継続し、既存の `load_board` と `runtime_hook_event` refresh を fallback として維持する。OS が監視イベントの取りこぼしを通知した場合は、projection file が更新されたものとして読み直す（#8358）。
 - **FR-014**: BoardEntry の `target_owners`（#1974 FR-004 / FR-041 / FR-042）が現 active session の `session_id` / `branch` / `agent_id` のいずれかを含むとき、Board ウィンドウは該当 entry を視覚的に強調する（badge、colored border、aria-label のいずれかまたは組み合わせ）。判定ロジックは #1974 FR-041 と一致させ、frontend 側で computed property として実装する。
 - **FR-015**: 自分宛 entry の新着時、ウィンドウフォーカスの有無に関わらずユーザーが気付ける視覚通知（一時的な強調アニメーション、未読バッジ増分など）を提供する。frontend polling は使わず、既存の WebSocket broadcast に乗せる。
 - **FR-016**: Board ウィンドウの初期 load は #1974 の hot projection を使用し、全履歴を一括取得しない。
