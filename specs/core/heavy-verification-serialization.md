@@ -2,13 +2,14 @@
 id: heavy-verification-serialization
 title: 重量級検証の直列化 — ホスト単位 verification lease と push 移譲による偽 FAIL・ポーリング浪費の根絶
 area: core
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
   - semantic-search-infrastructure
 issues:
   - 3576
+  - 8687
 supersedes_issues:
   - 3576
 ---
@@ -125,6 +126,8 @@ PM 実測では holder PID 69851 が CPU 0.0% のまま保持し cargo build/tes
 - **FR-022**（Issue #4823、転記時に付番）: 本節は FR-4196 の all-features 分類と matrix 単位取得、deferred 記録なしの記述に優先する
 - **FR-4496-1**（Issue #4496）: 待機診断と verify.lease.status は、既存 host-wide verification coordinator の現状態を CPU 計測後にも再確認する。計測した lease と現 holder が一致する場合だけ activity を付け、解放・交代時の古い CPU/停止診断を表示しない。現行の共通 store、kernel lock と pool/FIFO 契約は維持する
 - **FR-7360-1**（Issue #7360）: 入場待ちが期限に達して復元処理に移った試行を `verify.status` で確認すると、既存の `running` と理由で期限後の処理を判別できる。復元完了後は既存の `deferred` 応答に遷移する。入場予算、artifact lock、FIFO 予約、キャンセルと再開通知の契約を維持する
+- **FR-8687-1**（Issue #8687）: pre-push hook の markdownlint は git 追跡下の Markdown だけを対象にし、追跡外のディレクトリ（`target/`・`node_modules/` など）と symlink の先を走査しない
+- **FR-8687-2**（Issue #8687）: checkout の `target/` 配下に隔離 HOME を作るテスト fixture は、終了時に共有 runtime（`.gwt/runtime`）への symlink だけを取り除く。リンク先の runtime と、証跡として残す HOME は変更しない
 
 ## 受け入れ基準
 
@@ -177,6 +180,8 @@ PM 実測では holder PID 69851 が CPU 0.0% のまま保持し cargo build/tes
 - **AC-047**（原典 #7360 受け入れ）: Issue #7360 に記録する。CLI 回帰テストでは別の試行が枠を保持した状態で復元を止め、復元中の表示と復元後の `deferred` を同じ試行で確認する
 - **AC-048**（原典 #4496 成功基準）: Issue #4496 の focused Rust 回帰、pre-pr verify.run、必須 CI が成功し origin/develop に着地する
 - **AC-049**（原典 #4496 ユーザーシナリオ）: 待機中の holder が診断用 CPU 計測中に終了・lease 解放した場合、agent は古い holder の TTL や CPU 統計を信じて待ち続けない
+- **AC-050**（Issue #8687 AC-1・AC-3）: `scripts/verify-husky-hooks.sh` が実際の pre-push を一時リポジトリで動かし、`target/` 内の共有 runtime への symlink や追跡外の Markdown があっても、markdownlint へ渡るのが追跡下のファイルだけであることを確認する
+- **AC-051**（Issue #8687 AC-2）: fixture の終了処理の後、`.gwt/runtime` の symlink は残らず、リンク先の内容は変わらない。検査自身が作った実ディレクトリは削除しない
 
 ## 非機能要件
 
@@ -209,3 +214,4 @@ PM 実測では holder PID 69851 が CPU 0.0% のまま保持し cargo build/tes
 
 - 2026-12-04: Issue #3576 から転記（version 1, revision 1）
 - 2026-12-08: 原典（Issue #3576 のコメント 5936497486）と箇条単位で照合（#8149）。文が落ちていた機能要件 4 件（FR-011・FR-017・FR-020・FR-021）を原典の全文へ差し替え（FR-017／FR-020／FR-021 は要約形の和訳から原典の英文へ戻した）、転記されていなかった 3 件（FR-022＝#4823 節の優先関係、AC-048＝#4496 成功基準、AC-049＝#4496 ユーザーシナリオ）を原文で追加した。対象外に落ちていた項目（2026-09-12 PM 裁定の 2 文、#4789 の範囲境界）を追記した（version 2, revision 1）
+- 2026-12-22: Issue #8687 の FR-8687-1・FR-8687-2 と AC-050・AC-051 を追加（version 3, revision 1）
