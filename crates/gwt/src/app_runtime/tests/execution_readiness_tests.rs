@@ -1552,14 +1552,25 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
                     .executor
                     .block_on(fixture.owner.probe(&id, incarnation))
                     .unwrap();
+                let due = current.monitor_startup_at.unwrap();
                 fixture
                     .executor
-                    .block_on(
-                        fixture
-                            .owner
-                            .check_monitor_deadlines(current.monitor_startup_at.unwrap()),
-                    )
+                    .block_on(fixture.owner.check_monitor_deadlines(due))
                     .unwrap();
+                if failure == "startup-timeout-replay" {
+                    // Fire the 60s watch while the prefs lock still prevents settlement,
+                    // before physical close removes the pane from the owner.
+                    let now = due + Duration::from_secs(61);
+                    fixture
+                        .executor
+                        .block_on(fixture.owner.check_monitor_deadlines(now))
+                        .unwrap();
+                    let rearmed = fixture
+                        .executor
+                        .block_on(fixture.owner.probe(&id, incarnation))
+                        .unwrap();
+                    assert!(rearmed.monitor_startup_at.is_some_and(|at| at > now));
+                }
             } else {
                 if failure == "activation" {
                     let work_id = gwt_core::workspace_projection::canonical_work_id(
