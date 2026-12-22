@@ -9132,9 +9132,11 @@ fn issue_monitor_project_submission_permitted(
     permit: &IssueMonitorEffectPermitToken,
 ) -> bool {
     match (&effect.payload, &permit.project_root) {
+        (crate::IssueMonitorEffectPayload::AcquireClaim { .. }, Some(root)) => {
+            crate::project_execution_policy::monitor_claim_permitted(root, effect)
+        }
         (
-            crate::IssueMonitorEffectPayload::AcquireClaim { issue_number, .. }
-            | crate::IssueMonitorEffectPayload::ArmAutoMerge { issue_number, .. }
+            crate::IssueMonitorEffectPayload::ArmAutoMerge { issue_number, .. }
             | crate::IssueMonitorEffectPayload::RerunFailedCi { issue_number, .. }
             | crate::IssueMonitorEffectPayload::SettleMergedIssue { issue_number, .. },
             Some(root),
@@ -27625,6 +27627,94 @@ exit 1
             monitor.pending_effects()[0].state,
             crate::IssueMonitorEffectState::Prepared
         );
+    }
+
+    #[test]
+    fn issue8115_viewless_claim_requires_current_local_reservation_and_never_grants_merge() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        let _home = ScopedGwtHome::set(root);
+        let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+        let permit = super::IssueMonitorEffectPermit::new().capture_for_project(root);
+        let now = "2026-11-29T05:14:00Z";
+        let mut monitor = test_monitor_with_prefs(
+            Default::default(),
+            crate::IssueMonitorPrefs {
+                enabled: true,
+                autonomous_mode: true,
+                ..Default::default()
+            },
+        );
+        monitor.terminal_queue_push(&[42], "owner", now);
+        let mut prefs = monitor.prefs();
+        let claim = crate::PendingIssueMonitorEffect::prepared(
+            "claim:42",
+            prefs.effect_authority_epoch,
+            crate::IssueMonitorEffectPayload::AcquireClaim {
+                issue_number: 42,
+                claim_id: "current".into(),
+                owner: "host/session".into(),
+                heartbeat_at: now.into(),
+                expires_at: "2026-11-29T06:14:00Z".into(),
+                launched_work_id: None,
+            },
+        );
+        prefs.pending_effects.push(claim.clone());
+        let permitted = |effect: &crate::PendingIssueMonitorEffect| {
+            super::issue_monitor_project_submission_permitted(effect, &permit)
+        };
+        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        assert!(permitted(&claim));
+        let mut other = claim.clone();
+        other.payload = crate::IssueMonitorEffectPayload::ArmAutoMerge {
+            issue_number: 42,
+            pr_number: 43,
+            reviewed_sha: "abc".into(),
+        };
+        assert!(!permitted(&other));
+        other.payload = crate::IssueMonitorEffectPayload::RerunFailedCi {
+            issue_number: 42,
+            target: crate::issue_monitor_ci::CiRerunTarget {
+                pr_number: 43,
+                head_sha: "abc".into(),
+                run_id: 44,
+            },
+        };
+        assert!(!permitted(&other));
+        let mut stale = claim.clone();
+        if let crate::IssueMonitorEffectPayload::AcquireClaim { claim_id, .. } = &mut stale.payload
+        {
+            *claim_id = "retired".into();
+        }
+        assert!(!permitted(&stale));
+        for (enabled, autonomous, queued) in [
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let mut revoked = prefs.clone();
+            revoked.enabled = enabled;
+            revoked.autonomous_mode = autonomous;
+            if !queued {
+                revoked.terminal_queues.clear();
+            }
+            crate::save_issue_monitor_prefs(&path, &revoked).unwrap();
+            assert!(!permitted(&claim));
+        }
+
+        // Exercise the real prepare -> attempting transaction and its final
+        // pre-submission check, not just the admission predicate.
+        let _budget = super::pin_prefs_hang_guard();
+        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        let mut restored = test_monitor_with_prefs(Default::default(), prefs);
+        restored.set_wait_project_root(root);
+        restored.record_candidate(sample_issue_monitor_issue(42));
+        let (attempt, submit) =
+            super::select_issue_monitor_effect(&path, &mut restored, &permit, now)
+                .expect("queued claim must reach the submission fence without a view");
+        assert!(submit && permitted(&attempt));
+        assert_eq!(attempt.state, crate::IssueMonitorEffectState::Attempting);
+        assert!(!permitted(&claim));
     }
 
     #[test]

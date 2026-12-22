@@ -3146,15 +3146,13 @@ fn begin_local_issue_monitor_effect_attempt(
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
     let eligible = |effect: &gwt::PendingIssueMonitorEffect| match effect.payload {
         gwt::IssueMonitorEffectPayload::RenewClaim { .. } => true,
-        gwt::IssueMonitorEffectPayload::AcquireClaim { issue_number, .. } => {
+        gwt::IssueMonitorEffectPayload::AcquireClaim { .. } => {
             !renewals_only
                 && (effect.state == gwt::IssueMonitorEffectState::Attempting
                     || match project_root {
-                        Some(root) => gwt::project_execution_policy::admission(
-                            root,
-                            &[format!("issue:{issue_number}")],
-                        )
-                        .is_ok(),
+                        Some(root) => {
+                            gwt::project_execution_policy::monitor_claim_permitted(root, effect)
+                        }
                         #[cfg(test)]
                         None => true, // Custom-executor units have no physical Project.
                         #[cfg(not(test))]
@@ -3989,11 +3987,7 @@ fn execute_local_issue_monitor_claim_effects(
                     launched_work_id: launched_work_id.clone(),
                 };
                 LocalIssueMonitorEffectOutcome::Claim(
-                    if gwt::project_execution_policy::admission(
-                        project_root,
-                        &[format!("issue:{issue_number}")],
-                    )
-                    .is_ok()
+                    if gwt::project_execution_policy::monitor_claim_permitted(project_root, effect)
                     {
                         acquire_claim_mutation(
                             client.as_ref(),
@@ -16725,7 +16719,13 @@ impl AppRuntime {
             }
             _ => Vec::new(),
         };
-        self.project_execution_admission(context, &lineage)?;
+        if let Err(reason) = self.project_execution_admission(context, &lineage) {
+            if !matches!(&request, RemoteOwnerLaunchRequest::Agent { config, metadata }
+                if gwt::project_execution_policy::monitor_agent_permitted(&context.project_root, config, metadata))
+            {
+                return Err(reason);
+            }
+        }
         let generation = window_generation.ok_or("window generation is unavailable")?;
         let stable_shell_id = matches!(&request, RemoteOwnerLaunchRequest::ConfiguredShell { .. })
             .then(|| {

@@ -3422,6 +3422,53 @@ fn issue6682_view_receipt_is_single_use_and_client_bound() {
 /// Issue #7665: a Monitor launch that arrives before the Project view is
 /// registered used to be dropped, leaving its claim `launching` with no window.
 #[test]
+fn issue8115_viewless_monitor_delivery_starts_preparation_without_opening_other_work() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let tab = sample_project_tab("tab-1", "Repo", temp.path().into(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").unwrap();
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .project_views
+        .clear_fixture_views();
+    let root = &context.project_root;
+    let _ = std::fs::remove_file(gwt::project_execution_policy::observation_path(root));
+    let (spawner, _queued) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let mut monitor = test_monitor_with_prefs(
+        Default::default(),
+        gwt::IssueMonitorPrefs {
+            enabled: true,
+            autonomous_mode: true,
+            ..Default::default()
+        },
+    );
+    let now = "2026-11-29T05:14:00Z";
+    monitor.terminal_queue_push(&[42], "operator", now);
+    monitor.record_candidate(owner_monitor_issue(42));
+    assert!(monitor.apply_confirmed_claim(42, "claim", "host/session", "effect", now));
+    gwt::save_issue_monitor_prefs(
+        &gwt::issue_monitor_prefs_path_for_repo_path(root),
+        &monitor.prefs(),
+    )
+    .unwrap();
+    runtime.auto_launch_issue_monitor_delivery_events_for_project(
+        root,
+        42,
+        LinkedIssueKind::Issue,
+        monitor.pending_launch_delivery_id(42),
+        gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+    );
+    assert_eq!(runtime.issue_monitor_launch_preparations.len(), 1);
+    assert!(runtime
+        .project_execution_admission(&context, &["issue:42".into()])
+        .is_err());
+    assert!(!gwt::project_execution_policy::actual_open(root).unwrap());
+}
+
+#[test]
 fn issue7665_monitor_launch_withheld_without_a_view_resumes_when_the_view_registers() {
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
