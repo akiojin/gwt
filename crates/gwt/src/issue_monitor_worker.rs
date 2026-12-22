@@ -4127,10 +4127,12 @@ pub fn prune_delivered_work_branches_with<E: gwt_git::merged_branch_prune::Prune
 pub fn propose_merged_issue_settlements(
     monitor: &mut IssueMonitorState,
     deliveries: &BTreeMap<String, crate::MergedIssueDelivery>,
+    project_root: &Path,
 ) -> Vec<u64> {
     if !monitor.config.enabled || deliveries.is_empty() {
         return Vec::new();
     }
+    monitor.refresh_newly_certified_issues(project_root);
     let auto_close = monitor.auto_close_merged_issues_enabled();
     let mut proposed = Vec::new();
     for (issue, delivery) in monitor.merged_issue_settlement_candidates(deliveries) {
