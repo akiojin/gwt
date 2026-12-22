@@ -2,11 +2,12 @@
 id: semantic-search-infrastructure
 title: セマンティック検索基盤 — ChromaDB・e5 埋込・index lifecycle・resource governance
 area: search
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on: []
 issues:
+  - 8358
   - 8653
   - 1939
 supersedes_issues:
@@ -851,6 +852,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **#4205**：キャッシュ未同期の空 build を成功として公開せず、同じ読み取り snapshot から投入件数と fingerprint を生成する。再構築の実件数と期待件数を比較し、残る count_mismatch は失敗とする。同一状態での自動試行は1回を上限とし、手動 repair まで停止状態と理由を保持する。issues runner に実行時間の上限を設け、失敗や取消後も lease を返す。健全な manifest がある場合は incremental を選び embedding 再利用 helper へ接続する。受け入れは #4205 本文 AC-1〜6 とコメント 5611663823 の AC-7〜10。
 - **#4298（2026-09-14）**：core index watcher には production caller が無い（前提の明記）。macOS では worktree index watcher は native FSEvents stream に worktree-root target directory の除外を登録してから開始し、除外の install 失敗時は watcher 起動を失敗させる。diagnostics.cpu は host_cpu（fseventsd snapshot、sample_count、sample_interval_ms、任意 warning）を追加し、同一 PID が3回すべて有限 CPU 100 超の場合だけ warn する。Spotlight 除外は owner 管理の設定であり、README 英日両言語に案内を置く。受け入れは AC-1〜AC-4（AC-4 は #3882 へ移管された timing-test を除く新条件）。
 - **#4681**：watcher テストの OS 配送期限除去。target 除外は実 FSEvents API への root/target 除外登録成功と Start 前の順序を直接検証する。製品動作や timeout 延長は対象外。
+- **#8358**：OS が監視イベントを取りこぼしたときの扱い。index watcher は取りこぼし通知を受けると、パスの一覧ではなく全体の再走査を求める印を付けたバッチを1件返す。利用側は worktree 全体を走査し直す。macOS の native backend も同じ通知を上げる。取りこぼし通知を変更なしとして捨てない。
 - **#4698（normative）**：one-shot search の所要時間目標。Cold（公開 search attempt 全体）は1回25秒以下（`route:search`）、Warm（model 初期化時間を差し引いた残り）は1回8秒以下（`route:search.warm`）。runner の `search-multi` 成功 payload は加算 field `model_load_ms` を返し、旧 runner では warm sample を記録せず値を捏造しない。NFR-004 の foreground slot 取得 p95 2秒 / 最大5秒は別指標として維持する。受け入れは #4698 AC-1〜AC-5。
 - **#4861（normative）**：sentence-transformers を 5.6.0 に固定し、検索 runtime の最低 Python を 3.10 とする。bootstrap 候補から 3.9 を除外する。pin、bootstrap 判定、診断、境界テスト、README は同一配送とする。chromadb/portalocker pin、モデル ID/revision、既存 index 形式、検索意味論は変更しない。
 - **#4840（normative）**：background refresh の自己再投入禁止と有限資源契約。refresh 完了通知は read-only status projection のみを行い、startup bootstrap / new desired epoch / automatic repair を再投入しない。host refresh claim は同時1件、background claim は60秒 quantum を上限とし、background settle 後に claim 実行時間と同長の休止を設ける（長期占有率50%以下）。AC-9' として finite quantum は既存16-document cooperative checkpoint を主機構、Rust hard deadline を backstop とする。受け入れは #4840 AC-1〜6 / 8〜10（AC-7 / AC-11 は PM decision で取り下げ）。
