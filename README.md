@@ -32,7 +32,7 @@ Issues, SPECs, search, and Board context rather than from branch management.
   project search, and agent-pane management.
 - **Home and project pages** — the start page (**Home**) is your conversation
   with the Project Manager; every project opens in its own browser tab. A
-  common header leads to the PM, Notifications, Projects, Agents, and
+  common header leads to the PM, Notifications, Projects, Agent roster, and
   Environments, with Settings in its **Menu**. On a project page, the rail
   opens Themes, Issues, Agents, Board, Settings, and diagnostics. See
   [Screens](#screens) and the [Glossary](#glossary).
@@ -271,7 +271,7 @@ design of #7007 (`docs/design/issue-7007/README.md`).
 | **Issue** (課題) | One unit of work, kept as a GitHub Issue. Issues are the work agents execute; the older word "Work" for this is retired. |
 | **Sub-issue** (サブ Issue / 子課題) | An issue under a theme or under another issue (GitHub sub-issues). Completion of children rolls up into the parent's progress. |
 | **SPEC** | A design-required issue labelled `gwt-spec`, whose spec, plan, and tasks sections are the source of truth for its design. |
-| **Agent** (エージェント) | A named member that takes issues, with an avatar and traits. Agents are listed in the shared ledger (**Agents**). |
+| **Agent** (エージェント) | A named member that takes issues, with an avatar and traits. The shared **Agent roster** lists these members. |
 | **Project Manager / PM** | The agent chosen to run a project: it talks with you on Home, records themes, and orders issues. Any idle agent can be selected as PM. |
 | **Tool** (ツール) | The agent program installed on this machine, such as Claude Code or Codex. Install and update it in **Tool management**. |
 | **Account** (アカウント) | A signed-in provider account a tool uses, with its usage, reset times, and limit state, listed in **Accounts**. |
@@ -350,7 +350,7 @@ Every page has the same header and footer. The header entries, in order:
 | **PM** | The decisions waiting on Home, the conversation with the Project Manager. Shows the PM's name and avatar and the number of decisions waiting. |
 | **Notifications** | The notification drawer. The number counts unread decisions, `!` marks unread errors, and a dot marks other unread notices. Available on a project page. |
 | **Projects** | The project list (`/?view=projects`). |
-| **Agents** | The agent ledger (**Agents**: **Team** / **Past**). On Home it opens on the first open project, or shows **Projects** when none is open. |
+| **Agent roster** | The shared agent ledger for this device. On Home it opens on the first open project, or shows **Projects** when none is open. |
 | **Environments** | **Execution environments**: what agents run on, with **Accounts** and **Tool management** under **Manage**. |
 | **Menu ▾** | **Settings**. Available on a project page. |
 
@@ -2781,17 +2781,17 @@ an entry removes its copied policy on the next refresh.
 
 ## Surface Navigation
 
-- On a project page, select **Themes**, **Issues**, **Agents**, **Board**, or **Settings** from the rail. The header's **PM**, **Projects**, **Agents**, **Environments**, and **Menu ▾ → Settings** stay the same on every page (see [Screens](#screens)).
+- On a project page, select **Themes**, **Issues**, **Agents**, **Board**, or **Settings** from the rail. The header's **PM**, **Projects**, **Agent roster**, **Environments**, and **Menu ▾ → Settings** stay the same on every page (see [Screens](#screens)).
 - **Themes** lists the themes of the project: GitHub Issues that have sub-issues, and the themes the PM records from your conversation on Home. When you ask for something or decide something, the PM records it as a theme (a GitHub Issue labelled `gwt-theme`) or adds it to an existing one, with no extra step from you; tell the PM when something should not become a theme. A recorded theme shows **Source of this theme**, and **Show in conversation** opens the PM on that message. Each row shows how many issues are under the theme and how many are completed, as GitHub reports them. Select a theme to see its issues, and select an issue to open it in Issues. **Issues completed today** counts the closes gwt took in today. **Delete theme** asks for confirmation, then closes the theme's GitHub Issue as not planned. The issues under it are kept, and reopening the Issue on GitHub brings the theme back.
 - Open **Logs**, **Index**, and **Env vars** directly from their sidebar entries. Scroll the sidebar vertically when its items do not fit. Individual agent stop/restart remain available through the existing controls.
 - The project footer shows the assigned Project Manager. The PM button in the
   project rail opens the agent ledger. Use the gear beside it to open Project
   Manager settings.
 - **Works**, the list of agent terminals, opens in **Split view**; it is not a rail entry. It lists each local live agent once, with its latest terminal output. Choose 3–10 lines (default 3) in **Settings → System → Works output lines**; the saved value applies immediately to Works and its read-only list and survives reloads and app restarts. Select or scroll the output without opening a terminal. When the session identifies a single Work, select **Board** to see its posts, earlier handoffs and General messages. Use **Load earlier entries** for older posts or **All** for the whole project. Click the row background, or use Enter or Space, to use the same native terminal. **Back to Works** returns to the list; the arrows switch between current agents. Esc and other terminal keys go to the agent.
-- Use **Team** in the agent ledger to register members and edit their display names and traits. Use **Agents** in the project rail for its assignment plans and session history.
+- Use **Agent roster** to register members and edit their display names and traits. Use **Agents** in the project rail for its assignment plans and session history.
 - **Switch to next issue** waits for current activity to finish, then asks the agent to save and push a coherent checkpoint before the same member starts the selected issue. The current task stays open when activity or saved state cannot be confirmed. Use **Cancel switch** before stopping begins; after a launch failure, **Continue saved work** uses the saved task's normal continuation flow. A Host restart discards an unexecuted switch request.
 - **Register** adds one member to the shared roster. Machine safety limits can lower the effective allocation.
-- **Agents** in the header opens the agent ledger. On each **Team** row, **▲** / **▼** change the member's position; an idle member nearer the top is assigned first. **Delete** removes a member from this machine for every project after confirmation. The current Project Manager, a member with assigned work, and a launch candidate cannot be deleted until that role or work is moved. **Settings → System → Open agent ledger** leads to the same ledger. On Home, **Agents** opens the ledger on the first open project; with no project open it shows **Projects**.
+- **Agent roster** in the header opens the agent ledger. On each member row, **▲** / **▼** change the member's position; an idle member nearer the top is assigned first. **Delete** removes a member from this machine for every project after confirmation. The current Project Manager, a member with assigned work, and a launch candidate cannot be deleted until that role or work is moved. **Settings → System → Open agent ledger** leads to the same ledger. On Home, **Agent roster** opens the ledger on the first open project; with no project open it shows **Projects**.
 - Any idle member can be made the Project Manager: select the member and click **Select as Project Manager**. The project page's footer names the chosen member at once, and the project's Project Manager settings show it as **Project Manager for this project**. The ledger order is not used to pick the Project Manager.
 - Each member's **Traits** in the ledger are fixed for that agent on every tool. **Reasoning level** (Low / Standard / High / Max) and **Speed** (Normal / Fast / Fastest) are steps common to all tools: a session that Issues starts for the agent takes the nearest step its tool has at or below the chosen one, and **Tool default** leaves the tool's own setting in place. Speed applies to Claude Code and Codex. They apply to the agent serving as Project Manager too, over the reasoning and speed of its launch profile, from its next new conversation. **Personality** is instructions of up to 4,000 characters that the agent reads when a session starts on Claude Code, Codex or Grok. **Save traits** stores them; a launch can override a value for that session, and never changes the saved traits.
 - **Agents** in the sidebar opens the project's **Agent history & plans**: the same members with this project's work. **Agent history** lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it. The ledger shows neither.

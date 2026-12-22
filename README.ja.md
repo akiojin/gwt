@@ -29,7 +29,7 @@ Agent workspace を materialize するために worktree を使いますが、�
   bundled `gwt-*` skills を使えます。
 - **ホームとプロジェクトのページ** — 開始ページ（**Home**）は Project Manager との
   会話の場所で、各プロジェクトはそれぞれのブラウザタブで開きます。共通ヘッダーから
-  PM、Notifications、Projects、Agents、Environments へ移動でき、Settings は
+  PM、Notifications、Projects、Agent roster、Environments へ移動でき、Settings は
   **Menu** の中にあります。プロジェクトのページでは、レールから Themes、Issues、
   Agents、Board、Settings、診断用の画面を開きます。[画面構成](#画面構成) と
   [用語集](#用語集) を参照してください。
@@ -253,7 +253,7 @@ gwt の画面では次の用語を使います。括弧内は #7007 の GUI 設�
 | **Issue**（課題） | 作業の単位で、GitHub Issue として保持します。エージェントが実行するのは Issue です。この意味での旧称「Work」は使いません。 |
 | **Sub-issue**（サブ Issue／子課題） | テーマや別の Issue の配下にある Issue（GitHub の sub-issue）。子の完了は親の進捗に集計します。 |
 | **SPEC** | 設計が必要な Issue で、`gwt-spec` ラベルを付けます。spec・plan・tasks の各 section が設計の正本です。 |
-| **Agent**（エージェント） | 名前とアバター、特性を持ち、Issue を担当するメンバー。共有の台帳（**Agents**）に載ります。 |
+| **Agent**（エージェント） | 名前とアバター、特性を持ち、Issue を担当するメンバー。共有の台帳（**Agent roster**）に載ります。 |
 | **Project Manager / PM** | プロジェクトを運営するエージェント。Home であなたと会話し、テーマを記録し、Issue の順番を決めます。待機中のどのエージェントでも PM に選べます。 |
 | **Tool**（ツール） | この端末に導入したエージェント本体（Claude Code、Codex など）。**Tool management** で導入・更新します。 |
 | **Account**（アカウント） | ツールが使うサインイン済みのプロバイダーアカウント。使用率・リセット時刻・制限状態とともに **Accounts** に並びます。 |
@@ -330,7 +330,7 @@ GitHub、Recent projects、開いているプロジェクトの一覧を表示�
 | **PM** | Home（Project Manager との会話）の判断待ち。PM の名前とアバター、判断待ちの件数を表示します。 |
 | **Notifications** | 通知のドロワー。数字は未読の「判断」の件数、`!` は未読のエラー、点はそれ以外の未読を表します。プロジェクトのページで使えます。 |
 | **Projects** | プロジェクト一覧（`/?view=projects`）。 |
-| **Agents** | エージェント台帳（**Agents**：**Team** / **Past**）。Home では最初に開いているプロジェクトで開き、開いているプロジェクトが無ければ **Projects** を表示します。 |
+| **Agent roster** | この端末で共有するエージェント台帳です。Home では最初に開いているプロジェクトで開き、開いているプロジェクトが無ければ **Projects** を表示します。 |
 | **Environments** | **Execution environments**（エージェントが動く実行環境）。**Manage** の下に **Accounts** と **Tool management** があります。 |
 | **Menu ▾** | **Settings**。プロジェクトのページで使えます。 |
 
@@ -2540,16 +2540,16 @@ project 固有の規約を明示的に渡すには、
 
 ## サーフェス操作
 
-- プロジェクトのページでは、レールから **Themes**、**Issues**、**Agents**、**Board**、**Settings** を選びます。ヘッダーの **PM**、**Projects**、**Agents**、**Environments**、**Menu ▾ → Settings** はどのページでも同じです（[画面構成](#画面構成) を参照）。
+- プロジェクトのページでは、レールから **Themes**、**Issues**、**Agents**、**Board**、**Settings** を選びます。ヘッダーの **PM**、**Projects**、**Agent roster**、**Environments**、**Menu ▾ → Settings** はどのページでも同じです（[画面構成](#画面構成) を参照）。
 - **Themes** は、プロジェクトのテーマ（sub-issue を持つ GitHub Issue と、ホームの会話から PM が記録したテーマ）を一覧します。依頼や決定をすると、PM が追加の操作なしにテーマ（`gwt-theme` ラベル付きの GitHub Issue）として記録するか、既存のテーマに追記します。テーマにしたくないものは PM にそう伝えてください。記録されたテーマには **Source of this theme** が表示され、**Show in conversation** で元のメッセージを PM の会話で開けます。各行には、テーマ配下の課題数と完了数を GitHub の集計どおりに表示します。テーマを選ぶと配下の課題が並び、課題を選ぶと Issues で開きます。**Issues completed today** は、gwt が今日取り込んだ Close の件数です。**Delete theme** は確認のあとで、テーマの GitHub Issue を not planned で閉じます。配下の課題は残り、GitHub で Issue を開き直すとテーマが戻ります。
 - **Logs**・**Index**・**Env vars** はサイドバーの各項目から直接開けます。高さが足りないときはサイドバーを縦にスクロールします。個別エージェントの停止・再起動は既存の操作から実行できます。
 - プロジェクトのフッターに Project Manager の名前が表示されます。レールの PM ボタンは
   エージェント台帳を開きます。隣の歯車からは Project Manager の設定を開けます。
 - エージェント端末の一覧 **Works** は **Split view** で開きます（レールの入口ではありません）。端末上で稼働する Agent を1人1行で表示し、直近の出力を載せます。**Settings → System → Works output lines** で3〜10行（既定3行）を選べ、読み取り専用の一覧にも即時反映し、再読み込み・アプリ再起動後も保持します。出力は選択・スクロールでき、端末を開きません。セッションから Work を特定できる行では、**Board** で引き継ぎ前の投稿と General を含む履歴を開けます。**Load earlier entries** で過去の投稿を、**All** でプロジェクト全体を表示します。行の背景のクリック・Enter・Space で同じネイティブ端末を開き、**Back to Works** で一覧へ戻ります。矢印で前後の Agent へ移り、Esc などのキーは端末へ渡します。
-- 台帳の **Team** でメンバーを登録し、表示名や特性を編集できます。プロジェクトのレールの **Agents** で、そのプロジェクトの履歴や担当予定を確認できます。
+- **Agent roster** でメンバーを登録し、表示名や特性を編集できます。プロジェクトのレールの **Agents** で、そのプロジェクトの履歴や担当予定を確認できます。
 - **Switch to next issue** は現在の作業が静止するまで待ち、エージェントが区切りのよい状態を保存・push してから、同じメンバーで選択した Issue を開始します。静止や保存を確認できなければ現在のタスクを保持します。停止前は **Cancel switch** で取り消せ、次の起動に失敗した場合は **Continue saved work** から保存済みタスクの通常の継続操作へ進めます。Host の再起動では未実行の切替要求を破棄します。
 - **Register** は共有名簿にメンバーを1人追加します。端末の安全上限により実際の割当数が少なくなる場合があります。
-- ヘッダーの **Agents** はエージェント台帳を開きます。**Team** の各行にある **▲** / **▼** でメンバーの並び順を変えられ、待機中のメンバーは上にあるほど先に割り当てられます。**Delete** は確認のうえ、そのメンバーをこの端末の全プロジェクトから削除します。現在の Project Manager、作業を担当中のメンバー、起動候補に入っているメンバーは、その役割や作業を外すまで削除できません。**Settings → System → Open agent ledger** からも同じ台帳を開けます。Home では、ヘッダーの **Agents** が最初に開いているプロジェクトで台帳を開きます。プロジェクトが開いていないときは **Projects** を表示します。
+- ヘッダーの **Agent roster** はエージェント台帳を開きます。各メンバーの行にある **▲** / **▼** でメンバーの並び順を変えられ、待機中のメンバーは上にあるほど先に割り当てられます。**Delete** は確認のうえ、そのメンバーをこの端末の全プロジェクトから削除します。現在の Project Manager、作業を担当中のメンバー、起動候補に入っているメンバーは、その役割や作業を外すまで削除できません。**Settings → System → Open agent ledger** からも同じ台帳を開けます。Home では、ヘッダーの **Agent roster** が最初に開いているプロジェクトで台帳を開きます。プロジェクトが開いていないときは **Projects** を表示します。
 - 待機中のメンバーなら誰でも Project Manager にできます。メンバーを選び **Select as Project Manager** を押します。選んだメンバーは、プロジェクトページのフッターにすぐ表示されます。プロジェクトの Project Manager 設定にも **Project Manager for this project** として表示されます。台帳の並び順は Project Manager の選出に使いません。
 - 台帳の各メンバーの **Traits**（特性）は、どのツールで動くときもそのエージェントに固定です。**Reasoning level**（Low / Standard / High / Max）と **Speed**（Normal / Fast / Fastest）は全ツール共通の段階で、Issues がそのエージェントで始めるセッションは、選んだ段階以下でそのツールが持つ最も近い段階を使います。**Tool default** はツール自身の設定のままにします。Speed が効くのは Claude Code と Codex です。Project Manager を務めるエージェントにも同じ特性が効き、起動プロファイルの推論と速度より優先されます（次の新しい会話から）。**Personality** は 4,000 文字までの指示文で、Claude Code・Codex・Grok のセッション開始時にエージェントが読み込みます。**Save traits** で保存します。起動時にそのセッションだけ値を上書きできますが、保存した特性は変わりません。
 - サイドバーの **Agents** は、プロジェクトの **Agent history & plans** を開きます。同じメンバーに、このプロジェクトでの作業を添えた画面です。**Agent history** には、Project Manager を含む全員のセッションが、課題・実行環境・モデル・推論・結果とともに並びます。**Planned assignments** には、各エージェントが次に始める課題が割当計画のとおりに並びます。台帳にはどちらも表示しません。
