@@ -21983,13 +21983,24 @@ impl IssueMonitorState {
         }
         let queue = self.terminal_queues.entry(host).or_default();
         for number in issue_numbers {
-            if !queue.entries.iter().any(|entry| entry.number == *number) {
-                queue.entries.push(IssueMonitorTerminalQueueEntry {
+            match queue
+                .entries
+                .iter_mut()
+                .find(|entry| entry.number == *number)
+            {
+                // Issue #8531: Auto-refill may replace only its own choices. An
+                // explicit push of one takes it over, or the next scan would
+                // displace an admission this push just reported as accepted.
+                Some(entry) if entry.queued_by == "auto-refill" => {
+                    entry.queued_by = queued_by.to_string();
+                }
+                Some(_) => {}
+                None => queue.entries.push(IssueMonitorTerminalQueueEntry {
                     number: *number,
                     queued_at: now.to_string(),
                     queued_by: queued_by.to_string(),
                     ..Default::default()
-                });
+                }),
             }
         }
         queue.last_seen_at = Some(now.to_string());
