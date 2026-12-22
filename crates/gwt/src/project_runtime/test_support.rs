@@ -1192,3 +1192,34 @@ impl ProjectOwnerHarness {
         Ok(OwnerPolicyRetryPauseGuard(checkpoint))
     }
 }
+
+/// Bind the exact on-disk launch, then let the physical owner's normal close
+/// choose its transport and settle the launch without any GUI callbacks.
+pub fn close_bound_monitor_launch(
+    root: &std::path::Path,
+    id: &str,
+    feedback: super::launch_payload::LaunchFeedbackContext,
+) -> Result<(), String> {
+    let prefs =
+        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))
+            .map_err(|error| error.to_string())?;
+    let monitor = crate::IssueMonitorState::with_prefs(Default::default(), prefs);
+    let issue_number = monitor.launched_window_issue(id).ok_or("missing launch")?;
+    super::monitor::MonitorLaunch {
+        root: root.into(),
+        id: id.into(),
+        incarnation: 1,
+        session_id: "closed-session".into(),
+        agent_id: "codex".into(),
+        materializer_id: "local".into(),
+        feedback,
+        current: Arc::new(AtomicBool::new(true)),
+        source: Some(
+            crate::runtime_daemon_events::IssueMonitorAgentFailureSource::Bound {
+                issue_number,
+                identity: monitor.launch_identity(issue_number),
+            },
+        ),
+    }
+    .closed(None, false)
+}

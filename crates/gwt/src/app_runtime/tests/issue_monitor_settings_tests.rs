@@ -3699,40 +3699,138 @@ fn assert_issue8903_hub_stop(events: &[OutboundEvent], remaining: u32) {
     assert_eq!(view.drain.is_some(), remaining > 0);
 }
 
-#[test]
-fn issue8903_local_last_window_release_finishes_pending_stop_on_hub() {
-    let _env_lock = env_test_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let temp = tempdir().unwrap();
-    let _home = ScopedGwtHome::set(temp.path());
-    let repo = temp.path().join("repo");
+fn issue8903_after_owner_close(
+    root: &Path,
+    cleanup: bool,
+) -> (
+    AppRuntime,
+    Arc<Mutex<Vec<UserEvent>>>,
+    BlockingTestTaskQueue,
+) {
+    let repo = root.join("repo");
     fs::create_dir_all(&repo).unwrap();
     init_repo_with_initial_commit(&repo);
     let path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
     gwt::save_issue_monitor_prefs(&path, &issue8903_busy_project()).unwrap();
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
-    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let (mut runtime, recorded) = sample_runtime_with_events(root, vec![tab], Some("tab-1"));
     let context = runtime.project_context("tab-1").unwrap();
     let pending = runtime.set_project_autonomy_events(&context, "hub".into(), false, None);
     assert_issue8903_hub_stop(&pending, 1);
-
-    let stopped = runtime.issue_monitor_windows_closed_events(&repo, &["tab-1::agent-1".into()]);
-    assert!(stopped.iter().any(|event| matches!(
-        &event.event,
-        BackendEvent::IssueMonitorStatus { status }
-            if !status.enabled && status.active_count == 0 && status.drain.is_none()
-    )));
-    assert_issue8903_hub_stop(&stopped, 0);
-
-    let monitor = gwt::IssueMonitorState::with_prefs(
+    if cleanup {
+        // An unrelated outstanding release makes the disabled tick run its
+        // cleanup-only commit instead of returning immediately.
+        let mut prefs = gwt::load_issue_monitor_prefs(&path).unwrap();
+        prefs
+            .pending_effects
+            .push(gwt::PendingIssueMonitorEffect::prepared(
+                "release:41",
+                prefs.effect_authority_epoch,
+                gwt::IssueMonitorEffectPayload::ReleaseClaim {
+                    issue_number: 41,
+                    claim_id: "claim-41".into(),
+                    owner: "host/session".into(),
+                },
+            ));
+        gwt::save_issue_monitor_prefs(&path, &prefs).unwrap();
+    }
+    gwt::project_runtime::test_support::close_bound_monitor_launch(
+        &repo,
+        "tab-1::agent-1",
+        issue_monitor_feedback(42),
+    )
+    .unwrap();
+    let disk = gwt::IssueMonitorState::with_prefs(
         Default::default(),
         gwt::load_issue_monitor_prefs(&path).unwrap(),
     );
-    let repeat = runtime.issue_monitor_snapshot_events_for(None, Some(&repo), monitor);
-    assert!(!repeat
-        .iter()
-        .any(|event| matches!(event.event, BackendEvent::HubState { .. })));
+    assert_eq!(disk.active_count(), 0);
+    assert_eq!(
+        runtime.hub_state_view().projects[0]
+            .autonomy
+            .as_ref()
+            .unwrap()
+            .active_agents,
+        1
+    );
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    recorded.lock().unwrap().clear();
+    (runtime, recorded, tasks)
+}
+
+#[test]
+fn issue8903_scheduled_tick_observes_owner_close_without_daemon() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for cleanup in [false, true] {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let (mut runtime, recorded, tasks) = issue8903_after_owner_close(temp.path(), cleanup);
+        let confirmation_tick = usize::from(cleanup);
+        for tick in 0..=confirmation_tick + 1 {
+            runtime.issue_monitor_scheduled_tick_events();
+            let (root, path, now, outcome) = run_scheduled_scan_to_completion(&tasks, &recorded);
+            assert!(outcome.is_ok(), "{outcome:?}");
+            if tick == 0 {
+                assert_eq!(
+                    matches!(outcome, Ok(ScheduledIssueMonitorScanOutcome::Applied(_))),
+                    cleanup
+                );
+            }
+            assert!(runtime
+                .issue_monitor_scheduled_scan_complete_events(&root, &path, &now, outcome)
+                .is_empty());
+            let task = tasks.lock().unwrap().remove(0);
+            task();
+            let event = recorded.lock().unwrap().pop().unwrap();
+            let Some(UserEvent::IssueMonitorScheduledScanPrepared(prepared)) =
+                runtime.accept_project_completion(event)
+            else {
+                panic!("missing scan projection")
+            };
+            if cleanup && tick == 0 {
+                // A control after the worker read invalidates that observation.
+                runtime.invalidate_issue_monitor_list(&root);
+            }
+            let events = runtime.issue_monitor_scheduled_scan_prepared_events(*prepared);
+            if tick == confirmation_tick {
+                assert_issue8903_hub_stop(&events, 0);
+            } else {
+                assert!(!events
+                    .iter()
+                    .any(|event| matches!(event.event, BackendEvent::HubState { .. })));
+            }
+        }
+    }
+}
+
+#[test]
+fn issue8903_list_observes_owner_close_without_daemon() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, recorded, tasks) = issue8903_after_owner_close(temp.path(), false);
+    runtime.list_issue_monitor_events_with_reader(
+        &runtime.test_context(),
+        "project",
+        gwt::daemon_publisher::read_issue_monitor_status,
+    );
+    let task = tasks.lock().unwrap().remove(0);
+    task();
+    let event = recorded.lock().unwrap().pop().unwrap();
+    let Some(UserEvent::IssueMonitorListPrepared(prepared)) =
+        runtime.accept_project_completion(event)
+    else {
+        panic!("missing list projection")
+    };
+    let events = runtime.issue_monitor_list_prepared_events(*prepared);
+    assert!(events.iter().any(|event| matches!(&event.event,
+        BackendEvent::IssueMonitorStatus { status } if !status.enabled && status.active_count == 0)));
+    assert_issue8903_hub_stop(&events, 0);
 }
 
 #[test]

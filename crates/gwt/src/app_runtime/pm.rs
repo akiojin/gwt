@@ -4897,6 +4897,7 @@ mod delivery_tests {
                 prefs_path,
                 now: issue_7694_after(&delivered, 300),
                 source: Err("not the scan in flight".into()),
+                local_stop_revision: None,
                 monitor: None,
                 status: None,
                 error: None,
