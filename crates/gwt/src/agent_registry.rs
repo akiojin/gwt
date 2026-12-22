@@ -22,7 +22,10 @@ pub(crate) use final_storage::with_agents_file_lock;
 pub use final_storage::{
     migrate_to_final_storage, require_pm_storage_ready, require_storage_ready, restore_schema5,
 };
-pub use pm_repair::{pm_repair_state, repair_pm_registration, PmRepairCandidate, PmRepairState};
+pub use pm_repair::{
+    load_pm_for_restore, pm_repair_state, repair_pm_registration, take_pm_for_restart,
+    PmRepairCandidate, PmRepairState,
+};
 
 use crate::{
     agent_names::{AgentAssignmentRole, AgentMember, AgentRoster, AgentRosterAction},
@@ -2369,19 +2372,7 @@ pub(crate) fn pm_session_identity_in(
     session: &gwt_agent::Session,
 ) -> io::Result<String> {
     let expected = normalized_pm_path(&project_dir.join("pm/worktree"));
-    if normalized_pm_path(&session.worktree_path) != expected
-        || session
-            .repo_hash
-            .as_deref()
-            .is_some_and(|observed| observed != key)
-        || session.project_state_root.as_ref().is_some_and(|root| {
-            root.exists() && gwt_core::paths::project_scope_hash(root).as_str() != key
-        })
-    {
-        return Err(invalid(
-            "PM Session belongs to a different project or canonical worktree",
-        ));
-    }
+    check_pm_owner(&expected, key, session)?;
     Ok(fingerprint(
         &serde_json::to_string(&(
             &session.id,
@@ -2392,6 +2383,28 @@ pub(crate) fn pm_session_identity_in(
         ))
         .map_err(io::Error::other)?,
     ))
+}
+
+fn check_pm_owner(expected: &Path, key: &str, session: &gwt_agent::Session) -> io::Result<()> {
+    let mut conflicts = Vec::new();
+    if normalized_pm_path(&session.worktree_path) != expected {
+        conflicts.push(format!("worktree_path expected {}", expected.display()));
+    }
+    if session.repo_hash.as_deref().is_some_and(|hash| hash != key) {
+        conflicts.push(format!("repo_hash expected {key}"));
+    }
+    if session.project_state_root.as_ref().is_some_and(|root| {
+        root.exists() && gwt_core::paths::project_scope_hash(root).as_str() != key
+    }) {
+        conflicts.push(format!("project_state_root expected project {key}"));
+    }
+    if conflicts.is_empty() {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "PM Session ownership mismatch: {}.",
+        conflicts.join("; ")
+    )))
 }
 
 pub(crate) fn legacy_pm_reservation(key: &str, session: &str, proof: &str) -> String {
@@ -6196,6 +6209,53 @@ pub(crate) fn fill_heavy_prefs_for_test(prefs: &mut IssueMonitorPrefs) {
 mod tests {
     use super::*;
     use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
+    #[test]
+    fn issue_8530_repair_reports_the_conflicting_fields_and_expected_owner() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, mut session, _) = pm_only_fixture();
+        let expected = session.worktree_path.clone();
+        let key = gwt_core::paths::project_scope_hash(&root);
+        let (other, worktree) = fresh_pm_project("other");
+        session.worktree_path = worktree;
+        session.repo_hash = Some("aaaaaaaaaaaaaaaa".into());
+        session.project_state_root = Some(other);
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        session.save(&sessions).unwrap();
+        let message = pm_repair_state(&root, &sessions).unwrap().reason.unwrap();
+        for field in [
+            "worktree_path",
+            "repo_hash",
+            "project_state_root",
+            key.as_str(),
+            &normalized_pm_path(&expected).display().to_string(),
+        ] {
+            assert!(message.contains(field), "{field} missing from {message}");
+        }
+    }
+
+    #[test]
+    fn issue_8530_restart_does_not_clear_a_changed_registration_with_the_same_session_id() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, _, prefs) = pm_only_fixture();
+        let path = crate::pm_registry::pm_prefs_path_for_repo_path(&root);
+        let mut stale = prefs.registration.clone().unwrap();
+        stale.created_at = None;
+        let error =
+            take_pm_for_restart(&root, &gwt_core::paths::gwt_sessions_dir(), &stale).unwrap_err();
+        assert!(
+            error.to_string().contains("registration changed"),
+            "{error}"
+        );
+        assert_eq!(
+            crate::pm_registry::load_pm_prefs(&path)
+                .unwrap()
+                .registration,
+            prefs.registration
+        );
+    }
 
     fn pm_only_fixture() -> (PathBuf, gwt_agent::Session, crate::pm_registry::PmPrefs) {
         let root = gwt_core::paths::gwt_home().join("pm-only-project");

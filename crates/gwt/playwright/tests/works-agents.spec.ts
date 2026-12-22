@@ -1524,6 +1524,19 @@ test.describe("Works and Agents approved baseline", () => {
       .toEqual([{ kind: "restart_pm_agent", new_conversation: true }]);
   });
 
+  test("Issue #8530 shows the PM restart refusal next to the repair action", async ({ page }, info) => {
+    await page.locator('.project-bar [data-destination="agents"]').click();
+    await page.evaluate(() => (window as any).__worksAgentsFixture.pmRestoreFailure());
+    const panel = roster(page).locator('[data-role="pm-project-operations"]');
+    page.once("dialog", dialog => dialog.accept());
+    await panel.locator('[data-role="pm-restart"]').click({ timeout: 6000 });
+    await expect.poll(async () => (await sent(page)).some(event => event.kind === "restart_pm_agent")).toBe(true);
+    await page.evaluate(() => (window as any).__worksAgentsFixture.restartRejected());
+    await expect(panel.getByRole("alert")).toContainText("repo_hash");
+    await expect(panel.getByRole("button", { name: "Repair PM registration" })).toBeEnabled();
+    await panel.screenshot({ path: info.outputPath("pm-restart-rejected.png") });
+  });
+
   test("Issue #8553 repairs only the selected PM Session and confirms an overdue force stop", async ({ page }, info) => {
     await page.locator('.project-bar [data-destination="agents"]').click();
     await page.evaluate(() => (window as any).__worksAgentsFixture.pmRecovery());
@@ -2056,6 +2069,10 @@ async function installWorksAgentsBackend(page: Page) {
           restart_clears_it: true,
           required_operation: "Use Restart Project Manager in Agents to retry. If the saved conversation cannot be resumed, choose Restart with New Conversation in Agents.",
         } });
+      },
+      restartRejected() {
+        socket.emit({ kind: "pm_restart_rejected", project_key: pmStatus().project_key,
+          message: "Restart request declined. PM Session repo_hash mismatch. Use Repair PM registration in Agents." });
       },
       pmRecovery() {
         socket.emit({ ...pmStatus(), is_running: false, paused: true, start_block: {

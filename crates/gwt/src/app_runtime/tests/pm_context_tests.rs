@@ -4013,8 +4013,8 @@ fn check_pm_restart(
                 },
             );
             assert!(rejected.iter().any(|event| matches!((&event.target, &event.event),
-                (DispatchTarget::Client(client), BackendEvent::IssueMonitorToast { level, message, .. })
-                    if client == "client-1" && level == "warn" && message.contains("Restart request declined")
+                (DispatchTarget::Client(client), BackendEvent::PmRestartRejected { message, .. })
+                    if client == "client-1" && message.contains("Restart request declined")
             )));
         }
     };
@@ -4919,5 +4919,163 @@ fn pm_request_task_browser_update_accepts_selected_key_without_exposing_id() {
             .draft
             .title,
         "Corrected"
+    );
+}
+
+#[test]
+fn issue_8530_restart_replies_to_stale_context_and_preserves_foreign_session() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let mut stale = runtime.test_context();
+    stale.generation += 1;
+    let refused =
+        |events: Vec<OutboundEvent>, reason: &str| {
+            let delivered = events.iter().any(|out| matches!((&out.target, &out.event),
+            (DispatchTarget::Client(client), BackendEvent::PmRestartRejected { message, .. })
+                if client == "client-1" && message.contains(reason)
+        ));
+            assert!(delivered, "missing restart refusal: {reason}");
+        };
+    let path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    let mut foreign = gwt_agent::Session::new(&worktree, "gwt/pm", gwt_agent::AgentId::ClaudeCode);
+    foreign.repo_hash = Some("aaaaaaaaaaaaaaaa".into());
+    foreign.save(&runtime.sessions_dir).unwrap();
+    let registration = pm_registration_fixture(&foreign.id, &worktree);
+    gwt::pm_registry::try_register_pm(&path, registration.clone(), |_| false).unwrap();
+    for new_conversation in [false, true] {
+        let events = runtime.handle_frontend_event(
+            "client-1".into(),
+            FrontendEvent::RestartPmAgent { new_conversation },
+        );
+        assert_eq!(
+            gwt::pm_registry::load_pm_prefs(&path)
+                .unwrap()
+                .registration
+                .as_ref(),
+            Some(&registration)
+        );
+        refused(events, "Repair PM registration");
+    }
+    // A failed read is not an empty registration and must not start a new PM.
+    fs::write(&path, b"{").unwrap();
+    refused(
+        runtime.handle_frontend_event(
+            "client-1".into(),
+            FrontendEvent::RestartPmAgent {
+                new_conversation: true,
+            },
+        ),
+        "Cannot read PM settings",
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"{");
+    refused(
+        runtime.handle_frontend_event_for_project(
+            &stale,
+            "client-1".into(),
+            FrontendEvent::RestartPmAgent {
+                new_conversation: false,
+            },
+        ),
+        "project",
+    );
+}
+
+#[test]
+fn issue_8530_automatic_restore_never_resumes_a_foreign_pm() {
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let other = temp.path().join("other/repo");
+    init_git_clone_with_origin(&other);
+    let mut session = gwt_agent::Session::new(&other, "work", gwt_agent::AgentId::ClaudeCode);
+    session.update_status(gwt_agent::AgentStatus::Stopped);
+    session.restore_window_on_startup = true;
+    session.save(&runtime.sessions_dir).unwrap();
+    let path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    gwt::pm_registry::try_register_pm(&path, pm_registration_fixture(&session.id, &other), |_| {
+        false
+    })
+    .unwrap();
+    runtime.ensure_pm_agent_for_tab("tab-1", super::super::pm::PmEnsureTrigger::Automatic);
+    assert!(runtime
+        .tab("tab-1")
+        .unwrap()
+        .workspace
+        .persisted()
+        .windows
+        .is_empty());
+    let prefs = gwt::pm_registry::load_pm_prefs(&path).unwrap();
+    assert!(prefs.start_block.unwrap().reason.contains("worktree_path"));
+    assert_eq!(prefs.registration.unwrap().session_id, session.id);
+}
+
+#[test]
+fn issue_8530_foreign_live_window_is_not_this_projects_pm() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let other = temp.path().join("other/repo");
+    init_git_clone_with_origin(&other);
+    let tabs = vec![
+        sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]),
+        sample_project_tab_with_window_at(
+            "tab-2",
+            "agent-1",
+            other,
+            WindowPreset::Agent,
+            WindowProcessStatus::Running,
+        ),
+    ];
+    let mut runtime = sample_runtime(temp.path(), tabs, Some("tab-1"));
+    let window = "tab-2::agent-1";
+    let mut active = sample_active_agent_session("tab-2", window);
+    active.session_id = "foreign-pm".into();
+    runtime.active_agent_sessions.insert(window.into(), active);
+    let path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let registration = pm_registration_fixture(
+        "foreign-pm",
+        &gwt::pm_registry::pm_worktree_path_for_repo_path(&repo),
+    );
+    gwt::pm_registry::try_register_pm(&path, registration.clone(), |_| false).unwrap();
+    let context = runtime.project_context("tab-1").unwrap();
+    assert!(runtime
+        .pm_status_read_capture(&context)
+        .unwrap()
+        .1
+        .is_none());
+    assert!(matches!(
+        runtime.pm_status_event(&context),
+        BackendEvent::PmStatus {
+            is_running: false,
+            ..
+        }
+    ));
+    runtime.restart_pm_agent_events(&context, &"client-1".into(), true);
+    assert_eq!(
+        runtime.live_pm_window_id("foreign-pm").as_deref(),
+        Some(window)
+    );
+    assert_eq!(
+        gwt::pm_registry::load_pm_prefs(&path).unwrap().registration,
+        Some(registration)
     );
 }

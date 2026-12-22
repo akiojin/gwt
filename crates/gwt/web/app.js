@@ -4347,6 +4347,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
       pmSettingsPanel.bindEntryPoints({ document });
       pmLauncherModel.subscribe(state => state.monitor, status => pmSettingsPanel.applyMonitorStatus(status));
+      const pmRestartRejection = createUiStateStore(null);
+      pmRestartRejection.subscribe(event => event, event => pmSettingsPanel.applyRestartRejected(event));
       const pmRepairModel = createUiStateStore(null);
       pmRepairModel.subscribe(event => event, event => pmSettingsPanel.applyRepair(event));
 
@@ -5568,6 +5570,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             break;
           case "pm_launch_profile_result":
             tuningController.applyPmTuningResult(event);
+            break;
+          case "pm_restart_rejected":
+            pmRestartRejection.update(() => event);
             break;
           case "pm_repair":
             pmRepairModel.update(() => event);

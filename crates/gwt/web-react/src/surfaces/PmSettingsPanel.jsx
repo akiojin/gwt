@@ -47,6 +47,8 @@ export function PmSettingsPanel({
       {...explanation("pm-restart-new", loading || help.restartNew)} onClick={() => onRestart(true)}>Restart with New Conversation</button>
     <button className="wizard-button" type="button" data-role="pm-repair" disabled={!repairEnabled}
       {...explanation("pm-repair", loading)} onClick={onRepair}>Repair PM registration</button>
+    {state.restartError && <p className="settings-status" data-kind="error" role="alert"
+      data-role="pm-restart-error">{state.restartError}</p>}
     <div className="pm-repair-options" hidden={!repair}>
       {repair && <PmRegistrationRepair {...repair.props} key={repair.receipt} />}
     </div>

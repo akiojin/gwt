@@ -415,12 +415,24 @@ pub(super) struct PmProfileEdit {
     pub profile: PmLaunchProfile,
 }
 
+fn restart_rejected(project_key: &str, reason: &str) -> BackendEvent {
+    tracing::warn!(project_key, reason, "PM restart declined");
+    BackendEvent::PmRestartRejected {
+        project_key: project_key.to_owned(),
+        message: format!("Restart request declined. {reason}"),
+    }
+}
+
 pub(super) fn rejected_member_settings_events(
     client_id: &crate::ClientId,
     project_key: &str,
     event: &FrontendEvent,
 ) -> Option<Vec<OutboundEvent>> {
     let event = match event {
+        FrontendEvent::RestartPmAgent { .. } => restart_rejected(
+            project_key,
+            "The active project changed. Reopen Agents and try again.",
+        ),
         FrontendEvent::SetPmLaunchProfile {
             member_id,
             request_id,
@@ -576,6 +588,32 @@ impl AppRuntime {
             tracing::info!(project_root = %project_root.display(), %reason, "PM ensure withheld by Project execution policy");
             return Vec::new();
         }
+        let registered_session = if let Some(registration) = &prefs.registration {
+            let ownership = self
+                .check_pm_window_owner(tab_id, &registration.session_id)
+                .and_then(|()| {
+                    gwt::agent_registry::load_pm_for_restore(
+                        &project_root,
+                        &self.sessions_dir,
+                        registration,
+                    )
+                });
+            match ownership {
+                Ok(saved) => saved,
+                Err(error) => {
+                    tracing::warn!(%error, "PM registration needs repair in Agents");
+                    self.sync_pm_session_cache(&project_root, None);
+                    Self::record_pm_start_block(
+                        &project_root,
+                        pm_registry::PmStartBlockKind::RegistrationReview,
+                        format!("{error} Use Repair PM registration in Agents."),
+                    );
+                    return Vec::new();
+                }
+            }
+        } else {
+            None
+        };
         self.sync_pm_session_cache(&project_root, prefs.registration.as_ref());
         // Cold restore may be accepted before the GUI first reads the PM prefs.
         // Preserve any newer request's existing projection authority.
@@ -644,14 +682,8 @@ impl AppRuntime {
                 }
             }
         }
-        let registered_session = prefs.registration.as_ref().and_then(|registration| {
-            let path = self
-                .sessions_dir
-                .join(format!("{}.toml", registration.session_id));
-            gwt_agent::Session::load(&path)
-                .ok()
-                .filter(|session| session.worktree_path.exists())
-        });
+        let registered_session =
+            registered_session.filter(|session| session.worktree_path.exists());
         Self::clear_pm_start_block(&project_root);
         let mut events = Vec::new();
         if let PmEnsureTrigger::RestartFallback(reason) = &trigger {
@@ -874,7 +906,10 @@ impl AppRuntime {
         let running = pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(&root))
             .ok()
             .and_then(|prefs| prefs.registration)
-            .filter(|registration| self.pm_registration_is_live(registration));
+            .filter(|registration| {
+                self.live_pm_for_tab(&context.tab_id, &registration.session_id)
+                    .is_some()
+            });
         Some((root, running))
     }
 
@@ -1003,10 +1038,10 @@ impl AppRuntime {
         // Liveness is the pane registry's answer, not the file's: a
         // registration whose pane is gone is a stale record, and reporting it
         // as running would make the panel offer a restart for nothing.
-        let running = prefs
-            .registration
-            .as_ref()
-            .filter(|registration| self.pm_registration_is_live(registration));
+        let running = prefs.registration.as_ref().filter(|registration| {
+            self.live_pm_for_tab(&context.tab_id, &registration.session_id)
+                .is_some()
+        });
         pm_status_from_launch_prefs(&self.sessions_dir, &project_root, &prefs, running)
     }
 
@@ -1280,13 +1315,19 @@ impl AppRuntime {
         client_id: &crate::ClientId,
         new_conversation: bool,
     ) -> Vec<OutboundEvent> {
-        if !self.project_context_is_current(context) {
-            return Vec::new();
-        }
-        let tab_id = context.tab_id.clone();
-        let Some(project_root) = self.tab(&tab_id).map(|tab| tab.project_root.clone()) else {
-            return Vec::new();
+        let refuse = |reason: &str| {
+            vec![OutboundEvent::reply(
+                client_id,
+                restart_rejected(context.project_key.as_str(), reason),
+            )]
         };
+        let Some(project_root) = self.pm_project_root(context) else {
+            return refuse("The active project changed. Reopen Agents and try again.");
+        };
+        let tab_id = context.tab_id.clone();
+        if self.tab(&tab_id).is_some_and(|tab| tab.migration_pending) {
+            return refuse("Finish the project migration and reopen the project.");
+        }
         // Restart clears registration before preparing the worktree. A second
         // click cannot change the queued choice or the owner's accepted draft.
         let starting = self.project_state(context).is_some_and(|state| {
@@ -1304,41 +1345,54 @@ impl AppRuntime {
                 })
         });
         if starting {
-            return vec![OutboundEvent::reply(
-                client_id,
-                BackendEvent::IssueMonitorToast {
-                    host_notice: false,
-                    notification_transition: None,
-                    notification_transition_id: None,
-                    level: "warn".into(),
-                    message: "Restart request declined. The Project Manager is already starting. Wait for startup to finish and try again.".into(),
-                    issue_number: None,
-                },
-            )];
+            return refuse("The Project Manager is already starting. Wait for startup to finish and try again.");
+        }
+        if let Err(reason) = self.project_execution_admission(context, &["pm".into()]) {
+            return refuse(&format!(
+                "{reason} Check project execution in Agents before retrying."
+            ));
         }
         let prefs_path = pm_registry::pm_prefs_path_for_repo_path(&project_root);
-        let registration = pm_registry::load_pm_prefs(&prefs_path)
-            .ok()
-            .and_then(|prefs| prefs.registration);
+        let registration = match pm_registry::load_pm_prefs(&prefs_path) {
+            Ok(prefs) => prefs.registration,
+            Err(error) => {
+                return refuse(&format!(
+                    "Cannot read PM settings: {error}. Reload Agents and retry."
+                ))
+            }
+        };
         let mut events = Vec::new();
         let mut restart_source = None;
-        if new_conversation && registration.is_none() {
-            if let Ok(Some(review)) = pm_registry::pending_pm_review(&prefs_path) {
+        match pm_registry::pending_pm_review(&prefs_path) {
+            Ok(Some(review)) if new_conversation && registration.is_none() => {
                 if let Err(error) = pm_registry::set_aside_pm_review(&prefs_path, &review) {
-                    tracing::warn!(%error, "failed to set aside an unverified PM registration");
-                    return Vec::new();
+                    return refuse(&format!("Cannot set aside the unverified registration: {error}. Reopen Agents and retry."));
                 }
             }
+            Ok(Some(_)) => {
+                return refuse("Use Repair PM registration in Agents before restarting.")
+            }
+            Err(error) => {
+                return refuse(&format!(
+                    "Cannot check PM registration: {error}. Reopen Agents and retry."
+                ))
+            }
+            Ok(None) => {}
         }
         if let Some(registration) = registration {
-            match pm_registry::deregister_pm(&prefs_path, &registration.session_id) {
-                Ok((_, true)) => self.sync_pm_session_cache(&project_root, None),
-                Ok((_, false)) => return Vec::new(),
-                Err(error) => {
-                    tracing::warn!(%error, "failed to clear the PM registration for a restart");
-                    return Vec::new();
-                }
+            if let Err(error) = self
+                .check_pm_window_owner(&tab_id, &registration.session_id)
+                .and_then(|()| {
+                    gwt::agent_registry::take_pm_for_restart(
+                        &project_root,
+                        &self.sessions_dir,
+                        &registration,
+                    )
+                })
+            {
+                return refuse(&format!("Cannot clear PM registration: {error} Check Repair PM registration in Agents before retrying."));
             }
+            self.sync_pm_session_cache(&project_root, None);
             if let Some(window_id) = self.live_pm_window_id(&registration.session_id) {
                 events.extend(self.close_window_events(&window_id));
             }
@@ -1423,7 +1477,8 @@ impl AppRuntime {
                 .insert(project_root.to_path_buf(), signals);
             return None;
         };
-        let Some(window_id) = self.live_pm_window_id(&registration.session_id) else {
+        let Some(window_id) = self.live_pm_for_tab(&context.tab_id, &registration.session_id)
+        else {
             // A dead PM is the crash-resume path's job, never the wake's.
             self.project_state_mut(&context)?
                 .pm_wake_seen
@@ -1651,10 +1706,9 @@ impl AppRuntime {
         if prefs.settings.paused {
             return None;
         }
-        let pm_window = prefs
-            .registration
-            .as_ref()
-            .and_then(|registration| self.live_pm_window_id(&registration.session_id));
+        let pm_window = prefs.registration.as_ref().and_then(|registration| {
+            self.live_pm_for_tab(&context.tab_id, &registration.session_id)
+        });
         let Some(window_id) = pm_window.filter(|_| enabled) else {
             self.project_state_mut(&context)?
                 .pm_agent_idle_wakes
@@ -1873,13 +1927,11 @@ impl AppRuntime {
         _standing_durable_work: Option<bool>,
     ) -> Result<PmWakeDecision, PmPeriodicWakeSkip> {
         use PmPeriodicWakeSkip as Skip;
-        if self
+        let state = self
             .project_state_for_root(project_root)
-            .ok_or(Skip::Unavailable)?
-            .pm_agent_idle_wakes
-            .delivery_in_flight
-            .is_some()
-        {
+            .ok_or(Skip::Unavailable)?;
+        let tab_id = state.context.tab_id.clone();
+        if state.pm_agent_idle_wakes.delivery_in_flight.is_some() {
             return Err(Skip::DeliveryInFlight);
         }
         let prefs_path = pm_registry::pm_prefs_path_for_repo_path(project_root);
@@ -1892,7 +1944,7 @@ impl AppRuntime {
         }
         let registration = prefs.registration.ok_or(Skip::NotOwed)?;
         let window_id = self
-            .live_pm_window_id(&registration.session_id)
+            .live_pm_for_tab(&tab_id, &registration.session_id)
             .ok_or(Skip::NoLivePane)?;
         let interval_secs = prefs.settings.loop_interval_secs_clamped();
         let periodic_input = match self.runtimes.get(&window_id) {
@@ -2692,10 +2744,22 @@ impl AppRuntime {
             .is_some_and(|runtime| runtime.has_unsent_user_input.load(Ordering::Acquire))
     }
 
-    /// Authoritative liveness for a stored PM registration (FR-001): the
-    /// registered session must have a live pane right now.
-    pub(crate) fn pm_registration_is_live(&self, registration: &PmRegistration) -> bool {
-        self.live_pm_window_id(&registration.session_id).is_some()
+    fn live_pm_for_tab(&self, tab_id: &str, session_id: &str) -> Option<String> {
+        self.check_pm_window_owner(tab_id, session_id).ok()?;
+        self.live_pm_window_id(session_id)
+    }
+
+    fn check_pm_window_owner(&self, tab_id: &str, session_id: &str) -> std::io::Result<()> {
+        if self.active_agent_sessions.iter().any(|(window, session)| {
+            session.session_id == session_id
+                && session.tab_id != tab_id
+                && self.is_live_pm_window_candidate(window)
+        }) {
+            return Err(std::io::Error::other(
+                "The PM Session is running in another project.",
+            ));
+        }
+        Ok(())
     }
 
     fn is_live_pm_window_candidate(&self, window_id: &str) -> bool {
@@ -2829,7 +2893,7 @@ impl AppRuntime {
             Ok(prefs) => prefs
                 .registration
                 .as_ref()
-                .is_some_and(|existing| self.pm_registration_is_live(existing)),
+                .is_some_and(|existing| self.live_pm_window_id(&existing.session_id).is_some()),
             Err(_) => false,
         };
         let candidate = PmRegistration {

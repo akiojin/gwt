@@ -30,6 +30,78 @@ fn saved_session(sessions: &Path, id: &str) -> io::Result<Option<Session>> {
     }
 }
 
+// A legacy PM may have run directly in this project's own checkout.
+// Never infer ownership from the registration's Session id alone.
+fn verify_registration(
+    root: &Path,
+    registration: &PmRegistration,
+    saved: Option<&Session>,
+) -> io::Result<()> {
+    let key = gwt_core::paths::project_scope_hash(root);
+    let canonical = normalized_pm_path(&gwt_core::paths::gwt_project_dir(&key).join("pm/worktree"));
+    let registered = normalized_pm_path(Path::new(&registration.worktree_path));
+    let legacy = registered == normalized_pm_path(root);
+    if let Some(session) = saved {
+        check_pm_owner(
+            if legacy { &registered } else { &canonical },
+            key.as_str(),
+            session,
+        )?;
+        if session.id != registration.session_id
+            || session.agent_id.command() != registration.agent_id
+        {
+            return Err(invalid(format!(
+                "PM Session identity mismatch: expected session_id {} and agent_id {}.",
+                registration.session_id, registration.agent_id
+            )));
+        }
+    }
+    if !legacy && registered != canonical {
+        return Err(invalid(format!(
+            "PM registration worktree_path expected {}.",
+            canonical.display()
+        )));
+    }
+    Ok(())
+}
+
+pub fn load_pm_for_restore(
+    root: &Path,
+    sessions: &Path,
+    registration: &PmRegistration,
+) -> io::Result<Option<Session>> {
+    let id = &registration.session_id;
+    gwt_agent::validate_session_id_path_component(id).map_err(invalid)?;
+    let saved = match Session::load(&sessions.join(format!("{id}.toml"))) {
+        Ok(session) => Some(session),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    verify_registration(root, registration, saved.as_ref())?;
+    Ok(saved)
+}
+
+/// Hold the Session lease through the conditional registration write. A
+/// concurrent repair or review must win even if the Session id is unchanged.
+pub fn take_pm_for_restart(
+    root: &Path,
+    sessions: &Path,
+    registration: &PmRegistration,
+) -> io::Result<()> {
+    let path = pm_registry::pm_prefs_path_for_repo_path(root);
+    gwt_agent::with_session_path_lease(sessions, &registration.session_id, |state| {
+        let saved = match state {
+            gwt_agent::SessionPathState::Present(session) => Some(session),
+            gwt_agent::SessionPathState::Missing => None,
+            gwt_agent::SessionPathState::Error(error) => return Err(error),
+        };
+        verify_registration(root, registration, saved.as_deref())?;
+        pm_registry::with_pm_prefs_snapshot(&path, |_| {
+            pm_registry::write_repaired_pm_registration(&path, Some(registration), None, None)
+        })
+    })
+}
+
 fn candidate_member<'a>(
     key: &ProjectKey,
     registry: &'a Registry,
@@ -110,23 +182,24 @@ fn inspect(
         .map(|id| saved_session(sessions, id))
         .transpose()?
         .flatten();
-    let stale_link = observed.filter(|_| {
-        saved
-            .as_ref()
-            .is_none_or(|s| pm_session_identity(key, s).is_err())
-    });
+    let conflict = saved
+        .as_ref()
+        .and_then(|s| pm_session_identity(key, s).err());
+    let stale_link = observed.filter(|_| saved.is_none() || conflict.is_some());
     let reason = match (current, saved.as_ref()) {
         (None, _) => review.as_ref().map(|r| r.reason.clone()),
         (Some(_), None) => Some("The registered PM Session is missing.".into()),
-        (Some(_), Some(_)) if stale_link.is_some() => {
-            Some("The registered PM Session belongs to another project or worktree.".into())
-        }
+        (Some(_), Some(_)) if conflict.is_some() => conflict.map(|error| error.to_string()),
         (Some(reg), Some(s))
             if reg.agent_id != s.agent_id.command()
                 || normalized_pm_path(Path::new(&reg.worktree_path))
                     != normalized_pm_path(&s.worktree_path) =>
         {
-            Some("The registered PM agent or worktree differs from the saved Session.".into())
+            Some(format!(
+                "PM registration mismatch: expected agent_id {} and worktree_path {}.",
+                s.agent_id.command(),
+                s.worktree_path.display()
+            ))
         }
         (Some(_), Some(_)) => {
             return Err(invalid(
