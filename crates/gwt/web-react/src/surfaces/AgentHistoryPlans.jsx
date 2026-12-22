@@ -298,10 +298,23 @@ function ProjectAssignments({ summaries, projectKey, currentSession, onOpen }) {
   });
 }
 
-export function AgentHistoryPlans({ store, projectAssignments = [], capacity, assignment, past, reviewHost, reviews, disabled, onOpenReview }) {
+function PmIdentity({ name, reason, onOpenWork, onOpenTerminal }) {
+  return (
+    <>
+      <button type="button" className="roster-pm-name" disabled={!onOpenWork}
+        aria-label={onOpenWork ? `View ${name} in Works` : undefined} onClick={onOpenWork}>{name}</button>
+      <span className="roster-pm-wait" hidden={!reason}>{reason ? `Waiting for input · ${reason}` : ""}</span>
+      <span className="window-role-badge">PM</span>
+      <button type="button" className="wizard-button" data-action="pm-terminal" onClick={onOpenTerminal}>Open PM terminal</button>
+    </>
+  );
+}
+
+export function AgentHistoryPlans({ store, pmIdentity, projectAssignments = [], capacity, assignment, past, reviewHost, reviews, disabled, onOpenReview }) {
   return (
     <>
       <MemoHistoryPlans store={store} />
+      {pmIdentity && createPortal(<PmIdentity {...pmIdentity} />, pmIdentity.host)}
       {projectAssignments.map(({ host, memberId, ...props }) =>
         createPortal(<ProjectAssignments {...props} />, host, `assignments:${memberId}`))}
       {assignment && createPortal(

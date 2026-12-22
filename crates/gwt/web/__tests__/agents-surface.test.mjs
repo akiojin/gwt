@@ -201,12 +201,12 @@ test("Agents identifies the exact PM before the implementation pool without addi
   assert.equal(f.surface.element.querySelector('.roster-row[aria-selected="true"]').dataset.memberId, "m1");
   withPm("Yuu updated"); f.flush();
   assert.equal(identity.querySelector(".roster-pm-name").textContent, "Yuu updated");
-  const staleOpen = identity.querySelector("button.roster-pm-name").onclick;
+  const staleName = identity.querySelector("button.roster-pm-name");
   pm.status = "error";
   withPm("Yuu updated");
   f.activityModel.update(() => ({ count: 1, agents: [current] }));
+  staleName.click(); // The activity changed before the next render.
   f.flush();
-  staleOpen();
   assert.deepEqual(f.opened, [target], "a retired PM cannot reopen its old live terminal");
   assert.equal(identity.hidden, false, "an errored PM keeps its terminal action");
   pm.status = "running";
@@ -215,6 +215,7 @@ test("Agents identifies the exact PM before the implementation pool without addi
   f.windowCatalogModel.update(state => ({ catalog: { ...state.catalog, version: state.catalog.version + 1,
     appState: { ...state.catalog.appState, tabs: state.catalog.appState.tabs.map(tab => ({ ...tab, project_key: "another-project" })) } } }));
   f.flush();
+  assert.equal(identity.querySelectorAll("button").length, 0, "release PM actions when the project changes");
   assert.equal(identity.hidden, true, "another project's catalog cannot supply the current PM's name");
   f.activityModel.update(() => ({ count: 1, agents: [current] })); f.flush();
   assert.equal(identity.hidden, true, "a stale PM catalog window cannot supply a live identity");
