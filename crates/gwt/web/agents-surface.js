@@ -357,9 +357,8 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     }
     section.append(list); syncSwitchControls(section, member, current); return section;
   }
-  function renderDetail(member, current, activityUnavailable) {
+  function renderDetail(member, current, activityUnavailable, head) {
     const panel = element.querySelector(".roster-detail"), plans = member ? renderPlans(member) : null;
-    const head = member ? memberNameField(member) : null;
     // Retain mounted hosts so presentation updates preserve native focus.
     const retained = new Set([head, statsHost, plans, assignmentHost]);
     if (activityUnavailable) retained.add(activityHost);
@@ -449,7 +448,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     let field = nameFields.get(member.member_id);
     if (!field) {
       const head = document.createElement("header"); head.className = "roster-detail-heading";
-      const who = document.createElement("div"), name = document.createElement("h3"), meta = document.createElement("p");
+      const who = document.createElement("div"), identityHost = document.createElement("div");
       const label = document.createElement("label"); label.className = "settings-field roster-name-field"; label.textContent = "Display name";
       const input = document.createElement("input"); input.type = "text"; input.className = "settings-input";
       input.setAttribute("aria-label", "Display name"); input.setAttribute("autocomplete", "off"); input.required = true;
@@ -457,7 +456,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite"); input.setAttribute("aria-describedby", status.id);
       const retry = document.createElement("button"); retry.type = "button"; retry.dataset.action = "retry-name"; retry.textContent = "Retry name";
       retry.addEventListener("click", () => { onRetryName(member.member_id); sync(); });
-      field = { head, input, status, retry, composing: false }; nameFields.set(member.member_id, field);
+      field = { head, identityHost, input, status, retry, composing: false }; nameFields.set(member.member_id, field);
       const edit = composing => { onRenameMember(member.member_id, input.value, { composing }); sync(); };
       input.addEventListener("compositionstart", () => { field.composing = true; edit(true); });
       input.addEventListener("compositionend", () => {
@@ -555,18 +554,11 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
         showAvatarError(""); onSetAvatar(latest.member_id, { kind: "default" });
       });
       avatarPicker.append(avatarTitle, avatarChoices, chooseImage, removeImage, file, avatarError); field.avatarPicker = avatarPicker; field.showAvatarError = showAvatarError;
-      label.append(input); who.append(name, meta, label, status, retry, avatarPicker, traits, tuning);
+      label.append(input); who.append(identityHost, label, status, retry, avatarPicker, traits, tuning);
       if (field.environmentPriority) who.append(field.environmentPriority);
       field.avatar = avatar(member); head.append(field.avatar, who);
     }
     const edit = rosterModel.read().name_edits?.[member.member_id];
-    field.head.querySelector("h3").textContent = member.name;
-    field.head.querySelector("p").textContent = `Member since ${date(member.created_at)} UTC`;
-    let memberId = field.head.querySelector(".roster-member-id");
-    if (!memberId) { memberId = document.createElement("p"); memberId.className = "roster-member-id"; field.head.querySelector("p").after(memberId); }
-    // Issue #8515: a short member ID; the full ID stays on hover.
-    const shortId = shortIdentifier(member.member_id);
-    memberId.textContent = `Member ID: ${shortId.text}`; memberId.title = shortId.title;
     const value = edit?.value ?? member.name;
     if (field.input.value !== value) field.input.value = value;
     field.input.disabled = !rosterReady(rosterModel.read());
@@ -626,7 +618,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     renderMemberTuningControls(field.head.querySelector("[data-member-tuning]"), { launchFields: role === "pm", target: foreign ? null : tuningController?.model.read().targets[`${role}:${member.member_id}`], choices: rosterModel.read().tuning_choices, onReload: foreign ? null : onReloadProfile, onReloadCatalog: foreign ? null : onReloadProfile,
       onEdit: (patch, options) => tuningController?.editTuning(role, member.member_id, patch, options),
       onRetry: () => tuningController?.retryTuning(role, member.member_id) });
-    return field.head;
+    return field;
   }
   function setView(next) {
     if (next === view || !["ledger", "project"].includes(next)) return;
@@ -832,9 +824,11 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       }
     }
     // Commit before selectReview looks up the button and syncPreview clones it.
+    const field = selected && memberNameField(selected);
     historyPlans.update({
       store: historyPlansStore, projectAssignments, reviewHost, onOpenReview: openReview,
       assignment: selected && {
+        identityHost: field.identityHost, shortId: shortIdentifier(selected.member_id),
         activityHost, activityUnavailable,
         host: assignmentHost, statsHost, number, member: selected, current, date, recordedConfig, recordedRole,
         currentHost, actionsHost, detailKey, title: current && workTitle(current), onOpen: () => openCurrent(selected.member_id, target),
@@ -855,7 +849,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       })),
     });
     if (removalId !== null) renderRemoval();
-    renderDetail(selected, current, activityUnavailable);
+    renderDetail(selected, current, activityUnavailable, field?.head);
     const ledger = view === "ledger";
     if (ledger) tab = "team";
     element.dataset.view = view;
