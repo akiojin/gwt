@@ -3671,3 +3671,99 @@ fn issue8890_idle_project_stop_reaches_hub_when_daemon_confirms_it() {
         );
     }
 }
+
+fn issue8903_busy_project() -> gwt::IssueMonitorPrefs {
+    gwt::IssueMonitorPrefs {
+        enabled: true,
+        launched_issues: vec![gwt::IssueMonitorLaunchedIssue {
+            issue_number: 42,
+            window_id: "tab-1::agent-1".into(),
+        }],
+        ..Default::default()
+    }
+}
+
+#[track_caller]
+fn assert_issue8903_hub_stop(events: &[OutboundEvent], remaining: u32) {
+    let mut updates = events
+        .iter()
+        .filter_map(|event| match (&event.target, &event.event) {
+            (DispatchTarget::Hub, BackendEvent::HubState { hub }) => Some(&hub.projects[0]),
+            _ => None,
+        });
+    let project = updates.next().expect("missing Hub stop transition");
+    assert!(updates.next().is_none(), "duplicate Hub stop transition");
+    let view = project.autonomy.as_ref().unwrap();
+    assert!(!view.monitor_enabled && view.pm_paused);
+    assert_eq!(view.active_agents, remaining);
+    assert_eq!(view.drain.is_some(), remaining > 0);
+}
+
+#[test]
+fn issue8903_local_last_window_release_finishes_pending_stop_on_hub() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    gwt::save_issue_monitor_prefs(&path, &issue8903_busy_project()).unwrap();
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").unwrap();
+    let pending = runtime.set_project_autonomy_events(&context, "hub".into(), false, None);
+    assert_issue8903_hub_stop(&pending, 1);
+
+    let stopped = runtime.issue_monitor_windows_closed_events(&repo, &["tab-1::agent-1".into()]);
+    assert!(stopped.iter().any(|event| matches!(
+        &event.event,
+        BackendEvent::IssueMonitorStatus { status }
+            if !status.enabled && status.active_count == 0 && status.drain.is_none()
+    )));
+    assert_issue8903_hub_stop(&stopped, 0);
+
+    let monitor = gwt::IssueMonitorState::with_prefs(
+        Default::default(),
+        gwt::load_issue_monitor_prefs(&path).unwrap(),
+    );
+    let repeat = runtime.issue_monitor_snapshot_events_for(None, Some(&repo), monitor);
+    assert!(!repeat
+        .iter()
+        .any(|event| matches!(event.event, BackendEvent::HubState { .. })));
+}
+
+#[test]
+fn issue8903_daemon_reports_pending_then_stopped_once_per_transition() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let mut monitor =
+        gwt::IssueMonitorState::with_prefs(Default::default(), issue8903_busy_project());
+    runtime.issue_monitor_daemon_status_events(&repo, Box::new(monitor.status_view()));
+    gwt::pm_registry::set_pm_paused(&repo, true).unwrap();
+    monitor.begin_project_drain().unwrap();
+    let mut receive = |monitor: &gwt::IssueMonitorState, remaining| {
+        let events =
+            runtime.issue_monitor_daemon_status_events(&repo, Box::new(monitor.status_view()));
+        assert_issue8903_hub_stop(&events, remaining);
+        let repeat =
+            runtime.issue_monitor_daemon_status_events(&repo, Box::new(monitor.status_view()));
+        assert!(!repeat
+            .iter()
+            .any(|event| matches!(event.event, BackendEvent::HubState { .. })));
+    };
+    receive(&monitor, 1);
+    let target = monitor.project_drain().unwrap().targets.remove(0);
+    assert_eq!(monitor.requeue_exact_window(&target), Some(42));
+    receive(&monitor, 0);
+}

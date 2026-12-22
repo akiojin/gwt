@@ -10213,7 +10213,28 @@ impl AppRuntime {
             project_root,
             monitor,
         ));
+        if let Some(root) = project_root {
+            events.extend(self.local_drain_hub_update(root));
+        }
         events
+    }
+
+    /// Stop and Start already broadcast their own replies. Only follow up on
+    /// a pending Stop when a local update changes the remaining work (#8903).
+    fn local_drain_hub_update(&self, root: &Path) -> Option<OutboundEvent> {
+        let state = self.project_state_for_root(root)?;
+        let changed = {
+            let broadcast = state.last_hub_autonomy.borrow();
+            let last = broadcast.as_ref()?;
+            let cached = state.issue_monitor_status_cache.borrow();
+            let current = cached.as_ref()?;
+            !last.monitor_enabled
+                && last.active_agents > 0
+                && !current.enabled
+                && (last.active_agents as usize != current.active_count
+                    || last.drain != current.drain)
+        };
+        changed.then(|| self.hub_state_broadcast())
     }
 
     fn enrich_update_drain_blockers(&self, drain: &mut gwt::IssueMonitorUpdateDrain) {
