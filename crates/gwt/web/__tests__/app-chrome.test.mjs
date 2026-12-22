@@ -144,25 +144,37 @@ test("the PM entry and the footer name the PM and count the waiting decisions", 
 });
 
 // SPEC #3206 FR-009: the bell mirrors the unread model. It moved from the rail.
-test("the Notifications entry is the bell: unread count, error emphasis and drawer state", () => {
+// Issue #8522 (item 211): the number counts decisions only; errors have their own mark.
+test("the Notifications entry is the bell: decision count, error mark and drawer state", () => {
   const { chrome, item } = projectPage();
   const bell = item("notifications");
   assert.equal(bell.id, "op-notifications-button");
   assert.equal(bell.getAttribute("aria-controls"), "notification-center");
   assert.equal(bell.getAttribute("aria-expanded"), "false");
-  assert.equal(bell.querySelector(".app-head__count").hidden, true, "0 unread hides the count");
+  assert.equal(bell.querySelector(".app-head__count").hidden, true, "no decision hides the count");
+  assert.equal(bell.querySelector(".app-head__error").hidden, true, "no error hides the mark");
   assert.equal(bell.dataset.unread, "0");
 
-  chrome.setNotifications({ count: 3, hasError: false, open: false });
-  assert.equal(bell.querySelector(".app-head__count").textContent, "3");
+  chrome.setNotifications({ count: 3, decisions: 2, hasError: false, open: false });
+  assert.equal(bell.querySelector(".app-head__count").textContent, "2");
   assert.equal(bell.querySelector(".app-head__count").hidden, false);
+  assert.equal(bell.querySelector(".app-head__error").hidden, true);
   assert.equal(bell.dataset.unread, "3");
-  assert.equal(bell.getAttribute("aria-label"), "Notifications (3 unread)");
+  assert.equal(bell.getAttribute("aria-label"), "Notifications (3 unread, 2 decisions)");
 
-  chrome.setNotifications({ count: 120, hasError: true, open: true });
+  chrome.setNotifications({ count: 4, decisions: 0, hasError: true, open: false });
+  assert.equal(bell.querySelector(".app-head__count").hidden, true, "an error is not a decision");
+  assert.equal(bell.querySelector(".app-head__error").hidden, false);
+  assert.equal(bell.getAttribute("aria-label"), "Notifications (4 unread, includes error notifications)");
+
+  chrome.setNotifications({ count: 1, decisions: 1, hasError: false, open: false });
+  assert.equal(bell.getAttribute("aria-label"), "Notifications (1 unread, 1 decision)");
+
+  chrome.setNotifications({ count: 130, decisions: 120, hasError: true, open: true });
+  assert.equal(bell.querySelector(".app-head__error").hidden, false, "the count and the mark show together");
   assert.equal(bell.querySelector(".app-head__count").textContent, "99+", "the count is clamped");
   assert.equal(bell.dataset.hasError, "true", "state token emphasis hook");
-  assert.equal(bell.getAttribute("aria-label"), "Notifications (120 unread, includes error notifications)");
+  assert.equal(bell.getAttribute("aria-label"), "Notifications (130 unread, 120 decisions, includes error notifications)");
   assert.equal(bell.getAttribute("aria-expanded"), "true");
 });
 

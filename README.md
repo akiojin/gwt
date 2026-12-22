@@ -348,7 +348,7 @@ Every page has the same header and footer. The header entries, in order:
 | Header entry | Opens |
 | --- | --- |
 | **PM** | The decisions waiting on Home, the conversation with the Project Manager. Shows the PM's name and avatar and the number of decisions waiting. |
-| **Notifications** | The notification drawer, with an unread badge. Available on a project page. |
+| **Notifications** | The notification drawer. The number counts unread decisions, `!` marks unread errors, and a dot marks other unread notices. Available on a project page. |
 | **Projects** | The project list (`/?view=projects`). |
 | **Agents** | The agent ledger (**Agents**: **Team** / **Past**). On Home it opens on the first open project, or shows **Projects** when none is open. |
 | **Environments** | **Execution environments**: what agents run on, with **Accounts** and **Tool management** under **Manage**. |

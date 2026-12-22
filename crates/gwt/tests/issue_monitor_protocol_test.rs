@@ -408,6 +408,33 @@ fn backend_issue_monitor_inbox_and_toast_are_serializable() {
         issue_number: Some(42),
     })
     .expect("serialize toast");
+    // Issue #8522: the producer names one of the three categories on every toast.
+    let category = |level: &str, transition| {
+        serde_json::to_value(BackendEvent::IssueMonitorToast {
+            host_notice: false,
+            notification_transition: transition,
+            notification_transition_id: None,
+            level: level.to_string(),
+            message: String::new(),
+            issue_number: None,
+        })
+        .expect("serialize categorized toast")["category"]
+            .clone()
+    };
+    for level in ["info", "warn", "error", "success", "unknown", ""] {
+        assert_eq!(category(level, None), "info", "level {level}");
+    }
+    assert_eq!(category("done", None), "report");
+    for level in ["info", "warn", "error", "done"] {
+        assert_eq!(
+            category(
+                level,
+                Some(gwt::issue_monitor::MonitorNotificationTransition::NeedsHuman)
+            ),
+            "decision",
+            "level {level}"
+        );
+    }
     let launch_failed = serde_json::to_value(BackendEvent::IssueMonitorLaunchFailed {
         issue_number: 42,
         message: "Launch failed".to_string(),

@@ -11,7 +11,7 @@ import {
 function intent(overrides = {}) {
   return {
     transition_id: "runtime-one:1", project_key: "0123456789abcdef",
-    window_id: "agent-1", category: "stopped", title: "Agent stopped",
+    window_id: "agent-1", transition: "stopped", category: "report", title: "Agent stopped",
     body: "Fixture agent stopped in Repo One.", ...overrides,
   };
 }
@@ -29,12 +29,12 @@ test("server intents deliver once by transition ID without runtime or reconnect 
   const stopped = intent();
   assert.deepEqual(notifier.handleIntent(stopped), stopped);
   assert.equal(notifier.handleIntent({ ...stopped }), null);
-  const error = intent({ transition_id: "runtime-one:2", category: "error", title: "Agent error", body: "Stop-block hit an error" });
+  const error = intent({ transition_id: "runtime-one:2", transition: "error", category: "info", title: "Agent error", body: "Stop-block hit an error" });
   assert.deepEqual(notifier.handleIntent(error), error);
-  const interrupted = intent({ transition_id: "runtime-one:3", category: "interrupted", title: "Agent interrupted", body: "Fixture agent was interrupted in Repo One." });
+  const interrupted = intent({ transition_id: "runtime-one:3", transition: "interrupted", category: "info", title: "Agent interrupted", body: "Fixture agent was interrupted in Repo One." });
   assert.deepEqual(notifier.handleIntent(interrupted), interrupted);
   assert.equal(notifier.handleIntent({ ...interrupted }), null);
-  const human = intent({ transition_id: "runtime-one:4", category: "needs_human", window_id: null, title: "Needs human" });
+  const human = intent({ transition_id: "runtime-one:4", transition: "needs_human", category: "decision", window_id: null, title: "Needs human" });
   assert.deepEqual(notifier.handleIntent(human), human);
   assert.deepEqual(desktop, [stopped, error, interrupted, human]);
 });
@@ -64,7 +64,7 @@ test("Idle, Waiting, and malformed messages cannot become desktop intents", () =
     getDesktopNotificationPermission: () => "granted",
     showDesktopNotification: (notice) => desktop.push(notice),
   });
-  for (const value of [null, {}, intent({ transition_id: "" }), intent({ category: "idle" }), intent({ category: "waiting" })]) {
+  for (const value of [null, {}, intent({ transition_id: "" }), intent({ transition: "idle" }), intent({ transition: "waiting" })]) {
     assert.equal(notifier.handleIntent(value), null);
   }
   assert.deepEqual(desktop, []);

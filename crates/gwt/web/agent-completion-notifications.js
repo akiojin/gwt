@@ -145,7 +145,7 @@ export function createAgentCompletionNotifier({
 
   function handleIntent(notice) {
     if (!notice || typeof notice.transition_id !== "string" || !notice.transition_id.trim()
-      || !["stopped", "interrupted", "error", "needs_human"].includes(notice.category)
+      || !["stopped", "interrupted", "error", "needs_human"].includes(notice.transition)
       || seenTransitions.has(notice.transition_id)) return null;
     seenTransitions.add(notice.transition_id);
     if (getDesktopNotificationPermission() !== "granted") return null;
