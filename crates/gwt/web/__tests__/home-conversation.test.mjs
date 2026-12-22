@@ -682,3 +682,21 @@ test("Home history at its limit still grows when the user loads older messages",
   project = { conversation: refresh, ...project, ...conversationHistory(project, refresh) };
   assert.equal(project.history[0].id, `m${oldest - 50}`);
 });
+
+test("#8354 Home renders typed PM Markdown but leaves user messages literal", async () => {
+  const tab = fixture();
+  const text = "**Ready** <script>alert(1)</script>";
+  const text_tree = [{ type: "paragraph", children: [
+    { type: "strong", children: [{ type: "text", text: "Ready" }] },
+    { type: "text", text: " <script>alert(1)</script>" },
+  ] }];
+  tab.load([alpha], [project(alpha, [], { conversation: { conversation_id: "c", messages: [
+    { id: "user", role: "user", text, text_tree },
+    { id: "reply", role: "assistant", text, text_tree },
+  ] } })]);
+  await settle();
+  const timeline = tab.home().querySelector(".gwt-home__timeline");
+  assert.equal(timeline.querySelector(".gwt-home__msg--pm strong")?.textContent, "Ready");
+  assert.ok(timeline.querySelector(".gwt-home__msg--me").textContent.includes(text));
+  assert.equal(timeline.querySelector("script, .gwt-home__msg--me strong"), null);
+});

@@ -2309,3 +2309,15 @@ test('PM reports omit unobserved activity and use labels for report kinds', () =
   assert.ok(headers.includes('Report'));
   assert.doesNotMatch(root.textContent, /private_operation/);
 });
+
+test('#8354 Project chat accepts typed Markdown only from the PM', () => {
+  const { root, model, view } = fixture();
+  view.showChat();
+  const text_tree = [{ type: 'paragraph', children: [{ type: 'code', text: 'test' }] }];
+  model.applyPmWindowReceiveEvent(conversation([
+    { id: 'u', role: 'user', text: '`test`', text_tree },
+    { id: 'p', role: 'assistant', text: '`test`', text_tree },
+  ]));
+  assert.equal(root.querySelector('.pm-chat__bubble--assistant code')?.textContent, 'test');
+  assert.equal(root.querySelector('.pm-chat__bubble--user code'), null);
+});
