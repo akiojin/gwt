@@ -222,6 +222,26 @@ function PastContributors({ contributors, complete, date, number }) {
   );
 }
 
+function CurrentWork({ member, current, title, onOpen, date, recordedConfig, recordedRole }) {
+  const record = member.history?.find(item => item.session_id === current.session_id);
+  const started = date(record?.started_at);
+  return (
+    <>
+      <h4>Current work</h4>
+      <ol>
+        <li className="roster-now">
+          <small>Now</small>
+          <button type="button" onClick={onOpen}>{current.issue_number ? `#${current.issue_number}` : "—"} {title}</button>
+          <small className="roster-current-start">{started === "—" ? "Started: —" : `Started: ${started} UTC`}</small>
+          <small className="roster-current-config">{recordedConfig(record)}</small>
+          <small className="roster-current-role">{recordedRole(record)}</small>
+          <span>Current work</span>
+        </li>
+      </ol>
+    </>
+  );
+}
+
 function AssignmentHistory({ member, current, date, recordedConfig, recordedRole }) {
   const timestamp = item => Date.parse(item.ended_at || item.started_at) || 0;
   const entries = (member.history || [])
@@ -250,6 +270,7 @@ export function AgentHistoryPlans({ store, capacity, assignment, past, reviewHos
   return (
     <>
       <MemoHistoryPlans store={store} />
+      {assignment?.current && createPortal(<CurrentWork {...assignment} />, assignment.currentHost, assignment.detailKey)}
       {assignment && createPortal(<AssignmentHistory {...assignment} />, assignment.host, assignment.member.member_id)}
       {past && createPortal(<PastContributors {...past} />, past.host)}
       {capacity && <TeamCapacity {...capacity} />}
