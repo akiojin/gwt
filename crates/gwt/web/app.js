@@ -2679,7 +2679,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           railEntry.dataset.pmPaused = String(paused);
           const status = state === "running" ? "" : pmState?.kind === "blocked" ? " (cannot start)"
             : ` (${state === "stopped" ? "stopped" : "not running"})`;
-          railEntry.title = `Project Manager${status} · Open Agents`;
+          railEntry.title = `Project Manager${status} · Open Agent roster`;
           if (paused) railEntry.title += ". Autonomous loop paused";
         }
       });
@@ -4834,7 +4834,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           element.innerHTML = `
             <div class="titlebar">
               <button class="icon-button" data-action="pm-home" aria-label="Back to Home" title="Back to Home" hidden>⌂</button>
-              <button class="icon-button" data-action="pm-agents" aria-label="Back to Agents" title="Back to Agents" hidden>←</button>
+              <button class="icon-button" data-action="pm-agents" aria-label="Back to Agent roster" title="Back to Agent roster" hidden>←</button>
               <div class="title">
                 <span class="title-text"></span>
                 <span class="window-worktree-badge"></span>

@@ -1122,7 +1122,7 @@ Waiting（Full / Hold / Empty）、Stopped（停止）、Error の状態、Activ
 **Target（対象）**で Allowed labels を設定します。その下に候補プロファイルが並びます。
 Issues と Settings は独立した面で、Split view で並べても Issue の検索・選択と設定の編集中入力を保持します。
 Auto-apply updates は **System** で設定します。
-メンバーは **Agents** で登録します。Project settings では名簿人数や機械上限を変更しません。
+メンバーは **Agent roster** で登録します。Project settings では名簿人数や機械上限を変更しません。
 新規起動には引き続き機械の安全上限を適用し、登録の変更で実行中のエージェントを停止しません。
 Auto-refill は**既定で OFF**です。
 有効にすると、条件を満たす open Issue を設定したキュー上限まで自動補充します。
