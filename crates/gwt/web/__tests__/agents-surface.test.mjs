@@ -391,6 +391,17 @@ test("Issue #4777 review shows only the target's implementers and a reserved rev
   f.surface.dispose();
 });
 
+test("disposing Agents releases active review rows and their controls", async () => {
+  const f = await fixture();
+  const review = { window_id: "review", session_id: "r1", runtime_incarnation: 1, review_dispatch: true };
+  f.activityModel.update(state => ({ ...state, count: 2, agents: [current, review] }));
+  f.flush();
+  const list = f.surface.element.querySelector(".roster-reviews");
+  assert.ok(list.querySelector(".roster-review button"));
+  f.surface.dispose();
+  assert.equal(list.querySelectorAll(".roster-review, button").length, 0);
+});
+
 test("Issue #7035 Agents lists slot-occupying review windows with name, target and state, and counts them as busy", async () => {
   const f = await fixture();
   f.activityModel.update(state => ({ ...state, count: 2, agents: [...state.agents,
@@ -414,6 +425,7 @@ test("Issue #7035 Agents lists slot-occupying review windows with name, target a
   assert.equal(f.surface.selectReview(target), true);
   assert.equal(f.document.activeElement, open);
   f.surface.sync();
+  assert.ok(open === reviews.querySelector("button"), "the same review retains its button");
   assert.ok(f.document.activeElement === f.surface.element.querySelector(".roster-review button"), "readback preserves keyboard focus on the same review");
   assert.equal(f.surface.selectReview({ ...target, runtime_incarnation: 2 }), false);
   for (const snapshot of [{ host_id: "next" }, { host_id: "next", project_key: "beta" }]) {

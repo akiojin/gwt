@@ -438,6 +438,15 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(row.locator(".roster-purpose")).toHaveText("Review · Issue #4000");
     await expect(row.locator(".roster-state")).toHaveText("Reviewing #4000");
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 3 / Team 3");
+    const button = await row.locator("button").elementHandle();
+    await button.focus();
+    await page.evaluate(() => (window as any).__worksAgentsFixture.updateReview(4001, 1));
+    await expect(row.locator(".roster-state")).toHaveText("Reviewing #4001");
+    expect(await button.evaluate(node => document.activeElement === node)).toBe(true);
+    await page.evaluate(() => (window as any).__worksAgentsFixture.updateReview(4000, 2));
+    await expect(row).toHaveAttribute("data-runtime-incarnation", "2");
+    expect(await button.evaluate(node => node.isConnected)).toBe(false);
+    await expect(row.locator("button")).not.toBeFocused();
     await page.evaluate(() => (window as any).__worksAgentsFixture.echoInputForWorks());
     for (const width of [1440, 400]) {
       await page.setViewportSize({ width, height: 1000 });
@@ -1985,6 +1994,10 @@ async function installWorksAgentsBackend(page: Page) {
         revision++;
         socket.emit(rosterSnapshot());
         socket.emit(workspace());
+        socket.emit(activity());
+      },
+      updateReview(issue_number: number, runtime_incarnation: number) {
+        agents = agents.map(agent => agent.window_id === "review-window" ? { ...agent, issue_number, runtime_incarnation } : agent);
         socket.emit(activity());
       },
       reviewWindow(issue_number: number) {
