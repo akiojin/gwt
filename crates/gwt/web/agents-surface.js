@@ -114,7 +114,6 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   let view = "project";
   const historyPlansStore = createUiStateStore({ members: [], pmMemberIds: [], rosterRevision: null, schedule: {} });
   const historyPlans = mountIsland("agent-history-plans", element.querySelector(".agent-history-plans-host"), { store: historyPlansStore });
-  let renderedDetail = null;
   const memberRows = new Map();
   const nameFields = new Map();
   const memberPriority = memberId => executionEnvironmentsModel?.read().view?.agent_priorities?.[memberId];
@@ -138,6 +137,8 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   currentHost.className = "roster-history roster-current-work";
   const assignmentHost = document.createElement("section");
   assignmentHost.className = "roster-history";
+  const actionsHost = document.createElement("div");
+  actionsHost.className = "roster-actions";
   const pastHost = element.querySelector(".roster-past");
   const summaryHost = element.querySelector(".roster-capacity-summary");
   const scaleHost = element.querySelector(".roster-capacity-scale");
@@ -354,29 +355,23 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     }
     section.append(list); syncSwitchControls(section, member, current); return section;
   }
-  function renderDetail(member, current, target, key) {
+  function renderDetail(member, current) {
     const panel = element.querySelector(".roster-detail"), plans = member ? renderPlans(member) : null;
     const head = member ? memberNameField(member) : null;
-    if (renderedDetail?.key !== key) renderedDetail = null;
-    let actions = renderedDetail?.actions;
-    // Refresh presentation around unchanged native controls without detaching
-    // their keyboard targets. A different member/runtime retires those controls.
-    for (const child of [...panel.childNodes]) if (child !== head && child !== statsHost && child !== plans && child !== (current && currentHost) && child !== actions && child !== renderedDetail?.assignmentHost) child.remove();
+    // Retain mounted hosts so presentation updates preserve native focus.
+    const retained = new Set([head, statsHost, plans, assignmentHost]);
+    if (current) { retained.add(currentHost); retained.add(actionsHost); }
+    for (const child of [...panel.childNodes]) if (!retained.has(child)) child.remove();
     if (!member) { panel.textContent = "No registered members. Add a member to begin."; return; }
-    if (plans.parentElement !== panel) panel.insertBefore(plans, renderedDetail?.assignmentHost || actions || null);
+    if (assignmentHost.parentElement !== panel) panel.append(assignmentHost);
+    if (plans.parentElement !== panel) panel.insertBefore(plans, assignmentHost);
     if (head.parentElement !== panel) panel.prepend(head);
     if (current && currentHost.parentElement !== panel) panel.insertBefore(currentHost, plans);
     if (statsHost.parentElement !== panel) panel.insertBefore(statsHost, current ? currentHost : plans);
     if (member.assignment?.session_id && activityModel.read().count === null) {
-      const unavailable = document.createElement("p"); unavailable.className = "roster-description"; unavailable.textContent = "Activity unavailable"; panel.insertBefore(unavailable, renderedDetail?.assignmentHost || null);
+      const unavailable = document.createElement("p"); unavailable.className = "roster-description"; unavailable.textContent = "Activity unavailable"; panel.insertBefore(unavailable, assignmentHost);
     }
-    if (current && !actions) {
-      actions = document.createElement("div"); actions.className = "roster-actions";
-      if (current) { const open = document.createElement("button"); open.type = "button"; open.className = "roster-open"; open.textContent = "Open terminal in Works"; open.addEventListener("click", () => openCurrent(member.member_id, target)); actions.append(open); }
-      panel.append(actions);
-    }
-    if (assignmentHost.parentElement !== panel) panel.insertBefore(assignmentHost, actions || null);
-    renderedDetail = { key, actions, assignmentHost };
+    if (current && actionsHost.parentElement !== panel) panel.append(actionsHost);
   }
   function syncEnvironmentPriority(panel, memberId) {
     const { view, agentPriorityPending, agentPriorityError } = executionEnvironmentsModel.read();
@@ -839,7 +834,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       store: historyPlansStore, projectAssignments, reviewHost, onOpenReview: openReview,
       assignment: selected && {
         host: assignmentHost, statsHost, number, member: selected, current, date, recordedConfig, recordedRole,
-        currentHost, detailKey, title: current && workTitle(current), onOpen: () => openCurrent(selected.member_id, target),
+        currentHost, actionsHost, detailKey, title: current && workTitle(current), onOpen: () => openCurrent(selected.member_id, target),
       },
       past: { host: pastHost, contributors: roster.past_contributors || [], complete: roster.past_complete, date, number },
       capacity: {
@@ -857,7 +852,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       })),
     });
     if (removalId !== null) renderRemoval();
-    renderDetail(selected, current, target, detailKey);
+    renderDetail(selected, current);
     const ledger = view === "ledger";
     if (ledger) tab = "team";
     element.dataset.view = view;
@@ -898,5 +893,5 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   if (executionEnvironmentsModel) unsubscribers.push(executionEnvironmentsModel.subscribeFrame(state => state, sync));
   if (scheduleModel) unsubscribers.push(scheduleModel.subscribeFrame(state => state, value => { if (value !== renderedSchedule) { scheduleNotice = ""; sync(); } }));
   if (switchModel) unsubscribers.push(switchModel.subscribeFrame(state => state, value => { if (value !== renderedSwitch) sync(); }));
-  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; toolNavigation?.unmount(); historyPlans.unmount(); statsHost.remove(); currentHost.remove(); assignmentHost.remove(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
+  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; toolNavigation?.unmount(); historyPlans.unmount(); statsHost.remove(); currentHost.remove(); assignmentHost.remove(); actionsHost.remove(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
 }

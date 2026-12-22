@@ -306,6 +306,9 @@ export function AgentHistoryPlans({ store, projectAssignments = [], capacity, as
         createPortal(<ProjectAssignments {...props} />, host, `assignments:${memberId}`))}
       {assignment && createPortal(<MemberStats {...assignment} />, assignment.statsHost)}
       {assignment?.current && createPortal(<CurrentWork {...assignment} />, assignment.currentHost, assignment.detailKey)}
+      {assignment?.current && createPortal(
+        <button type="button" className="roster-open" onClick={assignment.onOpen}>Open terminal in Works</button>,
+        assignment.actionsHost, `terminal:${assignment.detailKey}`)}
       {assignment && createPortal(<AssignmentHistory {...assignment} />, assignment.host, assignment.member.member_id)}
       {past && createPortal(<PastContributors {...past} />, past.host)}
       {capacity && <TeamCapacity {...capacity} />}
