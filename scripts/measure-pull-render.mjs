@@ -26,6 +26,9 @@ export const SOAK_RESYNC_SECONDS = Object.freeze([
   ...Array.from({ length: 14 }, (_, k) => 3600 + k * 1800)]);
 // Terminal snapshots must reach the page within this many seconds of a resync.
 export const SOAK_RESYNC_EVIDENCE_SECONDS = 60;
+// Renderer RSS ceiling for every soak sample (AC-016): the c0489e1ec2 soak
+// peaked at 639.4 MB under 25 forced resyncs.
+export const SOAK_RSS_CEILING_BYTES = 700e6;
 export function parseOptions(args) {
   const { values } = parseArgs({ args, options: {
     mode: { type: 'string', default: 'before' }, seconds: { type: 'string' },
@@ -96,10 +99,35 @@ export function soakPlateau(run, requested) {
     const last = mean(rows.length - 3600, rows.length, name, 'last hour', failures);
     if (second === null || last === null) continue;
     metrics[name] = { second_hour_mean: second, last_hour_mean: last, growth: last - second };
-    if (last - second > second * fraction) failures.push(`${name} grew beyond ${Math.round(fraction * 100)}% of the second hour`);
+    // RSS settles at a high-water mark that each resync may move up or down;
+    // its hourly mean is recorded, and the mark itself is judged below.
+    if (name === 'renderer_heap_bytes' && last - second > second * fraction) {
+      failures.push(`${name} grew beyond ${Math.round(fraction * 100)}% of the second hour`);
+    }
   }
-  const rss = rows.filter(row => row?.status !== 'missing').map(row => row?.renderer_rss_bytes).filter(Number.isFinite);
-  return { pass: failures.length === 0, fraction, metrics, failures, forced_resync_evidence, rss_peak_bytes: rss.length ? rss.reduce((peak, value) => Math.max(peak, value)) : null };
+  const observedRss = (from, to) => rows.slice(from, to).filter(row => row?.status !== 'missing')
+    .map(row => row?.renderer_rss_bytes).filter(Number.isFinite);
+  const peakOf = values => (values.length ? values.reduce((peak, value) => Math.max(peak, value)) : null);
+  // The mark after each resync of the compared hours, up to the next resync;
+  // the later half must not rise beyond the earlier half.
+  const compared = planned.filter(at => at >= 3600);
+  const marks = compared.map((at, k) => peakOf(observedRss(at, compared[k + 1] ?? rows.length)));
+  const half = Math.floor(marks.length / 2);
+  const firstHalf = peakOf(marks.slice(0, half).filter(Number.isFinite));
+  const secondHalf = peakOf(marks.slice(half).filter(Number.isFinite));
+  if (firstHalf === null || secondHalf === null) failures.push('renderer_rss_bytes has no observed sample after the forced resyncs');
+  else {
+    if (metrics.renderer_rss_bytes) metrics.renderer_rss_bytes.high_water = { first_half_peak: firstHalf, second_half_peak: secondHalf };
+    if (secondHalf > firstHalf * (1 + fraction)) {
+      failures.push(`renderer_rss_bytes high-water rose beyond ${Math.round(fraction * 100)}% across forced resyncs`);
+    }
+  }
+  const rss_peak_bytes = peakOf(observedRss(0, rows.length));
+  if (rss_peak_bytes !== null && rss_peak_bytes > SOAK_RSS_CEILING_BYTES) {
+    failures.push(`renderer_rss_bytes exceeded the ${SOAK_RSS_CEILING_BYTES / 1e6} MB ceiling`);
+  }
+  return { pass: failures.length === 0, fraction, metrics, failures, forced_resync_evidence, rss_peak_bytes,
+    rss_ceiling_bytes: SOAK_RSS_CEILING_BYTES };
 }
 
 function statistics(values) {

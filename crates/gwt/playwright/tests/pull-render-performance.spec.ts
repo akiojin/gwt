@@ -411,11 +411,26 @@ test.describe('pull-render runner contract', () => {
     const leak = plateau(run(hours, k => 20e6 + k * 1000));
     expect(leak.pass).toBe(false);
     expect(leak.failures).toEqual(['renderer_heap_bytes grew beyond 5% of the second hour']);
+    // RSS is judged by its high-water mark across the forced resyncs of the
+    // compared hours, not by its hourly mean: a rising mark is a leak.
     const rssLeak = plateau(run(hours, () => 20e6, k => 400e6 + k * 20000));
-    expect(rssLeak.failures).toEqual(['renderer_rss_bytes grew beyond 5% of the second hour']);
-    // The absolute RSS peak is recorded beside the verdict, never judged.
+    expect(rssLeak.failures).toEqual(['renderer_rss_bytes high-water rose beyond 5% across forced resyncs']);
+    expect(rssLeak.metrics.renderer_rss_bytes.high_water).toEqual({
+      first_half_peak: 400e6 + 7199 * 20000, second_half_peak: 400e6 + (hours - 1) * 20000 });
     expect(rssLeak.rss_peak_bytes).toBe(400e6 + (hours - 1) * 20000);
     expect(flat.rss_peak_bytes).toBe(400e6);
+    // One resync that lifts RSS to a higher, then held, mark is bounded: the
+    // hourly mean grows past 5% but the mark does not keep rising.
+    const stepped = plateau(run(hours, () => 20e6, k => (k < 5400 ? 500e6 : 600e6)));
+    expect(stepped.metrics.renderer_rss_bytes.last_hour_mean).toBeGreaterThan(
+      stepped.metrics.renderer_rss_bytes.second_hour_mean * 1.05);
+    expect(stepped.failures).toEqual([]);
+    expect(stepped.pass).toBe(true);
+    // Any observed sample above the ceiling fails, however flat the mark.
+    const ceiling = plateau(run(hours, () => 20e6, k => (k === 100 ? 700e6 + 1 : 650e6)));
+    expect(ceiling.rss_ceiling_bytes).toBe(700e6);
+    expect(ceiling.failures).toEqual(['renderer_rss_bytes exceeded the 700 MB ceiling']);
+    expect(plateau(run(hours, () => 20e6, () => 700e6)).pass).toBe(true);
     expect(plateau(run(hours, k => 20e6 + k * 1000), 0.5).pass).toBe(true);
     // A window with no observed sample fails the judgement instead of throwing.
     const emptySecondHour = run(hours, () => 20e6);
@@ -425,7 +440,8 @@ test.describe('pull-render runner contract', () => {
     // Missing samples cannot show the 3600 s and 5400 s resends either.
     expect(empty.failures).toEqual(['forced resyncs incomplete: 13 of 15',
       'renderer_heap_bytes has no observed sample in the second hour',
-      'renderer_rss_bytes has no observed sample in the second hour']);
+      'renderer_rss_bytes has no observed sample in the second hour',
+      'renderer_rss_bytes has no observed sample after the forced resyncs']);
     const broken = plateau(run(hours, k => (k === hours - 1 ? Number.NaN : 20e6)));
     expect(broken.pass).toBe(false);
     expect(broken.failures).toEqual(['renderer_heap_bytes has a non-finite sample in the last hour']);
