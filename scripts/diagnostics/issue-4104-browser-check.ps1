@@ -11,6 +11,7 @@ $gwtBinary = Join-Path $checkout 'target/debug/gwt.exe'
 $gwtdBinary = Join-Path $checkout 'target/debug/gwtd.exe'
 $deps = Join-Path $env:LOCALAPPDATA 'Temp/gwt-playwright-win-1.49.1'
 $checkHome = Join-Path $checkout ('target/issue-4104-home-' + [Guid]::NewGuid().ToString('N'))
+. (Join-Path $checkout 'scripts/lib/directory-link.ps1')
 $artifacts = Join-Path $checkHome 'headed'
 $ownedProcess = $null
 $keeper = $null
@@ -106,6 +107,7 @@ try {
             if (!$ownedProcess.WaitForExit(5000)) { throw "Owned PID $($ownedProcess.Id) survived cleanup" }
         }
     } finally {
+        Remove-DirectoryLink "$checkHome/.gwt/runtime"
         foreach ($key in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key]) }
         Pop-Location
     }

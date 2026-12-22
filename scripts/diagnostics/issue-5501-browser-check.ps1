@@ -13,6 +13,7 @@ $deps = Join-Path $env:LOCALAPPDATA 'Temp/gwt-playwright-win-1.49.1'
 $realProfile = $env:USERPROFILE
 $runId = [Guid]::NewGuid().ToString('N')
 $checkHome = Join-Path $checkout "target/issue-5501-home-$runId"
+. (Join-Path $checkout 'scripts/lib/directory-link.ps1')
 $artifacts = Join-Path $checkout "crates/gwt/playwright/test-results/issue-5501-$Label-$runId"
 $process = $null
 $daemon = $null
@@ -106,17 +107,21 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Playwright failed with exit $LASTEXITCODE" }
     Write-Output "Browser evidence: $artifacts"
 } finally {
-    if ($keeper) { $keeper.Dispose() }
-    if ($process -and !$process.HasExited) { $null = $process.WaitForExit(12000) }
-    if ($process -and !$process.HasExited) {
-        # Only this exact owned process and its descendants are terminated.
-        & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
-        $null = $process.WaitForExit(5000)
-        if (!$process.HasExited) { throw "Owned checkout PID $($process.Id) survived cleanup" }
+    try {
+        if ($keeper) { $keeper.Dispose() }
+        if ($process -and !$process.HasExited) { $null = $process.WaitForExit(12000) }
+        if ($process -and !$process.HasExited) {
+            # Only this exact owned process and its descendants are terminated.
+            & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
+            $null = $process.WaitForExit(5000)
+            if (!$process.HasExited) { throw "Owned checkout PID $($process.Id) survived cleanup" }
+        }
+        if ($daemon -and !$daemon.HasExited) {
+            Stop-Process -Id $daemon.Id
+            if (!$daemon.WaitForExit(5000)) { throw 'Owned isolated daemon survived cleanup' }
+        }
+        foreach ($key in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key]) }
+    } finally {
+        Remove-DirectoryLink "$checkHome/.gwt/runtime"
     }
-    if ($daemon -and !$daemon.HasExited) {
-        Stop-Process -Id $daemon.Id
-        if (!$daemon.WaitForExit(5000)) { throw 'Owned isolated daemon survived cleanup' }
-    }
-    foreach ($key in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key]) }
 }
