@@ -532,6 +532,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       let socketProjectionSplices = null;
       let socketReceiveDispatcherGeneration = 0;
       let reconnectTimer = null;
+      let projectRetryDelay = 0;
+      let projectReadyAt = null;
       let focusedId = null;
 
 
@@ -1165,10 +1167,30 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         },
       });
 
+      function showConnectionStatus(connected) {
+        // The transport can resume reads immediately, but a new handshake
+        // alone is not evidence of recovery after repeated short connections.
+        if (connected && projectRetryDelay > 1000 && projectReadyAt === null) return;
+        connectionOverlay.setConnected(connected);
+        // SPEC-3038 US-4: the Status Strip (plus the SPEC-2359 W-17 full-
+        // screen overlay above) is the home for connection state. The class
+        // is set on the strip element and consumed via CSS.
+        const strip = document.getElementById("op-status-strip");
+        const connectionStatusLabel = strip?.querySelector(
+          "[data-role='connection-label']",
+        );
+        if (connectionStatusLabel) {
+          connectionStatusLabel.textContent = connected ? "Connected" : "Disconnected";
+        }
+        if (strip) {
+          strip.classList.toggle("op-status-strip--offline", !connected);
+        }
+      }
+
       function setConnectionState(connected, recoverSnapshots = false) {
         if (!connected) { landedMetric.clear(); clearAgentActivity(); clearAgentSchedule(); clearAgentSwitch(); clearAgentRosterRename(); tuningController.disconnectTuning(); }
         else if (worksHost) landedMetric.request();
-        connectionOverlay.setConnected(connected);
+        showConnectionStatus(connected);
         updateThemeConnection(connected);
         handleLaunchWizardTransportChange(connected);
         if (!connected) {
@@ -1183,19 +1205,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // retry owner; reconnect restarts degraded open windows at 5s.
         if (typeof handleKnowledgeTransportChange === "function") {
           handleKnowledgeTransportChange(connected, recoverSnapshots);
-        }
-        // SPEC-3038 US-4: the Status Strip (plus the SPEC-2359 W-17 full-
-        // screen overlay above) is the home for connection state. The class
-        // is set on the strip element and consumed via CSS.
-        const strip = document.getElementById("op-status-strip");
-        const connectionStatusLabel = strip?.querySelector(
-          "[data-role='connection-label']",
-        );
-        if (connectionStatusLabel) {
-          connectionStatusLabel.textContent = connected ? "Connected" : "Disconnected";
-        }
-        if (strip) {
-          strip.classList.toggle("op-status-strip--offline", !connected);
         }
         if (!connected) {
           for (const [windowId, state] of branchListStateMap.entries()) {
@@ -1299,6 +1308,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
               return;
             }
             receive(event);
+            // #8126: receive can itself replace this socket. Only the active
+            // generation can confirm that the Project snapshot was applied.
+            if (event.kind === "workspace_state" && event.workspace && socketProjectKey
+              && ownGeneration === socketReceiveDispatcherGeneration && projectReadyAt === null) {
+              projectReadyAt = performance.now();
+              if (projectRetryDelay > 1000) showConnectionStatus(true);
+            }
           },
           onTrace: (kind, fields) => {
             traceUi(kind, fields);
@@ -1473,7 +1489,18 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         reconnectTimer = null;
         if (routeProjectMissing) return;
         setConnectionState(false);
-        reconnectTimer = window.setTimeout(() => connectSocket(recoverSnapshots === true), 1000);
+        // An OPEN followed by another close must not restart a full sync
+        // every second. Measure stability from the first applied snapshot.
+        if (socketProjectKey) {
+          const stable = projectReadyAt !== null && performance.now() - projectReadyAt >= 5000;
+          projectRetryDelay = stable || !projectRetryDelay ? 1000 : Math.min(8000, projectRetryDelay * 2);
+        }
+        const timer = window.setTimeout(() => {
+          if (reconnectTimer !== timer) return;
+          reconnectTimer = null;
+          connectSocket(recoverSnapshots === true);
+        }, projectRetryDelay || 1000);
+        reconnectTimer = timer;
       }
 
       function installSocketEventHandlers(activeSocket, recoverSnapshots = false) {
@@ -1561,6 +1588,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (routeProjectMissing) return;
         const projectKey = activeProjectKey();
         connectHubSocket();
+        // Hub retries and catalog renders also enter here. They do not own
+        // a pending Project backoff. A new scope or forced repair still can.
+        if (force !== true && projectKey && projectKey === socketProjectKey
+          && projectRetryDelay > 1000 && reconnectTimer !== null) return;
         if (force !== true && socket && socket.readyState <= WebSocket.OPEN
           && socketProjectKey === projectKey) {
           return;
@@ -1582,6 +1613,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         reconnectTimer = null;
         if (previousSocket && previousSocket !== hubSocket && socketProjectKey
           && previousSocket !== socketInputHandoff?.socket) previousSocket.close();
+        if (socketProjectKey !== projectKey) projectRetryDelay = 0;
+        projectReadyAt = null;
         socketProjectKey = projectKey;
         const early = projectKey ? takeEarlyProjectSocket(projectKey) : null;
         if (early) socket = early.socket;
