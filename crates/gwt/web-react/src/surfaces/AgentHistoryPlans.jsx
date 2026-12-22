@@ -310,6 +310,12 @@ export function AgentHistoryPlans({ store, projectAssignments = [], capacity, as
           <p>Member since {assignment.date(assignment.member.created_at)} UTC</p>
           <p className="roster-member-id" title={assignment.shortId.title}>Member ID: {assignment.shortId.text}</p>
         </>, assignment.identityHost)}
+      {assignment && createPortal(
+        <p className="settings-help" data-effective-reasoning="" hidden={!assignment.isConfiguredPm}>
+          {assignment.isConfiguredPm && (assignment.member.traits?.reasoning_level
+            ? `Reasoning at launch: ${assignment.reasoningLabel}, from Traits.`
+            : "Reasoning at launch: tool default.")}
+        </p>, assignment.reasoningHost)}
       {assignment && createPortal(<MemberStats {...assignment} />, assignment.statsHost)}
       {assignment?.current && createPortal(<CurrentWork {...assignment} />, assignment.currentHost, assignment.detailKey)}
       {assignment?.current && createPortal(

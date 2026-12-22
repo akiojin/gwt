@@ -948,7 +948,7 @@ test.describe("Works and Agents approved baseline", () => {
       const load = (path: string) => import(path);
       const { createAgentsSurface } = await load("/agents-surface.js");
       const { createUiStateStore } = await load("/ui-state-store.js");
-      const member = { member_id: "one", name: "One", assignment: { session_id: "s1" }, history: [{ session_id: "past", title: "Earlier" }] };
+      const member = { member_id: "one", name: "One", traits: { dedicated_pm: true }, assignment: { session_id: "s1" }, history: [{ session_id: "past", title: "Earlier" }] };
       const rosterModel = createUiStateStore({ revision: 1, members: [member] });
       const activityModel = createUiStateStore({ agents: [], count: 0 });
       const windowCatalogModel = createUiStateStore({ catalog: { appState: {} } });
@@ -958,10 +958,13 @@ test.describe("Works and Agents approved baseline", () => {
       const original = row();
       const heading = surface.element.querySelector(".roster-detail-heading h3");
       const id = surface.element.querySelector(".roster-member-id");
+      const reasoning = surface.element.querySelector("[data-effective-reasoning]");
+      const defaultShown = reasoning.getBoundingClientRect().height > 0 && reasoning.textContent === "Reasoning at launch: tool default.";
       const visible = heading.textContent === "One" && id.title === "one" && id.getBoundingClientRect().height > 0;
-      rosterModel.update(() => ({ revision: 2, members: [{ ...member, name: "Two", history: [{ ...member.history[0], title: "Updated" }] }] }));
+      rosterModel.update(() => ({ revision: 2, members: [{ ...member, name: "Two", traits: { dedicated_pm: true, reasoning_level: "high" }, history: [{ ...member.history[0], title: "Updated" }] }] }));
       surface.sync();
       const retained = original === row() && row().textContent.includes("Updated")
+        && defaultShown && reasoning.isConnected && reasoning.textContent === "Reasoning at launch: High, from Traits."
         && visible && heading.isConnected && heading.textContent === "Two";
       const notice = () => surface.element.querySelector(".roster-detail p.roster-description");
       const activity = (count: number | null) => {
@@ -978,7 +981,7 @@ test.describe("Works and Agents approved baseline", () => {
       const recovered = activity(0) === null;
       const restored = activity(null)?.textContent;
       surface.dispose();
-      const cleared = row() === null && notice() === null && !heading.isConnected && !id.isConnected;
+      const cleared = row() === null && notice() === null && !heading.isConnected && !id.isConnected && !reasoning.isConnected;
       surface.element.remove();
       return { retained, ordered, stable, recovered, restored, cleared };
     });
