@@ -1456,8 +1456,18 @@ Keychain の項目が無い場合、daemon は何も発行しません。エー�
 
 work ブランチが `develop` に merge されると、monitor は delivered な Issue を
 自分で決着させます（`Closes #N` は default branch でしか発火しません）。
-受け入れ基準がすべてチェック済みなら、PR 番号と merge
-SHA を含むコメントを投稿して Issue を close します。未達の基準が残る場合は
+受け入れ基準がすべてチェック済みで、PM がそのすべてを認定していれば、PR 番号と merge
+SHA を含むコメントを投稿して Issue を close します。merge だけでは完了にしません。
+精算は Issue ごとに行うので、1 つの PR で複数の Issue を配信しても、close するのは
+認定された Issue だけです。チェック済みで未認定の Issue は open のまま
+**Awaiting verification** としてキューの外で待ち、PM が `issue.settle` で認定すると close します。
+
+```json
+{"schema_version":1,"operation":"issue.settle","params":{"number":42,"criteria":[{"id":"AC-1","met":true,"evidence":"PR #7、必須 CI とレビュー"}]}}
+```
+
+close 済みの Issue に `met:false` を渡すと reopen します。`not_planned`、`duplicate`、
+受け入れ基準の無い Issue の `issue.close` に認定は要りません。未達の基準が残る場合は
 Issue を open のままにします。Autonomous が on の場合、実装残件を新しい session の
 queue に戻す旨をコメントします。未達の基準がすべて `(measurement)` または
 `[measurement]` で明示されていれば、NeedsHuman に含めず Backlog の

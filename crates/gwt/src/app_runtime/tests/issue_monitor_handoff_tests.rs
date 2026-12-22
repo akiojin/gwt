@@ -6551,7 +6551,10 @@ fn app_runtime_monitor_plain_issue_resume_receives_delivery_prompt() {
             )
         });
     assert!(prompt.contains("against origin/develop"), "{prompt}");
-    assert!(!prompt.contains("close Issue #3165 and finish"), "{prompt}");
+    assert!(
+        !prompt.contains("certify Issue #3165 with issue.settle"),
+        "{prompt}"
+    );
     assert_owner_monitor_exact_resume(&owner, &pane, &fixture);
     close_test_owner_runtime(&mut fixture.runtime, &window_id);
 }

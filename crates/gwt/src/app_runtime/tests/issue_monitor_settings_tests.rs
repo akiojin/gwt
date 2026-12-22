@@ -3304,7 +3304,10 @@ fn app_runtime_issue_monitor_launch_now_uses_owner_delivery_prompt() {
         .wizard
         .initial_prompt;
     assert!(equal.contains("against origin/develop"), "{equal}");
-    assert!(equal.contains("close Issue #3165 and finish"), "{equal}");
+    assert!(
+        equal.contains("certify Issue #3165 with issue.settle, and finish"),
+        "{equal}"
+    );
 
     run_git(&repo, &["switch", "work/issue-3165"]);
     fs::write(repo.join("fix.rs"), "fn fixed() {}\n").expect("write source");
@@ -3330,7 +3333,10 @@ fn app_runtime_issue_monitor_launch_now_uses_owner_delivery_prompt() {
         ahead.contains("verify.run, a pull request, and its merge into develop"),
         "{ahead}"
     );
-    assert!(!ahead.contains("close Issue #3165 and finish"), "{ahead}");
+    assert!(
+        !ahead.contains("certify Issue #3165 with issue.settle"),
+        "{ahead}"
+    );
 }
 
 /// Issue #7728 AC-1/AC-2: one project stop/start halts and resumes Issue

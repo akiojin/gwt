@@ -11,6 +11,15 @@ pub enum IssueLabelAction {
 }
 
 /// SPEC-1942 command model for `issue.*` and `issue.spec.*` JSON operations.
+/// One criterion as `issue.settle` receives it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CriterionJudgment {
+    pub id: String,
+    pub met: bool,
+    pub evidence: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IssueCommand {
     SpecReadAll {
@@ -149,6 +158,13 @@ pub enum IssueCommand {
         number: u64,
         reason: Option<gwt_github::client::IssueCloseReason>,
         comment: Option<String>,
+    },
+    /// Issue #8528: the Project Manager's certification of one Issue. It is
+    /// saved, and the Issue's state follows it.
+    Settle {
+        number: u64,
+        criteria: Vec<CriterionJudgment>,
+        confirm_delivered: bool,
     },
     /// SPEC #4249 FR-001: reopen a closed Issue so it returns to readiness
     /// evaluation and can be requeued.

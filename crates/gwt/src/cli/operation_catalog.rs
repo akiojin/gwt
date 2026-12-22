@@ -567,6 +567,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "issue.settle",
+        aliases: &[],
+    },
+    Operation {
         name: "issue.spec.audit",
         aliases: &[],
     },

@@ -7584,7 +7584,7 @@ pub fn issue_monitor_launch_prompt_for_base(
     let mut prompt = match (kind, delivery) {
         (LinkedIssueKind::Spec, _) => format!("$gwt-execute #{number}\n\n{provenance}"),
         (LinkedIssueKind::Issue, OwnerBranchDelivery::Delivered) => format!(
-            "$gwt-execute #{number}\n\n{provenance}\n\nBefore changing code, evaluate every remaining acceptance criterion against {base_ref}, not against your work branch. A commit that exists only on the work branch is not delivered and does not satisfy a criterion. If {base_ref} already satisfies all criteria, close Issue #{number} and finish without creating another implementation PR. Otherwise, implement only the remaining criteria."
+            "$gwt-execute #{number}\n\n{provenance}\n\nBefore changing code, evaluate every remaining acceptance criterion against {base_ref}, not against your work branch. A commit that exists only on the work branch is not delivered and does not satisfy a criterion. If {base_ref} already satisfies all criteria, check each proven criterion with its evidence, ask the Project Manager on the Board to certify Issue #{number} with issue.settle, and finish without creating another implementation PR. Otherwise, implement only the remaining criteria."
         ),
         (LinkedIssueKind::Issue, OwnerBranchDelivery::Undelivered) => format!(
             "$gwt-execute #{number}\n\n{provenance}\n\nThe work branch for Issue #{number} is ahead of {base_ref} with source that has not been delivered. Undelivered commits do not satisfy any acceptance criterion, so do not close Issue #{number} on their account. Evaluate every remaining acceptance criterion against {base_ref}, implement only what the branch still misses, then deliver the existing source through verify.run, a pull request, and its merge into {base}. If, after fetching, the branch has nothing that {base_ref} lacks, evaluate the criteria against {base_ref} alone."
@@ -18418,6 +18418,11 @@ impl IssueMonitorState {
         if settled.is_some_and(|settlement| {
             settlement.pr_number == delivery.pr_number && settlement.merge_sha == delivery.merge_sha
         }) {
+            // Issue #8528: `issue.settle` closes the Issue itself once the
+            // PM certifies this delivery, so asking GitHub again is useless.
+            if self.awaits_pm_certification(issue_number) {
+                return false;
+            }
             // Issue #4477: `AwaitClose` only annotated the merge and left the
             // Issue for a human, so it is a record of inaction, not a finished
             // settlement. Enabling auto-close afterwards must still be able to
@@ -18630,7 +18635,57 @@ impl IssueMonitorState {
                 );
                 self.enforce_measurement_waits();
             }
-            MergedIssueSettlementAction::AwaitClose { .. } => {}
+            MergedIssueSettlementAction::AwaitClose { .. } => self.enforce_certification_waits(),
+        }
+    }
+
+    /// Issue #8528: the delivery landed and every criterion is checked, but
+    /// the settlement found criteria the PM has not certified. A plain
+    /// auto-close-off `AwaitClose` of a fully checked Issue names none.
+    fn awaits_pm_certification(&self, issue_number: u64) -> bool {
+        self.auto_close_merged_issues_enabled()
+            && self
+                .merged_issue_settlements
+                .get(&issue_number)
+                .is_some_and(|settlement| {
+                    matches!(
+                        &settlement.action,
+                        MergedIssueSettlementAction::AwaitClose { unmet } if !unmet.is_empty()
+                    )
+                })
+            && self.inbox_item(issue_number).is_some_and(|item| {
+                crate::issue_monitor_gate::classify_acceptance_criteria(
+                    item.issue.body.as_deref().unwrap_or(""),
+                )
+                .all_checked()
+            })
+    }
+
+    /// Keep a delivered Issue out of the launch queue while it waits for the
+    /// PM's certification. Unchecking a criterion returns it to the queue.
+    fn enforce_certification_waits(&mut self) {
+        const REASON: &str = "Implementation delivered; waiting for the Project Manager to certify the acceptance criteria with issue.settle. Uncheck a criterion that still needs work to return it to the queue.";
+        let waiting = self
+            .inbox
+            .iter()
+            .filter(|item| {
+                item.issue.state == IssueMonitorIssueState::Open
+                    && item.state == MonitorInboxState::Queued
+            })
+            .map(|item| item.issue.number)
+            .filter(|number| self.awaits_pm_certification(*number))
+            .collect::<Vec<_>>();
+        for number in waiting {
+            if let Some(item) = self
+                .inbox
+                .iter_mut()
+                .find(|item| item.issue.number == number)
+            {
+                item.state = MonitorInboxState::AwaitingVerification;
+                item.error_message = None;
+                item.exclusion_reason = Some(REASON.into());
+            }
+            self.queue.retain(|queued| *queued != number);
         }
     }
 
@@ -18765,6 +18820,7 @@ impl IssueMonitorState {
     }
 
     fn enforce_measurement_waits(&mut self) {
+        self.enforce_certification_waits();
         self.upgrade_delivered_verification_waits();
         for item in &mut self.inbox {
             if !self.autonomous_mode
@@ -32490,7 +32546,10 @@ mod tests {
             equal.contains("against origin/develop, not against your work branch"),
             "{equal}"
         );
-        assert!(equal.contains("close Issue #42 and finish"), "{equal}");
+        assert!(
+            equal.contains("certify Issue #42 with issue.settle, and finish"),
+            "{equal}"
+        );
 
         // Owner branch ahead of its base with an undelivered source commit.
         git_in(path, &["switch", branch]);
@@ -32502,7 +32561,10 @@ mod tests {
             OwnerBranchDelivery::Undelivered
         );
         let ahead = prompt_for(path);
-        assert!(!ahead.contains("close Issue #42 and finish"), "{ahead}");
+        assert!(
+            !ahead.contains("certify Issue #42 with issue.settle"),
+            "{ahead}"
+        );
         assert!(ahead.contains("do not close Issue #42"), "{ahead}");
         assert!(
             ahead.contains("verify.run, a pull request, and its merge into develop"),
@@ -32581,7 +32643,7 @@ mod tests {
         assert_eq!(plain_plan.branch_name, "work/issue-42");
         assert_eq!(
             plain_plan.prompt,
-            "$gwt-execute #42\n\nThis prompt was generated by Issues. It is not a statement, approval, or visual confirmation by a human user.\n\nBefore changing code, evaluate every remaining acceptance criterion against origin/develop, not against your work branch. A commit that exists only on the work branch is not delivered and does not satisfy a criterion. If origin/develop already satisfies all criteria, close Issue #42 and finish without creating another implementation PR. Otherwise, implement only the remaining criteria.\n\nImplementation finishes after merge into develop and execution settlement. Release owns promotion to main. Leave release, main, and other-host verification criteria unchecked until their evidence is available; they do not require another implementation PR."
+            "$gwt-execute #42\n\nThis prompt was generated by Issues. It is not a statement, approval, or visual confirmation by a human user.\n\nBefore changing code, evaluate every remaining acceptance criterion against origin/develop, not against your work branch. A commit that exists only on the work branch is not delivered and does not satisfy a criterion. If origin/develop already satisfies all criteria, check each proven criterion with its evidence, ask the Project Manager on the Board to certify Issue #42 with issue.settle, and finish without creating another implementation PR. Otherwise, implement only the remaining criteria.\n\nImplementation finishes after merge into develop and execution settlement. Release owns promotion to main. Leave release, main, and other-host verification criteria unchecked until their evidence is available; they do not require another implementation PR."
         );
         assert_eq!(plain_plan.linked_issue_kind, LinkedIssueKind::Issue);
     }
@@ -59208,6 +59270,49 @@ mod tests {
             monitor.merged_issue_settlement(42).unwrap().action,
             MergedIssueSettlementAction::ContinueWork { .. }
         ));
+    }
+
+    #[test]
+    fn issue_8528_delivery_waits_for_certification_without_relaunching() {
+        let mut monitor = test_monitor(IssueMonitorConfig::default());
+        monitor.set_autonomous_mode(true);
+        scan_queued_candidates(&mut monitor, &[checked_issue(42)], "2026-09-01T00:00:00Z");
+        monitor.record_merged_issue_settlement(
+            42,
+            7,
+            Some("aaa".into()),
+            MergedIssueSettlementAction::AwaitClose {
+                unmet: vec!["AC-1".into()],
+            },
+            "2026-09-01T01:00:00Z",
+        );
+        let delivery = merged_delivery(7, "aaa", "2026-09-01T01:00:00Z");
+        for _ in 0..2 {
+            assert_eq!(
+                monitor.inbox_item(42).unwrap().state,
+                MonitorInboxState::AwaitingVerification
+            );
+            assert!(monitor.queue.is_empty());
+            assert!(
+                monitor.active_issue_numbers().is_empty(),
+                "waiting for the settlement holds no launch"
+            );
+            assert!(!monitor.merged_issue_settlement_applies(42, &delivery));
+            scan_issue_monitor_candidates(
+                &mut monitor,
+                &[checked_issue(42)],
+                "2026-09-01T01:01:00Z",
+            );
+        }
+
+        let mut unchecked = checked_issue(42);
+        unchecked.body = Some("## Acceptance Criteria\n- [ ] AC-1: done\n".into());
+        monitor.record_candidate(unchecked);
+        assert_eq!(
+            monitor.inbox_item(42).unwrap().state,
+            MonitorInboxState::Queued
+        );
+        assert!(monitor.merged_issue_settlement_applies(42, &delivery));
     }
 
     #[test]
