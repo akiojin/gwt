@@ -2937,9 +2937,11 @@ fn app_runtime_frontend_ready_snapshot_makes_progress_during_continuous_output()
                 .filter_map(|event| event.terminal_stream_seq),
         );
         let projection = &runtime.runtimes[&window_id];
+        // Issue #5016 AC-016: output held while the snapshot was in flight
+        // continues it, so it follows the snapshot without another repair.
         assert_eq!(
-            projection.output_seq, captured_seq,
-            "pending repair holds raw output"
+            projection.output_seq, seq,
+            "held output that continues the snapshot is forwarded after it"
         );
         assert_eq!(projection.screen_seq, seq);
         assert_eq!(projection.screen, expected_screen);

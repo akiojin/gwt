@@ -404,6 +404,16 @@ test.describe('pull-render runner contract', () => {
     // The verdict reports the snapshot bytes each resync received.
     expect(plateau(run(hours, () => 20e6)).forced_resync_evidence[0])
       .toEqual({ second: 300, project_sockets: 1, hub_sockets: 1, snapshot_bytes: 4_000_000 });
+    // Snapshots resent outside the forced resyncs are load evidence only.
+    expect(plateau(run(hours, () => 20e6)).unforced_snapshot_resends).toEqual({ frames: 0, bytes: 0 });
+    const noisy = run(hours, () => 20e6);
+    noisy.raw.seconds.forEach((row: any, k: number) => {
+      const snapshot = row.ws_wire?.received?.terminal_snapshot;
+      if (snapshot && k >= 4000) { snapshot.bytes += 857_377 * (k >= 4001 ? 2 : 1); snapshot.frames += k >= 4001 ? 2 : 1; }
+    });
+    const noisyVerdict = plateau(noisy);
+    expect(noisyVerdict.unforced_snapshot_resends).toEqual({ frames: 2, bytes: 2 * 857_377 });
+    expect(noisyVerdict.pass).toBe(true);
     // Warm-up growth in the first hour is not a leak.
     const flat = plateau(run(hours, k => (k < 3600 ? 10e6 + k * 1000 : 20e6)));
     expect(flat.pass).toBe(true);

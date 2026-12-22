@@ -92,6 +92,21 @@ export function soakPlateau(run, requested) {
       hub_sockets: Number.isInteger(entry.hub_sockets) ? entry.hub_sockets : 0,
       snapshot_bytes: snapshotBytesAt(entry.second + SOAK_RESYNC_EVIDENCE_SECONDS) - snapshotBytesAt(entry.second - 1) });
   }
+  // Snapshots resent outside every forced resync window come from the
+  // backend's gap repair under host load. They are recorded as the run's load
+  // condition and never judged.
+  const unforced_snapshot_resends = { frames: 0, bytes: 0 };
+  let previousSnapshot = null;
+  rows.forEach((row, index) => {
+    const snapshot = row?.status === 'missing' ? undefined : row?.ws_wire?.received?.terminal_snapshot;
+    if (!Number.isFinite(snapshot?.bytes) || !Number.isFinite(snapshot?.frames)) return;
+    const forcedWindow = planned.some(at => index >= at && index <= at + SOAK_RESYNC_EVIDENCE_SECONDS);
+    if (previousSnapshot && !forcedWindow) {
+      unforced_snapshot_resends.frames += Math.max(0, snapshot.frames - previousSnapshot.frames);
+      unforced_snapshot_resends.bytes += Math.max(0, snapshot.bytes - previousSnapshot.bytes);
+    }
+    previousSnapshot = snapshot;
+  });
   const forced = forced_resync_evidence.filter(entry => entry.project_sockets > 0 && entry.snapshot_bytes > 0).length;
   if (forced !== planned.length) failures.push(`forced resyncs incomplete: ${forced} of ${planned.length}`);
   for (const name of ['renderer_heap_bytes', 'renderer_rss_bytes']) {
@@ -126,7 +141,7 @@ export function soakPlateau(run, requested) {
   if (rss_peak_bytes !== null && rss_peak_bytes > SOAK_RSS_CEILING_BYTES) {
     failures.push(`renderer_rss_bytes exceeded the ${SOAK_RSS_CEILING_BYTES / 1e6} MB ceiling`);
   }
-  return { pass: failures.length === 0, fraction, metrics, failures, forced_resync_evidence, rss_peak_bytes,
+  return { pass: failures.length === 0, fraction, metrics, failures, forced_resync_evidence, unforced_snapshot_resends, rss_peak_bytes,
     rss_ceiling_bytes: SOAK_RSS_CEILING_BYTES };
 }
 

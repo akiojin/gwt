@@ -817,6 +817,57 @@ struct PendingOwnerSnapshot {
     connection_id: u64,
     targets: Vec<Option<ClientId>>,
     retry_at: Option<Instant>,
+    /// Output withheld while the snapshot is in flight. The snapshot is
+    /// captured before it, so the chain that continues the snapshot's
+    /// position is forwarded after it instead of repairing again.
+    held: HeldOwnerOutput,
+}
+
+/// Contiguous owner output withheld during one snapshot repair, bounded by one
+/// PTY batch. Overflow keeps only the fact that the chain cannot be trusted.
+#[derive(Default)]
+struct HeldOwnerOutput {
+    chunks: Vec<(u64, Option<u64>, Vec<u8>)>,
+    bytes: usize,
+    overflowed: bool,
+}
+
+impl HeldOwnerOutput {
+    fn hold(&mut self, seq: u64, previous_seq: Option<u64>, data: Vec<u8>) {
+        if self.overflowed {
+            return;
+        }
+        self.bytes = self.bytes.saturating_add(data.len());
+        if self.bytes > gwt::pane_runtime::OUTPUT_BATCH_MAX_BYTES {
+            *self = Self {
+                overflowed: true,
+                ..Self::default()
+            };
+            return;
+        }
+        self.chunks.push((seq, previous_seq, data));
+    }
+
+    /// The held chunks that continue `position` without a gap, or `None` when
+    /// the held output cannot be trusted to continue it.
+    fn continuing(self, position: u64) -> Option<Vec<(u64, Vec<u8>)>> {
+        if self.overflowed {
+            return None;
+        }
+        let mut cursor = position;
+        let mut chain = Vec::new();
+        for (seq, previous_seq, data) in self.chunks {
+            if seq <= cursor {
+                continue;
+            }
+            if previous_seq != Some(cursor) {
+                return None;
+            }
+            cursor = seq;
+            chain.push((seq, data));
+        }
+        Some(chain)
+    }
 }
 
 impl WindowRuntime {
@@ -15809,6 +15860,7 @@ impl AppRuntime {
                 return Vec::new();
             }
         }
+        // Held output belongs to the replaced connection's stream.
         let mut targets = runtime
             .pending_snapshot
             .take()
@@ -15821,6 +15873,7 @@ impl AppRuntime {
             connection_id,
             targets,
             retry_at: None,
+            held: HeldOwnerOutput::default(),
         });
         let id = id.to_string();
         let pending_id = id.clone();
@@ -15893,11 +15946,11 @@ impl AppRuntime {
             return Vec::new();
         }
         let runtime = self.runtimes.get_mut(id).expect("fenced remote runtime");
-        let mut targets = runtime
+        let (mut targets, held) = runtime
             .pending_snapshot
             .take()
-            .map(|pending| pending.targets)
-            .unwrap_or_else(|| vec![client_id]);
+            .map(|pending| (pending.targets, pending.held))
+            .unwrap_or_else(|| (vec![client_id], HeldOwnerOutput::default()));
         let snapshot = match result {
             Ok(snapshot)
                 if runtime.owner_pane_id == snapshot.id && snapshot.incarnation == incarnation =>
@@ -15911,6 +15964,7 @@ impl AppRuntime {
                     connection_id,
                     targets,
                     retry_at: Some(Instant::now() + Duration::from_secs(1)),
+                    held,
                 });
                 tracing::warn!(%error, id, "project snapshot failed; retry scheduled");
                 return Vec::new();
@@ -15924,6 +15978,13 @@ impl AppRuntime {
             for target in targets {
                 events.extend(self.request_owner_snapshot(id, target));
             }
+            if let Some(pending) = self
+                .runtimes
+                .get_mut(id)
+                .and_then(|runtime| runtime.pending_snapshot.as_mut())
+            {
+                pending.held = held;
+            }
             return events;
         }
         // HTTP snapshots can overtake the output WebSocket. Every client needs
@@ -15933,6 +15994,16 @@ impl AppRuntime {
         }
         self.pending_runtime_outputs.remove(id);
         let behind_current_screen = snapshot.screen_seq < runtime.screen_seq;
+        // Output withheld while the snapshot was in flight continues it when
+        // its chain reaches the newest projection; otherwise repair again.
+        let continuation = behind_current_screen
+            .then(|| held.continuing(snapshot.screen_seq))
+            .flatten()
+            .filter(|chain| {
+                chain
+                    .last()
+                    .is_some_and(|(seq, _)| *seq >= runtime.screen_seq)
+            });
         let data_base64 = base64::engine::general_purpose::STANDARD.encode(&snapshot.screen_ansi);
         if !behind_current_screen {
             runtime.screen = snapshot.screen;
@@ -15975,12 +16046,22 @@ impl AppRuntime {
                 }
                 events.push(event);
             }
-            if behind_current_screen {
+            if behind_current_screen && continuation.is_none() {
                 // Gap repair must make progress even while output overtakes
                 // every worker. Keep the newer projection and converge with
                 // one shared follow-up request, without rolling clients back.
                 events.extend(self.request_owner_snapshot(id, target));
             }
+        }
+        // Every client now holds the snapshot, so the held chain follows it as
+        // ordinary contiguous output.
+        for (seq, data) in continuation.into_iter().flatten() {
+            let Some(runtime) = self.runtimes.get_mut(id) else {
+                break;
+            };
+            runtime.output_seq = seq;
+            let screen = runtime.screen.clone();
+            events.extend(self.handle_owner_runtime_output(id.to_string(), data, seq, screen));
         }
         events
     }
@@ -16202,7 +16283,15 @@ impl AppRuntime {
                 // coalesce a broadcast target with any private restore target.
                 if gap || runtime.pending_snapshot.is_some() {
                     self.pending_runtime_outputs.remove(&id);
-                    return self.request_owner_snapshot(&id, None);
+                    let events = self.request_owner_snapshot(&id, None);
+                    if let Some(pending) = self
+                        .runtimes
+                        .get_mut(&id)
+                        .and_then(|runtime| runtime.pending_snapshot.as_mut())
+                    {
+                        pending.held.hold(seq, previous_seq, data);
+                    }
+                    return events;
                 }
                 runtime.output_seq = seq;
                 let screen = runtime.screen.clone();
