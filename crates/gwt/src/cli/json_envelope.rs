@@ -990,6 +990,20 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             number: required_u64(params, "number")?,
             comment: optional_string(params, "comment")?,
         }),
+        "issue.settle" => CliCommand::Issue(IssueCommand::Settle {
+            number: required_u64(params, "number")?,
+            criteria: serde_json::from_value(
+                lookup(params, "criteria")
+                    .ok_or(CliParseError::MissingFlag("criteria"))?
+                    .clone(),
+            )
+            .map_err(|error| {
+                CliParseError::InvalidJson(format!(
+                    "criteria must be a list of {{id, met, evidence}}: {error}"
+                ))
+            })?,
+            confirm_delivered: optional_bool(params, "confirm_delivered")?.unwrap_or(false),
+        }),
         "issue.comment" => CliCommand::Issue(IssueCommand::CommentBody {
             number: required_u64(params, "number")?,
             body: required_string(params, "body")?,
@@ -8343,6 +8357,25 @@ mod tests {
                 comment: None,
             })
         ));
+        assert_eq!(
+            ok(
+                "issue.settle",
+                json!({"number": 7, "criteria": [{"id": "AC-1", "met": true, "evidence": "CI"}]})
+            ),
+            CliCommand::Issue(IssueCommand::Settle {
+                number: 7,
+                criteria: vec![crate::cli::CriterionJudgment {
+                    id: "AC-1".into(),
+                    met: true,
+                    evidence: "CI".into(),
+                }],
+                confirm_delivered: false,
+            })
+        );
+        err(
+            "issue.settle",
+            json!({"number": 7, "criteria": [{"id": "AC-1", "met": true}]}),
+        );
         match err("issue.reopen", json!({})) {
             CliParseError::MissingFlag(flag) => assert_eq!(flag, "number"),
             other => panic!("unexpected error: {other:?}"),

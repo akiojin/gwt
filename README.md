@@ -1592,8 +1592,20 @@ blocked from reading the item.
 
 Once a work branch merges into `develop`, the monitor settles the delivered
 Issue itself (`Closes #N` only fires on the default branch). When every
-acceptance criterion is checked, it posts a comment carrying the PR number and
-merge SHA and closes the Issue. Unchecked criteria leave the Issue open. With
+acceptance criterion is checked and the Project Manager has certified it, it
+posts a comment carrying the PR number and merge SHA and closes the Issue. A
+merge alone completes nothing: each Issue is settled on its own, so of several
+Issues delivered by one PR only the certified ones close. A checked but
+uncertified Issue stays open in **Awaiting verification**, outside the queue,
+until the Project Manager certifies it with `issue.settle`:
+
+```json
+{"schema_version":1,"operation":"issue.settle","params":{"number":42,"criteria":[{"id":"AC-1","met":true,"evidence":"PR #7, required CI and review"}]}}
+```
+
+A `met:false` judgment on a closed Issue reopens it. `issue.close` needs no
+certification for `not_planned`, `duplicate`, or an Issue without acceptance
+criteria. Unchecked criteria leave the Issue open. With
 Autonomous on, the comment explains that remaining implementation work returns
 to the queue with a fresh session. If every remaining criterion is
 explicitly tagged `(measurement)` or `[measurement]`, the Issue stays in Backlog

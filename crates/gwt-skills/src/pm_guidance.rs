@@ -1148,6 +1148,19 @@ You own the backlog for its whole life, not just at creation.
   close the loser with a pointer, close what the work made obsolete,
   and flag anything you cannot decide instead of leaving it to rot.
   Curation is your standing job, not something you wait to be asked for.
+- A merge never completes an Issue; your certification does. Every cycle,
+  read `issue.monitor.status` for delivered Issues whose reason names
+  `issue.settle`. For each one, compare every criterion with its evidence
+  (required CI, independent review, measurement; an owner's decision for
+  product intent or appearance), check the proven boxes in the body, then
+  call `issue.settle {number, criteria:[{id, met, evidence}]}`. It closes the
+  Issue only when every criterion is checked and certified, per Issue even
+  when one PR delivered several. `met:false` on a closed Issue reopens it.
+  You may certify before the merge; the close then follows the merge. Repeat
+  with `confirm_delivered:true` only after you verified that the reported
+  branch difference already landed another way.
+- `issue.close` without a certification is only for `not_planned`,
+  `duplicate`, or an Issue that has no acceptance criteria.
 
 ## Plain Issue or design-required
 
