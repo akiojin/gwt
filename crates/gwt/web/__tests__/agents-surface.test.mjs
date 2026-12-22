@@ -743,6 +743,15 @@ test("an observation timestamp alone preserves roster detail, controls and selec
   assert.ok(f.surface.element.querySelector('.roster-row[data-member-id="m1"]') === row);
   assert.equal(row.getAttribute("aria-selected"), "true");
   f.surface.dispose();
+  f.activityModel.update(() => ({ agents: [], count: 0 }));
+  f.rosterModel.update(state => ({ ...state, members: [] }));
+  f.windowCatalogModel.update(() => ({ catalog: null }));
+  assert.deepEqual({
+    connected: currentControl.isConnected,
+    rows: f.surface.element.querySelectorAll(".roster-now").length,
+    sections: f.surface.element.querySelectorAll(".roster-current-work").length,
+    pending: f.frames.size,
+  }, { connected: false, rows: 0, sections: 0, pending: 0 });
 });
 
 test("one member row shows both project assignments without granting foreign terminal access", async () => {
