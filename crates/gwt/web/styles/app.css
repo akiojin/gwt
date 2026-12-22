@@ -6529,6 +6529,13 @@ body.route-body {
   min-width: 0;
 }
 
+.gwt-hub__row .text-button {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-elevated);
+}
+
 .gwt-hub__project-status {
   display: flex;
   flex-wrap: wrap;
@@ -6868,9 +6875,13 @@ body.route-body--chat {
   min-height: 0;
 }
 
-/* Non-chat routes scroll the body. Keep the footer below the full content,
-   including the folder form when it expands. */
-.route-body:not(.route-body--chat) > .gwt-hub-page {
+/* Keep Projects between the shared header and footer. Other non-chat
+   routes still scroll the body. */
+.gwt-hub-page[data-hub-view="projects"] {
+  overflow: auto;
+}
+
+.route-body:not(.route-body--chat) > .gwt-hub-page:not([data-hub-view="projects"]) {
   flex: 1 0 auto;
 }
 

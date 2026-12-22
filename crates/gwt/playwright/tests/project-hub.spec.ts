@@ -286,6 +286,44 @@ test.describe("Project Hub and routes", () => {
     expect(errors).toEqual([]);
   });
 
+  test("Issue #8123 keeps project actions distinct and the footer outside the scrolling list", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1024, height: 600 });
+    const theme = testInfo.project.name.includes("light") ? "light" : "dark";
+    await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
+    await installEmbeddedRoutes(page);
+    await installRouteBackend(page);
+    await page.goto(HUB_PROJECTS_URL);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    const projects = Array.from({ length: 16 }, (_, index) => {
+      const project_key = index.toString(16).padStart(16, "a");
+      return { ...projectA, id: `tab-${index}`, project_key, title: `Project ${index}`,
+        owner_health: { project_key, state: "healthy", detail: null },
+        autonomy: { monitor_enabled: true, pm_paused: true, active_agents: 0 } };
+    });
+    await page.evaluate(projects => (window as any).__gwtHubReply({ kind: "hub_state", hub: {
+      app_version: "9.9.9", projects, recent_projects: [], orphan_daemons: [],
+    } }), projects);
+    const rows = page.locator('[data-hub-list="open"] [data-project-row]');
+    await expect(rows).toHaveCount(projects.length);
+    const first = rows.first();
+    await expect(first.locator("[data-project-autonomy-state]")).toHaveText("Partly running");
+    const buttons = first.getByRole("button");
+    await expect(buttons).toHaveText(["Start", "Stop…", "Close Project"]);
+    expect.soft(await buttons.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).borderTopStyle)))
+      .toEqual(["solid", "solid", "solid"]);
+    const main = page.locator("[data-hub]");
+    const footer = page.locator("footer.app-foot");
+    for (const end of [false, true]) {
+      await main.evaluate((node, end) => { node.scrollTop = end ? node.scrollHeight : 0; }, end);
+      const box = await footer.boundingBox();
+      expect.soft(box!.y + box!.height).toBeCloseTo(600, 0);
+      const content = await main.boundingBox();
+      expect(content!.y + content!.height).toBeLessThanOrEqual(box!.y);
+      await expect(end ? main.locator('[data-hub-action="open-folder"]') : first).toBeInViewport({ ratio: 1 });
+      await page.screenshot({ path: testInfo.outputPath(end ? "bottom.png" : "top.png") });
+    }
+  });
+
   // Issue #8079: the Projects list matches mock v3 — a name-and-open list,
   // one add group below it, spaced states, no internal strings, v3 tokens.
   test("Issue #8079 Projects is a mock v3 list with spaced states and no internal strings", async ({ page }, testInfo) => {
