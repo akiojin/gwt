@@ -7413,6 +7413,7 @@ fn run_issue_settle<E: CliEnv>(
         );
     }
     let comment = render_certification_comment(&criteria);
+    settlement::keep_earlier_judgments(&project_root, number, &acceptance, &mut criteria);
     settlement::save_certification(
         &project_root,
         &settlement::IssueCertification {
@@ -7463,7 +7464,7 @@ fn run_issue_settle<E: CliEnv>(
             "outstanding": outstanding,
             "undelivered": undelivered,
             "next_action": if undelivered.is_some() {
-                "The certification is saved and Issues closes the Issue when its work merges. If the work already landed another way, repeat with confirm_delivered: true."
+                "The certification is saved. Issues closes the Issue at its next scan if the work already merged, or once it merges. If the work landed another way, or the Issue was closed and reopened before, repeat with confirm_delivered: true."
             } else {
                 "The certification is saved. Check and certify the outstanding criteria to complete the Issue."
             },
@@ -10901,7 +10902,8 @@ mod tests {
         assert_eq!(partial["outstanding"], serde_json::json!(["AC-2"]));
         assert_eq!(settle(&mut env, &[("AC-3", true)]).0, 1);
 
-        let (_, closed) = settle(&mut env, &all);
+        // Certifying the rest later keeps what was already certified.
+        let (_, closed) = settle(&mut env, &all[1..]);
         assert_eq!(closed["status"], "closed", "{closed}");
         assert_eq!(fetched(&env, 7).state, IssueState::Closed);
         assert!(fetched(&env, 7).comments[1].body.contains("PR #9 / CI"));

@@ -6079,6 +6079,10 @@ pub struct IssueMonitorState {
     /// durable copy.
     #[serde(default, skip)]
     merged_deliveries: BTreeMap<u64, MergedIssueDelivery>,
+    /// Issue #8528: Issues waiting for certification whose criteria the PM has
+    /// certified since. Read again by every scan; never persisted.
+    #[serde(default, skip)]
+    newly_certified_issues: BTreeSet<u64>,
     /// Issue #4231 AC-2: open Issues the last scan skipped because a closure
     /// record holds them. Rebuilt by every scan; never persisted.
     #[serde(default, skip)]
@@ -9565,6 +9569,7 @@ impl IssueMonitorState {
             closure_records: BTreeMap::new(),
             closure_reopen_tombstones: BTreeSet::new(),
             merged_deliveries: BTreeMap::new(),
+            newly_certified_issues: BTreeSet::new(),
             closure_held: BTreeSet::new(),
             autonomous_mode: false,
             auto_close_merged_issues: None,
@@ -18418,9 +18423,12 @@ impl IssueMonitorState {
         if settled.is_some_and(|settlement| {
             settlement.pr_number == delivery.pr_number && settlement.merge_sha == delivery.merge_sha
         }) {
-            // Issue #8528: `issue.settle` closes the Issue itself once the
-            // PM certifies this delivery, so asking GitHub again is useless.
-            if self.awaits_pm_certification(issue_number) {
+            // Issue #8528: asking GitHub again is useless until the PM has
+            // certified every criterion of this delivery. `issue.settle` may
+            // then have left the close to this settlement.
+            if self.awaits_pm_certification(issue_number)
+                && !self.newly_certified_issues.contains(&issue_number)
+            {
                 return false;
             }
             // Issue #4477: `AwaitClose` only annotated the merge and left the
@@ -18659,6 +18667,28 @@ impl IssueMonitorState {
                 )
                 .all_checked()
             })
+    }
+
+    /// Read which of the Issues waiting for certification the PM has fully
+    /// certified, so their recorded delivery settles again.
+    pub(crate) fn refresh_newly_certified_issues(&mut self, project_root: &Path) {
+        self.newly_certified_issues = self
+            .inbox
+            .iter()
+            .filter(|item| self.awaits_pm_certification(item.issue.number))
+            .filter(|item| {
+                let criteria = crate::issue_monitor_gate::classify_acceptance_criteria(
+                    item.issue.body.as_deref().unwrap_or(""),
+                );
+                crate::issue_monitor_settlement::outstanding_criteria(
+                    project_root,
+                    item.issue.number,
+                    &criteria,
+                )
+                .is_empty()
+            })
+            .map(|item| item.issue.number)
+            .collect();
     }
 
     /// Keep a delivered Issue out of the launch queue while it waits for the
@@ -59313,6 +59343,86 @@ mod tests {
             MonitorInboxState::Queued
         );
         assert!(monitor.merged_issue_settlement_applies(42, &delivery));
+    }
+
+    /// `issue.settle` leaves the close to the Monitor when it cannot confirm
+    /// the delivery, so the merge the Monitor already recorded must settle
+    /// again once the certification is complete.
+    #[test]
+    fn issue_8528_certification_after_the_merge_settles_the_same_delivery() {
+        use crate::issue_monitor_settlement::{
+            retire_certification, save_certification, CertifiedCriterion, IssueCertification,
+        };
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = tempfile::tempdir().unwrap();
+        let mut monitor = test_monitor(IssueMonitorConfig {
+            enabled: true,
+            ..IssueMonitorConfig::default()
+        });
+        monitor.set_autonomous_mode(true);
+        scan_queued_candidates(&mut monitor, &[checked_issue(42)], "2026-09-01T00:00:00Z");
+        monitor.record_merged_issue_settlement(
+            42,
+            7,
+            Some("aaa".into()),
+            MergedIssueSettlementAction::AwaitClose {
+                unmet: vec!["AC-1".into()],
+            },
+            "2026-09-01T01:00:00Z",
+        );
+        let deliveries = BTreeMap::from([(
+            "work/issue-42".to_string(),
+            merged_delivery(7, "aaa", "2026-09-01T01:00:00Z"),
+        )]);
+        let propose = |monitor: &mut IssueMonitorState| {
+            crate::issue_monitor_worker::propose_merged_issue_settlements(
+                monitor,
+                &deliveries,
+                repo.path(),
+            )
+        };
+        let certify = |text: &str| {
+            save_certification(
+                repo.path(),
+                &IssueCertification {
+                    issue_number: 42,
+                    certified_by: "pm".into(),
+                    certified_at: "2026-09-01T02:00:00Z".into(),
+                    criteria: vec![CertifiedCriterion {
+                        id: "AC-1".into(),
+                        text: text.into(),
+                        met: true,
+                        evidence: "PR #7".into(),
+                    }],
+                    settled: false,
+                },
+            )
+            .unwrap();
+        };
+
+        assert!(propose(&mut monitor).is_empty(), "nothing is certified yet");
+        certify("an older wording");
+        assert!(propose(&mut monitor).is_empty(), "the criterion changed");
+        certify("done");
+        retire_certification(repo.path(), 42);
+        assert!(propose(&mut monitor).is_empty(), "already used once");
+
+        certify("done");
+        assert_eq!(propose(&mut monitor), vec![42]);
+        assert!(matches!(
+            settle_effect_for(&monitor, 42).map(|effect| effect.payload),
+            Some(IssueMonitorEffectPayload::SettleMergedIssue {
+                action: MergedIssueSettlementAction::Close { .. },
+                ..
+            })
+        ));
+        assert_eq!(
+            monitor.inbox_item(42).unwrap().state,
+            MonitorInboxState::AwaitingVerification,
+            "closing the Issue launches nothing"
+        );
+        assert!(propose(&mut monitor).is_empty(), "proposed once");
     }
 
     #[test]

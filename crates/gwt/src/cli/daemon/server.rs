@@ -10616,6 +10616,7 @@ fn scan_issue_monitor_from_source(
         let proposed = crate::issue_monitor_worker::propose_merged_issue_settlements(
             &mut monitor,
             &merge_reconciliation.deliveries,
+            &scope.project_root,
         );
         if !proposed.is_empty() {
             tracing::info!(

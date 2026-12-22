@@ -153,20 +153,48 @@ pub fn acceptance_source(snapshot: &IssueSnapshot) -> Result<String, ApiError> {
         })
 }
 
+/// The saved certification a settlement may still use. An unreadable one
+/// certifies nothing.
+fn unsettled_certification(project_root: &Path, issue_number: u64) -> Option<IssueCertification> {
+    load_certification(project_root, issue_number)
+        .unwrap_or_else(|error| {
+            tracing::warn!(issue_number, %error, "Issue certification is unreadable");
+            None
+        })
+        .filter(|certification| !certification.settled)
+}
+
+/// Add the earlier judgments that `judged` does not replace, so criteria can
+/// be certified one at a time. A judgment of an older wording is dropped.
+pub fn keep_earlier_judgments(
+    project_root: &Path,
+    issue_number: u64,
+    criteria: &AcceptanceCriteria,
+    judged: &mut Vec<CertifiedCriterion>,
+) {
+    let earlier = unsettled_certification(project_root, issue_number)
+        .into_iter()
+        .flat_map(|certification| certification.criteria)
+        .filter(|earlier| {
+            !judged.iter().any(|new| new.id == earlier.id)
+                && criteria
+                    .criterion_texts
+                    .iter()
+                    .any(|(id, text)| *id == earlier.id && *text == earlier.text)
+        })
+        .collect::<Vec<_>>();
+    judged.extend(earlier);
+}
+
 /// The criteria that still keep an Issue from completing: every one that is
 /// unchecked, or that the Project Manager has not certified as met with its
-/// current text. An unreadable certification certifies nothing.
+/// current text.
 pub fn outstanding_criteria(
     project_root: &Path,
     issue_number: u64,
     criteria: &AcceptanceCriteria,
 ) -> Vec<String> {
-    let certification = load_certification(project_root, issue_number)
-        .unwrap_or_else(|error| {
-            tracing::warn!(issue_number, %error, "Issue certification is unreadable");
-            None
-        })
-        .filter(|certification| !certification.settled);
+    let certification = unsettled_certification(project_root, issue_number);
     let certified = |id: &str, text: &str| {
         certification.as_ref().is_some_and(|certification| {
             certification
