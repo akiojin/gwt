@@ -341,6 +341,14 @@ mod tests {
     fn issue_8651_history_commit_excludes_invalidation_until_prefs_save() {
         use crate::cli::daemon::server::commit_issue_monitor_scan_if_current;
         use crate::issue_monitor::{IssueMonitorConfig, IssueMonitorState, BEFORE_PREFS_SAVE};
+        // This tests exclusion through the write, not the 250 ms production
+        // deadline. Instrumented runners may spend that budget on fixture I/O.
+        let _budget = gwt_core::test_support::ScopedEnvOverride::set(
+            "GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS",
+            gwt_core::deadline_budget::HANG_GUARD
+                .as_millis()
+                .to_string(),
+        );
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
         let root = temp.path();
