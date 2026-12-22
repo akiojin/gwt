@@ -33,9 +33,6 @@ function renderAgentAvatar(node, member) {
 const rosterReady = roster => roster.revision !== null && roster.revision !== undefined;
 const finite = value => typeof value === "number" && Number.isFinite(value);
 const number = value => finite(value) ? new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value) : "—";
-const hours = value => finite(value) ? `${Math.round(value / 3600 * 10) / 10}h` : "—";
-// Issue #8513: a statistic that was never measured is not a zero.
-const measured = (value, format) => finite(value) ? format(value) : "Not measured";
 const activityPresentation = state => JSON.stringify([state.count, state.snapshot?.host_id, state.snapshot?.project_key, (state.agents || []).map(agent =>
   [agent.window_id, agent.session_id, agent.runtime_incarnation, agent.issue_number, agent.is_pm, agent.review_dispatch, agent.agent_name])
   .sort((left, right) => String(left[0]).localeCompare(String(right[0])))]);
@@ -135,6 +132,8 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   // A reserved review already has a member row and occupies only one slot.
   const liveReviews = () => (activityModel.read().agents || []).filter(assignment => !assignment.is_pm && assignment.review_dispatch
     && !rosterModel.read().members.some(member => member.assignment?.session_id && member.assignment.session_id === assignment.session_id));
+  const statsHost = document.createElement("div");
+  statsHost.className = "roster-stats";
   const currentHost = document.createElement("section");
   currentHost.className = "roster-history roster-current-work";
   const assignmentHost = document.createElement("section");
@@ -193,14 +192,6 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     const member = rosterModel.read().members.find(member => member.member_id === memberId);
     const current = liveWork(member);
     if (current && exactTarget(expected, [current])) onOpenWork(current);
-  }
-  function stats(member, className = "") {
-    const result = document.createElement("div"); result.className = `roster-stats ${className}`;
-    for (const [label, value] of [["Assigned issues", measured(member.issue_count, number)], ["Landed", measured(member.landed_count, number)], ["Active time", measured(member.active_seconds, hours)], ["Tokens", measured(member.tokens, number)]]) {
-      const stat = document.createElement("div"); stat.className = "roster-stat";
-      const b = document.createElement("b"), span = document.createElement("span"); b.textContent = value; span.textContent = label; stat.append(b, span); result.append(stat);
-    }
-    return result;
   }
   function avatar(member) {
     const result = document.createElement("span"); result.className = "roster-avatar"; result.setAttribute("aria-hidden", "true"); return renderAgentAvatar(result, member);
@@ -370,12 +361,12 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     let actions = renderedDetail?.actions;
     // Refresh presentation around unchanged native controls without detaching
     // their keyboard targets. A different member/runtime retires those controls.
-    for (const child of [...panel.childNodes]) if (child !== head && child !== plans && child !== (current && currentHost) && child !== actions && child !== renderedDetail?.assignmentHost) child.remove();
+    for (const child of [...panel.childNodes]) if (child !== head && child !== statsHost && child !== plans && child !== (current && currentHost) && child !== actions && child !== renderedDetail?.assignmentHost) child.remove();
     if (!member) { panel.textContent = "No registered members. Add a member to begin."; return; }
     if (plans.parentElement !== panel) panel.insertBefore(plans, renderedDetail?.assignmentHost || actions || null);
     if (head.parentElement !== panel) panel.prepend(head);
     if (current && currentHost.parentElement !== panel) panel.insertBefore(currentHost, plans);
-    panel.insertBefore(stats(member), current ? currentHost : plans);
+    if (statsHost.parentElement !== panel) panel.insertBefore(statsHost, current ? currentHost : plans);
     if (member.assignment?.session_id && activityModel.read().count === null) {
       const unavailable = document.createElement("p"); unavailable.className = "roster-description"; unavailable.textContent = "Activity unavailable"; panel.insertBefore(unavailable, renderedDetail?.assignmentHost || null);
     }
@@ -839,7 +830,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     historyPlans.update({
       store: historyPlansStore, reviewHost, onOpenReview: openReview,
       assignment: selected && {
-        host: assignmentHost, member: selected, current, date, recordedConfig, recordedRole,
+        host: assignmentHost, statsHost, number, member: selected, current, date, recordedConfig, recordedRole,
         currentHost, detailKey, title: current && workTitle(current), onOpen: () => openCurrent(selected.member_id, target),
       },
       past: { host: pastHost, contributors: roster.past_contributors || [], complete: roster.past_complete, date, number },
@@ -914,5 +905,5 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   if (executionEnvironmentsModel) unsubscribers.push(executionEnvironmentsModel.subscribeFrame(state => state, sync));
   if (scheduleModel) unsubscribers.push(scheduleModel.subscribeFrame(state => state, value => { if (value !== renderedSchedule) { scheduleNotice = ""; sync(); } }));
   if (switchModel) unsubscribers.push(switchModel.subscribeFrame(state => state, value => { if (value !== renderedSwitch) sync(); }));
-  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; toolNavigation?.unmount(); historyPlans.unmount(); currentHost.remove(); assignmentHost.remove(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
+  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; toolNavigation?.unmount(); historyPlans.unmount(); statsHost.remove(); currentHost.remove(); assignmentHost.remove(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
 }
