@@ -878,6 +878,32 @@ test.describe("Works and Agents approved baseline", () => {
     await page.screenshot({ path: info.outputPath("works-output-lines-10.png") });
   });
 
+  test("Past retains the session row and releases its contents and subscriptions on disposal", async ({ page }) => {
+    const result = await page.evaluate(async () => {
+      const load = (path: string) => import(path);
+      const { createAgentsSurface } = await load("/agents-surface.js");
+      const { createUiStateStore } = await load("/ui-state-store.js");
+      const frames = new Set<() => void>();
+      const options = { scheduleFrame(fn: () => void) { frames.add(fn); return () => frames.delete(fn); } };
+      const author = { session_id: "previous", name: "Author", post_count: 1 };
+      const rosterModel = createUiStateStore({ members: [], past_contributors: [author] }, options);
+      const activityModel = createUiStateStore({ agents: [], count: 0 }, options);
+      const windowCatalogModel = createUiStateStore({ catalog: { appState: {} } }, options);
+      const surface = createAgentsSurface({ document, rosterModel, activityModel, windowCatalogModel });
+      const panel = surface.element.querySelector(".roster-past");
+      const row = panel.querySelector("tbody tr");
+      rosterModel.update((state: object) => ({ ...state, past_contributors: [{ ...author, post_count: 2 }] }));
+      for (const frame of [...frames]) { frames.delete(frame); frame(); }
+      const retained = row === panel.querySelector("tbody tr") && row.lastElementChild.textContent === "2";
+      surface.dispose();
+      rosterModel.update(() => ({ members: [] }));
+      activityModel.update(() => ({ agents: [], count: null }));
+      windowCatalogModel.update(() => ({ catalog: { appState: {} } }));
+      return { retained, children: panel.childElementCount, pending: frames.size };
+    });
+    expect(result).toEqual({ retained: true, children: 0, pending: 0 });
+  });
+
   test("Team/Past, revision readback, idle-safe links and 400px layouts retain the approved roster", async ({ page }, info) => {
     await openRail(page, "agents");
     await expect(roster(page).getByRole("tab", { name: "Team", exact: true })).toHaveAttribute("aria-selected", "true");
