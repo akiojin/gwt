@@ -876,3 +876,22 @@ test("Issue #8694 unnamed projects hide the key while decisions reach the right 
   await expect.poll(() => page.evaluate(() => (window as any).__homeSent.find((m: any) => m.kind === "home_answer_decision")?.project_key)).toBe(alpha.project_key);
   expect(errors).toEqual([]);
 });
+
+test("#8354 Home displays the PM's Markdown and the user's original text", async ({ page }, info) => {
+  const text = "- **Ready**";
+  const messages = [
+    { id: "u", role: "user", text },
+    { id: "a", role: "assistant", text, text_tree: [
+      { type: "list", ordered: false, items: [{ children: [{ type: "paragraph", children: [
+        { type: "strong", children: [{ type: "text", text: "Ready" }] },
+      ] }] }] },
+    ] },
+  ];
+  await openHome(page, themeOf(info.project.name), { projects: [alpha], conversation: [{
+    project_key: alpha.project_key, title: alpha.title, pm_available: true, decisions: [],
+    conversation: { availability: "ready", messages },
+  }] });
+  await expect(page.locator(".gwt-home__msg--me")).toContainText(text);
+  await expect(page.locator(".gwt-home__msg--pm li strong")).toHaveText("Ready");
+  await page.screenshot({ path: info.outputPath("home-markdown.png") });
+});
