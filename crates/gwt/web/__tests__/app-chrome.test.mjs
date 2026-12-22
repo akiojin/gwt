@@ -74,7 +74,7 @@ test("AC-2: a destination the page cannot open stays visible, disabled, and expl
   assert.equal(agents.getAttribute("aria-disabled"), "true");
   assert.equal(agents.disabled, false, "the entry stays focusable so its reason can be reached");
   assert.match(agents.getAttribute("title"), /Open a project/);
-  assert.match(agents.getAttribute("aria-label"), /^Agents\. Unavailable: /);
+  assert.match(agents.getAttribute("aria-label"), /^Agent roster\. Unavailable: /);
   await click(agents);
   assert.deepEqual(calls, []);
   const popover = document.querySelector('body > .app-head-popover[role="status"]');

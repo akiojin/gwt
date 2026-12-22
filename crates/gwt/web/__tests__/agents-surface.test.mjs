@@ -1177,6 +1177,27 @@ test("Agents shows no project execution line and puts the PM operations above re
   f.surface.dispose();
 });
 
+test("#8506 PM traits explain profile precedence and reset when the same member changes role", async () => {
+  const f = await fixture();
+  f.surface.selectMember("m1");
+  const changeRole = dedicated_pm => {
+    f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m1"
+      ? { ...member, traits: { dedicated_pm } } : member) }));
+    f.flush();
+  };
+  changeRole(true);
+  const traits = f.surface.element.querySelector(".roster-detail [data-member-traits]");
+  const speedDefault = () => traits.querySelector('[data-trait="speed"] option').textContent;
+  assert.match(traits.textContent, /saved profile sets the tool and model/);
+  assert.match(traits.textContent, /Traits control reasoning and override profile speed/);
+  assert.equal(speedDefault(), "Use profile speed");
+  assert.ok(traits.querySelector("[data-effective-reasoning]"), "launch reasoning stays with its setting, outside the avatar row");
+  changeRole(false);
+  assert.doesNotMatch(traits.textContent, /saved profile/);
+  assert.equal(speedDefault(), "Tool default");
+  f.surface.dispose();
+});
+
 // Issue #8513: 0 differs from "not measured", the capacity names what it counts,
 // and the PM detail says which reasoning a launch actually uses.
 test("Agents tells 0 from not measured, names the member count, and states the PM's launch reasoning", async () => {
