@@ -3614,3 +3614,60 @@ fn app_runtime_project_autonomy_force_stop_checks_deadline_and_target() {
         "the newer status still owns the Hub"
     );
 }
+
+#[test]
+fn issue8890_idle_project_stop_reaches_hub_when_daemon_confirms_it() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    for project_refresh_first in [false, true] {
+        let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+        let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+        let mut monitor = test_monitor(gwt::IssueMonitorConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        let hub_autonomy = |events: &[OutboundEvent]| {
+            events
+                .iter()
+                .find_map(|event| match (&event.target, &event.event) {
+                    (DispatchTarget::Hub, BackendEvent::HubState { hub }) => {
+                        hub.projects[0].autonomy.clone()
+                    }
+                    _ => None,
+                })
+        };
+        // A successful daemon publication returns before its status frame arrives.
+        runtime.issue_monitor_daemon_status_events(&repo, Box::new(monitor.status_view()));
+        gwt::pm_registry::set_pm_paused(&repo, true).unwrap();
+        let interim = hub_autonomy(&[runtime.hub_state_broadcast()]).unwrap();
+        assert!(interim.monitor_enabled && interim.pm_paused);
+        assert_eq!(interim.active_agents, 0);
+        assert!(interim.drain.is_none());
+
+        monitor.begin_project_drain().unwrap();
+        let status = monitor.status_view();
+        assert_eq!(status.state, "disabled");
+        assert_eq!(status.active_count, 0);
+        assert!(status.drain.is_none());
+        if project_refresh_first {
+            // A Project-only reply can refresh the cache without notifying the Hub.
+            runtime.remember_issue_monitor_status(Some(&repo), &status);
+        }
+        let events = runtime.issue_monitor_daemon_status_events(&repo, Box::new(status.clone()));
+        let stopped = hub_autonomy(&events).expect("Hub never received the idle Stop confirmation");
+        assert!(!stopped.monitor_enabled && stopped.pm_paused);
+        assert_eq!(stopped.active_agents, 0);
+        assert!(stopped.drain.is_none());
+        let repeat = runtime.issue_monitor_daemon_status_events(&repo, Box::new(status));
+        assert!(
+            hub_autonomy(&repeat).is_none(),
+            "unchanged ticks must stay quiet"
+        );
+    }
+}

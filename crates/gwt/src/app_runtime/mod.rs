@@ -1888,6 +1888,8 @@ pub(crate) struct ProjectRuntimeState {
     pub(crate) issue_monitor_claim_renewals_in_flight: Arc<std::sync::atomic::AtomicBool>,
     /// Latest published read model; capacity refreshes preserve scan/queue authority.
     pub(crate) issue_monitor_status_cache: std::cell::RefCell<Option<gwt::IssueMonitorStatusView>>,
+    /// Project-only refreshes can update the status cache before the Hub sees it.
+    last_hub_autonomy: std::cell::RefCell<Option<gwt::ProjectAutonomyView>>,
     pub(crate) issue_monitor_list_revision: std::cell::Cell<u64>,
     pub(crate) issue_monitor_status_revision: std::cell::Cell<u64>,
     pub(crate) issue_monitor_inbox_revision: std::cell::Cell<u64>,
@@ -2015,6 +2017,7 @@ pub(crate) fn initial_project_states(
                     issue_monitor_scheduled_scans_in_flight: HashSet::new(),
                     issue_monitor_claim_renewals_in_flight: Default::default(),
                     issue_monitor_status_cache: Default::default(),
+                    last_hub_autonomy: Default::default(),
                     issue_monitor_list_revision: Default::default(),
                     issue_monitor_status_revision: Default::default(),
                     issue_monitor_inbox_revision: Default::default(),
@@ -5174,6 +5177,7 @@ impl AppRuntime {
                     issue_monitor_scheduled_scans_in_flight: HashSet::new(),
                     issue_monitor_claim_renewals_in_flight: Default::default(),
                     issue_monitor_status_cache: Default::default(),
+                    last_hub_autonomy: Default::default(),
                     issue_monitor_list_revision: Default::default(),
                     issue_monitor_status_revision: Default::default(),
                     issue_monitor_inbox_revision: Default::default(),
@@ -10252,9 +10256,19 @@ impl AppRuntime {
         let Some(context) = self.project_context_for_root(project_root) else {
             return Vec::new();
         };
-        let drain_changed = self.project_state(&context).is_some_and(|state| {
+        // An idle Stop changes enabled without ever creating a drain (#8890).
+        // Compare against the last broadcast, not a later project-only reply.
+        let autonomy_changed = self.project_state(&context).is_some_and(|state| {
+            if let Some(last) = state.last_hub_autonomy.borrow().as_ref() {
+                return last.monitor_enabled != status.enabled
+                    || last.drain != status.drain
+                    || (!status.enabled && last.active_agents as usize != status.active_count);
+            }
             let cached = state.issue_monitor_status_cache.borrow();
-            cached.as_ref().and_then(|last| last.drain.as_ref()) != status.drain.as_ref()
+            cached
+                .as_ref()
+                .is_some_and(|last| last.enabled != status.enabled)
+                || cached.as_ref().and_then(|last| last.drain.as_ref()) != status.drain.as_ref()
         });
         self.remember_issue_monitor_status(Some(project_root), &status);
         let mut events = self.project_attention_events(
@@ -10266,7 +10280,7 @@ impl AppRuntime {
             context.project_key.clone(),
             BackendEvent::IssueMonitorStatus { status },
         ));
-        if drain_changed {
+        if autonomy_changed {
             events.push(self.hub_state_broadcast());
         }
         // The daemon repeats an unchanged inbox only occasionally. Its status
@@ -14686,12 +14700,13 @@ impl AppRuntime {
     }
 
     pub(crate) fn hub_state_broadcast(&self) -> OutboundEvent {
-        let mut event = OutboundEvent::reply(
-            "",
-            BackendEvent::HubState {
-                hub: self.hub_state_view(),
-            },
-        );
+        let hub = self.hub_state_view();
+        for project in &hub.projects {
+            if let Some(state) = self.project_state_for_tab(&project.id) {
+                state.last_hub_autonomy.replace(project.autonomy.clone());
+            }
+        }
+        let mut event = OutboundEvent::reply("", BackendEvent::HubState { hub });
         event.target = DispatchTarget::Hub;
         event
     }
