@@ -243,6 +243,8 @@ jobs:
       # not actually stop the regression it describes.
       - name: Check Git hook contract
         run: bash scripts/verify-husky-hooks.sh
+      - name: Check shared runtime link cleanup
+        run: node --test scripts/shared-runtime-link.test.mjs
       - name: Run Markdownlint
         uses: nosborn/github-action-markdown-cli@v3.5.0
         with:
