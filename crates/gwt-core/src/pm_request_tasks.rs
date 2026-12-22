@@ -580,6 +580,16 @@ impl Snapshot {
                     else {
                         return false;
                     };
+                    // Unlike a non-task classification, decomposition always creates
+                    // a root, even when the request needs no children.
+                    if receipt.action == "decompose"
+                        && !receipt.tasks.iter().any(|task| {
+                            task.parent_id.is_none()
+                                && Some(&task.source_id) == receipt.source_id.as_ref()
+                        })
+                    {
+                        return false;
+                    }
                     *pending = false;
                 }
                 _ => {}
@@ -1227,6 +1237,28 @@ mod tests {
             ));
             assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
         }
+    }
+
+    #[test]
+    fn lost_decomposition_cannot_acknowledge_a_retry_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        let action =
+            json!({"kind":"decompose","source_id":"turn-1","root":draft("parent"),"children":[]});
+        apply(&db, "capture", 0, source()).unwrap();
+        apply(&db, "split", 1, action.clone()).unwrap();
+        let mut snapshot = db.read().unwrap().unwrap();
+        snapshot.tasks.clear();
+        snapshot.receipts.last_mut().unwrap().tasks.clear();
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        assert!(matches!(
+            apply(&store(&dir), "split", 1, action),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert!(matches!(db.read(), Err(TaskError::Unreadable(_))));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
     }
 
     #[test]
