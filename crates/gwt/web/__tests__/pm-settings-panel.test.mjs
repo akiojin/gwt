@@ -47,6 +47,42 @@ test("PM patrol uses the same project and monitor state on both surfaces", () =>
   assert.equal(patrol({...running,is_running:false},true,"running"),"");
 });
 
+test("#8521: one read-only project status resolves conflicting PM, Monitor and execution inputs", () => {
+  for (const [run, paused, enabled, effective, label, patrol] of [
+    [true, false, true, "running", "Running", "Autonomous loop active"],
+    [false, false, true, "running", "PM stopped", ""],
+    [false, false, true, "stopped", "Project stopped", ""],
+    [true, true, true, "running", "Project stopped", "Autonomous loop stopped with the project"],
+    [true, false, false, "stopping", "Project stopping", "Autonomous loop stopped with the project"],
+    [true, false, false, "running", "Off", "Issues monitoring stopped"],
+    [true, false, true, "waiting", "Waiting", "Project waiting"],
+    [true, false, true, "selection_pending", "Selection pending", "Project selection pending"],
+    [true, false, true, "unknown", "Unknown", "Project status unavailable"],
+  ]) {
+    const result = projectManagerState({ available: true, is_running: run, paused },
+      { enabled, state: "active" }, { effective_state: effective });
+    assert.deepEqual([result.label, result.patrol], [label, patrol]);
+    assert.ok(Object.isFrozen(result));
+  }
+});
+
+test("#8521: missing observations, degraded execution and Monitor holds never claim active patrol", () => {
+  const pm = { available: true, is_running: true };
+  const running = { effective_state: "running" };
+  const enabled = { enabled: true };
+  for (const [monitor, execution, label, patrol] of [
+    [null, running, "Unknown", "Issues monitoring status unavailable"],
+    [enabled, null, "Unknown", "Project status unavailable"],
+    [enabled, { ...running, degraded: true }, "Unknown", "Project status unavailable"],
+    [{ ...enabled, state: "error" }, running, "Error", "Issues monitoring: Error"],
+    [{ ...enabled, state: "auth_required" }, running, "Sign-in needed", "Issues monitoring: Sign-in needed"],
+    [{ ...enabled, quota_hold: { provider: "provider", reset_at: "later" } }, running, "On hold", "Issues monitoring: On hold"],
+  ]) {
+    const status = projectManagerState(pm, monitor, execution);
+    assert.deepEqual([status.label, status.patrol], [label, patrol]);
+  }
+});
+
 const RUNNING_STATUS = {
   project_key: "project", configured_member_id: "pm-member", profile_revision: "profile-token",
   available: true,
@@ -454,6 +490,8 @@ test("FR-026: Auto start トグルは set_pm_auto_start を送る", () => {
 // the one project stop/start and only reports the state it is in.
 test("#7728 AC-2: the PM patrol follows the project stop/start without its own switch", () => {
   const { document, views, sent, panel } = fixture({ mounts: 2 });
+  panel.applyExecutionStatus({ effective_state: "running" });
+  panel.applyMonitorStatus({ enabled: true });
   panel.applyStatus({ ...RUNNING_STATUS, paused: true });
   const lateView = document.createElement("section");
   document.body.appendChild(lateView);
@@ -695,7 +733,7 @@ test("FR-121: Pending チップは agent/model が同じでも effort 差分を�
 });
 
 test("FR-132: app owns one controller and applies pm_status to it", () => {
-  assert.match(appJs, /import \{ createPmSettingsPanel, projectManagerState \} from "\/pm-settings-panel\.js"/);
+  assert.match(appJs, /import \{ createPmSettingsPanel \} from "\/pm-settings-panel\.js"/);
   assert.equal(
     appJs.match(/\bcreatePmSettingsPanel\s*\(/g)?.length ?? 0,
     1,
@@ -829,6 +867,8 @@ test("PM settings do not repeat the saved profile shown in the member details", 
 // Issue #8511: one PM state from pm_status; never "patrolling" while stopped.
 test("Agents shows exactly one PM state line, and the patrol line only while the PM runs", () => {
   const { panel, views } = fixture();
+  panel.applyExecutionStatus({ effective_state: "running" });
+  panel.applyMonitorStatus({ enabled: true });
   const view = views[0];
   const line = () => required(view, '[data-role="pm-running-as"]');
   const patrol = () => required(view, '[data-role="pm-autonomy-status"]');

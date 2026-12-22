@@ -1538,6 +1538,34 @@ test.describe("Works and Agents approved baseline", () => {
       .toEqual([{ kind: "restart_pm_agent", new_conversation: true }]);
   });
 
+  test("#8521 strip and Agent roster follow PM and project changes without another Monitor event", async ({ page }) => {
+    await page.locator(".app-head [data-destination=agents]").click();
+    const strip = page.locator("#op-strip-issue-monitor");
+    const value = page.locator("#op-strip-issue-monitor-value");
+    const patrol = roster(page).locator('[data-role="pm-autonomy-status"]');
+    await page.evaluate(() => {
+      const f = (window as any).__worksAgentsFixture;
+      f.setDedicatedPm("m-idle");
+      f.execution("running");
+      f.monitorActive(1, 2);
+    });
+    await expect(patrol).toBeVisible();
+    await expect(patrol).toHaveText("Autonomous loop active");
+    await expect(strip).toHaveAttribute("title", /Autonomous loop active/);
+    await page.evaluate(() => (window as any).__worksAgentsFixture.pmRestoreFailure());
+    await expect(patrol).toBeHidden();
+    await expect(value).toHaveText("PM stopped · 0 queued · 1 of 3 active");
+    await expect(strip).toHaveAttribute("data-state", "pm_stopped");
+    await expect(strip).toHaveAttribute("title", /no longer marked for restore/);
+    await page.evaluate(() => (window as any).__worksAgentsFixture.execution("stopped"));
+    await expect(value).toHaveText("Project stopped · 0 queued · 1 of 3 active");
+    await expect(strip).toHaveAttribute("data-state", "project_stopped");
+    await expect(page.locator("#op-strip-needs-human")).toContainText("2");
+    await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-idle"));
+    await expect(patrol).toHaveText("Autonomous loop stopped with the project");
+    await expect(strip).toHaveAttribute("title", /Autonomous loop stopped with the project/);
+  });
+
   test("Issue #8506 keeps PM status in the operations panel across launch failure and reassignment", async ({ page }) => {
     await page.setViewportSize({ width: 1278, height: 800 });
     await openRail(page, "agents");
@@ -2207,6 +2235,11 @@ async function installWorksAgentsBackend(page: Page) {
         if (ids !== null) agents = agents.filter(agent => ids.includes(agent.window_id));
         const snapshot = activity().projection.local_agent_activity;
         socket.emit({ kind: "local_agent_activity", activity: { ...snapshot, agents: ids === null ? null : agents } });
+      },
+      execution(effective_state: string) {
+        socket.emit({ kind: "project_execution_status", status: {
+          project_key: projectKey, generation: 1, revision: 1, effective_state,
+        } });
       },
       monitorActive(active_count: number, needs_human_count?: number | null) {
         socket.emit({ kind: "issue_monitor_status", status: {

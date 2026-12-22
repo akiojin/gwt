@@ -19,6 +19,85 @@ export function projectAgentSummary(aggregate = {}) {
   });
 }
 
+function normalizedIssueMonitorQuotaHold(status) {
+  const quotaHold = status?.quota_hold;
+  if (!quotaHold || typeof quotaHold !== "object" || Array.isArray(quotaHold)) {
+    return null;
+  }
+  const provider =
+    typeof quotaHold.provider === "string" ? quotaHold.provider.trim() : "";
+  const resetAt =
+    typeof quotaHold.reset_at === "string" ? quotaHold.reset_at.trim() : "";
+  return provider && resetAt ? { provider, reset_at: resetAt } : null;
+}
+
+export function monitorPresentation(status = {}) {
+  const enabled = Boolean(status.enabled);
+  const quotaHold = normalizedIssueMonitorQuotaHold(status);
+  const rawState = String(status.state || (enabled ? "idle" : "disabled"));
+  let state = enabled ? rawState : "disabled";
+  const quotaHoldEligible = [
+    "quota_hold",
+    "active",
+    "launching",
+    "settings_required",
+    "idle",
+  ].includes(rawState);
+  if (enabled && quotaHold && quotaHoldEligible) {
+    state = "quota_hold";
+  } else if (state === "quota_hold") {
+    state = "idle";
+  }
+  let label = "Idle";
+  if (state === "error") label = "Error";
+  else if (state === "auth_required") label = "Sign-in needed";
+  else if (state === "launching" || state === "active") label = "Running";
+  else if (state === "quota_hold") label = "On hold";
+  else if (state === "disabled") label = "Off";
+  return { state, label, quotaHold: quotaHold && Object.freeze(quotaHold) };
+}
+
+// The PM process can stay resident when the project stops. Keep
+// process state, patrol explanation and the short strip label together.
+export function projectOperationStatus(pm, paused, monitor, execution) {
+  const auto = monitorPresentation(monitor ?? {});
+  const effective = execution?.effective_state;
+  let { state, label } = auto;
+  let patrol = "Autonomous loop active";
+  if (paused || effective === "stopped" || effective === "stopping") {
+    state = effective === "stopping" ? "project_stopping" : "project_stopped";
+    label = effective === "stopping" ? "Project stopping" : "Project stopped";
+    patrol = "Autonomous loop stopped with the project";
+  } else if (monitor?.enabled === false || monitor?.state === "disabled") {
+    patrol = "Issues monitoring stopped";
+  } else if (pm.kind === "stopped" || pm.kind === "blocked") {
+    state = `pm_${pm.kind}`;
+    label = pm.kind === "blocked" ? "PM blocked" : "PM stopped";
+  } else if (pm.kind === "unavailable") {
+    state = "pm_unavailable";
+    label = "PM unavailable";
+  } else if (pm.kind === "running") {
+    if (execution?.degraded || !["running", "waiting", "selection_pending"].includes(effective)) {
+      state = "unknown";
+      label = "Unknown";
+      patrol = "Project status unavailable";
+    } else if (effective === "waiting" || effective === "selection_pending") {
+      state = effective;
+      label = effective === "waiting" ? "Waiting" : "Selection pending";
+      patrol = effective === "waiting" ? "Project waiting" : "Project selection pending";
+    } else if (monitor?.enabled !== true) {
+      state = "unknown";
+      label = "Unknown";
+      patrol = "Issues monitoring status unavailable";
+    } else if (auto.state === "error" || auto.state === "auth_required" || auto.state === "quota_hold") {
+      patrol = `Issues monitoring: ${auto.label}`;
+    }
+  }
+  if (pm.kind !== "running") patrol = "";
+  const detail = pm.kind === "loading" ? "" : [`PM: ${pm.text}`, patrol].filter(Boolean).join(" · ");
+  return Object.freeze({ ...pm, paused, state, label, patrol, detail, monitorState: auto.state, quotaHold: auto.quotaHold });
+}
+
 const DEFAULT_MONITOR_COUNTS = Object.freeze({ queue: 0, active: 0, maxActive: 1 });
 const text = (value) => (typeof value === "string" ? value : "");
 
@@ -27,12 +106,13 @@ const text = (value) => (typeof value === "string" ? value : "");
 // judgment-waiting value and the Auto-run status come from the Issues model;
 // stuck work and its reasons come from the Work projection. The status strip,
 // the tab title and the Works heading read only this value.
-function deriveOperatorSummary({ aggregate = {}, monitor = null, stuck = "" } = {}) {
+function deriveOperatorSummary({ aggregate = {}, monitor = null, projectStatus, stuck = "" } = {}) {
   const counts = monitor?.counts ?? DEFAULT_MONITOR_COUNTS;
   const status = monitor?.status ?? {};
   const decision = monitor?.decisionAttention;
   return Object.freeze({
     ...projectAgentSummary(aggregate),
+    ...(projectStatus && { projectStatus }),
     queued: count(counts.queue),
     active: count(counts.active),
     maxActive: count(counts.maxActive),
@@ -74,7 +154,10 @@ export function createProjectPageMetadata({
     inputs = { ...inputs, ...change };
     summary.update(previous => nextOperatorSummary(previous, inputs));
   }
-  function applyMonitor(value) { publishSummary({ monitor: value ?? null }); }
+  function applyMonitor(value, projectStatus = inputs.projectStatus) {
+    const monitor = value ?? null;
+    if (inputs.monitor !== monitor || inputs.projectStatus !== projectStatus) publishSummary({ monitor, projectStatus });
+  }
   function applyStuck(value) { publishSummary({ stuck: value }); }
   let latestRevision = -1;
   let attentionSyncPending = false;

@@ -87,7 +87,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createLaunchWizardSurface } from "/launch-wizard-surface.js";
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
-      import { createPmSettingsPanel, projectManagerState } from "/pm-settings-panel.js";
+      import { createPmSettingsPanel } from "/pm-settings-panel.js";
       import { createProjectAutonomyControl } from "/project-autonomy.js";
       import { createToastStack } from "/toast-host.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
@@ -2634,7 +2634,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
 
       let pmWindowId = null;
-      const pmLauncherModel = createUiStateStore({ workspace: null, paused: false, pmStatus: null });
+      const pmLauncherModel = createUiStateStore({ workspace: null, paused: false, projectStatus: null });
       // Issue #7728: unknown until the first pm_status, so Settings never
       // offers a stop/start action from a guessed PM state.
       const projectAutonomyPmModel = createUiStateStore({ paused: null });
@@ -2643,7 +2643,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         pmLauncherModel.update(state => ({ ...state, workspace }));
       }
 
-      pmLauncherModel.subscribe(state => state, ({ workspace, paused, pmStatus, monitor, execution }) => {
+      pmLauncherModel.subscribe(state => state, ({ workspace, paused, projectStatus }) => {
         const windows = Array.isArray(workspace?.windows) ? workspace.windows : [];
         const pmWindow = windows.find((windowData) => windowData?.is_pm) || null;
         const previousPmId = pmWindowId;
@@ -2658,7 +2658,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
         const footer = document.getElementById("app-foot-pm");
         if (footer) {
-          const pmState = pmStatus ? projectManagerState(pmStatus, monitor, execution) : null;
+          const pmState = projectStatus?.kind === "loading" ? null : projectStatus;
           const running = pmState ? pmState.kind === "running"
             : pmWindow && pmWindow.status !== "stopped" && pmWindow.status !== "error";
           const state = running ? "running" : pmWindow ? "stopped" : "absent";
@@ -4337,7 +4337,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         confirm: (message) => window.confirm(message),
       });
       pmSettingsPanel.bindEntryPoints({ document });
-      pmLauncherModel.subscribe(state => state.monitor, status => pmSettingsPanel.applyMonitorStatus(status));
+
       const pmRestartRejection = createUiStateStore(null);
       pmRestartRejection.subscribe(event => event, event => pmSettingsPanel.applyRestartRejected(event));
       const pmRepairModel = createUiStateStore(null);
@@ -5145,6 +5145,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // SPEC #5016 AC-HS1: the Issues model and the Work projection feed
       // the one derived operator summary; the strip, the tab title and the Works
       // heading read only that summary.
+      issueMonitorModel.subscribe(model => model.statusObserved ? model.status : null,
+        status => pmSettingsPanel.applyMonitorStatus(status));
+      pmSettingsPanel.subscribeProjectStatus(projectStatus => {
+        projectPageMetadata.applyMonitor(issueMonitorModel.read(), projectStatus);
+        pmLauncherModel.update(state => ({ ...state, paused: projectStatus.paused, projectStatus }));
+      });
+      // Count and attention updates can leave the operation status unchanged.
       issueMonitorModel.subscribe(model => model, model => projectPageMetadata.applyMonitor(model));
       activeWorkProjectionModel.subscribe(state => state?.projection?.attentionSummary?.summary ?? "",
         summary => projectPageMetadata.applyStuck(summary));
@@ -5572,11 +5579,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             tuningController.applyPmTuningStatus(event);
             // SPEC-3431 FR-026: the whole panel state arrives in one snapshot.
             applyPmSettingsReceiveEvent(event);
-            pmLauncherModel.update(state => ({ ...state, paused: Boolean(event.paused), pmStatus: event }));
             projectAutonomyPmModel.update(state => ({ ...state, paused: Boolean(event.paused) }));
             break;
           case "issue_monitor_status":
-            pmLauncherModel.update(state => ({ ...state, monitor: event.status }));
             applyKnowledgeIssueMonitorStatus(event.status || {});
             applyIssueSettingsStatus(event.status || {}, activeProjectTab()?.project_root);
             // Issue #3906 AC-12: the update CTA shows the drain progress.
@@ -6257,7 +6262,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       projectExecutionPolicy.model.subscribe(state => state, state => {
         const execution = state.disconnected ? { effective_state: "unknown" } : state.snapshot;
         pmSettingsPanel.applyExecutionStatus(execution);
-        pmLauncherModel.update(previous => ({ ...previous, execution }));
       });
 
       agentsSurface = createAgentsSurface({ document, mountToolNavigation, storage: createBrowserEnv(document, window).storage, executionEnvironmentsModel, rosterModel, tuningController, pmSettingsPanel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
