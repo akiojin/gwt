@@ -240,6 +240,7 @@ impl CoordinatorServer {
 #[cfg(all(test, unix))]
 mod tests {
     use super::super::browser_route::{BROWSER_CLAIM_PATH, BROWSER_RECONNECT_PATH};
+    use super::super::config::ring_provider;
     use super::super::host_route::{SharedSessions, HOST_REGISTER_PATH};
     use super::super::{
         storage::{CoordinatorStore, StoreError},
@@ -382,13 +383,11 @@ mod tests {
 
         fn client_config(&self) -> Arc<rustls::ClientConfig> {
             Arc::new(
-                rustls::ClientConfig::builder_with_provider(Arc::new(
-                    rustls::crypto::ring::default_provider(),
-                ))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(self.roots.clone())
-                .with_no_client_auth(),
+                rustls::ClientConfig::builder_with_provider(ring_provider())
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
+                    .with_root_certificates(self.roots.clone())
+                    .with_no_client_auth(),
             )
         }
 
@@ -1216,13 +1215,11 @@ mod tests {
             let authority = Arc::clone(&untrusted);
             let credential = Arc::clone(&credential);
             let tls = Arc::new(
-                rustls::ClientConfig::builder_with_provider(Arc::new(
-                    rustls::crypto::ring::default_provider(),
-                ))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(rustls::RootCertStore::empty())
-                .with_no_client_auth(),
+                rustls::ClientConfig::builder_with_provider(ring_provider())
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
+                    .with_root_certificates(rustls::RootCertStore::empty())
+                    .with_no_client_auth(),
             );
             tokio::spawn(async move {
                 let tcp = TcpStream::connect(addr).await.unwrap();
