@@ -1378,6 +1378,20 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(page.locator(".agents-surface--preview .roster-current-config")).toHaveText("Recorded name: Launch author · Tool: codex · Recorded model: launch-model");
   });
 
+  test("#8920 explains why switching is disabled without requiring a reassignment", async ({ page }) => {
+    await openRail(page, "agents");
+    const plan = roster(page).locator('.roster-plan[data-issue-number="5002"]');
+    const next = plan.locator('[data-action="switch-next"]');
+    await expect(next).toBeEnabled();
+    await page.evaluate(project_key => window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
+      detail: { kind: "agent_switch_error", project_key, message: "Switch status unavailable" },
+    })), APP_PROJECT_KEY);
+    const reason = "Refresh plans to check the switch before trying again.";
+    await expect(next).toBeDisabled();
+    await expect(next).toHaveAccessibleDescription(reason);
+    await expect(plan.getByText(reason)).toBeVisible();
+  });
+
   test("ordered member plans keep current work through pending readback, stale rejection and reassignment", async ({ page }, info) => {
     await openRail(page, "agents");
     const plans = roster(page).locator(".roster-plans");
@@ -1398,7 +1412,11 @@ test.describe("Works and Agents approved baseline", () => {
     expect(await target.evaluate(node => node.tagName)).toBe("SELECT");
     expect(await target.locator("option").evaluateAll(nodes => nodes.map(node => (node as HTMLOptionElement).value))).not.toContain("m-one");
     await page.evaluate(() => (window as any).__worksAgentsFixture.deferSchedule());
+    const reassign = plan(5002).getByRole("button", { name: "Reassign issue #5002" });
+    await expect(reassign).toHaveAccessibleDescription("Choose a member to reassign this issue.");
+    await expect(plan(5002).getByText("Choose a member to reassign this issue.")).toBeVisible();
     await target.selectOption("m-idle");
+    await expect(reassign).toHaveAccessibleDescription("");
     await target.focus();
     await target.evaluate(node => { (window as any).__t20aSelectedTarget = node; });
     const previousCatalogVersion = await roster(page).getAttribute("data-catalog-version");
@@ -1608,7 +1626,18 @@ test.describe("Works and Agents approved baseline", () => {
     const register = panel.getByRole("button", { name: "Register selected Session" });
     await expect(register).toBeDisabled();
     await expect(panel.getByRole("button", { name: "Unlink invalid registration" })).toBeVisible();
-    await panel.getByLabel("Verified Sessions for this project").selectOption("local-pm");
+    const reason = "Choose a Session to register it as Project Manager.";
+    await expect(register).toHaveAccessibleDescription(reason);
+    await expect(panel.getByText(reason)).toBeVisible();
+    const sessionId = "12345678-1234-5678-9012-123456789012";
+    await panel.getByLabel("Verified Sessions for this project").selectOption(sessionId);
+    await expect(register).toHaveAccessibleDescription("");
+    await expect(panel.getByText(reason)).toHaveCount(0);
+    const fullId = panel.locator("details code");
+    await expect(fullId).toBeHidden();
+    await panel.getByText("Full Session ID", { exact: true }).click();
+    await expect(fullId).toBeVisible();
+    await expect(fullId).toHaveText(sessionId);
     await expect(register).toBeEnabled();
     const choices = panel.getByLabel("Verified Sessions for this project");
     await expect.poll(() => choices.evaluate(node => node.clientWidth)).toBeGreaterThan(200);
@@ -1619,7 +1648,7 @@ test.describe("Works and Agents approved baseline", () => {
     await register.click();
     await expect(register).toHaveCount(0);
     expect((await sent(page)).filter(message => message.kind === "repair_pm_registration")).toEqual([
-      { kind: "repair_pm_registration", project_key: APP_PROJECT_KEY, revision: "receipt-1", session_id: "local-pm" },
+      { kind: "repair_pm_registration", project_key: APP_PROJECT_KEY, revision: "receipt-1", session_id: sessionId },
     ]);
     await panel.getByRole("button", { name: "Force stop #4777…" }).click();
     const dialog = page.getByRole("dialog", { name: "Force stop this agent?" });
@@ -2032,7 +2061,7 @@ async function installWorksAgentsBackend(page: Page) {
         }
         if (message.kind === "get_pm_repair") {
           this.emit({ kind: "pm_repair", project_key: projectKey, revision: "receipt-1",
-            reason: "Session belongs to another project", candidates: [{ session_id: "local-pm", agent_id: "codex", created_at: "2026-12-14" }] });
+            reason: "Session belongs to another project", candidates: [{ session_id: "12345678-1234-5678-9012-123456789012", agent_id: "codex", created_at: "2026-12-14T05:06:07Z" }] });
         }
         if (message.kind === "repair_pm_registration") this.emit({ kind: "pm_repair", project_key: projectKey, saved: true });
         if (message.kind === "set_pm_launch_profile") {
@@ -2066,6 +2095,11 @@ async function installWorksAgentsBackend(page: Page) {
           if (message.action.kind !== "read") sessionStorage.setItem("fixture:works-roster", JSON.stringify({ members, revision }));
           this.emit({ ...rosterSnapshot(), request_id: message.request_id });
           if (message.action.kind === "read" && pmMemberId) this.emit(pmStatus());
+        }
+        if (message.kind === "agent_switch" && message.action.kind === "read") {
+          this.emit({ kind: "agent_switch", snapshot: {
+            project_key: projectKey, request_id: message.action.request_id, intents: [],
+          } });
         }
         if (message.kind === "agent_schedule") {
           if (message.action.kind === "read") this.emit(scheduleSnapshot());

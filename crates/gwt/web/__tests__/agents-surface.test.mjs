@@ -551,11 +551,13 @@ test("Agents refuses stale plan controls and preserves plans with Refresh recove
   f.scheduleModel.update(state => ({ ...state, error: "Readback unavailable", pending: false })); f.flush();
   assert.match(f.surface.element.querySelector(".roster-plans").textContent, /Readback unavailable/);
   assert.equal(f.surface.element.querySelector(".roster-plan button").disabled, true);
+  assert.match(f.surface.element.querySelector(".roster-plan button").getAttribute("aria-description"), /Refresh plans/);
   assert.equal(f.surface.element.querySelectorAll(".roster-plan").length, 3);
   f.surface.element.querySelector('.roster-plans [data-action="refresh-plans"]').click();
   assert.deepEqual(f.refreshed, [true]);
   f.scheduleModel.update(() => planned()); f.rosterModel.update(state => ({ ...state, revision: 4 })); f.flush();
   assert.equal(f.surface.element.querySelector(".roster-plan button").disabled, true);
+  assert.match(f.surface.element.querySelector(".roster-plan button").getAttribute("aria-description"), /Refresh plans/);
   f.scheduleModel.update(() => ({ snapshot: null, error: null, pending: false })); f.flush();
   assert.match(f.surface.element.querySelector(".roster-plans").textContent, /Plans unavailable/);
 });
@@ -804,6 +806,38 @@ test("one member row shows both project assignments without granting foreign ter
 
 
 const switchingState = () => ({ snapshot: { project_key: "project", intents: [] }, intents: [], pending: null, error: null, disconnected: false });
+
+test("#8920: disabled plan actions explain the actual blocker visually and to screen readers", async () => {
+  const f = await fixture({ schedule: planned(), switching: switchingState() });
+  const plan = () => f.surface.element.querySelector('.roster-plan[data-issue-number="5002"]');
+  const check = (button, pattern) => {
+    assert.equal(button.disabled, true);
+    const reason = button.getAttribute("aria-description");
+    assert.match(reason, pattern);
+    assert.ok(plan().textContent.includes(reason));
+  };
+  const reassign = () => plan().querySelector('button[aria-label^="Reassign"]');
+  const next = () => plan().querySelector('[data-action="switch-next"]');
+  check(reassign(), /choose a member/i);
+  assert.equal(next().disabled, false, "switch uses the current member");
+  await chooseTarget(f);
+  assert.equal(reassign().getAttribute("aria-description"), null);
+  for (const [patch, reason] of [
+    [{ disconnected: true }, /reconnect/i],
+    [{ error: "Lost response" }, /refresh/i],
+    [{ intents: [{ member_id: "m1", stage: "unknown" }] }, /refresh/i],
+    [{ pending: { member_id: "m1" } }, /request/i],
+    [{ intents: [{ member_id: "m1", stage: "checkpointing" }] }, /in progress/i],
+  ]) {
+    f.switchModel.update(() => ({ ...switchingState(), ...patch })); f.flush();
+    check(next(), reason);
+  }
+  f.switchModel.update(switchingState); f.flush();
+  assert.equal(next().getAttribute("aria-description"), null);
+  f.scheduleModel.update(state => ({ ...state, pending: true })); f.flush();
+  check(reassign(), /updating/i);
+  f.surface.dispose();
+});
 
 test("Agents switches only the next planned issue from an exact live source and sends one stable request", async () => {
   const f = await fixture({ schedule: planned(), switching: switchingState() });
