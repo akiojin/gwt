@@ -200,6 +200,40 @@ fn capture_tracing_events(run: impl FnOnce()) -> Vec<CapturedTracingEvent> {
     captured_events
 }
 
+// Start capture before the harness creates the owner and its workers.
+fn assert_monitor_startup_timeout_log(run: impl FnOnce()) {
+    let events = capture_tracing_events(run);
+    let count = events
+        .iter()
+        .filter(|event| {
+            event.level == Level::ERROR
+                && event.target == "gwt::agent_launch"
+                && event.fields.get("stage").map(String::as_str) == Some("monitor_startup_timeout")
+                && event.fields.get("message").map(String::as_str) == Some("window launch failed")
+        })
+        .count();
+    assert_eq!(count, 1, "expected one Monitor startup timeout log");
+}
+
+fn assert_monitor_startup_failure_record(issue: u64, session: &str, window: &str, prefix: &str) {
+    let failures: Vec<_> = gwt_core::error_ledger::list_since(None)
+        .unwrap()
+        .into_iter()
+        .filter(|row| {
+            row.kind == gwt_core::error_ledger::ErrorKind::LaunchFailure
+                && row.target.session_id.as_deref() == Some(session)
+        })
+        .collect();
+    assert_eq!(failures.len(), 1, "launch failures for {session}");
+    assert_eq!(failures[0].target.issue, Some(issue));
+    assert_eq!(failures[0].target.window_id.as_deref(), Some(window));
+    assert!(
+        failures[0].message.starts_with(prefix),
+        "{}",
+        failures[0].message
+    );
+}
+
 #[test]
 fn issue_5596_gui_phase_logging_waits_for_worker_dispatch() {
     let (spawner, tasks) = BlockingTaskSpawner::queued();

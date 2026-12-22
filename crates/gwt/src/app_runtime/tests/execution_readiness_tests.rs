@@ -1103,7 +1103,12 @@ fn fresh_monitor_startup_failure_stops_delivery_once() {
 
 #[test]
 fn issue_5415_fresh_monitor_startup_timeout_requeues_without_spending_an_attempt() {
-    assert_fresh_monitor_startup_failures_stop(&["startup-timeout", "startup-timeout-replay"]);
+    assert_fresh_monitor_startup_failures_stop(&["startup-timeout"]);
+}
+
+#[test]
+fn issue_8855_fresh_monitor_startup_timeout_replay_reports_once() {
+    assert_fresh_monitor_startup_failures_stop(&["startup-timeout-replay"]);
 }
 
 #[test]
@@ -1363,10 +1368,22 @@ fn fresh_monitor_failure_replay_closes_only_its_exact_candidate() {
 }
 
 fn assert_fresh_monitor_startup_failures_stop(failures: &[&str]) {
-    use gwt::project_runtime::events::{OwnerCommand, OwnerEvent};
     let _env_guard = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let run = || run_fresh_monitor_startup_failures(failures);
+    if matches!(
+        failures,
+        ["startup-timeout" | "startup-timeout-replay" | "codex-sandbox"]
+    ) {
+        assert_monitor_startup_timeout_log(run);
+    } else {
+        run();
+    }
+}
+
+fn run_fresh_monitor_startup_failures(failures: &[&str]) {
+    use gwt::project_runtime::events::{OwnerCommand, OwnerEvent};
     // State outcomes use the existing SPEC #4740 worker budget seam.
     let _prefs_budget = ScopedEnvOverride::set(
         "GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS",
@@ -1815,15 +1832,19 @@ fn assert_fresh_monitor_startup_failures_stop(failures: &[&str]) {
         let session_id = fixture.pending.binding.session_id.clone();
         fixture.shutdown();
         if failure == "codex-sandbox" {
-            let errors = gwt_core::error_ledger::list_since(None).unwrap();
-            assert!(errors.iter().any(|record| {
-                record.kind == gwt_core::error_ledger::ErrorKind::LaunchFailure
-                    && record.target.issue == Some(2359)
-                    && record.target.session_id.as_deref() == Some(session_id.as_str())
-                    && record
-                        .message
-                        .contains("Could not read Windows sandbox configuration")
-            }));
+            assert_monitor_startup_failure_record(
+                2359,
+                &session_id,
+                &id,
+                "Agent startup failed: Could not read Windows sandbox configuration",
+            );
+        } else if failure.starts_with("startup-timeout") {
+            assert_monitor_startup_failure_record(
+                2359,
+                &session_id,
+                &id,
+                "Issues startup timed out after ",
+            );
         }
     }
 }

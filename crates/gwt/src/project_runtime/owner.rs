@@ -175,6 +175,7 @@ pub(crate) struct AgentRuntimeRecord {
     monitor_ready: bool,
     monitor_retry_at: Option<std::time::Instant>,
     monitor_startup_at: Option<std::time::Instant>,
+    monitor_startup_reported: bool,
     monitor_adopt_claim: bool,
     monitor_ack_replies: Vec<oneshot::Sender<OwnerReply>>,
     pub(crate) current: Arc<AtomicBool>,
@@ -7489,6 +7490,8 @@ impl OwnerState {
                 }
             }
             if let Err(error) = &mut result {
+                // Review dispatches are excluded from unclaimed delivery settlement,
+                // so a review hold cannot overwrite a committed admission failure.
                 let deferred_review = input.origin == gwt_agent::SessionLaunchOrigin::Launch
                     && admission_feedback
                         .as_ref()
@@ -8248,6 +8251,7 @@ impl OwnerState {
             monitor_commit_inflight: false,
             monitor_ready: !awaiting_readiness,
             monitor_retry_at: None,
+            monitor_startup_reported: false,
             monitor_startup_at: input
                 .launch_feedback_context
                 .as_ref()
@@ -11572,26 +11576,13 @@ impl OwnerState {
                 agent.monitor_startup_at = Some(monotonic_now);
             }
             if let Some(detail) = sandbox_failure {
-                let target = gwt_core::error_ledger::ErrorTarget {
-                    window_id: Some(id.to_string()),
-                    session_id: Some(agent.active.session_id.clone()),
-                    project_root: Some(self.root.display().to_string()),
-                    issue: agent
-                        .feedback
-                        .as_ref()
-                        .and_then(|feedback| feedback.issue_monitor_launch_binding_issue_number()),
-                };
-                self.input_jobs += 1;
-                let sender = self.sender.clone();
-                spawn_owner_worker(move || {
-                    crate::error_report::report_error(
-                        gwt_core::error_ledger::ErrorKind::LaunchFailure,
-                        detail,
-                        target,
-                    );
-                    let _ =
-                        sender.send(OwnerMessage::MonitorNotificationFinished { result: Ok(()) });
-                });
+                agent.report_monitor_startup_failure_once(
+                    id,
+                    &self.root,
+                    &detail,
+                    &self.sender,
+                    &mut self.input_jobs,
+                );
             }
         }
         let approval_settle_due = runtime
@@ -12947,13 +12938,16 @@ impl OwnerState {
                 }
                 let detail =
                     super::monitor::monitor_startup_failure_detail(issue, screen.as_deref());
-                self.runtimes
-                    .get_mut(&id)
-                    .unwrap()
-                    .agent
-                    .as_mut()
-                    .unwrap()
-                    .monitor_startup_at = Some(now + std::time::Duration::from_secs(60));
+                let agent = self.runtimes.get_mut(&id).unwrap().agent.as_mut().unwrap();
+                agent.report_monitor_startup_failure_once(
+                    &id,
+                    &self.root,
+                    &detail,
+                    &self.sender,
+                    &mut self.input_jobs,
+                );
+                let watch_at = now + std::time::Duration::from_secs(60);
+                agent.monitor_startup_at = Some(watch_at);
                 if !self.begin_readiness(
                     &id,
                     None,
@@ -12965,12 +12959,6 @@ impl OwnerState {
                 ) {
                     self.input_jobs += 1;
                     let sender = self.sender.clone();
-                    let watch_at = self.runtimes[&id]
-                        .agent
-                        .as_ref()
-                        .unwrap()
-                        .monitor_startup_at
-                        .unwrap();
                     spawn_owner_worker(move || {
                         let result = launch.commit_startup_failure(&detail);
                         let _ = sender.send(OwnerMessage::MonitorStartupFailed {
@@ -13343,6 +13331,48 @@ fn publish_closed_monitor_census(
     };
     scan.publish_current_census()
         .map_err(|error| format!("Monitor census did not release the closed slot: {error}"))
+}
+
+impl AgentRuntimeRecord {
+    fn report_monitor_startup_failure_once(
+        &mut self,
+        id: &str,
+        root: &Path,
+        detail: &str,
+        sender: &mpsc::Sender<OwnerMessage>,
+        input_jobs: &mut usize,
+    ) {
+        // Sandbox detection can advance the deadline, and the post-report
+        // watch can fire again. Claim the diagnostic on the owner thread
+        // before dispatching I/O so these paths cannot race two ledger writes.
+        if self.monitor_startup_reported {
+            return;
+        }
+        self.monitor_startup_reported = true;
+        let target = gwt_core::error_ledger::ErrorTarget {
+            window_id: Some(id.to_owned()),
+            session_id: Some(self.active.session_id.clone()),
+            project_root: Some(root.display().to_string()),
+            issue: self
+                .feedback
+                .as_ref()
+                .and_then(|feedback| feedback.issue_monitor_launch_binding_issue_number()),
+        };
+        let sanitized = super::launch::sanitize_launch_log_error(detail);
+        tracing::error!(target: "gwt::agent_launch", stage = "monitor_startup_timeout",
+            window_id = %id, session_id = %self.active.session_id, agent_id = %self.active.agent_id,
+            error = %sanitized, "window launch failed");
+        *input_jobs += 1;
+        let sender = sender.clone();
+        spawn_owner_worker(move || {
+            crate::error_report::report_error_and_publish(
+                gwt_core::error_ledger::ErrorKind::LaunchFailure,
+                sanitized,
+                target,
+            );
+            let _ = sender.send(OwnerMessage::MonitorNotificationFinished { result: Ok(()) });
+        });
+    }
 }
 
 fn monitor_launch_for_agent(
@@ -15961,6 +15991,7 @@ mod tests {
             monitor_commit_inflight: false,
             monitor_ready: false,
             monitor_retry_at: None,
+            monitor_startup_reported: false,
             monitor_startup_at: None,
             current: current.clone(),
             active: active_fixture(root.path(), &snapshot),
@@ -16302,6 +16333,7 @@ mod tests {
             monitor_commit_inflight: false,
             monitor_ready: false,
             monitor_retry_at: None,
+            monitor_startup_reported: false,
             monitor_startup_at: None,
             current,
             active: active_fixture(root.path(), &snapshot),
@@ -17294,6 +17326,7 @@ mod tests {
             monitor_commit_inflight: false,
             monitor_ready: false,
             monitor_retry_at: None,
+            monitor_startup_reported: false,
             monitor_startup_at: None,
             monitor_adopt_claim: false,
             monitor_ack_replies: Vec::new(),
@@ -17433,6 +17466,7 @@ mod tests {
             monitor_commit_inflight: false,
             monitor_ready: false,
             monitor_retry_at: None,
+            monitor_startup_reported: false,
             monitor_startup_at: None,
             current,
             active: active_fixture(&worktree, &snapshot),
@@ -17607,6 +17641,7 @@ mod tests {
             monitor_commit_inflight: false,
             monitor_ready: false,
             monitor_retry_at: None,
+            monitor_startup_reported: false,
             monitor_startup_at: None,
             current,
             active: active_fixture(root.path(), &snapshot),
@@ -18215,6 +18250,7 @@ mod tests {
             monitor_commit_inflight: false,
             monitor_ready: false,
             monitor_retry_at: None,
+            monitor_startup_reported: false,
             monitor_startup_at: None,
             current,
             active,
@@ -18312,6 +18348,7 @@ mod tests {
             monitor_commit_inflight: false,
             monitor_ready: false,
             monitor_retry_at: None,
+            monitor_startup_reported: false,
             monitor_startup_at: None,
             current,
             active: active_fixture(root.path(), &snapshot),

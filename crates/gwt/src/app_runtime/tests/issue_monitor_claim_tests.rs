@@ -7486,14 +7486,35 @@ fn assert_expired_launch_ack_cleanup(
     startup_timeout: bool,
     disabled_monitor: bool,
 ) {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let run = || {
+        run_expired_launch_ack_cleanup(
+            preserve_successor,
+            conflicting_owner,
+            startup_timeout,
+            disabled_monitor,
+        )
+    };
+    if startup_timeout {
+        assert_monitor_startup_timeout_log(run);
+    } else {
+        run();
+    }
+}
+
+fn run_expired_launch_ack_cleanup(
+    preserve_successor: bool,
+    conflicting_owner: bool,
+    startup_timeout: bool,
+    disabled_monitor: bool,
+) {
     use gwt::project_runtime::{
         events::{OwnerCommand, OwnerEvent},
         launch_payload::OwnerLaunchMetadata,
         test_support::OwnerLaunchStage,
     };
-    let _env_lock = env_test_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // This verifies ownership across ACKs, not the daemon's wall-clock latency.
     let _control_budget = ScopedEnvOverride::set(
         "GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS",
@@ -7597,6 +7618,12 @@ fn assert_expired_launch_ack_cleanup(
             .as_ref()
             .unwrap()
             .contains("startup timed out after 180s"));
+        assert_monitor_startup_failure_record(
+            42,
+            &finalized.id,
+            &pane.id,
+            "Issues startup timed out after 180s",
+        );
         return;
     }
     let checkpoint = owner_fixture_block_on(
