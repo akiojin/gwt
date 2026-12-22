@@ -2158,17 +2158,27 @@ fn run_monitor_queue_push<E: CliEnv>(
             // nobody renewed used to block `queue.push` forever while
             // `launch_now` kept admitting the same Issue — the asymmetry that
             // made this look like a defect in the queue store.
+            //
+            // Issue #8531: every gwtd invocation is a new pid, so a queued
+            // claim is owned by the host and user that pushed it. An active
+            // claim still names one live launch and keeps the exact match.
+            let current_owner = crate::process::current_claim_owner();
             let blocking = if force {
                 None
             } else {
                 claims.iter().find(|claim| {
+                    let own = match claim.status {
+                        gwt_github::issue_auto_claim::ClaimStatus::Active => {
+                            claim.owner == current_owner
+                        }
+                        gwt_github::issue_auto_claim::ClaimStatus::Queued => {
+                            claim.launched_work_id.is_none()
+                                && crate::process::same_host_and_user(&claim.owner, &current_owner)
+                        }
+                        _ => return false,
+                    };
                     claim.issue_number == *number
-                        && matches!(
-                            claim.status,
-                            gwt_github::issue_auto_claim::ClaimStatus::Active
-                                | gwt_github::issue_auto_claim::ClaimStatus::Queued
-                        )
-                        && claim.owner != crate::process::current_claim_owner()
+                        && !own
                         && !queue_claim_lease_expired(&claim.expires_at, &now)
                 })
             };
@@ -13292,6 +13302,166 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(payload["refused"], serde_json::json!([]));
         assert_eq!(queued_numbers(&repo), vec![4812]);
+    }
+
+    /// Issue #8531 AC-1/AC-2: Auto-refill had already selected these Issues, so
+    /// the push answered `accepted` while leaving them displaceable, and the
+    /// next scan replaced them with better-ranked candidates.
+    #[test]
+    fn issue_8531_accepted_pushes_survive_later_pushes_and_scans() {
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        for number in [10, 11, 19, 20] {
+            queue_push_issue(&mut env, number, None);
+        }
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        crate::save_issue_monitor_prefs(
+            &path,
+            &crate::IssueMonitorPrefs {
+                terminal_queue_auto_refill: true,
+                terminal_queue_auto_refill_limit: 3,
+                ..Default::default()
+            },
+        )
+        .expect("seed prefs");
+        let scan = |numbers: &[u64], priority: &[u64], now: &str| {
+            let issues = numbers
+                .iter()
+                .map(|number| crate::IssueMonitorIssue {
+                    author_login: None,
+                    number: *number,
+                    title: format!("issue {number}"),
+                    labels: vec!["gwt-queued".to_string()],
+                    state: crate::IssueMonitorIssueState::Open,
+                    readiness: crate::IssueMonitorReadiness::NotApplicable,
+                    body: None,
+                    url: None,
+                    updated_at: None,
+                })
+                .collect::<Vec<_>>();
+            crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+                let mut monitor = crate::IssueMonitorState::with_prefs(
+                    crate::IssueMonitorConfig::default(),
+                    prefs.clone(),
+                );
+                monitor.set_source_repository(Some(("example", "repo")));
+                if !priority.is_empty() {
+                    monitor.set_priority_order(priority.to_vec());
+                }
+                crate::scan_issue_monitor_candidates(&mut monitor, &issues, now);
+                *prefs = monitor.prefs();
+                Ok(())
+            })
+            .expect("scan commit");
+        };
+
+        scan(&[10, 11, 19], &[], "2026-12-11T06:20:00Z");
+        assert_eq!(queued_numbers(&repo), vec![10, 11, 19], "auto-refilled");
+        assert_eq!(run_queue_push(&mut env, vec![10, 11], false).0, 0);
+        // A later push of other Issues, then a scan that ranks three
+        // unselected candidates above everything already queued.
+        assert_eq!(run_queue_push(&mut env, vec![19, 20], false).0, 0);
+        scan(
+            &[1, 2, 3, 10, 11, 19, 20],
+            &[1, 2, 3],
+            "2026-12-11T06:51:00Z",
+        );
+
+        assert_eq!(
+            queued_numbers(&repo),
+            vec![10, 11, 19, 20],
+            "a scan may displace only its own selections"
+        );
+    }
+
+    /// Issue #8531: `queued_by` is what Auto-refill reads to tell its own
+    /// selections from an explicit admission, so the push must take it over
+    /// and leave the entry's queue age alone.
+    #[test]
+    fn issue_8531_push_takes_over_an_auto_refill_selection() {
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        queue_push_issue(&mut env, 8519, None);
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let entry =
+            |number: u64, queued_by: &str| crate::issue_monitor::IssueMonitorTerminalQueueEntry {
+                number,
+                queued_at: "2026-12-11T06:20:00Z".to_string(),
+                queued_by: queued_by.to_string(),
+                ..Default::default()
+            };
+        let mut prefs = crate::IssueMonitorPrefs::default();
+        prefs
+            .terminal_queues
+            .entry(crate::process::current_hostname())
+            .or_default()
+            .entries = vec![entry(8519, "auto-refill"), entry(8520, "auto-refill")];
+        crate::save_issue_monitor_prefs(&path, &prefs).expect("seed prefs");
+
+        assert_eq!(run_queue_push(&mut env, vec![8519], false).0, 0);
+
+        let saved = crate::load_issue_monitor_prefs(&path).expect("prefs");
+        assert_eq!(
+            saved.terminal_queues[&crate::process::current_hostname()].entries,
+            vec![entry(8519, "operation"), entry(8520, "auto-refill")]
+        );
+    }
+
+    /// Issue #8531 AC-3: each gwtd invocation is a new pid, so the queued claim
+    /// an earlier push wrote belongs to the same pusher.
+    #[test]
+    fn issue_8531_push_is_not_refused_by_an_earlier_gwtd_process_of_the_same_user() {
+        use gwt_github::issue_auto_claim::{render_claim_comment, ClaimComment, ClaimStatus};
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        let mine = crate::process::current_claim_owner();
+        let (host_user, _) = mine.rsplit_once(':').expect("host:user:pid");
+        let earlier_pid = format!("{host_user}:{}", u64::from(std::process::id()) + 1);
+        let (host, _) = host_user.split_once(':').expect("host:user");
+        let other_user = format!("{host}:somebody-else:1");
+        for (number, owner, status) in [
+            (8525, &earlier_pid, ClaimStatus::Queued),
+            (8526, &earlier_pid, ClaimStatus::Active),
+            (8527, &other_user, ClaimStatus::Queued),
+        ] {
+            queue_push_issue(&mut env, number, Some("2999-01-01T00:00:00Z"));
+            let gwt_github::client::FetchResult::Updated(mut snapshot) =
+                env.client.fetch(IssueNumber(number), None).unwrap()
+            else {
+                unreachable!()
+            };
+            snapshot.comments[0].body = render_claim_comment(&ClaimComment {
+                comment_id: None,
+                claim_id: format!("claim:{number}"),
+                owner: owner.clone(),
+                issue_number: number,
+                status,
+                heartbeat_at: "2026-12-11T06:49:51Z".to_string(),
+                expires_at: "2999-01-01T00:00:00Z".to_string(),
+                launched_work_id: None,
+            });
+            env.client.seed(snapshot);
+        }
+
+        let (code, payload) = run_queue_push(&mut env, vec![8525, 8526, 8527], false);
+
+        assert_eq!(payload["accepted"], serde_json::json!([8525]));
+        assert_eq!(
+            payload["refused"],
+            serde_json::json!([8526, 8527]),
+            "a live launch and another user's claim still refuse"
+        );
+        assert_eq!(code, 1);
+        assert_eq!(queued_numbers(&repo), vec![8525]);
     }
 
     #[test]
