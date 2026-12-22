@@ -118,7 +118,7 @@ function fixture({ routeProjectKey = null } = {}) {
     generateId: () => `release-${++releaseRequestSequence}`,
     scheduleFrame: callback => { callback(); return () => {}; },
   });
-  for (const name of ["showConnectionStatus", "activeProjectTab", "websocketUrl", "projectionSpliceWebSocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady", "takeEarlyProjectSocket", "takeEarlyHubSocket"]) {
+  for (const name of ["showConnectionStatus", "activeProjectTab", "websocketUrl", "projectionSpliceWebSocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "finishProjectConnection", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady", "takeEarlyProjectSocket", "takeEarlyHubSocket"]) {
     vm.runInContext(functionSource(name), context);
   }
   for (const name of ["mergeProjectCatalog", "receiveHubState", "showProjectRouteNotFound"]) {
@@ -1092,6 +1092,35 @@ test("#8126 short Project connections back off until the replacement has actuall
   context.socket.close();
   assert.equal(context.reconnectDelays.at(-1), 1000, "a stable recovery resets the delay");
 });
+
+for (const [syncedMs, expectedDelay] of [[300, 8000], [4999, 8000], [5000, 1000], [6000, 1000]]) {
+  test(`#8891 replacing a Project socket after ${syncedMs}ms of sync retries in ${expectedDelay}ms`, () => {
+    const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+    let now = 0;
+    context.performance.now = () => now;
+    context.connectSocket();
+    sockets[0].open();
+    context.socket.open();
+    const snapshot = { kind: "workspace_state", workspace: {} };
+    for (const delay of [1000, 2000, 4000, 8000]) {
+      context.dispatcherOptions.at(-1).receive(snapshot);
+      now += 300;
+      context.socket.close();
+      assert.equal(context.reconnectDelays.at(-1), delay, "offline time is not stable uptime");
+      now += delay;
+      context.reconnectCallbacks.shift()();
+      context.socket.open();
+    }
+    context.dispatcherOptions.at(-1).receive(snapshot);
+    now += syncedMs;
+    const previous = context.socket;
+    context.connectSocket(true);
+    assert.notEqual(context.socket, previous);
+    context.socket.open();
+    context.socket.close(); // The replacement never received a snapshot.
+    assert.equal(context.reconnectDelays.at(-1), expectedDelay);
+  });
+}
 
 test("#8126 Hub and catalog refresh cannot bypass a Project retry or carry it into another scope", () => {
   const { context, sockets, select } = fixture();

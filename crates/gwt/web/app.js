@@ -1475,7 +1475,17 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         return false;
       }
 
+      // Count only time on the synced socket. A retry timer must not turn a
+      // short-lived connection into a stable one before its replacement.
+      function finishProjectConnection() {
+        if (projectReadyAt !== null && performance.now() - projectReadyAt >= 5000) {
+          projectRetryDelay = 0;
+        }
+        projectReadyAt = null;
+      }
+
       function handleSocketClose(recoverSnapshots = false) {
+        finishProjectConnection();
         if (typeof handleAttachmentTransportChange === "function") handleAttachmentTransportChange(false);
         closeProjectController.connectionLost();
         projectViewReadiness.connectionLost();
@@ -1492,8 +1502,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // An OPEN followed by another close must not restart a full sync
         // every second. Measure stability from the first applied snapshot.
         if (socketProjectKey) {
-          const stable = projectReadyAt !== null && performance.now() - projectReadyAt >= 5000;
-          projectRetryDelay = stable || !projectRetryDelay ? 1000 : Math.min(8000, projectRetryDelay * 2);
+          projectRetryDelay = projectRetryDelay ? Math.min(8000, projectRetryDelay * 2) : 1000;
         }
         const timer = window.setTimeout(() => {
           if (reconnectTimer !== timer) return;
@@ -1596,6 +1605,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           && socketProjectKey === projectKey) {
           return;
         }
+        finishProjectConnection();
         const previousSocket = socket;
         if (typeof handleAttachmentTransportChange === "function") handleAttachmentTransportChange(false);
         if (force === true && socketProjectKey === projectKey) {
@@ -1614,7 +1624,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (previousSocket && previousSocket !== hubSocket && socketProjectKey
           && previousSocket !== socketInputHandoff?.socket) previousSocket.close();
         if (socketProjectKey !== projectKey) projectRetryDelay = 0;
-        projectReadyAt = null;
         socketProjectKey = projectKey;
         const early = projectKey ? takeEarlyProjectSocket(projectKey) : null;
         if (early) socket = early.socket;
