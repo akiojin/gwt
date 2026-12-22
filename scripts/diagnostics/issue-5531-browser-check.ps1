@@ -15,6 +15,7 @@ $deps = Join-Path $env:LOCALAPPDATA 'Temp/gwt-playwright-win-1.49.1'
 $realProfile = $env:USERPROFILE
 $runId = [Guid]::NewGuid().ToString('N')
 $checkHome = Join-Path $checkout "target/issue-5531-home-$runId"
+. (Join-Path $checkout 'scripts/lib/directory-link.ps1')
 $artifacts = Join-Path $checkout "crates/gwt/playwright/test-results/issue-5531-$Label-$runId"
 $process = $null
 $keeper = $null
@@ -144,19 +145,23 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Playwright failed with exit $LASTEXITCODE" }
     Write-Output "Browser evidence: $artifacts"
 } finally {
-    if ($keeper) { $keeper.Dispose() }
-    if ($process -and !$process.HasExited) { $null = $process.WaitForExit(12000) }
-    if ($process -and !$process.HasExited) {
-        # Only the recorded owned process and its descendants may be stopped.
-        & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
-        $null = $process.WaitForExit(5000)
-        if (!$process.HasExited) { throw "Owned checkout PID $($process.Id) survived cleanup" }
-    }
-    foreach ($key in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key]) }
-    # Playwright clears its output directory at startup. Preserve the launch
-    # manifest outside it, and restore evidence only after owned cleanup.
-    if (Test-Path "$checkHome/launch.json") {
-        New-Item -ItemType Directory -Path $artifacts -Force | Out-Null
-        Copy-Item -LiteralPath "$checkHome/launch.json" -Destination "$artifacts/launch.json"
+    try {
+        if ($keeper) { $keeper.Dispose() }
+        if ($process -and !$process.HasExited) { $null = $process.WaitForExit(12000) }
+        if ($process -and !$process.HasExited) {
+            # Only the recorded owned process and its descendants may be stopped.
+            & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
+            $null = $process.WaitForExit(5000)
+            if (!$process.HasExited) { throw "Owned checkout PID $($process.Id) survived cleanup" }
+        }
+        foreach ($key in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key]) }
+        # Playwright clears its output directory at startup. Preserve the launch
+        # manifest outside it, and restore evidence only after owned cleanup.
+        if (Test-Path "$checkHome/launch.json") {
+            New-Item -ItemType Directory -Path $artifacts -Force | Out-Null
+            Copy-Item -LiteralPath "$checkHome/launch.json" -Destination "$artifacts/launch.json"
+        }
+    } finally {
+        Remove-DirectoryLink "$checkHome/.gwt/runtime"
     }
 }
