@@ -878,6 +878,27 @@ test.describe("Works and Agents approved baseline", () => {
     await page.screenshot({ path: info.outputPath("works-output-lines-10.png") });
   });
 
+  test("Assignment history retains updated sessions and clears them on disposal", async ({ page }) => {
+    const result = await page.evaluate(async () => {
+      const load = (path: string) => import(path);
+      const { createAgentsSurface } = await load("/agents-surface.js");
+      const { createUiStateStore } = await load("/ui-state-store.js");
+      const member = { member_id: "one", name: "One", history: [{ session_id: "past", title: "Earlier" }] };
+      const rosterModel = createUiStateStore({ revision: 1, members: [member] });
+      const activityModel = createUiStateStore({ agents: [], count: 0 });
+      const windowCatalogModel = createUiStateStore({ catalog: { appState: {} } });
+      const surface = createAgentsSurface({ document, rosterModel, activityModel, windowCatalogModel });
+      const row = () => surface.element.querySelector(".roster-history li");
+      const original = row();
+      rosterModel.update(() => ({ revision: 2, members: [{ ...member, history: [{ ...member.history[0], title: "Updated" }] }] }));
+      surface.sync();
+      const retained = original === row() && row().textContent.includes("Updated");
+      surface.dispose();
+      return { retained, cleared: row() === null };
+    });
+    expect(result).toEqual({ retained: true, cleared: true });
+  });
+
   test("Past retains the session row and releases its contents and subscriptions on disposal", async ({ page }) => {
     const result = await page.evaluate(async () => {
       const load = (path: string) => import(path);

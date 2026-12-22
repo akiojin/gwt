@@ -1463,3 +1463,23 @@ test("Agents shows a short member ID with the full ID on hover", async () => {
   assert.equal(id.title, "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
   f.surface.dispose();
 });
+
+test("assignment history keeps sessions across reordering and releases rows on disposal", async () => {
+  const f = await fixture();
+  const rows = () => [...f.surface.element.querySelectorAll(".roster-history:not(.roster-current-work) li")];
+  const [later, earlier] = rows();
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id !== "m1" ? member : {
+    ...member, history: member.history.map(item => item.session_id !== "s0" ? item : {
+      ...item, ended_at: "2026-10-24T00:00:00Z", result: "updated",
+    }),
+  }) }));
+  f.flush();
+  const [first, second] = rows();
+  const result = first.lastElementChild.textContent;
+  f.surface.dispose();
+  f.rosterModel.update(state => ({ ...state, members: [] }));
+  f.activityModel.update(() => ({ agents: [], count: 0 }));
+  f.windowCatalogModel.update(() => ({ catalog: null }));
+  assert.deepEqual({ moved: first === earlier && second === later, result, remaining: rows().length, pending: f.frames.size },
+    { moved: true, result: "updated", remaining: 0, pending: 0 });
+});
