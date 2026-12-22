@@ -4252,6 +4252,7 @@ pub(crate) struct PreparedScheduledIssueMonitorScan {
     prefs_path: PathBuf,
     now: String,
     source: Result<ScheduledIssueMonitorScanOutcome, String>,
+    local_stop_revision: Option<(u64, u64)>,
     prefs_stamp: Option<(u64, std::time::SystemTime)>,
     monitor: Option<gwt::IssueMonitorState>,
     status: Option<gwt::IssueMonitorStatusView>,
@@ -9919,6 +9920,18 @@ impl AppRuntime {
         Ok(())
     }
 
+    fn pending_stop_revision(&self, root: &Path) -> Option<(u64, u64)> {
+        let state = self.project_state_for_root(root)?;
+        let broadcast = state.last_hub_autonomy.borrow();
+        let last = broadcast.as_ref()?;
+        (!last.monitor_enabled && last.active_agents > 0).then(|| {
+            (
+                state.issue_monitor_list_revision.get(),
+                state.issue_monitor_status_revision.get(),
+            )
+        })
+    }
+
     pub(crate) fn issue_monitor_scheduled_scan_complete_events(
         &mut self,
         project_root: &Path,
@@ -9955,7 +9968,8 @@ impl AppRuntime {
         let failed_prefs_path = prefs_path.clone();
         let now = now.to_string();
         let cache = self.launch_wizard_cache.clone();
-        let (panes, worktrees) = self.capture_update_quiescence_inputs();
+        let quiescence = self.capture_update_quiescence_inputs();
+        let pending_stop = self.pending_stop_revision(&project_root);
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             let prepared = Self::prepare_scheduled_issue_monitor_scan(
                 project_root,
@@ -9963,8 +9977,8 @@ impl AppRuntime {
                 now,
                 outcome,
                 &cache,
-                panes,
-                worktrees,
+                quiescence,
+                pending_stop,
             );
             proxy.send(UserEvent::IssueMonitorScheduledScanPrepared(Box::new(
                 prepared,
@@ -9986,13 +10000,24 @@ impl AppRuntime {
         now: String,
         source: Result<ScheduledIssueMonitorScanOutcome, String>,
         cache: &launch::LaunchWizardMemoryCache,
-        panes: Vec<gwt::update_drain::PaneObservation>,
-        worktrees: Vec<PathBuf>,
+        quiescence: (Vec<gwt::update_drain::PaneObservation>, Vec<PathBuf>),
+        pending_stop: Option<(u64, u64)>,
     ) -> PreparedScheduledIssueMonitorScan {
         // Stamp before reading: a concurrent control change during preparation
         // invalidates this projection at the GUI boundary too.
         let prefs_stamp = issue_monitor_prefs_metadata_stamp(&prefs_path);
         let latest = gwt::load_issue_monitor_prefs(&prefs_path);
+        // The physical owner settles a close directly in prefs when no daemon
+        // owns the project. Observe that write even on disabled/cleanup ticks,
+        // without publishing a scan, issuing launches or taking authority.
+        let local_stop_revision = pending_stop.filter(|_| {
+            source.is_ok()
+                && latest.as_ref().is_ok_and(|prefs| !prefs.enabled)
+                && matches!(
+                    gwt::load_issue_monitor_authority_fence(&prefs_path),
+                    Ok(gwt::IssueMonitorAuthorityFenceState::Missing)
+                )
+        });
         let (monitor, error, publish) = match &source {
             Ok(ScheduledIssueMonitorScanOutcome::Applied(scanned)) => match latest {
                 Ok(prefs) if prefs.enabled => {
@@ -10000,6 +10025,14 @@ impl AppRuntime {
                     monitor.rebase_gui_observer_prefs(&prefs);
                     (Some(monitor), None, true)
                 }
+                Ok(prefs) if local_stop_revision.is_some() => (
+                    Some(gwt::IssueMonitorState::with_prefs(
+                        Default::default(),
+                        prefs,
+                    )),
+                    None,
+                    false,
+                ),
                 Ok(_) => (None, None, false),
                 Err(error) => (
                     Some((**scanned).clone()),
@@ -10015,22 +10048,26 @@ impl AppRuntime {
                 false,
             ),
         };
-        let status = monitor.as_ref().filter(|_| publish).map(|monitor| {
-            let mut status = monitor.status_view();
-            Self::apply_issue_monitor_launch_profile_status_from_cache(
-                &mut status,
-                Some(&project_root),
-                cache,
-            );
-            if let Some(drain) = status.update_drain.as_mut() {
-                drain.blocking = gwt::update_drain::update_quiescence(
-                    &Self::read_update_quiescence_snapshot(panes, worktrees, monitor),
-                )
-                .err()
-                .unwrap_or_default();
-            }
-            status
-        });
+        let (panes, worktrees) = quiescence;
+        let status = monitor
+            .as_ref()
+            .filter(|_| publish || local_stop_revision.is_some())
+            .map(|monitor| {
+                let mut status = monitor.status_view();
+                Self::apply_issue_monitor_launch_profile_status_from_cache(
+                    &mut status,
+                    Some(&project_root),
+                    cache,
+                );
+                if let Some(drain) = status.update_drain.as_mut() {
+                    drain.blocking = gwt::update_drain::update_quiescence(
+                        &Self::read_update_quiescence_snapshot(panes, worktrees, monitor),
+                    )
+                    .err()
+                    .unwrap_or_default();
+                }
+                status
+            });
         let standing_durable_work = pm::pm_has_standing_durable_work(&project_root);
         PreparedScheduledIssueMonitorScan {
             project_root,
@@ -10038,6 +10075,7 @@ impl AppRuntime {
             now,
             source,
             prefs_stamp,
+            local_stop_revision,
             monitor,
             status,
             error,
@@ -10055,6 +10093,7 @@ impl AppRuntime {
             now,
             source,
             prefs_stamp,
+            local_stop_revision,
             monitor,
             status,
             error,
@@ -10104,6 +10143,30 @@ impl AppRuntime {
         }
         let Some(mut monitor) = monitor else {
             return events;
+        };
+        let status = if let Some(revision) = local_stop_revision {
+            // A newer control, daemon frame or List reply wins over this read.
+            if let Some(status) = status.filter(|status| {
+                self.pending_stop_revision(&project_root) == Some(revision)
+                    && self.local_drain_changed(&project_root, status)
+            }) {
+                self.remember_issue_monitor_status(Some(&project_root), &status);
+                events.push(OutboundEvent::project(
+                    context.project_key.clone(),
+                    BackendEvent::IssueMonitorStatus {
+                        status: Box::new(status),
+                    },
+                ));
+                events.push(self.hub_state_broadcast());
+            }
+            // A disabled cleanup commit was silent. A deferred tick still
+            // owes its normal PM check, but neither may deliver scan work.
+            if matches!(source, Ok(ScheduledIssueMonitorScanOutcome::Applied(_))) {
+                return events;
+            }
+            None
+        } else {
+            status
         };
         let Some(mut status) = status else {
             events.extend(self.pm_periodic_wake_events_for_prepared_monitor_at(
@@ -10188,15 +10251,14 @@ impl AppRuntime {
         now: &str,
         outcome: Result<ScheduledIssueMonitorScanOutcome, String>,
     ) -> Vec<OutboundEvent> {
-        let (panes, worktrees) = self.capture_update_quiescence_inputs();
         let prepared = Self::prepare_scheduled_issue_monitor_scan(
             project_root.to_path_buf(),
             prefs_path.to_path_buf(),
             now.to_string(),
             outcome,
             &self.launch_wizard_cache,
-            panes,
-            worktrees,
+            self.capture_update_quiescence_inputs(),
+            self.pending_stop_revision(project_root),
         );
         self.issue_monitor_scheduled_scan_prepared_events(prepared)
     }
@@ -10264,7 +10326,35 @@ impl AppRuntime {
             project_root,
             monitor,
         ));
+        if let Some(root) = project_root {
+            events.extend(self.local_drain_hub_update(root));
+        }
         events
+    }
+
+    /// Stop and Start already broadcast their own replies. Only follow up on
+    /// a pending Stop when a local update changes the remaining work (#8903).
+    fn local_drain_changed(&self, root: &Path, current: &gwt::IssueMonitorStatusView) -> bool {
+        self.project_state_for_root(root).is_some_and(|state| {
+            state
+                .last_hub_autonomy
+                .borrow()
+                .as_ref()
+                .is_some_and(|last| {
+                    !last.monitor_enabled
+                        && last.active_agents > 0
+                        && !current.enabled
+                        && (last.active_agents as usize != current.active_count
+                            || last.drain != current.drain)
+                })
+        })
+    }
+
+    fn local_drain_hub_update(&self, root: &Path) -> Option<OutboundEvent> {
+        let state = self.project_state_for_root(root)?;
+        let changed =
+            self.local_drain_changed(root, state.issue_monitor_status_cache.borrow().as_ref()?);
+        changed.then(|| self.hub_state_broadcast())
     }
 
     fn enrich_update_drain_blockers(&self, drain: &mut gwt::IssueMonitorUpdateDrain) {

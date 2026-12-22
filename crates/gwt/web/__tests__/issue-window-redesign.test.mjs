@@ -349,6 +349,48 @@ test("AC-25: issueAcceptanceProgress counts only `- [ ] AC-N:` lines", async () 
   assert.deepEqual(issueAcceptanceProgress(null), { items: [], done: 0, total: 0 });
 });
 
+for (const [name, example] of [
+  ["indented code", "    - [ ] AC-1: example"],
+  ["ordered list fence", "10. sample\n    ```md\n    - [ ] AC-1: example\n    ```"],
+  ["HTML comment", "<!--\n- [ ] AC-1: example\n-->"],
+  ["unclosed list fence", "- sample\n  ```\n  - [ ] AC-1: example"],
+  ["list marker fence", "- ```\n  - [ ] AC-1: example\n  ```"],
+  ["nested CRLF fence", "- sample\r\n  ~~~\r\n  - [ ] AC-1: example\r\n  ~~~"],
+]) {
+  test(`#8905 AC formatting follows the task after ${name}`, async () => {
+    const { issueAcceptanceProgress } = await importSurfaceModule();
+    const body = example + "\n\n- [ ] AC-1: **actual**\n- [x] AC-2: `next`";
+    const line = example.split("\n").length + 2;
+    const task = (source_line, checked, label, node) => ({
+      source_line, checked, children: [{ type: "paragraph", children: [{ type: "text", text: label }, node] }],
+    });
+    const actual = { type: "strong", children: [{ type: "text", text: "actual" }] };
+    const next = { type: "code", text: "next" };
+    const nodes = [{ type: "list", items: [
+      task(line, false, "AC-1: ", actual), task(line + 1, true, "AC-2: ", next),
+    ] }];
+    const { items, total, done } = issueAcceptanceProgress(body, nodes);
+    assert.deepEqual([done, total], [1, 3]);
+    assert.deepEqual(items[0], { id: "AC-1", done: false, text: "example" });
+    assert.deepEqual(items[1].nodes?.[0].children.at(-1), actual);
+    assert.deepEqual(items[2].nodes?.[0].children.at(-1), next);
+  });
+}
+
+test("#8905 identical source rows use only the parser-selected line", async () => {
+  const { issueAcceptanceProgress } = await importSurfaceModule();
+  const row = "- [ ] AC-1: **same**";
+  const body = ["```", row, "```", "", row].join("\r\n");
+  const task = { checked: false, source_line: 5, children: [{ type: "paragraph", children: [
+    { type: "text", text: "AC-1: " }, { type: "strong", children: [{ type: "text", text: "same" }] },
+  ] }] };
+  const nodes = [{ type: "list", items: [task] }];
+  const formatted = () => issueAcceptanceProgress(body, nodes).items.map(item => Boolean(item.nodes));
+  assert.deepEqual(formatted(), [false, true]);
+  task.source_line = 4;
+  assert.deepEqual(formatted(), [false, false]);
+});
+
 test("#8534 fenced AC examples cannot claim a real task's formatting", async () => {
   const { issueAcceptanceProgress } = await importSurfaceModule();
   const strong = { type: "strong", children: [{ type: "text", text: "actual" }] };

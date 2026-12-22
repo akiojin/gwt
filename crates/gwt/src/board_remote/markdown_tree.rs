@@ -47,6 +47,9 @@ pub enum MarkdownBlock {
 pub struct MarkdownListItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked: Option<bool>,
+    /// One-based line of the task marker in the original Markdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_line: Option<usize>,
     pub children: Vec<MarkdownBlock>,
 }
 
@@ -90,8 +93,16 @@ pub fn markdown_to_tree(markdown: &str) -> Vec<MarkdownBlock> {
             pending: Vec::new(),
         }],
     };
-    for event in Parser::new_ext(markdown, options) {
-        builder.event(event);
+    // Task markers arrive in source order. Scan each intervening byte once,
+    // including for CRLF input, without indexing every line of large bodies.
+    let mut offset = 0;
+    let mut task_line = 1;
+    for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
+        if matches!(event, Event::TaskListMarker(_)) {
+            task_line += markdown[offset..range.start].matches('\n').count();
+            offset = range.start;
+        }
+        builder.event(event, task_line);
     }
     while builder.stack.len() > 1 {
         builder.close();
@@ -123,7 +134,7 @@ fn safe_href(href: &str) -> Option<String> {
 enum BlockContainer {
     Root,
     BlockQuote,
-    ListItem { checked: Option<bool> },
+    ListItem { task: Option<(bool, usize)> },
 }
 
 enum InlineContainer {
@@ -175,7 +186,7 @@ struct TreeBuilder {
 }
 
 impl TreeBuilder {
-    fn event(&mut self, event: Event<'_>) {
+    fn event(&mut self, event: Event<'_>, task_line: usize) {
         match event {
             Event::Start(tag) => self.open(tag),
             Event::End(TagEnd::TableHead) => {
@@ -215,11 +226,11 @@ impl TreeBuilder {
             Event::TaskListMarker(checked) => {
                 for frame in self.stack.iter_mut().rev() {
                     if let Frame::Blocks {
-                        kind: BlockContainer::ListItem { checked: slot },
+                        kind: BlockContainer::ListItem { task },
                         ..
                     } = frame
                     {
-                        *slot = Some(checked);
+                        *task = Some((checked, task_line));
                         break;
                     }
                 }
@@ -248,7 +259,7 @@ impl TreeBuilder {
                 start: start.filter(|start| *start != 1),
                 items: Vec::new(),
             },
-            Tag::Item => block_frame(BlockContainer::ListItem { checked: None }),
+            Tag::Item => block_frame(BlockContainer::ListItem { task: None }),
             Tag::Table(_) => Frame::Table {
                 head: Vec::new(),
                 rows: Vec::new(),
@@ -311,10 +322,11 @@ impl TreeBuilder {
                     BlockContainer::BlockQuote => {
                         self.block(MarkdownBlock::BlockQuote { children: blocks })
                     }
-                    BlockContainer::ListItem { checked } => {
+                    BlockContainer::ListItem { task } => {
                         if let Some(Frame::List { items, .. }) = self.stack.last_mut() {
                             items.push(MarkdownListItem {
-                                checked,
+                                checked: task.map(|(checked, _)| checked),
+                                source_line: task.map(|(_, line)| line),
                                 children: blocks,
                             });
                         }
@@ -467,6 +479,33 @@ mod tests {
     }
 
     #[test]
+    fn issue8905_task_source_lines_follow_the_parser_across_code_and_comments() {
+        for example in [
+            "    - [ ] AC-1: example",
+            "10. sample\n    ```md\n    - [ ] AC-1: example\n    ```",
+            "<!--\n- [ ] AC-1: example\n-->",
+            "- sample\n  ```\n  - [ ] AC-1: example",
+            "- ```\n  - [ ] AC-1: example\n  ```",
+            "- sample\r\n  ~~~\r\n  - [ ] AC-1: example\r\n  ~~~",
+        ] {
+            let body = format!("{example}\n\n- [ ] AC-1: **actual**\n- [x] AC-2: `next`");
+            let tree = serde_json::to_value(markdown_to_tree(&body)).unwrap();
+            let tasks = tree
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|block| block["items"].as_array())
+                .flatten()
+                .filter(|item| item["checked"].is_boolean())
+                .collect::<Vec<_>>();
+            let line = example.lines().count() + 2;
+            assert_eq!(tasks.len(), 2, "{body}");
+            assert_eq!(tasks[0]["source_line"], line, "{body}");
+            assert_eq!(tasks[1]["source_line"], line + 1, "{body}");
+        }
+    }
+
+    #[test]
     fn release_note_items_become_a_list_of_inline_nodes() {
         let tree = markdown_to_tree("- **gui:** Keep `tao::Window` alive\n- Plain item\n");
         assert_eq!(
@@ -477,6 +516,7 @@ mod tests {
                 items: vec![
                     MarkdownListItem {
                         checked: None,
+                        source_line: None,
                         children: vec![MarkdownBlock::Paragraph {
                             children: vec![
                                 MarkdownInline::Strong {
@@ -492,6 +532,7 @@ mod tests {
                     },
                     MarkdownListItem {
                         checked: None,
+                        source_line: None,
                         children: vec![MarkdownBlock::Paragraph {
                             children: vec![text("Plain item")],
                         }],
