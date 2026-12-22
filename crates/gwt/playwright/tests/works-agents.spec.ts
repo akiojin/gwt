@@ -923,15 +923,24 @@ test.describe("Works and Agents approved baseline", () => {
       button("here").click();
       const removed = update([foreign]);
       button("other").click();
+
+      const terminal = surface.element.querySelector(".roster-open");
+      activityModel.update(() => ({ agents: [{ window_id: "w", session_id: "s1", runtime_incarnation: 5 }], count: 1 }));
+      terminal.click(); // The old button must reject the successor even before the frame runs.
+      for (const frame of [...frames]) { frames.delete(frame); frame(); }
+      const successor = surface.element.querySelector(".roster-open");
+      const replaced = !terminal.isConnected && successor.isConnected;
+      successor.click();
       surface.dispose();
+      const released = !successor.isConnected && !surface.element.querySelector(".roster-actions");
       rosterModel.update(() => roster([]));
       activityModel.update(() => ({ agents: [], count: 0 }));
       windowCatalogModel.update(() => ({ catalog: { appState: {} } }));
       const left = surface.element.querySelectorAll("[data-assignment-project]").length;
       surface.element.remove();
-      return { added, removed, actions, left, pending: frames.size };
+      return { added, removed, actions, replaced, released, left, pending: frames.size };
     });
-    expect(result).toEqual({ added: true, removed: true, actions: ["s1", "other"], left: 0, pending: 0 });
+    expect(result).toEqual({ added: true, removed: true, actions: ["s1", "other", "s1"], replaced: true, released: true, left: 0, pending: 0 });
   });
 
   test("Assignment history retains updated sessions and clears them on disposal", async ({ page }) => {
