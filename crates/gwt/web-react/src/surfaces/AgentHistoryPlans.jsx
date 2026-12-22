@@ -222,10 +222,35 @@ function PastContributors({ contributors, complete, date, number }) {
   );
 }
 
-export function AgentHistoryPlans({ store, capacity, past, reviewHost, reviews, disabled, onOpenReview }) {
+function AssignmentHistory({ member, current, date, recordedConfig, recordedRole }) {
+  const timestamp = item => Date.parse(item.ended_at || item.started_at) || 0;
+  const entries = (member.history || [])
+    .filter(item => !current || item.session_id !== current.session_id)
+    .sort((a, b) => timestamp(b) - timestamp(a));
+  return (
+    <>
+      <h4>Assignment history</h4>
+      <ol>
+        {entries.length === 0 && <li>No assignment history yet.</li>}
+        {entries.map(item => (
+          <li key={item.session_id}>
+            <small>{date(item.started_at)} – {date(item.ended_at)} UTC</small>
+            <span>{item.issue_number ? `#${item.issue_number}` : "—"} {item.title || "—"}</span>
+            <small className="roster-history-config">{recordedConfig(item)}</small>
+            <small className="roster-history-role">{recordedRole(item)}</small>
+            <small>{item.result || "—"}</small>
+          </li>
+        ))}
+      </ol>
+    </>
+  );
+}
+
+export function AgentHistoryPlans({ store, capacity, assignment, past, reviewHost, reviews, disabled, onOpenReview }) {
   return (
     <>
       <MemoHistoryPlans store={store} />
+      {assignment && createPortal(<AssignmentHistory {...assignment} />, assignment.host, assignment.member.member_id)}
       {past && createPortal(<PastContributors {...past} />, past.host)}
       {capacity && <TeamCapacity {...capacity} />}
       {reviewHost && createPortal(reviews.map(({ target, glyph, implementers }) => (

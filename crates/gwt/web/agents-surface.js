@@ -135,6 +135,8 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   // A reserved review already has a member row and occupies only one slot.
   const liveReviews = () => (activityModel.read().agents || []).filter(assignment => !assignment.is_pm && assignment.review_dispatch
     && !rosterModel.read().members.some(member => member.assignment?.session_id && member.assignment.session_id === assignment.session_id));
+  const assignmentHost = document.createElement("section");
+  assignmentHost.className = "roster-history";
   const pastHost = element.querySelector(".roster-past");
   const summaryHost = element.querySelector(".roster-capacity-summary");
   const scaleHost = element.querySelector(".roster-capacity-scale");
@@ -368,13 +370,11 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     let currentWork = renderedDetail?.currentWork, actions = renderedDetail?.actions;
     // Refresh presentation around unchanged native controls without detaching
     // their keyboard targets. A different member/runtime retires those controls.
-    for (const child of [...panel.childNodes]) if (child !== head && child !== plans && child !== currentWork && child !== actions) child.remove();
+    for (const child of [...panel.childNodes]) if (child !== head && child !== plans && child !== currentWork && child !== actions && child !== renderedDetail?.assignmentHost) child.remove();
     if (!member) { panel.textContent = "No registered members. Add a member to begin."; return; }
-    if (plans.parentElement !== panel) panel.insertBefore(plans, actions || null);
+    if (plans.parentElement !== panel) panel.insertBefore(plans, renderedDetail?.assignmentHost || actions || null);
     if (head.parentElement !== panel) panel.prepend(head);
     panel.insertBefore(stats(member), currentWork || plans);
-    const history = document.createElement("section"); history.className = "roster-history"; history.innerHTML = "<h4>Assignment history</h4><ol></ol>";
-    const ol = history.querySelector("ol");
     if (current) {
       if (!currentWork) {
         currentWork = document.createElement("section"); currentWork.className = "roster-history roster-current-work";
@@ -395,26 +395,16 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       currentWork.querySelector(".roster-current-config").textContent = recordedConfig(record);
       currentWork.querySelector(".roster-current-role").textContent = recordedRole(record);
     }
-    const historyEntries = [...(member.history || [])].filter(item => !current || item.session_id !== current.session_id).sort((a, b) => (Date.parse(b.ended_at || b.started_at) || 0) - (Date.parse(a.ended_at || a.started_at) || 0));
-    for (const item of historyEntries) {
-      const li = document.createElement("li"), time = document.createElement("small"), title = document.createElement("span"), result = document.createElement("small");
-      time.textContent = `${date(item.started_at)} – ${date(item.ended_at)} UTC`; title.textContent = `${item.issue_number ? `#${item.issue_number}` : "—"} ${item.title || "—"}`; result.textContent = item.result || "—";
-      const config = document.createElement("small"); config.className = "roster-history-config";
-      config.textContent = recordedConfig(item);
-      const role = document.createElement("small"); role.className = "roster-history-role"; role.textContent = recordedRole(item);
-      li.append(time, title, config, role, result); ol.append(li);
-    }
-    if (!ol.childNodes.length) { const empty = document.createElement("li"); empty.textContent = "No assignment history yet."; ol.append(empty); }
     if (member.assignment?.session_id && activityModel.read().count === null) {
-      const unavailable = document.createElement("p"); unavailable.className = "roster-description"; unavailable.textContent = "Activity unavailable"; panel.append(unavailable);
+      const unavailable = document.createElement("p"); unavailable.className = "roster-description"; unavailable.textContent = "Activity unavailable"; panel.insertBefore(unavailable, renderedDetail?.assignmentHost || null);
     }
     if (current && !actions) {
       actions = document.createElement("div"); actions.className = "roster-actions";
       if (current) { const open = document.createElement("button"); open.type = "button"; open.className = "roster-open"; open.textContent = "Open terminal in Works"; open.addEventListener("click", () => openCurrent(member.member_id, target)); actions.append(open); }
       panel.append(actions);
     }
-    panel.insertBefore(history, actions || null);
-    renderedDetail = { key, currentWork, actions };
+    if (assignmentHost.parentElement !== panel) panel.insertBefore(assignmentHost, actions || null);
+    renderedDetail = { key, currentWork, actions, assignmentHost };
   }
   function syncEnvironmentPriority(panel, memberId) {
     const { view, agentPriorityPending, agentPriorityError } = executionEnvironmentsModel.read();
@@ -865,6 +855,9 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     // Commit before selectReview looks up the button and syncPreview clones it.
     historyPlans.update({
       store: historyPlansStore, reviewHost, onOpenReview: openReview,
+      assignment: selected && {
+        host: assignmentHost, member: selected, current: liveWork(selected), date, recordedConfig, recordedRole,
+      },
       past: { host: pastHost, contributors: roster.past_contributors || [], complete: roster.past_complete, date, number },
       capacity: {
         summaryHost, scaleHost, memberCount, available: roster.capacity, recommended: roster.recommended_capacity,
@@ -937,5 +930,5 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   if (executionEnvironmentsModel) unsubscribers.push(executionEnvironmentsModel.subscribeFrame(state => state, sync));
   if (scheduleModel) unsubscribers.push(scheduleModel.subscribeFrame(state => state, value => { if (value !== renderedSchedule) { scheduleNotice = ""; sync(); } }));
   if (switchModel) unsubscribers.push(switchModel.subscribeFrame(state => state, value => { if (value !== renderedSwitch) sync(); }));
-  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; toolNavigation?.unmount(); historyPlans.unmount(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
+  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; toolNavigation?.unmount(); historyPlans.unmount(); assignmentHost.remove(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
 }
