@@ -829,10 +829,10 @@ fn current_session_for_id(sessions_dir: &Path, gwt_session_id: &GwtSessionId) ->
     match Session::load_and_migrate(&path) {
         Ok(session) => Some(session),
         Err(error) => {
-            eprintln!(
+            crate::cli::hook::diagnostics::stderr_line(format_args!(
                 "gwtd hook runtime-state: failed to load session metadata {}: {error}",
                 path.display()
-            );
+            ));
             None
         }
     }
@@ -896,17 +896,17 @@ fn log_missing_codex_hook_session_id(
         .and_then(gwt_agent::Session::exact_resume_session_id)
         .unwrap_or("-");
     let tool_name = hook_event.and_then(RawHookEvent::tool_name).unwrap_or("-");
-    eprintln!(
+    crate::cli::hook::diagnostics::stderr_line(format_args!(
         "gwtd hook runtime-state: missing Codex hook session_id event={event} gwt_session_id={} persisted_agent_session_id={persisted_agent_session_id} tool_name={tool_name}",
         gwt_session_id.as_str()
-    );
+    ));
 }
 
 fn log_session_metadata_error(action: &str, gwt_session_id: &GwtSessionId, error: &io::Error) {
-    eprintln!(
+    crate::cli::hook::diagnostics::stderr_line(format_args!(
         "gwtd hook runtime-state: failed to {action} session metadata gwt_session_id={}: {error}",
         gwt_session_id.as_str()
-    );
+    ));
 }
 
 #[cfg(test)]

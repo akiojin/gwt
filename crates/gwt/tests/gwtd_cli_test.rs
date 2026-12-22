@@ -1585,6 +1585,57 @@ fn gwtd_managed_hook_event_remains_argv_transport_exception() {
     );
 }
 
+/// Issue #8141: the agent window can exit before its hook does, which closes
+/// the read end of the hook's stderr. The fail-open live-event diagnostic must
+/// then be dropped instead of panicking the hook.
+#[test]
+fn gwtd_hook_fail_open_diagnostic_survives_a_closed_stderr() {
+    let (home, worktree, session_id) = prepared_hook_session();
+    let run = |close_stderr: bool| {
+        let mut child = isolated_gwtd_command()
+            .current_dir(worktree.path())
+            .args(["hook", "event", "PostToolUse"])
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("GWT_SESSION_ID", &session_id)
+            .env("GWT_HOOK_FORWARD_URL", "unsupported://local")
+            .env("GWT_HOOK_FORWARD_TOKEN", "test-token")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run gwtd hook event");
+        // The hook reads stdin to EOF before it emits anything, so closing the
+        // reader first makes every later stderr write fail deterministically.
+        if close_stderr {
+            drop(child.stderr.take().expect("stderr"));
+        }
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(br#"{"session_id":"provider-session","tool_name":"Bash"}"#)
+            .expect("write hook payload");
+        child.wait_with_output().expect("wait gwtd hook event")
+    };
+
+    let open = run(false);
+    let diagnostic = String::from_utf8_lossy(&open.stderr);
+    assert!(
+        diagnostic.contains("forward/live-forward failed (fail-open)"),
+        "the payload must reach the fail-open diagnostic, got: {diagnostic}"
+    );
+    assert_eq!(open.status.code(), Some(0));
+
+    let closed = run(true);
+    assert_eq!(
+        closed.status.code(),
+        Some(0),
+        "a closed stderr must not fail the hook: {:?}",
+        closed.status
+    );
+}
+
 #[test]
 fn gwtd_provider_hook_event_remains_argv_transport_exception() {
     let (home, worktree, session_id) = prepared_hook_session();
