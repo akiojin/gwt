@@ -128,6 +128,14 @@ pub struct Request {
     pub action: Action,
 }
 
+impl Request {
+    fn digest(&self, actor: &Actor) -> Result<String, TaskError> {
+        let bytes = serde_json::to_vec(&(actor, self))
+            .map_err(|error| TaskError::Invalid(error.to_string()))?;
+        Ok(crate::pm_authorization::digest(&bytes))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -414,10 +422,7 @@ impl TaskStore {
             tasks: BTreeMap::new(),
             receipts: Vec::new(),
         });
-        let digest = crate::pm_authorization::digest(
-            &serde_json::to_vec(&(actor, request))
-                .map_err(|error| TaskError::Invalid(error.to_string()))?,
-        );
+        let digest = request.digest(actor)?;
         let receipt = if let Some(previous) = state
             .receipts
             .iter()
@@ -521,6 +526,25 @@ impl Snapshot {
                     let Some(id) = &receipt.source_id else {
                         return false;
                     };
+                    let Some(source) = self.sources.get(id) else {
+                        return false;
+                    };
+                    // The prompt hash alone cannot bind the text to its original turn.
+                    // Receipt revisions are validated as consecutive and one-based.
+                    let request = Request {
+                        operation_id: receipt.operation_id.clone(),
+                        expected_revision: receipt.revision - 1,
+                        reason: receipt.reason.clone(),
+                        action: Action::Capture {
+                            source: source.clone(),
+                        },
+                    };
+                    if !request
+                        .digest(&receipt.actor)
+                        .is_ok_and(|digest| digest == receipt.request_digest)
+                    {
+                        return false;
+                    }
                     pending_by_source.entry(id).or_insert(true);
                 }
                 "classify_non_task" | "decompose" => {
@@ -1080,14 +1104,18 @@ mod tests {
     }
 
     #[test]
-    fn pending_request_needs_a_nonblank_human_turn_after_restart() {
+    fn pending_request_must_match_the_captured_human_turn_after_restart() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
         apply(&store, "capture", 0, source()).unwrap();
         let snapshot = store.read().unwrap().unwrap();
-        for field in ["session_id", "turn_id"] {
+        for (field, value) in [
+            ("session_id", "  "),
+            ("turn_id", "  "),
+            ("turn_id", "another-turn"),
+        ] {
             let mut saved = serde_json::to_value(&snapshot).unwrap();
-            saved["sources"]["turn-1"]["authority"][field] = json!("  ");
+            saved["sources"]["turn-1"]["authority"][field] = json!(value);
             let bytes = serde_json::to_vec(&saved).unwrap();
             std::fs::write(&store.path, &bytes).unwrap();
 
@@ -1115,12 +1143,20 @@ mod tests {
         assert_eq!(snapshot.pending.len(), 2);
 
         // A turn ID is unique only within its session.
-        snapshot
-            .sources
-            .get_mut("turn-2")
-            .unwrap()
-            .authority
-            .session_id = "human-session".into();
+        let source = snapshot.sources.get_mut("turn-2").unwrap();
+        source.authority.session_id = "human-session".into();
+        // Keep both captures internally consistent so only turn uniqueness fails.
+        let receipt = &mut snapshot.receipts[1];
+        let request = Request {
+            operation_id: receipt.operation_id.clone(),
+            expected_revision: 1,
+            reason: receipt.reason.clone(),
+            action: Action::Capture {
+                source: source.clone(),
+            },
+        };
+        receipt.request_digest = request.digest(&receipt.actor).unwrap();
+        assert!(snapshot.intake_matches_receipts());
         let bytes = serde_json::to_vec(&snapshot).unwrap();
         std::fs::write(&store.path, &bytes).unwrap();
         let restarted = self::store(&dir);
