@@ -5239,9 +5239,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             const transition = notificationForTransition({ source: "monitor", state: event.notification_transition, issueNumber: event.issue_number });
             const notice = { ...diagnostic, projectRoot, title: projectTitle(`${transition?.title || "Issues"}${event.issue_number ? ` #${event.issue_number}` : ""}`), level: "error", transition: event.notification_transition };
             if (diagnostic.stalled) notificationCenter.recordSurfaceNotice({
-              ...notice, category: event.category, occurrence: true, originalMessage: event.message,
+              ...notice, category: event.notice_category, occurrence: true, originalMessage: event.message,
             });
-            else notificationCenter.recordError({ ...notice, category: event.category });
+            else notificationCenter.recordError({ ...notice, category: event.notice_category });
           }
           return;
         }
@@ -5253,7 +5253,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             projectRoot, occurrence: true,
             key: `issue-monitor:launch-requested:${event.issue_number}`,
             level: event.level,
-            category: event.category,
+            category: event.notice_category,
             title: projectTitle(`Issues #${event.issue_number}`),
             message: event.message,
           });
@@ -5275,7 +5275,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           projectRoot,
           transition: event?.notification_transition,
           level: event?.level,
-          category: event?.category,
+          category: event?.notice_category,
           title: projectTitle(monitorNotice?.title || "Issues"),
           message: event?.message,
           issueNumber: event?.issue_number,

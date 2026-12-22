@@ -3291,7 +3291,7 @@ pub enum BackendEvent {
         issue_number: u64,
         message: String,
     },
-    /// Serialized with the notice's `category`, so no producer can omit it.
+    /// Serialized with the `notice_category`, so no producer can omit it.
     #[serde(serialize_with = "serialize_issue_monitor_toast")]
     IssueMonitorToast {
         notification_transition_id: Option<String>,
@@ -3932,7 +3932,7 @@ fn serialize_issue_monitor_toast<S: serde::Serializer>(
         notification_transition_id: &'a Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         notification_transition: &'a Option<MonitorNotificationTransition>,
-        category: NotificationCategory,
+        notice_category: NotificationCategory,
         level: &'a str,
         message: &'a str,
         issue_number: &'a Option<u64>,
@@ -3942,7 +3942,7 @@ fn serialize_issue_monitor_toast<S: serde::Serializer>(
     Wire {
         notification_transition_id,
         notification_transition,
-        category: NotificationCategory::for_monitor_notice(level, *notification_transition),
+        notice_category: NotificationCategory::for_monitor_notice(level, *notification_transition),
         level,
         message,
         issue_number,

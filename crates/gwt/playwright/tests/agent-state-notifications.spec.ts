@@ -91,7 +91,7 @@ test("windowless NeedsHuman uses one notification history entry, never the inbox
   }, detail);
   await inject({
     kind: "issue_monitor_toast", level: "warn", issue_number: 4665,
-    notification_transition: "needs_human", category: "decision", message: "Issue #4665 needs human attention.",
+    notification_transition: "needs_human", notice_category: "decision", message: "Issue #4665 needs human attention.",
   });
   const bell = page.locator("#op-notifications-button");
   await expect(bell.locator(".app-head__count")).toHaveText("1");
@@ -108,7 +108,7 @@ test("windowless NeedsHuman uses one notification history entry, never the inbox
   }] });
   await inject({ kind: "project_notification", notification: {
     transition_id: "monitor:4665", project_key: "0123456789abcdef", window_id: null,
-    transition: "needs_human", category: "decision", title: "Needs human", body: "Issue #4665 needs human attention.",
+    category: "needs_human", notice_category: "decision", title: "Needs human", body: "Issue #4665 needs human attention.",
   } });
   await expect(rows).toHaveCount(1);
   await expect(page.locator(".toast-alerts__item")).toHaveCount(0);
@@ -122,7 +122,7 @@ test("Issue #3922: Issues notices name their project; host notices stay unattrib
   await inject({ kind: "issue_monitor_toast", level: "info", issue_number: 3752, message: "Issues launch requested" });
   await inject({ kind: "issue_monitor_toast", level: "warn", issue_number: 3752, message: "Process exited with status 1" });
   await inject({ kind: "issue_monitor_toast", level: "warn", issue_number: 3752,
-    notification_transition: "needs_human", category: "decision", message: "Issue #3752 needs human attention." });
+    notification_transition: "needs_human", notice_category: "decision", message: "Issue #3752 needs human attention." });
   await inject({ kind: "issue_monitor_toast", level: "info", host_notice: true, message: "Host update ready" });
   await page.locator("#op-notifications-button").click();
   const titles = page.locator("#notification-center .notification-center__item .notification-center__title");
@@ -252,21 +252,21 @@ test("Issue #8522: the header tells the decision count from the presence of erro
   await expect(error).toBeHidden();
   expect(await dot()).toBe(false);
 
-  await inject({ kind: "issue_monitor_toast", category: "info", level: "info", issue_number: 1, message: "Issue queued" });
+  await inject({ kind: "issue_monitor_toast", notice_category: "info", level: "info", issue_number: 1, message: "Issue queued" });
   await expect(bell).toHaveAttribute("aria-label", "Notifications (1 unread)");
   await expect(count).toBeHidden();
   await expect(error).toBeHidden();
   expect(await dot()).toBe(true);
   await shot("info");
 
-  await inject({ kind: "issue_monitor_toast", category: "info", level: "error", message: "Issues scan failed" });
+  await inject({ kind: "issue_monitor_toast", notice_category: "info", level: "error", message: "Issues scan failed" });
   await expect(count).toBeHidden();
   await expect(error).toBeVisible();
   await expect(bell).toHaveAttribute("aria-label", "Notifications (2 unread, includes error notifications)");
   expect(await dot()).toBe(false);
   await shot("error");
 
-  await inject({ kind: "issue_monitor_toast", category: "decision", level: "warn", issue_number: 8522,
+  await inject({ kind: "issue_monitor_toast", notice_category: "decision", level: "warn", issue_number: 8522,
     notification_transition: "needs_human", message: "Issue #8522 needs human attention." });
   await expect(count).toHaveText("1");
   await expect(error).toBeVisible();
@@ -292,11 +292,11 @@ test("Issue #7732 AC-1: notices carry one of three categories, counted per categ
 
   const decision = {
     kind: "issue_monitor_toast", level: "warn", issue_number: 7732,
-    notification_transition: "needs_human", category: "decision", message: "Issue #7732 needs human attention.",
+    notification_transition: "needs_human", notice_category: "decision", message: "Issue #7732 needs human attention.",
   };
   await inject(decision);
   await inject(decision);
-  await inject({ kind: "issue_monitor_toast", category: "report", level: "done", issue_number: 7541, message: "Issue #7541 was merged" });
+  await inject({ kind: "issue_monitor_toast", notice_category: "report", level: "done", issue_number: 7541, message: "Issue #7541 was merged" });
   const steering = { kind: "issue_monitor_toast", level: "warn", issue_number: 7047, message: "Issue #7047 steering requested (1): four checks failed" };
   await inject(steering);
   await inject(steering);
@@ -353,7 +353,7 @@ test(controllerTestTitle, async ({ page }, testInfo) => {
     const notify = (transitionId: string, overrides: Record<string, unknown> = {}) => state.__notificationSocket.emit({
       kind: "project_notification", notification: {
         transition_id: transitionId, project_key: "0123456789abcdef", window_id: null,
-        transition: "stopped", category: "report", title: "Agent stopped", body: "Fixture agent stopped in Notification project.", ...overrides,
+        category: "stopped", notice_category: "report", title: "Agent stopped", body: "Fixture agent stopped in Notification project.", ...overrides,
       },
     });
     for (const permission of ["default", "denied"]) {
@@ -367,8 +367,8 @@ test(controllerTestTitle, async ({ page }, testInfo) => {
     state.__notificationRestoreRaf = window.requestAnimationFrame;
     window.requestAnimationFrame = () => 0;
     notify("wrong-project", { project_key: "fedcba9876543210" });
-    notify("idle", { transition: "idle" });
-    notify("waiting", { transition: "waiting" });
+    notify("idle", { category: "idle" });
+    notify("waiting", { category: "waiting" });
     notify("granted");
     notify("granted");
     const notice = state.__notificationInstances[0];
@@ -404,7 +404,7 @@ test.describe("Notification center touch targets", () => {
     }, detail);
     await inject({
       kind: "issue_monitor_toast", level: "warn", issue_number: 4665,
-      notification_transition: "needs_human", category: "decision", message: "Issue #4665 needs human attention.",
+      notification_transition: "needs_human", notice_category: "decision", message: "Issue #4665 needs human attention.",
     });
     await inject({ kind: "window_command_error", id: "tab-1::agent", message: "spawn failed: permission denied" });
     await page.setViewportSize({ width: 601, height: 900 });

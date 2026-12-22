@@ -1,0 +1,38 @@
+[
+  {
+    "transition_id": "transition-stopped",
+    "project_key": "0123456789abcdef",
+    "window_id": "agent-stopped",
+    "category": "stopped",
+    "notice_category": "report",
+    "title": "gwt — Agent stopped",
+    "body": "An agent stopped after running for at least five minutes."
+  },
+  {
+    "transition_id": "transition-interrupted",
+    "project_key": "0123456789abcdef",
+    "window_id": "agent-interrupted",
+    "category": "interrupted",
+    "notice_category": "info",
+    "title": "gwt — Agent interrupted",
+    "body": "An agent was interrupted after running for at least five minutes."
+  },
+  {
+    "transition_id": "transition-error",
+    "project_key": "0123456789abcdef",
+    "window_id": "agent-error",
+    "category": "error",
+    "notice_category": "info",
+    "title": "gwt — Agent error",
+    "body": "An agent stopped with an error after running for at least five minutes."
+  },
+  {
+    "transition_id": "transition-needs_human",
+    "project_key": "0123456789abcdef",
+    "window_id": null,
+    "category": "needs_human",
+    "notice_category": "decision",
+    "title": "gwt — Attention needed",
+    "body": "An agent needs your attention."
+  }
+]

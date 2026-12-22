@@ -121,7 +121,7 @@ test("issue_monitor_toast records into the notification center with Issues title
   const call = calls[0];
   assert.match(call, /kind:\s*"issue-monitor"/);
   assert.match(call, /level:\s*event\?\.level/);
-  assert.match(call, /category:\s*event\?\.category/, "Issue #8522: the backend's category is used as is");
+  assert.match(call, /category:\s*event\?\.notice_category/, "Issue #8522: the backend's category is used as is");
   assert.match(call, /title:\s*projectTitle\(monitorNotice\?\.title \|\| "Issues"\)/, "typed Issues transitions use state wording");
   assert.match(block, /notification_transition/);
   assert.match(block, /source: "monitor"/);

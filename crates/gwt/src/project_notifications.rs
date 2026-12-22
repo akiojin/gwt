@@ -74,8 +74,11 @@ pub struct NotificationIntent {
     #[serde(serialize_with = "serialize_project_key")]
     pub project_key: ProjectKey,
     pub window_id: Option<String>,
+    /// On the wire this is `category`: pages opened before an update match it
+    /// against these four values, so its name and values never change.
+    #[serde(rename = "category")]
     pub transition: NotificationTransition,
-    pub category: NotificationCategory,
+    pub notice_category: NotificationCategory,
     pub title: String,
     pub body: String,
     #[serde(skip)]
@@ -182,7 +185,7 @@ impl NotificationIntent {
             project_key,
             window_id,
             transition,
-            category: transition.into(),
+            notice_category: transition.into(),
             title: title.to_owned(),
             body: body.to_owned(),
             generation,
@@ -419,6 +422,39 @@ mod tests {
         }
     }
 
+    /// Issue #8522: a page opened before an update keeps matching `category`
+    /// against the four transitions, so that field never changes meaning. The
+    /// frontend tests feed this same fixture to the previous and current client.
+    #[test]
+    fn intent_wire_form_keeps_category_for_pages_opened_before_an_update() {
+        let (mut coordinator, key, now) = setup();
+        for (window_id, status) in [
+            ("agent-stopped", WindowProcessStatus::Stopped),
+            ("agent-interrupted", WindowProcessStatus::Interrupted),
+            ("agent-error", WindowProcessStatus::Error),
+        ] {
+            coordinator.observe_runtime(&key, 1, window_id, 1, WindowProcessStatus::Running, now);
+            let ended = now + Duration::from_secs(300);
+            coordinator.observe_runtime(&key, 1, window_id, 1, status, ended);
+        }
+        coordinator.observe_needs_human(&key, 1, "issue-8522");
+        let mut wire = serde_json::to_value(coordinator.drain_intents()).unwrap();
+        let expected: serde_json::Value = serde_json::from_str(include_str!(
+            "../web/__tests__/fixtures/project-notification-intents.json"
+        ))
+        .unwrap();
+        // The transition id is random; every other field is the contract.
+        for (intent, expected) in wire
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(expected.as_array().unwrap())
+        {
+            intent["transition_id"] = expected["transition_id"].clone();
+        }
+        assert_eq!(wire, expected);
+    }
+
     #[test]
     fn running_five_minutes_qualifies_stopped_error_and_interrupted_once() {
         let (mut coordinator, key, now) = setup();
@@ -483,13 +519,13 @@ mod tests {
         let intents = coordinator.drain_intents();
         assert_eq!(intents.len(), 3);
         assert_eq!(intents[0].transition, NotificationTransition::Stopped);
-        assert_eq!(intents[0].category, NotificationCategory::Report);
+        assert_eq!(intents[0].notice_category, NotificationCategory::Report);
         assert_eq!(intents[1].transition, NotificationTransition::Error);
-        assert_eq!(intents[1].category, NotificationCategory::Info);
+        assert_eq!(intents[1].notice_category, NotificationCategory::Info);
         assert_ne!(intents[0].transition_id, intents[1].transition_id);
         let wire = serde_json::to_value(&intents[2]).unwrap();
-        assert_eq!(wire["transition"], "interrupted");
-        assert_eq!(wire["category"], "info");
+        assert_eq!(wire["category"], "interrupted");
+        assert_eq!(wire["notice_category"], "info");
         assert_eq!(wire["window_id"], "interrupted");
         assert_eq!(wire["title"], "gwt — Agent interrupted");
         assert_eq!(
@@ -595,8 +631,8 @@ mod tests {
         assert!(uuid::Uuid::parse_str(&intent.transition_id).is_ok());
         let wire = serde_json::to_value(&intent).unwrap();
         assert_eq!(wire["project_key"], key.as_str());
-        assert_eq!(wire["transition"], "needs_human");
-        assert_eq!(wire["category"], "decision");
+        assert_eq!(wire["category"], "needs_human");
+        assert_eq!(wire["notice_category"], "decision");
         assert!(wire["window_id"].is_null());
         assert!(wire.get("generation").is_none());
         assert_eq!(intent.title, "gwt — Attention needed");

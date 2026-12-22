@@ -418,7 +418,7 @@ fn backend_issue_monitor_inbox_and_toast_are_serializable() {
             message: String::new(),
             issue_number: None,
         })
-        .expect("serialize categorized toast")["category"]
+        .expect("serialize categorized toast")["notice_category"]
             .clone()
     };
     for level in ["info", "warn", "error", "success", "unknown", ""] {

@@ -389,7 +389,7 @@ test("Issue #6932 Issues notifications group repeated failures and continued/sta
       { ...notice, level: "info", message: "Issues launch requested", issue_number: 5017 },
       notice, notice,
       { ...notice, level: "error", message: "Issues launch requested" },
-      { ...notice, notification_transition: "needs_human", category: "decision", level: "error", message: "Decision needed" },
+      { ...notice, notification_transition: "needs_human", notice_category: "decision", level: "error", message: "Decision needed" },
     ]) {
       window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: payload }));
     }

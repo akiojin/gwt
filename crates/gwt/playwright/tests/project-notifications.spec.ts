@@ -46,12 +46,11 @@ test("live Project reports ephemeral capability and consumes Interrupted desktop
     const history = page.locator("#notification-center .notification-center__item");
     const result = await page.evaluate((projectKey) => {
       const state = window as any;
-      const emit = (id: string, key = projectKey, transition = "needs_human") => window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
+      const emit = (id: string, key = projectKey, category = "needs_human") => window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
         detail: { kind: "project_notification", notification: {
           transition_id: id, project_key: key, window_id: null,
-          transition, category: transition === "needs_human" ? "decision" : "info",
-          title: transition === "interrupted" ? "gwt — Agent interrupted" : "Needs human",
-          body: transition === "interrupted"
+          category, title: category === "interrupted" ? "gwt — Agent interrupted" : "Needs human",
+          body: category === "interrupted"
             ? "An agent was interrupted after running for at least five minutes."
             : "A monitored issue needs human attention.",
         } },

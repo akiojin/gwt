@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import * as notifications from "../agent-completion-notifications.js";
@@ -11,7 +12,7 @@ import {
 function intent(overrides = {}) {
   return {
     transition_id: "runtime-one:1", project_key: "0123456789abcdef",
-    window_id: "agent-1", transition: "stopped", category: "report", title: "Agent stopped",
+    window_id: "agent-1", category: "stopped", notice_category: "report", title: "Agent stopped",
     body: "Fixture agent stopped in Repo One.", ...overrides,
   };
 }
@@ -29,12 +30,12 @@ test("server intents deliver once by transition ID without runtime or reconnect 
   const stopped = intent();
   assert.deepEqual(notifier.handleIntent(stopped), stopped);
   assert.equal(notifier.handleIntent({ ...stopped }), null);
-  const error = intent({ transition_id: "runtime-one:2", transition: "error", category: "info", title: "Agent error", body: "Stop-block hit an error" });
+  const error = intent({ transition_id: "runtime-one:2", category: "error", notice_category: "info", title: "Agent error", body: "Stop-block hit an error" });
   assert.deepEqual(notifier.handleIntent(error), error);
-  const interrupted = intent({ transition_id: "runtime-one:3", transition: "interrupted", category: "info", title: "Agent interrupted", body: "Fixture agent was interrupted in Repo One." });
+  const interrupted = intent({ transition_id: "runtime-one:3", category: "interrupted", notice_category: "info", title: "Agent interrupted", body: "Fixture agent was interrupted in Repo One." });
   assert.deepEqual(notifier.handleIntent(interrupted), interrupted);
   assert.equal(notifier.handleIntent({ ...interrupted }), null);
-  const human = intent({ transition_id: "runtime-one:4", transition: "needs_human", category: "decision", window_id: null, title: "Needs human" });
+  const human = intent({ transition_id: "runtime-one:4", category: "needs_human", notice_category: "decision", window_id: null, title: "Needs human" });
   assert.deepEqual(notifier.handleIntent(human), human);
   assert.deepEqual(desktop, [stopped, error, interrupted, human]);
 });
@@ -64,7 +65,7 @@ test("Idle, Waiting, and malformed messages cannot become desktop intents", () =
     getDesktopNotificationPermission: () => "granted",
     showDesktopNotification: (notice) => desktop.push(notice),
   });
-  for (const value of [null, {}, intent({ transition_id: "" }), intent({ transition: "idle" }), intent({ transition: "waiting" })]) {
+  for (const value of [null, {}, intent({ transition_id: "" }), intent({ category: "idle" }), intent({ category: "waiting" })]) {
     assert.equal(notifier.handleIntent(value), null);
   }
   assert.deepEqual(desktop, []);
@@ -324,4 +325,36 @@ test("agent notifications never use routing IDs as display names", () => {
     windowData: { agent_id: "agent_key_123", title: "agent_key_123" },
     projectTab: { project_key: "0123456789abcdef", title: "0123456789abcdef" } });
   assert.equal(notice.body, "Agent stopped in Project.");
+});
+
+// Issue #8522: the Rust wire test pins this fixture to what the server sends.
+const WIRE_INTENTS = JSON.parse(readFileSync(new URL("./fixtures/project-notification-intents.json", import.meta.url), "utf8"));
+
+// The matching rule of the client shipped before Issue #8522, frozen: a page
+// opened before an update keeps running it against the new server.
+function previousClientAccepts(notice, seenTransitions) {
+  if (!notice || typeof notice.transition_id !== "string" || !notice.transition_id.trim()
+    || !["stopped", "interrupted", "error", "needs_human"].includes(notice.category)
+    || seenTransitions.has(notice.transition_id)) return false;
+  seenTransitions.add(notice.transition_id);
+  return true;
+}
+
+test("Issue #8522: a page opened before an update still shows all four desktop notices", () => {
+  const seen = new Set();
+  const shown = WIRE_INTENTS.filter((notice) => previousClientAccepts(notice, seen));
+  assert.deepEqual(shown.map((notice) => notice.category), ["stopped", "interrupted", "error", "needs_human"]);
+});
+
+test("Issue #8522: the current client prefers notice_category and derives it from category when absent", () => {
+  const expected = ["report", "info", "info", "decision"];
+  const deliver = (notices) => {
+    const notifier = createAgentCompletionNotifier({
+      getDesktopNotificationPermission: () => "granted", showDesktopNotification: () => {},
+    });
+    return notices.map((notice) => notifier.handleIntent(notice)?.notice_category);
+  };
+  assert.deepEqual(deliver(WIRE_INTENTS), expected);
+  assert.deepEqual(deliver(WIRE_INTENTS.map(({ notice_category: _omitted, ...notice }) => notice)), expected);
+  assert.deepEqual(deliver([{ ...WIRE_INTENTS[0], notice_category: "decision" }]), ["decision"]);
 });
