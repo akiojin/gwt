@@ -2,7 +2,7 @@
 id: project-per-browser-tab
 title: Project-per-Browser-Tab — per-project URL・per-client 状態・ハブ・トレイ Projects submenu・ポート安定化
 area: core
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on:
@@ -11,6 +11,7 @@ depends_on:
   - frontend-protocol
 issues:
   - 3287
+  - 8126
 supersedes_issues:
   - 3287
 ---
@@ -97,7 +98,7 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **FR-007**: システムはプロジェクト状態の配信を、そのプロジェクトを active project とする client 集合のみへスコープする「プロジェクト単位 broadcast」として実装しなければならない。無関係なプロジェクトを見る client へ配信してはならず、`workspace_state_broadcast()`（`mod.rs:2649`）の全クライアント一斉 broadcast をプロジェクト単位配信へ置換しなければならない。
 - **FR-008**: client が per-project URL で接続し `frontend_ready` を送ったとき、システムは既存の reply-scoped 配信（`OutboundEvent::reply` / `DispatchTarget::Client`）を用いて、その client にのみ該当プロジェクトの full sync を配信しなければならない。
 - **FR-009**: システムは同一 per-project URL を bind する複数 client に対し、同一プロジェクト状態を各 client へミラー配信しなければならない。
-- **FR-010**: client の WebSocket が切断・再接続した場合、システムは per-client bind を URL（`/p/<repo-hash>`）から再確立し、切断中に発生したプロジェクト状態を再接続 client へ full sync しなければならない。
+- **FR-010**: client の WebSocket が切断・再接続した場合、システムは per-client bind を URL（`/p/<repo-hash>`）から再確立し、切断中に発生したプロジェクト状態を再接続 client へ full sync しなければならない。 同じ Project で切断が続く場合は自動再試行の間隔を上限付きで延ばし、現在の接続で状態を同期してから復旧を表示する。
 - **FR-011**（2026-11-03 PW1 改訂）: システムは保存 tab/backend context/WS 接続だけで cold project を開始しない。実 Project view open receipt 又は有効 Continue lineage を必要とし、view detach の不明をユーザー同意に代用しない。PW1 の FR-PW-001/003/007 を適用する。
 - **FR-012**（2026-11-03 PW1 改訂）: 最後の実 view を既 GWT Close 導線で閉じると Continue/Stop/Cancel を提示する。browser X に独自選択 dialog を必ず出せるとは約束せず、beforeunload/WS 断を同意にしない。選択未確認は既 Work を保全して一覧から正規選択へ回復する。
 - **FR-013**（2026-11-03 PW1 改訂）: ハブ/プロジェクト内メニューの既 Close 導線を project-wide 又は view-close intent と明示し、残る view・対象 project・稼働 Work を表示する。最後の view では Continue/Stop を保存してから対応する。
@@ -159,7 +160,7 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **AC-003**（原典シナリオ 3）: gwt が起動しているとき、解決できない `repo-hash` を含む `/p/zzz` に移動すると、サーバーは 5xx でクラッシュせず、ハブへの誘導または明示的な「プロジェクトが見つからない」表示を返す。
 - **AC-004**（原典シナリオ 4）: ブラウザタブ T1 が `/p/aaa`（プロジェクト A）を、T2 が `/p/bbb`（プロジェクト B）を開いているとき、T1 でプロジェクト A の window/Agent を操作して A の状態を変化させると、A の状態変化は T1 に反映され、T2（プロジェクト B を見ている）の表示は一切変化しない。
 - **AC-005**（原典シナリオ 5）: ブラウザタブ T1 と T2 がいずれも `/p/aaa` を開いているとき、T1 でプロジェクト A の window/Agent 状態を変化させると、同一の状態変化が T1 と T2 の両方に同時反映される（プロジェクト単位 broadcast）。
-- **AC-006**（原典シナリオ 6）: T1 が `/p/aaa` を開いており WebSocket が一時切断されたとき、T1 の WebSocket が再接続すると、サーバーは URL `/p/aaa` から per-client bind を再確立し、切断中に発生したプロジェクト A の状態を T1 へ full sync する。
+- **AC-006**（原典シナリオ 6）: T1 が `/p/aaa` を開いており WebSocket が一時切断されたとき、T1 の WebSocket が再接続すると、サーバーは URL `/p/aaa` から per-client bind を再確立し、切断中に発生したプロジェクト A の状態を T1 へ full sync する。 同期前の切断が続くとき、Hub の再接続で Project の待機を短縮せず、接続の成立だけでは切断表示を解除しない。同期後に接続が安定した場合と別の Project に移った場合は初回の間隔に戻る。
 - **AC-007**（原典シナリオ 7、PW1）: 同 Project の実 view 集合と稼働 Work があるとき、一画面 close / 最後の画面の GWT Close / raw browser detach を行うと、残る view を止めず、last-view は Continue/Stop/Cancel を保存する。不明 detach は同意にせず SelectionPending で既 Work を保全する。
 - **AC-008**（原典シナリオ 8、PW1）: ハブ又は project 内メニューの current close preview があるとき、Continue/Stop/Cancel を選択すると、対象 project を表示し、Continue は承認済 lineage 継続、Stop は graceful drain、Cancel は変更なしとなる。actual 停止の前に Stopped を表示しない。
 - **AC-009**（原典シナリオ 9、PW1）: 同 Project に複数 client/view が bind しているとき、view-set 変化 / 二重 choice / close-reopen が競合すると、generation/client nonce/policy と view-set CAS で再評価し foreign/stale を effects 0 で拒否する。正規 Continue/Stop だけを全対象へ再同期し、別 Project は維持する。
@@ -262,3 +263,4 @@ PW1 current delivery trace（原典要約）: source ecc127d3454b289dee742e75fc8
 - v2 r2（2026-12-08、#8149）：原典（Issue #3287 の spec コメント）に ID つきの定義行があるのに仕様に ID も文面も無かった 機能要件 0 行・受け入れ基準 3 行（計 3 行：AC-NV- 系 3）を、原典の ID のまま・原典の文面のまま追記した。同じ系列の並びがあるものはその並びへ、無いものは各節の末尾に原典の節名を小見出しにして置いた。既存の行と ID は変更なし。原典のチェック欄は持ち越していない（追記分のうち原典で未チェックのものは AC-NV-1〜AC-NV-3）。
 - v3 r1（2026-12-08、#8149）：原典（Issue #3287 の現行 spec コメント 7456064949・7456065166、2026-12-06）の ID なしの規範的な記述のうち、仕様に無かった 3 箇所を原文のまま足した（2026-10-19 照合節の Issue #4535 AC-5 の読みと coverage 判定の決まり、Issue #4665 境界の末尾 1 文、2026-12-06 追記の `(host-verification)` の定義）。ID つきの行の差し替え・追加は 0 件（転記時に付番した AC-001〜AC-061・NF-001〜NF-008 の 69 行は原典と照合済みで変更なし）。
 - v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 3 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-002、FR-003、AC-002。文面は変えていない。
+- v5 r1（2026-12-22、#8126）FR-010 と AC-006 に連続切断時の再試行と復旧表示の条件を追記。

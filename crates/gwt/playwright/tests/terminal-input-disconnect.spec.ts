@@ -153,3 +153,42 @@ test("disconnected terminal typing is discarded with a persistent retype notice"
   await expect(notice).toHaveCount(0);
   expect(errors, "zero console/page errors").toEqual([]);
 });
+
+test("#8126 repeated Project disconnects wait for a fresh workspace before showing recovery", async ({ page }, info) => {
+  test.skip(!!liveBase, "Uses the embedded Project endpoint");
+  await installEmbeddedRoutes(page);
+  const theme = info.project.name.includes("light") ? "light" : "dark";
+  await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
+  const sessions: import("@playwright/test").WebSocketRoute[] = [];
+  await page.routeWebSocket(/\/ws(?:\?|$)/, socket => {
+    if (new URL(socket.url()).searchParams.get("repo_hash") !== APP_PROJECT_KEY) return;
+    socket.onMessage(message => {
+      if (typeof message === "string" && JSON.parse(message).kind === "frontend_ready") sessions.push(socket);
+    });
+  });
+  await page.goto(APP_URL);
+  const status = page.locator("#op-status-strip [data-role='connection-label']");
+  const overlay = page.locator(".connection-overlay");
+  await expect.poll(() => sessions.length).toBe(1);
+  await sessions[0].close();
+  await expect.poll(() => sessions.length).toBe(2);
+  await sessions[1].close();
+  await expect(overlay).toBeVisible();
+  await expect.poll(() => sessions.length).toBe(3);
+  await expect(status).toHaveText("Disconnected");
+  await expect(overlay).toBeVisible();
+  await page.screenshot({ path: info.outputPath("waiting.png") });
+  sessions[2].send(JSON.stringify({
+    kind: "workspace_state",
+    workspace: {
+      app_version: "playwright", active_tab_id: "tab-1", recent_projects: [],
+      tabs: [{
+        id: "tab-1", title: "Recovery", project_key: APP_PROJECT_KEY, project_root: "/fixture", kind: "git",
+        workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [] },
+      }],
+    },
+  }));
+  await expect(status).toHaveText("Connected");
+  await expect(overlay).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("recovered.png") });
+});
