@@ -16928,6 +16928,158 @@ mod tests {
         owner.join().unwrap();
     }
 
+    /// Issue #8129: an installed runtime whose close fails is retained for
+    /// an exact retry. Its status thread observes the child exit on its own
+    /// and releases the master and writer (Issue #4142), so retention holds
+    /// descriptors only while the child is alive, whatever the close returns.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_runtime_close_holds_descriptors_only_while_child_is_alive() {
+        if !runs_alone_for_tty_fd_count(
+            "project_runtime::owner::tests::failed_runtime_close_holds_descriptors_only_while_child_is_alive",
+        ) {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let (mut state, receiver, handle) = owner_fixture(root.path());
+        settle_tty_fds();
+        let baseline = open_tty_fds();
+        let snapshot = gwt_agent::Session::new(
+            root.path(),
+            "main",
+            gwt_agent::AgentId::Custom("owner-fixture".into()),
+        );
+        snapshot.save(&sessions).unwrap();
+        let pane = super::super::spawn_unbound_pane(
+            "pane",
+            SpawnConfig {
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "echo gwt-8129-final-output; read line".into()],
+                cols: 80,
+                rows: 24,
+                env: Default::default(),
+                remove_env: Vec::new(),
+                cwd: Some(root.path().into()),
+            },
+            None,
+            1,
+            Some((&sessions, &snapshot.id)),
+            true,
+        )
+        .unwrap();
+        let pty = pane.shared_pty();
+        let current = Arc::new(AtomicBool::new(true));
+        state
+            .install_pane("pane".into(), 1, pane, current.clone())
+            .unwrap();
+        let screen = state.runtimes["pane"].pane.clone();
+        state.runtimes.get_mut("pane").unwrap().agent = Some(AgentRuntimeRecord {
+            feedback: None,
+            monitor_owner: None,
+            monitor_terminal_failure: None,
+            monitor_answer_inflight: false,
+            binding_repair_inflight: false,
+            monitor_source: None,
+            monitor_ack_replies: Vec::new(),
+            monitor_adopt_claim: false,
+            monitor_commit_inflight: false,
+            monitor_ready: false,
+            monitor_retry_at: None,
+            monitor_startup_reported: false,
+            monitor_startup_at: None,
+            current,
+            active: active_fixture(root.path(), &snapshot),
+            snapshot: snapshot.clone(),
+            capability_token: None,
+            issuer: state.issuer.clone(),
+            pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
+            pending_continue: None,
+            purpose_title: None,
+            readiness_deadline: None,
+        });
+        // test-hygiene: allow-wall-clock-deadline Bounds the fixture's first output; the parsed screen is the completion proof.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !screen
+            .lock()
+            .unwrap()
+            .screen()
+            .contents()
+            .contains("gwt-8129-final-output")
+        {
+            // test-hygiene: allow-wall-clock-deadline Expiry check of the output bound above.
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let live = open_tty_fds();
+        assert!(live >= baseline + 2, "a live runtime holds its descriptors");
+
+        // A changed durable proof fails the close before the kill.
+        set_fixture_incarnation(&snapshot, 2);
+        let mut events = handle.events.subscribe();
+        let owner = spawn_owner_worker(move || run_fixture_owner(state, receiver));
+        let close = || {
+            handle.request(request(OwnerCommand::Close {
+                id: "pane".into(),
+                incarnation: 1,
+            }))
+        };
+        assert!(close().await.is_err());
+        assert!(
+            pty.try_wait().unwrap().is_none(),
+            "the child is still alive"
+        );
+        settle_tty_fds();
+        assert_eq!(
+            open_tty_fds(),
+            live,
+            "a failed close must not take the PTY away from a live child"
+        );
+
+        // The tree exits, but the retry still cannot commit its Session.
+        assert!(crate::session_finalizer::kill_and_reap(&pty, "pane").unwrap());
+        for _ in 0..2 {
+            assert!(close().await.is_err());
+            // test-hygiene: allow-wall-clock-deadline Bounds the status thread's release; the descriptor count is the completion proof.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while open_tty_fds() != baseline {
+                // test-hygiene: allow-wall-clock-deadline Expiry check of the release bound above.
+                let expired = std::time::Instant::now() >= deadline;
+                assert!(
+                    !expired,
+                    "a retained runtime with an exited child must not hold PTY descriptors"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+        let health = handle.request(request(OwnerCommand::Health)).await.unwrap();
+        assert_eq!(health["reconciliation_required"], true);
+
+        // The released runtime still completes its exact close with the
+        // final screen, which lives in the parser, not the descriptors.
+        set_fixture_incarnation(&snapshot, 1);
+        close().await.unwrap();
+        let final_screen = loop {
+            if let OwnerEvent::Closed {
+                error: None,
+                final_screen,
+                ..
+            } = events.recv().await.unwrap()
+            {
+                break final_screen.expect("a successful close carries its final screen");
+            }
+        };
+        assert!(final_screen.screen.contains("gwt-8129-final-output"));
+        let health = handle.request(request(OwnerCommand::Health)).await.unwrap();
+        assert_eq!(health["reconciliation_required"], false);
+        handle.shutdown().await;
+        owner.join().unwrap();
+        settle_tty_fds();
+        assert_eq!(open_tty_fds(), baseline);
+    }
+
     /// Issue #8128: an unproven pane retirement that survives an owner
     /// shutdown is handed off as a durable record only. The next owner
     /// observes it without allocating a PTY or respawning the pane, no
