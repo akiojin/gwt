@@ -2,7 +2,7 @@
 id: issue-monitor-autonomous-mode
 title: Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 area: monitor
-version: 9
+version: 10
 revision: 1
 status: current
 depends_on: []
@@ -424,6 +424,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-164: An unattended saved Session marked as an independent review must enter the existing locked physical-spawn machine fence during automatic restore. A fresh observed Auto limit holds the restore when the live process count is full or cannot be established. The hold starts no child and keeps the exact saved review Session, conversation and existing stopped window eligible for a later automatic restore without changing the implementation binding. After capacity becomes available, a new restore request for the same source may proceed. Manual restart, answered handoff, pre-claim scheduling and release/main/other-host criteria are outside this slice.（元は ID なし、転記時に付番。原典「T-188c — Automatic independent review restore admission」）
 - FR-165: #8640 による FR-015・FR-020・FR-024・FR-161 の補足。独立レビューは受け入れ条件の外でも失敗経路を探し、根拠を伴う指摘を文字列の配列 findings に返す。指摘なしは空配列とし、旧 v1 の欄省略も空配列として読む。指摘が残る判定は overall や外部検証の扱いによらず通さない。条件ごとの失敗と指摘一覧を対象 SHA に束縛して保存・表示する。
 - FR-166: #8640 の指摘だけが残り必須チェックが成功した場合、監視側は本人性と生存を確認した実装席に指摘を未信頼の資料として返す。修正後の新しい HEAD を別セッションで再レビューする。通常の条件不合格・CI 失敗・実装席不在では自動で実装を再起動しない。モデル数・ベンダー数は追加条件としない。Deliver の自動修正は同じ PR の間、再起動・HEAD 更新をまたいで deliver_fix_loop_cap 回まで（既定 5、0 なら自動修正なし）。さらに修正が必要なら PM 判断待ちとし、再レビューの起動失敗とは別に数える。
+- FR-167: #7697 による FR-012 の補足。独立レビューの起動時に渡す基準は、起動時に保存した受け入れ基準 snapshot の ID と文面とし、判定に使う基準と一致させる。外部検証の条件は必須の基準に含めない。レビューを起動する scan が対象 Issue の行を持たない場合は、その Issue を 1 件だけ読み直して種別と本文を得る。読み直せない間はレビューを起動せず、次の scan で再試行する。snapshot が無い記録では、読めた本文の基準を snapshot として保存してから渡す。SPEC の PR の範囲は slice-pr-review-scope に従う。
 
 ### 2026-12-10 のオーナー裁定（自律モードの既定値）
 
@@ -652,6 +653,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - AC-171: Acceptance — 通常の実装・Fix の確定済みキュー配信では、機械の Auto 上限が観測済みの場合、子プロセス起動の直前に既存の共有ロックの下で現在の生存数を照合する。別プロジェクトの稼働と同じ Issue の別レビューをそれぞれ数える。上限では起動処理に入らず、exact claim を既存経路で解放し、試行を増やさず再キューする。別の子が終了したら空き枠を再利用する。同じペインで続く Fix は追加のプロセスを作らない。（元は ID なし、転記時に付番。原典「T-188a — 実装・Fix の起動境界で確定済み Auto 上限を再確認」）
 - AC-172: Acceptance — A fresh autonomous independent review uses the final Auto machine admission fence and exact live-process count. If another live process occupies the last slot, close the exact unspawned candidate and keep the original Issue, PR, reviewed SHA, and evidence authorization queued without a failed attempt or a change to the implementation binding. A later attempt may start when the measured capacity allows it. Apply the existing refusal for a stale dispatch. Review restore, answered handoff and pre-claim scheduling are separate FR-029 slices.（元は ID なし、転記時に付番。原典「T-188b — Fresh independent review admission」）
 - AC-173: #8640。条件をすべて満たしても指摘があれば通過しない。上限 1 の場合、最初の指摘を実装席に一度返し、再起動後に修正 SHA で指摘が再発しても二度目の修正を出さず PM 判断を求める。修正 SHA で指摘が解消したときは通常のゲート判定に戻る。
+- AC-174: #7697。受け入れ基準を持つ一般 Issue の行が scan に無い場合も、レビュー窓は本文の基準の ID と文面を受け取り、基準「(none)」では起動しない。Issue を読み直せない scan ではレビューを起動せず、記録の段階を変えない。
 
 ## 非機能要件
 
@@ -692,3 +694,4 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - v7 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定「自律モードの既定は ON」を FR-Z395-1 として追加した。転記元の既定 OFF（opt-in）と読める記述との差分を、この行に注記した。 既存の文面は変えていない。（develop に先に着地した v6 r1 と番号が重なったので、v7 r1 へ送った。v6 r1 が FR-001・AC-001・AC-023・AC-029 に付けた「置き換え」の後継の要件が、この FR-Z395-1 である）
 - v8 r1（2026-12-15、#8630）裁定65・68・70 により、記録のない Issue PR には対象外の成功を送らず、FR-003 の無人着手許可をホストの起動キューへ移し、FR-018 のマージ制御を各リポジトリの CI に委ねた。
 - v9 r1（2026-12-19、#4777） #7775 / PR #7818 に合わせて FR-097 (2) と AC-103 の個別停止を廃止し、プロジェクト単位のドレイン停止に統一した（agent-windows-tabs-split AC-105）。
+- v10 r1（2026-12-23、#7697）意味変更。独立レビューの起動時に渡す基準の出所と、scan に Issue の行が無い場合の扱いを FR-167・AC-174 に追加した。

@@ -15147,6 +15147,7 @@ exit 0
             pr_number: 420,
             reviewed_sha: "reviewed-sha".to_string(),
             required_criteria: vec!["AS-PM-SUBSCRIBE-OBSERVER-001".to_string()],
+            criterion_texts: Vec::new(),
             diff: "review diff".to_string(),
             merged_evidence: None,
             linked_issue_kind: crate::LinkedIssueKind::Issue,

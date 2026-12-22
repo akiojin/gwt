@@ -103,24 +103,6 @@ impl AcceptanceCriteria {
             && external
     }
 
-    /// Issue #7954: ids whose every criterion text carries an external
-    /// verification tag. Those are confirmed after merge, so a pre-merge
-    /// independent review cannot prove them.
-    pub fn external_verification_ids(&self) -> Vec<String> {
-        external_verification_ids(&self.ids, &self.criterion_texts)
-    }
-
-    /// Issue #7954 AC-1: the ids an independent review must cover — every id
-    /// except the externally verified ones.
-    pub fn review_required_ids(&self) -> Vec<String> {
-        let external = self.external_verification_ids();
-        self.ids
-            .iter()
-            .filter(|id| !external.contains(id))
-            .cloned()
-            .collect()
-    }
-
     /// Actionable rejection reason naming the missing element (Issue #3930
     /// AC-2), or `None` when the criteria are machine-checkable.
     pub fn rejection_reason(&self) -> Option<String> {
@@ -179,6 +161,17 @@ impl AcceptanceSnapshot {
             .as_ref()
             .map(|texts| external_verification_ids(&self.ids, texts))
             .unwrap_or_default()
+    }
+
+    /// Issue #7954 AC-1: the ids an independent review must cover — every id
+    /// except the externally verified ones.
+    pub fn review_required_ids(&self) -> Vec<String> {
+        let external = self.external_verification_ids();
+        self.ids
+            .iter()
+            .filter(|id| !external.contains(id))
+            .cloned()
+            .collect()
     }
 
     /// Fail-closed equality: the current criteria match the snapshot iff they
@@ -779,7 +772,7 @@ mod tests {
         let c = classify_acceptance_criteria(
             "## Acceptance Criteria\n- [ ] AC-1: implement\n- [ ] AC-2: PM checks main [main-verification]\n- [ ] AC-3: Windows (host-verification)\n- [ ] AC-4: release [release-verification]\n- [ ] AC-5: observe (measurement)\n",
         );
-        assert_eq!(c.review_required_ids(), ["AC-1", "AC-5"]);
+        assert_eq!(c.snapshot().review_required_ids(), ["AC-1", "AC-5"]);
         assert_eq!(
             c.snapshot().external_verification_ids(),
             ["AC-2", "AC-3", "AC-4"]

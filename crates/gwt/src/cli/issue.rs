@@ -6653,6 +6653,7 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
             .as_ref()
             .map(|snapshot| snapshot.ids.clone())
             .unwrap_or_default(),
+        criterion_texts: Vec::new(),
         diff,
         merged_evidence: None,
         linked_issue_kind: if gwt_github::body::is_spec_body(&issue.body) {
