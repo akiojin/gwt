@@ -2,7 +2,7 @@
 id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
-version: 13
+version: 14
 revision: 1
 status: current
 depends_on:
@@ -11,6 +11,8 @@ depends_on:
   - issue-window-primary-surface
 issues:
   - 4777
+  - 8530
+  - 8533
 supersedes_issues:
   - 4777
 ---
@@ -304,7 +306,7 @@ supersedes_issues:
 - **AC-101**: Success criteria: use the existing owner_rejects_stale_fresh_selected_member_tuning and issue_7016_owner_admission_revalidates_same_decision_prefs_churn tests for RED/GREEN matching admission from the actual wizard with legacy true plus explicit speed. Preserve their stale-speed rejection. Existing T20a headed dark/light retains saved legacy true and explicitly shares Fast; positively assert effective legacy false and speed options in persisted launch_args and actual argv. Preserve identity, model/reasoning, project permissions/routing, launch counts, restart, force requeue, Works, cleanup and zero console/page errors. The complete canonical matrix derived from the current acceptance criteria, including all required native and headed scenarios, is mandatory at both the source head and final pushed head for finite delivery (PM ruling f1b46c2f, 2026-11-14).（元は ID なし、転記時に付番。原典「Codex explicit speed and owner admission interoperability (2026-11-12 amendment)」の「Success criteria:」の段落）
 - **AC-102**: User scenario: return from Works to the same owned native PM, preserve the genuine history and current physical-screen composer on the fitted grid, and prove a fresh settled baseline through a complete own native content paint or a newly applied authoritative own snapshot with safe subsequent output.（元は ID なし、転記時に付番。原典「Native renderer reentry paint completion (2026-11-12 amendment)」の「User scenario:」の段落）
 - **AC-103**: Success criteria: the saved real full07 dark/light snapshot-repaired reentry and real native full/partial paint pass the candidate contract. Old/missing/unapplied/uncorrelated snapshots, missing receipt ranges, changed runtime/connection, history-only composer, trailing incomplete updates and newer destructive output without later content paint or snapshot repair fail. Preserve the original native paint rejections for cross-completed-frame mixing and composer-before-last-erase. Correlated same-runtime application proves freshness; physical current rows prove composer placement; existing native rollout equality and exact64 ordered history checks prove genuine content; own sent/current dimensions prove the fitted frontend grid. The existing actual-native headed command must pass all12 tests in dark/light under checkout/freshHOME/Node22 with unchanged provider/model,400px, console/page errors0 and exact cleanup. These offline checks supplement actual existing E2E RED/GREEN, never replace it. Keep all of these acceptance behaviors in the current AC-derived canonical matrix; the historical 81/16 command count is superseded by PM ruling f1b46c2f (2026-11-14). Repetitions explicitly required by an acceptance criterion remain mandatory.（元は ID なし、転記時に付番。原典「Native renderer reentry paint completion (2026-11-12 amendment)」の「Success criteria:」の段落）
-- **AC-104**: PM 帰属修復では現在のプロジェクトの誤登録だけを解除し、元の Session と他のプロジェクトの登録を保持する。所属を確認できる候補を明示選択して登録するか、新規会話を開始できる。登録済みの正常な PM は上書きできない。入力待ちの場合は理由を表示し、停止期限を過ぎた場合は保持中の作業と強制停止の確認操作を表示する（裁定52）。
+- **AC-104**: PM の登録と保存 Session の帰属が矛盾した場合は、合わなかった項目と期待値を示す。Restart は他プロジェクトの窓を閉じず、未確認の登録を解除せず、拒否理由と次の操作を要求元の Agents に返す。PM 帰属修復では現在のプロジェクトの誤登録だけを解除し、元の Session と他のプロジェクトの登録を保持する。所属を確認できる候補を明示選択して登録するか、新規会話を開始できる。登録済みの正常な PM は上書きできない。入力待ちの場合は理由を表示し、停止期限を過ぎた場合は保持中の作業と強制停止の確認操作を表示する（裁定52）。
 - **AC-105**: #7775 の受け入れ基準に従い、メンバー単位で選定を永続的に無効にする設定を持たない。実行中・エラー・レート制限などで一時的に選定対象から外れたメンバーは、原因が解消すると操作なしで選定対象に戻る。プロジェクトの停止時は新規割り当てを止め、稼働中の作業が終わってから停止する（#7728 / PR #7856）。
 
 ## 非機能要件
@@ -326,6 +328,8 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 その後の改訂の流れ（原典の記録）: 2026-10-22 に旧キャンバス chrome の完全撤去とキャンバス状態・コードの撤去で再オープン。2026-10-24 に Agents 面のリスト形式化（AC-002／AC-010／AC-003 の改訂）と、名簿と Works 面の分離で再オープン。2026-10-25 に承認モックとの一致（AC-035）と PM の名前・役割の 3 面一致（AC-036）。2026-10-26 に user rail の改訂（AC-037〜AC-039）、登録エージェントの利用ツール固定（AC-040〜AC-043）、Issues の Project Settings からの独立（T-24、AC-044〜AC-049）。2026-10-27 に登録の具体化（T-25、AC-050〜AC-061）。2026-10-30 に Project settings の重複 Max active 操作の廃止（T-26、AC-062〜AC-065）と Agents の gwt 全体共通名簿化（T-27、AC-066〜AC-072、追補 AC-073〜AC-077）。2026-11-01 に T4 Works reactivation continuity の bounded addendum。2026-11-02 に PA（予定保存と起動受付の静的適合性、AC-078〜AC-082）。2026-11-03 に無効メンバーの一覧保持（AC-083〜AC-085）と添付 Queued 修復（AC-086〜AC-088）。2026-11-07 に #6749（FR-6749）が PA の明示予約制約を改訂。2026-11-09 にメンバー設定編集と担当割り当て規則のユーザー追補。2026-11-10 に休止メンバーの可視化と指名復帰（AC-83a〜AC-83c）、Works の全行と Agents の対応、名前共有・担当非排他の改訂（AC-068 改訂）。2026-11-12 に Codex explicit speed の相互運用（FR-SI1／FR-SI2）と native renderer reentry（FR-NRP1／FR-NRP2）の amendment。配送証跡と受入記録は原典 artifact の各節が保持し、本仕様の Issue は open のまま改訂が続いている。
 
 ## 変更履歴
+
+- v14 r1（2026-12-22、#8530、#8533）AC-104 に PM の帰属不一致時の診断と再起動拒否の表示を追加。
 
 - v1 r1（2026-12-04）：初版。Issue #4777 から転記（#8148 第12弾）。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B18 として、項目129・169 と項目140の是正単位 (a) を統合し、FR-004〜FR-006・AC-089・AC-090 を追記した。対応表は specs/MIGRATION.md を参照。
