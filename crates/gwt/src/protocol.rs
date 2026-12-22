@@ -6368,7 +6368,7 @@ mod tests {
                 PmConversationMessage {
                     id: "a1".to_owned(),
                     role: PmConversationRole::Assistant,
-                    text: "# Plan\n\n- one\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```sh\ncargo test\n```\n\n<script>alert(1)</script>".to_owned(),
+                    text: "# Plan\n\n- **one** `code`\n\n1. ordered\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```sh\ncargo test\n```\n\n<script>alert(1)</script>".to_owned(),
                     timestamp: None,
                     source_key: None,
                 },
@@ -6387,10 +6387,32 @@ mod tests {
         assert!(messages[0].get("text_html").is_none());
         assert_eq!(messages[1]["text"], snapshot.messages[1].text);
         assert!(messages[1].get("source_key").is_none());
-        // SPEC #5016 AC-019: the host sends the durable text only, never
+        // SPEC #5016 AC-019: the host sends durable text and typed nodes, never
         // render-only HTML assembled for a view.
         assert!(messages[1].get("text_html").is_none());
         assert_eq!(value["snapshot"], serde_json::to_value(&snapshot).unwrap());
+        let page = crate::pm_conversation::HomeConversationPage {
+            latest: snapshot.clone(),
+            older_messages: snapshot.messages.clone(),
+            has_older: false,
+        };
+        let home = serde_json::to_value(page).unwrap();
+        for rows in [
+            &value["snapshot"]["messages"],
+            &home["messages"],
+            &home["older_messages"],
+        ] {
+            assert!(rows[0].get("text_tree").is_none());
+            let tree = &rows[1]["text_tree"];
+            assert_eq!(tree[0]["type"], "heading");
+            let list = &tree[1]["items"][0]["children"][0]["children"];
+            assert_eq!(list[0]["type"], "strong");
+            assert_eq!(list[2]["type"], "code");
+            assert_eq!(tree[2]["ordered"], true);
+            assert_eq!(tree[3]["type"], "table");
+            assert_eq!(tree[4]["type"], "code_block");
+            assert_eq!(tree[5]["children"][0]["type"], "text");
+        }
         assert_eq!(value["snapshot"]["availability"], "ready");
     }
 

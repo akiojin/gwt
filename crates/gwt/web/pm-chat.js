@@ -228,8 +228,9 @@ export function createPmWindowModel() {
           messages: (snapshot.messages || []).map(message => ({ id: message.id, role: message.role,
             sourceKey: message.role === 'user' && typeof message.source_key === 'string' ? message.source_key : null,
             content: message.role === 'assistant'
-              // SPEC #5016 AC-019: only durable text is kept; host HTML is not.
-              ? { type: 'markdown', body: message.text || '' }
+              ? message.text_tree?.length
+                ? { type: 'markdown_tree', nodes: message.text_tree, body: message.text || '' }
+                : { type: 'markdown', body: message.text || '' }
               : { type: 'text', body: message.text || '' } })) };
         if (JSON.stringify(conversation) === JSON.stringify(previous.conversation)) return state;
         next = { ...next, conversation };

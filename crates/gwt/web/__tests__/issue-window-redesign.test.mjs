@@ -349,6 +349,20 @@ test("AC-25: issueAcceptanceProgress counts only `- [ ] AC-N:` lines", async () 
   assert.deepEqual(issueAcceptanceProgress(null), { items: [], done: 0, total: 0 });
 });
 
+test("#8354 AC summaries reuse matching task paragraphs without changing the full body", async () => {
+  const { issueAcceptanceProgress } = await importSurfaceModule();
+  const task = (label, text) => ({ checked: false, children: [{ type: "paragraph", children: [
+    { type: "text", text: label }, { type: "code", text },
+  ] }] });
+  const parent = task("AC-1: ", "one");
+  parent.children.push({ type: "list", items: [task("AC-2: ", "two")] });
+  const nodes = [{ type: "list", items: [task("Other: ", "ignored"), parent] }];
+  const progress = issueAcceptanceProgress("- [ ] AC-1: `one`\n  - [ ] AC-2: `two`\n- [x] AC-3: fallback", nodes);
+  assert.deepEqual(progress.items.map(row => row.nodes?.[0].children.at(-1).text), ["one", "two", undefined]);
+  assert.equal(parent.children[0].children[0].text, "AC-1: ");
+  assert.equal(progress.items[2].text, "fallback");
+});
+
 test("AC-25: issueDetailActionModel gives each state its FR-023 action set", async () => {
   const { issueDetailActionModel } = await importSurfaceModule();
 

@@ -253,6 +253,7 @@ function homeConversationView(state, route) {
       if (message.role === "user") sentAt = sentByNativeId.get(id)?.at;
       const receipt = sentByNativeId.get(id);
       const topic = { id, kind: message.role === "assistant" ? "pm-message" : "message",
+        textTree: message.role === "assistant" ? message.text_tree : undefined,
         project: project.title, lines: [receipt?.text ?? message.text], attachments: receipt?.attachments };
       // Keep a submitted turn at its delivery position when native history
       // replaces the optimistic user message and the reply starts.
