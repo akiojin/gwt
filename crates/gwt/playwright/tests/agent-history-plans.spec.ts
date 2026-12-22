@@ -65,9 +65,9 @@ test.describe("Agent history and planned assignments", () => {
     await expect(plans.locator("strong")).toHaveText(["Himeno → #5561"]);
   });
 
-  test("AC-3: the header's Agents opens the ledger without history or planned assignments", async ({ page }) => {
+  test("AC-3: the header opens the ledger without history or planned assignments", async ({ page }) => {
     await header(page).click();
-    await expect(surface(page).locator("h2")).toHaveText("Agents");
+    await expect(surface(page).locator("h2")).toHaveText("Agent roster");
     await expect(header(page)).toHaveAttribute("aria-current", "page");
     await expect(rail(page)).toHaveAttribute("aria-pressed", "false");
     await expect(surface(page).getByRole("list", { name: "Team members" }).locator(".roster-row")).toHaveCount(3);

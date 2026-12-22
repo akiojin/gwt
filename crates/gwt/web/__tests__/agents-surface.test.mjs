@@ -1350,7 +1350,7 @@ test("AC-3: the ledger shows no history, current work or planned assignments", a
   f.surface.element.querySelector('[data-tab="past"]').click();
   f.surface.setView("ledger");
   assert.equal(f.surface.element.dataset.view, "ledger");
-  assert.equal(f.surface.element.querySelector("h2").textContent, "Agents");
+  assert.equal(f.surface.element.querySelector("h2").textContent, "Agent roster");
   for (const [name, node] of Object.entries(historyAndPlans(f.surface))) {
     assert.ok(node, `${name} exists`);
     assert.equal(node.hidden, true, `${name} is hidden in the ledger`);

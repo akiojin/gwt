@@ -31,9 +31,9 @@ const RAIL_SURFACES: [string, RegExp][] = [
   ['[data-cmd="open-profile"]', /Environment variables/i],
 ];
 
-// The shared header (Issue #7740) on every page; its first entry is the PM.
-const appNav = (page: Page) => page.getByRole('navigation', { name: 'App', exact: true });
-const pmEntry = (page: Page) => appNav(page).getByRole('button').first();
+// The PM and Agent roster are pinned outside the App navigation.
+const appHeader = (page: Page) => page.locator('.app-head');
+const pmEntry = (page: Page) => appHeader(page).locator('[data-destination="pm"]');
 
 test.describe('T-036 v3 regression (isolated checkout)', () => {
   test.skip(process.env.GWT_PLAYWRIGHT_TASK_EXPERIENCE !== '1', 'requires checkout binaries (target/debug/gwt, gwtd)');
@@ -192,7 +192,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       }));
 
       // Header destinations on the page at `/`.
-      await appNav(page).getByRole('button', { name: 'Projects', exact: true }).click();
+      await appHeader(page).getByRole('button', { name: 'Projects', exact: true }).click();
       await expect(page.getByRole('heading', { name: 'Projects', level: 1 })).toBeVisible();
       await expectWaiting(1);
 
@@ -219,9 +219,9 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       }
 
       // Header destinations on the project page.
-      const header = appNav(project);
-      await header.getByRole('button', { name: 'Agents', exact: true }).click();
-      await expect(project.getByRole('heading', { name: 'Agents', exact: true })).toBeVisible();
+      const header = appHeader(project);
+      await header.getByRole('button', { name: 'Agent roster', exact: true }).click();
+      await expect(project.getByRole('heading', { name: 'Agent roster', exact: true })).toBeVisible();
       const registeredMembers = project.getByRole('meter', { name: 'Registered members', exact: true });
       await expect(registeredMembers).toBeVisible();
       await compare(project, 'agent-ledger', 'agents', 'agents-ledger');
@@ -281,7 +281,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await expect(project.locator('.op-rail [data-surface="works"]')).toHaveCount(0);
 
       // The PM view (design decision 29) is retired: no PM chat window, no
-      // tab of it, and the PM shortcut in App tools opens the Agents ledger.
+      // tab of it, and the PM shortcut in App tools opens the Agent roster.
       await project.locator('#op-pm-entry').click();
       await expect(registeredMembers).toBeVisible();
       await expect(project.locator('.pm-chat')).toHaveCount(0);
