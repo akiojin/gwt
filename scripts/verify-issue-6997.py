@@ -192,6 +192,9 @@ def main():
         stop(runner)
         stop(anchor)
         stop(gui)
+        # The home stays under target/ as evidence; its link must not (#8687).
+        if (home / ".gwt/runtime").is_symlink():
+            (home / ".gwt/runtime").unlink()
         (home / "shutdown.json").write_text(json.dumps({
             "owned_gui_stopped": gui is None or gui.poll() is not None,
             "owned_anchor_stopped": anchor is None or anchor.poll() is not None,
