@@ -615,12 +615,28 @@ function* acceptanceTasks(nodes) {
 
 export function issueAcceptanceProgress(markdown, nodes = []) {
   const items = [];
+  // Keep the source-line count, but never lend a task's formatting to a
+  // fenced example with the same number and checkbox state (#8534).
+  const formatTargets = [];
+  let fence = null;
   for (const line of String(markdown || "").split(/\r?\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (marker) {
+      const [, run, info] = marker;
+      if (fence) {
+        if (run.startsWith(fence) && !info.trim()) fence = null;
+      } else if (run[0] === "~" || !info.includes("`")) {
+        fence = run;
+      }
+      continue;
+    }
     const match = ISSUE_ACCEPTANCE_LINE.exec(line);
     if (!match) continue;
-    items.push({ id: match[2], done: match[1] !== " ", text: match[3].trim() });
+    const item = { id: match[2], done: match[1] !== " ", text: match[3].trim() };
+    items.push(item);
+    if (!fence) formatTargets.push(item);
   }
-  if (items.length) {
+  if (formatTargets.length) {
     let cursor = 0;
     for (const task of acceptanceTasks(nodes)) {
       const paragraph = task.children[0];
@@ -629,10 +645,10 @@ export function issueAcceptanceProgress(markdown, nodes = []) {
       const match = /^(AC-\d+):\s*/.exec(first.text);
       if (!match) continue;
       let index = cursor;
-      while (index < items.length && (items[index].id !== match[1] || items[index].done !== task.checked)) index++;
-      if (index === items.length) continue;
+      while (index < formatTargets.length && (formatTargets[index].id !== match[1] || formatTargets[index].done !== task.checked)) index++;
+      if (index === formatTargets.length) continue;
       const children = [{ type: "text", text: first.text.slice(match[0].length) }, ...rest];
-      items[index].nodes = [{ type: "paragraph", children }];
+      formatTargets[index].nodes = [{ type: "paragraph", children }];
       cursor = index + 1;
     }
   }
