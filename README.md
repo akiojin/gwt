@@ -1195,7 +1195,7 @@ It contains **Launch control** (Autonomous, Monitoring), **Refill**
 (Auto-refill and its limit), and **Target** (Allowed labels), followed by candidate
 profiles. Issues and Settings have independent views and can appear side by side
 in Split view, preserving Issue search/selection and unfinished settings edits.
-Auto-apply updates is in **System**. Register members in **Agents**.
+Auto-apply updates is in **System**. Register members in **Agent roster**.
 Project settings does not edit member counts or machine capacity.
 Machine safety limits still govern new launches, and changing registration does
 not stop existing agents. Auto-refill is

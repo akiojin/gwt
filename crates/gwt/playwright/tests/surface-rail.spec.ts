@@ -290,7 +290,7 @@ test.describe("Surface rail", () => {
     expect(errors).toEqual([]);
   });
 
-  test("PM owns only its terminal and opens Agents settings across reload with nearby agents and Start Work", async ({ page }, testInfo) => {
+  test("PM owns only its terminal and opens the Agent roster across reload with nearby agents and Start Work", async ({ page }, testInfo) => {
     const errors: string[] = [];
     page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
     page.on("pageerror", error => errors.push(String(error)));
@@ -300,6 +300,7 @@ test.describe("Surface rail", () => {
     const main = page.getByRole("region", { name: "Main pane", exact: true });
     const openPm = async () => {
       await page.locator("#op-pm-entry").click();
+      await expect(main.locator(".agents-surface")).toHaveAttribute("data-view", "ledger");
       await page.getByRole("button", { name: "Open PM terminal" }).click();
     };
     const expectPm = async () => {
@@ -328,6 +329,14 @@ test.describe("Surface rail", () => {
       expect((await sentMessages(page)).filter(message => message.kind === "create_window" && message.surface_owner === "pm")).toEqual([]);
       await expectSurfaceOnly(page);
     };
+    await expect.soft(page.locator("#op-pm-entry")).toHaveAttribute("title", / · Open Agent roster(?:\.|$)/);
+    const back = main.locator('[data-action="pm-agents"]');
+    await expect.soft(back).toHaveAccessibleName("Back to Agent roster");
+    await expect.soft(back).toHaveAttribute("title", "Back to Agent roster");
+    await back.click();
+    await expect(main.locator(".agents-surface")).toHaveAttribute("data-view", "ledger");
+    await expectPmOperations();
+    await openPm();
     await page.locator("#op-pm-settings-button").click();
     await expectPmOperations();
     await operations.evaluate(node => { (window as any).__ownedPmOperations = node; });
