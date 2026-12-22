@@ -956,9 +956,13 @@ test.describe("Works and Agents approved baseline", () => {
       document.body.append(surface.element);
       const row = () => surface.element.querySelector(".roster-history li");
       const original = row();
-      rosterModel.update(() => ({ revision: 2, members: [{ ...member, history: [{ ...member.history[0], title: "Updated" }] }] }));
+      const heading = surface.element.querySelector(".roster-detail-heading h3");
+      const id = surface.element.querySelector(".roster-member-id");
+      const visible = heading.textContent === "One" && id.title === "one" && id.getBoundingClientRect().height > 0;
+      rosterModel.update(() => ({ revision: 2, members: [{ ...member, name: "Two", history: [{ ...member.history[0], title: "Updated" }] }] }));
       surface.sync();
-      const retained = original === row() && row().textContent.includes("Updated");
+      const retained = original === row() && row().textContent.includes("Updated")
+        && visible && heading.isConnected && heading.textContent === "Two";
       const notice = () => surface.element.querySelector(".roster-detail p.roster-description");
       const activity = (count: number | null) => {
         activityModel.update(() => ({ agents: [], count }));
@@ -974,7 +978,7 @@ test.describe("Works and Agents approved baseline", () => {
       const recovered = activity(0) === null;
       const restored = activity(null)?.textContent;
       surface.dispose();
-      const cleared = row() === null && notice() === null;
+      const cleared = row() === null && notice() === null && !heading.isConnected && !id.isConnected;
       surface.element.remove();
       return { retained, ordered, stable, recovered, restored, cleared };
     });

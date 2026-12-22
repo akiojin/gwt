@@ -304,6 +304,12 @@ export function AgentHistoryPlans({ store, projectAssignments = [], capacity, as
       <MemoHistoryPlans store={store} />
       {projectAssignments.map(({ host, memberId, ...props }) =>
         createPortal(<ProjectAssignments {...props} />, host, `assignments:${memberId}`))}
+      {assignment && createPortal(
+        <>
+          <h3>{assignment.member.name}</h3>
+          <p>Member since {assignment.date(assignment.member.created_at)} UTC</p>
+          <p className="roster-member-id" title={assignment.shortId.title}>Member ID: {assignment.shortId.text}</p>
+        </>, assignment.identityHost)}
       {assignment && createPortal(<MemberStats {...assignment} />, assignment.statsHost)}
       {assignment?.current && createPortal(<CurrentWork {...assignment} />, assignment.currentHost, assignment.detailKey)}
       {assignment?.current && createPortal(
