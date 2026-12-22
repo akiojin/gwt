@@ -17,7 +17,9 @@ impl GwtSessionId {
 
     pub(crate) fn required_from_env(event: &str) -> Result<Self, HookError> {
         let Some(session_id) = Self::from_env() else {
-            eprintln!("gwtd hook runtime-state: missing GWT_SESSION_ID event={event}");
+            crate::cli::hook::diagnostics::stderr_line(format_args!(
+                "gwtd hook runtime-state: missing GWT_SESSION_ID event={event}"
+            ));
             return Err(HookError::InvalidEvent(format!(
                 "missing GWT_SESSION_ID for managed hook event {event}"
             )));
