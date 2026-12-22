@@ -179,10 +179,54 @@ function TeamCapacity({ summaryHost, scaleHost, memberCount, available, recommen
   );
 }
 
-export function AgentHistoryPlans({ store, capacity, reviewHost, reviews, disabled, onOpenReview }) {
+const PAST_COLUMNS = ["Agent", "Kind", "Issues", "Period (UTC)", "Posts"];
+
+function PastContributors({ contributors, complete, date, number }) {
+  const stats = [
+    ["Contributors", contributors.length],
+    ["Implementation", contributors.filter(item => item.kind === "implementation").length],
+    ["Review", contributors.filter(item => item.kind === "review").length],
+    ["Posts", contributors.every(item => Number.isFinite(item.post_count))
+      ? contributors.reduce((total, item) => total + item.post_count, 0) : null],
+  ];
+  return (
+    <>
+      <div className="roster-past-kpis">
+        {stats.map(([label, value]) => (
+          <div key={label} className="roster-stat"><b>{number(complete === false ? null : value)}</b><span>{label}</span></div>
+        ))}
+      </div>
+      <p className="roster-description">Previous contributors recorded in sessions and Board. Periods are shown in UTC.</p>
+      <table>
+        <thead><tr>{PAST_COLUMNS.map(label => <th key={label}>{label}</th>)}</tr></thead>
+        <tbody>
+          {contributors.map((item, index) => {
+            const kind = { implementation: "Implementation", review: "Review" }[item.kind] || item.kind || "—";
+            const values = [
+              item.name || "—", kind,
+              item.issue_numbers?.length ? item.issue_numbers.map(n => `#${n}`).join(", ") : "—",
+              `${date(item.first_posted_at)} – ${date(item.last_posted_at)}`, number(item.post_count),
+            ];
+            return (
+              <tr key={item.session_id ?? index}>
+                {PAST_COLUMNS.map((label, i) => <td key={label} data-label={label}>{values[i]}</td>)}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <p className="roster-past-empty" hidden={contributors.length > 0}>
+        {complete === false ? "Previous contributor data is unavailable." : "No previous contributors are recorded."}
+      </p>
+    </>
+  );
+}
+
+export function AgentHistoryPlans({ store, capacity, past, reviewHost, reviews, disabled, onOpenReview }) {
   return (
     <>
       <MemoHistoryPlans store={store} />
+      {past && createPortal(<PastContributors {...past} />, past.host)}
       {capacity && <TeamCapacity {...capacity} />}
       {reviewHost && createPortal(reviews.map(({ target, glyph, implementers }) => (
         <ReviewRow key={JSON.stringify([target.hostId, target.projectKey, target.window_id, target.session_id, target.runtime_incarnation])}
