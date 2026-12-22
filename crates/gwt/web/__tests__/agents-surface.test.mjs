@@ -633,7 +633,13 @@ test("Agents batches shared updates, keeps stable member selection, and releases
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="m1"] .roster-current, .roster-detail .roster-open'), null);
   assert.match(f.surface.element.querySelector(".roster-detail").textContent, /Activity unavailable/);
   assert.match(f.surface.element.querySelector('.roster-row[data-member-id="m2"]').textContent, /Waiting for the next issue/);
+  const notice = () => f.surface.element.querySelector(".roster-detail p.roster-description");
+  const original = notice();
+  assert.equal(original.textContent, "Activity unavailable");
+  f.surface.sync();
+  const retained = notice() === original;
   f.surface.dispose(); assert.equal(host.childNodes.length, 0); assert.equal(f.frames.size, 0);
+  assert.deepEqual({ retained, remaining: !!notice() }, { retained: true, remaining: false });
 });
 
 

@@ -943,25 +943,42 @@ test.describe("Works and Agents approved baseline", () => {
     expect(result).toEqual({ added: true, removed: true, actions: ["s1", "other", "s1"], replaced: true, released: true, left: 0, pending: 0 });
   });
 
-  test("Assignment history retains updated sessions and clears them on disposal", async ({ page }) => {
+  test("Assignment history retains updated sessions and clears activity notices on disposal", async ({ page }) => {
     const result = await page.evaluate(async () => {
       const load = (path: string) => import(path);
       const { createAgentsSurface } = await load("/agents-surface.js");
       const { createUiStateStore } = await load("/ui-state-store.js");
-      const member = { member_id: "one", name: "One", history: [{ session_id: "past", title: "Earlier" }] };
+      const member = { member_id: "one", name: "One", assignment: { session_id: "s1" }, history: [{ session_id: "past", title: "Earlier" }] };
       const rosterModel = createUiStateStore({ revision: 1, members: [member] });
       const activityModel = createUiStateStore({ agents: [], count: 0 });
       const windowCatalogModel = createUiStateStore({ catalog: { appState: {} } });
       const surface = createAgentsSurface({ document, rosterModel, activityModel, windowCatalogModel });
+      document.body.append(surface.element);
       const row = () => surface.element.querySelector(".roster-history li");
       const original = row();
       rosterModel.update(() => ({ revision: 2, members: [{ ...member, history: [{ ...member.history[0], title: "Updated" }] }] }));
       surface.sync();
       const retained = original === row() && row().textContent.includes("Updated");
+      const notice = () => surface.element.querySelector(".roster-detail p.roster-description");
+      const activity = (count: number | null) => {
+        activityModel.update(() => ({ agents: [], count }));
+        surface.sync();
+        return notice();
+      };
+      const first = activity(null);
+      const ordered = first.getBoundingClientRect().height > 0 && first.textContent === "Activity unavailable"
+        && first.parentElement.previousElementSibling.matches(".roster-plans")
+        && first.parentElement.nextElementSibling.matches(".roster-history");
+      surface.sync();
+      const stable = first === notice();
+      const recovered = activity(0) === null;
+      const restored = activity(null)?.textContent;
       surface.dispose();
-      return { retained, cleared: row() === null };
+      const cleared = row() === null && notice() === null;
+      surface.element.remove();
+      return { retained, ordered, stable, recovered, restored, cleared };
     });
-    expect(result).toEqual({ retained: true, cleared: true });
+    expect(result).toEqual({ retained: true, ordered: true, stable: true, recovered: true, restored: "Activity unavailable", cleared: true });
   });
 
   test("Team metrics and Past retain cells and release contents and subscriptions on disposal", async ({ page }) => {
