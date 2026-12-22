@@ -349,6 +349,23 @@ test("AC-25: issueAcceptanceProgress counts only `- [ ] AC-N:` lines", async () 
   assert.deepEqual(issueAcceptanceProgress(null), { items: [], done: 0, total: 0 });
 });
 
+test("#8534 fenced AC examples cannot claim a real task's formatting", async () => {
+  const { issueAcceptanceProgress } = await importSurfaceModule();
+  const strong = { type: "strong", children: [{ type: "text", text: "actual" }] };
+  const task = { checked: false, children: [{ type: "paragraph", children: [
+    { type: "text", text: "AC-1: " }, strong,
+  ] }] };
+  const nodes = [{ type: "list", items: [task] }];
+  // A shorter run inside a longer fence must not close the example.
+  for (const [open, close] of [["```", "```"], ["~~~~md\n~~~", "~~~~"]]) {
+    const markdown = [open, "- [ ] AC-1: example", close, "", "- [ ] AC-1: **actual**"].join("\n");
+    const { items, total, done } = issueAcceptanceProgress(markdown, nodes);
+    assert.deepEqual([done, total], [0, 2]);
+    assert.deepEqual(items[0], { id: "AC-1", done: false, text: "example" });
+    assert.deepEqual(items[1].nodes[0].children.at(-1), strong);
+  }
+});
+
 test("#8354 AC summaries reuse matching task paragraphs without changing the full body", async () => {
   const { issueAcceptanceProgress } = await importSurfaceModule();
   const task = (label, text) => ({ checked: false, children: [{ type: "paragraph", children: [
