@@ -67,7 +67,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     <div class="roster-pm-identity" role="group" aria-label="Project Manager" hidden><button type="button" class="roster-pm-name"></button><span class="roster-pm-wait" hidden></span><span class="window-role-badge">PM</span><button type="button" class="wizard-button" data-action="pm-terminal">Open PM terminal</button></div>
     <p class="roster-error" role="status" hidden></p><section class="roster-team" id="roster-team" role="tabpanel" aria-labelledby="roster-tab-team"><section data-role="pm-project-operations" aria-label="Project Manager operations"></section><div class="roster-capacity"><div class="roster-capacity-summary"></div><div class="roster-capacity-scale"></div><label class="settings-field">Name for new member<input class="settings-input" type="text" aria-label="Name for new member" aria-describedby="roster-registration-error" autocomplete="off" required></label><button type="button" data-action="add">Register</button><p id="roster-registration-error" class="roster-error" role="status" hidden></p></div>
     <p class="roster-description">Named members are reused across issues. Sessions use the project's available execution environments in the agent's order, when set. Current work and terminals are in Works.</p><div class="roster-split"><div><div class="roster-list roster-fixed-pm" role="list" aria-label="Project Manager" hidden></div><div class="roster-list roster-workers" role="list" aria-label="Team members"></div><div class="roster-list roster-reviews" role="list" aria-label="Review windows" hidden></div><button type="button" class="roster-add" data-action="add"><span aria-hidden="true">＋</span> Register a member · Choose a name above</button></div><aside class="roster-detail" aria-label="Selected member"></aside></div><div class="react-island agent-history-plans-host" data-project-only></div></section>
-    <section class="roster-past" id="roster-past" role="tabpanel" aria-labelledby="roster-tab-past" data-project-only hidden><div class="roster-past-kpis"></div><p class="roster-description">Previous contributors recorded in sessions and Board. Periods are shown in UTC.</p><table><thead><tr><th>Agent</th><th>Kind</th><th>Issues</th><th>Period (UTC)</th><th>Posts</th></tr></thead><tbody></tbody></table><p class="roster-past-empty">No previous contributors are recorded.</p></section>`;
+    <section class="roster-past" id="roster-past" role="tabpanel" aria-labelledby="roster-tab-past" data-project-only hidden></section>`;
   const nameInput = element.querySelector('[aria-label="Name for new member"]');
   let nameTouched = false, registeredDraft = null;
   const registrationComposing = new Set();
@@ -135,6 +135,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   // A reserved review already has a member row and occupies only one slot.
   const liveReviews = () => (activityModel.read().agents || []).filter(assignment => !assignment.is_pm && assignment.review_dispatch
     && !rosterModel.read().members.some(member => member.assignment?.session_id && member.assignment.session_id === assignment.session_id));
+  const pastHost = element.querySelector(".roster-past");
   const summaryHost = element.querySelector(".roster-capacity-summary");
   const scaleHost = element.querySelector(".roster-capacity-scale");
   const reviewHost = element.querySelector(".roster-reviews");
@@ -669,23 +670,6 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       onRetry: () => tuningController?.retryTuning(role, member.member_id) });
     return field.head;
   }
-  function renderPast(contributors, complete) {
-    const kpis = element.querySelector(".roster-past-kpis"); kpis.replaceChildren();
-    for (const [label, value] of [["Contributors", contributors.length], ["Implementation", contributors.filter(item => item.kind === "implementation").length], ["Review", contributors.filter(item => item.kind === "review").length], ["Posts", contributors.every(item => finite(item.post_count)) ? contributors.reduce((total, item) => total + item.post_count, 0) : null]]) {
-      const stat = document.createElement("div"); stat.className = "roster-stat"; const b = document.createElement("b"), span = document.createElement("span"); b.textContent = number(complete === false ? null : value); span.textContent = label; stat.append(b, span); kpis.append(stat);
-    }
-    const body = element.querySelector(".roster-past tbody"); body.replaceChildren();
-    for (const contributor of contributors) {
-      const row = document.createElement("tr");
-      const kind = { implementation: "Implementation", review: "Review" }[contributor.kind] || contributor.kind || "—";
-      for (const [index, value] of [contributor.name || "—", kind, contributor.issue_numbers?.length ? contributor.issue_numbers.map(n => `#${n}`).join(", ") : "—", `${date(contributor.first_posted_at)} – ${date(contributor.last_posted_at)}`, number(contributor.post_count)].entries()) {
-        const td = document.createElement("td"); td.dataset.label = ["Agent", "Kind", "Issues", "Period (UTC)", "Posts"][index]; td.textContent = value; row.append(td);
-      }
-      body.append(row);
-    }
-    element.querySelector(".roster-past-empty").hidden = contributors.length > 0;
-    element.querySelector(".roster-past-empty").textContent = complete === false ? "Previous contributor data is unavailable." : "No previous contributors are recorded.";
-  }
   function setView(next) {
     if (next === view || !["ledger", "project"].includes(next)) return;
     view = next;
@@ -881,6 +865,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     // Commit before selectReview looks up the button and syncPreview clones it.
     historyPlans.update({
       store: historyPlansStore, reviewHost, onOpenReview: openReview,
+      past: { host: pastHost, contributors: roster.past_contributors || [], complete: roster.past_complete, date, number },
       capacity: {
         summaryHost, scaleHost, memberCount, available: roster.capacity, recommended: roster.recommended_capacity,
         registered: rosterReady(roster) ? memberCount : null,
@@ -911,7 +896,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       }
     }
     if (removalId !== null) renderRemoval();
-    renderDetail(selected); renderPast(roster.past_contributors || [], roster.past_complete);
+    renderDetail(selected);
     const ledger = view === "ledger";
     if (ledger) tab = "team";
     element.dataset.view = view;
@@ -921,7 +906,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     historyPlansStore.update(state => state.members === members && state.schedule === schedule && state.rosterRevision === roster.revision ? state
       : { members, pmMemberIds: members.filter(holdsPmRole).map(member => member.member_id), rosterRevision: roster.revision, schedule });
     for (const button of element.querySelectorAll("[data-tab]")) { const active = button.dataset.tab === tab; button.setAttribute("aria-selected", String(active)); button.tabIndex = active ? 0 : -1; }
-    element.querySelector(".roster-team").hidden = tab !== "team"; element.querySelector(".roster-past").hidden = tab !== "past";
+    element.querySelector(".roster-team").hidden = tab !== "team"; pastHost.hidden = tab !== "past";
     element.dataset.catalogVersion = String(catalog.version);
     syncRegistration();
     renderedRoster = roster; renderedActivity = activityPresentation(activity); renderedCatalog = catalog; renderedSchedule = schedule; renderedSwitch = switchState(); syncPreview();

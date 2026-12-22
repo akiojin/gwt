@@ -599,6 +599,23 @@ test("Agents add and rest actions target a member and Past shows measured contri
   assert.equal(f.surface.element.querySelectorAll(".roster-past .roster-stat").length, 4);
 });
 
+test("Past keeps a contributor row across updates and releases the panel contents on disposal", async () => {
+  const f = await fixture();
+  const panel = f.surface.element.querySelector(".roster-past");
+  const author = { ...f.rosterModel.read().past_contributors[0], session_id: "author" };
+  f.rosterModel.update(state => ({ ...state, past_contributors: [author] }));
+  f.flush();
+  const row = panel.querySelector("tbody tr");
+  f.rosterModel.update(state => ({ ...state, past_contributors: [
+    { ...author, session_id: "reviewer", kind: "review" }, { ...author, post_count: 5 },
+  ] }));
+  f.flush();
+  assert.ok(panel.querySelectorAll("tbody tr")[1] === row, "the same session retains its row");
+  assert.equal(row.lastElementChild.textContent, "5");
+  f.surface.dispose();
+  assert.equal(panel.childElementCount, 0);
+});
+
 test("Agents batches shared updates, keeps stable member selection, and releases read-only previews", async () => {
   const f = await fixture(); const host = f.document.createElement("aside"); f.document.querySelector("main").append(host);
   f.surface.selectMember("m2"); f.surface.setPreviewHost(host);
