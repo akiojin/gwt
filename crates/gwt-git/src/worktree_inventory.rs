@@ -249,18 +249,7 @@ fn watch(common: &Path, inventory: &Inventory, state: &mut State) {
         let root = common.to_path_buf();
         let dirty = inventory.dirty.clone();
         let watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-            let changed = match event {
-                Ok(event) => {
-                    !matches!(event.kind, EventKind::Access(_))
-                        && event.paths.iter().any(|path| {
-                            path.starts_with(root.join("worktrees"))
-                                || path == &root.join("HEAD")
-                                || path == &root.join("config")
-                        })
-                }
-                Err(_) => true,
-            };
-            if changed {
+            if invalidates_inventory(&event, &root) {
                 dirty.store(true, Ordering::Release);
             }
         });
@@ -276,6 +265,22 @@ fn watch(common: &Path, inventory: &Inventory, state: &mut State) {
         if let Some(watcher) = &mut state.watcher {
             state.watching_worktrees = watcher.watch(&worktrees, RecursiveMode::Recursive).is_ok();
         }
+    }
+}
+
+fn invalidates_inventory(event: &notify::Result<Event>, root: &Path) -> bool {
+    match event {
+        // The OS dropped events; the paths it names, if any, are not the changes.
+        Ok(event) if event.need_rescan() => true,
+        Ok(event) => {
+            !matches!(event.kind, EventKind::Access(_))
+                && event.paths.iter().any(|path| {
+                    path.starts_with(root.join("worktrees"))
+                        || path == &root.join("HEAD")
+                        || path == &root.join("config")
+                })
+        }
+        Err(_) => true,
     }
 }
 
@@ -327,6 +332,17 @@ mod tests {
         let moved = source_stamp(common.path(), &mut gitdirs).unwrap();
         assert!(target(&moved, "/work/moved-feature/.git"));
         assert!(!target(&moved, "/work/feature/.git"));
+    }
+
+    #[test]
+    fn dropped_os_events_invalidate_the_inventory() {
+        let root = Path::new("/repo/.git");
+        let unrelated = Event::new(EventKind::Other).add_path(root.join("objects"));
+        assert!(!invalidates_inventory(&Ok(unrelated.clone()), root));
+        for event in [Event::new(EventKind::Other), unrelated] {
+            let rescan = event.set_flag(notify::event::Flag::Rescan);
+            assert!(invalidates_inventory(&Ok(rescan), root));
+        }
     }
 
     #[test]

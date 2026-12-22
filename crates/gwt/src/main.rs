@@ -1260,14 +1260,13 @@ fn spawn_board_projection_watcher(
             return;
         };
 
+        let watch_targets = [projection_path];
         let mut debouncer = match notify_debouncer_mini::new_debouncer(
             Duration::from_millis(250),
             move |res: notify_debouncer_mini::DebounceEventResult| {
-                if let Ok(events) = res {
-                    let paths: Vec<PathBuf> = events.into_iter().map(|event| event.path).collect();
-                    if !paths.is_empty() {
-                        let _ = tx.send(BoardProjectionWatcherMessage::Changed(paths));
-                    }
+                let paths = debounced_change_paths(res, &watch_targets);
+                if !paths.is_empty() {
+                    let _ = tx.send(BoardProjectionWatcherMessage::Changed(paths));
                 }
             },
         ) {
@@ -1521,14 +1520,13 @@ fn spawn_workspace_projection_watcher(
                 );
             }
         }
+        let watch_targets = workspace_projection_watch_targets(&project_root);
         let mut debouncer = match notify_debouncer_mini::new_debouncer_opt::<_, notify::RecommendedWatcher>(
             workspace_projection_debounce_config(),
             move |res: notify_debouncer_mini::DebounceEventResult| {
-                if let Ok(events) = res {
-                    let paths: Vec<PathBuf> = events.into_iter().map(|event| event.path).collect();
-                    if !paths.is_empty() {
-                        let _ = tx.send(WorkspaceProjectionWatcherMessage::Changed(paths));
-                    }
+                let paths = debounced_change_paths(res, &watch_targets);
+                if !paths.is_empty() {
+                    let _ = tx.send(WorkspaceProjectionWatcherMessage::Changed(paths));
                 }
             },
         ) {
@@ -1590,6 +1588,33 @@ fn watch_workspace_projection_dirs(
         }
     }
     Ok(())
+}
+
+/// The paths a debounced notification asks the projection watchers to re-read.
+/// A rescan means the OS dropped events, so every target may have changed.
+fn debounced_change_paths(
+    result: notify_debouncer_mini::DebounceEventResult,
+    watch_targets: &[PathBuf],
+) -> Vec<PathBuf> {
+    use notify_debouncer_mini::DebouncedEventBatch;
+    match result {
+        Ok(DebouncedEventBatch::Events(events)) => {
+            events.into_iter().map(|event| event.path).collect()
+        }
+        // An unknown future batch kind gets the safe answer too.
+        Ok(_) => watch_targets.to_vec(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// One path per refresh in [`workspace_projection_watch_events`]. Any session
+/// file or the registry refreshes the roster, so the registry stands for both.
+fn workspace_projection_watch_targets(project_root: &Path) -> Vec<PathBuf> {
+    vec![
+        gwt_core::paths::gwt_workspace_projection_path_for_repo_path(project_root),
+        gwt::pm_current::status_path(project_root),
+        gwt::agent_registry::path(),
+    ]
 }
 
 fn workspace_projection_debounce_config() -> notify_debouncer_mini::Config {
@@ -4390,15 +4415,12 @@ mod tests {
             // The production watcher's 250ms configuration stays unchanged.
             super::workspace_projection_debounce_config().with_timeout(Duration::ZERO),
             move |result: notify_debouncer_mini::DebounceEventResult| {
-                let Ok(events) = result else {
+                if result.is_err() {
                     release_rx.recv().expect("release the queued burst");
                     return;
-                };
+                }
                 let _home = ScopedGwtHome::set(&watched_home);
-                let paths = events
-                    .into_iter()
-                    .map(|event| event.path)
-                    .collect::<Vec<_>>();
+                let paths = super::debounced_change_paths(result, &[]);
                 for event in super::workspace_projection_watch_events(&watched_root, &paths) {
                     tx.send(event).unwrap();
                 }
@@ -4441,6 +4463,67 @@ mod tests {
             }
             other => panic!("expected the final workspace snapshot, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn dropped_os_events_refresh_every_projection_target() {
+        struct DroppedEventsWatcher(Box<dyn notify::EventHandler>);
+        impl notify::Watcher for DroppedEventsWatcher {
+            fn new<F: notify::EventHandler>(
+                handler: F,
+                _config: notify::Config,
+            ) -> notify::Result<Self> {
+                Ok(Self(Box::new(handler)))
+            }
+            fn watch(&mut self, _path: &Path, _mode: notify::RecursiveMode) -> notify::Result<()> {
+                self.0
+                    .handle_event(Ok(notify::Event::new(notify::EventKind::Other)
+                        .set_flag(notify::event::Flag::Rescan)));
+                Ok(())
+            }
+            fn unwatch(&mut self, _path: &Path) -> notify::Result<()> {
+                Ok(())
+            }
+            fn kind() -> notify::WatcherKind {
+                notify::WatcherKind::NullWatcher
+            }
+        }
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        let projection =
+            gwt_core::workspace_projection::WorkspaceProjection::default_for_project(&root);
+        gwt_core::workspace_projection::save_workspace_projection(&root, &projection).unwrap();
+        let targets = super::workspace_projection_watch_targets(&root);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut debouncer = notify_debouncer_mini::new_debouncer_opt::<_, DroppedEventsWatcher>(
+            super::workspace_projection_debounce_config(),
+            move |result: notify_debouncer_mini::DebounceEventResult| {
+                tx.send(super::debounced_change_paths(result, &targets))
+                    .unwrap();
+            },
+        )
+        .unwrap();
+        debouncer
+            .watcher()
+            .watch(temp.path(), notify::RecursiveMode::NonRecursive)
+            .unwrap();
+        drop(debouncer);
+        // Shutdown is queued behind the rescan, so disconnect ends the drain.
+        let paths: Vec<_> = rx.into_iter().flatten().collect();
+        let events = super::workspace_projection_watch_events(&root, &paths);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    UserEvent::WorkspaceProjectionLoaded { .. },
+                    UserEvent::PmStatusFileChanged { .. },
+                    UserEvent::AgentRosterChanged { .. }
+                ]
+            ),
+            "a rescan must refresh every watched target, got {events:?}"
+        );
     }
 
     #[test]
