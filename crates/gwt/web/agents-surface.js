@@ -135,6 +135,8 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   statsHost.className = "roster-stats";
   const currentHost = document.createElement("section");
   currentHost.className = "roster-history roster-current-work";
+  const activityHost = document.createElement("div");
+  activityHost.className = "react-island";
   const assignmentHost = document.createElement("section");
   assignmentHost.className = "roster-history";
   const actionsHost = document.createElement("div");
@@ -355,22 +357,21 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     }
     section.append(list); syncSwitchControls(section, member, current); return section;
   }
-  function renderDetail(member, current) {
+  function renderDetail(member, current, activityUnavailable) {
     const panel = element.querySelector(".roster-detail"), plans = member ? renderPlans(member) : null;
     const head = member ? memberNameField(member) : null;
     // Retain mounted hosts so presentation updates preserve native focus.
     const retained = new Set([head, statsHost, plans, assignmentHost]);
+    if (activityUnavailable) retained.add(activityHost);
     if (current) { retained.add(currentHost); retained.add(actionsHost); }
     for (const child of [...panel.childNodes]) if (!retained.has(child)) child.remove();
     if (!member) { panel.textContent = "No registered members. Add a member to begin."; return; }
     if (assignmentHost.parentElement !== panel) panel.append(assignmentHost);
-    if (plans.parentElement !== panel) panel.insertBefore(plans, assignmentHost);
+    if (activityUnavailable && activityHost.parentElement !== panel) panel.insertBefore(activityHost, assignmentHost);
+    if (plans.parentElement !== panel) panel.insertBefore(plans, activityUnavailable ? activityHost : assignmentHost);
     if (head.parentElement !== panel) panel.prepend(head);
     if (current && currentHost.parentElement !== panel) panel.insertBefore(currentHost, plans);
     if (statsHost.parentElement !== panel) panel.insertBefore(statsHost, current ? currentHost : plans);
-    if (member.assignment?.session_id && activityModel.read().count === null) {
-      const unavailable = document.createElement("p"); unavailable.className = "roster-description"; unavailable.textContent = "Activity unavailable"; panel.insertBefore(unavailable, assignmentHost);
-    }
     if (current && actionsHost.parentElement !== panel) panel.append(actionsHost);
   }
   function syncEnvironmentPriority(panel, memberId) {
@@ -810,6 +811,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     }
     const selected = members.find(member => member.member_id === selectedId);
     const current = liveWork(selected), target = workTarget(current);
+    const activityUnavailable = !!selected?.assignment?.session_id && activity.count === null;
     const detailKey = selected ? JSON.stringify([selected.member_id, target]) : null;
     const reviews = liveReviews();
     reviewHost.hidden = reviews.length === 0;
@@ -833,6 +835,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     historyPlans.update({
       store: historyPlansStore, projectAssignments, reviewHost, onOpenReview: openReview,
       assignment: selected && {
+        activityHost, activityUnavailable,
         host: assignmentHost, statsHost, number, member: selected, current, date, recordedConfig, recordedRole,
         currentHost, actionsHost, detailKey, title: current && workTitle(current), onOpen: () => openCurrent(selected.member_id, target),
       },
@@ -852,7 +855,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       })),
     });
     if (removalId !== null) renderRemoval();
-    renderDetail(selected, current);
+    renderDetail(selected, current, activityUnavailable);
     const ledger = view === "ledger";
     if (ledger) tab = "team";
     element.dataset.view = view;
@@ -893,5 +896,5 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   if (executionEnvironmentsModel) unsubscribers.push(executionEnvironmentsModel.subscribeFrame(state => state, sync));
   if (scheduleModel) unsubscribers.push(scheduleModel.subscribeFrame(state => state, value => { if (value !== renderedSchedule) { scheduleNotice = ""; sync(); } }));
   if (switchModel) unsubscribers.push(switchModel.subscribeFrame(state => state, value => { if (value !== renderedSwitch) sync(); }));
-  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; toolNavigation?.unmount(); historyPlans.unmount(); statsHost.remove(); currentHost.remove(); assignmentHost.remove(); actionsHost.remove(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
+  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; toolNavigation?.unmount(); historyPlans.unmount(); statsHost.remove(); currentHost.remove(); activityHost.remove(); assignmentHost.remove(); actionsHost.remove(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
 }
