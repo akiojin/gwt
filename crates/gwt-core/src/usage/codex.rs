@@ -418,19 +418,20 @@ pub fn recent_rollouts(home: &Path, limit: usize) -> Vec<PathBuf> {
 }
 
 fn visit_rollouts(dir: &Path, f: &mut impl FnMut(PathBuf, std::time::SystemTime)) {
-    visit_rollouts_below(dir, &mut Vec::new(), f);
+    visit_rollouts_below(dir, &|dir| fs::canonicalize(dir), &mut Vec::new(), f);
 }
 
 /// `ancestors` holds the link-resolved directories currently being walked, so a
 /// link back to one of them is not followed. Links elsewhere still are.
 fn visit_rollouts_below(
     dir: &Path,
+    resolve: &impl Fn(&Path) -> std::io::Result<PathBuf>,
     ancestors: &mut Vec<PathBuf>,
     f: &mut impl FnMut(PathBuf, std::time::SystemTime),
 ) {
-    let Ok(resolved) = fs::canonicalize(dir) else {
-        return;
-    };
+    // A readable directory may not be resolvable (e.g. some Windows volumes);
+    // it is still walked, compared by the path as given.
+    let resolved = resolve(dir).unwrap_or_else(|_| dir.to_path_buf());
     if ancestors.contains(&resolved) {
         return;
     }
@@ -441,7 +442,7 @@ fn visit_rollouts_below(
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            visit_rollouts_below(&path, ancestors, f);
+            visit_rollouts_below(&path, resolve, ancestors, f);
         } else if path
             .file_name()
             .and_then(|n| n.to_str())
@@ -1170,6 +1171,23 @@ mod tests {
                 sessions.join("two/rollout-shared.jsonl"),
             ]
         );
+    }
+
+    #[test]
+    fn rollout_walk_keeps_directories_that_cannot_be_resolved() {
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join("sessions/2026/12");
+        fs::create_dir_all(&day).unwrap();
+        fs::write(day.join("rollout-day.jsonl"), "").unwrap();
+
+        let mut found = Vec::new();
+        visit_rollouts_below(
+            &home.path().join("sessions"),
+            &|_| Err(std::io::ErrorKind::Unsupported.into()),
+            &mut Vec::new(),
+            &mut |path, _| found.push(path),
+        );
+        assert_eq!(found, [day.join("rollout-day.jsonl")]);
     }
 
     #[test]
