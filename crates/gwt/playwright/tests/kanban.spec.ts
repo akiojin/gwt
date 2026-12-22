@@ -1363,6 +1363,12 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(gauge).toHaveAttribute("aria-valuenow", "1");
     await expect(gauge).toHaveAttribute("aria-valuemax", "2");
     await expect(pane.locator(".issue-detail-ac-count")).toHaveText("1 / 2");
+    const checklist = pane.locator(".issue-detail-ac-list").first();
+    expect(await checklist.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await expect(checklist.locator("strong")).toHaveText("shipped");
+    await expect(checklist.locator("code")).toHaveText("WINDOWS_PROCESS_TREE_FIXTURE_BUDGET".repeat(4));
+    await expect(checklist).not.toContainText("**");
+    await checklist.screenshot({ path: test.info().outputPath("ac-markdown.png") });
     const order = await pane.evaluate((node) =>
       [
         ".issue-detail-id",
@@ -3220,8 +3226,16 @@ async function installIssueBridgeBackend(
                     // SPEC #3885 T-035: the queued row carries an AC checklist
                     // so the detail pane's progress gauge has something to count.
                     body: message.number === 3273
-                      ? ["Issue Bridge detail body", "", "- [x] AC-1: shipped", "- [ ] AC-2: pending"].join("\n")
+                      ? ["Issue Bridge detail body", "", "- [x] AC-1: **shipped**", "- [ ] AC-2: `" + "WINDOWS_PROCESS_TREE_FIXTURE_BUDGET".repeat(4) + "`"].join("\n")
                       : "Issue Bridge detail body",
+                    body_tree: message.number === 3273 ? [{ type: "list", ordered: false, items: [
+                      { checked: true, children: [{ type: "paragraph", children: [
+                        { type: "text", text: "AC-1: " }, { type: "strong", children: [{ type: "text", text: "shipped" }] },
+                      ] }] },
+                      { checked: false, children: [{ type: "paragraph", children: [
+                        { type: "text", text: "AC-2: " }, { type: "code", text: "WINDOWS_PROCESS_TREE_FIXTURE_BUDGET".repeat(4) },
+                      ] }] },
+                    ] }] : [],
                     body_html: "<p>Issue Bridge detail body</p>",
                   },
                   {

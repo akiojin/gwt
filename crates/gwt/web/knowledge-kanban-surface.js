@@ -601,12 +601,40 @@ export function issueRowStateModel({
 // readiness gate reads — so the gauge never disagrees with "Missing AC".
 const ISSUE_ACCEPTANCE_LINE = /^\s*[-*]\s+\[([ xX])\]\s+(AC-\d+):\s*(.*)$/;
 
-export function issueAcceptanceProgress(markdown) {
+// Source lines own the gauge. Only borrow formatting from matching task
+// paragraphs, including nested lists, without mutating the full Issue body.
+function* acceptanceTasks(nodes) {
+  for (const block of nodes) {
+    if (block.type !== "list") continue;
+    for (const task of block.items) {
+      if (typeof task.checked === "boolean") yield task;
+      yield* acceptanceTasks(task.children);
+    }
+  }
+}
+
+export function issueAcceptanceProgress(markdown, nodes = []) {
   const items = [];
   for (const line of String(markdown || "").split(/\r?\n/)) {
     const match = ISSUE_ACCEPTANCE_LINE.exec(line);
     if (!match) continue;
     items.push({ id: match[2], done: match[1] !== " ", text: match[3].trim() });
+  }
+  if (items.length) {
+    let cursor = 0;
+    for (const task of acceptanceTasks(nodes)) {
+      const paragraph = task.children[0];
+      if (paragraph?.type !== "paragraph" || paragraph.children[0]?.type !== "text") continue;
+      const [first, ...rest] = paragraph.children;
+      const match = /^(AC-\d+):\s*/.exec(first.text);
+      if (!match) continue;
+      let index = cursor;
+      while (index < items.length && (items[index].id !== match[1] || items[index].done !== task.checked)) index++;
+      if (index === items.length) continue;
+      const children = [{ type: "text", text: first.text.slice(match[0].length) }, ...rest];
+      items[index].nodes = [{ type: "paragraph", children }];
+      cursor = index + 1;
+    }
   }
   return { items, done: items.filter((item) => item.done).length, total: items.length };
 }
@@ -4137,8 +4165,11 @@ export function createKnowledgeKanbanSurface({
       }
 
       function renderIssueDetailAcceptance(detail) {
-        const text = (detail.sections || []).map((section) => section?.body || "").join("\n");
-        return renderIssueDetailProgress("Acceptance criteria", issueAcceptanceProgress(text));
+        const items = (detail.sections || []).flatMap(section =>
+          issueAcceptanceProgress(section?.body, section?.content?.nodes).items);
+        return renderIssueDetailProgress("Acceptance criteria", {
+          items, done: items.filter(item => item.done).length, total: items.length,
+        });
       }
 
       function renderIssueDetailProgress(label, progress, onRemove) {
@@ -4169,7 +4200,9 @@ export function createKnowledgeKanbanSurface({
           row.dataset.done = item.done ? "true" : "false";
           row.appendChild(createNode("span", "issue-detail-ac-mark", item.done ? "✓" : "○"));
           if (item.id) row.appendChild(createNode("span", "issue-detail-ac-id", item.id));
-          row.appendChild(createNode("span", "issue-detail-ac-text", item.text));
+          row.appendChild(item.nodes
+            ? renderUiContent(document, { type: "markdown_tree", nodes: item.nodes, body: item.text }, "issue-detail-ac-text")
+            : createNode("span", "issue-detail-ac-text", item.text));
           if (onRemove && item.remove_at != null) {
             const remove = createNode("button", null, "Remove");
             remove.type = "button";

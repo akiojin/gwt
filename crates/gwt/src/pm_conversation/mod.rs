@@ -40,6 +40,7 @@ pub struct PmConversationMessage {
 pub struct PmConversationSnapshot {
     pub conversation_id: Option<String>,
     pub availability: PmConversationAvailability,
+    #[serde(serialize_with = "serialize_messages")]
     pub messages: Vec<PmConversationMessage>,
     pub detail: Option<String>,
 }
@@ -49,8 +50,34 @@ pub struct PmConversationSnapshot {
 pub struct HomeConversationPage {
     #[serde(flatten)]
     pub latest: PmConversationSnapshot,
+    #[serde(serialize_with = "serialize_messages")]
     pub older_messages: Vec<PmConversationMessage>,
     pub has_older: bool,
+}
+
+// The transcript stays text-only. Project and both Home pages share the
+// same wire projection, with typed Markdown only for assistant replies.
+fn serialize_messages<S: serde::Serializer>(
+    messages: &[PmConversationMessage],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use crate::board_remote::markdown_tree::{markdown_to_tree, MarkdownBlock};
+
+    #[derive(Serialize)]
+    struct WireMessage<'a> {
+        #[serde(flatten)]
+        message: &'a PmConversationMessage,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text_tree: Option<Vec<MarkdownBlock>>,
+    }
+
+    serializer.collect_seq(
+        messages.iter().map(|message| WireMessage {
+            message,
+            text_tree: (message.role == PmConversationRole::Assistant)
+                .then(|| markdown_to_tree(&message.text)),
+        }),
+    )
 }
 
 mod claude;

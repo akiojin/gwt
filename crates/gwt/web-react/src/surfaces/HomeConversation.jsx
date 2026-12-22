@@ -4,6 +4,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement } from "../hosts/focus.js";
 import { restoreScrollAnchor, scrollIntoCenter, scrollToEnd } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
+import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 
 // Home: the conversation with the Project Manager (Issue #7639, SPEC #7007
 // T-021). The store carries the view the host derived; this surface keeps
@@ -438,7 +439,9 @@ export function HomeConversation({ store, actions }) {
               <span>{topic.kind === "pm-message" ? topic.project : COPY.to(topic.project)}</span>
               <Time iso={topic.createdAt} />
             </p>
-            <Lines lines={topic.lines} />
+            {topic.textTree?.length
+              ? <MarkdownTree nodes={topic.textTree} fallback={topic.lines[0]} />
+              : <Lines lines={topic.lines} />}
             <Attachments attachments={topic.attachments} />
             {topic.status ? <p className="gwt-home__status" role="status">{topic.status}</p> : null}
           </article>
