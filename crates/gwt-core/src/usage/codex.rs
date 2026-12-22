@@ -418,13 +418,30 @@ pub fn recent_rollouts(home: &Path, limit: usize) -> Vec<PathBuf> {
 }
 
 fn visit_rollouts(dir: &Path, f: &mut impl FnMut(PathBuf, std::time::SystemTime)) {
+    visit_rollouts_below(dir, &mut Vec::new(), f);
+}
+
+/// `ancestors` holds the link-resolved directories currently being walked, so a
+/// link back to one of them is not followed. Links elsewhere still are.
+fn visit_rollouts_below(
+    dir: &Path,
+    ancestors: &mut Vec<PathBuf>,
+    f: &mut impl FnMut(PathBuf, std::time::SystemTime),
+) {
+    let Ok(resolved) = fs::canonicalize(dir) else {
+        return;
+    };
+    if ancestors.contains(&resolved) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
+    ancestors.push(resolved);
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            visit_rollouts(&path, f);
+            visit_rollouts_below(&path, ancestors, f);
         } else if path
             .file_name()
             .and_then(|n| n.to_str())
@@ -436,6 +453,7 @@ fn visit_rollouts(dir: &Path, f: &mut impl FnMut(PathBuf, std::time::SystemTime)
             }
         }
     }
+    ancestors.pop();
 }
 
 /// Match the full session id at the end of a rollout filename without allocating.
@@ -1096,6 +1114,62 @@ mod tests {
         let undated = read_codex_account(dir.path(), now());
         assert!(undated.fetched_at.is_none());
         assert!(undated.windows.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollout_walk_does_not_reenter_an_ancestor_through_a_symlink() {
+        // One link per tree: without the guard, two would branch exponentially.
+        for (link, target) in [("next", "."), ("2026/12/back", "../..")] {
+            let home = tempfile::tempdir().unwrap();
+            let sessions = home.path().join("sessions");
+            let day = sessions.join("2026/12");
+            fs::create_dir_all(&day).unwrap();
+            fs::write(sessions.join("rollout-root.jsonl"), "").unwrap();
+            fs::write(day.join("rollout-day.jsonl"), "").unwrap();
+            std::os::unix::fs::symlink(target, sessions.join(link)).unwrap();
+
+            let mut found = recent_rollouts(home.path(), usize::MAX);
+            found.sort();
+            assert_eq!(
+                found,
+                [
+                    day.join("rollout-day.jsonl"),
+                    sessions.join("rollout-root.jsonl")
+                ],
+                "{link} -> {target}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollout_walk_keeps_deep_trees_and_shared_links() {
+        let home = tempfile::tempdir().unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        fs::write(shared.path().join("rollout-shared.jsonl"), "").unwrap();
+        // `sessions` itself is a link in the homes gwt creates for extra accounts.
+        let store = home.path().join("store");
+        let deep = (0..64).fold(store.clone(), |dir, _| dir.join("d"));
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("rollout-deep.jsonl"), "").unwrap();
+        let sessions = home.path().join("sessions");
+        std::os::unix::fs::symlink(&store, &sessions).unwrap();
+        for link in ["one", "two"] {
+            std::os::unix::fs::symlink(shared.path(), store.join(link)).unwrap();
+        }
+
+        let mut found = recent_rollouts(home.path(), usize::MAX);
+        found.sort();
+        let deep_seen = (0..64).fold(sessions.clone(), |dir, _| dir.join("d"));
+        assert_eq!(
+            found,
+            [
+                deep_seen.join("rollout-deep.jsonl"),
+                sessions.join("one/rollout-shared.jsonl"),
+                sessions.join("two/rollout-shared.jsonl"),
+            ]
+        );
     }
 
     #[test]
