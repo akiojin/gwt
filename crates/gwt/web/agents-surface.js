@@ -448,6 +448,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     let field = nameFields.get(member.member_id);
     if (!field) {
       const head = document.createElement("header"); head.className = "roster-detail-heading";
+      const reasoningHost = document.createElement("div"); reasoningHost.className = "react-island";
       const who = document.createElement("div"), identityHost = document.createElement("div");
       const label = document.createElement("label"); label.className = "settings-field roster-name-field"; label.textContent = "Display name";
       const input = document.createElement("input"); input.type = "text"; input.className = "settings-input";
@@ -456,7 +457,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite"); input.setAttribute("aria-describedby", status.id);
       const retry = document.createElement("button"); retry.type = "button"; retry.dataset.action = "retry-name"; retry.textContent = "Retry name";
       retry.addEventListener("click", () => { onRetryName(member.member_id); sync(); });
-      field = { head, identityHost, input, status, retry, composing: false }; nameFields.set(member.member_id, field);
+      field = { head, identityHost, reasoningHost, input, status, retry, composing: false }; nameFields.set(member.member_id, field);
       const edit = composing => { onRenameMember(member.member_id, input.value, { composing }); sync(); };
       input.addEventListener("compositionstart", () => { field.composing = true; edit(true); });
       input.addEventListener("compositionend", () => {
@@ -556,7 +557,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       avatarPicker.append(avatarTitle, avatarChoices, chooseImage, removeImage, file, avatarError); field.avatarPicker = avatarPicker; field.showAvatarError = showAvatarError;
       label.append(input); who.append(identityHost, label, status, retry, avatarPicker, traits, tuning);
       if (field.environmentPriority) who.append(field.environmentPriority);
-      field.avatar = avatar(member); head.append(field.avatar, who);
+      field.avatar = avatar(member); head.append(field.avatar, who, reasoningHost);
     }
     const edit = rosterModel.read().name_edits?.[member.member_id];
     const value = edit?.value ?? member.name;
@@ -606,15 +607,6 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     // Project Manager keeps those here, until it has its own list of
     // execution environments (item 194).
     const role = configuredPm(member) ? "pm" : "implementation";
-    // Issue #8513: a launch applies the member's Traits reasoning over the
-    // profile's Reasoning; say which one the PM actually starts with.
-    let effective = field.head.querySelector("[data-effective-reasoning]");
-    if (!effective) { effective = document.createElement("p"); effective.className = "settings-help"; effective.dataset.effectiveReasoning = ""; field.head.append(effective); }
-    const traitReasoning = savedTraits(member).reasoning_level;
-    effective.hidden = role !== "pm";
-    effective.textContent = role !== "pm" ? "" : traitReasoning
-      ? `Reasoning at launch: ${traitLabel("reasoning_level", traitReasoning)}, from Traits.`
-      : "Reasoning at launch: tool default.";
     renderMemberTuningControls(field.head.querySelector("[data-member-tuning]"), { launchFields: role === "pm", target: foreign ? null : tuningController?.model.read().targets[`${role}:${member.member_id}`], choices: rosterModel.read().tuning_choices, onReload: foreign ? null : onReloadProfile, onReloadCatalog: foreign ? null : onReloadProfile,
       onEdit: (patch, options) => tuningController?.editTuning(role, member.member_id, patch, options),
       onRetry: () => tuningController?.retryTuning(role, member.member_id) });
@@ -828,6 +820,8 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     historyPlans.update({
       store: historyPlansStore, projectAssignments, reviewHost, onOpenReview: openReview,
       assignment: selected && {
+        reasoningHost: field.reasoningHost, isConfiguredPm: configuredPm(selected),
+        reasoningLabel: traitLabel("reasoning_level", selected.traits?.reasoning_level),
         identityHost: field.identityHost, shortId: shortIdentifier(selected.member_id),
         activityHost, activityUnavailable,
         host: assignmentHost, statsHost, number, member: selected, current, date, recordedConfig, recordedRole,

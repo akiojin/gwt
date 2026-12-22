@@ -1190,7 +1190,9 @@ test("Agents tells 0 from not measured, names the member count, and states the P
   const note = () => f.surface.element.querySelector(".roster-detail [data-effective-reasoning]");
   assert.equal(note().hidden, false);
   assert.match(note().textContent, /Reasoning at launch: High, from Traits\./);
+  const pmNote = note();
   f.surface.selectMember("m2"); f.flush();
+  assert.equal(!!pmNote.parentNode, false, "selection releases the previous PM explanation");
   assert.deepEqual(statValues(), ["Not measured", "Not measured", "Not measured", "Not measured"]);
   assert.ok(!note() || note().hidden, "an implementation member has no PM launch reasoning");
   const capacity = f.surface.element.querySelector(".roster-capacity").textContent;
