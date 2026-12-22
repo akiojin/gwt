@@ -697,7 +697,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   removal.addEventListener("click", event => { if (event.target === removal) closeRemoval(); });
   const removalEscape = event => { if (removalId !== null && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeRemoval(); } };
   document.addEventListener("keydown", removalEscape);
-  function memberRow(member, index, count) {
+  function memberRow(member, index, count, projectAssignments) {
     const current = liveWork(member), target = workTarget(current), key = JSON.stringify(target);
     let cached = memberRows.get(member.member_id);
     if (!cached || cached.key !== key) {
@@ -735,7 +735,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       who.append(name, purpose, traits, priorityNotice, assignments); row.append(avatar(member), who, state, order);
       row.addEventListener("click", event => { if (!event.target.closest("button")) selectMember(member.member_id); });
       row.addEventListener("keydown", event => { if (event.target === row && ["Enter", " "].includes(event.key)) { event.preventDefault(); selectMember(member.member_id); } });
-      cached = { key, row }; memberRows.set(member.member_id, cached);
+      cached = { key, row, assignments }; memberRows.set(member.member_id, cached);
     }
     const { row } = cached, unavailable = member.assignment?.session_id && activityModel.read().count === null;
     row.setAttribute("aria-selected", String(member.member_id === selectedId));
@@ -759,28 +759,20 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     const priorityNotice = row.querySelector("[data-environment-priority-notice]");
     priorityNotice.hidden = !memberPriority(member.member_id)?.reverted_to_project;
     priorityNotice.textContent = priorityNotice.hidden ? "" : ENVIRONMENT_ORDER_RESTORED;
-    const summaries = member.active_assignments || [], summariesKey = JSON.stringify(summaries);
-    if (cached.summariesKey !== summariesKey) {
-      const assignments = row.querySelector(".roster-assignments"); assignments.replaceChildren();
-      for (const summary of summaries) {
-        const button = document.createElement("button"); button.type = "button"; button.className = "roster-assignment";
-        button.dataset.assignmentProject = summary.project_key;
-        button.textContent = `${summary.project_name || "Unknown project"} · ${summary.issue_number ? `#${summary.issue_number}` : "No issue"} · ${summary.state || "Unknown"}`;
-        button.title = summary.project_key === rosterModel.read().project_key
-          ? current?.session_id === summary.session_id ? "Open current work in Works" : "Select this member"
-          : `Open project ${summary.project_name || "Unknown project"}`;
-        button.addEventListener("click", () => {
-          const latest = rosterModel.read().members.find(item => item.member_id === member.member_id);
-          if (!latest?.active_assignments?.some(item => item.project_key === summary.project_key && item.session_id === summary.session_id)) return;
-          if (summary.project_key !== rosterModel.read().project_key) { onNavigateProject(summary.project_key); return; }
-          const current = liveWork(latest);
-          if (current?.session_id === summary.session_id) openCurrent(member.member_id, target);
-          else selectMember(member.member_id);
-        });
-        assignments.append(button);
-      }
-      assignments.hidden = !summaries.length; cached.summariesKey = summariesKey;
-    }
+    const summaries = member.active_assignments || [];
+    cached.assignments.hidden = !summaries.length;
+    if (summaries.length) projectAssignments.push({
+      host: cached.assignments, memberId: member.member_id, summaries,
+      currentSession: current?.session_id, projectKey: rosterModel.read().project_key,
+      onOpen(summary) {
+        const roster = rosterModel.read();
+        const latest = roster.members.find(item => item.member_id === member.member_id);
+        if (!latest?.active_assignments?.some(item => item.project_key === summary.project_key && item.session_id === summary.session_id)) return;
+        if (summary.project_key !== roster.project_key) { onNavigateProject(summary.project_key); return; }
+        if (liveWork(latest)?.session_id === summary.session_id) openCurrent(member.member_id, target);
+        else selectMember(member.member_id);
+      },
+    });
     row.querySelector(".roster-state").textContent = current ? `In Works${current.issue_number ? ` #${current.issue_number}` : ""}` : unavailable ? "Activity unavailable" : "Waiting";
     return row;
   }
@@ -826,9 +818,25 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     const detailKey = selected ? JSON.stringify([selected.member_id, target]) : null;
     const reviews = liveReviews();
     reviewHost.hidden = reviews.length === 0;
+    const projectAssignments = [];
+    const error = element.querySelector(".roster-error"); error.textContent = roster.error || ""; error.hidden = !roster.error;
+    const fixed = element.querySelector(".roster-fixed-pm"), workers = element.querySelector(".roster-workers");
+    const memberIds = new Set(members.map(member => member.member_id));
+    for (const [id, { row }] of memberRows) if (!memberIds.has(id)) { row.remove(); memberRows.delete(id); }
+    const focusedRow = document.activeElement?.closest(".roster-row");
+    for (const list of [fixed, workers]) {
+      const rows = members.filter(member => configuredPm(member) === (list === fixed));
+      list.hidden = !rows.length;
+      let anchor = null;
+      for (const [index, member] of [...rows.entries()].reverse()) {
+        const row = memberRow(member, index, rows.length, projectAssignments);
+        if (row.parentElement !== list || (row !== focusedRow && row.nextElementSibling !== anchor)) list.insertBefore(row, anchor);
+        anchor = row;
+      }
+    }
     // Commit before selectReview looks up the button and syncPreview clones it.
     historyPlans.update({
-      store: historyPlansStore, reviewHost, onOpenReview: openReview,
+      store: historyPlansStore, projectAssignments, reviewHost, onOpenReview: openReview,
       assignment: selected && {
         host: assignmentHost, statsHost, number, member: selected, current, date, recordedConfig, recordedRole,
         currentHost, detailKey, title: current && workTitle(current), onOpen: () => openCurrent(selected.member_id, target),
@@ -848,21 +856,6 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
           item.role === "implementation" && item.issue_number === review.issue_number)).map(member => member.name),
       })),
     });
-    const error = element.querySelector(".roster-error"); error.textContent = roster.error || ""; error.hidden = !roster.error;
-    const fixed = element.querySelector(".roster-fixed-pm"), workers = element.querySelector(".roster-workers");
-    const memberIds = new Set(members.map(member => member.member_id));
-    for (const [id, { row }] of memberRows) if (!memberIds.has(id)) { row.remove(); memberRows.delete(id); }
-    const focusedRow = document.activeElement?.closest(".roster-row");
-    for (const list of [fixed, workers]) {
-      const rows = members.filter(member => configuredPm(member) === (list === fixed));
-      list.hidden = !rows.length;
-      let anchor = null;
-      for (const [index, member] of [...rows.entries()].reverse()) {
-        const row = memberRow(member, index, rows.length);
-        if (row.parentElement !== list || (row !== focusedRow && row.nextElementSibling !== anchor)) list.insertBefore(row, anchor);
-        anchor = row;
-      }
-    }
     if (removalId !== null) renderRemoval();
     renderDetail(selected, current, target, detailKey);
     const ledger = view === "ledger";

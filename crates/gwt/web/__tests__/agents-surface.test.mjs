@@ -779,8 +779,11 @@ test("one member row shows both project assignments without granting foreign ter
   f.rosterModel.update(state => ({ ...state, members: state.members.map(member =>
     member.member_id === "m1" ? { ...member, active_assignments: summaries.slice(1) } : member) })); f.flush();
   assert.equal(row.querySelectorAll("[data-assignment-project]").length, 1);
-  assert.equal(row.querySelector('[data-assignment-project="project-b"]').textContent, "Beta · No issue · Recorded Waiting");
+  const remaining = row.querySelector('[data-assignment-project="project-b"]');
+  assert.equal(remaining.textContent, "Beta · No issue · Recorded Waiting");
   f.surface.dispose();
+  assert.deepEqual({ retained: remaining === foreign, left: row.querySelectorAll("[data-assignment-project]").length },
+    { retained: true, left: 0 });
 });
 
 

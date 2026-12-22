@@ -282,10 +282,28 @@ function AssignmentHistory({ member, current, date, recordedConfig, recordedRole
   );
 }
 
-export function AgentHistoryPlans({ store, capacity, assignment, past, reviewHost, reviews, disabled, onOpenReview }) {
+function ProjectAssignments({ summaries, projectKey, currentSession, onOpen }) {
+  return summaries.map(summary => {
+    const project = summary.project_name || "Unknown project";
+    const title = summary.project_key === projectKey
+      ? currentSession === summary.session_id ? "Open current work in Works" : "Select this member"
+      : `Open project ${project}`;
+    return (
+      <button key={JSON.stringify([summary.project_key, summary.session_id])} type="button"
+        className="roster-assignment" data-assignment-project={summary.project_key}
+        title={title} onClick={() => onOpen(summary)}>
+        {project} · {summary.issue_number ? `#${summary.issue_number}` : "No issue"} · {summary.state || "Unknown"}
+      </button>
+    );
+  });
+}
+
+export function AgentHistoryPlans({ store, projectAssignments = [], capacity, assignment, past, reviewHost, reviews, disabled, onOpenReview }) {
   return (
     <>
       <MemoHistoryPlans store={store} />
+      {projectAssignments.map(({ host, memberId, ...props }) =>
+        createPortal(<ProjectAssignments {...props} />, host, `assignments:${memberId}`))}
       {assignment && createPortal(<MemberStats {...assignment} />, assignment.statsHost)}
       {assignment?.current && createPortal(<CurrentWork {...assignment} />, assignment.currentHost, assignment.detailKey)}
       {assignment && createPortal(<AssignmentHistory {...assignment} />, assignment.host, assignment.member.member_id)}
