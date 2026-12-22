@@ -179,6 +179,22 @@ function TeamCapacity({ summaryHost, scaleHost, memberCount, available, recommen
   );
 }
 
+const hours = value => `${Math.round(value / 3600 * 10) / 10}h`;
+// Issue #8513: a statistic that was never measured is not a zero.
+const measured = (value, format) => Number.isFinite(value) ? format(value) : "Not measured";
+
+function MemberStats({ member, number }) {
+  const stats = [
+    ["Assigned issues", measured(member.issue_count, number)],
+    ["Landed", measured(member.landed_count, number)],
+    ["Active time", measured(member.active_seconds, hours)],
+    ["Tokens", measured(member.tokens, number)],
+  ];
+  return stats.map(([label, value]) => (
+    <div key={label} className="roster-stat"><b>{value}</b><span>{label}</span></div>
+  ));
+}
+
 const PAST_COLUMNS = ["Agent", "Kind", "Issues", "Period (UTC)", "Posts"];
 
 function PastContributors({ contributors, complete, date, number }) {
@@ -270,6 +286,7 @@ export function AgentHistoryPlans({ store, capacity, assignment, past, reviewHos
   return (
     <>
       <MemoHistoryPlans store={store} />
+      {assignment && createPortal(<MemberStats {...assignment} />, assignment.statsHost)}
       {assignment?.current && createPortal(<CurrentWork {...assignment} />, assignment.currentHost, assignment.detailKey)}
       {assignment && createPortal(<AssignmentHistory {...assignment} />, assignment.host, assignment.member.member_id)}
       {past && createPortal(<PastContributors {...past} />, past.host)}

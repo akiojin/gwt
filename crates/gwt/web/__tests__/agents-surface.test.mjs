@@ -1170,6 +1170,11 @@ test("Agents tells 0 from not measured, names the member count, and states the P
   const statValues = () => [...f.surface.element.querySelectorAll(".roster-detail .roster-stat b")].map(node => node.textContent);
   f.surface.selectMember("m1"); f.flush();
   assert.equal(statValues()[0], "0", "a measured zero reads 0");
+  const assigned = f.surface.element.querySelector(".roster-detail .roster-stat b");
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m1"
+    ? { ...member, issue_count: 3 } : member) })); f.flush();
+  const retained = assigned === f.surface.element.querySelector(".roster-detail .roster-stat b");
+  assert.equal(statValues()[0], "3");
   const note = () => f.surface.element.querySelector(".roster-detail [data-effective-reasoning]");
   assert.equal(note().hidden, false);
   assert.match(note().textContent, /Reasoning at launch: High, from Traits\./);
@@ -1181,6 +1186,9 @@ test("Agents tells 0 from not measured, names the member count, and states the P
   assert.match(capacity, /Members available for implementation/);
   assert.match(capacity, /not a limit on how many run at once/);
   f.surface.dispose();
+  f.rosterModel.update(state => ({ ...state, members: [] }));
+  assert.deepEqual({ retained, sections: f.surface.element.querySelectorAll(".roster-stats").length, pending: f.frames.size },
+    { retained: true, sections: 0, pending: 0 });
 });
 
 // Issue #8514: every disabled control says why, the only PM cannot be deleted
