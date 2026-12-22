@@ -1,6 +1,5 @@
 [
   "crates/gwt/web/agent-completion-notifications.js",
-  "crates/gwt/web/agent-kanban-surface.js",
   "crates/gwt/web/agents-surface.js",
   "crates/gwt/web/app.js",
   "crates/gwt/web/board-logs-surface.js",

@@ -808,6 +808,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           appendRenderKeyPart(parts, windowData.id || "");
           appendRenderKeyPart(parts, "preset");
           appendRenderKeyPart(parts, windowData.preset || "");
+          appendRenderKeyPart(parts, "session_id");
+          appendRenderKeyPart(parts, windowData.session_id);
           appendRenderKeyPart(parts, "linked_issue");
           appendRenderKeyPart(parts, windowData.linked_issue_number ?? "");
           const issueNumber = Number(windowData.linked_issue_number);
@@ -4587,9 +4589,12 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       function mountWindowBody(windowData, element) {
         const body = element.querySelector(".window-body");
-        body.innerHTML = "";
-        deferredTerminalSessions.delete(windowData.id);
         const surface = presetSurface(windowData.preset);
+        if (surface !== "agent-kanban") {
+          agentKanbanSurface.dispose(body);
+          body.innerHTML = "";
+        }
+        deferredTerminalSessions.delete(windowData.id);
         element.classList.remove(
           "surface-terminal",
           "surface-agent-kanban",
@@ -5091,6 +5096,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
                     workspaceOverviewSurface.deleteState(windowId);
                     clearBranchCleanupForWindow(windowId);
 
+                    agentKanbanSurface.dispose(element.querySelector(".window-body"));
                     disposeSettingsBody(element.querySelector(".window-body"));
                     element.remove();
                     windowMap.delete(windowId);
@@ -5932,6 +5938,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
         worksSurface?.dispose();
         agentsSurface?.dispose();
+        agentKanbanSurface.disposeAll();
         railExplanations.dispose();
         splitSurfaces?.dispose();
         windowCatalogModel.dispose();
