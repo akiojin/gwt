@@ -233,6 +233,10 @@ test("Agents updates the registration meter in place and releases it on disposal
   assert.equal(meter.querySelector(".roster-capacity-fill").style.width, "40%");
   assert.equal(meter.querySelector(".roster-capacity-limit").hidden, true);
   f.surface.dispose();
+  f.rosterModel.update(state => ({ ...state, capacity: 1 }));
+  f.activityModel.update(() => ({ agents: [], count: 0 }));
+  f.windowCatalogModel.update(() => ({ catalog: null }));
+  assert.equal(f.frames.size, 0, "disposed roster, activity and catalog subscriptions schedule no renders");
   assert.equal(root.querySelectorAll('[role="meter"], .roster-count, .roster-capacity-note').length, 0);
 });
 
