@@ -1527,6 +1527,27 @@ test.describe("Works and Agents approved baseline", () => {
       .toEqual([{ kind: "restart_pm_agent", new_conversation: true }]);
   });
 
+  test("Issue #8506 keeps PM status in the operations panel across launch failure and reassignment", async ({ page }) => {
+    await page.setViewportSize({ width: 1278, height: 800 });
+    await openRail(page, "agents");
+    await expect(page.locator('.project-bar [data-destination="agents"]')).toHaveText("Agent roster");
+    const agents = roster(page);
+    const row = agents.locator('.roster-row[data-member-id="m-idle"]');
+    const panel = agents.locator('[data-role="pm-project-operations"]');
+    await expect(row.locator(".roster-state")).toHaveText("Waiting");
+    await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-idle"));
+    await expect(panel.locator('[data-role="pm-running-as"]')).toContainText("Running as:");
+    await expect(row.locator(".roster-purpose")).toHaveText("Project Manager");
+    await expect(row.locator(".roster-state")).toBeHidden();
+    await page.evaluate(() => (window as any).__worksAgentsFixture.pmRestoreFailure());
+    await expect(panel.locator('[data-role="pm-running-as"]')).toContainText("no longer marked for restore");
+    await expect(panel.locator('[data-role="pm-autonomy-status"]')).toBeHidden();
+    await expect(row.locator(".roster-state")).toBeHidden();
+    await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-one"));
+    await expect(row.locator(".roster-state")).toHaveText("Waiting");
+    await expect(row.locator(".roster-state")).toBeVisible();
+  });
+
   test("Issue #8530 shows the PM restart refusal next to the repair action", async ({ page }, info) => {
     await page.locator('.project-bar [data-destination="agents"]').click();
     await page.evaluate(() => (window as any).__worksAgentsFixture.pmRestoreFailure());

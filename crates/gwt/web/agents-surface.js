@@ -469,7 +469,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       });
       const tuning = document.createElement("section"); tuning.dataset.memberTuning = "";
       const traits = document.createElement("section"); traits.className = "roster-traits"; traits.dataset.memberTraits = ""; traits.setAttribute("aria-label", "Traits");
-      traits.innerHTML = `<h4>Traits</h4><p class="settings-help">These settings are saved for every tool this agent uses.</p>${
+      traits.innerHTML = `<h4>Traits</h4><p class="settings-help" data-traits-help></p>${
         Object.entries({ preset_kind: "Preset", proficiency: "Proficiency", reasoning_level: "Reasoning level", speed: "Speed" }).map(([name, title]) => `<label class="settings-field roster-name-field">${title}<select aria-label="${title}" data-trait="${name}"><option value="">${["proficiency", "preset_kind"].includes(name) ? "Not set" : "Tool default"}</option>${
           TRAIT_CHOICES[name].map(([value, text]) => `<option value="${value}">${text}</option>`).join("")}</select></label>`).join("")
       }<label class="settings-field roster-name-field">Personality<textarea aria-label="Personality" data-trait="personality" rows="4" maxlength="${PERSONALITY_MAX_CHARS}" placeholder="Instructions this agent reads when a session starts"></textarea></label><p class="settings-help">The tool takes the nearest reasoning and speed step it has at or below the chosen one.</p><button type="button" data-action="save-traits">Save traits</button>`;
@@ -557,7 +557,8 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       avatarPicker.append(avatarTitle, avatarChoices, chooseImage, removeImage, file, avatarError); field.avatarPicker = avatarPicker; field.showAvatarError = showAvatarError;
       label.append(input); who.append(identityHost, label, status, retry, avatarPicker, traits, tuning);
       if (field.environmentPriority) who.append(field.environmentPriority);
-      field.avatar = avatar(member); head.append(field.avatar, who, reasoningHost);
+      traits.querySelector('[data-trait="reasoning_level"]').closest("label").after(reasoningHost);
+      field.avatar = avatar(member); head.append(field.avatar, who);
     }
     const edit = rosterModel.read().name_edits?.[member.member_id];
     const value = edit?.value ?? member.name;
@@ -574,7 +575,12 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     if (!pmBadge) { pmBadge = document.createElement("span"); pmBadge.className = "window-role-badge"; pmBadge.dataset.pmBadge = ""; pmBadge.textContent = "Configured Project Manager"; field.traits.before(pmBadge); }
     const badge = !foreign && configuredPm(member);
     pmBadge.hidden = !badge;
-    field.traits.querySelector('[data-trait="preset_kind"]').closest("label").hidden = configuredPm(member);
+    const dedicated = configuredPm(member);
+    field.traits.querySelector('[data-trait="preset_kind"]').closest("label").hidden = dedicated;
+    field.traits.querySelector("[data-traits-help]").textContent = dedicated
+      ? "On the next Project Manager start, the saved profile sets the tool and model. Traits control reasoning and override profile speed when you choose a speed here."
+      : "These settings are saved for every tool this agent uses.";
+    field.traits.querySelector('[data-trait="speed"] option').textContent = dedicated ? "Use profile speed" : "Tool default";
     const saved = savedTraits(member), same = draft => !!draft && Object.keys(saved).every(name => (name === "personality" ? draft[name].trim() : draft[name]) === saved[name]);
     // A draft stays until the ledger holds the same values, so a refused save loses nothing.
     if (same(field.traitsDraft)) field.traitsDraft = null;
@@ -753,7 +759,10 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
         else selectMember(member.member_id);
       },
     });
-    row.querySelector(".roster-state").textContent = current ? `In Works${current.issue_number ? ` #${current.issue_number}` : ""}` : unavailable ? "Activity unavailable" : "Waiting";
+    // PM status comes from pm_status. No Issue assignment does not imply an idle PM.
+    const state = row.querySelector(".roster-state");
+    state.hidden = !current && holdsPmRole(member);
+    state.textContent = state.hidden ? "" : current ? `In Works${current.issue_number ? ` #${current.issue_number}` : ""}` : unavailable ? "Activity unavailable" : "Waiting";
     return row;
   }
   function sync() {

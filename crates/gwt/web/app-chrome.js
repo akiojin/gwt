@@ -31,7 +31,7 @@ const COPY = {
     pm: { label: "PM", title: "Project Manager" },
     notifications: { label: "Notifications", title: "Notifications" },
     projects: { label: "Projects", title: "Projects" },
-    agents: { label: "Agents", title: "Agent ledger: members, their order and Project Manager" },
+    agents: { label: "Agent roster", title: "Agent roster: members, their order and Project Manager on this device" },
     environments: { label: "Environments", title: "Execution environments: accounts, usage and limits" },
     menu: { label: "Menu ▾", title: "Menu" },
     settings: { label: "Settings", title: "Settings: agents, concurrency limit, and theme" },
