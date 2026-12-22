@@ -133,6 +133,8 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     && !rosterModel.read().members.some(member => member.assignment?.session_id && member.assignment.session_id === assignment.session_id));
   const statsHost = document.createElement("div");
   statsHost.className = "roster-stats";
+  const plansHost = document.createElement("section");
+  plansHost.className = "roster-plans";
   const currentHost = document.createElement("section");
   currentHost.className = "roster-history roster-current-work";
   const activityHost = document.createElement("div");
@@ -226,107 +228,66 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     }
     if (tab !== "team") { tab = "team"; sync(); }
   }
-  function syncSwitchControls(section, member, current) {
+  function switchControls(member, current) {
     const switching = switchState(), intent = switching.intents.find(intent => intent.member_id === member.member_id);
     const request = switching.pending?.kind === "request" && switching.pending.member_id === member.member_id ? switching.pending : null;
     const returning = !request && intent?.disposition === "save_and_return";
     const notice = switching.notice?.member_id === member.member_id ? switching.notice.message : null;
-    const host = section.querySelector(".roster-switch");
-    let progress = host.querySelector(".roster-switch-status");
+    let progress = "";
     if (intent || request || switching.error || notice) {
-      if (!progress) { progress = document.createElement("p"); progress.className = "roster-plan-status roster-switch-status"; progress.setAttribute("role", "status"); progress.setAttribute("aria-live", "polite"); host.prepend(progress); }
       const source = request ? pendingSource?.operation_id === request.operation_id ? pendingSource.issue_number : current?.issue_number : intent?.source_issue_number;
       const target = request?.target_issue_number ?? intent?.target_issue_number;
       const sourceLabel = source ? `#${source}` : "Current issue";
       const subject = returning ? sourceLabel : `${sourceLabel} → ${target ? `#${target}` : "Next issue"}`;
       const stage = { requested: "Waiting to save current work", checkpointing: "Saving current work…", checkpoint_verified: "Current work saved", stopping_current: "Stopping current work…", launching_next: "Launching next issue…", returned: "Slot returned. Waiting to resume…", resuming: "Resuming saved work…", completed: returning ? "Saved work resumed" : "Switch completed", cancelled: "Switch cancelled", failed: "Switch failed", unknown: "Unknown. Refresh to check the switch." }[intent?.stage] || "Awaiting switch receipt…";
-      progress.textContent = !request && !switching.error && notice && (!intent || ["completed", "cancelled", "failed"].includes(intent.stage)) ? notice : `${subject} · ${switching.disconnected ? "Unknown. Reconnect and refresh to check the switch." : switching.error || (request ? "Awaiting switch receipt…" : stage)}${!switching.disconnected && !request && intent?.reason ? ` · ${intent.reason}` : ""}`;
-    } else progress?.remove();
-    let cancel = host.querySelector('[data-action="cancel-switch"]');
-    const cancellable = intent && !returning && !switching.disconnected && ["requested", "checkpointing", "checkpoint_verified"].includes(intent.stage);
-    if (cancel && (!cancellable || cancel.dataset.operationId !== intent.operation_id)) { cancel.remove(); cancel = null; }
-    if (cancellable) {
-      if (!cancel) {
-        cancel = document.createElement("button"); cancel.type = "button"; cancel.dataset.action = "cancel-switch"; cancel.dataset.operationId = intent.operation_id; cancel.textContent = "Cancel switch";
-        cancel.addEventListener("click", () => {
-          const latest = switchState(), active = latest.intents.find(value => value.operation_id === intent.operation_id);
-          if (!latest.pending && !latest.disconnected && active && ["requested", "checkpointing", "checkpoint_verified"].includes(active.stage)) { onSwitch({ kind: "cancel", operation_id: intent.operation_id }); sync(); }
-        }); host.append(cancel);
-      }
-      cancel.disabled = !!switching.pending;
+      progress = !request && !switching.error && notice && (!intent || ["completed", "cancelled", "failed"].includes(intent.stage)) ? notice : `${subject} · ${switching.disconnected ? "Unknown. Reconnect and refresh to check the switch." : switching.error || (request ? "Awaiting switch receipt…" : stage)}${!switching.disconnected && !request && intent?.reason ? ` · ${intent.reason}` : ""}`;
     }
-    let recover = host.querySelector('[data-action="open-saved-work"]');
-    if (recover && (intent?.stage !== "failed" || recover.dataset.operationId !== intent.operation_id)) { recover.remove(); recover = null; }
-    if (intent?.stage === "failed" && !recover) {
-      recover = document.createElement("button"); recover.type = "button"; recover.dataset.action = "open-saved-work"; recover.dataset.operationId = intent.operation_id; recover.textContent = "Open saved work in Works";
-      const target = workTarget(current);
-      recover.addEventListener("click", () => {
+    const cancellable = intent && !returning && !switching.disconnected && ["requested", "checkpointing", "checkpoint_verified"].includes(intent.stage);
+    const savedWorkId = intent?.can_resume_saved === true && typeof intent.saved_work_id === "string" && intent.saved_work_id.trim() ? intent.saved_work_id : null;
+    const target = workTarget(current);
+    return {
+      progress, cancellable, savedWorkId, operationId: intent?.operation_id,
+      failed: intent?.stage === "failed", pending: !!switching.pending, disconnected: switching.disconnected,
+      continuing: !!savedWorkId && isContinuePending(savedWorkId),
+      disabled: !!switching.pending || switching.disconnected || !!switching.error || !!intent && !["completed", "cancelled", "failed"].includes(intent.stage),
+      onCancel() {
+        const latest = switchState(), active = latest.intents.find(value => value.operation_id === intent.operation_id);
+        if (!latest.pending && !latest.disconnected && active && ["requested", "checkpointing", "checkpoint_verified"].includes(active.stage)) { onSwitch({ kind: "cancel", operation_id: intent.operation_id }); sync(); }
+      },
+      onRecover() {
         const source = liveWork(rosterModel.read().members.find(value => value.member_id === member.member_id));
         if (source && source.issue_number === intent.source_issue_number && (!intent.source_session_id || source.session_id === intent.source_session_id)) openCurrent(member.member_id, target);
         else onOpenSavedWork(intent);
-      }); host.append(recover);
-    }
-    let continueSaved = host.querySelector('[data-action="continue-saved-work"]');
-    const savedWorkId = intent?.can_resume_saved === true && typeof intent.saved_work_id === "string" && intent.saved_work_id.trim() ? intent.saved_work_id : null;
-    if (continueSaved && (!savedWorkId || continueSaved.dataset.operationId !== intent.operation_id || continueSaved.dataset.workId !== savedWorkId)) { continueSaved.remove(); continueSaved = null; }
-    if (savedWorkId) {
-      if (!continueSaved) {
-        continueSaved = document.createElement("button"); continueSaved.type = "button"; continueSaved.dataset.action = "continue-saved-work";
-        continueSaved.dataset.operationId = intent.operation_id; continueSaved.dataset.workId = savedWorkId;
-        continueSaved.addEventListener("click", () => {
-          const latest = switchState(), active = latest.intents.find(value => value.operation_id === intent.operation_id);
-          if (!latest.disconnected && active?.can_resume_saved === true && active.saved_work_id === savedWorkId && !isContinuePending(savedWorkId)) { onContinueSavedWork(savedWorkId); sync(); }
-        }); host.append(continueSaved);
-      }
-      continueSaved.disabled = switching.disconnected || isContinuePending(savedWorkId);
-      continueSaved.textContent = isContinuePending(savedWorkId) ? "Continuing saved work…" : "Continue saved work";
-    }
-    for (const change of section.querySelectorAll('[data-action="switch-next"]')) change.disabled = !!switching.pending || switching.disconnected || !!switching.error || !!intent && !["completed", "cancelled", "failed"].includes(intent.stage);
+      },
+      onContinue() {
+        const latest = switchState(), active = latest.intents.find(value => value.operation_id === intent.operation_id);
+        if (!latest.disconnected && active?.can_resume_saved === true && active.saved_work_id === savedWorkId && !isContinuePending(savedWorkId)) { onContinueSavedWork(savedWorkId); sync(); }
+      },
+    };
   }
-  function renderPlans(member) {
+  function memberPlans(member, current) {
     const state = scheduleState(), snapshot = state.snapshot;
     const pending = state.pending || submittedSnapshot === snapshot && snapshot !== null;
-    const current = liveWork(member);
     const inputs = [member.member_id, rosterModel.read().revision, rosterModel.read().error, snapshot, state.error, pending, scheduleNotice, JSON.stringify(workTarget(current)), current?.issue_number];
-    if (renderedPlans?.inputs.every((value, index) => value === inputs[index])) { syncSwitchControls(renderedPlans.section, member, current); return renderedPlans.section; }
-    const section = document.createElement("section"); section.className = "roster-plans";
-    renderedPlans = { inputs, section };
-    const header = document.createElement("header"), heading = document.createElement("h4"), refresh = document.createElement("button");
-    heading.textContent = "Next planned issues"; refresh.type = "button"; refresh.dataset.action = "refresh-plans"; refresh.textContent = "Refresh plans";
-    refresh.addEventListener("click", () => { submittedSnapshot = null; scheduleNotice = ""; onRefreshSchedule(); sync(); });
-    header.append(heading, refresh); section.append(header);
+    // Reset local choices only when the plan or its source changes, never on switch progress.
+    if (!renderedPlans?.inputs.every((value, index) => value === inputs[index])) {
+      renderedPlans = { inputs, key: (renderedPlans?.key ?? 0) + 1 };
+    }
     const plan = snapshot?.members.find(plan => plan.agent_member_id === member.member_id);
     const stale = snapshot && snapshot.roster_revision !== rosterModel.read().revision;
-    const status = document.createElement("p"); status.className = "roster-plan-status"; status.setAttribute("role", "status");
-    status.textContent = state.error || scheduleNotice || (pending ? "Updating plans…" : stale ? "Plans changed. Refresh plans before reassigning." : "");
-    status.hidden = !status.textContent; section.append(status);
-    const switchHost = document.createElement("div"); switchHost.className = "roster-switch"; section.append(switchHost);
-    if (!plan?.issues.length) {
-      const empty = document.createElement("p"); empty.className = "roster-plan-empty";
-      empty.textContent = plan ? "No queued issue" : "Plans unavailable. Refresh plans to try again."; section.append(empty); syncSwitchControls(section, member, current); return section;
-    }
-    const list = document.createElement("ol");
-    for (const issue of plan.issues) {
-      const item = document.createElement("li"); item.className = "roster-plan"; item.dataset.issueNumber = String(issue.issue_number);
-      const title = document.createElement("strong"), reason = document.createElement("span");
-      title.textContent = `#${issue.issue_number}`; reason.className = "roster-plan-reason";
-      reason.textContent = { same_spec_continuation: "Same SPEC continuation", queue_order: "Queue order", assigned_by_you: "Assigned by you" }[issue.reason] || "Reason unavailable";
-      const controls = document.createElement("div"); controls.className = "roster-plan-controls";
-      const select = document.createElement("select"), reassign = document.createElement("button");
-      select.setAttribute("aria-label", `Assign issue #${issue.issue_number} to member`);
-      const placeholder = document.createElement("option"); placeholder.value = ""; placeholder.textContent = "Choose member"; select.append(placeholder);
-      for (const target of rosterModel.read().members.filter(target => !holdsPmRole(target) && target.member_id !== member.member_id)) {
-        const option = document.createElement("option"); option.value = target.member_id; option.textContent = target.name; select.append(option);
-      }
-      const blocked = pending || !!state.error || stale;
-      select.disabled = blocked || select.options.length <= 1;
-      reassign.type = "button"; reassign.textContent = "Reassign"; reassign.setAttribute("aria-label", `Reassign issue #${issue.issue_number}`); reassign.disabled = true;
-      select.addEventListener("change", () => { reassign.disabled = blocked || !select.value; });
-      reassign.addEventListener("click", () => {
+    const blocked = pending || !!state.error || stale;
+    return {
+      resetKey: renderedPlans.key, plan, blocked, switching: switchControls(member, current),
+      status: state.error || scheduleNotice || (pending ? "Updating plans…" : stale ? "Plans changed. Refresh plans before reassigning." : ""),
+      targets: rosterModel.read().members.filter(target => !holdsPmRole(target) && target.member_id !== member.member_id),
+      switchFrom: switchModel && Number.isSafeInteger(current?.issue_number) && current.issue_number > 0 && !blocked && !rosterModel.read().error
+        ? current.issue_number : null,
+      onRefresh() { submittedSnapshot = null; scheduleNotice = ""; onRefreshSchedule(); sync(); },
+      onReassign(issue, targetId) {
         const latest = scheduleState(), roster = rosterModel.read();
         if (latest.pending || submittedSnapshot || latest.error) return;
         const source = roster.members.find(target => target.member_id === member.member_id);
-        const target = roster.members.find(target => target.member_id === select.value && !holdsPmRole(target) && target.member_id !== member.member_id);
+        const target = roster.members.find(target => target.member_id === targetId && !holdsPmRole(target) && target.member_id !== member.member_id);
         if (latest.snapshot !== snapshot || roster.revision !== snapshot.roster_revision || !source || !target) {
           scheduleNotice = "Plans changed. Refresh plans before reassigning."; sync(); return;
         }
@@ -334,43 +295,35 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
         onReassign({ kind: "reassign", issue_number: issue.issue_number, source_member_id: member.member_id, target_member_id: target.member_id,
           expected_roster_revision: snapshot.roster_revision, expected_queue_revision: snapshot.queue_revision, expected_schedule_revision: snapshot.schedule_revision });
         sync();
-      });
-      controls.append(select, reassign);
-      if (switchModel && issue === plan.issues[0] && current && Number.isSafeInteger(current.issue_number) && current.issue_number > 0 && !blocked && !rosterModel.read().error) {
-        const change = document.createElement("button"); change.type = "button"; change.dataset.action = "switch-next"; change.textContent = "Switch to next issue";
-        change.setAttribute("aria-label", `Switch from issue #${current.issue_number} to next issue #${issue.issue_number}`);
-        change.disabled = true;
-        change.addEventListener("click", () => {
-          const latest = scheduleState(), roster = rosterModel.read(), switching = switchState();
-          const source = roster.members.find(value => value.member_id === member.member_id && !value.is_pm), live = liveWork(source);
-          if (switching.pending || switching.disconnected || switching.error || switching.intents.some(value => value.member_id === member.member_id && !["completed", "cancelled", "failed"].includes(value.stage))) return;
-          if (latest.pending || submittedSnapshot || latest.error || roster.error || latest.snapshot !== snapshot || roster.revision !== snapshot.roster_revision ||
-              !live || live.window_id !== current.window_id || live.session_id !== current.session_id || live.runtime_incarnation !== current.runtime_incarnation || live.issue_number !== current.issue_number) {
-            scheduleNotice = "Plans or current work changed. Refresh plans before switching."; sync(); return;
-          }
-          const operationId = globalThis.crypto.randomUUID(); pendingSource = { operation_id: operationId, issue_number: current.issue_number };
-          onSwitch({ kind: "request", operation_id: operationId, member_id: member.member_id,
-            expected_roster_revision: snapshot.roster_revision, target_issue_number: issue.issue_number }); sync();
-        }); controls.append(change);
-      }
-      item.append(title, reason, controls); list.append(item);
-    }
-    section.append(list); syncSwitchControls(section, member, current); return section;
+      },
+      onSwitch(issue) {
+        const latest = scheduleState(), roster = rosterModel.read(), switching = switchState();
+        const source = roster.members.find(value => value.member_id === member.member_id && !value.is_pm), live = liveWork(source);
+        if (switching.pending || switching.disconnected || switching.error || switching.intents.some(value => value.member_id === member.member_id && !["completed", "cancelled", "failed"].includes(value.stage))) return;
+        if (latest.pending || submittedSnapshot || latest.error || roster.error || latest.snapshot !== snapshot || roster.revision !== snapshot.roster_revision ||
+            !live || live.window_id !== current.window_id || live.session_id !== current.session_id || live.runtime_incarnation !== current.runtime_incarnation || live.issue_number !== current.issue_number) {
+          scheduleNotice = "Plans or current work changed. Refresh plans before switching."; sync(); return;
+        }
+        const operationId = globalThis.crypto.randomUUID(); pendingSource = { operation_id: operationId, issue_number: current.issue_number };
+        onSwitch({ kind: "request", operation_id: operationId, member_id: member.member_id,
+          expected_roster_revision: snapshot.roster_revision, target_issue_number: issue.issue_number }); sync();
+      },
+    };
   }
   function renderDetail(member, current, activityUnavailable, head) {
-    const panel = element.querySelector(".roster-detail"), plans = member ? renderPlans(member) : null;
+    const panel = element.querySelector(".roster-detail");
     // Retain mounted hosts so presentation updates preserve native focus.
-    const retained = new Set([head, statsHost, plans, assignmentHost]);
+    const retained = new Set([head, statsHost, plansHost, assignmentHost]);
     if (activityUnavailable) retained.add(activityHost);
     if (current) { retained.add(currentHost); retained.add(actionsHost); }
     for (const child of [...panel.childNodes]) if (!retained.has(child)) child.remove();
     if (!member) { panel.textContent = "No registered members. Add a member to begin."; return; }
     if (assignmentHost.parentElement !== panel) panel.append(assignmentHost);
     if (activityUnavailable && activityHost.parentElement !== panel) panel.insertBefore(activityHost, assignmentHost);
-    if (plans.parentElement !== panel) panel.insertBefore(plans, activityUnavailable ? activityHost : assignmentHost);
+    if (plansHost.parentElement !== panel) panel.insertBefore(plansHost, activityUnavailable ? activityHost : assignmentHost);
     if (head.parentElement !== panel) panel.prepend(head);
-    if (current && currentHost.parentElement !== panel) panel.insertBefore(currentHost, plans);
-    if (statsHost.parentElement !== panel) panel.insertBefore(statsHost, current ? currentHost : plans);
+    if (current && currentHost.parentElement !== panel) panel.insertBefore(currentHost, plansHost);
+    if (statsHost.parentElement !== panel) panel.insertBefore(statsHost, current ? currentHost : plansHost);
     if (current && actionsHost.parentElement !== panel) panel.append(actionsHost);
   }
   function syncEnvironmentPriority(panel, memberId) {
@@ -812,6 +765,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
         onOpenTerminal: () => onOpenPmTerminal(pm.id, pm.session_id),
       },
       assignment: selected && {
+        plansHost, plans: memberPlans(selected, current),
         reasoningHost: field.reasoningHost, isConfiguredPm: configuredPm(selected),
         reasoningLabel: traitLabel("reasoning_level", selected.traits?.reasoning_level),
         identityHost: field.identityHost, shortId: shortIdentifier(selected.member_id),
@@ -876,5 +830,5 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   if (executionEnvironmentsModel) unsubscribers.push(executionEnvironmentsModel.subscribeFrame(state => state, sync));
   if (scheduleModel) unsubscribers.push(scheduleModel.subscribeFrame(state => state, value => { if (value !== renderedSchedule) { scheduleNotice = ""; sync(); } }));
   if (switchModel) unsubscribers.push(switchModel.subscribeFrame(state => state, value => { if (value !== renderedSwitch) sync(); }));
-  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; toolNavigation?.unmount(); historyPlans.unmount(); statsHost.remove(); currentHost.remove(); activityHost.remove(); assignmentHost.remove(); actionsHost.remove(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
+  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; toolNavigation?.unmount(); historyPlans.unmount(); plansHost.remove(); statsHost.remove(); currentHost.remove(); activityHost.remove(); assignmentHost.remove(); actionsHost.remove(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
 }

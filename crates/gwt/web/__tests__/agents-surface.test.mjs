@@ -488,12 +488,13 @@ const planned = () => ({ snapshot: { project_key: "project", roster_revision: 3,
   members: [{ agent_member_id: "m1", issues: [{ issue_number: 5002, reason: "same_spec_continuation" }, { issue_number: 5003, reason: "queue_order" }, { issue_number: 5004, reason: "assigned_by_you" }], empty_reason: null },
     { agent_member_id: "m2", issues: [], empty_reason: "No queued issue" }] }, error: null, pending: false });
 
-function chooseTarget(f, issue = 5002) {
+async function chooseTarget(f, issue = 5002) {
   const entry = f.surface.element.querySelector(`.roster-plan[data-issue-number="${issue}"]`);
   assert.ok(entry, "canonical plan has a reassignment control");
   const select = entry.querySelector("select");
   select.querySelector('option[value="m2"]').selected = true;
-  select.dispatchEvent(new f.window.Event("change"));
+  select.dispatchEvent(new f.window.Event("change", { bubbles: true }));
+  await Promise.resolve();
   return entry.querySelector("button");
 }
 
@@ -515,7 +516,7 @@ test("Agents inserts canonical ordered plans and reasons before history without 
 
 test("Agents reassigns once with captured revisions and waits for canonical readback", async () => {
   const f = await fixture({ schedule: planned() });
-  const button = chooseTarget(f); button.click(); button.click();
+  const button = await chooseTarget(f); button.click(); button.click();
   assert.deepEqual(f.reassigned, [{ kind: "reassign", issue_number: 5002, source_member_id: "m1", target_member_id: "m2", expected_roster_revision: 3, expected_queue_revision: "queue-v1:one", expected_schedule_revision: 7 }]);
   assert.match(f.surface.element.querySelector(".roster-plans").textContent, /Updating plans/);
   assert.equal(f.surface.element.querySelectorAll('.roster-plan[data-issue-number="5002"]').length, 1, "sending does not optimistically move the issue");
@@ -525,7 +526,7 @@ test("Agents reassigns once with captured revisions and waits for canonical read
   assert.deepEqual(f.refreshed, [true], "Refresh remains reachable after response loss");
   f.scheduleModel.update(state => ({ ...state, pending: false })); f.flush();
   assert.doesNotMatch(f.surface.element.querySelector(".roster-plans").textContent, /Updating plans/, "a canonical unchanged read releases the local response-loss guard");
-  chooseTarget(f).click(); assert.equal(f.reassigned.length, 2);
+  (await chooseTarget(f)).click(); assert.equal(f.reassigned.length, 2);
   f.scheduleModel.update(state => ({ ...state, pending: false, snapshot: { ...state.snapshot, schedule_revision: 8, members: [
     { agent_member_id: "m1", issues: state.snapshot.members[0].issues.slice(1), empty_reason: null },
     { agent_member_id: "m2", issues: [state.snapshot.members[0].issues[0]], empty_reason: null },
@@ -540,7 +541,7 @@ test("Agents reassigns once with captured revisions and waits for canonical read
 
 test("Agents refuses stale plan controls and preserves plans with Refresh recovery on errors", async () => {
   const f = await fixture({ schedule: planned() });
-  const stale = chooseTarget(f);
+  const stale = await chooseTarget(f);
   f.scheduleModel.update(state => ({ ...state, snapshot: { ...state.snapshot, schedule_revision: 8 } }));
   stale.click();
   assert.equal(f.reassigned.length, 0);
@@ -573,7 +574,7 @@ test("Agents planned controls use Operator styles and stay inert in split previe
 });
 
 test("Agents keeps a selected plan control and keyboard focus across unrelated catalog, usage and switch progress updates", async () => {
-  const f = await fixture({ schedule: planned(), switching: switchingState() }); chooseTarget(f);
+  const f = await fixture({ schedule: planned(), switching: switchingState() }); await chooseTarget(f);
   const section = f.surface.element.querySelector(".roster-plans"), select = section.querySelector("select"), button = section.querySelector(".roster-plan button");
   select.focus();
   f.windowCatalogModel.update(state => ({ catalog: { ...state.catalog, version: 2 } }));
@@ -586,6 +587,8 @@ test("Agents keeps a selected plan control and keyboard focus across unrelated c
   assert.ok(f.surface.element.querySelector(".roster-plans select") === select, "switch progress preserves Reassign controls");
   assert.ok(f.document.activeElement === select); assert.equal(select.value, "m2");
   f.surface.dispose();
+  assert.equal(section.querySelectorAll("button, select").length, 0, "disposing unmounts plans and switch controls");
+  assert.equal(section.isConnected, false);
 });
 
 test("Agents add and rest actions target a member and Past shows measured contributor data", async () => {
