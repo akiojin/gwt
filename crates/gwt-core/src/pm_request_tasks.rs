@@ -1143,12 +1143,20 @@ mod tests {
         assert_eq!(snapshot.pending.len(), 2);
 
         // A turn ID is unique only within its session.
-        snapshot
-            .sources
-            .get_mut("turn-2")
-            .unwrap()
-            .authority
-            .session_id = "human-session".into();
+        let source = snapshot.sources.get_mut("turn-2").unwrap();
+        source.authority.session_id = "human-session".into();
+        // Keep both captures internally consistent so only turn uniqueness fails.
+        let receipt = &mut snapshot.receipts[1];
+        let request = Request {
+            operation_id: receipt.operation_id.clone(),
+            expected_revision: 1,
+            reason: receipt.reason.clone(),
+            action: Action::Capture {
+                source: source.clone(),
+            },
+        };
+        receipt.request_digest = request.digest(&receipt.actor).unwrap();
+        assert!(snapshot.intake_matches_receipts());
         let bytes = serde_json::to_vec(&snapshot).unwrap();
         std::fs::write(&store.path, &bytes).unwrap();
         let restarted = self::store(&dir);
