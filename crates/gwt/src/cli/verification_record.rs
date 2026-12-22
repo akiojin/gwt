@@ -16858,19 +16858,68 @@ fn default_integration_test_builds_a_guarded_binary() {
         });
         expected.sort_by(|a, b| a.path.cmp(&b.path));
         assert_eq!(dirty, expected);
-        let trace = fs::read_to_string(trace_path).unwrap();
-        let repo = dunce::canonicalize(&fixture.repo).unwrap();
-        let repositories = trace
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        let trace = fs::read(trace_path).unwrap();
+        assert_eq!(
+            git_starts_on_repository(&trace, &fixture.repo),
+            1,
+            "one fresh Git operation: {}",
+            String::from_utf8_lossy(&trace)
+        );
+    }
+
+    /// Counts the Git processes a `GIT_TRACE2_EVENT` log shows opening `repo`.
+    fn git_starts_on_repository(trace: &[u8], repo: &Path) -> usize {
+        let repo = dunce::canonicalize(repo).unwrap();
+        trace
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .filter_map(
+                |line| match serde_json::from_slice::<serde_json::Value>(line) {
+                    Ok(event) => Some(event),
+                    // Git is still appending this line (Issue #8147).
+                    Err(error) if error.is_eof() => None,
+                    Err(error) => panic!("corrupt Git trace line: {error}"),
+                },
+            )
             .filter(|event| {
                 event["event"] == "def_repo"
                     && event["worktree"]
                         .as_str()
                         .is_some_and(|path| dunce::canonicalize(path).ok().as_ref() == Some(&repo))
             })
-            .count();
-        assert_eq!(repositories, 1, "one fresh Git operation: {trace}");
+            .count()
+    }
+
+    #[test]
+    fn git_starts_on_repository_skips_a_line_still_being_appended() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("作業");
+        fs::create_dir(&repo).unwrap();
+        let line = |event: &str| {
+            let mut line = serde_json::to_vec(&serde_json::json!({
+                "event": event,
+                "worktree": repo.to_str().unwrap(),
+            }))
+            .unwrap();
+            line.push(b'\n');
+            line
+        };
+        let mut complete = line("version");
+        complete.extend(line("def_repo"));
+        let pending = line("def_repo");
+
+        // Every cut short of the closing brace, including inside a character.
+        for written in 0..pending.len() - 1 {
+            let mut trace = complete.clone();
+            trace.extend(&pending[..written]);
+            assert_eq!(
+                git_starts_on_repository(&trace, &repo),
+                1,
+                "{written} bytes of the next line were written"
+            );
+        }
+        complete.extend(&pending);
+        assert_eq!(git_starts_on_repository(&complete, &repo), 2);
     }
 
     /// Issue #7616: a repeated diagnosis of an unchanged Work event store
@@ -16885,7 +16934,6 @@ fn default_integration_test_builds_a_guarded_binary() {
         fixture.write_event_shard("pending-first", b"{}\n");
         // Judge the fixture's fresh timestamps as settled without waiting.
         let now = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
-        let repo = dunce::canonicalize(&fixture.repo).unwrap();
         let scans = std::cell::Cell::new(0);
         let scan = || {
             scans.set(scans.get() + 1);
@@ -16898,18 +16946,9 @@ fn default_integration_test_builds_a_guarded_binary() {
                 .0
                 .unwrap();
             dirty.sort_by(|a, b| a.path.cmp(&b.path));
-            // Count only Git processes opened on this repository.
-            let git_started = fs::read_to_string(&trace_path)
-                .unwrap_or_default()
-                .lines()
-                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-                .filter(|event| {
-                    event["event"] == "def_repo"
-                        && event["worktree"].as_str().is_some_and(|path| {
-                            dunce::canonicalize(path).ok().as_ref() == Some(&repo)
-                        })
-                })
-                .count();
+            // A scan that starts no Git leaves no trace file.
+            let trace = fs::read(&trace_path).unwrap_or_default();
+            let git_started = git_starts_on_repository(&trace, &fixture.repo);
             (
                 dirty
                     .into_iter()
