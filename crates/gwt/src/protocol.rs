@@ -3157,6 +3157,10 @@ pub enum BackendEvent {
         profile_revision: Option<String>,
         profile: Option<crate::pm_registry::PmLaunchProfile>,
     },
+    PmRestartRejected {
+        project_key: String,
+        message: String,
+    },
     PmRepair {
         project_key: String,
         #[serde(flatten)]
@@ -4233,6 +4237,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::LatestWins,
     ),
     BackendEventPolicy::new(
+        "pm_restart_rejected",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "pm_repair",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -4724,6 +4733,7 @@ impl BackendEvent {
             BackendEvent::FleetPaneCloseResult { .. } => "fleet_pane_close_result",
             BackendEvent::WorkCloseResult { .. } => "work_close_result",
             BackendEvent::PmStatus { .. } => "pm_status",
+            BackendEvent::PmRestartRejected { .. } => "pm_restart_rejected",
             BackendEvent::PmRepair { .. } => "pm_repair",
             BackendEvent::PmLaunchProfileResult { .. } => "pm_launch_profile_result",
             BackendEvent::IssueMonitorStatus { .. } => "issue_monitor_status",
@@ -6155,6 +6165,19 @@ mod tests {
             data_base64: "ZWNobw==".to_string(),
         };
         assert_eq!(event.delivery_policy().kind, "terminal_output");
+
+        let refusal = BackendEvent::PmRestartRejected {
+            project_key: "project".into(),
+            message: "Restart request declined.".into(),
+        };
+        assert_eq!(
+            refusal.delivery_policy().backpressure,
+            BackendEventBackpressurePolicy::ClientScopedSnapshot
+        );
+        assert_eq!(
+            serde_json::to_value(refusal).unwrap()["kind"],
+            "pm_restart_rejected"
+        );
 
         let repair = BackendEvent::PmRepair {
             project_key: "project".into(),

@@ -211,9 +211,16 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     showRepair(view, null);
   }
 
+  function setRestartError(message) {
+    model.update(state => ({ ...state, restartError: message }));
+  }
+
   function applyRepair(event) {
     if (!repairView || event?.project_key !== projectKey) return;
-    if (event.saved) return closeRepair();
+    if (event.saved) {
+      setRestartError(null);
+      return closeRepair();
+    }
     const view = repairView;
     // A new receipt invalidates the previous selection even at the same revision.
     const key = ++view.receipt;
@@ -345,7 +352,9 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
           closeRepair();
           repairView = view;
           showRepair(view, { message: "Checking PM registration…" });
-          dispatch({ kind: "get_pm_repair", project_key: projectKey });
+          if (dispatch({ kind: "get_pm_repair", project_key: projectKey }) === "unavailable") {
+            showRepair(view, { message: "Disconnected. Reopen Repair PM registration after reconnecting.", error: true });
+          }
         },
       },
     };
@@ -358,9 +367,11 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       if (state.startBlock && !state.startBlock.restartClearsIt && !review) return;
       const question = newConversation ? RESTART_NEW_CONFIRM : RESTART_CONFIRM;
       if (!ask(review ? question + "\nThe unverified registration will stay in the migration backup." : question)) return;
-      dispatch(newConversation
+      const result = dispatch(newConversation
         ? { kind: "restart_pm_agent", new_conversation: true }
         : { kind: "restart_pm_agent" });
+      setRestartError(result === "unavailable"
+        ? "Restart was not sent. Reconnect and try again." : null);
     }
     return view;
   }
@@ -380,7 +391,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       if (!own) return { ...previous, received: true, available: false, repairProjectKey: status?.project_key,
         foreignProjectKey: status?.project_key && status.project_key !== projectKey ? status.project_key : null };
       const next = normalizeStatus(status);
-      return { ...next, received: true, repairProjectKey: status.project_key, foreignProjectKey: null };
+      return { ...next, restartError: previous.restartError, received: true, repairProjectKey: status.project_key, foreignProjectKey: null };
     });
   }
 
@@ -410,6 +421,9 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     },
     applyStatus: applyPmSettingsReceiveEvent,
     applyRepair,
+    applyRestartRejected(event) {
+      if (projectKey && event?.project_key === projectKey) setRestartError(event.message);
+    },
     applyMonitorStatus(status) {
       monitorStatus = status;
       updatePatrol();

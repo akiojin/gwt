@@ -79,7 +79,7 @@ const GROK_RUNNING_STATUS = {
   running_reasoning: "high",
 };
 
-function fixture({ confirmAnswer = true, mounts = 1, projectName = () => "Readable project", executionModel } = {}) {
+function fixture({ unavailable = false, confirmAnswer = true, mounts = 1, projectName = () => "Readable project", executionModel } = {}) {
   const { document } = parseHTML(html);
   document.getElementById("pm-settings-panel")?.remove();
   const sent = [];
@@ -96,7 +96,7 @@ function fixture({ confirmAnswer = true, mounts = 1, projectName = () => "Readab
     document,
     executionModel, projectTitle: "Alpha",
     scheduleFrame(callback) { frames.add(callback); return () => frames.delete(callback); },
-    send: (event) => sent.push(event),
+    send: (event) => unavailable ? "unavailable" : sent.push(event),
     confirm: (message) => {
       confirmed.push(message);
       return confirmAnswer;
@@ -1034,4 +1034,25 @@ test("#8553: Agents offers the shared force-stop control only during a project d
   assert.deepEqual(sent, [{ kind: "set_project_autonomy", running: false, force_stop: target }]);
   panel.applyMonitorStatus({ enabled: false, active_count: 0 });
   assert.equal(element.isConnected, false);
+});
+
+test("#8530 PM restart shows project-scoped refusal and failed sends beside the controls", () => {
+  const { panel, document, flush } = fixture();
+  panel.applyStatus(RUNNING_STATUS);
+  panel.applyRestartRejected(null);
+  panel.applyRestartRejected({ project_key: "foreign", message: "Wrong project" });
+  flush();
+  assert.equal(document.querySelector("[data-role=pm-restart-error]"), null);
+  panel.applyRestartRejected({ project_key: "project", message: "Could not lock PM registration." });
+  panel.applyStatus(RUNNING_STATUS);
+  flush();
+  assert.match(required(document, "[data-role=pm-restart-error]").textContent, /lock PM registration/);
+  required(document, "[data-role=pm-restart]").click();
+  flush();
+  assert.equal(document.querySelector("[data-role=pm-restart-error]"), null);
+  const offline = fixture({ unavailable: true });
+  offline.panel.applyStatus(RUNNING_STATUS);
+  required(offline.document, "[data-role=pm-restart-new]").click();
+  offline.flush();
+  assert.match(required(offline.document, "[data-role=pm-restart-error]").textContent, /Reconnect/);
 });
