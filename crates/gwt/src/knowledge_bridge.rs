@@ -1155,12 +1155,13 @@ fn issue_detail_view(
     linked_branches: Option<&Vec<String>>,
 ) -> KnowledgeDetailView {
     let mut sections = Vec::new();
-    let body = entry.snapshot.body.trim();
+    // Leading indentation can make the first checklist line a code example.
+    let body = entry.snapshot.body.trim_end();
     if !body.is_empty() {
         sections.push(knowledge_detail_section("Description", body));
     }
     for (index, comment) in entry.snapshot.comments.iter().enumerate() {
-        let comment_body = comment.body.trim();
+        let comment_body = comment.body.trim_end();
         if comment_body.is_empty() {
             continue;
         }
@@ -1213,7 +1214,7 @@ fn spec_detail_view(entry: &CacheEntry) -> KnowledgeDetailView {
     for name in ["spec", "plan", "tasks"] {
         if let Some(body) = entry.spec_body.sections.get(&SectionName(name.to_string())) {
             if !body.trim().is_empty() {
-                sections.push(knowledge_detail_section(name, body.trim()));
+                sections.push(knowledge_detail_section(name, body.trim_end()));
             }
         }
     }
@@ -1221,7 +1222,7 @@ fn spec_detail_view(entry: &CacheEntry) -> KnowledgeDetailView {
         if matches!(name.0.as_str(), "spec" | "plan" | "tasks") || body.trim().is_empty() {
             continue;
         }
-        sections.push(knowledge_detail_section(name.0.clone(), body.trim()));
+        sections.push(knowledge_detail_section(name.0.clone(), body.trim_end()));
     }
     if sections.is_empty() {
         sections.push(knowledge_detail_section(
@@ -1966,6 +1967,26 @@ Extra context.
             .parent_spec,
             Some(3885)
         );
+    }
+
+    #[test]
+    fn issue8905_detail_preserves_initial_code_indentation_in_body_and_comments() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::new(root.path().to_path_buf());
+        let body = "    - [ ] AC-1: example\n\n- [ ] AC-1: **actual**";
+        let mut snapshot = issue_snapshot(31, "Example", body, &[], IssueState::Open);
+        snapshot.comments[0].body = body.into();
+        cache.write_snapshot(&snapshot).unwrap();
+        let entry = cache.load_entry(snapshot.number).unwrap();
+        let detail = issue_detail_view(&entry, None);
+        assert_eq!(detail.sections.len(), 2);
+        for section in detail.sections {
+            assert_eq!(section.body, body);
+            assert!(matches!(
+                section.body_tree[0],
+                MarkdownBlock::CodeBlock { .. }
+            ));
+        }
     }
 
     #[test]

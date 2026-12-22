@@ -614,43 +614,37 @@ function* acceptanceTasks(nodes) {
 }
 
 export function issueAcceptanceProgress(markdown, nodes = []) {
+  // Count every source row as before. Only the Markdown parser knows which
+  // rows are real tasks rather than examples inside code or comments (#8905).
   const items = [];
-  // Keep the source-line count, but never lend a task's formatting to a
-  // fenced example with the same number and checkbox state (#8534).
-  const formatTargets = [];
-  let fence = null;
-  for (const line of String(markdown || "").split(/\r?\n/)) {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (marker) {
-      const [, run, info] = marker;
-      if (fence) {
-        if (run.startsWith(fence) && !info.trim()) fence = null;
-      } else if (run[0] === "~" || !info.includes("`")) {
-        fence = run;
-      }
-      continue;
-    }
+  const byLine = new Map();
+  const lines = String(markdown || "").split(/\r?\n/);
+  for (const [index, line] of lines.entries()) {
     const match = ISSUE_ACCEPTANCE_LINE.exec(line);
     if (!match) continue;
     const item = { id: match[2], done: match[1] !== " ", text: match[3].trim() };
     items.push(item);
-    if (!fence) formatTargets.push(item);
+    byLine.set(index + 1, item);
   }
-  if (formatTargets.length) {
-    let cursor = 0;
-    for (const task of acceptanceTasks(nodes)) {
-      const paragraph = task.children[0];
-      if (paragraph?.type !== "paragraph" || paragraph.children[0]?.type !== "text") continue;
-      const [first, ...rest] = paragraph.children;
-      const match = /^(AC-\d+):\s*/.exec(first.text);
-      if (!match) continue;
-      let index = cursor;
-      while (index < formatTargets.length && (formatTargets[index].id !== match[1] || formatTargets[index].done !== task.checked)) index++;
-      if (index === formatTargets.length) continue;
-      const children = [{ type: "text", text: first.text.slice(match[0].length) }, ...rest];
-      formatTargets[index].nodes = [{ type: "paragraph", children }];
-      cursor = index + 1;
+  for (const task of acceptanceTasks(nodes)) {
+    const paragraph = task.children[0];
+    if (paragraph?.type !== "paragraph" || paragraph.children[0]?.type !== "text") continue;
+    const [first, ...rest] = paragraph.children;
+    const match = /^(AC-\d+):\s*/.exec(first.text);
+    if (!match) continue;
+    const text = first.text.slice(match[0].length);
+    const matches = item => item && !item.nodes && item.id === match[1] && item.done === task.checked;
+    let item = byLine.get(task.source_line);
+    if (task.source_line == null) {
+      // Older trees have no positions. Leave ambiguous rows literal.
+      const candidates = items.filter(matches);
+      const hint = text || rest[0]?.text || rest[0]?.children?.[0]?.text;
+      const compatible = candidates.length > 1 && hint
+        ? candidates.filter(row => row.text.includes(hint)) : candidates;
+      if (compatible.length === 1) item = compatible[0];
     }
+    if (!matches(item)) continue;
+    item.nodes = [{ type: "paragraph", children: [{ type: "text", text }, ...rest] }];
   }
   return { items, done: items.filter((item) => item.done).length, total: items.length };
 }

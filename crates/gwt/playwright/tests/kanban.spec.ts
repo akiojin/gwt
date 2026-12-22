@@ -3230,16 +3230,17 @@ async function installIssueBridgeBackend(
                     // so the detail pane's progress gauge has something to count.
                     body: message.number === 3273
                       ? [
-                          "Issue Bridge detail body", "", "```md", "- [ ] AC-1: example", "```", "",
+                          "Issue Bridge detail body", "", "- ```md", "  - [ ] AC-1: example", "  ```", "",
                           "- [ ] AC-1: **actual**",
                           "- [x] AC-2: `" + "WINDOWS_PROCESS_TREE_FIXTURE_BUDGET".repeat(4) + "`",
                         ].join("\n")
                       : "Issue Bridge detail body",
-                    body_tree: message.number === 3273 ? [{ type: "code_block", language: "md", text: "- [ ] AC-1: example" }, { type: "list", ordered: false, items: [
-                      { checked: false, children: [{ type: "paragraph", children: [
+                    body_tree: message.number === 3273 ? [{ type: "list", ordered: false, items: [
+                      { children: [{ type: "code_block", language: "md", text: "- [ ] AC-1: example" }] },
+                      { checked: false, source_line: 7, children: [{ type: "paragraph", children: [
                         { type: "text", text: "AC-1: " }, { type: "strong", children: [{ type: "text", text: "actual" }] },
                       ] }] },
-                      { checked: true, children: [{ type: "paragraph", children: [
+                      { checked: true, source_line: 8, children: [{ type: "paragraph", children: [
                         { type: "text", text: "AC-2: " }, { type: "code", text: "WINDOWS_PROCESS_TREE_FIXTURE_BUDGET".repeat(4) },
                       ] }] },
                     ] }] : [],
