@@ -22699,6 +22699,24 @@ impl IssueMonitorState {
         }
     }
 
+    // Planning uses the Monitor snapshot. Executors verify the exact persisted
+    // claim again before any remote mutation.
+    fn claim_admission(&self, root: &Path, number: u64) -> Result<(), String> {
+        crate::project_execution_policy::admission(root, &[format!("issue:{number}")]).or_else(
+            |reason| {
+                if self.config.enabled
+                    && self.autonomous_mode
+                    && self.terminal_queue_contains(number)
+                    && crate::project_execution_policy::monitor_reservation_allowed(root)
+                {
+                    Ok(())
+                } else {
+                    Err(reason)
+                }
+            },
+        )
+    }
+
     /// Issue #7665 AC-5: the effect executor does not submit a Prepared claim
     /// that the Project execution policy refuses. This names that hold for the
     /// row, `issue.monitor.launch_now` and the log; it is one `; `-free entry.
@@ -22711,7 +22729,7 @@ impl IssueMonitorState {
                     && matches!(effect.payload, IssueMonitorEffectPayload::AcquireClaim { issue_number: owner, .. } if owner == issue_number)
             })
             .then(|| {
-                crate::project_execution_policy::admission(root, &[format!("issue:{issue_number}")])
+                self.claim_admission(root, issue_number)
                     .err()
             })
             .flatten()
@@ -22867,9 +22885,9 @@ impl IssueMonitorState {
     /// commit anything. The planner below only ever walks this list, so a scan
     /// only ever needs to probe this list.
     fn claim_is_withheld(&self, number: u64) -> bool {
-        self.wait_project_root.as_deref().is_some_and(|root| {
-            crate::project_execution_policy::admission(root, &[format!("issue:{number}")]).is_err()
-        })
+        self.wait_project_root
+            .as_deref()
+            .is_some_and(|root| self.claim_admission(root, number).is_err())
     }
 
     /// Recheck the queue in order without preparing effects or consuming IDs.
@@ -48224,6 +48242,166 @@ mod tests {
     /// Issue #7665 AC-5 / AC-6: no Project view is registered and the saved
     /// Continue choice does not list this Issue, so its claim is withheld.
     /// The row must say so instead of a bare `claim_pending`.
+    #[test]
+    fn issue8115_queued_claims_with_a_materializer_but_no_project_view() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let mut monitor = test_monitor(IssueMonitorConfig {
+            enabled: true,
+            max_active: 3,
+            ..IssueMonitorConfig::default()
+        });
+        monitor.set_wait_project_root(temp.path());
+        monitor.set_gui_connected(true);
+        monitor.set_autonomous_mode(true);
+        scan_queued_candidates(
+            &mut monitor,
+            &[issue(3590), issue(4740)],
+            "2026-11-29T05:14:00Z",
+        );
+        assert_eq!(
+            monitor.prepare_claim_effects_with_probe(
+                "host/session",
+                "2026-11-29T05:14:01Z",
+                3,
+                |_| false,
+            ),
+            2
+        );
+        assert_eq!(monitor.active_count(), 0);
+        assert_eq!(
+            [3590, 4740].map(|number| monitor.claim_project_policy_hold(number)),
+            [None, None]
+        );
+        assert!(monitor.claim_admission(temp.path(), 9999).is_err());
+        gwt_core::project_execution_policy::choose(
+            temp.path(),
+            &gwt_core::project_execution_policy::ChoiceRequest {
+                operation_id: uuid::Uuid::new_v4().to_string(),
+                expected_revision: 0,
+                generation: 1,
+                choice: gwt_core::project_execution_policy::Choice::Stop,
+                consent_source_id: "human-stop".into(),
+                actor: "human".into(),
+                authorized_work_lineage: vec![],
+            },
+        )
+        .unwrap();
+        assert!(monitor
+            .claim_project_policy_hold(3590)
+            .unwrap()
+            .contains("user_stop"));
+        std::fs::write(
+            gwt_core::project_execution_policy::policy_path(temp.path()),
+            b"{",
+        )
+        .unwrap();
+        assert!(monitor
+            .claim_project_policy_hold(4740)
+            .unwrap()
+            .contains("policy_unreadable"));
+    }
+
+    #[test]
+    fn issue8115_only_the_current_monitor_delivery_can_launch_without_a_view() {
+        use crate::project_execution_policy::{admission, monitor_agent_permitted};
+        use crate::project_runtime::launch_payload::{LaunchFeedbackContext, OwnerLaunchMetadata};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root);
+        let mut monitor = test_monitor(IssueMonitorConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        monitor.set_autonomous_mode(true);
+        let now = "2026-11-29T05:14:00Z";
+        monitor.terminal_queue_push(&[42], "owner", now);
+        monitor.record_candidate(issue(42));
+        assert!(monitor.apply_confirmed_claim(42, "claim", "host/session", "effect", now));
+        let path = issue_monitor_prefs_path_for_repo_path(root);
+        save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        let profile = crate::pm_registry::PmLaunchProfile::default_profile();
+        let agent = gwt_agent::resolve_agent_id(&profile.agent_id).unwrap();
+        let mut config = gwt_agent::AgentLaunchBuilder::new(agent)
+            .linked_issue_number(42)
+            .working_dir(root.to_path_buf())
+            .build();
+        let mut metadata = OwnerLaunchMetadata {
+            launch_feedback_context: Some(LaunchFeedbackContext {
+                client_id: "__issue_monitor__".into(),
+                title: "Issues".into(),
+                issue_monitor_issue_number: Some(42),
+                issue_monitor_delivery_id: monitor.pending_launch_delivery_id(42),
+                issue_monitor_project_root: Some(root.into()),
+                issue_monitor_session_mode: None,
+                issue_monitor_autonomous_handoff: None,
+                issue_monitor_autonomous_submit_started: false,
+                issue_monitor_review_dispatch: false,
+                pending_review_dispatch: None,
+            }),
+            ..Default::default()
+        };
+        assert!(admission(root, &["issue:42".into()]).is_err());
+        config.launch_route = gwt_agent::LaunchRoute::Manual;
+        assert!(!monitor_agent_permitted(root, &config, &metadata));
+        config.launch_route = gwt_agent::LaunchRoute::Autonomous;
+        assert!(monitor_agent_permitted(root, &config, &metadata));
+        assert!(!monitor_agent_permitted(
+            root,
+            &config,
+            &OwnerLaunchMetadata::default()
+        ));
+        let mut review = metadata.clone();
+        review
+            .launch_feedback_context
+            .as_mut()
+            .unwrap()
+            .issue_monitor_review_dispatch = true;
+        assert!(!monitor_agent_permitted(root, &config, &review));
+        let other_project = tempfile::tempdir().unwrap();
+        let mut foreign = metadata.clone();
+        foreign
+            .launch_feedback_context
+            .as_mut()
+            .unwrap()
+            .issue_monitor_project_root = Some(other_project.path().to_path_buf());
+        assert!(!monitor_agent_permitted(root, &config, &foreign));
+        let mut another_issue = config.clone();
+        another_issue.linked_issue_number = Some(43);
+        assert!(!monitor_agent_permitted(root, &another_issue, &metadata));
+        let mut revoked = monitor.prefs();
+        revoked.autonomous_mode = false;
+        save_issue_monitor_prefs(&path, &revoked).unwrap();
+        assert!(!monitor_agent_permitted(root, &config, &metadata));
+        save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        assert!(monitor_agent_permitted(root, &config, &metadata));
+        metadata
+            .launch_feedback_context
+            .as_mut()
+            .unwrap()
+            .issue_monitor_delivery_id = Some("stale".into());
+        assert!(!monitor_agent_permitted(root, &config, &metadata));
+        metadata
+            .launch_feedback_context
+            .as_mut()
+            .unwrap()
+            .issue_monitor_delivery_id = monitor.pending_launch_delivery_id(42);
+        gwt_core::project_execution_policy::choose(
+            root,
+            &gwt_core::project_execution_policy::ChoiceRequest {
+                operation_id: uuid::Uuid::new_v4().to_string(),
+                expected_revision: 0,
+                generation: 1,
+                choice: gwt_core::project_execution_policy::Choice::Stop,
+                consent_source_id: "human-stop".into(),
+                actor: "human".into(),
+                authorized_work_lineage: vec![],
+            },
+        )
+        .unwrap();
+        assert!(!monitor_agent_permitted(root, &config, &metadata));
+    }
+
     #[test]
     fn issue7665_claim_withheld_by_project_policy_names_its_reason_on_the_row() {
         let temp = tempfile::tempdir().unwrap();

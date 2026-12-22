@@ -3870,8 +3870,12 @@ impl OwnerState {
         ) {
             let admission = crate::project_execution_policy::admission(&self.root, &lineage);
             if let Err(reason) = admission {
-                let _ = reply.send(Err(reason));
-                return;
+                if !matches!(&request.command, OwnerCommand::LaunchAgent { config, metadata, .. }
+                    if crate::project_execution_policy::monitor_agent_permitted(&self.root, config, metadata))
+                {
+                    let _ = reply.send(Err(reason));
+                    return;
+                }
             }
         }
         if !self.stopping {

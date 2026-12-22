@@ -380,6 +380,86 @@ pub fn agent_lineage(repo: &Path, config: &gwt_agent::LaunchConfig) -> Vec<Strin
     lineage
 }
 
+// #8115 ruling 83. This is a Monitor-only exception, never an open receipt
+// or a Continue grant. In particular, issue lineage alone cannot request it.
+pub(crate) fn monitor_reservation_allowed(repo: &Path) -> bool {
+    store::load(repo).is_ok_and(|policy| policy.choice != Some(Choice::Stop))
+}
+
+fn current_reservation(
+    repo: &Path,
+    issue: u64,
+    matches: impl FnOnce(&crate::IssueMonitorPrefs) -> bool,
+) -> bool {
+    let Ok(prefs) =
+        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(repo))
+    else {
+        return false;
+    };
+    prefs.enabled
+        && prefs.autonomous_mode
+        && prefs
+            .terminal_queues
+            .get(&crate::process::current_hostname())
+            .is_some_and(|queue| queue.entries.iter().any(|entry| entry.number == issue))
+        && matches(&prefs)
+        && monitor_reservation_allowed(repo)
+}
+
+/// Recheck the journal at both selection and submission, including after a retry.
+pub fn monitor_claim_permitted(repo: &Path, effect: &crate::PendingIssueMonitorEffect) -> bool {
+    let crate::IssueMonitorEffectPayload::AcquireClaim { issue_number, .. } = &effect.payload
+    else {
+        return false;
+    };
+    admission(repo, &[format!("issue:{issue_number}")]).is_ok()
+        || current_reservation(repo, *issue_number, |prefs| {
+            prefs.effect_authority_epoch == effect.authority_epoch
+                && prefs.pending_effects.contains(effect)
+        })
+}
+
+/// Only the current unacknowledged delivery can materialize a viewless launch.
+pub fn monitor_delivery_permitted(repo: &Path, issue: u64, id: &str) -> bool {
+    !id.is_empty()
+        && current_reservation(repo, issue, |prefs| {
+            prefs.pending_launch_deliveries.iter().any(|delivery| {
+                delivery.issue_number == issue
+                    && delivery.delivery_id == id
+                    && !delivery.claim_id.is_empty()
+                    && prefs.claim_identities.iter().any(|claim| {
+                        claim.issue_number == issue
+                            && claim.claim_id == delivery.claim_id
+                            && claim.owner == delivery.claim_owner
+                    })
+            })
+        })
+}
+
+/// Repeat the check at the GUI-to-owner boundary and in the physical owner.
+pub fn monitor_agent_permitted(
+    repo: &Path,
+    config: &gwt_agent::LaunchConfig,
+    metadata: &crate::project_runtime::launch_payload::OwnerLaunchMetadata,
+) -> bool {
+    let Some(feedback) = metadata.launch_feedback_context.as_ref() else {
+        return false;
+    };
+    let Some(issue) = feedback.issue_monitor_launch_binding_issue_number() else {
+        return false;
+    };
+    config.launch_route == gwt_agent::LaunchRoute::Autonomous
+        && config.linked_issue_number == Some(issue)
+        // Match the physical owner's project identity, including path aliases.
+        && feedback.issue_monitor_project_root.as_deref().is_some_and(|root| {
+            gwt_core::paths::project_scope_hash(root) == gwt_core::paths::project_scope_hash(repo)
+        })
+        && feedback
+            .issue_monitor_delivery_id
+            .as_deref()
+            .is_some_and(|id| monitor_delivery_permitted(repo, issue, id))
+}
+
 /// This predicate only supplies the Project policy prerequisite. Existing
 /// singleton, claim, execution, provider and permission gates still run.
 pub fn admission(repo: &Path, lineage: &[String]) -> Result<(), String> {

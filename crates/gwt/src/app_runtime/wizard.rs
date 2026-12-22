@@ -4055,6 +4055,19 @@ impl AppRuntime {
             .ok_or_else(|| "Project context is unavailable".to_string())
             .and_then(|context| {
                 self.project_execution_admission(context, &[format!("issue:{issue_number}")])
+                    .or_else(|reason| {
+                        if delivery_id.as_deref().is_some_and(|id| {
+                            gwt::project_execution_policy::monitor_delivery_permitted(
+                                &context.project_root,
+                                issue_number,
+                                id,
+                            )
+                        }) {
+                            Ok(())
+                        } else {
+                            Err(reason)
+                        }
+                    })
             })
         {
             tracing::warn!(issue_number, %reason, "Monitor materialization withheld by Project execution policy");
