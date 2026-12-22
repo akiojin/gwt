@@ -7183,6 +7183,11 @@ pub struct AutonomousReviewDispatch {
     pub pr_number: u64,
     pub reviewed_sha: String,
     pub required_criteria: Vec<String>,
+    /// Issue #7697 AC-7: `(id, text)` of the acceptance criteria, so the
+    /// reviewer judges their wording. Empty for a slice review, whose section
+    /// carries the acceptance.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub criterion_texts: Vec<(String, String)>,
     pub diff: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_evidence: Option<MergedEvidenceReviewDispatch>,
@@ -7194,6 +7199,22 @@ pub struct AutonomousReviewDispatch {
     /// only required criterion; parent SPEC acceptance does not judge it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slice: Option<crate::issue_monitor_review::SliceReviewScope>,
+}
+
+impl AutonomousReviewDispatch {
+    /// The required criteria as the reviewer reads them: `AC-1: <text>`, or
+    /// the bare id when no text is known.
+    pub fn criteria_for_prompt(&self) -> Vec<String> {
+        self.required_criteria
+            .iter()
+            .map(
+                |id| match self.criterion_texts.iter().find(|(known, _)| known == id) {
+                    Some((_, text)) => format!("{id}: {text}"),
+                    None => id.clone(),
+                },
+            )
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20614,10 +20635,12 @@ impl IssueMonitorState {
         {
             return Err(refused());
         }
-        dispatch.required_criteria = record
-            .acceptance_snapshot
-            .as_ref()
+        let snapshot = record.acceptance_snapshot.as_ref();
+        dispatch.required_criteria = snapshot
             .map(|snapshot| snapshot.ids.clone())
+            .unwrap_or_default();
+        dispatch.criterion_texts = snapshot
+            .and_then(|snapshot| snapshot.criterion_texts.clone())
             .unwrap_or_default();
         let review = MergedEvidenceReview {
             authorization_comment_id,
@@ -32040,6 +32063,7 @@ mod tests {
                 pr_number: 142,
                 reviewed_sha: "test-sha".into(),
                 required_criteria: vec!["reporter-supplied requirement".into()],
+                criterion_texts: Vec::new(),
                 diff: String::new(),
                 merged_evidence: None,
                 linked_issue_kind: LinkedIssueKind::Issue,
@@ -34824,6 +34848,7 @@ mod tests {
             pr_number: 420,
             reviewed_sha: "merged-sha".to_string(),
             required_criteria: vec!["AC-1".to_string()],
+            criterion_texts: Vec::new(),
             diff: "stale review diff".to_string(),
             merged_evidence: None,
             linked_issue_kind: LinkedIssueKind::Issue,
@@ -63633,6 +63658,7 @@ mod tests {
             pr_number,
             reviewed_sha: format!("sha-{pr_number}"),
             required_criteria: vec!["AC-1".to_string()],
+            criterion_texts: Vec::new(),
             diff: "diff --git a/a b/a".to_string(),
             merged_evidence: None,
             linked_issue_kind: LinkedIssueKind::Issue,

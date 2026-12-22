@@ -3849,6 +3849,7 @@ fn issue_monitor_final_spawn_preserves_live_wait_and_exempts_review() {
                 pr_number: 99,
                 reviewed_sha: "reviewed-head".into(),
                 required_criteria: Vec::new(),
+                criterion_texts: Vec::new(),
                 diff: String::new(),
                 merged_evidence: None,
                 linked_issue_kind: gwt::LinkedIssueKind::Issue,
