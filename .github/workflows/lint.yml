@@ -311,6 +311,10 @@ jobs:
       - name: Run Windows Clippy
         run: cargo clippy -p gwt -p gwt-core --all-targets --all-features -- -D warnings
         timeout-minutes: 30
+      # Issue #8687: the PowerShell checks link with junctions, which only
+      # Windows can create, so the ubuntu run of this test cannot cover them.
+      - name: Check shared runtime junction cleanup
+        run: node --test scripts/shared-runtime-link.test.mjs
 
   # Issue #4522. `#[cfg(target_os = "macos")]` code is not compiled by the
   # ubuntu or windows clippy jobs, so a lint violation behind it was invisible

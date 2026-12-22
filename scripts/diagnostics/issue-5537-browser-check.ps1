@@ -13,6 +13,7 @@ $realProfile = $env:USERPROFILE
 $realGit = (Get-Command git.exe -ErrorAction Stop).Source
 $runId = [Guid]::NewGuid().ToString('N')
 $checkHome = Join-Path $checkout "target/issue-5537-home-$runId"
+. (Join-Path $checkout 'scripts/lib/directory-link.ps1')
 $artifacts = Join-Path $checkout "crates/gwt/playwright/test-results/issue-5537-$Label-$runId"
 $gateRoot = Join-Path $checkHome 'git-gate'
 $shimRoot = Join-Path $checkHome 'bin'
@@ -110,13 +111,17 @@ exit /b %errorlevel%
     if ($LASTEXITCODE -ne 0) { throw "Playwright failed with exit $LASTEXITCODE" }
     Write-Output "Browser evidence: $artifacts"
 } finally {
-    if ($keeper) { $keeper.Dispose() }
-    if ($process -and !$process.HasExited) { $null = $process.WaitForExit(12000) }
-    if ($process -and !$process.HasExited) {
-        # Terminate only this owned GUI PID and its descendants.
-        & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
-        $null = $process.WaitForExit(5000)
-        if (!$process.HasExited) { throw "Owned checkout PID $($process.Id) survived cleanup" }
+    try {
+        if ($keeper) { $keeper.Dispose() }
+        if ($process -and !$process.HasExited) { $null = $process.WaitForExit(12000) }
+        if ($process -and !$process.HasExited) {
+            # Terminate only this owned GUI PID and its descendants.
+            & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
+            $null = $process.WaitForExit(5000)
+            if (!$process.HasExited) { throw "Owned checkout PID $($process.Id) survived cleanup" }
+        }
+        foreach ($key in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key]) }
+    } finally {
+        Remove-DirectoryLink "$checkHome/.gwt/runtime"
     }
-    foreach ($key in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key]) }
 }

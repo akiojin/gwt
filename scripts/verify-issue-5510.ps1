@@ -15,14 +15,11 @@ foreach ($binary in @($checkoutGwt, $checkoutGwtd)) {
 # Keep all evidence outside verify.run's command-private TEMP, which is removed.
 $evidence = Join-Path $repoRoot ('target/issue-5510-' + [guid]::NewGuid())
 $checkHome = Join-Path $evidence 'home'
+. (Join-Path $repoRoot 'scripts/lib/directory-link.ps1')
 foreach ($directory in @($checkHome, "$checkHome/.gwt", "$checkHome/.codex", "$checkHome/tmp")) {
   [void](New-Item -ItemType Directory -Path $directory -Force)
 }
 [IO.File]::WriteAllText("$checkHome/.codex/config.toml", '')
-$runtime = Join-Path $env:USERPROFILE '.gwt/runtime'
-if (Test-Path -LiteralPath $runtime -PathType Container) {
-  [void](New-Item -ItemType Junction -Path "$checkHome/.gwt/runtime" -Target $runtime)
-}
 $localHookPattern = '(?i)(^|[/\\])target[/\\](?:[^/\\]+[/\\])*(debug|release)[/\\]gwtd(\.exe)?$'
 $hookBin = $env:GWT_HOOK_BIN
 if (-not $hookBin -or $hookBin -match $localHookPattern -or
@@ -154,6 +151,10 @@ $savedRunnerEnvironment = @{}
 $fixtureStarted = [DateTime]::UtcNow
 $exitCode = 1
 try {
+  $runtime = Join-Path $env:USERPROFILE '.gwt/runtime'
+  if (Test-Path -LiteralPath $runtime -PathType Container) {
+    [void](New-Item -ItemType Junction -Path "$checkHome/.gwt/runtime" -Target $runtime)
+  }
   $info = New-FixtureStartInfo $checkoutGwt
   $info.ArgumentList.Add('--no-tray')
   $info.ArgumentList.Add('--no-open')
@@ -232,59 +233,63 @@ try {
     $exitCode = $LASTEXITCODE
   } finally { Pop-Location }
 } finally {
-  foreach ($key in $savedRunnerEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedRunnerEnvironment[$key]) }
-  if ($anchorSocket) { $anchorSocket.Abort(); $anchorSocket.Dispose() }
-  if ($ownedProcess) {
-    if (-not $ownedProcess.HasExited) { $ownedProcess.Kill($true) }
-    if (-not $ownedProcess.WaitForExit(10000)) { throw 'Owned initial GUI remained after cleanup.' }
-  }
-  # On a failed assertion an update helper can still be waiting to restart.
-  # Stop only helpers executing from this fixture's private updates directory,
-  # including their children, before discovering the final resident lock.
-  $privateUpdates = [IO.Path]::GetFullPath("$checkHome/.gwt/updates") + [IO.Path]::DirectorySeparatorChar
-  foreach ($candidate in @(Get-CimInstance Win32_Process -Filter "Name = 'gwt-restart-helper.exe'")) {
-    if (-not $candidate.ExecutablePath -or -not $candidate.ExecutablePath.StartsWith($privateUpdates, [StringComparison]::OrdinalIgnoreCase)) { continue }
-    $helper = Get-Process -Id $candidate.ProcessId -ErrorAction SilentlyContinue
-    if ($helper -and $helper.Path -eq $candidate.ExecutablePath -and
-        $helper.StartTime.ToUniversalTime() -ge $fixtureStarted -and
-        [Math]::Abs(($helper.StartTime.ToUniversalTime() - $candidate.CreationDate.ToUniversalTime()).TotalSeconds) -lt 1) {
-      $helper.Kill($true)
-      if (-not $helper.WaitForExit(10000)) { throw "Owned update helper PID $($helper.Id) remained." }
+  try {
+    foreach ($key in $savedRunnerEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedRunnerEnvironment[$key]) }
+    if ($anchorSocket) { $anchorSocket.Abort(); $anchorSocket.Dispose() }
+    if ($ownedProcess) {
+      if (-not $ownedProcess.HasExited) { $ownedProcess.Kill($true) }
+      if (-not $ownedProcess.WaitForExit(10000)) { throw 'Owned initial GUI remained after cleanup.' }
     }
-  }
-  # The restarted resident is not a child of this script. Its isolated lock,
-  # executable path and creation time jointly establish exact PID ownership.
-  foreach ($lockFile in @(Get-ChildItem -LiteralPath "$checkHome/.gwt/run" -Filter 'tray-*.lock' -ErrorAction SilentlyContinue)) {
-    $receipt = Read-FixtureLock $lockFile.FullName
-    $resident = Get-Process -Id $receipt.pid -ErrorAction SilentlyContinue
-    if ($resident) {
-      $created = $resident.StartTime.ToUniversalTime()
-      $lockTime = ([DateTime]$receipt.started_at).ToUniversalTime()
-      if ($resident.Path -ne $residentExecutable -or $created -lt $fixtureStarted -or $created -gt $lockTime -or ($lockTime - $created).TotalSeconds -gt 120) {
-        throw 'Resident ownership receipt did not match; refusing cleanup.'
-      }
-      $resident.Kill($true)
-      if (-not $resident.WaitForExit(10000)) { throw "Owned resident PID $($receipt.pid) remained." }
-    }
-  }
-  foreach ($line in [IO.File]::ReadAllLines($providerLog)) {
-    $receipt = $line | ConvertFrom-Json
-    $provider = Get-Process -Id $receipt.pid -ErrorAction SilentlyContinue
-    if ($provider) {
-      $created = ([DateTimeOffset]$provider.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
-      if ([Math]::Abs($created - $receipt.started_at) -lt 1000) {
-        $provider.Kill($true)
-        if (-not $provider.WaitForExit(10000)) { throw "Owned PTY process PID $($receipt.pid) remained." }
+    # On a failed assertion an update helper can still be waiting to restart.
+    # Stop only helpers executing from this fixture's private updates directory,
+    # including their children, before discovering the final resident lock.
+    $privateUpdates = [IO.Path]::GetFullPath("$checkHome/.gwt/updates") + [IO.Path]::DirectorySeparatorChar
+    foreach ($candidate in @(Get-CimInstance Win32_Process -Filter "Name = 'gwt-restart-helper.exe'")) {
+      if (-not $candidate.ExecutablePath -or -not $candidate.ExecutablePath.StartsWith($privateUpdates, [StringComparison]::OrdinalIgnoreCase)) { continue }
+      $helper = Get-Process -Id $candidate.ProcessId -ErrorAction SilentlyContinue
+      if ($helper -and $helper.Path -eq $candidate.ExecutablePath -and
+          $helper.StartTime.ToUniversalTime() -ge $fixtureStarted -and
+          [Math]::Abs(($helper.StartTime.ToUniversalTime() - $candidate.CreationDate.ToUniversalTime()).TotalSeconds) -lt 1) {
+        $helper.Kill($true)
+        if (-not $helper.WaitForExit(10000)) { throw "Owned update helper PID $($helper.Id) remained." }
       }
     }
+    # The restarted resident is not a child of this script. Its isolated lock,
+    # executable path and creation time jointly establish exact PID ownership.
+    foreach ($lockFile in @(Get-ChildItem -LiteralPath "$checkHome/.gwt/run" -Filter 'tray-*.lock' -ErrorAction SilentlyContinue)) {
+      $receipt = Read-FixtureLock $lockFile.FullName
+      $resident = Get-Process -Id $receipt.pid -ErrorAction SilentlyContinue
+      if ($resident) {
+        $created = $resident.StartTime.ToUniversalTime()
+        $lockTime = ([DateTime]$receipt.started_at).ToUniversalTime()
+        if ($resident.Path -ne $residentExecutable -or $created -lt $fixtureStarted -or $created -gt $lockTime -or ($lockTime - $created).TotalSeconds -gt 120) {
+          throw 'Resident ownership receipt did not match; refusing cleanup.'
+        }
+        $resident.Kill($true)
+        if (-not $resident.WaitForExit(10000)) { throw "Owned resident PID $($receipt.pid) remained." }
+      }
+    }
+    foreach ($line in [IO.File]::ReadAllLines($providerLog)) {
+      $receipt = $line | ConvertFrom-Json
+      $provider = Get-Process -Id $receipt.pid -ErrorAction SilentlyContinue
+      if ($provider) {
+        $created = ([DateTimeOffset]$provider.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+        if ([Math]::Abs($created - $receipt.started_at) -lt 1000) {
+          $provider.Kill($true)
+          if (-not $provider.WaitForExit(10000)) { throw "Owned PTY process PID $($receipt.pid) remained." }
+        }
+      }
+    }
+    if ($ownedProcess) {
+      # A helper/restarted GUI may inherit the initial resident's output pipes.
+      # Drain them only after every owned process has stopped.
+      [IO.File]::WriteAllText("$evidence/startup.log", $stdoutTask.GetAwaiter().GetResult())
+      [IO.File]::WriteAllText("$evidence/startup-error.log", $stderrTask.GetAwaiter().GetResult())
+      $ownedProcess.Dispose()
+    }
+    Write-Output "Isolated evidence: $evidence; owned GUI and PTY cleanup finished."
+  } finally {
+    Remove-DirectoryLink "$checkHome/.gwt/runtime"
   }
-  if ($ownedProcess) {
-    # A helper/restarted GUI may inherit the initial resident's output pipes.
-    # Drain them only after every owned process has stopped.
-    [IO.File]::WriteAllText("$evidence/startup.log", $stdoutTask.GetAwaiter().GetResult())
-    [IO.File]::WriteAllText("$evidence/startup-error.log", $stderrTask.GetAwaiter().GetResult())
-    $ownedProcess.Dispose()
-  }
-  Write-Output "Isolated evidence: $evidence; owned GUI and PTY cleanup finished."
 }
 if ($exitCode -ne 0) { throw "Issue #5510 headed verification failed ($exitCode)." }

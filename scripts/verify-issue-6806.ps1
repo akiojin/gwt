@@ -7,6 +7,7 @@ $checkout = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $gwt = Join-Path $checkout 'target/debug/gwt.exe'
 $gwtd = Join-Path $checkout 'target/debug/gwtd.exe'
 $checkHome = Join-Path $checkout ('target/issue-6806-home-' + [Guid]::NewGuid().ToString('N'))
+. (Join-Path $checkout 'scripts/lib/directory-link.ps1')
 $version = [IO.File]::ReadAllText((Join-Path $checkout 'scripts/playwright-version.txt')).Trim()
 $deps = Join-Path $checkout 'target/issue6806-node'
 $cli = Join-Path $deps 'node_modules/@playwright/test/cli.js'
@@ -151,23 +152,27 @@ Module._resolveFilename = function(request, parent, ...rest) {
     & node $cli test terminal-input-continuity-live.spec.ts terminal-input-disconnect.spec.ts agent-window-scroll.spec.ts --config crates/gwt/playwright/playwright.config.ts --workers=1 --retries=0 --output "$checkHome/playwright" @PlaywrightArguments
     $exitCode = $LASTEXITCODE
 } finally {
-    foreach ($key in $savedRunner.Keys) { [Environment]::SetEnvironmentVariable($key, $savedRunner[$key]) }
-    if ($anchor) { $anchor.Abort(); $anchor.Dispose() }
-    $stopped = $false
-    if ($gui) {
-        if (!$gui.HasExited) { $gui.Kill($true) }
-        $stopped = $gui.WaitForExit(10000)
-        if ($stopped) {
-            [IO.File]::WriteAllText("$checkHome/stdout.log", $stdout.GetAwaiter().GetResult())
-            [IO.File]::WriteAllText("$checkHome/stderr.log", $stderr.GetAwaiter().GetResult())
+    try {
+        foreach ($key in $savedRunner.Keys) { [Environment]::SetEnvironmentVariable($key, $savedRunner[$key]) }
+        if ($anchor) { $anchor.Abort(); $anchor.Dispose() }
+        $stopped = $false
+        if ($gui) {
+            if (!$gui.HasExited) { $gui.Kill($true) }
+            $stopped = $gui.WaitForExit(10000)
+            if ($stopped) {
+                [IO.File]::WriteAllText("$checkHome/stdout.log", $stdout.GetAwaiter().GetResult())
+                [IO.File]::WriteAllText("$checkHome/stderr.log", $stderr.GetAwaiter().GetResult())
+            }
+            $gui.Dispose()
         }
-        $gui.Dispose()
+        if (Test-Path -LiteralPath $checkHome) {
+            [IO.File]::WriteAllText("$checkHome/shutdown.json", (@{owned_gui_stopped=$stopped;test_exit_code=$exitCode;stopped_at=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json))
+            Write-Output "Evidence: $checkHome"
+        }
+        Pop-Location
+        if ($gui -and !$stopped) { throw 'Owned GUI failed to stop.' }
+    } finally {
+        Remove-DirectoryLink "$checkHome/.gwt/runtime"
     }
-    if (Test-Path -LiteralPath $checkHome) {
-        [IO.File]::WriteAllText("$checkHome/shutdown.json", (@{owned_gui_stopped=$stopped;test_exit_code=$exitCode;stopped_at=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json))
-        Write-Output "Evidence: $checkHome"
-    }
-    Pop-Location
-    if ($gui -and !$stopped) { throw 'Owned GUI failed to stop.' }
 }
 exit $exitCode
