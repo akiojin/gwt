@@ -1490,7 +1490,11 @@ test("Agents shows a short member ID with the full ID on hover", async () => {
   const id = f.surface.element.querySelector(".roster-member-id");
   assert.equal(id.textContent, "Member ID: 0f1e2d3c");
   assert.equal(id.title, "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
+  const heading = id.closest("header");
+  assert.equal(heading.querySelector("h3").textContent, "One");
+  assert.match(id.previousElementSibling.textContent, /^Member since .+ UTC$/);
   f.surface.dispose();
+  assert.ok(!heading.querySelector("h3, .roster-member-id"));
 });
 
 test("assignment history keeps sessions across reordering and releases rows on disposal", async () => {
