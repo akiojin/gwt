@@ -61,6 +61,24 @@ test("Hub catalog receiver commits shared state and rejects bypass rendering", (
   }
 });
 
+test("WebSocket message listeners are receiver roots without a receiver name", () => {
+  const home = readFileSync(new URL('../home-tasks-model.js', import.meta.url), 'utf8');
+  const file = 'crates/gwt/web/home-tasks-model.js';
+  assert.deepEqual(scanModule(home, file), []);
+  const marker = "if (event.kind === 'workspace_state') {";
+  const mutated = home.replace(marker, `${marker} win.document.body.textContent = event.kind;`);
+  assert.notEqual(mutated, home);
+  assert.ok(scanModule(mutated, file).some(finding => finding.kind === 'dom-write'));
+
+  // A named callback and a helper it calls are followed as well.
+  const named = `function paint(event) { panel.append(event.data); }
+    function onSocketMessage(event) { paint(event); }
+    socket.addEventListener("message", onSocketMessage);`;
+  assert.ok(scanModule(named, 'fixture.js').some(finding => finding.kind === 'dom-call'));
+  // Other DOM events are user interaction, not receivers.
+  assert.deepEqual(scanModule(named.replace('"message"', '"click"'), 'fixture.js'), []);
+});
+
 test("Project hub catalog receiver commits shared state and rejects bypass rendering", () => {
   const file = 'crates/gwt/web/app.js';
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
