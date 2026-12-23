@@ -939,23 +939,27 @@ pub fn candidate_as_started(
     model_chosen_by_tier: bool,
 ) -> crate::issue_monitor::IssueMonitorLaunchProfile {
     crate::agent_names::apply_member_traits(prefs, &mut profile);
+    let member_id = profile.agent_member_id.as_deref();
+    let own_permissions = member_id
+        .and_then(|id| prefs.agent_registry_profiles.get(id))
+        .and_then(|core| core.skip_permissions);
+    let own_speed = prefs.agent_roster.iter().any(|roster| {
+        roster.members.iter().any(|member| {
+            Some(member.agent_member_id.as_str()) == member_id && member.traits.speed.is_some()
+        })
+    });
+    // An Auto tier row carries its own permissions, so the agent's go on top.
+    if let Some(skip) = own_permissions {
+        profile.skip_permissions = skip;
+    }
     match load() {
         Ok(store) => {
             if let Some(environment) =
                 environment_for_candidate(&store, &prefs.execution_environments, &profile.agent_id)
             {
                 let mut runtime = environment.runtime.clone();
-                if let Some(member_id) = profile.agent_member_id.as_deref() {
-                    runtime.skip_permissions &= prefs
-                        .agent_registry_profiles
-                        .get(member_id)
-                        .is_none_or(|core| core.skip_permissions.is_none());
-                    runtime.fast_mode &= !prefs.agent_roster.iter().any(|roster| {
-                        roster.members.iter().any(|member| {
-                            member.agent_member_id == member_id && member.traits.speed.is_some()
-                        })
-                    });
-                }
+                runtime.skip_permissions &= own_permissions.is_none();
+                runtime.fast_mode &= !own_speed;
                 apply_runtime(&mut profile, &runtime, model_chosen_by_tier);
             }
         }
@@ -1643,6 +1647,7 @@ mod tests {
                 serde_json::from_value(serde_json::json!({
                     "schema_version": 1, "revision": 1, "members": [
                         member("own", serde_json::json!({"speed": "normal"})),
+                        member("skips", serde_json::json!({})),
                         member("unset", serde_json::json!({})),
                     ],
                 }))
@@ -1650,6 +1655,7 @@ mod tests {
             ),
             agent_registry_profiles: [
                 ("own".to_string(), core(Some(false))),
+                ("skips".to_string(), core(Some(true))),
                 ("unset".to_string(), core(None)),
             ]
             .into(),
@@ -1666,6 +1672,17 @@ mod tests {
 
         assert_eq!(started("own"), (false, false), "the agent's settings win");
         assert_eq!(started("unset"), (true, true), "earlier launches are kept");
+
+        // An Auto tier row carries its own permissions, not the agent's.
+        let in_auto = |member: &str, tier_skips: bool| {
+            let row = serde_json::from_value(serde_json::json!({
+                "agent_id": "claude", "agent_member_id": member, "skip_permissions": tier_skips,
+            }))
+            .unwrap();
+            candidate_as_started(&prefs, row, true).skip_permissions
+        };
+        assert!(!in_auto("own", true), "Require permission prompts holds");
+        assert!(in_auto("skips", false), "Skip permission prompts holds");
     }
 
     /// Issue #4777, runtime-environment-model FR-008: an environment no longer
