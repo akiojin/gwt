@@ -1,8 +1,10 @@
 import { useState } from "react";
 
-function PlannedIssue({ issue, targets, blocked, onReassign, switchFrom, switchDisabled, onSwitch }) {
+function PlannedIssue({ issue, targets, blockedReason, onReassign, switchFrom, switchReason, onSwitch }) {
   const [target, setTarget] = useState("");
   const number = issue.issue_number;
+  const reassignReason = blockedReason || (!targets.length ? "No other member is available for reassignment."
+    : !target ? "Choose a member to reassign this issue." : undefined);
   const reason = {
     same_spec_continuation: "Same SPEC continuation",
     queue_order: "Queue order",
@@ -13,17 +15,21 @@ function PlannedIssue({ issue, targets, blocked, onReassign, switchFrom, switchD
       <strong>#{number}</strong>
       <span className="roster-plan-reason">{reason}</span>
       <div className="roster-plan-controls">
-        <select aria-label={`Assign issue #${number} to member`} disabled={blocked || !targets.length}
+        <select aria-label={`Assign issue #${number} to member`} disabled={!!blockedReason || !targets.length}
           onChange={event => setTarget(event.currentTarget.value)}>
           <option value="">Choose member</option>
           {targets.map(member => <option key={member.member_id} value={member.member_id}>{member.name}</option>)}
         </select>
-        <button type="button" aria-label={`Reassign issue #${number}`} disabled={blocked || !target}
+        <button type="button" aria-label={`Reassign issue #${number}`} disabled={!!reassignReason}
+          aria-description={reassignReason} title={reassignReason}
           onClick={() => onReassign(issue, target)}>Reassign</button>
-        {switchFrom && <button type="button" data-action="switch-next" disabled={switchDisabled}
+        {switchFrom && <button type="button" data-action="switch-next" disabled={!!switchReason}
+          aria-description={switchReason} title={switchReason}
           aria-label={`Switch from issue #${switchFrom} to next issue #${number}`}
           onClick={() => onSwitch(issue)}>Switch to next issue</button>}
       </div>
+      {reassignReason && <p className="settings-help">{reassignReason}</p>}
+      {switchFrom && switchReason && <p className="settings-help">{switchReason}</p>}
     </li>
   );
 }
@@ -44,7 +50,7 @@ function SwitchProgress({ progress, operationId, cancellable, pending, onCancel,
   );
 }
 
-export function MemberPlans({ status, onRefresh, plan, switching, switchFrom, targets, blocked, onReassign, onSwitch }) {
+export function MemberPlans({ status, onRefresh, plan, switching, switchFrom, targets, blockedReason, onReassign, onSwitch }) {
   return (
     <>
       <header>
@@ -55,9 +61,9 @@ export function MemberPlans({ status, onRefresh, plan, switching, switchFrom, ta
       <SwitchProgress {...switching} />
       {plan?.issues.length ? (
         <ol>{plan.issues.map((issue, index) => (
-          <PlannedIssue key={issue.issue_number} issue={issue} targets={targets} blocked={blocked}
+          <PlannedIssue key={issue.issue_number} issue={issue} targets={targets} blockedReason={blockedReason}
             onReassign={onReassign} onSwitch={onSwitch}
-            switchFrom={index === 0 ? switchFrom : null} switchDisabled={switching.disabled} />
+            switchFrom={index === 0 ? switchFrom : null} switchReason={switching.disabledReason} />
         ))}</ol>
       ) : <p className="roster-plan-empty">{plan ? "No queued issue" : "Plans unavailable. Refresh plans to try again."}</p>}
     </>

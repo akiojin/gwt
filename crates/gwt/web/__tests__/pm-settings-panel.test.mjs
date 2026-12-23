@@ -971,6 +971,35 @@ test("#8553: patrol and drain changes preserve pending interval edits and valida
   assert.deepEqual(sent, []);
 });
 
+test("#8920: PM repair distinguishes matching prefixes and only sends the original Session ID", async () => {
+  const { formatObservedTime } = await import("../time-format.js");
+  const { panel, views: [view], sent, confirmed } = fixture();
+  panel.applyStatus({ ...RUNNING_STATUS, is_running: false });
+  required(view, '[data-role="pm-repair"]').click();
+  const ids = ["session:12345678-aaaa", "session:12345678-bbbb"];
+  const created_at = "2026-12-14T05:06:07Z";
+  panel.applyRepair({ project_key: "project", revision: "r", reason: "Wrong project",
+    candidates: ids.map(session_id => ({ session_id, created_at, agent_id: "codex" })) });
+  const register = required(view, '[data-role="pm-repair-register"]');
+  const reason = register.getAttribute("aria-description");
+  assert.match(reason, /choose a session/i);
+  assert.ok(view.textContent.includes(reason));
+  const select = required(view, '[data-role="pm-repair-session"]');
+  const labels = [...select.options].slice(1).map(option => option.textContent);
+  assert.notEqual(labels[0], labels[1]);
+  for (const label of labels) {
+    assert.ok(label.includes(formatObservedTime(created_at).text));
+    assert.ok(label.includes("12345678") && !label.includes(created_at) && !ids.some(id => label.includes(id)));
+  }
+  select.options[2].selected = true;
+  select.dispatchEvent(new view.ownerDocument.defaultView.Event("change", { bubbles: true }));
+  assert.equal(register.getAttribute("aria-description"), null);
+  assert.equal(required(view, ".pm-repair-options details code").textContent, ids[1]);
+  register.click();
+  assert.ok(confirmed.at(-1).includes(labels[1]) && !confirmed.at(-1).includes(ids[1]));
+  assert.equal(sent.at(-1).session_id, ids[1]);
+});
+
 test("#8553: repair requires an explicit local Session and current registration revision", () => {
   const { panel, views: [view], sent } = fixture();
   const find = role => required(view, `[data-role="pm-repair${role}"]`);

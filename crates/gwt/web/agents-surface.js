@@ -250,7 +250,10 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       progress, cancellable, savedWorkId, operationId: intent?.operation_id,
       failed: intent?.stage === "failed", pending: !!switching.pending, disconnected: switching.disconnected,
       continuing: !!savedWorkId && isContinuePending(savedWorkId),
-      disabled: !!switching.pending || switching.disconnected || !!switching.error || !!intent && !["completed", "cancelled", "failed"].includes(intent.stage),
+      disabledReason: switching.disconnected ? "Reconnect before switching issues."
+        : switching.error || intent?.stage === "unknown" ? "Refresh plans to check the switch before trying again."
+        : switching.pending ? "Wait for the current switch request to finish."
+        : intent && !["completed", "cancelled", "failed"].includes(intent.stage) ? "A switch is already in progress." : undefined,
       onCancel() {
         const latest = switchState(), active = latest.intents.find(value => value.operation_id === intent.operation_id);
         if (!latest.pending && !latest.disconnected && active && ["requested", "checkpointing", "checkpoint_verified"].includes(active.stage)) { onSwitch({ kind: "cancel", operation_id: intent.operation_id }); sync(); }
@@ -276,12 +279,14 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     }
     const plan = snapshot?.members.find(plan => plan.agent_member_id === member.member_id);
     const stale = snapshot && snapshot.roster_revision !== rosterModel.read().revision;
-    const blocked = pending || !!state.error || stale;
+    const blockedReason = state.error ? "Refresh plans before reassigning."
+      : pending ? "Updating plans. Wait before reassigning."
+      : stale ? "Plans changed. Refresh plans before reassigning." : undefined;
     return {
-      resetKey: renderedPlans.key, plan, blocked, switching: switchControls(member, current),
+      resetKey: renderedPlans.key, plan, blockedReason, switching: switchControls(member, current),
       status: state.error || scheduleNotice || (pending ? "Updating plans…" : stale ? "Plans changed. Refresh plans before reassigning." : ""),
       targets: rosterModel.read().members.filter(target => !holdsPmRole(target) && target.member_id !== member.member_id),
-      switchFrom: switchModel && Number.isSafeInteger(current?.issue_number) && current.issue_number > 0 && !blocked && !rosterModel.read().error
+      switchFrom: switchModel && Number.isSafeInteger(current?.issue_number) && current.issue_number > 0 && !blockedReason && !rosterModel.read().error
         ? current.issue_number : null,
       onRefresh() { submittedSnapshot = null; scheduleNotice = ""; onRefreshSchedule(); sync(); },
       onReassign(issue, targetId) {

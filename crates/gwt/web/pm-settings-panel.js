@@ -8,6 +8,7 @@ import { bindControlExplanations } from "./control-explanations.js";
 import { projectOperationStatus } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { mountIsland } from "./react/islands.js";
+import { formatObservedTime, shortIdentifier } from "./time-format.js";
 import { agentAvatar } from "./agent-avatar.js";
 
 const DEFAULT_LOOP_INTERVAL_SECS = 60;
@@ -225,10 +226,19 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     const view = repairView;
     // A new receipt invalidates the previous selection even at the same revision.
     const key = ++view.receipt;
+    const candidates = (event.candidates ?? []).map(({ session_id, agent_id, created_at }, index) => {
+      const time = formatObservedTime(created_at);
+      const id = shortIdentifier(session_id);
+      // A receipt-local number distinguishes even identical agents, times and ID prefixes.
+      const label = `${index + 1}. ${agent_id} · ${id.text} · ${time.text}`;
+      return { id: session_id, label, title: [id.title, time.title].filter(Boolean).join(" · ") };
+    });
     const save = sessionId => {
       if (repairView !== view || view.receipt !== key || !view.container.isConnected
         || model.read().repairProjectKey !== projectKey) return;
-      const action = sessionId ? `Register Session ${sessionId} as Project Manager` : "Unlink the invalid PM registration";
+      const candidate = candidates.find(item => item.id === sessionId);
+      if (sessionId !== null && !candidate) return;
+      const action = candidate ? `Register Session ${candidate.label} as Project Manager` : "Unlink the invalid PM registration";
       if (!ask(`${action} for ${projectName() || projectKey}?\n\nSaved Sessions and other projects will be preserved.`)) return;
       showRepair(view, { message: "Saving registration…" });
       if (dispatch({ kind: "repair_pm_registration", project_key: projectKey, revision: event.revision, session_id: sessionId }) === "unavailable") {
@@ -239,10 +249,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       message: event.error || event.reason || "No invalid registration for this project.",
       error: Boolean(event.error),
       allowUnlink: Boolean(event.reason),
-      candidates: (event.candidates ?? []).map(candidate => ({
-        id: candidate.session_id,
-        label: `${candidate.agent_id} · ${candidate.created_at} · ${candidate.session_id}`,
-      })),
+      candidates,
       onSave: !event.error && event.revision ? save : null,
       onCancel: closeRepair,
     });
