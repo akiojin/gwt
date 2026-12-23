@@ -284,6 +284,46 @@ function AssignmentHistory({ member, current, date, recordedConfig, recordedRole
   );
 }
 
+function MemberRowContent({ name, avatar, purpose, traits, ledger, priorityNotice, state, onWork,
+  index, count, fixed, removalReason, pendingReason, onAction, ...assignments }) {
+  const Work = onWork ? "button" : "span";
+  const workProps = onWork ? { type: "button", onClick: event => { event.stopPropagation(); onWork(); } } : {};
+  const controls = [
+    ["move-up", "▲", `Move ${name} up`, index === 0 && `${name} is already first.`],
+    ["move-down", "▼", `Move ${name} down`, index === count - 1 && `${name} is already last.`],
+    ["remove", "Delete", `Delete ${name}`, removalReason],
+  ];
+  return (
+    <>
+      <span className="roster-avatar" aria-hidden="true" data-avatar-kind={avatar.kind} data-avatar-preset={avatar.presetId || undefined}>
+        {avatar.imageUrl ? <img className="agent-avatar-image" alt="" src={avatar.imageUrl} /> : avatar.glyph}
+      </span>
+      <div className="roster-who">
+        <h3>{name}</h3>
+        <Work className="roster-purpose" title={purpose} {...workProps}>{purpose}</Work>
+        <span className="roster-row-traits" title={traits} hidden={!ledger || !traits}>{traits}</span>
+        <span className="settings-help" data-environment-priority-notice="" hidden={!priorityNotice}>{priorityNotice}</span>
+        <div className="roster-assignments" role="group" aria-label="Project assignments" hidden={!assignments.summaries.length}>
+          <ProjectAssignments {...assignments} />
+        </div>
+      </div>
+      <Work className={onWork ? "roster-state roster-current" : "roster-state"} hidden={!state}
+        title={onWork ? "Open current work in Works" : undefined} {...workProps}>{state}</Work>
+      <div className="roster-order" role="group" aria-label={`Order and deletion for ${name}`} hidden={!ledger || fixed}>
+        <span className="roster-order-position" title="Assignment priority">{index + 1}</span>
+        {controls.map(([action, glyph, label, edge]) => {
+          const reason = pendingReason || edge || (fixed ? "The Project Manager is fixed." : undefined);
+          return (
+            <button key={action} type="button" data-action={action} aria-label={label}
+              disabled={!!reason} aria-description={reason} title={reason ? `${label} — ${reason}` : label}
+              onClick={event => onAction(action, event.currentTarget)}>{glyph}</button>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
 function ProjectAssignments({ summaries, projectKey, currentSession, onOpen }) {
   return summaries.map(summary => {
     const project = summary.project_name || "Unknown project";
@@ -312,13 +352,13 @@ function PmIdentity({ name, reason, onOpenWork, onOpenTerminal }) {
   );
 }
 
-export function AgentHistoryPlans({ store, pmIdentity, projectAssignments = [], capacity, assignment, past, reviewHost, reviews, disabled, onOpenReview }) {
+export function AgentHistoryPlans({ store, pmIdentity, rowContents = [], capacity, assignment, past, reviewHost, reviews, disabled, onOpenReview }) {
   return (
     <>
       <MemoHistoryPlans store={store} />
       {pmIdentity && createPortal(<PmIdentity {...pmIdentity} />, pmIdentity.host)}
-      {projectAssignments.map(({ host, memberId, ...props }) =>
-        createPortal(<ProjectAssignments {...props} />, host, `assignments:${memberId}`))}
+      {rowContents.map(({ host, memberId, ...props }) =>
+        createPortal(<MemberRowContent {...props} />, host, `member:${memberId}`))}
       {assignment?.environmentHost && createPortal(<MemberEnvironments {...assignment.environments} />, assignment.environmentHost)}
       {assignment && createPortal(<MemberPlans {...assignment.plans} />, assignment.plansHost, assignment.plans.resetKey)}
       {assignment && createPortal(

@@ -1358,7 +1358,11 @@ test("ledger deletion confirms in a shared dialog and follows the current Projec
   remove("m2").click(); shell.querySelector('[data-role="roster-delete-confirm"]').click();
   assert.deepEqual(f.removed, ["m2"]);
   assert.equal(dialog().classList.contains("open"), false);
-  // A member with live work is not deletable either.
+  // Work arrives after the enabled button rendered but before its click.
+  const assigned = f.rosterModel.read().members;
+  f.rosterModel.update(state => ({ ...state, members: assigned.map(member => member.member_id === "m1" ? { ...member, assignment: null } : member) })); f.flush();
+  assert.equal(remove("m1").disabled, false);
+  f.rosterModel.update(state => ({ ...state, members: assigned }));
   remove("m1").click();
   assert.match(shell.querySelector(".modal-body").textContent, /One is assigned to work/);
   assert.equal(shell.querySelector('[data-role="roster-delete-confirm"]'), null);
@@ -1461,7 +1465,7 @@ test("the ledger shows and saves each member's traits and keeps the draft until 
   save().click();
   assert.deepEqual(f.traitsSaved[1], ["m1", { reasoning_level: "max", speed: "fast", personality: "Verify before changing.\nReport early." }]);
 
-  root.querySelector('.roster-row[data-member-id="m2"]').click(); f.flush();
+  root.querySelector('.roster-row[data-member-id="m2"] h3').click(); f.flush();
   assert.equal(value("reasoning_level"), "", "each member has its own traits");
   assert.match(styles, /\.roster-traits textarea\s*\{[^}]*resize:\s*vertical/s);
   assert.match(source, /querySelectorAll\("button, select, input, textarea"\)/, "a split preview keeps the personality read-only");
