@@ -579,6 +579,29 @@ impl Snapshot {
         let mut pending_by_source = BTreeMap::new();
         for receipt in &self.receipts {
             match receipt.action.as_str() {
+                "add_child" => {
+                    // Adding a child increments every ancestor's review generation.
+                    // Only the new child is still at its initial generation.
+                    let mut added = receipt
+                        .tasks
+                        .iter()
+                        .filter(|task| task.review_generation == 1);
+                    let Some(child) = added.next() else {
+                        return false;
+                    };
+                    let Some(parent_id) = &child.parent_id else {
+                        return false;
+                    };
+                    if added.next().is_some()
+                        || receipt.source_id.as_ref() != Some(&child.source_id)
+                        || !receipt.matches_action(Action::AddChild {
+                            parent_id: parent_id.clone(),
+                            child: child.draft.clone(),
+                        })
+                    {
+                        return false;
+                    }
+                }
                 "import_history" => {
                     let (Some(id), [root]) = (&receipt.source_id, receipt.tasks.as_slice()) else {
                         return false;
@@ -1271,6 +1294,32 @@ mod tests {
             ));
             assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
         }
+    }
+
+    #[test]
+    fn missing_added_child_cannot_acknowledge_a_retry_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        let action = json!({"kind":"add_child","parent_id":"child","child":draft("grandchild")});
+        let original = apply(&db, "add", 2, action.clone()).unwrap();
+        assert_eq!(
+            apply(&store(&dir), "add", 2, action.clone()).unwrap(),
+            original
+        );
+        let mut snapshot = db.read().unwrap().unwrap();
+        snapshot.tasks.remove("grandchild");
+        snapshot.receipts[2]
+            .tasks
+            .retain(|task| task.draft.id != "grandchild");
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+        assert!(matches!(
+            apply(&store(&dir), "add", 2, action),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert!(matches!(db.read(), Err(TaskError::Unreadable(_))));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
     }
 
     #[test]
