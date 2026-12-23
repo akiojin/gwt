@@ -34,6 +34,16 @@ pub struct HistoricalSource {
     pub completion_evidence: Vec<String>,
 }
 
+impl HistoricalSource {
+    fn has_evidenced_completion(&self) -> bool {
+        self.status == HistoricalStatus::Completed
+            && self
+                .completion_evidence
+                .iter()
+                .any(|item| !item.trim().is_empty())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HistoricalStatus {
@@ -855,7 +865,8 @@ impl Snapshot {
                         return false;
                     };
                     // The current task may have been edited since the original import.
-                    if !imports.insert(id)
+                    if source.has_evidenced_completion()
+                        || !imports.insert(id)
                         || root.source_id != *id
                         || root.parent_id.is_some()
                         || !receipt.matches_action(Action::ImportHistory {
@@ -1005,12 +1016,7 @@ impl Snapshot {
                     }
                     return Ok((ReceiptKind::HistoryAlreadyImported, Some(source.id.clone())));
                 }
-                if source.status == HistoricalStatus::Completed
-                    && source
-                        .completion_evidence
-                        .iter()
-                        .any(|item| !item.trim().is_empty())
-                {
+                if source.has_evidenced_completion() {
                     return Ok((
                         ReceiptKind::HistorySkippedCompleted,
                         Some(source.id.clone()),
@@ -1417,6 +1423,39 @@ mod tests {
         assert!(matches!(db.read(), Err(TaskError::Unreadable(_))));
         assert!(matches!(
             apply(&db, "retry", 2, history),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn evidenced_completion_cannot_be_recorded_as_an_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        let mut history = json!({"kind":"import_history","source":{
+            "id":"old","project_key":"project-a","original":null,
+            "status":"completed","completion_evidence":[" "]},"root":draft("old")});
+        apply(&db, "import", 0, history.clone()).unwrap();
+        let mut saved = db.read().unwrap().unwrap();
+        assert_eq!(saved.tasks["old"].status, TaskStatus::Pending);
+
+        // Keep the request digest consistent with the evidence, but retain the
+        // task and import receipt that the writer would never produce for it.
+        let other_dir = tempfile::tempdir().unwrap();
+        history["source"]["completion_evidence"] = json!([" ", "PR 42 merged"]);
+        let skipped = apply(&store(&other_dir), "import", 0, history.clone()).unwrap();
+        assert!(skipped.tasks.is_empty());
+        saved.receipts[0].request_digest = skipped.request_digest;
+        saved.unverified_history.insert(
+            "old".into(),
+            serde_json::from_value(history["source"].clone()).unwrap(),
+        );
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        assert!(matches!(db.read(), Err(TaskError::Unreadable(_))));
+        assert!(matches!(
+            apply(&db, "import", 0, history),
             Err(TaskError::Unreadable(_))
         ));
         assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
