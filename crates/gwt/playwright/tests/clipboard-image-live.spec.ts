@@ -82,8 +82,8 @@ async function setup(page: Page, info: TestInfo) {
     await expect.poll(async () => (await receipts()).some(receipt => receipt.kind === 'launch' && receipt.session === pane.session_id), { timeout: 60_000 }).toBe(true);
   }
   const pmElement = page.locator(`.workspace-window[data-id="${pm.id}"]`);
-  await expect(pmElement.locator('.pm-chat').locator('textarea, form, [contenteditable]')).toHaveCount(0);
-  await pmElement.getByRole('button', { name: 'Execution log', exact: true }).click();
+  await page.locator('.app-head [data-destination=agents]').click();
+  await page.getByRole('button', { name: 'Open PM terminal', exact: true }).click();
   await expect(pmElement.locator('.terminal-root')).toBeVisible();
   return { errors, theme, pm, agent };
 }
@@ -133,7 +133,7 @@ test.describe('Clipboard image live upload (isolated Windows checkout)', () => {
   test.use({ viewport: { width: 1600, height: 1100 } });
   test.setTimeout(240_000);
 
-  test('PM execution log and Agent use actual upload, save identical PNG bytes, and inject paths', async ({ page }, info) => {
+  test('PM terminal and Agent use actual upload, save identical PNG bytes, and inject paths', async ({ page }, info) => {
     const { errors, theme, pm, agent } = await setup(page, info);
     const statuses: number[] = [];
     page.on('response', response => { if (new URL(response.url()).pathname === '/internal/attachments/upload') statuses.push(response.status()); });
