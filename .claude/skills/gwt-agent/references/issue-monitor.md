@@ -102,8 +102,19 @@ JSON
 JSON
 ```
 
-A refused write leaves the record as it was and stops nobody. A restarted member
-gets a new assignment without a scope, so the PM writes it again.
+A refused write leaves the record as it was and stops nobody.
+
+A gwt restart restores each assigned member under the same reservation, with its
+scope. While `assignment.read` shows `waiting_for_restore: true`, nothing runs and
+the member takes no other Issue, also after a refused restore. Restart it from its
+window to continue its conversation, or let the registered PM give it up so the
+member is free again. A running member is refused; end it with `pane.close`:
+
+```bash
+"$GWT_BIN" <<'JSON'
+{"schema_version":1,"operation":"issue.monitor.assignment.release","params":{"reservation_id":"<reservation-id>"}}
+JSON
+```
 
 The response of `launch_now` reports `scan_delivery`: `immediate` when a daemon accepted the
 scan request, `next-scheduled-scan` when none was reachable (the new order is

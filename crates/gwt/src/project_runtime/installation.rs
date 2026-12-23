@@ -267,7 +267,11 @@ pub(crate) fn finish_owner_restore_failure(
     restore: &mut OwnerSavedSessionRestore,
     detail: &str,
 ) -> Result<(), String> {
-    if restore.origin == gwt_agent::SessionLaunchOrigin::AutomaticRestore {
+    // Issue #8949: a request that never reserved the seat may ask for one that
+    // is already running. Refusing it ends nothing of that seat.
+    let already_running = restore.member_reservation.is_none()
+        && crate::agent_names::session_holds_open_seat(root, &restore.source.id);
+    if restore.origin == gwt_agent::SessionLaunchOrigin::AutomaticRestore && !already_running {
         let code = restore
             .refusal
             .as_ref()
@@ -326,7 +330,44 @@ pub(crate) fn finish_owner_restore_failure(
             .map_err(|error| error.to_string())?;
         }
     }
-    Ok(())
+    settle_refused_restore_seat(root, sessions_dir, restore)
+}
+
+/// Issue #8949: a refused restore keeps the member for its conversation until
+/// the PM decides, except when the refusal says that the work is over.
+fn settle_refused_restore_seat(
+    root: &Path,
+    sessions_dir: &Path,
+    restore: &OwnerSavedSessionRestore,
+) -> Result<(), String> {
+    let finished = restore.refusal.as_ref().is_some_and(|refusal| {
+        matches!(
+            refusal.code.as_str(),
+            "settled_execution"
+                | "closed_issue"
+                | "closed_issue_bookkeeping_warning"
+                | "closed_work_diagnostic_retained"
+                | "completed_work_retained"
+                | "revoked_launch"
+                | "launch_revoked"
+                | "lost_ownership"
+        )
+    });
+    // This refusal only reads the mark that an earlier refusal or the close of
+    // the window removed; each of those settled the seat by itself.
+    let settled = restore
+        .refusal
+        .as_ref()
+        .is_some_and(|refusal| refusal.code == "window_closed");
+    // A Session still marked for restore waits by its own record.
+    let retried = !finished
+        && gwt_agent::Session::load(&sessions_dir.join(format!("{}.toml", restore.source.id)))
+            .is_ok_and(|session| session.restore_window_on_startup);
+    if settled || retried || crate::pm_registry::is_pm_worktree(&restore.source.worktree_path) {
+        return Ok(());
+    }
+    crate::agent_names::settle_refused_seat(root, sessions_dir, &restore.source.id, finished)
+        .map(|_| ())
 }
 
 /// Preserve the existing local landed-worktree refusal without fetching.
@@ -680,7 +721,12 @@ pub(crate) fn prepare_owner_saved_session_restore(
             ));
         }
     }
-    if restore.worktree_reserved {
+    // Issue #8949: seats with an assignment share their worktree. Each one is
+    // its own reservation, which the roster opens at most once below.
+    if restore.worktree_reserved
+        && (is_pm
+            || !crate::agent_names::session_holds_waiting_seat(root, sessions_dir, &session.id))
+    {
         return Err(restore.refuse(
             "worktree_already_restoring",
             "The saved Session worktree already has a live or pending owner pane",

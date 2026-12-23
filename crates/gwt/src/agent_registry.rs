@@ -2835,6 +2835,8 @@ fn reserve_new_pm_member_inner(
             host_pid: std::process::id(),
             host_started_at: Some(started),
             scope: None,
+            restore: None,
+            succeeded_sessions: Vec::new(),
         };
         let _guard = lock()?;
         let mut registry =
@@ -3410,6 +3412,8 @@ pub(crate) fn reserve_resume_pm_member(
                 host_pid: std::process::id(),
                 host_started_at: Some(started),
                 scope: None,
+                restore: None,
+                succeeded_sessions: Vec::new(),
             });
             set_project_assignment(
                 &mut registry,
@@ -3973,6 +3977,8 @@ pub(crate) fn ensure_current_pm_identity(root: &Path, sessions: &Path) -> io::Re
                             .then(|| crate::process::host_process_start_time(host_pid))
                             .flatten(),
                         scope: None,
+                        restore: None,
+                        succeeded_sessions: Vec::new(),
                     }),
                 );
             }

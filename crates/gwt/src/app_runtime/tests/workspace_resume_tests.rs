@@ -1679,6 +1679,7 @@ fn issue_8938_a_seat_refused_by_the_startup_sweep_ends_its_restore_wait() {
                 released: None,
                 restored_at: None,
                 admitted_at: None,
+                admitted_by: None,
             },
         );
     }

@@ -1280,6 +1280,12 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             project_root: optional_path(params, "project_root")?,
             action: crate::assignment_scope::AssignmentScopeAction::Read,
         }),
+        "issue.monitor.assignment.release" => CliCommand::Issue(IssueCommand::MonitorAssignment {
+            project_root: optional_path(params, "project_root")?,
+            action: crate::assignment_scope::AssignmentScopeAction::Release {
+                reservation_id: required_string(params, "reservation_id")?,
+            },
+        }),
         "issue.monitor.assignment.set_scope" => {
             // Both lists replace the saved ones, so leaving one out must not
             // silently clear it.
