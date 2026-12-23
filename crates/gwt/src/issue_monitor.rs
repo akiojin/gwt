@@ -68,8 +68,10 @@ pub use urgent::{
 };
 
 mod restore_wait;
-pub(crate) use restore_wait::release_refused_restore_wait;
-pub use restore_wait::{IssueMonitorRestoreCandidate, IssueMonitorRestoreWait};
+pub(crate) use restore_wait::admit_issue_restore;
+pub use restore_wait::{
+    refuse_issue_restores, IssueMonitorRestoreCandidate, IssueMonitorRestoreWait,
+};
 mod retention;
 mod tiers;
 pub(crate) use tiers::record_work_done_tier_landing;
@@ -6063,16 +6065,9 @@ pub struct IssueMonitorState {
     /// Issue #8938: startup restore waits, one per acknowledged launch.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     restore_waits: BTreeMap<u64, IssueMonitorRestoreWait>,
-    /// The evidence matched for each launch before the last judgement; `None`
-    /// means it was read and refused.
+    /// The evidence read for each launch before the last judgement.
     #[serde(skip)]
-    restore_candidates: BTreeMap<
-        u64,
-        (
-            IssueMonitorLaunchConfirmation,
-            Option<IssueMonitorRestoreCandidate>,
-        ),
-    >,
+    restore_candidates: BTreeMap<u64, restore_wait::ObservedSeat>,
     /// Issue #4077: `(claim_id, owner)` of the last confirmed claim per Issue.
     /// Outlives the launch on purpose — see [`IssueMonitorClaimIdentity`].
     #[serde(default)]
