@@ -526,28 +526,20 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     removalId = null; removal.classList.remove("open"); removal.setAttribute("aria-hidden", "true");
     releaseRemovalTrap?.(); releaseRemovalTrap = null; removalReturnFocus?.focus?.(); removalReturnFocus = null;
   }
+  let removalContent = null;
+  function confirmRemoval() {
+    const roster = rosterModel.read(), latest = roster.members.find(member => member.member_id === removalId);
+    if (!latest || removalBlocker(latest) || !rosterReady(roster) || roster.pending_roster) { renderRemoval(); return; }
+    closeRemoval(); onRemoveMember(latest.member_id);
+  }
   function renderRemoval() {
     const member = rosterModel.read().members.find(member => member.member_id === removalId);
     if (!member) { closeRemoval(); return; }
-    const blocker = removalBlocker(member);
-    const header = document.createElement("header"); header.className = "modal-header";
-    const title = document.createElement("h2"); title.id = "roster-delete-title"; title.textContent = blocker ? `${member.name} cannot be deleted` : `Delete ${member.name}?`; header.append(title);
-    const body = document.createElement("div"); body.className = "modal-body";
-    const copy = document.createElement("p"); copy.textContent = blocker || `${member.name} leaves the ledger on this machine for every project. Recorded history stays. This cannot be undone.`; body.append(copy);
-    const footer = document.createElement("footer"); footer.className = "modal-footer";
-    const cancel = document.createElement("button"); cancel.type = "button"; cancel.className = "text-button"; cancel.dataset.role = "roster-delete-cancel"; cancel.textContent = blocker ? "Close" : "Cancel";
-    cancel.addEventListener("click", closeRemoval); footer.append(cancel);
-    if (!blocker) {
-      const confirm = document.createElement("button"); confirm.type = "button"; confirm.className = "wizard-button destructive"; confirm.dataset.role = "roster-delete-confirm"; confirm.textContent = "Delete";
-      confirm.addEventListener("click", () => {
-        const roster = rosterModel.read(), latest = roster.members.find(member => member.member_id === removalId);
-        if (!latest || removalBlocker(latest) || !rosterReady(roster) || roster.pending_roster) { renderRemoval(); return; }
-        closeRemoval(); onRemoveMember(latest.member_id);
-      });
-      footer.append(confirm);
-    }
-    removalShell.replaceChildren(header, body, footer);
-    releaseRemovalTrap?.(); releaseRemovalTrap = createFocusTrap(removalShell, { document }); cancel.focus();
+    const props = { name: member.name, blocker: removalBlocker(member), onCancel: closeRemoval, onConfirm: confirmRemoval };
+    if (removalContent) removalContent.update(props);
+    else removalContent = mountIsland("member-removal", removalShell, props);
+    releaseRemovalTrap?.(); releaseRemovalTrap = createFocusTrap(removalShell, { document });
+    removalShell.querySelector('[data-role="roster-delete-cancel"]').focus();
   }
   function openRemoval(memberId, opener) {
     removalReturnFocus = opener; removalId = memberId;
@@ -769,5 +761,5 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   if (executionEnvironmentsModel) unsubscribers.push(executionEnvironmentsModel.subscribeFrame(state => state, sync));
   if (scheduleModel) unsubscribers.push(scheduleModel.subscribeFrame(state => state, value => { if (value !== renderedSchedule) { scheduleNotice = ""; sync(); } }));
   if (switchModel) unsubscribers.push(switchModel.subscribeFrame(state => state, value => { if (value !== renderedSwitch) sync(); }));
-  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; toolNavigation?.unmount(); historyPlans.unmount(); plansHost.remove(); statsHost.remove(); currentHost.remove(); activityHost.remove(); assignmentHost.remove(); actionsHost.remove(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
+  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; toolNavigation?.unmount(); historyPlans.unmount(); plansHost.remove(); statsHost.remove(); currentHost.remove(); activityHost.remove(); assignmentHost.remove(); actionsHost.remove(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); removalContent?.unmount(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
 }
