@@ -865,6 +865,7 @@ impl Snapshot {
         let mut pending_by_source = BTreeMap::new();
         let mut previous = BTreeMap::new();
         let mut histories = BTreeMap::<&str, EvidenceHistory>::new();
+        let mut implicit = BTreeMap::<&str, Task>::new();
         for receipt in &self.receipts {
             use ReceiptKind::*;
             let Some(kind) = ReceiptKind::parse(&receipt.action) else {
@@ -881,7 +882,31 @@ impl Snapshot {
             match kind {
                 AddChild | Update | Reopen | Cancel | Progress | Complete | Reassess => {
                     if !receipt.matches_task_change(kind, &previous, &self.project_key) {
-                        return false;
+                        // #8963 persisted changes from a child-only projection
+                        // without first recording Reopen. Only retry from that
+                        // exact projection, with the same transition and digest checks.
+                        if implicit.is_empty() {
+                            return false;
+                        }
+                        let mut projected = previous.clone();
+                        projected.extend(implicit.iter().map(|(&id, task)| (id, task)));
+                        if !receipt.matches_task_change(kind, &projected, &self.project_key) {
+                            return false;
+                        }
+                        // The implicit reopen did not invalidate completed ancestors.
+                        for parent in receipt
+                            .tasks
+                            .iter()
+                            .filter(|task| implicit.contains_key(task.draft.id.as_str()))
+                            .filter_map(|task| task.parent_id.as_ref())
+                        {
+                            if previous
+                                .get(parent.as_str())
+                                .is_some_and(|p| p.status == TaskStatus::Completed)
+                            {
+                                recovery.insert(parent.clone());
+                            }
+                        }
                     }
                 }
                 HistoryAlreadyImported | HistorySkippedCompleted => {
@@ -960,19 +985,29 @@ impl Snapshot {
                 }
             }
             for task in &receipt.tasks {
-                recovery.remove(&task.draft.id);
+                implicit.remove(task.draft.id.as_str());
+                if task.status != TaskStatus::Completed {
+                    recovery.remove(&task.draft.id);
+                }
                 // Transition replay only sees this receipt's changed tasks.
                 // Check evidence across reviews before recording this one.
                 if let Some(completion) = &task.completion {
                     let history = histories.entry(&task.draft.id).or_default();
                     if !history.has_fresh(completion.review_generation, &completion.evidence) {
-                        recovery.insert(task.draft.id.clone());
+                        let mut pending = task.clone();
+                        pending.status = TaskStatus::Pending;
+                        pending.review_required = true;
+                        pending.review_generation = pending.review_generation.saturating_add(1);
+                        pending.completion = None;
+                        pending.next_action = None;
+                        implicit.insert(&task.draft.id, pending);
                     }
                     history.record(completion);
                 }
                 previous.insert(task.draft.id.as_str(), task);
             }
         }
+        recovery.extend(implicit.keys().map(|id| (*id).to_owned()));
         imports.len() == self.unverified_history.len()
             && pending_by_source.keys().copied().eq(self.sources.keys())
             && pending_by_source
@@ -2334,6 +2369,56 @@ mod tests {
         std::fs::write(&db.path, &bytes).unwrap();
 
         (state, reopen)
+    }
+
+    #[test]
+    fn implicit_reopen_history_survives_reassessment_and_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, _) = legacy_reused_store(&dir, true);
+        let db = store(&dir);
+        // #8963 projected only the child and wrote the next change directly,
+        // without a Reopen receipt or a change to its parent's row.
+        let child = state.tasks.get_mut("child").unwrap();
+        child.status = TaskStatus::Pending;
+        child.completion = None;
+        child.review_required = true;
+        child.review_generation += 1;
+        let pm = actor(ActorKind::Pm);
+        for (id, action) in [
+            (
+                "legacy-review",
+                json!({"kind":"reassess","task_id":"child",
+                "condition_revision":1,"review_generation":3,"next_action":"Check the outcome"}),
+            ),
+            ("legacy-finish", complete("child", 1, 3)),
+        ] {
+            let request = Request {
+                operation_id: id.into(),
+                expected_revision: state.revision,
+                reason: "Verify the outcome".into(),
+                action: serde_json::from_value(action).unwrap(),
+            };
+            let receipt = state
+                .append(&pm, &request, request.digest(&pm).unwrap())
+                .unwrap();
+            let bytes = serde_json::to_vec(&state).unwrap();
+            std::fs::write(&db.path, &bytes).unwrap();
+            let read = db.read().unwrap().unwrap();
+            assert_eq!(read.receipts, state.receipts);
+            assert_eq!(read.tasks["child"], state.tasks["child"]);
+            assert_eq!(read.tasks["parent"].status, TaskStatus::Pending);
+            assert!(read.tasks["parent"].review_required);
+            assert_eq!(db.apply(&pm, &request).unwrap(), receipt);
+            assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+        }
+        let review = state
+            .receipts
+            .iter_mut()
+            .find(|r| r.operation_id == "legacy-review")
+            .unwrap();
+        review.request_digest.clear();
+        std::fs::write(&db.path, serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(matches!(db.read(), Err(TaskError::Unreadable(_))));
     }
 
     #[test]
