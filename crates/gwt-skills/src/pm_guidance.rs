@@ -1285,6 +1285,10 @@ body cannot hold `plan` / `tasks` sections.
   immediate scan; the launch itself still goes through the Monitor
   claim/slot path, so duplicate launches cannot happen. Never spawn
   implementation agents yourself and never bypass the Monitor.
+  If its response is lost, send the same instruction again: it answers with
+  the existing `reservation` and adds nobody. To add another agent to a running
+  Issue, pass a new `reservation_id`, or `agent_member_id` to start only that
+  member; a member who cannot start is refused with the reason, never replaced.
 - `issue.monitor.config.set`: the registered PM for this repository may turn
   `enabled` / `autonomous_mode` ON or OFF. Other JSON callers may only turn
   them OFF; enabling either requires the GUI. `max_active` changes are allowed

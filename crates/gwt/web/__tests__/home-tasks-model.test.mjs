@@ -22,7 +22,7 @@ function openTaskProject() {
   const request = socket.sent.find(message => message.kind === 'load_pm_reports');
   assert.equal(request.id, 'pm');
   socket.receive({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: request.request_id,
-    version: { epoch: 'one', revision: 1 }, snapshot: true, reports: [],
+    version: { epoch: 'one', revision: 1 }, snapshot: true,
     current: { request_tasks: { state: 'ready', revision: 1, total: 1, tasks: [{ key: 'one', title: 'Task' }] } } });
   return { tasks, socket };
 }
@@ -47,7 +47,7 @@ test('a duplicate mutation receipt cannot supersede the pending task snapshot', 
   assert.equal(refresh.kind, 'load_pm_reports');
   socket.receive(reply);
   socket.receive({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: refresh.request_id,
-    version: { epoch: 'one', revision: 2 }, snapshot: true, reports: [],
+    version: { epoch: 'one', revision: 2 }, snapshot: true,
     current: { request_tasks: { state: 'ready', revision: 2, total: 0, tasks: [] } } });
   assert.equal(tasks.read().window.requestTasks.revision, 2);
   assert.equal(socket.sent.filter(message => message.kind === 'load_pm_reports').length, 2);
@@ -70,7 +70,7 @@ test('connection loss keeps the task read fail-closed and never queues a mutatio
   socket.receive({ kind: 'workspace_state', workspace: { tabs: [{ project_key: '0123456789abcdef', workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
   const read = socket.sent.find(message => message.kind === 'load_pm_reports');
   socket.receive({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: read.request_id,
-    version: { epoch: 'one', revision: 1 }, snapshot: true, reports: [],
+    version: { epoch: 'one', revision: 1 }, snapshot: true,
     current: { request_tasks: { state: 'ready', revision: 1, total: 1, tasks: [{ key: 'one', title: 'Task' }] } } });
   socket.readyState = 3;
   assert.equal(tasks.detail('one'), false);
@@ -96,7 +96,7 @@ test('a replaced project cannot apply a late reply from the previous connection'
   const request = old.sent.find(message => message.kind === 'load_pm_reports');
   tasks.open('fedcba9876543210');
   old.receive({ kind: 'pm_reports', id: 'pm', session_id: 'old', request_id: request.request_id,
-    version: { epoch: 'old', revision: 1 }, snapshot: true, reports: [],
+    version: { epoch: 'old', revision: 1 }, snapshot: true,
     current: { request_tasks: { state: 'ready', revision: 1, total: 1, tasks: [{ key: 'old', title: 'Wrong project' }] } } });
   assert.equal(tasks.read().projectKey, 'fedcba9876543210');
   assert.equal(tasks.read().window, null);
@@ -125,7 +125,7 @@ test('an unconfirmed detail read expires without replaying a request', () => {
   socket.receive({ kind: 'workspace_state', workspace: { tabs: [{ project_key: '0123456789abcdef', workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
   const read = socket.sent.find(message => message.kind === 'load_pm_reports');
   socket.receive({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: read.request_id,
-    version: { epoch: 'one', revision: 1 }, snapshot: true, reports: [],
+    version: { epoch: 'one', revision: 1 }, snapshot: true,
     current: { request_tasks: { state: 'ready', revision: 1, total: 1, tasks: [{ key: 'one', title: 'Task' }] } } });
   assert.equal(tasks.detail('one'), true);
   assert.equal(typeof deadline, 'function');

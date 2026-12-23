@@ -1146,6 +1146,14 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     .transpose()?,
                 project_root: optional_path(params, "project_root")?,
                 number: required_u64(params, "number")?,
+                // A blank value must not turn a nominated or replayed
+                // instruction into an ordinary one.
+                reservation_id: lookup(params, "reservation_id")
+                    .map(|_| required_string(params, "reservation_id"))
+                    .transpose()?,
+                agent_member_id: lookup(params, "agent_member_id")
+                    .map(|_| required_string(params, "agent_member_id"))
+                    .transpose()?,
                 expected_priority_order: lookup(params, "expected_priority_order")
                     .map(|_| required_u64_vec(params, "expected_priority_order"))
                     .transpose()?,
@@ -7279,6 +7287,8 @@ mod tests {
         assert_eq!(
             ok("issue.monitor.launch_now", json!({"number": 42})),
             CliCommand::Issue(IssueCommand::MonitorLaunchNow {
+                reservation_id: None,
+                agent_member_id: None,
                 expected_queue_order: None,
                 expected_priority_order: None,
                 project_root: None,
@@ -7291,6 +7301,8 @@ mod tests {
                 json!({"project_root": "/tmp/project", "number": 7})
             ),
             CliCommand::Issue(IssueCommand::MonitorLaunchNow {
+                reservation_id: None,
+                agent_member_id: None,
                 expected_queue_order: None,
                 expected_priority_order: None,
                 project_root: Some(std::path::PathBuf::from("/tmp/project")),
@@ -7301,6 +7313,24 @@ mod tests {
             err("issue.monitor.launch_now", json!({})),
             CliParseError::MissingFlag("number")
         ));
+        assert_eq!(
+            ok(
+                "issue.monitor.launch_now",
+                json!({"number": 7, "reservation_id": "r", "agent_member_id": "m"})
+            ),
+            CliCommand::Issue(IssueCommand::MonitorLaunchNow {
+                reservation_id: Some("r".into()),
+                agent_member_id: Some("m".into()),
+                expected_queue_order: None,
+                expected_priority_order: None,
+                project_root: None,
+                number: 7,
+            })
+        );
+        // A blank nomination must not launch just anyone.
+        for key in ["reservation_id", "agent_member_id"] {
+            let _ = err("issue.monitor.launch_now", json!({"number": 7, key: " "}));
+        }
     }
 
     /// SPEC-3431 FR-033 / T-087b: the PM's stop instruction.

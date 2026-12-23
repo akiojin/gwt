@@ -229,6 +229,8 @@ fn issue_3852_stop_close_requeue_launch_now_materializes_an_active_successor() {
         let launched = gwt::cli::run(
             &mut env,
             gwt::cli::CliCommand::Issue(gwt::cli::IssueCommand::MonitorLaunchNow {
+                reservation_id: None,
+                agent_member_id: None,
                 expected_queue_order: None,
                 project_root: Some(project),
                 expected_priority_order: None,

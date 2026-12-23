@@ -19,15 +19,10 @@ const { createPmChat, createPmWindowModel } = await import('../pm-chat.js');
 const report = (id = 'one') => ({ id, kind: 'progress', created_at: '2026-10-11T00:00:00Z',
   body: '# Update\n\n**Ready** and `code`\n\n- checked\n\n```sh\ncargo test\n```' });
 
-const structuredReport = (id = 'typed') => ({ ...report(id),
-  body: 'Ready <literal>\nNext: Check delivery',
-  structured: { summary: { result: 'Ready', next_action: 'Check delivery' },
-    details: '**All checks passed.**', refs: ['https://example.com/issues/3431'] } });
-
 function fixture({ tasksDefault = false, onOpenTerminal } = {}) {
   const { document } = parseHTML('<html><body><div id="host"></div></body></html>');
   const root = document.getElementById('host');
-  const visibility = [], copied = [], sent = [], waiting = [], reviews = [];
+  const visibility = [], sent = [], waiting = [], reviews = [];
   let model;
   const view = createPmChat({ document, root, sessionId: 'session', onOpenTerminal,
     onTaskCancel: reason => { const request = model.requestPmTaskCancel('pm', reason); if (request) sent.push(request); },
@@ -35,7 +30,7 @@ function fixture({ tasksDefault = false, onOpenTerminal } = {}) {
     onDecisionsWaiting: decisions => waiting.push(decisions),
     onReviewAttention: items => reviews.push(items),
     onTaskDetail: key => { const request = model.requestPmTaskDetail('pm', key); if (request) sent.push(request); },
-    onLogVisibility: visible => visibility.push(visible), copyText: async text => copied.push(text),
+    onLogVisibility: visible => visibility.push(visible),
     onAnswerDecision: (id, answer) => { const request = model.requestPmDecisionAnswer('pm', id, answer); if (request) sent.push(request); return Boolean(request); },
     onDeferDecision: id => { const request = model.requestPmDecisionDefer('pm', id); if (request) sent.push(request); return Boolean(request); },
     onSend: text => { const request = model.requestPmChatSend('pm', text); if (request) sent.push(request); } });
@@ -46,18 +41,18 @@ function fixture({ tasksDefault = false, onOpenTerminal } = {}) {
   let revision = 0;
   // `decisions` is the gwtd decision queue snapshot; omitted, the event
   // carries none and the last applied queue stays.
-  const update = (reports = [], error = null, current = null, current_error = undefined, decisions = undefined) => {
+  const update = (error = null, current = null, current_error = undefined, decisions = undefined) => {
     const request = model.requestPmReports('pm');
     const event = { kind: 'pm_reports', id: 'pm', request_id: request.request_id,
       version: { epoch: 'fixture', revision: ++revision }, snapshot: request.version === null,
-      session_id: model.readPmWindowState().windows.pm.sessionId, reports, error, current,
+      session_id: model.readPmWindowState().windows.pm.sessionId, error, current,
       ...(current_error === undefined ? {} : { current_error }),
       ...(decisions === undefined ? {} : { decisions }) };
     model.applyPmWindowReceiveEvent(event);
     return event;
   };
   const queue = (items, current = null, waiting_count = items.length) =>
-    update([], null, current, undefined, { waiting_count, items });
+    update(null, current, undefined, { waiting_count, items });
   // Settle the last decision request the way gwtd answers it.
   const settle = (ok, items, error = null) => {
     const request = sent.filter(entry => ['answer_decision', 'defer_decision'].includes(entry.kind)).at(-1);
@@ -65,7 +60,7 @@ function fixture({ tasksDefault = false, onOpenTerminal } = {}) {
       decision_id: request.decision_id, action: request.kind === 'answer_decision' ? 'answer' : 'defer', ok, error,
       decisions: items ? { waiting_count: items.length, items } : null });
   };
-  return { root, model, view, visibility, copied, sent, waiting, reviews, update, queue, settle };
+  return { root, model, view, visibility, sent, waiting, reviews, update, queue, settle };
 }
 
 test('Chat opens its bound PM terminal in Works without losing the draft', () => {
@@ -114,7 +109,7 @@ const detailReply = (request, extra = {}) => ({ kind: 'pm_request_task', id: 'pm
 test('Task Reopen requires fresh completed details and matches its own action receipt', () => {
   const { model, update } = fixture();
   assert.equal(typeof model.requestPmTaskReopen, 'function');
-  update([], null, { request_tasks: taskOverview([trackedTask('one', { status: 'completed' })]) });
+  update(null, { request_tasks: taskOverview([trackedTask('one', { status: 'completed' })]) });
   const read = model.requestPmTaskDetail('pm', 'one');
   assert.equal(model.requestPmTaskReopen('pm', 'Review again'), null);
   model.applyPmWindowReceiveEvent(detailReply(read));
@@ -153,7 +148,7 @@ test('Task Reopen requires fresh completed details and matches its own action re
 
 test('completed Task Reopen exposes a labelled reason and retains drafts on conflict', () => {
   const { model, update, root, sent } = fixture();
-  update([], null, { request_tasks: taskOverview([trackedTask('one', { status: 'completed' })]) });
+  update(null, { request_tasks: taskOverview([trackedTask('one', { status: 'completed' })]) });
   const read = model.requestPmTaskDetail('pm', 'one');
   model.applyPmWindowReceiveEvent(detailReply(read, { detail: { ...selectedDetail(), status: 'completed' } }));
   const reopen = [...root.querySelectorAll('button')].find(node => node.textContent === 'Reopen theme');
@@ -180,7 +175,7 @@ test('completed Task Reopen exposes a labelled reason and retains drafts on conf
 test('Task cancellation requires a fresh selected read and correlates only its own receipt', () => {
   const { model, update } = fixture();
   assert.equal(typeof model.requestPmTaskCancel, 'function');
-  update([], null, { request_tasks: taskOverview([trackedTask('one')]) });
+  update(null, { request_tasks: taskOverview([trackedTask('one')]) });
   const read = model.requestPmTaskDetail('pm', 'one');
   assert.equal(model.requestPmTaskCancel('pm', 'Withdraw'), null);
   model.applyPmWindowReceiveEvent(detailReply(read));
@@ -206,7 +201,7 @@ test('Task cancellation requires a fresh selected read and correlates only its o
   assert.equal(model.readPmWindowState().windows.pm.taskDetail.stale, true);
   assert.equal(model.readPmWindowState().windows.pm.taskDetail.data.status, 'pending', 'never optimistic');
   assert.equal(model.requestPmTaskCancel('pm', 'Retry'), null);
-  update([], null, { request_tasks: { state: 'error', message: 'The list read failed' } });
+  update(null, { request_tasks: { state: 'error', message: 'The list read failed' } });
   const reload = model.requestPmTaskDetail('pm', 'one');
   model.applyPmWindowReceiveEvent(detailReply(reload, { revision: 5 }));
   const retry = model.requestPmTaskCancel('pm', 'Withdraw after rereading');
@@ -223,7 +218,7 @@ test('Task cancellation requires a fresh selected read and correlates only its o
 
 test('Task detail cancellation keeps its reason and chat draft while stale and exposes labelled controls', async () => {
   const { model, update, root, sent } = fixture();
-  update([], null, { request_tasks: taskOverview([trackedTask('one')]) });
+  update(null, { request_tasks: taskOverview([trackedTask('one')]) });
   const read = model.requestPmTaskDetail('pm', 'one');
   model.applyPmWindowReceiveEvent(detailReply(read));
   const reason = root.querySelector('[aria-label="Reason for this theme change"]');
@@ -243,11 +238,11 @@ test('Task detail cancellation keeps its reason and chat draft while stale and e
   assert.equal(reason.value, 'Withdraw this request');
   assert.match(root.querySelector('.pm-chat__task-cancel-status').textContent, /theme changed/);
   assert.equal(root.querySelector('.pm-chat__draft').value, 'Keep my chat draft');
-  update([], null, { request_tasks: { state: 'error', message: 'The list read failed' } });
+  update(null, { request_tasks: { state: 'error', message: 'The list read failed' } });
   const reload = model.requestPmTaskDetail('pm', 'one');
   model.applyPmWindowReceiveEvent(detailReply(reload, { revision: 5 }));
   assert.equal(cancel.getAttribute('aria-disabled'), 'false', 'fresh details are actionable while the list warning remains');
-  update([], null, { request_tasks: { state: 'error', message: 'A new read failed' } });
+  update(null, { request_tasks: { state: 'error', message: 'A new read failed' } });
   assert.equal(cancel.getAttribute('aria-disabled'), 'true', 'a new error still fences stale details');
   model.bindPmWindowState('pm', 'replacement');
   assert.equal(root.querySelector('.pm-chat__task-cancel-reason').value, '');
@@ -257,7 +252,7 @@ test('Task detail cancellation keeps its reason and chat draft while stale and e
 
 test('selected Task reads correlate key, request and Session and retain confirmed stale data', () => {
   const { model, update } = fixture();
-  update([], null, { request_tasks: taskOverview([trackedTask('one'), trackedTask('two')]) });
+  update(null, { request_tasks: taskOverview([trackedTask('one'), trackedTask('two')]) });
   assert.equal(typeof model.requestPmTaskDetail, 'function');
   const first = model.requestPmTaskDetail('pm', 'one');
   assert.deepEqual(first, { kind: 'load_pm_request_task', id: 'pm', request_id: first.request_id, task_key: 'one' });
@@ -269,11 +264,11 @@ test('selected Task reads correlate key, request and Session and retain confirme
   model.applyPmWindowReceiveEvent(detailReply(second));
   const confirmed = model.readPmWindowState().windows.pm.taskDetail.data;
   assert.equal(confirmed.original.text, 'Exact <original>\nrequest');
-  update([], null, { request_tasks: { ...taskOverview([]), revision: 5 } });
+  update(null, { request_tasks: { ...taskOverview([]), revision: 5 } });
   assert.equal(model.readPmWindowState().windows.pm.taskDetail.stale, true);
   const latest = model.readPmWindowState().windows.pm;
   for (const revision of [4, undefined]) {
-    update([], null, { request_tasks: { ...taskOverview([trackedTask('two')]), revision } });
+    update(null, { request_tasks: { ...taskOverview([trackedTask('two')]), revision } });
     const retained = model.readPmWindowState().windows.pm;
     assert.equal(retained.requestTasks, latest.requestTasks);
     assert.equal(retained.tasksUpdatedAt, latest.tasksUpdatedAt);
@@ -294,7 +289,7 @@ test('selected Task reads correlate key, request and Session and retain confirme
 
 test('Tasks and Chat expose literal bounded selected detail with reload, Close and retained draft', () => {
   const { root, view, model, sent, update } = fixture();
-  update([], null, { request_tasks: taskOverview([trackedTask('one')]) });
+  update(null, { request_tasks: taskOverview([trackedTask('one')]) });
   view.showChat();
   const draft = root.querySelector('.pm-chat__draft');
   draft.value = 'Keep my draft';
@@ -327,7 +322,7 @@ test('Tasks and Chat expose literal bounded selected detail with reload, Close a
 
 test('selected detail reload cannot roll back a confirmed revision ahead of the overview', () => {
   const { model, update } = fixture();
-  update([], null, { request_tasks: taskOverview([trackedTask('one')]) });
+  update(null, { request_tasks: taskOverview([trackedTask('one')]) });
   const first = model.requestPmTaskDetail('pm', 'one');
   model.applyPmWindowReceiveEvent(detailReply(first, { revision: 6 }));
   const confirmed = model.readPmWindowState().windows.pm.taskDetail.data;
@@ -370,7 +365,7 @@ test('Home opens Chat in one action and rebinds without showing the previous con
 
 test('Home is the default PM view; Tasks preserves the unfinished filter and stable rows', () => {
   const { root, update, view, model } = fixture({ tasksDefault: true });
-  update([report()], null, { request_tasks: taskOverview([
+  update(null, { request_tasks: taskOverview([
     trackedTask('parent'), trackedTask('child', { parent_key: 'parent', status: 'waiting',
       wait_reason: 'Waiting for CI', review_required: true }),
     trackedTask('done', { status: 'completed' }), trackedTask('cancelled', { status: 'cancelled' }),
@@ -388,7 +383,7 @@ test('Home is the default PM view; Tasks preserves the unfinished filter and sta
   assert.match(tasks.textContent, /Part of: Task parent/);
   assert.match(tasks.textContent, /2 requests await classification/);
   const row = root.querySelector('.pm-chat__task');
-  update([report('new')], null, { request_tasks: taskOverview([
+  update(null, { request_tasks: taskOverview([
     trackedTask('parent'), trackedTask('child', { parent_key: 'parent', status: 'waiting',
       wait_reason: 'Waiting for CI', review_required: true }),
     trackedTask('done', { status: 'completed' }), trackedTask('cancelled', { status: 'cancelled' }),
@@ -396,7 +391,7 @@ test('Home is the default PM view; Tasks preserves the unfinished filter and sta
   assert.match(tasks.textContent, /0 requests await classification/);
   assert.equal(root.querySelector('.pm-chat__task'), row, 'report polls do not replace Task rows');
   const noticeNode = tasks.querySelector('[role="status"]').firstChild;
-  update([report('poll')], null, model.readPmWindowState().windows.pm.current);
+  update(null, model.readPmWindowState().windows.pm.current);
   assert.ok(tasks.querySelector('[role="status"]').firstChild === noticeNode,
     'unchanged polls do not replace the live status text');
   const filter = [...tasks.querySelectorAll('button')].find(node => node.textContent === 'Include completed');
@@ -413,7 +408,7 @@ test('Home is the default PM view; Tasks preserves the unfinished filter and sta
 test('Tasks and Chat show direct-child progress from the full projection independently of filters', () => {
   const { root, update, view } = fixture();
   const parent = trackedTask('parent', { child_progress: { total: 55, completed: 2, cancelled: 1 } });
-  const publish = task => update([], null, { request_tasks: taskOverview([
+  const publish = task => update(null, { request_tasks: taskOverview([
     task, trackedTask('child', { parent_key: 'parent' }), trackedTask('legacy'),
   ]) });
   publish(parent);
@@ -439,7 +434,7 @@ test('Task criteria disclose bounded literal previews and retain the same Task d
   const criteria = { purpose: 'Keep <img src=x> as literal purpose',
     completion_conditions: ['Verify <script>literal</script>', 'Confirm the original outcome'], completion_condition_total: 7 };
   let task = trackedTask('known', { source_key: 'source', criteria_preview: criteria });
-  const publish = () => update([report()], null, { request_tasks: taskOverview([task, trackedTask('legacy')]) });
+  const publish = () => update(null, { request_tasks: taskOverview([task, trackedTask('legacy')]) });
   publish();
   view.showChat();
   const draft = root.querySelector('.pm-chat__draft');
@@ -465,7 +460,7 @@ test('Task criteria disclose bounded literal previews and retain the same Task d
   assert.ok(disclosure().textContent.includes('Updated purpose'));
   model.applyPmWindowReceiveEvent(conversation([{ id: 'original', role: 'user', text: 'Original request', source_key: 'source' }]));
   assert.equal(disclosure().hasAttribute('open'), true, 'source-link arrival retains the disclosure');
-  update([], null, { request_tasks: { state: 'error', message: "Request tasks could not be read. Restore this project's saved task store and try again." } });
+  update(null, { request_tasks: { state: 'error', message: "Request tasks could not be read. Restore this project's saved task store and try again." } });
   assert.equal(disclosure().hasAttribute('open'), true, 'a stale confirmed preview stays expanded');
   assert.match(root.querySelector('.pm-chat__tasks').textContent, /last confirmed list/);
   assert.equal(draft.value, 'Keep my unfinished request');
@@ -484,28 +479,24 @@ test('Task criteria disclosure uses Operator tokens and a visible keyboard focus
   assert.match(css, /\.pm-chat__task-criteria > summary:focus-visible\s*\{[^}]*outline:[^}]*var\(--color-focus-ring\)/);
 });
 
-test('A current-card failure keeps the last explanation but never hides newly saved reports (#6950)', () => {
+test('A current-card failure keeps the last explanation but never hides new decisions (#6950)', () => {
   const { root, model, update } = fixture();
   const confirmed = { status: { items: [{ kind: 'waiting', text: 'Watching CI', started_at: '2026-10-13T09:00:00Z' }], next_trigger: 'CI result' }, request_tasks: taskOverview() };
-  update([report('one')], null, confirmed);
+  update(null, confirmed);
   const before = model.readPmWindowState().windows.pm.current;
-  update([report('one'), report('two')], null, { request_tasks: taskOverview() }, 'PM current status could not be loaded');
+  update(null, { request_tasks: taskOverview() }, 'PM current status could not be loaded', { waiting_count: 2, items: [] });
   const state = model.readPmWindowState().windows.pm;
-  assert.deepEqual(state.reports.map(item => item.id), ['one', 'two'], 'saved reports are displayed');
+  assert.equal(state.decisions.waiting_count, 2, 'the decision queue still applies');
   assert.equal(state.current, before, 'the last confirmed explanation is kept');
   assert.match(root.querySelector('.pm-chat__current-stale').textContent, /Last updated/);
-  assert.equal(root.querySelectorAll('.pm-chat__body [data-report-id]').length, 2);
   assert.match(root.querySelector('.pm-chat__body').textContent, /PM current status could not be loaded/);
-  update([report('three')], 'Unreadable reports', { request_tasks: taskOverview() });
-  assert.deepEqual(model.readPmWindowState().windows.pm.reports.map(item => item.id), ['one', 'two'],
-    'only a reports failure keeps the last confirmed list');
 });
 
 test('Task read errors preserve confirmed data in the shared immutable model and recover explicitly', () => {
   const { root, model, update } = fixture({ tasksDefault: true });
   update();
   assert.match(root.querySelector('.pm-chat__tasks').textContent, /unavailable/i);
-  update([], null, { request_tasks: { ...taskOverview([trackedTask('known')], 7), total: 83 } });
+  update(null, { request_tasks: { ...taskOverview([trackedTask('known')], 7), total: 83 } });
   const before = model.readPmWindowState().windows.pm.requestTasks;
   assert.equal(before?.state, 'ready');
   assert.ok(Object.isFrozen(before));
@@ -514,14 +505,14 @@ test('Task read errors preserve confirmed data in the shared immutable model and
   assert.match(root.querySelector('.pm-chat__tasks').textContent, /last confirmed list.*unavailable/is);
   assert.match(root.querySelector('.pm-chat__tasks').textContent,
     /Last confirmed summary \(stale\): 1 of 83 recorded themes shown \(preview limited to 50; unfinished first\)\. 7 requests await classification\./);
-  update([], null, { request_tasks: { state: 'error', message: "Request tasks could not be read. Restore this project's saved task store and try again." } });
+  update(null, { request_tasks: { state: 'error', message: "Request tasks could not be read. Restore this project's saved task store and try again." } });
   assert.equal(model.readPmWindowState().windows.pm.requestTasks, before);
   assert.equal(root.querySelectorAll('.pm-chat__task').length, 1);
   assert.match(root.querySelector('.pm-chat__tasks').textContent, /last confirmed list.*Themes could not be read.*saved theme store/s);
-  update([], 'Unreadable reports', { request_tasks: taskOverview([trackedTask('fresh')]) });
+  update('Unreadable reports', { request_tasks: taskOverview([trackedTask('fresh')]) });
   assert.equal(model.readPmWindowState().windows.pm.requestTasks.tasks[0].key, 'fresh',
     'Reports failure cannot hide independently confirmed Task data');
-  update([], null, { request_tasks: { state: 'absent' } });
+  update(null, { request_tasks: { state: 'absent' } });
   assert.equal(root.querySelectorAll('.pm-chat__task').length, 0);
   assert.match(root.querySelector('.pm-chat__tasks').textContent, /No themes have been recorded/);
   model.bindPmWindowState('pm', 'replacement');
@@ -535,29 +526,29 @@ test('Reports revisions recover gaps and fence stale requests without starving s
   assert.equal(request.version, null);
   const event = (request, revision, extra = {}) => ({ kind: 'pm_reports', id: 'pm', session_id: 'session',
     request_id: request.request_id, version: { epoch: 'server', revision }, snapshot: request.version === null,
-    reports: [report(String(revision))], ...extra });
+    ...extra });
   model.applyPmWindowReceiveEvent(event(request, 1));
   const accepted = model.readPmWindowState().windows.pm;
   const slow = model.requestPmReports('pm');
   model.requestPmReports('pm'); // A later poll must not starve a slow valid reply.
   model.applyPmWindowReceiveEvent(event(slow, 2));
-  assert.equal(model.readPmWindowState().windows.pm.reports[0].id, '2');
+  assert.equal(model.readPmWindowState().windows.pm.reportsVersion.revision, 2);
   model.applyPmWindowReceiveEvent(event(request, 1));
-  assert.equal(model.readPmWindowState().windows.pm.reports[0].id, '2');
+  assert.equal(model.readPmWindowState().windows.pm.reportsVersion.revision, 2);
   const ordinary = model.requestPmReports('pm');
   assert.equal(model.applyPmWindowReceiveEvent(event(ordinary, 4)), true, 'gap requests a full reload');
-  assert.equal(model.readPmWindowState().windows.pm.reports[0].id, '2');
+  assert.equal(model.readPmWindowState().windows.pm.reportsVersion.revision, 2);
   const reset = model.requestPmReports('pm');
   assert.equal(reset.version, null);
   assert.deepEqual(model.requestPmReports('pm'), reset, 'retry the same force token after a lost reply');
   model.applyPmWindowReceiveEvent(event(reset, 4));
-  assert.equal(model.readPmWindowState().windows.pm.reports[0].id, '4');
+  assert.equal(model.readPmWindowState().windows.pm.reportsVersion.revision, 4);
   assert.notEqual(model.readPmWindowState().windows.pm, accepted);
   const oldEpoch = model.requestPmReports('pm', true);
   const newEpoch = model.requestPmReports('pm', true);
   model.applyPmWindowReceiveEvent(event(newEpoch, 1, { version: { epoch: 'restart', revision: 1 } }));
   model.applyPmWindowReceiveEvent(event(oldEpoch, 99));
-  assert.equal(model.readPmWindowState().windows.pm.reports[0].id, '1');
+  assert.equal(model.readPmWindowState().windows.pm.reportsVersion.revision, 1);
   assert.equal(model.readPmWindowState().windows.pm.reportsVersion.epoch, 'restart');
   const current = model.readPmWindowState().windows.pm;
   const duplicate = model.requestPmReports('pm');
@@ -571,42 +562,26 @@ test('Reports revisions recover gaps and fence stale requests without starving s
   assert.equal(model.readPmWindowState().windows.pm.loaded, false);
 });
 
-test('Reports deltas without a report list keep the list the window already holds', () => {
+// SPEC #5016 AC-016: the report ledger never expires, and no mounted surface
+// lists it, so a window must not hold it even when an older host still sends it.
+test('PM window state holds no report ledger, whatever the event carries', () => {
   const model = createPmWindowModel();
   model.bindPmWindowState('pm', 'session');
   const reply = (request, revision, extra = {}) => ({ kind: 'pm_reports', id: 'pm', session_id: 'session',
     request_id: request.request_id, version: { epoch: 'server', revision }, snapshot: request.version === null, ...extra });
-  const first = model.requestPmReports('pm');
-  model.applyPmWindowReceiveEvent(reply(first, 1));
-  assert.equal(model.readPmWindowState().windows.pm.loaded, false, 'a snapshot must carry the complete list');
-  assert.deepEqual(model.requestPmReports('pm'), first, 'the same snapshot request is retried');
-  model.applyPmWindowReceiveEvent(reply(first, 1, { reports: [report('kept')] }));
-  const held = model.readPmWindowState().windows.pm.reports;
-  assert.equal(held[0].id, 'kept');
   const attention = [{ pr_number: 7, issue_numbers: [1], reason: 'Review unresolved' }];
-  model.applyPmWindowReceiveEvent(reply(model.requestPmReports('pm'), 2, { current: { facts: { review_attention: attention } } }));
+  model.applyPmWindowReceiveEvent(reply(model.requestPmReports('pm'), 1, { current: { facts: { review_attention: attention } } }));
+  const first = model.readPmWindowState().windows.pm;
+  assert.equal(first.loaded, true, 'a snapshot needs no report list');
+  assert.deepEqual(first.current.facts.review_attention, attention);
+  const ledger = Array.from({ length: 2000 }, (_, index) => ({ ...report(`row-${index}`), body: 'x'.repeat(1000) }));
+  model.applyPmWindowReceiveEvent(reply(model.requestPmReports('pm'), 2, { reports: ledger,
+    decisions: { waiting_count: 1, items: [{ id: 'd-1', question: 'Ship?' }] } }));
   const next = model.readPmWindowState().windows.pm;
   assert.equal(next.reportsVersion.revision, 2);
-  assert.equal(next.reports, held, 'an omitted list is the same array, not a rebuilt copy');
-  assert.deepEqual(next.current.facts.review_attention, attention);
-  model.applyPmWindowReceiveEvent(reply(model.requestPmReports('pm'), 3, { reports: [] }));
-  assert.deepEqual(model.readPmWindowState().windows.pm.reports, [], 'a present empty list still replaces');
-});
-
-test('Reports commits durable Markdown, not host HTML, before any view renders it', () => {
-  const model = createPmWindowModel();
-  model.bindPmWindowState('pm', 'session');
-  const incoming = report();
-  const request = model.requestPmReports('pm');
-  model.applyPmWindowReceiveEvent({ kind: 'pm_reports', id: 'pm', session_id: 'session', reports: [incoming],
-    request_id: request.request_id, version: { epoch: 'fixture', revision: 1 }, snapshot: true });
-  const committed = model.readPmWindowState().windows.pm.reports[0];
-  // SPEC #5016 AC-019: the model keeps the durable Markdown only. HTML from
-  // an older host is not committed, so no view renders host-built markup.
-  assert.deepEqual(committed.content, { type: 'markdown', body: incoming.body });
-  incoming.body = 'changed outside the model';
-  assert.match(committed.content.body, /\*\*Ready\*\*/);
-  assert.ok(Object.isFrozen(committed.content));
+  assert.equal(next.decisions.waiting_count, 1, 'the decision queue still applies');
+  assert.equal('reports' in next, false);
+  assert.ok(JSON.stringify(next).length < 2000, 'window state does not grow with the ledger');
 });
 
 test('current summary defaults to collapsed and keeps disclosure across polling per window', () => {
@@ -615,32 +590,21 @@ test('current summary defaults to collapsed and keeps disclosure across polling 
     { kind: 'working', text: '確認しています', started_at: '2026-10-14T00:00:00Z' },
     { kind: 'waiting', text: 'Waiting for CI', started_at: '2026-10-14T00:00:00Z' },
   ], next_trigger: 'CI passes', user_action: null, updated_at: '2026-10-14T00:00:00Z' }, stale_minutes: 15 };
-  update([report()], null, current);
+  update(null, current);
   const details = root.querySelector('details');
   assert.ok(details, 'current card uses native disclosure');
   assert.equal(details.hasAttribute('open'), false);
   assert.match(details.querySelector('summary').textContent, /1 working.*1 waiting.*Next: CI passes.*User action: None/s);
   assert.match(details.querySelector('summary').textContent, /Updated:.*PM has not updated for 15 minutes/s);
   details.setAttribute('open', '');
-  update([report()], null, { ...current, stale_minutes: 16 });
+  update(null, { ...current, stale_minutes: 16 });
   assert.equal(root.querySelector('details'), details, 'polling keeps the disclosure node');
   assert.equal(details.hasAttribute('open'), true);
   assert.match(root.textContent, /確認しています/, 'authored content keeps its language');
   assert.equal(fixture().root.querySelector('details').hasAttribute('open'), false, 'another window starts collapsed');
-  assert.ok(root.querySelector('.pm-chat__history-header select'), 'history heading and filter share a row');
 });
 
-test('Reports has a single scroll body and compact token-based history', async () => {
-  const css = await readFile(new URL('../styles/components.css', import.meta.url), 'utf8');
-  const rule = name => css.match(new RegExp(`\\.${name}\\s*\\{([^}]+)\\}`))[1];
-  assert.match(rule('pm-chat__body'), /overflow-y:\s*auto/);
-  assert.doesNotMatch(rule('pm-chat__current'), /max-height|overflow:\s*auto/);
-  assert.doesNotMatch(rule('pm-chat__transcript'), /overflow:\s*auto/);
-  assert.match(rule('pm-chat__message'), /padding:\s*var\(--space-2\)/);
-  assert.match(css, /\.pm-chat__current-summary > span\s*\{[^}]*white-space:\s*nowrap[^}]*text-overflow:\s*ellipsis/);
-});
-
-test('current card stays above history and distinguishes PM explanation from automatic facts', () => {
+test('current card distinguishes PM explanation from automatic facts', () => {
   const { root, model, view, update } = fixture();
   const card = root.querySelector('[aria-label="PM status"]');
   assert.ok(card, 'current card exists before any PM post');
@@ -654,7 +618,7 @@ test('current card stays above history and distinguishes PM explanation from aut
       release: { number: 5352, title: 'Release v9.117.2', url: 'https://github.com/akiojin/gwt/pull/5352' },
       release_observed_at: '2026-10-13T09:18:00Z', pending_update: '9.117.2', error: null },
   };
-  const older = update([report()], null, current);
+  const older = update(null, current);
   view.receiveHumanAttention(2);
   assert.equal(root.querySelector('.pm-chat__body').firstElementChild, card);
   assert.match(card.querySelector('[aria-label="PM notes"]').textContent, /Waiting.*v9.117.2/s);
@@ -667,21 +631,20 @@ test('current card stays above history and distinguishes PM explanation from aut
   assert.match(facts.textContent, /Needs your attention: 2/);
   assert.match(facts.textContent, /Release v9.117.2/);
   assert.match(facts.textContent, /Pending update: v9.117.2/);
-  assert.equal(root.querySelectorAll('article').length, 1, 'current state is outside chronological reports');
-  update([report()], null, { ...current, observed_at: '2026-10-13T09:20:00.100001Z', stale_minutes: null, status: { ...current.status,
+  update(null, { ...current, observed_at: '2026-10-13T09:20:00.100001Z', stale_minutes: null, status: { ...current.status,
     items: [{ ...current.status.items[0], text: '公開結果を確認しています', kind: 'working' }], user_action: '配信設定を確認' } });
   assert.doesNotMatch(card.textContent, /公開を待っています|has not updated for 15 minutes/);
   assert.match(card.textContent, /公開結果を確認しています|配信設定を確認/);
   model.applyPmWindowReceiveEvent(older);
   assert.match(card.textContent, /公開結果を確認しています/, 'an older concurrent snapshot cannot restore the earlier status');
   assert.doesNotMatch(card.textContent, /公開を待っています/);
-  update([], 'Reports could not be loaded');
+  update('Reports could not be loaded');
   assert.match(card.textContent, /公開結果を確認しています/, 'failed reads retain latest measured state');
 });
 
 test('current card marks unknown automatic data instead of claiming an empty fleet', () => {
   const { root, update } = fixture();
-  update([], null, { status: null, facts: { source: 'unavailable', active_windows: [], queue_head: null,
+  update(null, { status: null, facts: { source: 'unavailable', active_windows: [], queue_head: null,
     needs_human_count: null, release: null, release_observed_at: null, pending_update: null, error: 'Issues unavailable' } });
   const facts = root.querySelector('[aria-label="Live facts"]');
   assert.match(facts.textContent, /Issues unavailable/);
@@ -693,7 +656,7 @@ test('current card marks unknown automatic data instead of claiming an empty fle
 // value the status strip reads, never its own count of the raw facts list.
 test('Live facts needs_human reads the shared attention count, not the facts field', () => {
   const { root, view, update } = fixture();
-  update([], null, { status: null, facts: { source: 'daemon', active_windows: [], queue_head: null,
+  update(null, { status: null, facts: { source: 'daemon', active_windows: [], queue_head: null,
     needs_human_count: 5, release: null, release_observed_at: null, pending_update: null, error: null } });
   const facts = () => root.querySelector('[aria-label="Live facts"]').textContent;
   assert.doesNotMatch(facts(), /needs_human|Needs your attention/, 'the raw facts count is not a second definition');
@@ -707,255 +670,6 @@ test('Live facts needs_human reads the shared attention count, not the facts fie
   assert.doesNotMatch(facts(), /needs_human|Needs your attention/);
 });
 
-// SPEC #5016 AC-019: the host no longer sends render-only HTML, so the
-// retired Reports view shows the durable Markdown as literal text.
-test('Reports renders durable Markdown as text, metadata and copy, with no input or submit surface', async () => {
-  const { root, update, copied } = fixture();
-  update([report()]);
-  assert.equal(root.querySelector('[role="log"]').getAttribute('aria-label'), 'PM reports');
-  const body = root.querySelector('article .knowledge-markdown-body');
-  assert.ok(body.classList.contains('is-plaintext'));
-  assert.equal(body.textContent, report().body);
-  assert.equal(root.querySelector('.pm-chat__transcript h1, article strong, pre code'), null);
-  assert.equal(root.querySelector('article time').getAttribute('dateTime'), report().created_at);
-  assert.match(root.textContent, /progress/);
-  // Reports remain read-only; Chat and the selected Task cancellation accept input.
-  const editable = 'input, textarea, form, [contenteditable], button[type="submit"]';
-  assert.equal(root.querySelectorAll('.pm-chat__body ' + editable.split(', ').join(', .pm-chat__body ')).length, 0);
-  assert.equal([...root.querySelectorAll(editable)].filter(node => !node.closest('.pm-chat__composer, .pm-chat__task-cancel')).length, 0);
-  assert.equal(root.querySelectorAll('.pm-chat__composer').length, 1);
-  root.querySelector('[aria-label="Copy report"]').click();
-  await Promise.resolve();
-  assert.deepEqual(copied, [report().body]);
-});
-
-test('Q&A separates safe question text from the Markdown answer and copies both', async () => {
-  const { root, update, copied } = fixture();
-  const qa = { ...report(), kind: 'qa', question: 'Why <img src=x onerror=alert(1)>?\nWhat next?' };
-  update([qa]);
-  const question = root.querySelector('section[aria-label="Question"]');
-  const answer = root.querySelector('section[aria-label="Answer"]');
-  assert.ok(question, 'Q&A must have a distinct question section');
-  assert.equal(question.querySelector('h2').textContent, 'Q');
-  assert.equal(question.querySelector('.pm-chat__question').textContent, qa.question);
-  assert.equal(question.querySelector('img'), null);
-  assert.equal(answer.querySelector('h2').textContent, 'A');
-  assert.equal(answer.querySelector('.knowledge-markdown-body').textContent, qa.body);
-  assert.equal(answer.querySelector('strong'), null);
-  root.querySelector('[aria-label="Copy report"]').click();
-  await Promise.resolve();
-  assert.deepEqual(copied, [`Q: ${qa.question}\n\nA:\n${qa.body}`]);
-});
-
-// SPEC #7007 T-023: decision data is drawn only by Decide and the PM
-// conversation, so Reports lists every other kind and never a decision.
-test('Reports never lists a decision report and leaves its stored body unchanged', () => {
-  const { root, update, model } = fixture();
-  const incoming = structuredReport('decision');
-  incoming.kind = 'decision';
-  incoming.structured.summary.decision = { question: 'Which recovery?', recommendation: 'Retry',
-    reason: 'The work is saved', options: ['Retry — run again', 'Wait — keep state',
-      'Inspect <logs> — gather evidence', 'Cancel — stop'] };
-  update([structuredReport('progress-1'), incoming]);
-  const transcript = root.querySelector('.pm-chat__transcript');
-  assert.deepEqual([...transcript.querySelectorAll('article')].map(row => row.dataset.reportId), ['progress-1']);
-  assert.equal(transcript.querySelector('.pm-chat__decision-controls'), null, 'Reports offers no answer controls');
-  assert.doesNotMatch(transcript.textContent, /Which recovery\?/);
-  assert.equal(root.querySelectorAll('.task-decisions__card').length, 0,
-    'a decision report alone is not a waiting decision: gwtd bridges it into the queue');
-  const stored = model.readPmWindowState().windows.pm.reports[1];
-  assert.equal(stored.body, incoming.body);
-  assert.equal(stored.content.body, 'Ready\nNext: Check delivery\nDecision: Which recovery?\nRecommended: Retry (The work is saved)\n1. Retry — run again\n2. Wait — keep state\n3. Inspect <logs> — gather evidence\n4. Cancel — stop\nReply with the option number, or Other: your own answer.');
-});
-
-test('structured Reports show a compact overview and copy all expandable details and references', async () => {
-  const { root, update, copied } = fixture();
-  const incoming = structuredReport();
-  const complete = `${'詳細'.repeat(9000)}\n\nTAIL: item 48 remains available`;
-  incoming.structured.details = complete;
-  update([incoming]);
-  const article = root.querySelector('article');
-  const details = article.querySelector('details');
-  assert.ok(details, 'structured details use native disclosure');
-  assert.equal(details.hasAttribute('open'), false);
-  assert.equal(details.querySelector('summary').textContent, 'Details');
-  const overview = article.querySelector(':scope > .pm-chat__text');
-  assert.equal(overview.textContent, incoming.body, 'typed overview preserves literal text and logical lines');
-  assert.ok(overview.classList.contains('is-plaintext'));
-  assert.equal(overview.querySelector('literal'), null);
-  assert.ok(details.querySelector('.knowledge-markdown-body'), 'details use the common Markdown renderer');
-  assert.ok(details.textContent.includes(complete), 'all 18k characters and the final item survive');
-  assert.ok(details.textContent.includes(`- ${incoming.structured.refs[0]}`), 'references stay as literal text');
-  assert.equal(details.querySelector('a, strong'), null);
-  article.querySelector('[aria-label="Copy report"]').click();
-  await Promise.resolve();
-  assert.deepEqual(copied, [`${incoming.body}\n\n${complete}\n\n- ${incoming.structured.refs[0]}`]);
-});
-
-test('structured details have a safe text fallback while legacy, peer and Q&A retain full content', () => {
-  const { root, update } = fixture();
-  const incoming = structuredReport();
-  incoming.structured.details = '<script>literal detail</script>\nLast detail';
-  const legacy = report('legacy');
-  const peer = { ...report('pm-peer-one'), body: 'Complete peer text' };
-  const qa = { ...report('qa'), kind: 'qa', question: 'Explain every result.' };
-  update([incoming, legacy, peer, qa]);
-  const articles = Array.from(root.querySelectorAll('article'));
-  const details = articles[0].querySelector('details');
-  assert.ok(details, 'typed report retains its disclosure without HTML');
-  assert.equal(details.querySelector('script'), null);
-  assert.equal(details.querySelector('.is-plaintext').textContent,
-    `${incoming.structured.details}\n\n- ${incoming.structured.refs[0]}`);
-  assert.equal(root.querySelectorAll('article details').length, 1, 'legacy sources do not gain a disclosure');
-  assert.match(articles[1].textContent, /Update.*Ready.*checked.*cargo test/s);
-  assert.match(articles[2].textContent, /Complete peer text/);
-  assert.match(articles[3].querySelector('[aria-label="Answer"]').textContent, /Update.*Ready.*checked.*cargo test/s);
-});
-
-test('structured summary-only reports omit empty Details while refs-only reports retain disclosure and raw Copy', async () => {
-  const { root, update, copied } = fixture();
-  const empty = { ...structuredReport('empty'), structured: { summary: { result: 'Ready' }, details: '', refs: [] } };
-  const refsOnly = { ...structuredReport('refs-only'), structured: { summary: { result: 'Ready' }, details: '',
-    refs: ['https://example.com/issues/3431'] } };
-  update([empty, refsOnly]);
-  assert.equal(root.querySelector('article[data-report-id="empty"] details') === null, true);
-  empty.structured.details = ' \n ';
-  update([empty, refsOnly]);
-  const emptyRow = root.querySelector('article[data-report-id="empty"]');
-  const refsRow = root.querySelector('article[data-report-id="refs-only"]');
-  assert.equal(emptyRow.querySelector('details') === null, true, 'whitespace has no detail content to expand');
-  assert.equal(emptyRow.querySelector('.pm-chat__text').textContent, empty.body);
-  assert.ok(refsRow.querySelector('details'), 'references alone remain expandable');
-  assert.ok(refsRow.querySelector('details').textContent.includes(refsOnly.structured.refs[0]));
-  refsRow.querySelector('[aria-label="Copy report"]').click();
-  await Promise.resolve();
-  assert.deepEqual(copied, [`${refsOnly.body}\n\n- ${refsOnly.structured.refs[0]}`]);
-});
-
-test('structured disclosure follows report identity across polling and filters without moving a history reader', () => {
-  const { root, model, update } = fixture();
-  const body = root.querySelector('.pm-chat__body');
-  Object.defineProperties(body, { clientHeight: { value: 100 }, scrollHeight: { value: 2000 } });
-  const first = structuredReport('first');
-  const second = { ...structuredReport('second'), kind: 'blocker' };
-  update([first]);
-  const opened = root.querySelector('article details');
-  assert.ok(opened, 'typed report has a disclosure to open');
-  opened.setAttribute('open', '');
-  body.scrollTop = 120;
-  update([first, second]);
-  let details = root.querySelectorAll('article details');
-  assert.equal(details[0].hasAttribute('open'), true, 'a new report does not close an expanded report');
-  assert.equal(details[1].hasAttribute('open'), false, 'a different report starts collapsed');
-  assert.equal(body.scrollTop, 120);
-  const select = root.querySelector('select');
-  const choose = kind => {
-    select.querySelector(`option[value="${kind}"]`).selected = true;
-    select.dispatchEvent(new root.ownerDocument.defaultView.Event('change', { bubbles: true }));
-  };
-  choose('blocker');
-  choose('all');
-  details = root.querySelectorAll('article details');
-  assert.equal(details[0].hasAttribute('open'), true, 'filtering retains the state by report id');
-  details[0].removeAttribute('open');
-  update([second, first]);
-  assert.equal(Array.from(root.querySelectorAll('article details')).some(node => node.hasAttribute('open')), false,
-    'closing a report survives reordering and polling');
-  root.querySelector('article details').setAttribute('open', '');
-  model.bindPmWindowState('pm', 'replacement');
-  update([second]);
-  assert.equal(root.querySelector('article details').hasAttribute('open'), false, 'a new session resets local disclosure state');
-});
-
-test('report kind filter retains its selection on polling and hides with the execution log', () => {
-  const { root, update } = fixture();
-  const history = [report(), { ...report('qa'), kind: 'qa', question: 'Why?' }, { ...report('decision'), kind: 'decision' }];
-  update(history);
-  const select = root.querySelector('select');
-  assert.ok(select, 'Reports must offer a report kind selector');
-  assert.match(select.closest('label').textContent, /^Report kind/);
-  assert.deepEqual(Array.from(select.options, option => [option.value, option.textContent]), [
-    ['all', 'All reports'], ['qa', 'Q&A'], ['progress', 'Progress'], ['blocker', 'Blocker'],
-  ], 'decisions are not a Reports kind');
-  const choose = kind => {
-    select.querySelector(`option[value="${kind}"]`).selected = true;
-    select.dispatchEvent(new root.ownerDocument.defaultView.Event('change', { bubbles: true }));
-  };
-  choose('qa');
-  assert.equal(root.querySelectorAll('.pm-chat__transcript article').length, 1);
-  assert.ok(root.querySelector('.pm-chat__question'));
-  update([...history, { ...report('follow-up'), kind: 'qa', question: 'What next?' }]);
-  assert.equal(select.value, 'qa');
-  assert.equal(root.querySelectorAll('.pm-chat__transcript article').length, 2);
-  choose('progress');
-  assert.equal(root.querySelectorAll('.pm-chat__transcript article').length, 1);
-  assert.equal(root.querySelector('.pm-chat__author span').textContent, 'Progress');
-  choose('blocker');
-  assert.equal(root.querySelectorAll('.pm-chat__transcript article').length, 0);
-  assert.match(root.querySelector('.pm-chat__body [role="status"]').textContent, /No Blocker reports yet/);
-  [...root.querySelectorAll('.pm-chat__toolbar button')].find(button => button.textContent === 'Execution log').click();
-  assert.equal(select.closest('.pm-chat__body').hidden, true);
-  [...root.querySelectorAll('.pm-chat__toolbar button')].find(button => button.textContent === 'Reports').click();
-  assert.equal(select.value, 'blocker');
-  assert.equal(select.closest('.pm-chat__body').hidden, false);
-  choose('all');
-  assert.equal(root.querySelectorAll('.pm-chat__transcript article').length, 3, 'the decision report is not listed');
-});
-
-test('Reports starts at the tail, follows new reports and preserves history across hidden updates (Issue #6235)', () => {
-  const { root, update } = fixture();
-  const body = root.querySelector('.pm-chat__body');
-  const height = () => 500 + 100 * root.querySelectorAll('article').length;
-  let top = 0;
-  Object.defineProperties(body, {
-    clientHeight: { get: () => body.hidden ? 0 : 100 },
-    scrollHeight: { get: () => body.hidden ? 0 : height() },
-    scrollTop: {
-      get: () => body.hidden ? 0 : top,
-      set: value => { top = Math.max(0, Math.min(value, body.hidden ? 0 : height() - 100)); },
-    },
-  });
-  const history = [report()];
-  update(history);
-  assert.equal(body.scrollTop, 500, 'initial reports open at the latest content');
-  update([...history, report('two')]);
-  assert.equal(body.scrollTop, 600, 'new reports follow the tail');
-  body.scrollTop = 100;
-  body.dispatchEvent(new root.ownerDocument.defaultView.Event('scroll'));
-  update([...history, report('two'), report('three')]);
-  assert.equal(body.scrollTop, 100, 'new reports do not move a reader in history');
-  [...root.querySelectorAll('.pm-chat__toolbar button')].find(button => button.textContent === 'Execution log').click();
-  update([...history, report('four')]);
-  [...root.querySelectorAll('.pm-chat__toolbar button')].find(button => button.textContent === 'Reports').click();
-  assert.equal(body.scrollTop, 100, 'hidden zero-size updates must not overwrite the saved position');
-});
-
-test('report updates preserve nodes and scroll, append history, and retain history on read failure', () => {
-  const { root, model, update } = fixture();
-  update([report()]);
-  const first = root.querySelector('article');
-  const transcript = root.querySelector('.pm-chat__body');
-  transcript.scrollTop = 20;
-  update([report()]);
-  assert.ok(root.querySelector('article') === first);
-  assert.equal(transcript.scrollTop, 20);
-  update([report(), report('two')]);
-  assert.equal(root.querySelectorAll('article').length, 2);
-  // A newer authoritative snapshot can remove history; ordering uses revision, not length.
-  update([report()]);
-  assert.equal(root.querySelectorAll('article').length, 1);
-  update([], 'Reports could not be loaded');
-  assert.equal(root.querySelectorAll('article').length, 1);
-  assert.match(root.querySelector('.pm-chat__body [role="status"]').textContent, /could not be loaded/);
-  update([report(), report('two'), report('pm-peer-a'), report('pm-peer-b')], null,
-    { observed_at: '2026-10-15T00:00:00Z' });
-  update([report(), report('two'), { ...report('qa'), kind: 'qa', question: 'Can we continue?' }], null,
-    { observed_at: '2026-10-15T00:01:00Z' });
-  assert.deepEqual(model.readPmWindowState().windows.pm.reports.map(row => row.id), ['one', 'two', 'qa']);
-  assert.equal(model.readPmWindowState().windows.pm.current.observed_at, '2026-10-15T00:01:00Z');
-  assert.equal(root.querySelectorAll('article').length, 3);
-});
-
 test('Reports and raw terminal share one immutable version without replaying terminal packets', () => {
   const { model, update } = fixture();
   const versions = [], packets = [];
@@ -966,49 +680,33 @@ test('Reports and raw terminal share one immutable version without replaying ter
     previousPacket = state.terminal;
   });
   model.applyPmWindowReceiveEvent({ kind: 'terminal_snapshot', id: 'pm', data_base64: 'snapshot' });
-  update([report()]);
+  update();
   model.applyPmWindowReceiveEvent({ kind: 'terminal_output', id: 'pm', data_base64: 'output' });
   assert.deepEqual(versions, [1, 2, 3, 4]);
   assert.deepEqual(packets, ['snapshot', 'output']);
-  assert.ok(Object.isFrozen(model.readPmWindowState().windows.pm.reports));
+  assert.ok(Object.isFrozen(model.readPmWindowState().windows.pm));
 });
 
-test('Execution log toggle retains Reports; stale sessions and native transcript cannot replace reports', () => {
+test('Stale sessions and native transcript cannot replace the PM status', () => {
   const { root, model, view, update, visibility } = fixture();
-  update([report()]);
+  update(null, { status: null, facts: {} });
   const buttons = root.querySelectorAll('.pm-chat__toolbar button');
   [...buttons].find(button => button.textContent === 'Execution log').click();
   assert.equal(visibility.at(-1), true);
   view.showReports();
   assert.equal(visibility.at(-1), false);
-  assert.equal(root.querySelectorAll('article').length, 1);
   const previous = model.readPmWindowState().windows.pm;
-  model.applyPmWindowReceiveEvent({ kind: 'pm_reports', id: 'pm', session_id: 'stale', reports: [] });
-  model.applyPmWindowReceiveEvent({ kind: 'pm_reports', id: 'pm', session_id: 'session', reports: [] });
+  model.applyPmWindowReceiveEvent({ kind: 'pm_reports', id: 'pm', session_id: 'stale' });
+  model.applyPmWindowReceiveEvent({ kind: 'pm_reports', id: 'pm', session_id: 'session' });
   assert.ok(model.readPmWindowState().windows.pm === previous);
   model.applyPmWindowReceiveEvent({ kind: 'pm_conversation', id: 'pm', session_id: 'session',
     snapshot: { availability: 'ready', messages: [{ id: 'm', role: 'assistant', text: 'Native transcript' }] } });
-  assert.equal(model.readPmWindowState().windows.pm.reports, previous.reports);
-  assert.doesNotMatch(root.querySelector('.pm-chat__transcript').textContent, /Native transcript/);
+  assert.equal(model.readPmWindowState().windows.pm.current, previous.current);
+  assert.doesNotMatch(root.querySelector('.pm-chat__body').textContent, /Native transcript/);
   model.bindPmWindowState('pm', 'replacement');
-  assert.equal(root.querySelectorAll('article').length, 0);
+  assert.equal(model.readPmWindowState().windows.pm.current, null);
   model.removePmWindowState('pm');
   assert.equal(model.readPmWindowState().windows.pm, undefined);
-});
-
-test('Reports reuses the content renderer and Operator tokens without an overlay shell', async () => {
-  const renderer = await readFile(new URL('../../web-react/src/surfaces/PmReports.jsx', import.meta.url), 'utf8');
-  assert.match(renderer, /<PmContent content=\{report\.content\}/);
-  assert.doesNotMatch(renderer, /Claude|Codex|OpenCode|agent_id|⏺|⎿|\\x1b/i);
-  const css = await readFile(new URL('../styles/components.css', import.meta.url), 'utf8');
-  const section = css.slice(css.indexOf('/* PM conversation */'));
-  assert.match(section, /var\(--color-/);
-  assert.match(section, /\.pm-chat__filter\s*\{[^}]*var\(--space-/);
-  assert.match(section, /\.pm-chat__filter select:focus-visible\s*\{[^}]*var\(--color-focus-ring\)/);
-  assert.match(section, /\.pm-chat__question\s*\{[^}]*white-space:\s*pre-wrap/);
-  assert.match(section, /\.pm-chat__text\.is-plaintext\s*\{[^}]*white-space:\s*pre-wrap/);
-  assert.match(section, /\.pm-chat__section-label\s*\{[^}]*var\(--type-/);
-  assert.doesNotMatch(section, /#[\da-f]{3,8}\b|rgba?\(|position:\s*(fixed|absolute)/i);
 });
 
 
@@ -1504,7 +1202,7 @@ test('Chat shares parent/child Tasks and returns only to their exact human sourc
   const { root, model, view, update } = fixture();
   const tasks = [trackedTask('parent', { source_key: 'source' }),
     trackedTask('child', { parent_key: 'parent', source_key: 'source' })];
-  update([], null, { request_tasks: taskOverview(tasks, 0) });
+  update(null, { request_tasks: taskOverview(tasks, 0) });
   view.showChat();
   const preview = root.querySelector('.pm-chat__tasks');
   const links = () => [...preview.querySelectorAll('button')].filter(node => node.textContent === 'Show in conversation');
@@ -1543,7 +1241,7 @@ test('Chat shares parent/child Tasks and returns only to their exact human sourc
 
 test('Chat shows the PM conversation as user-right and PM-left bubbles (AC-3431-CHAT-1)', () => {
   const { root, model, view, update } = fixture({ tasksDefault: true });
-  update([report()]);
+  update();
   assert.equal(root.querySelector('.pm-chat__chat').hidden, true, 'Home remains the default view');
   assert.deepEqual(model.requestPmConversation('pm'), { kind: 'load_pm_conversation', id: 'pm' });
   assert.equal(model.requestPmConversation('missing'), null);
@@ -1569,7 +1267,7 @@ test('Chat shows the PM conversation as user-right and PM-left bubbles (AC-3431-
   assert.match(bubbles[1].textContent, /# Plan/);
   assert.deepEqual(model.readPmWindowState().windows.pm.conversation.messages[1].content,
     { type: 'markdown', body: '# Plan' });
-  assert.equal(root.querySelectorAll('.pm-chat__transcript article').length, 1, 'Reports stay report-only');
+  assert.equal(root.querySelectorAll('.pm-chat__body .pm-chat__bubble').length, 0, 'the status view holds no conversation');
   view.showReports();
   assert.equal(chat.hidden, true);
 });
@@ -1802,7 +1500,7 @@ test('Decide distinguishes an unconfirmed request from a refusal', () => {
 test('Decide explains a failed refresh without exposing the report error', () => {
   const { root, view, update } = fixture();
   view.showDecisions();
-  update([], 'TypeError: internal_id');
+  update('TypeError: internal_id');
   const text = root.querySelector('.task-decisions').textContent;
   assert.match(text, /refresh decisions.*unavailable.*Reload/i);
   assert.doesNotMatch(text, /TypeError|internal_id/);
@@ -2021,18 +1719,18 @@ test('Decision message controls use Operator layout tokens and wrap long option 
 test('Decide lists the gwtd decision queue and answers through it', () => {
   const { root, view, update, queue, settle, sent, waiting } = fixture({ tasksDefault: true });
   const agent = queueItem('agent-1', { issue: 7742, kind: 'product', owner: null, source_report_id: null });
-  update([report(), { ...report('blocker-1'), kind: 'blocker' }], null, null, undefined,
+  update(null, null, undefined,
     { waiting_count: 2, items: [queueItem(), agent] });
   view.showDecisions();
   const decide = root.querySelector('.task-decisions');
   assert.ok(decide, 'a Decide surface exists');
   assert.equal(root.querySelector('.pm-chat__tasks').hidden, true);
   const cards = root.querySelectorAll('.task-decisions__card');
-  assert.equal(cards.length, 2, 'only queue items are decisions; reports are never promoted');
+  assert.equal(cards.length, 2, 'only queue items are decisions');
   assert.match(decide.textContent, /2 decisions waiting/);
   assert.match(cards[1].querySelector('.task-decisions__meta').textContent, /Issue #7742/,
     'an agent-registered decision names its issue');
-  update([report()]);
+  update();
   assert.equal(root.querySelectorAll('.task-decisions__card').length, 2,
     'a snapshot without a readable queue keeps the last applied one');
   const options = [...cards[0].querySelectorAll('.task-decisions__option')];
@@ -2123,15 +1821,15 @@ test('Home, Decide and the published attention read one waiting-decision count a
 // published once per change; an absent observation is unknown, not zero.
 test('PM current review attention is published from the facts the PM window received', () => {
   const { reviews, update } = fixture({ tasksDefault: true });
-  update([], null, { facts: { source: 'daemon', active_windows: [] } });
+  update(null, { facts: { source: 'daemon', active_windows: [] } });
   assert.equal(reviews.at(-1), null, 'facts without the observation publish unknown');
   const items = [{ pr_number: 71, issue_numbers: [5016], reason: 'Changes requested' }];
-  update([], null, { facts: { source: 'daemon', active_windows: [], review_attention: items } });
+  update(null, { facts: { source: 'daemon', active_windows: [], review_attention: items } });
   assert.deepEqual(reviews.at(-1), items);
   const published = reviews.length;
-  update([], null, { facts: { source: 'daemon', active_windows: [], review_attention: items } });
+  update(null, { facts: { source: 'daemon', active_windows: [], review_attention: items } });
   assert.equal(reviews.length, published, 'an unchanged observation is not republished');
-  update([], null, { facts: { source: 'daemon', active_windows: [], review_attention: [] } });
+  update(null, { facts: { source: 'daemon', active_windows: [], review_attention: [] } });
   assert.deepEqual(reviews.at(-1), [], 'an observed empty list clears the count');
 });
 
@@ -2148,7 +1846,7 @@ async function waitForPm(find, label) {
 
 test('Progress view lists request tasks from the snapshot with snapshot totals', async () => {
   const { root, view, update } = fixture();
-  update([], null, { request_tasks: { state: 'ready', revision: 4, total: 57, pending_intake: 3,
+  update(null, { request_tasks: { state: 'ready', revision: 4, total: 57, pending_intake: 3,
     tasks: [trackedTask('one', { status: 'in_progress', assignee: 'Maya' })] } });
   view.showProgress();
   const card = await waitForPm(() => root.querySelector('.task-card'), 'a Progress task card');
@@ -2166,7 +1864,7 @@ test('Progress view lists request tasks from the snapshot with snapshot totals',
 
 test('Home View progress opens the Progress surface', async () => {
   const { root, view, update } = fixture({ tasksDefault: true });
-  update([], null, { request_tasks: taskOverview([trackedTask('one', { status: 'in_progress' })]) });
+  update(null, { request_tasks: taskOverview([trackedTask('one', { status: 'in_progress' })]) });
   const button = await waitForPm(() => [...root.querySelectorAll('.task-home button')]
     .find(node => node.textContent === 'View progress →'), 'the Home View progress action');
   button.click();
@@ -2177,7 +1875,7 @@ test('Home View progress opens the Progress surface', async () => {
 
 test('Progress View theme details switches to the Tasks view and requests the detail', async () => {
   const { root, view, update, sent } = fixture();
-  update([], null, { request_tasks: taskOverview([trackedTask('one', { status: 'in_progress' })]) });
+  update(null, { request_tasks: taskOverview([trackedTask('one', { status: 'in_progress' })]) });
   view.showProgress();
   const details = await waitForPm(() => [...root.querySelectorAll('.task-card button')]
     .find(node => node.textContent === 'View theme details'), 'the Progress detail action');
@@ -2242,7 +1940,7 @@ test('Chat opens the message a theme came from, or says it is gone', () => {
 
 test('Task completion requires fresh evidence and matching revision metadata', () => {
   const { model, update } = fixture();
-  update([], null, { request_tasks: taskOverview([trackedTask('one')]) });
+  update(null, { request_tasks: taskOverview([trackedTask('one')]) });
   const read = model.requestPmTaskDetail('pm', 'one');
   model.applyPmWindowReceiveEvent(detailReply(read, { detail: { ...selectedDetail(),
     condition_revision: 2, review_generation: 3, review_required: false } }));
@@ -2257,7 +1955,7 @@ test('Task completion requires fresh evidence and matching revision metadata', (
 
 test('Task correction sends a complete bounded draft through its selected key', () => {
   const { model, update } = fixture();
-  update([], null, { request_tasks: taskOverview([trackedTask('one')]) });
+  update(null, { request_tasks: taskOverview([trackedTask('one')]) });
   const read = model.requestPmTaskDetail('pm', 'one');
   const editable = { id: '', title: 'Original', purpose: 'Purpose', completion_conditions: ['Outcome'],
     issue_numbers: [3431], goal_ids: [], assignee: null };
@@ -2285,7 +1983,7 @@ test('#8715 retained empty queues and absent task lists keep their last successf
   queue([], empty);
   const confirmed = state();
   await waitForPm(() => root.querySelector('.task-decisions').textContent.includes('No decisions waiting'), 'empty queue');
-  update([], 'Offline');
+  update('Offline');
   for (const selector of ['.task-home', '.task-decisions', '.task-progress', '.pm-chat__tasks']) {
     await waitForPm(() => root.querySelector(selector)?.textContent.includes('Last updated'), selector);
   }
@@ -2296,18 +1994,14 @@ test('#8715 retained empty queues and absent task lists keep their last successf
   await waitForPm(() => !root.querySelector('.task-decisions').textContent.includes('Last updated'), 'fresh queue');
 });
 
-test('PM reports omit unobserved activity and use labels for report kinds', () => {
+test('PM status omits unobserved activity', () => {
   const { root, update } = fixture();
-  update([report(), { ...report('two'), kind: 'private_operation' }], null, { status: null, facts: {
+  update(null, { status: null, facts: {
     source: 'daemon', active_windows: [{ issue_number: 42 }], update_known: true,
     release_observed_at: '2026-12-01T12:00:00Z' } });
   const facts = root.querySelector('[aria-label="Live facts"]').textContent;
   assert.match(facts, /#42.*Release: No active PR.*Pending update: None/);
   assert.doesNotMatch(facts, /Unknown|Last activity/);
-  const headers = [...root.querySelectorAll('.pm-chat__author span')].map(node => node.textContent);
-  assert.ok(headers.includes('Progress'));
-  assert.ok(headers.includes('Report'));
-  assert.doesNotMatch(root.textContent, /private_operation/);
 });
 
 test('#8354 Project chat accepts typed Markdown only from the PM', () => {

@@ -273,9 +273,10 @@ pub(crate) fn finish_owner_restore_failure(
             .as_ref()
             .map_or("restore_launch_failed", |refusal| refusal.code.as_str());
         // The wait's own deadline still ends it when this write fails.
-        if let Err(error) =
-            crate::issue_monitor::release_refused_restore_wait(root, &restore.source.id, code)
-        {
+        if let Err(error) = crate::issue_monitor::refuse_issue_restores(
+            root,
+            &[(restore.source.id.clone(), code.to_string())],
+        ) {
             tracing::warn!(%error, session_id = %restore.source.id, "restore wait not released");
         }
     }
@@ -484,8 +485,14 @@ fn monitor_row_refusal(root: &Path, restore: &OwnerSavedSessionRestore) -> Optio
     }) else {
         return Some("no_monitor_row");
     };
-    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
-    (!monitor.restore_wait_admits(root, issue_number, &now)).then_some("restore_wait_ended")
+    match crate::issue_monitor::admit_issue_restore(root, &monitor, issue_number) {
+        Ok(admitted) => (!admitted).then_some("restore_wait_ended"),
+        Err(error) => {
+            // Without the record the restore could lose its row half-way.
+            tracing::warn!(%error, issue_number, "restore admission not recorded");
+            Some("monitor_unreadable")
+        }
+    }
 }
 
 pub(crate) fn prepare_owner_saved_session_restore(
@@ -655,8 +662,15 @@ pub(crate) fn prepare_owner_saved_session_restore(
             // unlinked with nobody to look after it. Keep the placeholder (a
             // reversible hold; the user can still resume it by hand) and stop
             // retrying the source on every startup.
-            mark_restore_source_completed_exact(sessions_dir, &restore.source)?;
-            return Err(restore.refuse(code, format!("Automatic restore refused: {code}"), false));
+            let retryable = code == "monitor_unreadable";
+            if !retryable {
+                mark_restore_source_completed_exact(sessions_dir, &restore.source)?;
+            }
+            return Err(restore.refuse(
+                code,
+                format!("Automatic restore refused: {code}"),
+                retryable,
+            ));
         }
         if session.exact_resume_session_id().is_none() {
             return Err(restore.refuse(
@@ -3304,6 +3318,7 @@ pub(crate) fn prepare_owner_agent_admission(
             .flatten()
         });
     let OwnerLaunchMetadata {
+        launch_reservation_id,
         selected_agent_member_id,
         inherited_agent_name,
         workspace_resume_context,
@@ -3996,7 +4011,8 @@ pub(crate) fn prepare_owner_agent_admission(
                 roster_spec_number,
                 launch_feedback_context
                     .as_ref()
-                    .and_then(|feedback| feedback.issue_monitor_delivery_id.as_deref()),
+                    .and_then(|feedback| feedback.issue_monitor_delivery_id.as_deref())
+                    .or(launch_reservation_id.as_deref()),
                 config
                     .env_vars
                     .get("GWT_AGENT_MEMBER_ID")

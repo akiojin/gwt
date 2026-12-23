@@ -329,6 +329,10 @@ pub enum IssueCommand {
     MonitorLaunchNow {
         project_root: Option<std::path::PathBuf>,
         number: u64,
+        /// Issue #8950: names one instruction, so its replay never launches again.
+        reservation_id: Option<String>,
+        /// Issue #8950: the only member this instruction may start.
+        agent_member_id: Option<String>,
         expected_priority_order: Option<Vec<u64>>,
         expected_queue_order: Option<Vec<u64>>,
     },
