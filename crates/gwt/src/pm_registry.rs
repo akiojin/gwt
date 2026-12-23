@@ -69,6 +69,10 @@ pub const PM_PERIODIC_WAKE_INSTRUCTION: &str =
      `issue.monitor.status` snapshot and inventory open PRs with `pr.list` \
      (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close).";
 
+/// Keep saved request reconciliation visible in wakes and forced PM cycles.
+pub const PM_REQUEST_TASK_WAKE_CLAUSE: &str =
+    "Read `pm.request_tasks.read`; absent or unreadable is unresolved.";
+
 /// Issue #3776 / SPEC-3431 FR-148 and Issue #3825: compact execution budget
 /// and subscribe-ordering reminder for the Stop-gate continuation. The
 /// generated gwt-pm guidance owns the full retry, readback, and lifecycle

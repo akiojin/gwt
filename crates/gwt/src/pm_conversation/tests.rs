@@ -267,6 +267,37 @@ fn missing_conversation_and_unsupported_provider_have_explicit_states() {
 }
 
 #[test]
+fn task_reconciliation_wakes_remain_internal_and_preserve_human_text() {
+    let suffix = format!(
+        " {} {} {}",
+        crate::pm_registry::PM_STEERING_WAKE_CLAUSE,
+        crate::pm_registry::PM_GWTD_EXECUTION_WAKE_CLAUSE,
+        crate::pm_registry::PM_CYCLE_REPORTING_CLAUSE
+    );
+    let periodic = crate::pm_registry::PM_PERIODIC_WAKE_INSTRUCTION;
+    let delta = "[gwt] Monitor activity while the PM was idle (needs_human:42). Reconcile now: fresh `issue.monitor.status`, triage new items, inventory PRs with `pr.list` (stale/SUPERSEDED/owner-closed rows: digest, never auto-close).";
+    for base in [periodic, delta] {
+        let old = format!("{base}{suffix}");
+        let new = format!(
+            "{base} Read `pm.request_tasks.read`; absent or unreadable is unresolved.{suffix}"
+        );
+        assert!(
+            single_internal_prompt(&old),
+            "legacy wake must remain internal"
+        );
+        assert!(
+            single_internal_prompt(&new),
+            "task-aware wake must remain internal"
+        );
+        assert!(internal_prompt(&new));
+        assert!(internal_prompt(&format!(
+            "{new} UNRESOLVED BLOCKED ESCALATIONS (1) — follow up"
+        )));
+        assert!(!internal_prompt(&format!("{new}\nPlease explain")));
+    }
+}
+
+#[test]
 fn known_internal_prompts_are_hidden_without_erasing_human_mentions() {
     let wake = format!("[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close). {} {} {}", crate::pm_registry::PM_STEERING_WAKE_CLAUSE, crate::pm_registry::PM_GWTD_EXECUTION_WAKE_CLAUSE, crate::pm_registry::PM_CYCLE_REPORTING_CLAUSE);
     let portable_wake = format!("[gwt] Scheduled supervision tick: reconcile now: read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close). {} {} {}", crate::pm_registry::PM_STEERING_WAKE_CLAUSE, crate::pm_registry::PM_GWTD_EXECUTION_WAKE_CLAUSE, crate::pm_registry::PM_CYCLE_REPORTING_CLAUSE);

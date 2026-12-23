@@ -1699,6 +1699,28 @@ fn a_resolved_escalation_leaves_the_wake_prompts_unchanged() {
 }
 
 #[test]
+fn task_aware_delta_wake_fits_pty_queue_with_maximum_issue_numbers() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, _) = pm_wake_fixture(&temp);
+    seed_quiet_standing_supervision(&repo);
+    assert!(runtime
+        .pm_wake_decision_at(&repo, &[], "2026-08-17T01:00:00Z")
+        .is_none());
+    let inbox: Vec<_> = (0..5)
+        .map(|offset| pm_wake_inbox_item(u64::MAX - offset, gwt::MonitorInboxState::AgentFailed))
+        .collect();
+    let wake = runtime
+        .pm_wake_decision_at(&repo, &inbox, "2026-08-17T01:01:00Z")
+        .expect("new failures wake the PM");
+    assert!(wake.prompt.contains("pm.request_tasks.read"));
+    assert!(wake.prompt.len() < 1024, "{} bytes", wake.prompt.len());
+}
+
+#[test]
 fn wake_prompts_ask_for_a_report_only_when_the_cycle_changed_something() {
     let _env_lock = env_test_lock()
         .lock()
@@ -1734,12 +1756,30 @@ fn wake_prompts_ask_for_a_report_only_when_the_cycle_changed_something() {
         .pm_wake_decision_at(&repo, &escalated, "2026-08-17T01:01:00Z")
         .expect("a fresh signal must wake the quiet PM");
     assert_wake_prompt_reports_only_on_change(&delta.prompt, "the delta wake prompt");
+    assert!(
+        delta.prompt.contains("pm.request_tasks.read"),
+        "a delta wake must direct the PM to reconcile saved requests"
+    );
+    assert!(delta.prompt.contains("absent or unreadable is unresolved"));
+    assert!(delta.prompt.len() < 1024, "{} bytes", delta.prompt.len());
 
     // The periodic wake, one quiet window later.
     let periodic = runtime
         .pm_periodic_wake_decision_at(&repo, "2026-08-17T01:05:00Z")
         .expect("standing work must periodically wake a quiet PM");
     assert_wake_prompt_reports_only_on_change(&periodic.prompt, "the periodic wake prompt");
+    assert!(
+        periodic.prompt.contains("pm.request_tasks.read"),
+        "a periodic wake must direct the PM to reconcile saved requests"
+    );
+    assert!(periodic
+        .prompt
+        .contains("absent or unreadable is unresolved"));
+    assert!(
+        periodic.prompt.len() < 1024,
+        "{} bytes",
+        periodic.prompt.len()
+    );
 
     // Issue #3632 FR-4/AC-5: the cycle a silent PM just ran is still visible
     // outside the conversation, so "quiet" stays distinguishable from "dead"
