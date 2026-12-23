@@ -811,6 +811,8 @@ impl Snapshot {
         // Only the first capture makes a turn pending. Replaying it after
         // classification must not put the turn back in the inbox.
         let mut imports = BTreeSet::new();
+        // Classification clears pending but, unlike decomposition, creates no tasks.
+        let mut decomposed = BTreeSet::new();
         let mut pending_by_source = BTreeMap::new();
         let mut previous = BTreeMap::new();
         for receipt in &self.receipts {
@@ -887,11 +889,14 @@ impl Snapshot {
                     let Some(pending) = pending_by_source.get_mut(id) else {
                         return false;
                     };
-                    if kind == Decompose && !receipt.matches_decomposition() {
+                    if kind == Decompose
+                        && (!decomposed.insert(id) || !receipt.matches_decomposition())
+                    {
                         return false;
                     }
                     if kind == ClassifyNonTask
-                        && (!receipt.tasks.is_empty()
+                        && (decomposed.contains(id)
+                            || !receipt.tasks.is_empty()
                             || !receipt.matches_action(Action::ClassifyNonTask {
                                 source_id: id.clone(),
                             }))
@@ -1286,6 +1291,54 @@ mod tests {
 
     fn complete(id: &str, condition: u64, generation: u64) -> Value {
         json!({"kind":"complete","task_id":id,"condition_revision":condition,"review_generation":generation,"evidence":["verified:original-outcome"]})
+    }
+
+    fn assert_rejected_after_decomposition(action: Value) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        let mut saved = db.read().unwrap().unwrap();
+
+        // Obtain a valid revision-3 receipt from a history without tracked tasks.
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = store(&other_dir);
+        apply(&other, "capture", 0, source()).unwrap();
+        apply(
+            &other,
+            "question",
+            1,
+            json!({"kind":"classify_non_task","source_id":"turn-1"}),
+        )
+        .unwrap();
+        let receipt = apply(&other, "later", 2, action.clone()).unwrap();
+        other.read().unwrap();
+        for task in &receipt.tasks {
+            saved.tasks.insert(task.draft.id.clone(), task.clone());
+        }
+        saved.revision = receipt.revision;
+        saved.receipts.push(receipt);
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        let read = db.read();
+        let retry = apply(&db, "later", 2, action);
+        assert!(matches!(read, Err(TaskError::Unreadable(_))));
+        assert!(matches!(retry, Err(TaskError::Unreadable(_))));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn second_decomposition_is_unreadable_even_with_distinct_task_ids() {
+        assert_rejected_after_decomposition(json!({
+            "kind":"decompose","source_id":"turn-1","root":draft("second"),"children":[]
+        }));
+    }
+
+    #[test]
+    fn non_task_classification_after_decomposition_is_unreadable() {
+        assert_rejected_after_decomposition(
+            json!({"kind":"classify_non_task","source_id":"turn-1"}),
+        );
     }
 
     fn assert_initial_completion_rejected(db: &TaskStore, revision: u64, action: Value, id: &str) {
