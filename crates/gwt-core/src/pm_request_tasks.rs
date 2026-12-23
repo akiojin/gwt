@@ -327,6 +327,13 @@ impl TaskStore {
     /// `None` means neither a snapshot nor initialization evidence exists.
     /// A partial store requires recovery, never automatic reinitialization.
     pub fn read(&self) -> Result<Option<Snapshot>, TaskError> {
+        self.read_with_recovery(&mut BTreeMap::new())
+    }
+
+    fn read_with_recovery(
+        &self,
+        recovery: &mut BTreeMap<String, Task>,
+    ) -> Result<Option<Snapshot>, TaskError> {
         let initialized = match std::fs::read(self.path.with_extension("initialized")) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -346,7 +353,7 @@ impl TaskStore {
             }
             Err(error) => return Err(TaskError::Unreadable(error.to_string())),
         };
-        let snapshot: Snapshot = serde_json::from_slice(&bytes)
+        let mut snapshot: Snapshot = serde_json::from_slice(&bytes)
             .map_err(|error| TaskError::Unreadable(error.to_string()))?;
         if snapshot.project_key != self.project_key {
             return Err(TaskError::ForeignProject);
@@ -380,7 +387,7 @@ impl TaskStore {
                         })
                 })
             || checked_tasks.len() != snapshot.tasks.len()
-            || !snapshot.intake_matches_receipts()
+            || !snapshot.intake_matches_receipts(recovery)
             || snapshot.sources.iter().any(|(id, source)| {
                 id != &source.id
                     || source.project_key != self.project_key
@@ -412,6 +419,12 @@ impl TaskStore {
             return Err(TaskError::Unreadable(
                 "invalid request task snapshot".into(),
             ));
+        }
+        // Keep the original rows for publication if an unrelated write occurs.
+        for (id, task) in recovery {
+            tracing::warn!(task_id = %id, revision = snapshot.revision,
+                "Legacy completion reused earlier evidence; PM reassessment required");
+            std::mem::swap(snapshot.tasks.get_mut(id).expect("validated task"), task);
         }
         Ok(Some(snapshot))
     }
@@ -473,10 +486,12 @@ impl TaskStore {
             "pm.request_tasks",
         )
         .map_err(|error| TaskError::PersistenceUnconfirmed(error.to_string()))?;
-        let existing = self.read()?;
+        let mut recovery = BTreeMap::new();
+        let existing = self.read_with_recovery(&mut recovery)?;
         let initialize = existing.is_none();
         let mut state = existing.unwrap_or_else(|| Snapshot::empty(&self.project_key));
         let digest = request.digest(actor)?;
+        let prior_revision = state.revision;
         let receipt = if let Some(previous) = state
             .receipts
             .iter()
@@ -484,6 +499,16 @@ impl TaskStore {
         {
             if previous.request_digest != digest {
                 return Err(TaskError::OperationConflict);
+            }
+            // A legacy completion may even have an empty (no change) receipt.
+            if let Action::Complete {
+                task_id,
+                review_generation,
+                evidence,
+                ..
+            } = &request.action
+            {
+                state.check_fresh_evidence(task_id, *review_generation, evidence)?;
             }
             // Skipped imports have no stored source to check until the request is replayed.
             if let Action::ImportHistory { source, .. } = &request.action {
@@ -570,6 +595,14 @@ impl TaskStore {
             state.receipts.push(receipt.clone());
             receipt
         };
+        // Only a new receipt changing this task supersedes the legacy row.
+        for (id, original) in recovery {
+            if receipt.revision <= prior_revision
+                || !receipt.tasks.iter().any(|task| task.draft.id == id)
+            {
+                state.tasks.insert(id, original);
+            }
+        }
         // An earlier call may have renamed successfully but failed directory sync.
         // Re-publish even on exact replay, under the same stable lock, before ACK.
         let bytes = serde_json::to_vec(&state)
@@ -847,7 +880,10 @@ impl Snapshot {
         }
     }
 
-    fn intake_matches_receipts(&self) -> bool {
+    // Schema v1 writers initially allowed a later review to reuse all evidence.
+    // Receipts remain immutable. Replay accepts subsequent legacy transitions
+    // as well as transitions from the pending state exposed by current readers.
+    fn intake_matches_receipts(&self, recovery: &mut BTreeMap<String, Task>) -> bool {
         // Only the first capture makes a turn pending. Replaying it after
         // classification must not put the turn back in the inbox.
         let mut imports = BTreeSet::new();
@@ -872,7 +908,14 @@ impl Snapshot {
             match kind {
                 AddChild | Update | Reopen | Cancel | Progress | Complete | Reassess => {
                     if !receipt.matches_task_change(kind, &previous, &self.project_key) {
-                        return false;
+                        if recovery.is_empty() {
+                            return false;
+                        }
+                        let mut pending = previous.clone();
+                        pending.extend(recovery.iter().map(|(id, task)| (id.as_str(), task)));
+                        if !receipt.matches_task_change(kind, &pending, &self.project_key) {
+                            return false;
+                        }
                     }
                 }
                 HistoryAlreadyImported | HistorySkippedCompleted => {
@@ -951,12 +994,19 @@ impl Snapshot {
                 }
             }
             for task in &receipt.tasks {
+                recovery.remove(&task.draft.id);
                 // Transition replay only sees this receipt's changed tasks.
                 // Check evidence across reviews before recording this one.
                 if let Some(completion) = &task.completion {
                     let history = histories.entry(&task.draft.id).or_default();
                     if !history.has_fresh(completion.review_generation, &completion.evidence) {
-                        return false;
+                        let mut pending = task.clone();
+                        pending.status = TaskStatus::Pending;
+                        pending.review_required = true;
+                        pending.review_generation = pending.review_generation.saturating_add(1);
+                        pending.completion = None;
+                        pending.next_action = None;
+                        recovery.insert(task.draft.id.clone(), pending);
                     }
                     history.record(completion);
                 }
@@ -969,6 +1019,31 @@ impl Snapshot {
                 .into_iter()
                 .filter_map(|(id, pending)| pending.then_some(id))
                 .eq(self.pending.iter())
+    }
+
+    fn check_fresh_evidence(
+        &self,
+        task_id: &str,
+        review_generation: u64,
+        evidence: &[String],
+    ) -> Result<(), TaskError> {
+        // Reassessment advances the review, but cannot make old evidence fresh.
+        if review_generation > 1 {
+            let mut history = EvidenceHistory::default();
+            for completion in self
+                .receipts
+                .iter()
+                .flat_map(|receipt| &receipt.tasks)
+                .filter(|past| past.draft.id == task_id)
+                .filter_map(|past| past.completion.as_ref())
+            {
+                history.record(completion);
+            }
+            if !history.has_fresh(review_generation, evidence) {
+                return Err(TaskError::StaleReview);
+            }
+        }
+        Ok(())
     }
 
     fn task_mut(&mut self, id: &str) -> Result<&mut Task, TaskError> {
@@ -1208,22 +1283,7 @@ impl Snapshot {
                 for reference in evidence {
                     require_text(reference)?;
                 }
-                // Reassessment advances the review, but cannot make old evidence fresh.
-                if *review_generation > 1 {
-                    let mut history = EvidenceHistory::default();
-                    for completion in self
-                        .receipts
-                        .iter()
-                        .flat_map(|receipt| &receipt.tasks)
-                        .filter(|past| past.draft.id == *task_id)
-                        .filter_map(|past| past.completion.as_ref())
-                    {
-                        history.record(completion);
-                    }
-                    if !history.has_fresh(*review_generation, evidence) {
-                        return Err(TaskError::StaleReview);
-                    }
-                }
+                self.check_fresh_evidence(task_id, *review_generation, evidence)?;
                 if self.tasks.values().any(|child| {
                     child.parent_id.as_deref() == Some(task_id)
                         && child.status != TaskStatus::Completed
@@ -1778,7 +1838,7 @@ mod tests {
             },
         };
         receipt.request_digest = request.digest(&receipt.actor).unwrap();
-        assert!(snapshot.intake_matches_receipts());
+        assert!(snapshot.intake_matches_receipts(&mut BTreeMap::new()));
         let bytes = serde_json::to_vec(&snapshot).unwrap();
         std::fs::write(&store.path, &bytes).unwrap();
         let restarted = self::store(&dir);
@@ -1853,7 +1913,7 @@ mod tests {
         snapshot.receipts[1].action = "future_operation".into();
         // Keep the intake accounting consistent so only the unknown kind fails.
         snapshot.pending.insert("turn-1".into());
-        assert!(!snapshot.intake_matches_receipts());
+        assert!(!snapshot.intake_matches_receipts(&mut BTreeMap::new()));
     }
 
     fn assert_single_task_delta_required(action: Value) {
@@ -2207,7 +2267,7 @@ mod tests {
     }
 
     #[test]
-    fn restarted_store_rejects_reused_evidence_after_user_reopen() {
+    fn legacy_reused_evidence_requires_task_local_reassessment_after_restart() {
         let dir = tempfile::tempdir().unwrap();
         let db = store(&dir);
         seed(&db);
@@ -2246,12 +2306,40 @@ mod tests {
         std::fs::write(&db.path, &bytes).unwrap();
 
         let restarted = store(&dir);
-        assert!(matches!(restarted.read(), Err(TaskError::Unreadable(_))));
-        assert!(matches!(
-            restarted.apply(&actor(ActorKind::User), &reopen),
-            Err(TaskError::Unreadable(_))
-        ));
+        let pending = restarted.read().unwrap().unwrap();
+        assert_eq!(pending.receipts, state.receipts);
+        assert_eq!(pending.tasks["parent"], state.tasks["parent"]);
+        let child = &pending.tasks["child"];
+        assert_eq!(child.status, TaskStatus::Pending);
+        assert!(child.review_required && child.completion.is_none());
+        assert_eq!(child.review_generation, 3);
         assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+
+        let mut reused = complete("child", 1, 2);
+        reused["evidence"] = json!(["verified:after-review"]);
+        assert!(matches!(
+            apply(&restarted, "finish", 5, reused.clone()),
+            Err(TaskError::StaleReview)
+        ));
+        restarted.apply(&actor(ActorKind::User), &reopen).unwrap();
+        assert_eq!(restarted.read().unwrap().unwrap(), pending);
+        apply(
+            &restarted,
+            "recover",
+            6,
+            json!({"kind":"reassess","task_id":"child",
+            "condition_revision":1,"review_generation":3,"next_action":"Verify again"}),
+        )
+        .unwrap();
+        reused["review_generation"] = json!(3);
+        assert!(matches!(
+            apply(&restarted, "retry-old", 7, reused),
+            Err(TaskError::StaleReview)
+        ));
+        apply(&restarted, "recover-finish", 7, complete("child", 1, 3)).unwrap();
+        let recovered = db.read().unwrap().unwrap();
+        assert_eq!(recovered.tasks["child"].status, TaskStatus::Completed);
+        assert_eq!(recovered.receipts[..6], state.receipts);
     }
 
     #[test]
