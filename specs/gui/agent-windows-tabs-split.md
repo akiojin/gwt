@@ -2,7 +2,7 @@
 id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
-version: 15
+version: 16
 revision: 1
 status: current
 depends_on:
@@ -215,7 +215,7 @@ supersedes_issues:
 - **AC-087**（添付修復節）: missing window/tab/Session、handler 前 ProjectContext 不在/foreign 拒否、staging 中の target 置換、owner refusal/timeout/接続喪失、legacy 不足契約は同 operation へ Failed または正直な Unknown を返し、100% Queued に無限滞留せず、自動再送/二重 write/置換 Session への注入を行わない（検証方法：原典 AC-87。原典では未チェック）。
 - **AC-088**（添付修復節）: 完了/retired operationの遅いQueued、wrong targetのreceipt、旧operationのsuccess/timer、reentry/reconnectがcurrentoperationのsurfaceを再表示/上書き/隠すことも再注入することもない。既clipboard/drop・backend owner completion testsと最終同headの実headed dark/light/約400px/keyboard・console/page error0で確認する。（検証方法：原典 AC-88。原典では未チェック）。
 - **AC-044**（2026-11-09 追補、メンバー設定編集）: Agents の選択メンバー詳細で、名前に加えて利用 tool（Claude Code / Codex 等）、model、推論レベル（reasoning effort）、Fast Mode をその場で編集・保存できる。選択肢は tool ごとの実対応範囲から出し、対応しない項目は理由つきで無効表示にする（例: 非対応 model に reasoning/fast を出さない。#4108 / #4228 の回帰を起こさない）。（検証方法：原典 AC-44（2026-11-09 追補）。原典では未チェック。T-24 の AC-044 とは別内容）。
-- **AC-045**（2026-11-09 追補）: Codex の Ultrafast モードは、その Codex アカウントで利用可能と判定できるとき（例: Pro 500 プラン）だけ選択肢に出す。利用可否はプラン名の固定表ではなく、Codex 側の実際の可否で判定する。利用不可・判定不能のときは選択肢を出さず、理由を表示する（検証方法：原典 AC-45（2026-11-09 追補）。原典では未チェック）。
+- **AC-045**（2026-11-09 追補）: Codex の Ultrafast モードは、その Codex アカウントで利用可能と判定できるとき（例: Pro 500 プラン）だけ選択肢に出す。利用可否はプラン名の固定表ではなく、Codex 側の実際の可否で判定する。利用不可・判定不能のときは選択肢を出さず、理由を表示する。可否は Codex のモデル一覧（`models_cache.json`）が示すモデルごとの提供速度で判定し、同梱のモデル一覧や未掲載のモデルは判定不能とする。保存済みの Ultrafast は書き換えず、利用できない設定として表示を残す（検証方法：原典 AC-45（2026-11-09 追補）。原典では未チェック）。
 - **AC-046**（2026-11-09 追補）: Fast / Ultrafast は tool ごとに独立した設定として保存し、別 tool へ伝播しない（#4228）。保存した設定は AC-42 どおり次の新規起動から反映され、起動したエージェントの実際の起動引数・設定に反映されたことを、実 headed E2E（dark/light）と launch 引数の検証テストで確かめる。（検証方法：原典 AC-46（2026-11-09 追補）。原典では未チェック）。
 - **AC-085**（2026-11-09 追補、担当割り当て規則）: Issue Settings に、担当エージェントの選択や優先度を設定する欄が存在しない。担当の候補と優先順位は Agents ウィンドウの一覧（有効なメンバー）の並び順だけで決まる。Agents 一覧で並び順を変えると、保存・再読込・再起動の後も、その順が次の割り当てに使われる（検証方法：原典 AC-85（2026-11-09 追補）。原典では未チェック。添付修復節の AC-085 とは別内容）。
 - **AC-086**（2026-11-09 追補）: Issue の担当は次の順で決まる。(1) Issue 側に担当エージェントが明示指定されていれば、その人。(2) 明示指定が無ければ、同じ project・同じ SPEC/Issue の前回担当（AC-026 の条件どおり、共通名簿で idle かつ eligible のとき）。(3) どちらも無ければ、Agents 一覧の上から順に最初の空いている有効メンバー。明示指定された人が作業中のときは、その Issue は待機し、別の人には回さない。待機の理由を Issue と Agents に表示する（検証方法：原典 AC-86（2026-11-09 追補）。原典では未チェック）。
@@ -333,6 +333,7 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 
 ## 変更履歴
 
+- v16 r1（2026-12-23、#4777）AC-045 に Ultrafast の可否の判定元と、保存済み設定の扱いを追加。
 - v15 r1（2026-12-23、#8511）FR-T27-PM5 と AC-106 に PM 起動中の表示条件を追加。
 - v14 r1（2026-12-22、#8530、#8533）AC-104 に PM の帰属不一致時の診断と再起動拒否の表示を追加。
 

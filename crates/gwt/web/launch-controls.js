@@ -195,6 +195,15 @@ function buildSelectField(
   return field;
 }
 
+// --- Codex speed availability ----------------------------------------------
+
+// The backend sends null when Codex reports Ultrafast for the model. A missing
+// value is unknown, which must not offer the choice.
+export function ultrafastUnavailableReason(reported) {
+  if (reported === null) return "";
+  return reported || "Ultrafast availability is unknown because Codex has not reported it for this model.";
+}
+
 // --- count-adaptive dispatcher ---------------------------------------------
 
 export function buildChoiceOrSelectField(doc, spec) {

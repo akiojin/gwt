@@ -169,6 +169,8 @@ pub struct IssueMonitorModelChoices {
     pub label: String,
     pub reasoning_options: Vec<LaunchWizardOptionView>,
     pub default_reasoning: Option<String>,
+    /// Codex only: why Ultrafast is not offered; `null` when it is available.
+    pub ultrafast_unavailable_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -513,6 +515,8 @@ pub struct LaunchWizardView {
     pub show_skip_permissions: bool,
     pub show_fast_mode: bool,
     pub show_codex_speed: bool,
+    /// Why the selected Codex model has no Ultrafast; `null` when it does.
+    pub codex_ultrafast_unavailable_reason: Option<String>,
     /// SPEC-3152: render the Hermes launch-options section (provider / model /
     /// profile / advanced) in the Settings form.
     pub show_hermes_options: bool,

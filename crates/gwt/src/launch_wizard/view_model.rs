@@ -73,6 +73,12 @@ impl LaunchWizardState {
                                 .iter()
                                 .find(|option| option.is_default)
                                 .map(|option| option.stored_value.to_string()),
+                            ultrafast_unavailable_reason: state
+                                .agent_is_codex()
+                                .then(|| {
+                                    super::codex_models::ultrafast_unavailable_reason(&state.model)
+                                })
+                                .flatten(),
                         }
                     })
                     .collect();
@@ -216,6 +222,10 @@ impl LaunchWizardState {
             show_skip_permissions: false,
             show_fast_mode: show_setup_form && self.effective_agent_id() == "claude",
             show_codex_speed: show_setup_form && self.agent_is_codex(),
+            codex_ultrafast_unavailable_reason: self
+                .agent_is_codex()
+                .then(|| super::codex_models::ultrafast_unavailable_reason(&self.model))
+                .flatten(),
             codex_speed: self.codex_speed,
             show_hermes_options,
             hermes_needs_setup: show_hermes_options && self.agent_needs_configuration("hermes"),
@@ -1068,6 +1078,85 @@ mod tests {
         assert!(codex["models"].as_array().unwrap().is_empty());
         assert_eq!(state.model, "private-model");
         assert_eq!(state.reasoning, "high");
+    }
+
+    #[test]
+    fn ultrafast_follows_the_accounts_codex_service_tiers() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("models_cache.json");
+        let _catalog = super::super::codex_models::test_override::set(path.clone());
+        let mut state = LaunchWizardState::open_with(
+            context(branch("feature/gui"), "feature/gui"),
+            sample_agent_options(),
+            Vec::new(),
+        );
+        state.set_agent_id("codex");
+        state.codex_speed = gwt_agent::CodexSpeed::Ultrafast;
+        state.model = "tiered".into();
+        let wizard_reason = |state: &LaunchWizardState| {
+            let view = serde_json::to_value(state.view()).unwrap();
+            assert_eq!(view["codex_speed"], "ultrafast", "a saved speed is kept");
+            view.get("codex_ultrafast_unavailable_reason")
+                .cloned()
+                .expect("the wizard reports Ultrafast availability")
+        };
+
+        // Without Codex's own catalog the bundled snapshot proves nothing.
+        assert!(wizard_reason(&state).as_str().unwrap().contains("unknown"));
+
+        std::fs::write(
+            &path,
+            r#"{"models":[
+                {"slug":"tiered","visibility":"list","priority":1,
+                 "service_tiers":[{"id":"priority"},{"id":"ultrafast"}]},
+                {"slug":"fast-only","visibility":"list","priority":2,
+                 "service_tiers":[{"id":"priority"}]},
+                {"slug":"unreported","visibility":"list","priority":3},
+                {"slug":"older-cache","visibility":"list","priority":4,
+                 "additional_speed_tiers":["fast","ultrafast"]}
+            ]}"#,
+        )
+        .unwrap();
+        let expected = [
+            ("tiered", None),
+            ("fast-only", Some("does not offer")),
+            ("unreported", Some("unknown")),
+            ("older-cache", None),
+            ("unlisted", Some("unknown")),
+        ];
+        let choices = serde_json::to_value(state.issue_monitor_agent_choices(&[])).unwrap();
+        let codex = choices
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "codex")
+            .unwrap();
+        for (model, reason) in expected {
+            state.model = model.into();
+            let mut reported = vec![wizard_reason(&state)];
+            if let Some(row) = codex["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["value"] == model)
+            {
+                reported.push(row["ultrafast_unavailable_reason"].clone());
+            }
+            for actual in reported {
+                match reason {
+                    None => assert!(actual.is_null(), "{model}: {actual}"),
+                    Some(text) => {
+                        assert!(
+                            actual.as_str().is_some_and(|value| value.contains(text)),
+                            "{model}: {actual}"
+                        );
+                    }
+                }
+            }
+        }
+        // An unset model launches with the first listed row.
+        state.model.clear();
+        assert!(wizard_reason(&state).is_null());
     }
 
     fn grok_manual_state() -> LaunchWizardState {

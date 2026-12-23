@@ -161,9 +161,10 @@ open tabs after upgrading. Launch Wizard always skips permission prompts.
 Agent Settings save model, reasoning and speed defaults for launches: Codex offers
 Off / Fast / Ultrafast, and Claude Code offers its own Fast toggle. Monitor and PM
 profiles can select speed as well. Legacy Codex Fast booleans retain effective Off;
-only an explicit speed selection enables Fast or Ultrafast. Ultrafast requires a
-supported model and eligible plan/workspace; Codex displays a warning when an
-unsupported tier is omitted. See [Codex speed requirements](https://learn.chatgpt.com/docs/agent-configuration/speed).
+only an explicit speed selection enables Fast or Ultrafast. gwt offers Ultrafast
+only when Codex's model catalog reports it for the selected model on your account,
+and explains why when it is unavailable or unknown. A saved Ultrafast setting is
+kept; Codex displays a warning when an unsupported tier is omitted. See [Codex speed requirements](https://learn.chatgpt.com/docs/agent-configuration/speed).
 
 ## Requirements
 
