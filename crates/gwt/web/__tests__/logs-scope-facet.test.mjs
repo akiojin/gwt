@@ -518,3 +518,70 @@ test("log_stream_gap during a scope change still discards the old scope reply", 
   assert.equal(sent.length, requested, "the new scope read already covers the gap");
   assert.equal(state.loading, false);
 });
+
+// Issue #5016 T-LGRD: only a settled baseline can tell recovered alerts from
+// old ones, and a read the user asked for wins over the automatic one.
+async function logsGapFixture() {
+  const { createBoardLogsSurface } = await importBoardLogsSurface();
+  const fixture = createFixture(createBoardLogsSurface);
+  fixture.surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, fixture.body);
+  const receive = (kind, fields = {}) =>
+    fixture.surface.applyBoardLogsReceiveEvent({ kind, id: "logs-1", ...fields });
+  const alert = (id) => ({
+    id, severity: "error", source: "gwt", message: `alert ${id}`, project_scope: "project-alpha",
+    timestamp: `2026-12-23T00:00:0${id}Z`,
+  });
+  return { ...fixture, receive, alert, state: fixture.surface.ensureLogState("logs-1") };
+}
+
+test("a scope round trip during a gap re-read keeps old alerts read", async () => {
+  const { body, receive, alert, state, window } = await logsGapFixture();
+  const entries = [alert(1), alert(2), alert(3)];
+  receive("log_entries", { entries });
+  receive("log_stream_gap");
+  const selector = body.querySelector(".logs-scope-select");
+  for (const scope of ["global", "project"]) {
+    selector.value = scope;
+    selector.dispatchEvent(new window.Event("change", { bubbles: true }));
+  }
+  receive("log_entries", { entries });
+  assert.equal(state.entries.length, 3);
+  assert.equal(state.unreadAlerts, 0);
+});
+
+test("a refresh during a gap re-read reads the alerts, and a failed refresh does not", async () => {
+  const { receive, alert, state, surface } = await logsGapFixture();
+  receive("log_entries", { entries: [] });
+  receive("log_entry_appended", { entry: alert(1) });
+  surface.requestLogs("logs-1");
+  receive("log_error", { message: "unreadable" });
+  receive("log_stream_gap");
+  receive("log_entries", { entries: [alert(1)] });
+  assert.equal(state.unreadAlerts, 1, "a refresh that failed read nothing");
+
+  receive("log_stream_gap");
+  surface.requestLogs("logs-1");
+  receive("log_entries", { entries: [alert(1)] });
+  assert.equal(state.unreadAlerts, 0);
+});
+
+test("a gap after a failed first load reads old alerts and keeps live ones unread", async () => {
+  const failed = await logsGapFixture();
+  failed.receive("log_error", { message: "unreadable" });
+  failed.receive("log_stream_gap");
+  failed.receive("log_entries", { entries: [failed.alert(1), failed.alert(2)] });
+  assert.equal(failed.state.unreadAlerts, 0);
+
+  const live = await logsGapFixture();
+  live.receive("log_error", { message: "unreadable" });
+  live.receive("log_entry_appended", { entry: live.alert(3) });
+  live.receive("log_stream_gap");
+  live.receive("log_entries", { entries: [1, 2, 3, 4].map(live.alert) });
+  assert.equal(live.state.unreadAlerts, 2, "the live alert and the recovered one");
+
+  const empty = await logsGapFixture();
+  empty.receive("log_entries", { entries: [] });
+  empty.receive("log_stream_gap");
+  empty.receive("log_entries", { entries: [empty.alert(1)] });
+  assert.equal(empty.state.unreadAlerts, 1, "an empty slice is still a baseline");
+});

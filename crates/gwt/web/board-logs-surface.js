@@ -78,15 +78,17 @@ export function createBoardLogsSurface({
           return;
         }
         const state = ensureLogState(response.windowId);
-        const recoversGap = Boolean(state.pendingScope?.recoversGap);
         if (!finishLogRequest(response.windowId)) return;
         if (response.kind === "log_error") {
           state.error = response.message;
+          state.readsAlerts = false;
         } else {
           // Live appends still own a mutable local array; the receipt stays
           // immutable and detached from the caller's nested entry data.
           const entries = [...response.entries];
-          state.unreadAlerts = recoversGap ? unreadAlertsAfterGap(state, entries) : 0;
+          state.unreadAlerts = state.readsAlerts ? 0 : unreadAlertsAfterGap(state, entries);
+          state.readsAlerts = false;
+          state.loaded = true;
           state.entries = entries;
           state.error = "";
           // Snapshot ids differ from live ids; the jump falls back to the
@@ -176,6 +178,10 @@ export function createBoardLogsSurface({
             loading: false,
             pendingScope: null,
             gapPending: false,
+            // A read the user caused marks alerts as read when it settles.
+            readsAlerts: false,
+            // The entries hold a snapshot of the current scope.
+            loaded: false,
             error: "",
             scope: "project",
             projectScope: projectWindowContextById(windowId)?.tab.project_scope || "",
@@ -595,8 +601,10 @@ export function createBoardLogsSurface({
 
       // Nobody asked for a gap re-read, so it must not mark alerts as read.
       // Snapshot and live entries carry unrelated ids: compare the alert counts
-      // over the time range both sides hold to find the recovered ones.
+      // over the time range both sides hold to find the recovered ones. Without
+      // an earlier snapshot, alerts older than the live entries are not news.
       function unreadAlertsAfterGap(state, entries) {
+        if (!state.loaded && state.entries.length === 0) return 0;
         const time = (entry) => Date.parse(entry?.timestamp) || 0;
         const since = Math.max(time(state.entries[0]), time(entries[0]));
         const alerts = (list) => list.filter((entry) =>
@@ -649,6 +657,8 @@ export function createBoardLogsSurface({
 
       function requestLogs(windowId, recoversGap = false) {
         const state = ensureLogState(windowId);
+        // Also applies to a read already in flight: it answers this request.
+        if (!recoversGap) state.readsAlerts = true;
         if (state.scope === "project") {
           state.projectScope = projectWindowContextById(windowId)?.tab.project_scope || "";
         }
@@ -657,7 +667,7 @@ export function createBoardLogsSurface({
         }
         state.loading = true;
         state.gapPending = false;
-        state.pendingScope = { scope: state.scope, projectScope: state.projectScope, recoversGap };
+        state.pendingScope = { scope: state.scope, projectScope: state.projectScope };
         state.error = "";
         send({
           kind: "load_logs",
@@ -1323,6 +1333,7 @@ export function createBoardLogsSurface({
           onScope(scope) {
             state.scope = scope;
             state.entries = [];
+            state.loaded = false;
             state.selectedEntryId = null;
             state.unreadAlerts = 0;
             state.unreadEntryId = null;
