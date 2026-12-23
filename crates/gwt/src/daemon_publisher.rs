@@ -391,6 +391,19 @@ fn resolve_project_authority(
                     drop(lease);
                     return Ok(ProjectAuthorityResolution::Recover);
                 }
+                // Issue #8479: a shutdown that could not save its revocation
+                // in time leaves its fence behind. Its process is gone, so the
+                // holder is a replacement that has not saved its own fence yet.
+                // Treat it as any daemon that is still starting; a server must
+                // take the lease before it can bind.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) && !is_process_alive(fence.pid) =>
+                {
+                    return Ok(ProjectAuthorityResolution::Missing);
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     return authority_owned_endpoint(gwt_home, scope, fence, &|pid| {
                         is_process_alive(pid)
