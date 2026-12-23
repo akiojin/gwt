@@ -1,3 +1,4 @@
+import { AgentKanban } from "../surfaces/AgentKanban.jsx";
 import { WorkTerminalHeader, WorksOverview } from "../surfaces/WorksOverview.jsx";
 import { BoardToolbar } from "../surfaces/BoardToolbar.jsx";
 import { LogsWindow } from "../surfaces/LogEntries.jsx";
@@ -61,6 +62,7 @@ const islands = Object.freeze({
   "release-notes": ReleaseNotesWindow,
   "workspace-state-notice": WorkspaceStateNotice,
   "logs-window": LogsWindow,
+  "agent-kanban": AgentKanban,
   "works-overview": WorksOverview,
   "work-terminal-header": WorkTerminalHeader,
   "board-toolbar": BoardToolbar,
