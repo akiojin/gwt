@@ -198,6 +198,9 @@ pub struct Receipt {
     pub at: UtcTimestamp,
     pub reason: String,
     pub source_id: Option<String>,
+    // Multiple children are stored in ID order, losing the request's digest order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_count: Option<usize>,
     pub tasks: Vec<Task>,
 }
 
@@ -431,6 +434,12 @@ impl TaskStore {
             if previous.request_digest != digest {
                 return Err(TaskError::OperationConflict);
             }
+            // A retry supplies the original count even for legacy receipts.
+            if let Action::Decompose { children, .. } = &request.action {
+                if previous.tasks.len() != children.len() + 1 {
+                    return Err(TaskError::Unreadable("incomplete decomposition".into()));
+                }
+            }
             previous.clone()
         } else {
             if state.revision != request.expected_revision {
@@ -453,6 +462,12 @@ impl TaskStore {
                 at: UtcTimestamp::now(),
                 reason: request.reason.clone(),
                 source_id,
+                child_count: match &request.action {
+                    Action::Decompose { children, .. } if children.len() > 1 => {
+                        Some(children.len())
+                    }
+                    _ => None,
+                },
                 tasks: state
                     .tasks
                     .iter()
@@ -516,6 +531,32 @@ impl TaskDraft {
 }
 
 impl Receipt {
+    fn matches_decomposition(&self) -> bool {
+        let Some(root) = self.tasks.iter().find(|task| task.parent_id.is_none()) else {
+            return false;
+        };
+        if self.source_id.as_ref() != Some(&root.source_id) {
+            return false;
+        }
+        let count = self.tasks.len() - 1;
+        if let Some(expected) = self.child_count {
+            return count == expected;
+        }
+        // Legacy multi-child receipts cannot recover the original input order.
+        // With zero or one child the initial request is unambiguous.
+        count > 1
+            || self.matches_action(Action::Decompose {
+                source_id: root.source_id.clone(),
+                root: root.draft.clone(),
+                children: self
+                    .tasks
+                    .iter()
+                    .filter(|task| task.parent_id.is_some())
+                    .map(|task| task.draft.clone())
+                    .collect(),
+            })
+    }
+
     // The reader has already checked that revisions are consecutive and one-based.
     fn matches_action(&self, action: Action) -> bool {
         let request = Request {
@@ -580,14 +621,7 @@ impl Snapshot {
                     else {
                         return false;
                     };
-                    // Unlike a non-task classification, decomposition always creates
-                    // a root, even when the request needs no children.
-                    if receipt.action == "decompose"
-                        && !receipt.tasks.iter().any(|task| {
-                            task.parent_id.is_none()
-                                && Some(&task.source_id) == receipt.source_id.as_ref()
-                        })
-                    {
+                    if receipt.action == "decompose" && !receipt.matches_decomposition() {
                         return false;
                     }
                     *pending = false;
@@ -1233,6 +1267,50 @@ mod tests {
             assert!(matches!(db.read(), Err(TaskError::Unreadable(_))));
             assert!(matches!(
                 apply(&db, "capture", 0, source()),
+                Err(TaskError::Unreadable(_))
+            ));
+            assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn missing_child_cannot_acknowledge_a_retry_after_restart() {
+        for children in [vec![draft("z")], vec![draft("z"), draft("b"), draft("a")]] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = store(&dir);
+            let action = json!({"kind":"decompose","source_id":"turn-1","root":draft("parent"),"children":children});
+            apply(&db, "capture", 0, source()).unwrap();
+            let original = apply(&db, "split", 1, action.clone()).unwrap();
+            assert_eq!(
+                apply(&store(&dir), "split", 1, action.clone()).unwrap(),
+                original
+            );
+
+            let mut snapshot = db.read().unwrap().unwrap();
+            snapshot.tasks.remove("z");
+            snapshot.receipts[1]
+                .tasks
+                .retain(|task| task.draft.id != "z");
+            let bytes = serde_json::to_vec(&snapshot).unwrap();
+            std::fs::write(&db.path, &bytes).unwrap();
+
+            assert!(matches!(store(&dir).read(), Err(TaskError::Unreadable(_))));
+            assert!(matches!(
+                apply(&store(&dir), "split", 1, action.clone()),
+                Err(TaskError::Unreadable(_))
+            ));
+            assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+
+            // Older receipts sorted tasks by ID and did not record the child count.
+            let mut legacy = serde_json::to_value(&snapshot).unwrap();
+            legacy["receipts"][1]
+                .as_object_mut()
+                .unwrap()
+                .remove("child_count");
+            let bytes = serde_json::to_vec(&legacy).unwrap();
+            std::fs::write(&db.path, &bytes).unwrap();
+            assert!(matches!(
+                apply(&store(&dir), "split", 1, action),
                 Err(TaskError::Unreadable(_))
             ));
             assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
