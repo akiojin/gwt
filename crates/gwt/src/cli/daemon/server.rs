@@ -8590,6 +8590,8 @@ fn commit_issue_monitor_scan_observed(
         return false;
     }
     scanned.merge_scan_observations_from(monitor);
+    // The merge can adopt a newer canvas than the one the scan matched.
+    scanned.observe_restore_candidates(project_root);
     // A long scan owns its proposals, while the live driver owns the latest
     // machine observation. Preserve refreshed capacity even when its numeric
     // cap did not change (and therefore did not fence the scan by revision).

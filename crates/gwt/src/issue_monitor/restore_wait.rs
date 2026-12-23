@@ -1,0 +1,1040 @@
+//! Startup restore waits (Issue #8938, owner ruling 86).
+//!
+//! A restarted host publishes a canvas without the previous host's windows
+//! long before it reaches its automatic restores. The acknowledged-window
+//! deadline used to requeue those seats in between, and the restore was then
+//! refused as `no_monitor_row`. A seat whose saved evidence matches exactly
+//! keeps its row for a fixed time measured from the host's start.
+
+use super::*;
+use std::path::PathBuf;
+
+/// How long after the new host started an exact candidate may wait.
+const RESTORE_WAIT_SECS: i64 = 300;
+
+/// Everything that must stay identical between the first absence judgement and
+/// the restore itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueMonitorRestoreCandidate {
+    pub window_id: String,
+    pub claim_id: String,
+    pub confirmed_at: String,
+    pub session_id: String,
+    pub generation_id: String,
+    pub worktree: PathBuf,
+    pub agent_member_id: String,
+}
+
+impl IssueMonitorRestoreCandidate {
+    fn is_for_same_launch(&self, other: &Self) -> bool {
+        self.window_id == other.window_id
+            && self.claim_id == other.claim_id
+            && self.confirmed_at == other.confirmed_at
+    }
+
+    fn is_for(&self, ack: &IssueMonitorLaunchConfirmation) -> bool {
+        self.window_id == ack.window_id
+            && Some(&self.claim_id) == ack.claim_id.as_ref()
+            && self.confirmed_at == ack.confirmed_at
+    }
+}
+
+/// One seat waiting for its restore. The deadline is written once per
+/// candidate; a rescan or another restart never moves it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueMonitorRestoreWait {
+    pub candidate: IssueMonitorRestoreCandidate,
+    pub expires_at: String,
+    /// Why the wait ended. Kept with its launch so it cannot start again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<String>,
+}
+
+impl IssueMonitorRestoreWait {
+    fn is_open_at(&self, now: &str) -> bool {
+        self.released.is_none()
+            && parse_rfc3339_utc(now)
+                .zip(parse_rfc3339_utc(&self.expires_at))
+                .is_some_and(|(now, expires)| now < expires)
+    }
+}
+
+/// Read the saved evidence of one acknowledged launch. Every fact is required:
+/// an unreadable or absent one, as in records written before it existed, is no
+/// candidate. `recorded` is the open wait this reading continues, if any.
+fn read_candidate(
+    root: &Path,
+    issue_number: u64,
+    ack: &IssueMonitorLaunchConfirmation,
+    roster: Option<&crate::agent_names::AgentRoster>,
+    recorded: Option<&IssueMonitorRestoreCandidate>,
+) -> Option<IssueMonitorRestoreCandidate> {
+    use crate::cli::execution_state::{
+        execution_binding_authorizes_current_generation, ExecutionControlStatus, ExecutionOwnerKey,
+        ExecutionOwnerKind,
+    };
+    let claim_id = ack.claim_id.clone()?;
+    let project = gwt_core::paths::project_scope_hash(root).to_string();
+    let (scope, raw_window) = issue_monitor_qualified_window_id(&ack.window_id)?;
+    if scope != project {
+        return None;
+    }
+    let row = crate::load_workspace_state(&crate::workspace_state_path(root))
+        .ok()?
+        .windows
+        .into_iter()
+        .find(|row| row.id == raw_window)?;
+    let session_id = row.session_id?;
+    if row.linked_issue_number != Some(issue_number)
+        || row.status == WindowState::Error
+        || gwt_agent::validate_session_id_path_component(&session_id).is_err()
+    {
+        return None;
+    }
+    let session = gwt_agent::Session::load(
+        &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
+    )
+    .ok()?;
+    if session.id != session_id
+        || session.linked_issue_number != Some(issue_number)
+        || session.repo_hash.as_deref() != Some(project.as_str())
+        || session.launch_route != gwt_agent::LaunchRoute::Autonomous
+        || session.review_dispatch
+        || !session.restore_window_on_startup
+        || session.exact_resume_session_id().is_none()
+    {
+        return None;
+    }
+    let agent_member_id = session.agent_member_id.clone()?;
+    if !seat_is_unchanged(
+        roster?,
+        &project,
+        issue_number,
+        &agent_member_id,
+        &session_id,
+        recorded.is_some(),
+    ) {
+        return None;
+    }
+    let worktree = dunce::canonicalize(&session.worktree_path).ok()?;
+    let binding = gwt_agent::SessionExecutionIdentity::from_session(&session)
+        .ok()??
+        .execution_binding;
+    let kind = match binding.owner_kind.as_str() {
+        "issue" => ExecutionOwnerKind::Issue,
+        "spec" => ExecutionOwnerKind::Spec,
+        _ => return None,
+    };
+    let owner = ExecutionOwnerKey {
+        kind,
+        number: issue_number,
+    };
+    let unfinished = binding.owner_number == issue_number
+        && execution_binding_authorizes_current_generation(
+            &worktree,
+            owner,
+            &session_id,
+            &binding.identity,
+        )
+        .ok()?
+        && crate::cli::execution_state::load(&worktree).ok()??.status
+            == ExecutionControlStatus::Active;
+    unfinished.then(|| IssueMonitorRestoreCandidate {
+        window_id: ack.window_id.clone(),
+        claim_id,
+        confirmed_at: ack.confirmed_at.clone(),
+        session_id,
+        generation_id: binding.identity.generation_id,
+        worktree,
+        agent_member_id,
+    })
+}
+
+/// The seat still belongs to `member_id`. A wait starts only from the exact
+/// reservation of this Session. Restoring any other seat frees every dead
+/// reservation, so a wait that already matched one continues without it for as
+/// long as the member took no other work.
+fn seat_is_unchanged(
+    roster: &crate::agent_names::AgentRoster,
+    project: &str,
+    issue_number: u64,
+    member_id: &str,
+    session_id: &str,
+    matched_before: bool,
+) -> bool {
+    let holds_issue = |member: &crate::agent_names::AgentMember| {
+        member.assignment.as_ref().is_some_and(|assignment| {
+            assignment.role == crate::agent_names::AgentAssignmentRole::Implementation
+                && assignment.issue_number == Some(issue_number)
+                && assignment.project_key.as_deref() == Some(project)
+        })
+    };
+    roster
+        .members
+        .iter()
+        .all(|member| member.agent_member_id == member_id || !holds_issue(member))
+        && roster
+            .members
+            .iter()
+            .find(|member| member.agent_member_id == member_id)
+            .is_some_and(|member| match member.assignment.as_ref() {
+                Some(assignment) => {
+                    holds_issue(member) && assignment.session_id.as_deref() == Some(session_id)
+                }
+                None => {
+                    matched_before
+                        && member.last_issue_number == Some(issue_number)
+                        && member.last_owner_project_key.as_deref() == Some(project)
+                }
+            })
+}
+
+/// End the wait of the seat `session_id` was restored for, because that
+/// restore was refused or failed.
+pub(crate) fn release_refused_restore_wait(
+    root: &Path,
+    session_id: &str,
+    code: &str,
+) -> io::Result<()> {
+    let path = issue_monitor_prefs_path_for_repo_path(root);
+    let waits = |prefs: &IssueMonitorPrefs| {
+        prefs
+            .restore_waits
+            .values()
+            .any(|wait| wait.candidate.session_id == session_id && wait.released.is_none())
+    };
+    if !waits(&load_issue_monitor_prefs(&path)?) {
+        return Ok(());
+    }
+    try_mutate_issue_monitor_prefs(&path, |prefs| {
+        for wait in prefs.restore_waits.values_mut() {
+            if wait.candidate.session_id == session_id && wait.released.is_none() {
+                wait.released = Some(format!("restore refused: {code}"));
+            }
+        }
+        Ok(())
+    })
+    .map(|_| ())
+}
+
+impl IssueMonitorState {
+    /// Wall-clock start of the exact host that published the current canvas.
+    fn canvas_host_started_at(&self) -> Option<gwt_core::timestamp::UtcTimestamp> {
+        let (pid, identity) = self.window_snapshot_host?;
+        if crate::process::host_process_start_time(pid) != Some(identity) {
+            return None;
+        }
+        let started = crate::process::host_process_start_epoch_secs(pid)?;
+        gwt_core::timestamp::UtcTimestamp::from_unix_seconds(i64::try_from(started).ok()?)
+    }
+
+    /// The acknowledged launch that still binds `issue_number`'s window.
+    fn acknowledged_launch(&self, issue_number: u64) -> Option<&IssueMonitorLaunchConfirmation> {
+        self.launch_confirmations.get(&issue_number).filter(|ack| {
+            self.active_launches.contains(&issue_number)
+                && self.launched_windows.get(&issue_number) == Some(&ack.window_id)
+                && self.launched_claims.get(&issue_number) == ack.claim_id.as_ref()
+        })
+    }
+
+    /// The wait recorded for the launch that is bound now, ended or not.
+    fn restore_wait(&self, issue_number: u64) -> Option<&IssueMonitorRestoreWait> {
+        let ack = self.acknowledged_launch(issue_number)?;
+        self.restore_waits
+            .get(&issue_number)
+            .filter(|wait| wait.candidate.is_for(ack))
+    }
+
+    /// When a wait that starts now would end: only for a launch acknowledged
+    /// before the current host started, and only while that host is young.
+    fn new_restore_wait_deadline(&self, issue_number: u64, now: &str) -> Option<String> {
+        let confirmed = parse_rfc3339_utc(&self.acknowledged_launch(issue_number)?.confirmed_at)?;
+        let started = self.canvas_host_started_at()?;
+        let expires = started.checked_add(time::Duration::seconds(RESTORE_WAIT_SECS))?;
+        (confirmed < started && parse_rfc3339_utc(now)? < expires).then(|| expires.to_rfc3339())
+    }
+
+    /// Match the seats that could be waiting for a restore against their saved
+    /// evidence. This reads files, so it runs before the prefs lock is taken
+    /// and the judgement below only consumes the result. Only windows the
+    /// current canvas lacks are read.
+    pub fn observe_restore_candidates(&mut self, root: &Path) {
+        let Some(snapshot) = self.window_snapshot.as_ref() else {
+            self.restore_candidates.clear();
+            return;
+        };
+        self.restore_candidates = self
+            .launched_windows
+            .iter()
+            .filter(|(_, bound)| {
+                !snapshot
+                    .windows
+                    .iter()
+                    .any(|pane| issue_monitor_window_ids_match(bound, &pane.window_id))
+            })
+            .map(|(issue, _)| *issue)
+            .filter(|&issue| match self.restore_wait(issue) {
+                Some(wait) => wait.released.is_none(),
+                None => self
+                    .new_restore_wait_deadline(issue, &snapshot.observed_at)
+                    .is_some(),
+            })
+            .filter_map(|issue| Some((issue, self.acknowledged_launch(issue)?.clone())))
+            .map(|(issue, ack)| {
+                let recorded = self.restore_wait(issue).map(|wait| &wait.candidate);
+                let candidate =
+                    read_candidate(root, issue, &ack, self.agent_roster.as_ref(), recorded);
+                (issue, (ack, candidate))
+            })
+            .collect();
+    }
+
+    /// Whether the missing window of `issue_number` is waiting for its restore,
+    /// recording or ending the wait as the evidence says.
+    pub(super) fn missing_window_awaits_restore(&mut self, issue_number: u64, now: &str) -> bool {
+        // `None`: nothing was read for this launch. `Some(None)`: refused.
+        let observed = self.acknowledged_launch(issue_number).and_then(|ack| {
+            self.restore_candidates
+                .get(&issue_number)
+                .filter(|(observed, _)| observed == ack)
+                .map(|(_, candidate)| candidate.clone())
+        });
+        if let Some(wait) = self.restore_wait(issue_number) {
+            if wait.released.is_some() {
+                return false;
+            }
+            if !wait.is_open_at(now) {
+                self.release_restore_wait(issue_number, "restore deadline reached");
+                return false;
+            }
+            if observed.is_some_and(|candidate| candidate.as_ref() != Some(&wait.candidate)) {
+                self.release_restore_wait(issue_number, "restore evidence changed");
+                return false;
+            }
+            return true;
+        }
+        let Some(expires_at) = self.new_restore_wait_deadline(issue_number, now) else {
+            return false;
+        };
+        // A wait exists only once its evidence matched, so its deadline is
+        // always recorded with it. Unread evidence holds nothing.
+        match observed.flatten() {
+            None => false,
+            Some(candidate) => {
+                tracing::info!(
+                    issue_number,
+                    window_id = %candidate.window_id,
+                    session_id = %candidate.session_id,
+                    %expires_at,
+                    "Issues keeps a restarted seat waiting for its restore"
+                );
+                self.restore_waits.insert(
+                    issue_number,
+                    IssueMonitorRestoreWait {
+                        candidate,
+                        expires_at,
+                        released: None,
+                    },
+                );
+                true
+            }
+        }
+    }
+
+    /// End the wait of the current launch; the ordinary deadlines apply again.
+    pub(super) fn release_restore_wait(&mut self, issue_number: u64, reason: &str) {
+        if self
+            .restore_wait(issue_number)
+            .is_none_or(|wait| wait.released.is_some())
+        {
+            return;
+        }
+        if let Some(wait) = self.restore_waits.get_mut(&issue_number) {
+            tracing::info!(issue_number, reason, "Issues ended a restore wait");
+            wait.released = Some(reason.to_string());
+        }
+    }
+
+    /// The second match, immediately before the restore starts. `false` only
+    /// for a seat whose own open wait no longer matches or has run out. A seat
+    /// without a wait was never held; its row alone decides, as before.
+    pub(crate) fn restore_wait_admits(&self, root: &Path, issue_number: u64, now: &str) -> bool {
+        let Some(wait) = self
+            .restore_wait(issue_number)
+            .filter(|wait| wait.released.is_none())
+        else {
+            return true;
+        };
+        wait.is_open_at(now)
+            && self.acknowledged_launch(issue_number).is_some_and(|ack| {
+                let roster = self.agent_roster.as_ref();
+                read_candidate(root, issue_number, ack, roster, Some(&wait.candidate)).as_ref()
+                    == Some(&wait.candidate)
+            })
+    }
+
+    /// Only the waits of launches that are bound now are worth keeping.
+    pub(super) fn persisted_restore_waits(&self) -> BTreeMap<u64, IssueMonitorRestoreWait> {
+        self.restore_waits
+            .iter()
+            .filter(|(issue, _)| self.restore_wait(**issue).is_some())
+            .map(|(issue, wait)| (*issue, wait.clone()))
+            .collect()
+    }
+
+    /// Join another process's waits: a deadline and an ending, once written,
+    /// survive a writer that has not seen them.
+    pub(super) fn merge_restore_waits(&mut self, disk: &IssueMonitorPrefs) {
+        for (&issue_number, incoming) in &disk.restore_waits {
+            let local = self.restore_wait(issue_number).cloned();
+            match local {
+                Some(local) if local.candidate.is_for_same_launch(&incoming.candidate) => {
+                    let wait = self
+                        .restore_waits
+                        .get_mut(&issue_number)
+                        .expect("current wait");
+                    if parse_rfc3339_utc(&incoming.expires_at)
+                        < parse_rfc3339_utc(&local.expires_at)
+                    {
+                        wait.expires_at.clone_from(&incoming.expires_at);
+                    }
+                    if wait.released.is_none() {
+                        wait.released.clone_from(&incoming.released);
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    self.restore_waits.insert(issue_number, incoming.clone());
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::execution_state::{self, ExecutionOwnerKey, ExecutionOwnerKind};
+    use crate::issue_monitor_worker::refresh_issue_monitor_execution_observations;
+
+    const ISSUE: u64 = 8938;
+    const CLAIM: &str = "claim-8938";
+    const RAW_WINDOW: &str = "project-pane-old";
+    const SESSION: &str = "restore-wait-holder";
+    /// The new host's process identity.
+    const HOST_PID: u32 = 4242;
+    const HOST_TICKS: u64 = 100;
+
+    fn plus(start: i64, offset_secs: i64) -> String {
+        gwt_core::timestamp::UtcTimestamp::from_unix_seconds(start + offset_secs)
+            .unwrap()
+            .to_rfc3339()
+    }
+
+    struct Fixture {
+        host: crate::process::test_clock::ProcessClock,
+        _home: gwt_core::test_support::ScopedGwtHome,
+        _temp: tempfile::TempDir,
+        root: std::path::PathBuf,
+        sessions: std::path::PathBuf,
+        session: gwt_agent::Session,
+        row: crate::PersistedWindowState,
+        owner: ExecutionOwnerKey,
+        monitor: IssueMonitorState,
+        /// When the new host started. The restore reads the real clock, so this
+        /// is the fixture's own creation; every judgement gets explicit times.
+        start: i64,
+    }
+
+    impl Fixture {
+        /// The run-68 shape: an unfinished autonomous seat whose old window
+        /// was acknowledged long before the host that now publishes a canvas
+        /// without it.
+        fn new() -> Self {
+            let start = gwt_core::timestamp::UtcTimestamp::now().timestamp();
+            let at = |offset_secs| plus(start, offset_secs);
+            let temp = tempfile::tempdir().unwrap();
+            let home = gwt_core::test_support::ScopedGwtHome::set(&temp.path().join("home"));
+            let root = temp.path().join("repo");
+            std::fs::create_dir_all(&root).unwrap();
+            crate::cli::trusted_store::init_git_repo_with_origin(&root);
+            let root = dunce::canonicalize(root).unwrap();
+            let sessions = gwt_core::paths::gwt_sessions_dir();
+            let member = crate::agent_names::reserve_project_member(
+                &root,
+                &sessions,
+                SESSION,
+                Some(ISSUE),
+                None,
+                Some("delivery-8938"),
+                None,
+            )
+            .unwrap();
+
+            let owner = ExecutionOwnerKey {
+                kind: ExecutionOwnerKind::Issue,
+                number: ISSUE,
+            };
+            execution_state::materialize_at_launch(
+                &root,
+                owner.kind,
+                owner.number,
+                SESSION,
+                "gwt-execute",
+                false,
+            )
+            .unwrap();
+            execution_state::ensure_generation_ledger(
+                &root,
+                owner,
+                execution_state::LegacyActiveDisposition::Live,
+            )
+            .unwrap();
+            let mut session = gwt_agent::Session::new(
+                &root,
+                format!("work/issue-{ISSUE}"),
+                gwt_agent::AgentId::Codex,
+            );
+            session.id = SESSION.into();
+            session.linked_issue_number = Some(ISSUE);
+            session.launch_route = gwt_agent::LaunchRoute::Autonomous;
+            session.project_state_root = Some(root.clone());
+            session.agent_member_id = Some(member.agent_member_id.clone());
+            session.agent_name = Some(member.name.clone());
+            session.agent_session_id = Some("native-conversation".into());
+            session.restore_window_on_startup = true;
+            session.execution_binding = Some(gwt_agent::SessionExecutionBinding {
+                schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
+                session_id: session.id.clone(),
+                repo_hash: session.repo_hash.clone().unwrap(),
+                owner_kind: "issue".into(),
+                owner_number: ISSUE,
+                identity: execution_state::current_execution_binding(&root, owner)
+                    .unwrap()
+                    .unwrap(),
+                capability_generation: 1,
+            });
+            session.save(&sessions).unwrap();
+            crate::agent_names::bind_project_member_session(
+                &root,
+                &member.agent_member_id,
+                SESSION,
+                SESSION,
+            )
+            .unwrap();
+            let identity = gwt_agent::SessionExecutionIdentity::from_session(&session)
+                .unwrap()
+                .unwrap();
+            // The previous host is gone, so nothing holds the worktree or
+            // keeps its member busy.
+            let dead_host = u32::MAX - 7;
+            try_mutate_issue_monitor_prefs(
+                &issue_monitor_prefs_path_for_repo_path(&root),
+                |prefs| {
+                    for member in &mut prefs.agent_roster.as_mut().unwrap().members {
+                        let assignment = member.assignment.as_mut().unwrap();
+                        assignment.host_pid = dead_host;
+                        assignment.host_started_at = Some(1);
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            gwt_agent::SessionRuntimeState::for_execution_process(
+                gwt_agent::AgentStatus::Running,
+                &identity,
+                1,
+                1,
+                dead_host,
+                1,
+            )
+            .save(&gwt_agent::runtime_state_path_for_pid(
+                &sessions, dead_host, SESSION,
+            ))
+            .unwrap();
+
+            let mut registry = crate::WindowRegistry::from_persisted(
+                crate::load_workspace_state(&crate::workspace_state_path(&root)).unwrap(),
+            );
+            let mut row = registry.add_window(crate::WindowPreset::Codex);
+            row.id = RAW_WINDOW.into();
+            row.session_id = Some(SESSION.into());
+            row.linked_issue_number = Some(ISSUE);
+            row.status = WindowState::Stopped;
+
+            let window = format!(
+                "{}::{RAW_WINDOW}",
+                gwt_core::paths::project_scope_hash(&root)
+            );
+            let mut prefs =
+                load_issue_monitor_prefs(&issue_monitor_prefs_path_for_repo_path(&root)).unwrap();
+            prefs.enabled = true;
+            let mut monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs);
+            monitor.set_source_repository(Some(("example", "project")));
+            monitor.set_autonomous_mode(true);
+            monitor.terminal_queue_push(&[ISSUE], "test", &at(-1600));
+            monitor.record_candidate(IssueMonitorIssue {
+                author_login: None,
+                number: ISSUE,
+                title: "Issue 8938".into(),
+                labels: Vec::new(),
+                state: IssueMonitorIssueState::Open,
+                body: None,
+                url: None,
+                readiness: IssueMonitorReadiness::NotApplicable,
+                updated_at: Some("2026-12-22T00:00:00Z".into()),
+            });
+            assert!(monitor.complete_active_launch_with_claim(
+                ISSUE,
+                window,
+                Some(CLAIM.into()),
+                Some("delivery-8938".into()),
+                Some(&at(-1567)),
+            ));
+            let fixture = Self {
+                host: Self::host_started_at(start),
+                _home: home,
+                _temp: temp,
+                root,
+                sessions,
+                session,
+                row,
+                owner,
+                monitor,
+                start,
+            };
+            fixture.save_rows();
+            fixture
+        }
+
+        fn at(&self, offset_secs: i64) -> String {
+            plus(self.start, offset_secs)
+        }
+
+        fn restart_host(&self, offset_secs: i64) {
+            self.host
+                .set_btime((self.start + offset_secs) as u64 - HOST_TICKS / 100);
+        }
+
+        fn host_started_at(start: i64) -> crate::process::test_clock::ProcessClock {
+            crate::process::test_clock::ProcessClock::new(
+                HOST_PID,
+                HOST_TICKS,
+                start as u64 - HOST_TICKS / 100,
+            )
+        }
+
+        fn window(&self) -> String {
+            self.monitor.launched_windows[&ISSUE].clone()
+        }
+
+        fn save_rows(&self) {
+            crate::save_workspace_state(
+                &crate::workspace_state_path(&self.root),
+                &crate::PersistedWindowRegistry {
+                    windows: vec![self.row.clone()],
+                    next_z_index: 2,
+                },
+            )
+            .unwrap();
+        }
+
+        /// One daemon pass: the new host's canvas, then the deadline check.
+        fn tick(&mut self, offset_secs: i64) -> Vec<u64> {
+            self.tick_with(offset_secs, Vec::new())
+        }
+
+        fn tick_with(
+            &mut self,
+            offset_secs: i64,
+            windows: Vec<IssueMonitorWindowObservation>,
+        ) -> Vec<u64> {
+            let now = self.at(offset_secs);
+            self.show_canvas(&now, windows);
+            refresh_issue_monitor_execution_observations(&mut self.monitor, &self.root);
+            self.monitor.expire_stale_unbound_launches(&now)
+        }
+
+        fn show_canvas(&mut self, now: &str, windows: Vec<IssueMonitorWindowObservation>) {
+            self.monitor.record_window_snapshot_from_host(
+                IssueMonitorWindowSnapshot {
+                    project_tab_id: gwt_core::paths::project_scope_hash(&self.root).to_string(),
+                    observed_at: now.into(),
+                    windows,
+                },
+                HOST_PID,
+                HOST_TICKS,
+                BTreeSet::new(),
+            );
+        }
+
+        /// Restoring another seat frees every dead reservation.
+        fn free_reservation(&mut self, last_issue: u64) {
+            for member in &mut self.monitor.agent_roster.as_mut().unwrap().members {
+                member.assignment = None;
+                member.last_issue_number = Some(last_issue);
+            }
+        }
+
+        /// Whether the seat still waits once a pass has seen the evidence. An
+        /// unproven process hold may keep the row itself; that is not a wait.
+        fn waits_at(&mut self, offset_secs: i64) -> bool {
+            self.tick(offset_secs);
+            let now = self.at(offset_secs);
+            self.monitor.missing_window_awaits_restore(ISSUE, &now)
+        }
+
+        fn save_monitor(&self) {
+            save_issue_monitor_prefs(
+                &issue_monitor_prefs_path_for_repo_path(&self.root),
+                &self.monitor.prefs(),
+            )
+            .unwrap();
+        }
+
+        /// The owner's restore preparation, up to its refusal code.
+        fn restore(&self) -> Option<String> {
+            self.restore_into(false)
+        }
+
+        fn restore_into(&self, worktree_reserved: bool) -> Option<String> {
+            let mut restore = crate::project_runtime::installation::OwnerSavedSessionRestore {
+                request: serde_json::Value::Null,
+                source: gwt_agent::Session::load(&self.sessions.join(format!("{SESSION}.toml")))
+                    .unwrap(),
+                origin: gwt_agent::SessionLaunchOrigin::AutomaticRestore,
+                account_switch: None,
+                registry: std::sync::Arc::new(std::sync::Mutex::new(
+                    crate::WindowRegistry::from_persisted(
+                        crate::load_workspace_state(&crate::workspace_state_path(&self.root))
+                            .unwrap(),
+                    ),
+                )),
+                placeholders: vec![self.row.clone()],
+                worktree_reserved,
+                registry_after: None,
+                launch_started: false,
+                member_reservation: None,
+                pm_prior_assignment: None,
+                refusal: None,
+            };
+            let mut config =
+                gwt_agent::AgentLaunchBuilder::new(self.session.agent_id.clone()).build();
+            let result = crate::project_runtime::installation::prepare_owner_saved_session_restore(
+                &self.root,
+                &self.sessions,
+                &mut restore,
+                &mut config,
+                &mut Default::default(),
+                &std::sync::atomic::AtomicBool::new(true),
+            );
+            if let Err(detail) = &result {
+                println!("restore stopped: {detail}");
+                // The owner's own cleanup after a failed preparation.
+                crate::project_runtime::installation::finish_owner_restore_failure(
+                    &self.root,
+                    &self.sessions,
+                    &mut restore,
+                    detail,
+                )
+                .unwrap();
+            }
+            let code = restore.refusal.map(|refusal| refusal.code);
+            if code.is_none() {
+                result.unwrap();
+            }
+            code
+        }
+    }
+
+    /// Run-68: the expired old ACK used to requeue the seat 80 seconds after
+    /// the new host started, so its restore at 233 seconds found no row.
+    #[test]
+    fn issue_8938_expired_ack_does_not_refuse_the_startup_restore() {
+        let mut fixture = Fixture::new();
+        assert!(fixture.tick(80).is_empty(), "the exact seat waits");
+        // The seat stays reserved, but nothing about it reads as working.
+        assert!(fixture.monitor.active_launches.contains(&ISSUE));
+        assert!(!fixture.monitor.has_observed_monitor_runtime(ISSUE));
+        assert_eq!(
+            fixture
+                .monitor
+                .runtime_consistency_at(ISSUE, &fixture.at(80))
+                .consistency,
+            Some(IssueMonitorRuntimeConsistency::Missing)
+        );
+        fixture.save_monitor();
+        assert_eq!(fixture.restore(), None);
+    }
+
+    #[test]
+    fn issue_8938_wait_ends_300_seconds_after_the_host_started() {
+        let mut fixture = Fixture::new();
+        assert!(fixture.tick(80).is_empty());
+        let wait = fixture.monitor.restore_waits[&ISSUE].clone();
+        assert_eq!(wait.expires_at, fixture.at(300));
+        assert!(fixture.tick(299).is_empty());
+        assert_eq!(fixture.monitor.restore_waits[&ISSUE], wait);
+        assert!(fixture
+            .monitor
+            .restore_wait_admits(&fixture.root, ISSUE, &fixture.at(299)));
+        assert!(!fixture
+            .monitor
+            .restore_wait_admits(&fixture.root, ISSUE, &fixture.at(300)));
+        assert_eq!(fixture.tick(300), vec![ISSUE]);
+    }
+
+    #[test]
+    fn issue_8938_another_restart_does_not_extend_the_deadline() {
+        let mut fixture = Fixture::new();
+        assert!(fixture.tick(80).is_empty());
+        fixture.save_monitor();
+        let prefs =
+            load_issue_monitor_prefs(&issue_monitor_prefs_path_for_repo_path(&fixture.root))
+                .unwrap();
+        assert_eq!(prefs.restore_waits, fixture.monitor.restore_waits);
+
+        // The next host starts 200 seconds later and rebuilds from prefs.
+        fixture.monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs);
+        fixture.restart_host(200);
+        assert!(fixture.tick(299).is_empty());
+        assert_eq!(
+            fixture.monitor.restore_waits[&ISSUE].expires_at,
+            fixture.at(300)
+        );
+        assert_eq!(fixture.tick(300), vec![ISSUE]);
+        assert!(fixture.monitor.prefs().restore_waits.is_empty());
+    }
+
+    #[test]
+    fn issue_8938_incomplete_or_foreign_evidence_does_not_wait() {
+        type Change = fn(&mut Fixture);
+        let changes: [(&str, Change); 8] = [
+            ("no window row", |fixture| {
+                fixture.row.id = "project-pane-other".into();
+            }),
+            ("row of another Session", |fixture| {
+                fixture.row.session_id = Some("another-session".into());
+            }),
+            ("row without its Issue", |fixture| {
+                fixture.row.linked_issue_number = None;
+            }),
+            ("closed window", |fixture| {
+                fixture.session.restore_window_on_startup = false;
+                fixture.session.save(&fixture.sessions).unwrap();
+            }),
+            ("no execution binding", |fixture| {
+                fixture.session.execution_binding = None;
+                fixture.session.save(&fixture.sessions).unwrap();
+            }),
+            ("Session without a member", |fixture| {
+                fixture.session.agent_member_id = None;
+                fixture.session.save(&fixture.sessions).unwrap();
+            }),
+            ("ACK without a claim", |fixture| {
+                fixture.monitor.launched_claims.remove(&ISSUE);
+                fixture
+                    .monitor
+                    .launch_confirmations
+                    .get_mut(&ISSUE)
+                    .unwrap()
+                    .claim_id = None;
+            }),
+            ("no roster", |fixture| fixture.monitor.agent_roster = None),
+        ];
+        for (name, change) in changes {
+            let mut fixture = Fixture::new();
+            change(&mut fixture);
+            fixture.save_rows();
+            assert!(!fixture.waits_at(80), "{name}");
+            assert!(fixture.monitor.restore_waits.is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn issue_8938_a_missing_session_does_not_wait() {
+        let mut fixture = Fixture::new();
+        std::fs::remove_file(fixture.sessions.join(format!("{SESSION}.toml"))).unwrap();
+        assert!(!fixture.waits_at(80));
+        assert!(fixture.monitor.restore_waits.is_empty());
+    }
+
+    /// A wait never exists without its match and its recorded deadline.
+    #[test]
+    fn issue_8938_unread_evidence_does_not_wait() {
+        let mut fixture = Fixture::new();
+        let now = fixture.at(80);
+        fixture.show_canvas(&now, Vec::new());
+        assert_eq!(
+            fixture.monitor.expire_stale_unbound_launches(&now),
+            vec![ISSUE]
+        );
+    }
+
+    #[test]
+    fn issue_8938_evidence_of_an_earlier_ack_does_not_wait() {
+        let mut fixture = Fixture::new();
+        let now = fixture.at(80);
+        fixture.show_canvas(&now, Vec::new());
+        refresh_issue_monitor_execution_observations(&mut fixture.monitor, &fixture.root);
+        fixture
+            .monitor
+            .launch_confirmations
+            .get_mut(&ISSUE)
+            .unwrap()
+            .confirmed_at = fixture.at(-1000);
+        assert_eq!(
+            fixture.monitor.expire_stale_unbound_launches(&now),
+            vec![ISSUE]
+        );
+    }
+
+    /// The member's last Issue alone never starts a wait.
+    #[test]
+    fn issue_8938_a_seat_without_its_reservation_does_not_start_waiting() {
+        let mut fixture = Fixture::new();
+        fixture.free_reservation(ISSUE);
+        assert_eq!(fixture.tick(80), vec![ISSUE]);
+    }
+
+    #[test]
+    fn issue_8938_a_matched_seat_outlives_its_freed_reservation() {
+        let mut fixture = Fixture::new();
+        assert!(fixture.tick(80).is_empty());
+        fixture.free_reservation(ISSUE);
+        assert!(fixture.tick(90).is_empty());
+        fixture.free_reservation(1);
+        assert_eq!(fixture.tick(100), vec![ISSUE], "the member took other work");
+    }
+
+    #[test]
+    fn issue_8938_a_settled_execution_does_not_wait() {
+        let mut fixture = Fixture::new();
+        execution_state::settle(
+            &fixture.root,
+            SESSION,
+            execution_state::ExecutionSettlement::Blocked {
+                reason: "operator decision".into(),
+                missing_verification: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(fixture.tick(80), vec![ISSUE]);
+    }
+
+    #[test]
+    fn issue_8938_a_new_generation_ends_the_wait() {
+        let mut fixture = Fixture::new();
+        assert!(fixture.tick(80).is_empty());
+        let takeover = execution_state::GenerationTakeoverRequest {
+            operation_id: "restore-wait-takeover".into(),
+            principal_id: "gwt-host-continuation".into(),
+            work_id: None,
+            source: None,
+            from_session_id: SESSION.into(),
+            to_session_id: "successor".into(),
+            reason: "verified dead predecessor".into(),
+            requested_at: gwt_core::timestamp::UtcTimestamp::now(),
+        };
+        execution_state::prepare_generation_takeover(&fixture.root, fixture.owner, &takeover)
+            .unwrap();
+        execution_state::activate_generation_takeover(&fixture.root, fixture.owner, &takeover)
+            .unwrap();
+        assert!(!fixture
+            .monitor
+            .restore_wait_admits(&fixture.root, ISSUE, &fixture.at(81)));
+        assert!(!fixture.waits_at(90));
+        assert!(fixture.monitor.restore_waits[&ISSUE].released.is_some());
+    }
+
+    /// The seat is matched again immediately before the restore, not only at
+    /// the first absence judgement.
+    #[test]
+    fn issue_8938_a_seat_change_refuses_the_restore_and_ends_the_wait() {
+        let mut fixture = Fixture::new();
+        assert!(fixture.tick(80).is_empty());
+        fixture.save_monitor();
+        // The member took another Issue meanwhile.
+        try_mutate_issue_monitor_prefs(
+            &issue_monitor_prefs_path_for_repo_path(&fixture.root),
+            |prefs| {
+                for member in &mut prefs.agent_roster.as_mut().unwrap().members {
+                    member.assignment.as_mut().unwrap().issue_number = Some(1);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(fixture.restore().as_deref(), Some("restore_wait_ended"));
+        let disk = load_issue_monitor_prefs(&issue_monitor_prefs_path_for_repo_path(&fixture.root))
+            .unwrap();
+        fixture.monitor.rebase_daemon_driver_prefs(&disk);
+        assert_eq!(fixture.tick(90), vec![ISSUE]);
+    }
+
+    #[test]
+    fn issue_8938_a_refused_restore_ends_the_wait() {
+        let mut fixture = Fixture::new();
+        assert!(fixture.tick(80).is_empty());
+        fixture.save_monitor();
+        assert_eq!(
+            fixture.restore_into(true).as_deref(),
+            Some("worktree_already_restoring")
+        );
+        let disk = load_issue_monitor_prefs(&issue_monitor_prefs_path_for_repo_path(&fixture.root))
+            .unwrap();
+        // The running daemon still holds the open wait; the ending wins.
+        fixture.monitor.rebase_daemon_driver_prefs(&disk);
+        assert_eq!(fixture.tick(90), vec![ISSUE]);
+    }
+
+    #[test]
+    fn issue_8938_a_restored_window_ends_the_wait() {
+        let mut fixture = Fixture::new();
+        assert!(fixture.tick(80).is_empty());
+        let restored = IssueMonitorWindowObservation {
+            monitor_owned: true,
+            window_id: fixture.window(),
+            issue_number: Some(ISSUE),
+            status: WindowState::Running,
+            review_dispatch: false,
+            hold_reason: None,
+            last_output_at: None,
+            session_id: Some(SESSION.into()),
+        };
+        assert!(fixture.tick_with(100, vec![restored]).is_empty());
+        assert!(fixture.monitor.restore_waits[&ISSUE].released.is_some());
+        // Lost again: the ordinary acknowledged-window deadline applies.
+        assert_eq!(fixture.tick(120), vec![ISSUE]);
+    }
+
+    #[test]
+    fn issue_8938_a_launch_of_this_host_keeps_the_ordinary_deadline() {
+        let mut fixture = Fixture::new();
+        let confirmed_at = fixture.at(5);
+        fixture
+            .monitor
+            .launch_confirmations
+            .get_mut(&ISSUE)
+            .unwrap()
+            .confirmed_at = confirmed_at;
+        assert!(fixture.tick(124).is_empty());
+        assert_eq!(fixture.tick(125), vec![ISSUE]);
+        assert!(fixture.monitor.restore_waits.is_empty());
+    }
+
+    #[test]
+    fn issue_8938_the_idle_classifier_keeps_a_waiting_seat() {
+        let mut fixture = Fixture::new();
+        assert!(fixture.tick(80).is_empty());
+        for offset in [90, 299] {
+            assert!(fixture.tick(offset).is_empty());
+            let now = fixture.at(offset);
+            let settlements =
+                refresh_issue_monitor_execution_observations(&mut fixture.monitor, &fixture.root);
+            let outcome = fixture.monitor.reconcile_idle_windows(&settlements, &now);
+            assert!(outcome.released.is_empty(), "{offset}");
+            assert!(fixture.monitor.active_launches.contains(&ISSUE));
+        }
+    }
+}

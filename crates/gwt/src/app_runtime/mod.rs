@@ -4862,6 +4862,8 @@ fn run_scheduled_issue_monitor_scan_with_budgets(
         } else {
             monitor.record_window_snapshot_for_tabs(snapshot.clone(), tabs);
         }
+        // Match restarted seats even when the candidate list cannot be read.
+        monitor.observe_restore_candidates(project_root);
     }
     let mut loaded_for_commit = None;
     let mut idle_settlements = None;
