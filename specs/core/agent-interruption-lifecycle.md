@@ -2,13 +2,15 @@
 id: agent-interruption-lifecycle
 title: Agent window 完了セマンティクス（DONE 廃止・明示 STOP 保持・Interrupted 回復）
 area: core
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on:
   - issue-monitor-autonomous-mode
+  - session-assignment-authority
 issues:
   - 3340
+  - 8144
 supersedes_issues:
   - 3340
 ---
@@ -123,7 +125,7 @@ Agent window では、PTY process の終了という観測事実、agent turn �
 - **FR-044**（#3927、canonical terminal predicate）: Terminal cleanup は Issue-linked Session と、(a) ECR Completed + Terminal binding + clear settlement + settlement obligation なし + open action obligation なし、(b) durable な current-generation closed-Issue record、(c) durable Monitor launch revocation のいずれかを要求する。欠落、stale、corrupt、unreadable な事実は fail closed とする。（2026-11-13 #7016 により明確化: terminal convergence は Monitor ownership を canonical physical owner pane identity で評価しなければならない。GUI projection alias は同一 Session でも異なり得て、それ単独では ownership 喪失の証明にならない。GUI alias は canvas、close target、lifecycle generation の識別には引き続き使われる。timeout、orphan cleanup rule、upstream claim authority は変更しない。）
 - **FR-045**（#3927、runtime-owned bounded convergence）: bounded な off-event-loop scan が terminal facts を観測し、Tao thread が grace candidates を追跡する。既定 grace は 60 秒で Agent settings で設定可能である。Activity は authoritative terminal cleanup を取り消さず、eligibility 喪失で candidate は reset される。
 - **FR-046**（#3927、exact shared finalization）: close 前に raw window id、linked Session id、process-local lifecycle generation を再検証する。Session を Stopped かつ restore-disabled とし、persisted canvas entry を除去し、既存の generation-fenced detached finalizer へ enqueue する。第二の teardown substrate や重複する Monitor transition を追加しない。（#7016 の明確化は FR-044 と同じ。）
-- **FR-047**（#3927、restore admission fence、#4143 reopen amendment を含む）: Automatic startup と project-open restore は terminal cleanup と canonical Work facts を共有するが、spawn-admission decision は別に行う。local HEAD が origin/develop に既に含まれる場合は spawn しない。closed/merged owner は、診断 window を AS-42 の下で保持すべき場合でも spawn しない。Restore は active、queued、in-flight launches を通じて worktree あたり最大 1 Session を admit する。pending window の close は reservation を解放する。Manual Restart は明示的な user action のままで、automatic suppression は保持された診断を破棄しない。
+- **FR-047**（#3927、restore admission fence、#4143 reopen amendment を含む）: Automatic startup と project-open restore は terminal cleanup と canonical Work facts を共有するが、spawn-admission decision は別に行う。local HEAD が origin/develop に既に含まれる場合は spawn しない。closed/merged owner は、診断 window を AS-42 の下で保持すべき場合でも spawn しない。Restore は active、queued、in-flight launches を通じて worktree あたり最大 1 Session を admit する。pending window の close は reservation を解放する。Manual Restart は明示的な user action のままで、automatic suppression は保持された診断を破棄しない。（v5 で例外を追加：「worktree あたり最大 1 Session」は既定として残す。PM の有効な割当を持つ同居の席は、割当ごとに 1 Session まで、同じ予約のまま復元する。割当のない窓は、この例外の対象にしない。上記のほかの条件は、同居の席にもそのまま適用する。根拠：2026-12-23 に承認された追補案、Issue #8144、段0 の反例 9）
 - **FR-048**（#3927、failure disposition ordering）: Pre-PTY Monitor failure は具体的 error を log し、exact close の前に LaunchFailed を durably commit する。admission-time lifecycle generation は LaunchComplete と acknowledgement を通じて運ばれる。Post-PTY failure、NeedsHuman、acknowledgement failure、persistence failure、identity mismatch は pane と evidence を保持する。
 - **FR-049**（#3927、fallback-only PM contract）: gwt-pm は設定された runtime grace 経過後にのみ window を inventory でき、canonical owner/settlement/diagnostic state を再読し、runtime convergence が demonstrably missed した場合に限り exact inert target を close できる。AGENTS.md は本機能の execution contract ではない。
 - **FR-050**（転記時付番、原典 #4131 第 1 項）: 実行中の判定は exact child/process group の実在に基づく。Host の生存だけで消失した child を live としない。起動途中・他の生存 runtime・不確かな identity の保護は維持する。
@@ -197,7 +199,7 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **AC-047**（原典 AS-45、#3927）: Issue link のない manual window、post-PTY agent failure、NeedsHuman evidence のいずれでも、failure acknowledgement や stopped/idle badge はそれを close しない。Transcript と recovery evidence は inspectable なまま保持される。
 - **AC-048**（原典 AC-4131）: Host のみ生存する exact child 消失ケースの診断と実際の回収、unique commit 継承、Open orphan の再候補化、Closed binding の除去が回帰テストで確認できる。正常な live holder と明示終端の保護を維持する。
 - **AC-049**（原典 AC-4143-5）: Automatic restore は HEAD が locally recorded origin/develop の ancestor または equal である worktree を拒否する。Startup は network fetch を行わない。利用不能な ref は landing の証明を与えない。resident PM は durable PM registration が Session と project の canonical PM worktree の双方に一致する場合に限り既存の automatic-resume contract を保持する。Path shape や detached HEAD 単独では不十分である。通常の Issue/manual worktrees は ancestry refusal の対象であり続ける。
-- **AC-050**（原典 AC-4143-6）: Automatic restore は startup queue、project-open restore、既存の active/in-flight windows を通じて worktree あたり最大 1 Session を開始する。
+- **AC-050**（原典 AC-4143-6）: Automatic restore は startup queue、project-open restore、既存の active/in-flight windows を通じて worktree あたり最大 1 Session を開始する。（v5 で例外を追加：PM の有効な割当を持つ同居の席は、割当ごとに 1 Session まで開始する。AC-059 を参照）
 - **AC-051**（原典 AC-4143-7）: Regression tests は landed branch 上の settled Work、unlanded commits を持つ branch、closed owner の diagnostic retention、duplicate reservation/release を含む。
 - **AC-052**（原典 AC-4143-8）: Restore logs は suppressed counts と reasons（landed worktrees と duplicate worktrees を含む）を報告する。
 - **AC-053**（原典 Interrupted ownership retention AC-1）: WindowState::Interrupted は Issue Monitor terminal classification から除外される。
@@ -206,6 +208,7 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **AC-056**（原典 #4783 acceptance scenarios）: restart 時に Completed/Blocked sessions はいずれも spawn されない。前任者の Completed record を持つ reopened owner は convergence grace の間その新しい window を保持し fresh generation を開始する。settled open/unfinished delivery は次の scan で戻る。inactive daemon Launched は daemon が遷移させるまで visibly Launched のままである。
 - **AC-057**（原典 #6955 AC-6955）: writer removal 後に captured runtime を Close すると成功し、その process/output/status resources を drain し、別の pane は responsive なままである。owner shutdown は第二の Close なしに drain する。
 - **AC-058**（原典 #4783 AC-R8 の Acceptance、転記時付番）: after cold intake, an orphan Issue-linked Work remains visible, its permitted Done action targets its exact Work id, and a live child is not closable. Existing backend close validation remains authoritative.
+- **AC-059**（2026-12-23、Issue #8144）: 同じ worktree に PM の有効な割当を持つ 2 席があり、どちらも FR-047 のほかの復元条件を満たす状態で gwt を再起動すると、2 席とも同じ会話が同じ予約で復元され、二重起動は 0 回である。同じ worktree または同じ Issue に割当のない過去の窓が複数残っていても、同居の席を理由には復元されない（検証方法：2 席と過去の窓を持つ状態からの再起動の自動テスト。FR-047。過去の窓まで復元された #4441 の再発防止を含む）。
 
 ## 非機能要件
 
@@ -223,6 +226,8 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 ## 依存仕様
 
 - issue-monitor-autonomous-mode（#3200）: global failure policy と Monitor contract。本仕様の INTR failure 伝播と #4783 の Monitor 側契約（FR-4783-R5/R6）が依存する。
+- session-assignment-authority：有効な割当と予約、復元後のセッションの引き継ぎ（FR-008・FR-009）。FR-047 の同居の例外が前提にする。
+- 食い違いの所在（v5 で記録、未解決）：specs/core/execution-gate-removal.md の FR-006・AC-005 は、重複を理由に窓を除去せず、復元できる窓はすべて復元すると定める。FR-047 の「worktree あたり最大 1 Session」とは v4 以前から食い違う。どちらを残すかの裁定は無く、v5 は同居の例外だけを加えた。
 - 参照のみ（原典の Related Artifacts / Owner Classification）: SPEC #1921（exact Agent Session restore）、SPEC #2020（workspace persistence / restore）、SPEC #2077（provider hook lifecycle）、SPEC #2356（Operator telemetry vocabulary / Stop controls。本仕様は #2356 の stopped→done / MISSION clauses を Agent runtime に限って supersede する）、SPEC #2359（Paused Work projection）、SPEC #3038（Agent tab cues。本仕様は DONE tab cue を Agent runtime に限って supersede する）、SPEC #3200（Issue Monitor fail-closed）、Issue #3274（error screen tail）、Issue #3341（provider exit observability / file logging。dependent follow-up であり completion blocker ではない）、SPEC #3431（PM supervision semantics / PM triage policy / PM fallback wording）、Issue #3478（autonomous durable human handoff）、SPEC #3165 / #3200（autonomous permission avoidance と timeout recovery）、SPEC #4249（guarded close operation）。
 - Primary Execution Owner は SPEC #3340 本体、#3756 slice は Issue #3756（#3927 が未完了分を吸収）、Phase 10 完了 slice は Issue #3927、#4131 / #4143 / #4783 / #5495 / #6955 は各 Issue が owner である。Issue #3783 / PR #3787 は generation-fenced detached finalizer（共有基盤）を供給する。
 
@@ -257,3 +262,4 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - v2 r1（2026-12-08、#8149）：機能要件 0 行・受け入れ基準 2 行（計 2 行）の文面を、原典（Issue #3340 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
 - v3 r1（2026-12-08、#8149）：原典に同じ ID の無い行を原典（Issue #3340 のコメント 5173567134）と照合し、翻訳で句・参照が落ちていた 3 行（AC-028＝AS-26、AC-040＝AS-38、FR-054＝#5495）を原典の全文に差し替えた。原典にあって仕様に無かった 3 件（#4783 AC-R8 の Acceptance を AC-058、#3504 addendum と #3927 の Success criteria の検証項目を NF-009・NF-010）と、#3756 addendum の Out of scope の 1 項目（#3758 / #3752 は独立 owner）を対象外へ、原文のまま追加した。既存 ID の付け替えはない。
 - v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-007。文面は変えていない。
+- v5 r1（2026-12-23、#8144）：段0 の反例 9 の結果（<https://github.com/akiojin/gwt/issues/8144#issuecomment-7980268655>）を受け、FR-047・AC-050 に、PM の有効な割当を持つ同居の席の例外を加え、AC-059 を追加した。1 Session の既定は残した。execution-gate-removal との既存の食い違いは、所在だけを依存仕様の節に記録した。根拠：追補案（<https://github.com/akiojin/gwt/issues/8144#issuecomment-7980410038>、同日承認）。
