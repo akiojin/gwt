@@ -2241,6 +2241,10 @@ fn issue_monitor_daemon_user_event(
                 linked_issue_kind,
                 delivery_id,
                 launch_session_strategy,
+                reservation_id: payload
+                    .get("reservation_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string),
             })
         }
         // Issue #4084 AC-2/AC-3: the daemon released an idle launch and asks
@@ -2629,6 +2633,7 @@ enum UserEvent {
         linked_issue_kind: gwt::LinkedIssueKind,
         delivery_id: Option<String>,
         launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy,
+        reservation_id: Option<String>,
     },
     IssueMonitorCapacityChanged {
         context: app_runtime::ProjectContext,
@@ -4013,6 +4018,7 @@ mod tests {
                 "linked_issue_kind": "spec",
                 "delivery_id": "launch:effect-42",
                 "launch_session_strategy": "fresh_required",
+                "reservation_id": "reservation-42",
             }),
             42,
         );
@@ -4028,7 +4034,9 @@ mod tests {
                 linked_issue_kind,
                 delivery_id,
                 launch_session_strategy,
+                reservation_id,
             }) => {
+                assert_eq!(reservation_id.as_deref(), Some("reservation-42"));
                 assert_eq!(actual_project_root, project_root);
                 assert_eq!(issue_number, 42);
                 assert_eq!(linked_issue_kind, gwt::LinkedIssueKind::Spec);
@@ -4058,6 +4066,7 @@ mod tests {
             ),
             Some(UserEvent::IssueMonitorLaunchRequest {
                 launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+                reservation_id: None,
                 ..
             })
         ));
@@ -12357,13 +12366,17 @@ fn main() -> std::io::Result<()> {
                 linked_issue_kind,
                 delivery_id,
                 launch_session_strategy,
+                reservation_id,
             }) => {
-                let events = app.auto_launch_issue_monitor_delivery_events_for_project(
-                    &project_root,
-                    issue_number,
-                    linked_issue_kind,
-                    delivery_id,
-                    launch_session_strategy,
+                let events = app.issue_monitor_launch_request_events(
+                    app_runtime::DeferredIssueMonitorLaunch {
+                        project_root,
+                        issue_number,
+                        linked_issue_kind,
+                        delivery_id,
+                        launch_session_strategy,
+                        reservation_id,
+                    },
                 );
                 clients.dispatch(events);
             }

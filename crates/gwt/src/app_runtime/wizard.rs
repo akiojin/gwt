@@ -566,6 +566,7 @@ struct SilentIssueMonitorLaunchRequest {
     review_model: Option<String>,
     delivery_id: Option<String>,
     launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy,
+    reservation_id: Option<String>,
 }
 
 type IssueMonitorResumeHandoff = Result<Option<gwt::AutonomousHandoffResumption>, String>;
@@ -793,7 +794,8 @@ fn monitor_answer_profile_changed(
         .is_some_and(|(head, pool)| prefs.launch_profile != *head || prefs.launch_profiles != *pool)
 }
 
-pub(crate) type IssueMonitorLaunchPreparationKey = (String, u64, u64, Option<String>, bool);
+pub(crate) type IssueMonitorLaunchPreparationKey =
+    (String, u64, u64, Option<String>, bool, Option<String>);
 
 #[derive(Debug, Clone)]
 pub(crate) struct IssueMonitorLaunchFactsPrefetched {
@@ -826,6 +828,8 @@ fn issue_monitor_launch_preparation_key(
         request.issue_number,
         request.delivery_id.clone(),
         request.launch_session_strategy == gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
+        // Each additional launch of an Issue is its own request (Issue #8950).
+        request.reservation_id.clone(),
     )
 }
 
@@ -4009,11 +4013,14 @@ impl AppRuntime {
         linked_issue_kind: gwt::LinkedIssueKind,
     ) -> Vec<OutboundEvent> {
         self.apply_issue_monitor_launch_delivery(
-            project_root,
-            issue_number,
-            linked_issue_kind,
-            None,
-            gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+            super::DeferredIssueMonitorLaunch {
+                project_root: project_root.to_path_buf(),
+                issue_number,
+                linked_issue_kind,
+                delivery_id: None,
+                launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+                reservation_id: None,
+            },
             None,
         )
     }
@@ -4032,15 +4039,19 @@ impl AppRuntime {
         }
         let project_root = context.project_root.clone();
         self.apply_issue_monitor_launch_delivery(
-            &project_root,
-            issue_number,
-            linked_issue_kind,
-            delivery_id,
-            launch_session_strategy,
+            super::DeferredIssueMonitorLaunch {
+                project_root,
+                issue_number,
+                linked_issue_kind,
+                delivery_id,
+                launch_session_strategy,
+                reservation_id: None,
+            },
             None,
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn auto_launch_issue_monitor_delivery_events_for_project(
         &mut self,
         project_root: &Path,
@@ -4049,7 +4060,22 @@ impl AppRuntime {
         delivery_id: Option<String>,
         launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy,
     ) -> Vec<OutboundEvent> {
-        let context = self.project_context_for_root(project_root);
+        self.issue_monitor_launch_request_events(super::DeferredIssueMonitorLaunch {
+            project_root: project_root.to_path_buf(),
+            issue_number,
+            linked_issue_kind,
+            delivery_id,
+            launch_session_strategy,
+            reservation_id: None,
+        })
+    }
+
+    pub(crate) fn issue_monitor_launch_request_events(
+        &mut self,
+        request: super::DeferredIssueMonitorLaunch,
+    ) -> Vec<OutboundEvent> {
+        let (issue_number, delivery_id) = (request.issue_number, &request.delivery_id);
+        let context = self.project_context_for_root(&request.project_root);
         if let Err(reason) = context
             .as_ref()
             .ok_or_else(|| "Project context is unavailable".to_string())
@@ -4073,30 +4099,25 @@ impl AppRuntime {
             tracing::warn!(issue_number, %reason, "Monitor materialization withheld by Project execution policy");
             // Issue #7665: keep the delivery; a registered view resumes it.
             if let Some(state) = context.and_then(|context| self.project_state_mut(&context)) {
-                let withheld = super::DeferredIssueMonitorLaunch {
-                    project_root: project_root.to_path_buf(),
-                    issue_number,
-                    linked_issue_kind,
-                    delivery_id,
-                    launch_session_strategy,
-                };
+                let withheld = request;
                 let launches = &mut state.project_views.withheld_monitor_launches;
                 launches.retain(|launch| {
-                    (launch.issue_number, launch.linked_issue_kind)
-                        != (withheld.issue_number, withheld.linked_issue_kind)
+                    (
+                        launch.issue_number,
+                        launch.linked_issue_kind,
+                        &launch.reservation_id,
+                    ) != (
+                        withheld.issue_number,
+                        withheld.linked_issue_kind,
+                        &withheld.reservation_id,
+                    )
                 });
                 launches.push(withheld);
             }
             return Vec::new();
         }
         self.auto_launch_issue_monitor_delivery_events_for_project_with_reusable(
-            project_root,
-            issue_number,
-            linked_issue_kind,
-            delivery_id,
-            launch_session_strategy,
-            None,
-            false,
+            request, None, false,
         )
     }
 
@@ -4374,11 +4395,7 @@ impl AppRuntime {
                 let request = pending.request;
                 events.extend(
                     self.auto_launch_issue_monitor_delivery_events_for_project_with_reusable(
-                        &request.project_root,
-                        request.issue_number,
-                        request.linked_issue_kind,
-                        request.delivery_id,
-                        request.launch_session_strategy,
+                        request,
                         pending.reusable,
                         true,
                     ),
@@ -4450,29 +4467,21 @@ impl AppRuntime {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn auto_launch_issue_monitor_delivery_events_for_project_with_reusable(
         &mut self,
-        project_root: &Path,
-        issue_number: u64,
-        linked_issue_kind: gwt::LinkedIssueKind,
-        delivery_id: Option<String>,
-        launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy,
+        request: super::DeferredIssueMonitorLaunch,
         reusable: Option<IssueMonitorLaunchPreparation>,
         queue_head: bool,
     ) -> Vec<OutboundEvent> {
+        let project_root = request.project_root.clone();
+        let project_root = project_root.as_path();
+        let issue_number = request.issue_number;
+        let linked_issue_kind = request.linked_issue_kind;
         let Some(context) = self.project_context_for_root(project_root) else {
             tracing::warn!(target: "gwt.launch.timing", issue_number,
-                delivery_id = delivery_id.as_deref().unwrap_or("none"),
+                delivery_id = request.delivery_id.as_deref().unwrap_or("none"),
                 reason = "project context unavailable", "Issues preparation deferred");
             return Vec::new();
-        };
-        let request = super::DeferredIssueMonitorLaunch {
-            project_root: project_root.to_path_buf(),
-            issue_number,
-            linked_issue_kind,
-            delivery_id,
-            launch_session_strategy,
         };
         if let Some(deferred) = self.deferred_issue_monitor_launches.as_mut() {
             tracing::warn!(target: "gwt.launch.timing", issue_number,
@@ -4614,7 +4623,7 @@ impl AppRuntime {
             .collect();
         let admission_input =
             self.capture_issue_monitor_spawn_admission(project_root, issue_number, &branch);
-        let failure_delivery_id = request.delivery_id.clone();
+        let failed_request = request.clone();
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             let _phase_span = tracing::info_span!(target: "gwt.launch.timing", "issue_monitor_launch", issue_number = request.issue_number, delivery_id = request.delivery_id.as_deref().unwrap_or("none")).entered();
             let mut phase_started = std::time::Instant::now();
@@ -4742,11 +4751,7 @@ impl AppRuntime {
         }) {
             self.issue_monitor_launch_preparations.remove(&key);
             return self.apply_issue_monitor_launch_delivery(
-                project_root,
-                issue_number,
-                linked_issue_kind,
-                failure_delivery_id,
-                launch_session_strategy,
+                failed_request,
                 Some(PreparedIssueMonitorDelivery { result: Err(error), claim: None, admission: None, existing_window: None, answered_handoff_pending: false, autonomous_mode: false }),
             );
         }
@@ -5053,6 +5058,7 @@ impl AppRuntime {
             &request.project_root,
             request.issue_number,
             request.launch_session_strategy,
+            request.reservation_id.as_deref(),
             &error,
         );
         if let Some(delivery_id) = request.delivery_id {
@@ -5357,23 +5363,10 @@ impl AppRuntime {
                 );
             }
             return self.auto_launch_issue_monitor_delivery_events_for_project_with_reusable(
-                &request.project_root,
-                request.issue_number,
-                request.linked_issue_kind,
-                request.delivery_id,
-                request.launch_session_strategy,
-                reusable,
-                true,
+                request, reusable, true,
             );
         }
-        let events = self.apply_issue_monitor_launch_delivery(
-            &request.project_root,
-            request.issue_number,
-            request.linked_issue_kind,
-            request.delivery_id,
-            request.launch_session_strategy,
-            Some(delivery),
-        );
+        let events = self.apply_issue_monitor_launch_delivery(request, Some(delivery));
         record_issue_monitor_gui_phase(
             "monitor_gui_apply",
             &mut phase_started,
@@ -5385,13 +5378,18 @@ impl AppRuntime {
 
     fn apply_issue_monitor_launch_delivery(
         &mut self,
-        project_root: &Path,
-        issue_number: u64,
-        linked_issue_kind: gwt::LinkedIssueKind,
-        delivery_id: Option<String>,
-        launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy,
+        request: super::DeferredIssueMonitorLaunch,
         prepared: Option<PreparedIssueMonitorDelivery>,
     ) -> Vec<OutboundEvent> {
+        let super::DeferredIssueMonitorLaunch {
+            project_root,
+            issue_number,
+            linked_issue_kind,
+            delivery_id,
+            launch_session_strategy,
+            ..
+        } = request.clone();
+        let project_root = project_root.as_path();
         let Some(context) = self
             .issue_monitor_tab_id_for_project_root(project_root)
             .and_then(|id| self.project_context(&id))
@@ -5407,13 +5405,7 @@ impl AppRuntime {
             tracing::warn!(target: "gwt.launch.timing", issue_number,
                 delivery_id = delivery_id.as_deref().unwrap_or("none"),
                 reason = "startup generation reaper pending", "Issues launch deferred before spawn");
-            deferred.push(super::DeferredIssueMonitorLaunch {
-                project_root: project_root.to_path_buf(),
-                issue_number,
-                linked_issue_kind,
-                delivery_id,
-                launch_session_strategy,
-            });
+            deferred.push(request.clone());
             return Vec::new();
         }
         // A launch may have begun while the delivery's worker was preparing.
@@ -5431,18 +5423,7 @@ impl AppRuntime {
             let reusable = prepared
                 .as_ref()
                 .and_then(|delivery| delivery.reusable_fresh_launch(launch_session_strategy));
-            self.queue_issue_monitor_launch(
-                context,
-                super::DeferredIssueMonitorLaunch {
-                    project_root: project_root.to_path_buf(),
-                    issue_number,
-                    linked_issue_kind,
-                    delivery_id,
-                    launch_session_strategy,
-                },
-                reusable,
-                true,
-            );
+            self.queue_issue_monitor_launch(context, request.clone(), reusable, true);
             return Vec::new();
         }
         let mut recovery_events = Vec::new();
@@ -5465,13 +5446,7 @@ impl AppRuntime {
                     }) {
                         return self.observe_accepted_issue_monitor_materialization(
                             &context,
-                            &super::DeferredIssueMonitorLaunch {
-                                project_root: project_root.to_path_buf(),
-                                issue_number,
-                                linked_issue_kind,
-                                delivery_id: Some(delivery_id.to_string()),
-                                launch_session_strategy,
-                            },
+                            &request,
                             &window_id,
                             started_at,
                             accepted_owner.as_ref().expect("accepted owner"),
@@ -5532,13 +5507,7 @@ impl AppRuntime {
                     if prepared.is_some() {
                         return self.schedule_issue_monitor_launch_failure(
                             context.clone(),
-                            super::DeferredIssueMonitorLaunch {
-                                project_root: project_root.to_path_buf(),
-                                issue_number,
-                                linked_issue_kind,
-                                delivery_id: Some(delivery_id.to_string()),
-                                launch_session_strategy,
-                            },
+                            request.clone(),
                             message,
                             None,
                         );
@@ -5630,6 +5599,7 @@ impl AppRuntime {
                 review_model: None,
                 delivery_id: delivery_id.clone(),
                 launch_session_strategy,
+                reservation_id: request.reservation_id.clone(),
             },
             prepared,
         ) {
@@ -5683,25 +5653,13 @@ impl AppRuntime {
                     );
                     recovery_events.extend(
                         self.auto_launch_issue_monitor_delivery_events_for_project_with_reusable(
-                            project_root,
-                            issue_number,
-                            linked_issue_kind,
-                            delivery_id,
-                            launch_session_strategy,
-                            reusable,
-                            true,
+                            request, reusable, true,
                         ),
                     );
                 } else {
                     recovery_events.extend(self.schedule_issue_monitor_launch_failure(
                         context,
-                        super::DeferredIssueMonitorLaunch {
-                            project_root: project_root.to_path_buf(),
-                            issue_number,
-                            linked_issue_kind,
-                            delivery_id,
-                            launch_session_strategy,
-                        },
+                        request.clone(),
                         error,
                         failed_attempt,
                     ));
@@ -5742,6 +5700,7 @@ impl AppRuntime {
                         project_root,
                         issue_number,
                         launch_session_strategy,
+                        request.reservation_id.as_deref(),
                         &error,
                     );
                     recovery_events.extend(self.issue_monitor_launch_failed_delivery_events(
@@ -5966,6 +5925,7 @@ impl AppRuntime {
                 review_model,
                 delivery_id: None,
                 launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
+                reservation_id: None,
             },
             None,
         ) {
@@ -6033,6 +5993,7 @@ impl AppRuntime {
             review_model,
             delivery_id,
             launch_session_strategy,
+            reservation_id,
         } = request;
         let review_prompt = review_dispatch.as_deref().map(build_review_dispatch_prompt);
         let reviewed_sha = review_dispatch
@@ -6177,6 +6138,7 @@ impl AppRuntime {
                     linked_issue_kind,
                     delivery_id: delivery_id.clone(),
                     launch_session_strategy,
+                    reservation_id: reservation_id.clone(),
                 })
             })?;
         let non_head_selection_toast = issue_monitor_non_head_selection_toast(
@@ -6478,6 +6440,7 @@ impl AppRuntime {
                 let Some(reservation) = gwt::claim_alongside_launch(
                     &project_root,
                     issue_number,
+                    reservation_id.as_deref(),
                     selected_agent_member_id.as_deref(),
                 )?
                 else {
@@ -9283,6 +9246,7 @@ mod execution_environment_choice_tests {
                     linked_issue_kind: gwt::LinkedIssueKind::Issue,
                     delivery_id: None,
                     launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+                    reservation_id: None,
                 },
                 None,
                 auth_probe,
@@ -9336,6 +9300,7 @@ mod execution_environment_choice_tests {
                     linked_issue_kind: gwt::LinkedIssueKind::Issue,
                     delivery_id: None,
                     launch_session_strategy,
+                    reservation_id: None,
                 },
                 &Ok(project.temp.path().join("config.toml")),
                 &mut Default::default(),
@@ -9371,7 +9336,7 @@ mod execution_environment_choice_tests {
                 ]},
                 "launch_reservations": [{
                     "reservation_id": "r", "issue_number": 42, "agent_member_id": nominee,
-                    "alongside": true, "requested_at": "2026-12-23T00:00:00Z"
+                    "alongside": true, "requested_at": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339()
                 }]
             }));
             let choice = issue_monitor_owner_launch_profile_choice(
@@ -9384,6 +9349,7 @@ mod execution_environment_choice_tests {
                     delivery_id: None,
                     launch_session_strategy:
                         gwt::IssueMonitorLaunchSessionStrategy::ExplicitAlongside,
+                    reservation_id: None,
                 },
                 None,
                 signed_in,
@@ -9448,6 +9414,7 @@ mod execution_environment_choice_tests {
                     linked_issue_kind: gwt::LinkedIssueKind::Issue,
                     delivery_id: None,
                     launch_session_strategy,
+                    reservation_id: None,
                 },
                 &Ok(project.temp.path().join("config.toml")),
                 Default::default(),
@@ -9560,12 +9527,15 @@ fn record_waiting_alongside_failure(
     project_root: &Path,
     issue_number: u64,
     strategy: gwt::IssueMonitorLaunchSessionStrategy,
+    reservation_id: Option<&str>,
     error: &str,
 ) {
     if strategy != gwt::IssueMonitorLaunchSessionStrategy::ExplicitAlongside {
         return;
     }
-    if let Err(cause) = gwt::fail_waiting_alongside_launch(project_root, issue_number, error) {
+    if let Err(cause) =
+        gwt::fail_waiting_alongside_launch(project_root, issue_number, reservation_id, error)
+    {
         tracing::warn!(issue_number, %cause, "additional launch failure was not recorded");
     }
 }
@@ -9590,7 +9560,7 @@ fn issue_monitor_owner_launch_profile_choice(
         && request.delivery_id.is_none()
     {
         nominee = prefs
-            .next_alongside_nominee(issue_number)
+            .next_alongside_nominee(issue_number, request.reservation_id.as_deref())
             .flatten()
             .map(str::to_string);
         // Only filter this selection snapshot. Ordinary delivery may reuse

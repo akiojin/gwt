@@ -910,6 +910,46 @@ fn issue4803_monitor_launch_request_does_not_wait_for_provider_preparation() {
     assert!(runtime.issue_monitor_launch_preparations.is_empty());
 }
 
+/// Issue #8950: members named in succession each get their own launch, also
+/// while the first one is still being prepared or the Project view is missing.
+#[test]
+fn issue_8950_each_additional_launch_is_prepared_once_per_reservation() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, _queued) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let request = |reservation: &str| super::super::DeferredIssueMonitorLaunch {
+        project_root: repo.clone(),
+        issue_number: 42,
+        linked_issue_kind: LinkedIssueKind::Issue,
+        delivery_id: None,
+        launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy::ExplicitAlongside,
+        reservation_id: Some(reservation.into()),
+    };
+    for reservation in ["first", "second", "first", "second"] {
+        runtime.issue_monitor_launch_request_events(request(reservation));
+    }
+    assert_eq!(runtime.issue_monitor_launch_preparations.len(), 1);
+    assert_eq!(runtime.issue_monitor_launch_queue.len(), 1);
+
+    let context = runtime.project_context("tab-1").unwrap();
+    let views = &mut runtime.project_state_mut(&context).unwrap().project_views;
+    views.clear_fixture_views();
+    let _ = fs::remove_file(gwt::project_execution_policy::observation_path(
+        &context.project_root,
+    ));
+    for reservation in ["first", "second", "first"] {
+        runtime.issue_monitor_launch_request_events(request(reservation));
+    }
+    let views = &runtime.project_state_mut(&context).unwrap().project_views;
+    assert_eq!(views.withheld_monitor_launches.len(), 2);
+}
+
 #[test]
 fn issue4803_launch_cache_clone_preserves_independent_session_updates() {
     let temp = tempdir().expect("tempdir");
