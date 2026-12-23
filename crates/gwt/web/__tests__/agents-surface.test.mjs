@@ -62,7 +62,7 @@ test("Agent environment priority removes the last override and shows a deletion 
   const downgrade = panel.querySelector('[aria-label="Allow downgrade for Codex pool"]');
   assert.equal(downgrade.checked, false);
   downgrade.checked = true;
-  downgrade.dispatchEvent(new f.window.Event("change"));
+  downgrade.click();
   panel.querySelector('[aria-label="Remove Codex pool"]').click();
   assert.deepEqual(writes, [["m1", ["codex"], ["codex"]], ["m1", [], []]]);
   f.executionEnvironmentsModel.update(() => ({

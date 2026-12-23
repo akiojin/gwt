@@ -1,6 +1,10 @@
+import { useState } from "react";
+
 export function MemberEnvironments({ model, memberId, restoredMessage, onSave, pick, onPick }) {
   const { view, agentPriorityPending, agentPriorityError } = model.read();
+  const [draft, setDraft] = useState(null);
   const priority = view?.agent_priorities?.[memberId];
+  const downgrades = agentPriorityPending === memberId && draft ? draft : priority?.downgrade_environment_ids || [];
   const ids = priority?.environment_ids || [];
   const environments = view?.environments || [];
   const options = environments.filter(environment => !ids.includes(environment.id));
@@ -16,7 +20,10 @@ export function MemberEnvironments({ model, memberId, restoredMessage, onSave, p
     const current = state.view.agent_priorities?.[memberId];
     const next = [...(current?.environment_ids || [])];
     const allowed = new Set(current?.downgrade_environment_ids);
-    if (change(next, allowed)) onSave(memberId, next, next.filter(id => allowed.has(id)));
+    if (!change(next, allowed)) return;
+    const selected = next.filter(id => allowed.has(id));
+    onSave(memberId, next, selected);
+    setDraft(selected);
   }
 
   function move(id, offset) {
@@ -47,18 +54,13 @@ export function MemberEnvironments({ model, memberId, restoredMessage, onSave, p
               <span className="project-environments__name">{name}</span>
               <label className="settings-checkbox-label">
                 <input type="checkbox" className="settings-checkbox" aria-label={`Allow downgrade for ${name}`}
-                  disabled={disabled} ref={input => {
-                    if (!input) return;
-                    if (!agentPriorityPending) input.checked = !!priority.downgrade_environment_ids?.includes(id);
-                    const update = () => edit((next, allowed) => {
-                      if (!next.includes(id)) return false;
-                      if (input.checked) allowed.add(id);
-                      else allowed.delete(id);
-                      return true;
-                    });
-                    input.addEventListener("change", update);
-                    return () => input.removeEventListener("change", update);
-                  }} />Allow downgrade
+                  disabled={disabled} checked={downgrades.includes(id)}
+                  onChange={event => edit((next, allowed) => {
+                    if (!next.includes(id)) return false;
+                    if (event.target.checked) allowed.add(id);
+                    else allowed.delete(id);
+                    return true;
+                  })} />Allow downgrade
               </label>
               <div className="project-environments__actions">
                 {[["Move up", -1], ["Move down", 1], ["Remove", 0]].map(([label, offset]) => (
