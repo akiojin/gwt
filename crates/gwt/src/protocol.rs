@@ -3009,17 +3009,18 @@ pub enum BackendEvent {
         request_id: u64,
         projects: Vec<DecisionCountView>,
     },
+    /// PM status, request themes and decisions. The report ledger never expires
+    /// and no surface lists it, so it is not sent (SPEC #5016 AC-016).
     PmReports {
         id: String,
         session_id: Option<String>,
         request_id: u64,
         version: Option<PmReportsVersion>,
         snapshot: bool,
-        reports: Vec<gwt_core::pm_report::PmReport>,
         #[serde(skip_serializing_if = "Option::is_none")]
         current: Option<Box<crate::pm_current::PmCurrentSnapshot>>,
         error: Option<String>,
-        /// Current-card failure only; `reports` remain authoritative.
+        /// Current-card failure only; `decisions` remain authoritative.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         current_error: Option<String>,
         /// The gwtd decision queue (Issue #7742). `None` means it could not
@@ -5030,7 +5031,7 @@ mod tests {
     }
 
     #[test]
-    fn pm_reports_wire_sends_durable_reports_without_host_html_and_client_scoped_snapshot() {
+    fn pm_reports_wire_is_client_scoped_and_omits_the_report_ledger() {
         let request: FrontendEvent = serde_json::from_value(serde_json::json!({
             "kind": "load_pm_reports", "id": "pm"
         }))
@@ -5050,59 +5051,24 @@ mod tests {
             matches!(request, FrontendEvent::LoadPmReports { request_id: 7, version: Some(cursor), .. } if cursor == version)
         );
         let event = BackendEvent::PmReports {
-            id: "pm".into(), session_id: Some("session".into()), error: None, current_error: None,
+            id: "pm".into(),
+            session_id: Some("session".into()),
+            error: None,
+            current_error: None,
             decisions: None,
-            request_id: 7, version: Some(version.clone()), snapshot: false,
+            request_id: 7,
+            version: Some(version.clone()),
+            snapshot: false,
             current: None,
-            reports: vec![gwt_core::pm_report::PmReport {
-                structured: None,
-                id: "one".into(), kind: gwt_core::pm_report::PmReportKind::Progress, question: None,
-                body: "# Report\n\n**Ready** and `code`\n\n- Item\n\n```sh\ncargo test\n```\n<script>bad()</script>".into(),
-                created_at: gwt_core::timestamp::UtcTimestamp::now(),
-            }, serde_json::from_value::<gwt_core::pm_report::PmReport>(serde_json::json!({
-                "id": "qa", "kind": "qa", "question": "Can we ship?",
-                "body": "**Yes.** Checks passed.", "created_at": "2026-10-13T00:00:00Z"
-            })).unwrap(), serde_json::from_value::<gwt_core::pm_report::PmReport>(serde_json::json!({
-                "id": "structured", "kind": "progress", "body": "Ready",
-                "created_at": "2026-10-13T00:00:00Z",
-                "structured": {"summary": {"result": "Ready"}, "details": "**Details** <script>bad()</script>",
-                    "refs": ["https://example.com/issues/3431?a=1&b=2", "http://example.com/evidence",
-                        "Issue #3431", "<b>literal</b>", "[label](https://example.com/not-a-url-ref)", "javascript:alert(1)"]}
-            })).unwrap()],
         };
         let value = serde_json::to_value(&event).unwrap();
         assert_eq!(value["request_id"], 7);
         assert_eq!(value["version"], serde_json::to_value(version).unwrap());
         assert_eq!(value["snapshot"], false);
-        // SPEC #5016 AC-019: the host sends the durable report, never
-        // render-only HTML assembled for a view.
-        for (index, report) in value["reports"].as_array().unwrap().iter().enumerate() {
-            let keys = report
-                .as_object()
-                .unwrap()
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>();
-            assert!(
-                keys.iter().all(|key| !key.ends_with("_html")),
-                "report {index} carries host-rendered HTML: {keys:?}"
-            );
-        }
-        assert_eq!(
-            value["reports"][0]["body"],
-            "# Report\n\n**Ready** and `code`\n\n- Item\n\n```sh\ncargo test\n```\n<script>bad()</script>"
-        );
-        assert_eq!(value["reports"][0]["kind"], "progress");
-        assert_eq!(value["reports"][1]["kind"], "qa");
-        assert_eq!(value["reports"][1]["question"], "Can we ship?");
-        assert_eq!(value["reports"][1]["body"], "**Yes.** Checks passed.");
-        assert_eq!(
-            value["reports"][2]["structured"]["details"],
-            "**Details** <script>bad()</script>"
-        );
-        assert_eq!(
-            value["reports"][2]["structured"]["refs"][0],
-            "https://example.com/issues/3431?a=1&b=2"
+        // SPEC #5016 AC-016: the ledger never expires and no surface lists it.
+        assert!(
+            value.get("reports").is_none(),
+            "the report ledger is not sent"
         );
         assert_eq!(
             event.delivery_policy().delivery,
@@ -5149,7 +5115,6 @@ mod tests {
             request_id: 1,
             version: None,
             snapshot: true,
-            reports: Vec::new(),
             current: None,
             error: None,
             current_error: None,

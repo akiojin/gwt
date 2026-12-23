@@ -728,7 +728,7 @@ test("#3431 a late correction receipt preserves another theme's draft", async ({
       const tasks = ["First", "Second"].map(key => ({ key, title: key, status: "pending" }));
       win.__homeEvent({ kind: "pm_reports", id: "pm", session_id: "session",
         request_id: win.__homeSent.find((m: any) => m.kind === "load_pm_reports").request_id,
-        version: { epoch: "tasks", revision: 1 }, snapshot: true, reports: [],
+        version: { epoch: "tasks", revision: 1 }, snapshot: true,
         current: { request_tasks: { state: "ready", revision: 1, total: tasks.length, tasks } } });
     });
     const title = page.getByRole("textbox", { name: "Theme title" });
@@ -784,7 +784,7 @@ test("#3431 duplicate receipts keep the first Themes refresh valid", async ({ pa
         const request = win.__homeSent.filter((m: any) => m.kind === "load_pm_reports")[revision - 1];
         const tasks = revision === 1 ? [{ key: "one", title: "Prepare report", status: "pending" }] : [];
         win.__homeEvent({ kind: "pm_reports", id: "pm", session_id: "session", request_id: request.request_id,
-          version: { epoch: "tasks", revision }, snapshot: true, reports: [],
+          version: { epoch: "tasks", revision }, snapshot: true,
           current: { request_tasks: { state: "ready", revision, total: tasks.length, tasks } } });
       }, revision);
     };
@@ -837,7 +837,7 @@ test("#8715 Home Tasks dates a retained zero and clears the warning on recovery"
     await page.evaluate(({ revision, taskRevision }) => {
       const request = (window as any).__homeSent.at(-1);
       (window as any).__homeEvent({ kind: "pm_reports", id: "pm", session_id: "session", request_id: request.request_id,
-        version: { epoch: "tasks", revision }, snapshot: true, reports: [],
+        version: { epoch: "tasks", revision }, snapshot: true,
         current: { request_tasks: taskRevision === null ? { state: "error", message: "Offline" } : { state: "ready", revision: taskRevision, total: 0, tasks: [] } } });
     }, { revision, taskRevision });
   };
