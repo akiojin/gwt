@@ -182,6 +182,7 @@ fn repeated_cached_owner_launch_failure_logs_one_error_and_preserves_notificatio
         linked_issue_kind: LinkedIssueKind::Issue,
         delivery_id: Some("failed-owner-delivery".into()),
         launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+        reservation_id: None,
     };
     let captured = Arc::new(Mutex::new(Vec::new()));
     let dispatch =
@@ -264,6 +265,7 @@ fn issue_6996_cached_finalizer_timeout_does_not_repeat_error_notifications() {
         linked_issue_kind: LinkedIssueKind::Issue,
         delivery_id: Some("finalizer-timeout-delivery".into()),
         launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+        reservation_id: None,
     };
     let message = "workspace finalizer fresh-launch-6996 timed out after 120000ms while publishing launch Work; live external commit did not finish before operation deadline";
     assert_eq!(
@@ -6818,6 +6820,7 @@ fn issue_7087_open_project_reconnects_after_daemon_restart_and_materializes_deli
         linked_issue_kind,
         delivery_id,
         launch_session_strategy,
+        ..
     } = launch
     else {
         unreachable!("matched actual subscriber delivery")

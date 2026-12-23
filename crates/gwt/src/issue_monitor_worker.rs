@@ -2122,6 +2122,7 @@ pub fn issue_monitor_daemon_payloads(
                     "linked_issue_kind": request.linked_issue_kind,
                     "delivery_id": delivery_id,
                     "launch_session_strategy": request.launch_session_strategy,
+                    "reservation_id": request.reservation_id,
                 }),
             });
             if request.delivery_id.is_none() {
