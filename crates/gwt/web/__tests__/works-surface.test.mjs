@@ -827,6 +827,7 @@ async function nativeLifetimeFixture(outputBatcher = null) {
     agentAttentionToaster: { forgetWindow: noop }, alertsToasts: { dismiss: noop }, settingsNavigationModel: createUiStateStore({}),
     terminalOutputBatcher: outputBatcher || { clear: id => events.push(`clear:${id}`) }, disposeProfileWindow: noop, disposeIndexSearchWindow: noop,
     clearKnowledgeBridgeState: noop, workspaceOverviewSurface: { deleteState: noop }, clearBranchCleanupForWindow: noop,
+    agentKanbanSurface: { dispose: noop },
     pmSettingsPanel: { unmount: noop }, disposeSettingsBody: noop, ensureWindow: noop, recomputeOperatorTelemetry: noop,
     cleanupTextPreviews: noop, resumeKnowledgeEventRefresh: noop, attachTerminalContainerBindings: (_id, _root, _terminal, options) => { events.push(options.readOnly ? "readonly" : "interactive"); return noop; },
     scheduleInitialFitHandshake: noop, requestAnimationFrame: callback => frames.push(callback), scheduleTerminalFit: noop,
