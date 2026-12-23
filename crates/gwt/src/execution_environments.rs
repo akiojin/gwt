@@ -1647,6 +1647,7 @@ mod tests {
                 serde_json::from_value(serde_json::json!({
                     "schema_version": 1, "revision": 1, "members": [
                         member("own", serde_json::json!({"speed": "normal"})),
+                        member("fast", serde_json::json!({"speed": "fast"})),
                         member("skips", serde_json::json!({})),
                         member("unset", serde_json::json!({})),
                     ],
@@ -1674,7 +1675,7 @@ mod tests {
         assert_eq!(started("unset"), (true, true), "earlier launches are kept");
 
         // What the launch really carries, not the profile on the way to it.
-        let skips = |member: &str, issue: Option<u64>, tier_row: Option<bool>| {
+        let launch = |member: &str, issue: Option<u64>, tier_row: Option<bool>| {
             let row = serde_json::from_value(serde_json::json!({
                 "agent_id": "claude", "agent_member_id": member,
                 "skip_permissions": tier_row.unwrap_or_default(),
@@ -1721,6 +1722,9 @@ mod tests {
             let config = wizard.build_launch_config().unwrap();
             assert_eq!(config.linked_issue_number, issue);
             config
+        };
+        let skips = |member: &str, issue: Option<u64>, tier_row: Option<bool>| {
+            launch(member, issue, tier_row)
                 .args
                 .contains(&"--dangerously-skip-permissions".to_string())
         };
@@ -1736,6 +1740,31 @@ mod tests {
                     skips(member, Some(4777), tier_row),
                     "{member}: {tier_row:?}"
                 );
+            }
+        }
+
+        // Speed holds with and without a linked Issue. What the environment
+        // saved earlier reaches only the agent that chose no speed.
+        let is_fast = |member: &str, issue: Option<u64>| {
+            let config = launch(member, issue, None);
+            assert_eq!(
+                config.fast_mode,
+                config.args.iter().any(|arg| arg == "--settings"),
+                "the launch arguments carry it: {:?}",
+                config.args
+            );
+            config.fast_mode
+        };
+        for environment_is_fast in [true, false] {
+            mutate(|store| {
+                store.environments[0].runtime.fast_mode = environment_is_fast;
+                Ok(())
+            })
+            .unwrap();
+            for issue in [None, Some(4777)] {
+                assert!(is_fast("fast", issue), "fast: {issue:?}");
+                assert!(!is_fast("own", issue), "normal: {issue:?}");
+                assert_eq!(is_fast("unset", issue), environment_is_fast);
             }
         }
     }
