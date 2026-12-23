@@ -365,7 +365,7 @@ export function applyRuntimeHealth(doc, snapshot = {}, options = {}) {
   const accessibleLabel = `Runtime performance ${value.textContent}. ${RUNTIME_HEALTH_CPU_UNITS}`;
   cell.setAttribute("aria-label", accessibleLabel);
   value.setAttribute("aria-label", accessibleLabel);
-  cell.setAttribute("title", runtimeHealthTitle(snapshot, queue));
+  cell.setAttribute("title", runtimeHealthTitle(value.textContent, snapshot, queue));
   cell.dataset.runtimeHealthSort = runtimeHealthSortMode(cell.dataset.runtimeHealthSort);
   wireRuntimeHealthDetail(doc, cell);
   renderRuntimeHealthDetail(doc, snapshot, queue, options);
@@ -411,8 +411,9 @@ function signedDelta(value) {
   return delta > 0 ? `+${delta}` : String(delta);
 }
 
-function runtimeHealthTitle(snapshot, queue) {
+function runtimeHealthTitle(reading, snapshot, queue) {
   return [
+    reading,
     RUNTIME_HEALTH_CPU_UNITS,
     `State: ${runtimeHealthStateLabel(snapshot.state)}`,
     `Processes: ${Number(snapshot.process_count) || 0}`,
