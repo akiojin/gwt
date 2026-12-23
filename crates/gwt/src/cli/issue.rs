@@ -291,6 +291,10 @@ pub(super) fn run_with_data<E: CliEnv>(
             project_root,
             action,
         } => run_monitor_schedule(env, project_root.as_deref(), action, out)?,
+        IssueCommand::MonitorAssignment {
+            project_root,
+            action,
+        } => run_monitor_assignment(env, project_root.as_deref(), action, out)?,
         IssueCommand::MonitorSwitch {
             project_root,
             action,
@@ -1842,6 +1846,31 @@ fn run_monitor_schedule<E: CliEnv>(
     )
     .map_err(|error| io_as_api_error(io::Error::other(error)))?;
     out.push_str(&serde_json::to_string(&schedule).map_err(super::serde_as_api_error)?);
+    out.push('\n');
+    Ok(0)
+}
+
+fn run_monitor_assignment<E: CliEnv>(
+    env: &E,
+    project_root: Option<&Path>,
+    action: crate::assignment_scope::AssignmentScopeAction,
+    out: &mut String,
+) -> Result<i32, SpecOpsError> {
+    let root = issue_monitor_project_root(env, project_root)?;
+    if action != crate::assignment_scope::AssignmentScopeAction::Read
+        && !super::pm::caller_is_registered_pm(&root)
+    {
+        return Err(SpecOpsError::Validation(
+            "Assignment scopes are written by the registered project PM".into(),
+        ));
+    }
+    let snapshot = crate::assignment_scope::mutate_assignment_scope(
+        &root,
+        &gwt_core::paths::gwt_sessions_dir(),
+        action,
+    )
+    .map_err(|error| io_as_api_error(io::Error::other(error)))?;
+    out.push_str(&serde_json::to_string(&snapshot).map_err(super::serde_as_api_error)?);
     out.push('\n');
     Ok(0)
 }
@@ -8964,6 +8993,8 @@ pub(crate) fn body_closes_issue(body: &str, issue_number: u64) -> bool {
     false
 }
 
+#[cfg(test)]
+mod assignment_scope_tests;
 #[cfg(test)]
 mod launch_reservation_tests;
 

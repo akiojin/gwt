@@ -1276,6 +1276,25 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 issue_numbers: required_u64_vec(params, "issue_numbers")?,
             })
         }
+        "issue.monitor.assignment.read" => CliCommand::Issue(IssueCommand::MonitorAssignment {
+            project_root: optional_path(params, "project_root")?,
+            action: crate::assignment_scope::AssignmentScopeAction::Read,
+        }),
+        "issue.monitor.assignment.set_scope" => {
+            // Both lists replace the saved ones, so leaving one out must not
+            // silently clear it.
+            let list =
+                |key: &'static str| lookup(params, key).ok_or(CliParseError::MissingFlag(key));
+            let scope = serde_json::json!({"areas": list("areas")?, "shared": list("shared")?});
+            CliCommand::Issue(IssueCommand::MonitorAssignment {
+                project_root: optional_path(params, "project_root")?,
+                action: crate::assignment_scope::AssignmentScopeAction::Set {
+                    reservation_id: required_string(params, "reservation_id")?,
+                    scope: serde_json::from_value(scope)
+                        .map_err(|error| CliParseError::InvalidJson(format!("scope: {error}")))?,
+                },
+            })
+        }
         "issue.monitor.switch.read" => CliCommand::Issue(IssueCommand::MonitorSwitch {
             project_root: optional_path(params, "project_root")?,
             action: crate::issue_monitor::AgentSwitchAction::Read { request_id: None },
@@ -7805,6 +7824,15 @@ mod tests {
 
     #[test]
     fn issue_monitor_switch_operations_require_typed_self_acknowledgements() {
+        // Issue #8951: both lists replace the saved ones, so neither is optional.
+        let scope = json!({"reservation_id":"r","areas":["GUI"],"shared":[{"kind":"generated","path":"dist/app.js"}]});
+        let _ = ok("issue.monitor.assignment.set_scope", scope.clone());
+        for key in ["reservation_id", "areas", "shared"] {
+            let mut incomplete = scope.clone();
+            incomplete.as_object_mut().unwrap().remove(key);
+            let _ = err("issue.monitor.assignment.set_scope", incomplete);
+        }
+
         let read = ok("issue.monitor.switch.read", json!({}));
         assert!(format!("{read:?}").contains("MonitorSwitch"));
         let request = json!({"operation_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "member_id":"member", "expected_roster_revision":3, "target_issue_number":42});
