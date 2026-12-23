@@ -6652,7 +6652,8 @@ fn decode_issue_monitor_control(payload: serde_json::Value) -> Option<IssueMonit
 #[cfg(test)]
 #[test]
 fn explicit_launch_now_adds_one_session_without_rebinding_the_running_issue() {
-    let now = "2026-12-12T00:00:00Z";
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+    let now = now.as_str();
     let mut monitor = crate::IssueMonitorState::with_prefs(
         Default::default(),
         crate::IssueMonitorPrefs {

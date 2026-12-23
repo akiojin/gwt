@@ -75,6 +75,9 @@ the reservation that is `processing`, `running` or `restorable`. With its
 `reservation_id` it also answers `ended` or `failed`, with the reason. If the
 response was lost, send the same instruction again.
 
+An added agent that nothing starts within 10 minutes ends as `failed`, and a
+named member is free again. A queued Issue waits with its queue entry instead.
+
 On an Issue that is already running, the first instruction adds a second agent.
 To add another one, pass a new `reservation_id`, or name the member with
 `agent_member_id`. A named instruction starts that member or nobody; when the

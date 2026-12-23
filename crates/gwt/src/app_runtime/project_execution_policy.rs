@@ -196,13 +196,7 @@ impl AppRuntime {
         );
         for launch in withheld {
             // The normal entry re-checks admission and the delivery's currency.
-            events.extend(self.auto_launch_issue_monitor_delivery_events_for_project(
-                &launch.project_root,
-                launch.issue_number,
-                launch.linked_issue_kind,
-                launch.delivery_id,
-                launch.launch_session_strategy,
-            ));
+            events.extend(self.issue_monitor_launch_request_events(launch));
         }
         // Issue #5379: while the worker evaluates queued restores, the PM
         // ensure waits for the drain's tail so a restored PM Session is seen
