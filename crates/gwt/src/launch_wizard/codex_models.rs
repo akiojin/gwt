@@ -143,11 +143,12 @@ struct CacheModel {
     visibility: String,
     #[serde(default)]
     priority: Option<i64>,
+    // Raw, so an unreadable speed never discards the models themselves.
     #[serde(default)]
-    service_tiers: Option<Vec<CacheServiceTier>>,
+    service_tiers: Option<serde_json::Value>,
     /// The field Codex wrote before `service_tiers`.
     #[serde(default)]
-    additional_speed_tiers: Option<Vec<String>>,
+    additional_speed_tiers: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -188,9 +189,13 @@ pub fn parse_models_cache(body: &str) -> Option<Vec<CodexModelRow>> {
                 .filter(|level| efforts.contains(level))
                 .or_else(|| efforts.first().cloned())
                 .unwrap_or_default();
-            let ultrafast = match (&model.service_tiers, &model.additional_speed_tiers) {
-                (Some(tiers), _) => Some(tiers.iter().any(|tier| tier.id == "ultrafast")),
-                (None, Some(tiers)) => Some(tiers.iter().any(|tier| tier == "ultrafast")),
+            let ultrafast = match (model.service_tiers, model.additional_speed_tiers) {
+                (Some(tiers), _) => serde_json::from_value::<Vec<CacheServiceTier>>(tiers)
+                    .ok()
+                    .map(|tiers| tiers.iter().any(|tier| tier.id == "ultrafast")),
+                (None, Some(tiers)) => serde_json::from_value::<Vec<String>>(tiers)
+                    .ok()
+                    .map(|tiers| tiers.iter().any(|tier| tier == "ultrafast")),
                 (None, None) => None,
             };
             CodexModelRow {
@@ -252,20 +257,15 @@ pub fn current_rows() -> Arc<Vec<CodexModelRow>> {
 }
 
 /// Why Ultrafast cannot be offered for `model`, or `None` when Codex reports
-/// it for the signed-in account (Issue #4777 AC-045). An empty `model` means
-/// the first listed row, which an unset launch uses.
+/// it for the signed-in account (Issue #4777 AC-045). An empty `model` is
+/// unknown: Codex itself picks the model of a launch that names none.
 pub fn ultrafast_unavailable_reason(model: &str) -> Option<String> {
     let rows = current_rows();
-    let row = if model.is_empty() {
-        rows.first()
-    } else {
-        rows.iter().find(|row| row.slug == model)
-    };
+    let row = rows.iter().find(|row| row.slug == model);
     match row.and_then(|row| row.ultrafast) {
         Some(true) => None,
         Some(false) => Some(format!(
-            "Codex does not offer Ultrafast for {} on this account.",
-            row.map_or(model, |row| row.slug.as_str())
+            "Codex does not offer Ultrafast for {model} on this account."
         )),
         None => Some(
             "Ultrafast availability is unknown because Codex has not reported it for this model."

@@ -1113,7 +1113,16 @@ mod tests {
                  "service_tiers":[{"id":"priority"}]},
                 {"slug":"unreported","visibility":"list","priority":3},
                 {"slug":"older-cache","visibility":"list","priority":4,
-                 "additional_speed_tiers":["fast","ultrafast"]}
+                 "additional_speed_tiers":["fast","ultrafast"]},
+                {"slug":"unreadable","visibility":"list","priority":5,
+                 "service_tiers":"ultrafast"},
+                {"slug":"tiers-win","visibility":"list","priority":6,
+                 "service_tiers":[{"id":"ultrafast"}],"additional_speed_tiers":7},
+                {"slug":"odd-entry","visibility":"list","priority":7,
+                 "service_tiers":[{"id":7}]},
+                {"slug":"odd-older","visibility":"list","priority":8,
+                 "additional_speed_tiers":["ultrafast",7]},
+                {"slug":"no-tiers","visibility":"list","priority":9,"service_tiers":[]}
             ]}"#,
         )
         .unwrap();
@@ -1123,6 +1132,12 @@ mod tests {
             ("unreported", Some("unknown")),
             ("older-cache", None),
             ("unlisted", Some("unknown")),
+            // Unreadable speeds hide only the choice, never the live catalog.
+            ("unreadable", Some("unknown")),
+            ("tiers-win", None),
+            ("odd-entry", Some("unknown")),
+            ("odd-older", Some("unknown")),
+            ("no-tiers", Some("does not offer")),
         ];
         let choices = serde_json::to_value(state.issue_monitor_agent_choices(&[])).unwrap();
         let codex = choices
@@ -1131,6 +1146,7 @@ mod tests {
             .iter()
             .find(|row| row["id"] == "codex")
             .unwrap();
+        assert_eq!(codex["models"].as_array().unwrap().len(), 9);
         for (model, reason) in expected {
             state.model = model.into();
             let mut reported = vec![wizard_reason(&state)];
@@ -1154,9 +1170,9 @@ mod tests {
                 }
             }
         }
-        // An unset model launches with the first listed row.
+        // Codex picks the model of a launch that names none.
         state.model.clear();
-        assert!(wizard_reason(&state).is_null());
+        assert!(wizard_reason(&state).as_str().unwrap().contains("unknown"));
     }
 
     fn grok_manual_state() -> LaunchWizardState {

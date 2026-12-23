@@ -2070,7 +2070,7 @@ export function createLaunchWizardSurface({
               ];
               // Keep a saved speed visible; the reason below says it is unavailable.
               if (!unavailable || launchWizard.codex_speed === "ultrafast") {
-                speeds.push({ value: "ultrafast", label: "Ultrafast" });
+                speeds.push({ value: "ultrafast", label: "Ultrafast", disabled: Boolean(unavailable) });
               }
               const speed = appendChoiceOrSelectField(
                 grid,

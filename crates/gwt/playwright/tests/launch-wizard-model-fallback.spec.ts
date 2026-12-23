@@ -130,6 +130,11 @@ test.describe("Launch Wizard — retired model fallback notice", () => {
     await injectWizard(page, { ...wizard, codex_speed: "ultrafast", codex_ultrafast_unavailable_reason: reason });
     await expect(speed.getByRole("radio")).toHaveText(["Off", "Fast", "Ultrafast"]);
     await expect(speed.locator('[data-value="ultrafast"]')).toHaveAttribute("aria-checked", "true");
+    await expect(speed.locator('[data-value="ultrafast"]')).toHaveAttribute("aria-disabled", "true");
+    await speed.locator('[data-value="ultrafast"]').click({ force: true });
+    expect(await page.evaluate(() => sentWizardActions())).toEqual([]);
+    // A focused control holds back re-rendering.
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
 
     await injectWizard(page, { ...wizard, codex_ultrafast_unavailable_reason: null });
     await expect(modal.getByText(reason)).toHaveCount(0);
