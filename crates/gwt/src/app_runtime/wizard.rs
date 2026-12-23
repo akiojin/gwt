@@ -1807,6 +1807,7 @@ impl AppRuntime {
                 slot.reasoning = saved.reasoning;
                 slot.version = saved.version;
                 slot.fast_mode = saved.fast_mode;
+                slot.codex_speed = saved.codex_speed;
                 slot.runtime_target = saved.runtime_target;
                 slot.skip_permissions = saved.skip_permissions;
                 true
@@ -1891,6 +1892,7 @@ impl AppRuntime {
                 added.reasoning = saved.reasoning;
                 added.version = saved.version;
                 added.fast_mode = saved.fast_mode;
+                added.codex_speed = saved.codex_speed;
                 added.runtime_target = saved.runtime_target;
                 added.skip_permissions = saved.skip_permissions;
                 added.agent_member_id = Some(member.agent_member_id);

@@ -8650,7 +8650,8 @@ mod tests {
         let mut a: serde_json::Value = serde_json::from_slice(&fs::read(&a_path).unwrap()).unwrap();
         a["launch_profiles"] = serde_json::json!([{
             "agent_id":"codex", "agent_member_id":"a4263a32-14e9-4bb0-ab78-ec3d4816e811",
-            "model":"saved-global-model", "reasoning":"high", "version":"saved-version", "fast_mode":true
+            "model":"saved-global-model", "reasoning":"high", "version":"saved-version", "fast_mode":true,
+            "codex_speed":"ultrafast"
         }]);
         fs::write(&a_path, serde_json::to_vec(&a).unwrap()).unwrap();
         let b_root = home.path().join("project-b");
@@ -8680,13 +8681,14 @@ mod tests {
         assert_eq!(selected[0].reasoning.as_deref(), Some("high"));
         assert_eq!(selected[0].version.as_deref(), Some("saved-version"));
         assert!(selected[0].fast_mode);
+        assert_eq!(selected[0].codex_speed, gwt_agent::CodexSpeed::Ultrafast);
         assert!(
             !selected[0].skip_permissions,
             "execution permissions remain this project's defaults"
         );
         let explicit = serde_json::from_value(serde_json::json!({
             "agent_id":"codex", "agent_member_id":id, "model":null, "reasoning":null,
-            "version":null, "fast_mode":false
+            "version":null, "fast_mode":false, "codex_speed":"off"
         }))
         .unwrap();
         let request =
@@ -8697,6 +8699,7 @@ mod tests {
         assert_eq!(cleared[0].reasoning, None);
         assert_eq!(cleared[0].version, None);
         assert!(!cleared[0].fast_mode);
+        assert_eq!(cleared[0].codex_speed, gwt_agent::CodexSpeed::Off);
     }
 
     #[test]
