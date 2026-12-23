@@ -531,6 +531,35 @@ impl TaskDraft {
 }
 
 impl Receipt {
+    fn includes_invalidated_ancestors(&self, child: &Task) -> bool {
+        // Check the original receipt, since an ancestor may have completed again.
+        // Removing each visited task also bounds traversal on corrupt cycles.
+        let mut changes: BTreeMap<_, _> = self
+            .tasks
+            .iter()
+            .map(|task| (task.draft.id.as_str(), task))
+            .collect();
+        if changes.len() != self.tasks.len() {
+            return false;
+        }
+        changes.remove(child.draft.id.as_str());
+        let mut current = child.parent_id.as_deref();
+        while let Some(id) = current {
+            let Some(ancestor) = changes.remove(id) else {
+                return false;
+            };
+            if ancestor.source_id != child.source_id
+                || !ancestor.review_required
+                || ancestor.completion.is_some()
+                || !matches!(ancestor.status, TaskStatus::Pending | TaskStatus::Cancelled)
+            {
+                return false;
+            }
+            current = ancestor.parent_id.as_deref();
+        }
+        changes.is_empty()
+    }
+
     fn matches_decomposition(&self) -> bool {
         let Some(root) = self.tasks.iter().find(|task| task.parent_id.is_none()) else {
             return false;
@@ -594,6 +623,7 @@ impl Snapshot {
                     };
                     if added.next().is_some()
                         || receipt.source_id.as_ref() != Some(&child.source_id)
+                        || !receipt.includes_invalidated_ancestors(child)
                         || !receipt.matches_action(Action::AddChild {
                             parent_id: parent_id.clone(),
                             child: child.draft.clone(),
@@ -1292,6 +1322,40 @@ mod tests {
                 apply(&db, "capture", 0, source()),
                 Err(TaskError::Unreadable(_))
             ));
+            assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn added_child_requires_all_invalidated_ancestors_after_restart() {
+        for parent in ["parent", "child"] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = store(&dir);
+            seed(&db);
+            apply(&db, "finish-child", 2, complete("child", 1, 1)).unwrap();
+            apply(&db, "finish-parent", 3, complete("parent", 1, 1)).unwrap();
+            let before = db.read().unwrap().unwrap();
+            let action = json!({"kind":"add_child","parent_id":parent,"child":draft("late")});
+            apply(&db, "add", 4, action.clone()).unwrap();
+
+            // Lose only the root invalidation, preserving any intermediate parent.
+            let mut snapshot = db.read().unwrap().unwrap();
+            snapshot
+                .tasks
+                .insert("parent".into(), before.tasks["parent"].clone());
+            snapshot.receipts[4]
+                .tasks
+                .retain(|task| task.draft.id != "parent");
+            let bytes = serde_json::to_vec(&snapshot).unwrap();
+            std::fs::write(&db.path, &bytes).unwrap();
+            let restarted = store(&dir);
+            let read = restarted.read();
+            let retry = apply(&restarted, "add", 4, action);
+            assert!(
+                matches!(read, Err(TaskError::Unreadable(_))),
+                "read={read:?}, retry={retry:?}"
+            );
+            assert!(matches!(retry, Err(TaskError::Unreadable(_))));
             assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
         }
     }
