@@ -107,7 +107,6 @@ test.describe("AC-11 real backend surface ownership", () => {
       await expect(main.locator(".workspace-window")).toHaveCount(1);
       const terminal = main.locator(`.workspace-window[data-id='${pm.id}']`);
       await expect(terminal).toBeVisible();
-      await terminal.getByRole("button", { name: "Execution log", exact: true }).click();
       await expect(terminal.locator(".xterm")).toBeVisible();
       await expect(main.locator(".work-row")).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Split view", exact: true })).toBeDisabled();

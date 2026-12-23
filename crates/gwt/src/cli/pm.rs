@@ -1689,6 +1689,45 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn direct_qa_reports_refuse_automatic_prompts_and_keep_human_questions() {
+        use serde_json::{json, Value};
+        let _lock = env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let repo = home.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let invoke = |operation: &str, params: Value| {
+            let command = crate::cli::json_envelope::parse_operation(operation, &params).unwrap();
+            crate::cli::run_collect(&mut crate::cli::env::TestEnv::new(repo.clone()), command)
+        };
+        for question in ["$gwt-pm", "$gwt-pm\n$gwt-pm"] {
+            let error = invoke(
+                "pm.report.post",
+                json!({"kind":"qa","question":question,"body":"No change"}),
+            )
+            .expect_err("an automatic prompt is not a human question");
+            assert!(
+                error.to_string().contains("Automatic PM prompts"),
+                "{error}"
+            );
+        }
+        let question = "[gwt] Scheduled supervision tick について説明して";
+        let (code, output) = invoke(
+            "pm.report.post",
+            json!({"kind":"qa","question":question,"body":"Human answer"}),
+        )
+        .unwrap();
+        assert_eq!(code, 0, "{output}");
+        let (_, output) = invoke("pm.report.list", json!({})).unwrap();
+        let listed: Value = serde_json::from_str(&output).unwrap();
+        let reports = listed["reports"].as_array().unwrap();
+        assert_eq!(reports.len(), 1, "{listed}");
+        assert_eq!(reports[0]["question"], question);
+        assert_eq!(reports[0]["body"], "Human answer");
+    }
+
+    #[test]
     fn pm_request_tasks_native_capture_preserves_exact_turns_across_resume() {
         use serde_json::{json, Value};
         let _lock = env_lock();
