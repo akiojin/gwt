@@ -485,6 +485,12 @@ impl TaskStore {
             if previous.request_digest != digest {
                 return Err(TaskError::OperationConflict);
             }
+            // Skipped imports have no stored source to check until the request is replayed.
+            if let Action::ImportHistory { source, .. } = &request.action {
+                if previous.source_id.as_ref() != Some(&source.id) {
+                    return Err(TaskError::Unreadable("history source mismatch".into()));
+                }
+            }
             // A retry supplies the original count even for legacy receipts.
             if let Action::Decompose { children, .. } = &request.action {
                 if previous.tasks.len() != children.len() + 1 {
@@ -1392,6 +1398,28 @@ mod tests {
             "id":"past","project_key":"project-a","original":"prior request",
             "status":"unknown","completion_evidence":[]},"root":draft("root")});
         assert_initial_completion_rejected(&store(&dir), 0, action, "root");
+    }
+
+    #[test]
+    fn skipped_history_retry_cannot_acknowledge_another_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        let history = json!({"kind":"import_history","source":{
+            "id":"old","project_key":"project-a","original":null,
+            "status":"completed","completion_evidence":["PR 42 merged"]},"root":draft("old")});
+        let skipped = apply(&db, "skip", 0, history.clone()).unwrap();
+        assert_eq!(apply(&db, "skip", 0, history.clone()).unwrap(), skipped);
+
+        let mut saved = db.read().unwrap().unwrap();
+        saved.receipts[0].source_id = Some("other".into());
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        assert!(matches!(
+            apply(&store(&dir), "skip", 0, history),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
     }
 
     #[test]

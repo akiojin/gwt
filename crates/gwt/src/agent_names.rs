@@ -1984,6 +1984,11 @@ fn reserve_project_member_inner(
         if let Some(reason) = inherited_member_id.and_then(|member| switch_exclusions.get(member)) {
             return Err(std::io::Error::other(reason.clone()));
         }
+        let alongside = delivery_id.is_some_and(|id| prefs.is_alongside_reservation(id));
+        let nominated: std::collections::BTreeSet<_> = prefs.agent_roster.as_ref().expect("initialized roster").members.iter()
+            .filter(|member| prefs.member_nominated_elsewhere(&member.agent_member_id, delivery_id))
+            .map(|member| member.agent_member_id.clone())
+            .collect();
         let roster = prefs.agent_roster.as_mut().expect("initialized roster");
         let existing = roster.members.iter().position(|member| {
             member.assignment.as_ref().is_some_and(|assignment| {
@@ -2063,9 +2068,10 @@ fn reserve_project_member_inner(
                 return Err(std::io::Error::other("Issue is scheduled on another host; read issue.monitor.schedule.read on its queue owner"));
             }
             delivery_id.and_then(|id| prefs.pending_launch_deliveries.iter().find(|entry| entry.delivery_id == id && Some(entry.issue_number) == issue_number).and_then(|entry| entry.agent_member_id.clone()))
-                .or_else(|| prefs.agent_issue_schedule.reservations.iter().find(|entry| Some(entry.issue_number) == issue_number && entry.host_id == host && prefs.terminal_queues.get(&host).is_some_and(|queue| queue.entries.iter().any(|queued| queued.number == entry.issue_number))).map(|entry| entry.agent_member_id.clone()))
+                // The queue's plan is for its own launch, not for an explicit additional one.
+                .or_else(|| if alongside { None } else { prefs.agent_issue_schedule.reservations.iter().find(|entry| Some(entry.issue_number) == issue_number && entry.host_id == host && prefs.terminal_queues.get(&host).is_some_and(|queue| queue.entries.iter().any(|queued| queued.number == entry.issue_number))).map(|entry| entry.agent_member_id.clone()) })
         } else { None }.or(selected_member_id);
-        let pinned_elsewhere = |member_id: &str| switch_exclusions.contains_key(member_id) || prefs.pending_launch_deliveries.iter().any(|entry| entry.agent_member_id.as_deref() == Some(member_id) && Some(entry.issue_number) != issue_number);
+        let pinned_elsewhere = |member_id: &str| switch_exclusions.contains_key(member_id) || nominated.contains(member_id) || prefs.pending_launch_deliveries.iter().any(|entry| entry.agent_member_id.as_deref() == Some(member_id) && Some(entry.issue_number) != issue_number);
         let index = if let Some(member_id) = inherited_member_id {
             roster.members.iter().position(|member| {
                 member.agent_member_id == member_id && member.assignment.is_none()
@@ -2173,9 +2179,19 @@ pub fn bind_project_member_session(
         )
         .map_err(|error| error.to_string());
     }
-    update_member_assignment(root, member_id, reservation_id, |assignment| {
-        assignment.session_id = Some(session_id.to_string())
-    })
+    // Startup restore opens a new Session for the same explicit launch.
+    let restored_from = gwt_agent::Session::load(
+        &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
+    )
+    .ok()
+    .and_then(|session| session.restore_source_session_id);
+    update_member_assignment(
+        root,
+        member_id,
+        reservation_id,
+        restored_from.as_deref(),
+        |assignment| assignment.session_id = Some(session_id.to_string()),
+    )
 }
 
 /// Migrate only a proven current Session, never a historical name-only row.
@@ -2323,6 +2339,7 @@ fn update_member_assignment(
     root: &Path,
     member_id: &str,
     reservation_id: &str,
+    restored_from: Option<&str>,
     update: impl FnOnce(&mut AgentMemberAssignment),
 ) -> Result<(), String> {
     let path = crate::issue_monitor_prefs_path_for_repo_path(root);
@@ -2347,10 +2364,12 @@ fn update_member_assignment(
             )));
         }
         update(assignment);
+        let assignment = assignment.clone();
         roster.revision = roster
             .revision
             .checked_add(1)
             .ok_or_else(|| std::io::Error::other("Agent roster revision exhausted"))?;
+        prefs.bind_launch_reservation(&member_id, &assignment, restored_from);
         Ok(())
     })
     .map_err(|error| error.to_string())?;
@@ -2428,6 +2447,7 @@ pub fn release_project_member(
                     .revision
                     .checked_add(1)
                     .ok_or_else(|| std::io::Error::other("Agent roster revision exhausted"))?;
+                prefs.fail_released_launch_reservation(&observed);
             }
         }
         Ok(())

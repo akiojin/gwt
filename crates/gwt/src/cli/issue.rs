@@ -416,14 +416,20 @@ pub(super) fn run_with_data<E: CliEnv>(
         IssueCommand::MonitorLaunchNow {
             project_root,
             number,
+            reservation_id,
+            agent_member_id,
             expected_priority_order,
             expected_queue_order,
-        } => run_monitor_launch_now(
+        } => run_monitor_launch_instruction(
             env,
             project_root.as_deref(),
             expected_priority_order.as_deref(),
             expected_queue_order.as_deref(),
-            number,
+            &crate::issue_monitor::LaunchInstruction {
+                issue_number: number,
+                reservation_id: reservation_id.as_deref(),
+                agent_member_id: agent_member_id.as_deref(),
+            },
             out,
         )?,
         IssueCommand::MonitorStop {
@@ -2667,12 +2673,55 @@ fn run_monitor_queue_auto_refill<E: CliEnv>(
     Ok(0)
 }
 
-/// SPEC-3431 FR-006: the PM's launch instruction. It does exactly two things —
-/// admit the issue at the head of this terminal's queue (prefs is the SOT
-/// the scan driver re-reads) and ask the platform authority for one immediate scan. The launch
-/// itself stays on the Monitor's claim/slot path, so this cannot produce a
-/// duplicate agent. Priority persistence and scan delivery are reported
-/// separately; no unacknowledged scheduler is presented as future delivery.
+fn launch_reservation_view(
+    reservation: &crate::issue_monitor::LaunchReservation,
+    status: crate::issue_monitor::LaunchReservationStatus,
+) -> serde_json::Value {
+    use crate::issue_monitor::LaunchReservationStatus as Status;
+    serde_json::json!({
+        "reservation_id": reservation.reservation_id,
+        "status": status,
+        "agent_member_id": reservation.agent_member_id,
+        "opened_member_id": reservation.opened_member_id,
+        "session_id": reservation.session_id,
+        "requested_at": reservation.requested_at,
+        "reason": match status {
+            Status::Failed => Some(reservation.failure.as_deref()
+                .unwrap_or("the launch host stopped before the Session opened")),
+            _ => None,
+        },
+    })
+}
+
+/// Answer an instruction that launches nobody (Issue #8950). `None` means the
+/// instruction still has a launch to request.
+fn launch_decision_answer(
+    number: u64,
+    decision: &crate::issue_monitor::LaunchDecision,
+) -> Option<(serde_json::Value, i32)> {
+    use crate::issue_monitor::{LaunchDecision, LaunchReservationStatus as Status};
+    let (mut answer, code) = match decision {
+        LaunchDecision::New { .. } | LaunchDecision::Existing(_, Status::Requested) => return None,
+        LaunchDecision::Existing(reservation, status) => (
+            serde_json::json!({
+                "status": "existing",
+                "reservation": launch_reservation_view(reservation, *status),
+                "detail": "this instruction was already handled; pass a new reservation_id to launch again",
+            }),
+            i32::from(*status == Status::Failed),
+        ),
+        LaunchDecision::Refused { reason, detail } => (
+            serde_json::json!({ "status": "refused", "reason": reason, "detail": detail }),
+            1,
+        ),
+    };
+    answer["number"] = number.into();
+    answer["priority_updated"] = false.into();
+    answer["scan_requested"] = false.into();
+    Some((answer, code))
+}
+
+#[cfg(test)]
 fn run_monitor_launch_now<E: CliEnv>(
     env: &E,
     project_root: Option<&std::path::Path>,
@@ -2681,8 +2730,84 @@ fn run_monitor_launch_now<E: CliEnv>(
     number: u64,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
+    run_monitor_launch_instruction(
+        env,
+        project_root,
+        expected_priority_order,
+        expected_queue_order,
+        &crate::issue_monitor::LaunchInstruction {
+            issue_number: number,
+            ..Default::default()
+        },
+        out,
+    )
+}
+
+/// SPEC-3431 FR-006: the PM's launch instruction. It does exactly two things —
+/// admit the issue at the head of this terminal's queue (prefs is the SOT
+/// the scan driver re-reads) and ask the platform authority for one immediate scan. The launch
+/// itself stays on the Monitor's claim/slot path, so this cannot produce a
+/// duplicate agent. Priority persistence and scan delivery are reported
+/// separately; no unacknowledged scheduler is presented as future delivery.
+///
+/// Issue #8950: every instruction holds one durable reservation. A replay
+/// answers with that reservation instead of launching again, and a nominated
+/// instruction starts its member or nobody.
+fn run_monitor_launch_instruction<E: CliEnv>(
+    env: &E,
+    project_root: Option<&std::path::Path>,
+    expected_priority_order: Option<&[u64]>,
+    expected_queue_order: Option<&[u64]>,
+    instruction: &crate::issue_monitor::LaunchInstruction<'_>,
+    out: &mut String,
+) -> Result<i32, SpecOpsError> {
+    use crate::issue_monitor::{LaunchDecision, LaunchInstruction, LaunchReservationFacts};
+
+    let number = instruction.issue_number;
     let project_root = issue_monitor_project_root(env, project_root)?;
     let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
+    let agent_member_id = match instruction
+        .agent_member_id
+        .map(|id| crate::agent_registry::resolve_member_id(&project_root, id))
+        .transpose()
+    {
+        Ok(id) => id,
+        Err(error) => {
+            let refused = LaunchDecision::Refused {
+                reason: "nominated_member_unavailable",
+                detail: error.to_string(),
+            };
+            let (answer, code) =
+                launch_decision_answer(number, &refused).expect("a refusal always answers");
+            out.push_str(&answer.to_string());
+            out.push('\n');
+            return Ok(code);
+        }
+    };
+    let instruction = LaunchInstruction {
+        agent_member_id: agent_member_id.as_deref(),
+        ..instruction.clone()
+    };
+    let decide = |prefs: &crate::IssueMonitorPrefs, facts: &LaunchReservationFacts| {
+        let running = crate::IssueMonitorState::with_prefs(Default::default(), prefs.clone())
+            .has_monitor_pane_for_issue(number);
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+        prefs.decide_launch(&instruction, running, facts, &now)
+    };
+    // Process and Session reads stay outside the prefs lock. A replay is
+    // answered here, before any check that could refuse a new launch.
+    let observed = crate::load_issue_monitor_prefs(&prefs_path).map_err(io_as_api_error)?;
+    let facts = LaunchReservationFacts::observe(
+        &project_root,
+        &gwt_core::paths::gwt_sessions_dir(),
+        &observed,
+        &instruction,
+    );
+    if let Some((answer, code)) = launch_decision_answer(number, &decide(&observed, &facts)) {
+        out.push_str(&answer.to_string());
+        out.push('\n');
+        return Ok(code);
+    }
     // Issue #4161 AC-5: same fence as `issue.monitor.requeue`. Promoting a row
     // whose every launch is refused only moves the same failure to the head of
     // the queue.
@@ -2721,33 +2846,70 @@ fn run_monitor_launch_now<E: CliEnv>(
         out.push('\n');
         return Ok(1);
     }
-    let (prefs, hold_cleared) = crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-        check_expected_priority_order(&prefs.priority_order, expected_priority_order)?;
-        check_expected_queue_order(prefs, expected_queue_order)?;
-        // Issue #3616 AC-5: priority alone cannot beat `retry_ready`. A
-        // provider reset can be days out, so leaving the hold in place would
-        // accept this instruction and then ignore it for the whole window.
-        // Dropping the hold here is what makes "switch provider and run it
-        // now" an actual recovery instead of a no-op.
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
-        monitor.set_source_repository(
-            source_repository
-                .as_ref()
-                .map(|(owner, repo)| (owner.as_str(), repo.as_str())),
-        );
-        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
-        monitor.terminal_queue_push(&[number], "launch_now", &now);
-        monitor.prioritize_launch_now(number);
-        let retry_hold_cleared = monitor.clear_retry_hold(number);
-        let completion_hold_cleared = monitor.clear_completion_hold(number);
-        let hold_cleared = retry_hold_cleared || completion_hold_cleared;
-        *prefs = monitor.prefs();
-        Ok(hold_cleared)
-    })
-    .map_err(io_as_api_error)?;
+    let (prefs, (decision, priority_updated, hold_cleared)) =
+        crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+            let mut decision = decide(prefs, &facts);
+            if launch_decision_answer(number, &decision).is_some() {
+                return Ok((decision, false, false));
+            }
+            let guards =
+                check_expected_priority_order(&prefs.priority_order, expected_priority_order)
+                    .and_then(|()| check_expected_queue_order(prefs, expected_queue_order));
+            // The first delivery already moved the orders a replay still names.
+            if guards.is_err() && matches!(decision, LaunchDecision::Existing(..)) {
+                return Ok((decision, false, false));
+            }
+            guards?;
+            if let LaunchDecision::New { alongside } = decision {
+                let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+                let reservation = prefs.record_launch_reservation(&instruction, alongside, &now);
+                decision = LaunchDecision::Existing(
+                    reservation,
+                    crate::issue_monitor::LaunchReservationStatus::Requested,
+                );
+            }
+            // The queue may start anyone, so a nominated launch never enters it.
+            // A replay may name only the reservation, so read the member there.
+            if matches!(&decision, LaunchDecision::Existing(reservation, _)
+                if reservation.agent_member_id.is_some())
+            {
+                return Ok((decision, false, false));
+            }
+            // Issue #3616 AC-5: priority alone cannot beat `retry_ready`. A
+            // provider reset can be days out, so leaving the hold in place would
+            // accept this instruction and then ignore it for the whole window.
+            // Dropping the hold here is what makes "switch provider and run it
+            // now" an actual recovery instead of a no-op.
+            let mut monitor = crate::IssueMonitorState::with_prefs(
+                crate::IssueMonitorConfig::default(),
+                prefs.clone(),
+            );
+            monitor.set_source_repository(
+                source_repository
+                    .as_ref()
+                    .map(|(owner, repo)| (owner.as_str(), repo.as_str())),
+            );
+            let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+            monitor.terminal_queue_push(&[number], "launch_now", &now);
+            monitor.prioritize_launch_now(number);
+            let retry_hold_cleared = monitor.clear_retry_hold(number);
+            let completion_hold_cleared = monitor.clear_completion_hold(number);
+            let hold_cleared = retry_hold_cleared || completion_hold_cleared;
+            *prefs = monitor.prefs();
+            Ok((decision, true, hold_cleared))
+        })
+        .map_err(io_as_api_error)?;
+    if let Some((answer, code)) = launch_decision_answer(number, &decision) {
+        out.push_str(&answer.to_string());
+        out.push('\n');
+        return Ok(code);
+    }
+    let reservation = match &decision {
+        LaunchDecision::Existing(reservation, status) => {
+            Some(launch_reservation_view(reservation, *status))
+        }
+        _ => None,
+    };
 
     let scan_requested_at = gwt_core::timestamp::UtcTimestamp::now();
     let delivery = issue_monitor_scan_delivery(request_monitor_scan(&project_root, Some(number)));
@@ -2806,8 +2968,9 @@ fn run_monitor_launch_now<E: CliEnv>(
     out.push_str(
         &serde_json::json!({
             "number": number,
+            "reservation": reservation,
             "priority_order": prefs.priority_order,
-            "priority_updated": true,
+            "priority_updated": priority_updated,
             "hold_cleared": hold_cleared,
             "scan_requested": delivery.scan_requested,
             "scan_delivery": delivery.scan_delivery,
@@ -8802,6 +8965,9 @@ pub(crate) fn body_closes_issue(body: &str, issue_number: u64) -> bool {
 }
 
 #[cfg(test)]
+mod launch_reservation_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn issue_4193_monitor_status_rejects_unknown_inbox_state() {
@@ -11679,6 +11845,8 @@ mod tests {
         let without_profile_code = run(
             &mut env,
             IssueCommand::MonitorLaunchNow {
+                reservation_id: None,
+                agent_member_id: None,
                 expected_queue_order: None,
                 expected_priority_order: None,
                 project_root: None,
@@ -11697,6 +11865,8 @@ mod tests {
         let disabled_code = run(
             &mut env,
             IssueCommand::MonitorLaunchNow {
+                reservation_id: None,
+                agent_member_id: None,
                 expected_queue_order: None,
                 expected_priority_order: None,
                 project_root: None,
@@ -11712,6 +11882,8 @@ mod tests {
         let code = run(
             &mut env,
             IssueCommand::MonitorLaunchNow {
+                reservation_id: None,
+                agent_member_id: None,
                 expected_queue_order: None,
                 expected_priority_order: None,
                 project_root: None,
@@ -11777,6 +11949,8 @@ mod tests {
         let code = run(
             &mut env,
             IssueCommand::MonitorLaunchNow {
+                reservation_id: None,
+                agent_member_id: None,
                 expected_queue_order: None,
                 expected_priority_order: None,
                 project_root: None,
@@ -11826,6 +12000,8 @@ mod tests {
         let code = run(
             &mut env,
             IssueCommand::MonitorLaunchNow {
+                reservation_id: None,
+                agent_member_id: None,
                 expected_queue_order: None,
                 expected_priority_order: None,
                 project_root: None,
@@ -11876,6 +12052,8 @@ mod tests {
         run(
             &mut env,
             IssueCommand::MonitorLaunchNow {
+                reservation_id: None,
+                agent_member_id: None,
                 expected_queue_order: None,
                 expected_priority_order: None,
                 project_root: None,
@@ -12085,6 +12263,8 @@ mod tests {
         let code = run(
             &mut env,
             IssueCommand::MonitorLaunchNow {
+                reservation_id: None,
+                agent_member_id: None,
                 expected_queue_order: None,
                 expected_priority_order: None,
                 project_root: None,
@@ -13897,6 +14077,8 @@ mod tests {
         run(
             &mut env,
             IssueCommand::MonitorLaunchNow {
+                reservation_id: None,
+                agent_member_id: None,
                 expected_queue_order: None,
                 expected_priority_order: None,
                 project_root: None,
@@ -20505,6 +20687,8 @@ command = "my-agent-cli"
         let code = run(
             &mut env,
             IssueCommand::MonitorLaunchNow {
+                reservation_id: None,
+                agent_member_id: None,
                 expected_queue_order: None,
                 expected_priority_order: None,
                 project_root: Some(repo),

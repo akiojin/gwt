@@ -69,6 +69,24 @@ own claim/slot path, so this can never produce a duplicate agent:
 JSON
 ```
 
+Every instruction holds one `reservation`, returned with its `reservation_id`
+and `status`. Sending the instruction again never adds an agent: it answers with
+the reservation that is `processing`, `running` or `restorable`. With its
+`reservation_id` it also answers `ended` or `failed`, with the reason. If the
+response was lost, send the same instruction again.
+
+On an Issue that is already running, the first instruction adds a second agent.
+To add another one, pass a new `reservation_id`, or name the member with
+`agent_member_id`. A named instruction starts that member or nobody; when the
+member is in use or cannot start, it is refused with the reason. For a queued
+Issue, name the member with `issue.monitor.schedule.reassign` instead:
+
+```bash
+"$GWT_BIN" <<'JSON'
+{"schema_version":1,"operation":"issue.monitor.launch_now","params":{"number":42,"agent_member_id":"<member-id>","reservation_id":"<new-id>"}}
+JSON
+```
+
 The response reports `scan_delivery`: `immediate` when a daemon accepted the
 scan request, `next-scheduled-scan` when none was reachable (the new order is
 already durable either way).

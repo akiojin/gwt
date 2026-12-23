@@ -5049,6 +5049,12 @@ impl AppRuntime {
         }
         self.issue_monitor_launch_preparations
             .remove(&issue_monitor_launch_preparation_key(&context, &request));
+        record_waiting_alongside_failure(
+            &request.project_root,
+            request.issue_number,
+            request.launch_session_strategy,
+            &error,
+        );
         if let Some(delivery_id) = request.delivery_id {
             if let Some(super::IssueMonitorLaunchDeliveryState::LaunchFailed { message, .. }) =
                 self.issue_monitor_launch_deliveries.get_mut(&delivery_id)
@@ -5732,6 +5738,12 @@ impl AppRuntime {
                         },
                     ).with_error_project_root(&context.project_root));
                 } else {
+                    record_waiting_alongside_failure(
+                        project_root,
+                        issue_number,
+                        launch_session_strategy,
+                        &error,
+                    );
                     recovery_events.extend(self.issue_monitor_launch_failed_delivery_events(
                         Some(project_root),
                         issue_number,
@@ -6460,15 +6472,41 @@ impl AppRuntime {
         let mut events = match launch_request {
             // The owner reserves a new member and a concurrent execution
             // generation. No success/failure ACK may rebind the first pane.
-            LaunchWizardLaunchRequest::Agent(config) if alongside => self
-                .spawn_requested_agent_window(
+            // One reservation opens one Session: a repeated request finds
+            // nothing left to claim and starts nobody (Issue #8950).
+            LaunchWizardLaunchRequest::Agent(config) if alongside => {
+                let Some(reservation) = gwt::claim_alongside_launch(
+                    &project_root,
+                    issue_number,
+                    selected_agent_member_id.as_deref(),
+                )?
+                else {
+                    return Ok(Some(Vec::new()));
+                };
+                match self.spawn_reserved_agent_window(
                     &session.tab_id,
                     *config,
-                    None,
-                    None,
                     selected_agent_member_id,
-                    true,
-                )?,
+                    reservation.clone(),
+                ) {
+                    Ok(events) => events,
+                    Err(error) => {
+                        gwt::fail_launch_reservation(&project_root, &reservation, &error)?;
+                        return Ok(Some(vec![OutboundEvent::project(
+                            context.project_key.clone(),
+                            BackendEvent::IssueMonitorToast {
+                                host_notice: false,
+                                notification_transition: None,
+                                notification_transition_id: None,
+                                level: "error".to_string(),
+                                message: error,
+                                issue_number: Some(issue_number),
+                            },
+                        )
+                        .with_error_project_root(&context.project_root)]));
+                    }
+                }
+            }
             LaunchWizardLaunchRequest::Agent(config) => self
                 .spawn_agent_window_with_monitor_intent(
                     &session.tab_id,
@@ -9312,6 +9350,56 @@ mod execution_environment_choice_tests {
         assert_eq!(select(ExplicitAlongside).as_deref(), Some("idle"));
     }
 
+    /// Issue #8950 AC-4: a nominated launch never falls back to another member.
+    #[test]
+    fn nominated_alongside_selects_only_the_named_member() {
+        for (launch_auto, nominee, expected) in [
+            (false, "named", Some("named")),
+            (true, "named", Some("named")),
+            (false, "removed", None),
+            (true, "removed", None),
+        ] {
+            let project = Project::with_saved_settings(serde_json::json!({
+                "launch_auto": launch_auto,
+                "launch_profiles": [
+                    {"agent_id":"claude","agent_member_id":"first"},
+                    {"agent_id":"claude","agent_member_id":"named"}
+                ],
+                "agent_roster": {"schema_version":1,"revision":1,"members":[
+                    {"agent_member_id":"first","agent_id":"claude","name":"A","created_at":"now"},
+                    {"agent_member_id":"named","agent_id":"claude","name":"B","created_at":"now"}
+                ]},
+                "launch_reservations": [{
+                    "reservation_id": "r", "issue_number": 42, "agent_member_id": nominee,
+                    "alongside": true, "requested_at": "2026-12-23T00:00:00Z"
+                }]
+            }));
+            let choice = issue_monitor_owner_launch_profile_choice(
+                &project.cache,
+                &[],
+                &super::super::DeferredIssueMonitorLaunch {
+                    project_root: project.root(),
+                    issue_number: 42,
+                    linked_issue_kind: gwt::LinkedIssueKind::Issue,
+                    delivery_id: None,
+                    launch_session_strategy:
+                        gwt::IssueMonitorLaunchSessionStrategy::ExplicitAlongside,
+                },
+                None,
+                signed_in,
+            );
+            match expected {
+                Some(member) => assert_eq!(
+                    choice.unwrap().selected_agent_member_id.as_deref(),
+                    Some(member)
+                ),
+                None => assert!(choice
+                    .unwrap_err()
+                    .starts_with("nominated_member_unavailable")),
+            }
+        }
+    }
+
     #[test]
     fn explicit_alongside_revalidation_preserves_selection_during_answered_handoff() {
         use gwt::autonomous_handoff::{
@@ -9467,6 +9555,21 @@ mod execution_environment_choice_tests {
     }
 }
 
+/// The PM reads this reason back with the same instruction (Issue #8950).
+fn record_waiting_alongside_failure(
+    project_root: &Path,
+    issue_number: u64,
+    strategy: gwt::IssueMonitorLaunchSessionStrategy,
+    error: &str,
+) {
+    if strategy != gwt::IssueMonitorLaunchSessionStrategy::ExplicitAlongside {
+        return;
+    }
+    if let Err(cause) = gwt::fail_waiting_alongside_launch(project_root, issue_number, error) {
+        tracing::warn!(issue_number, %cause, "additional launch failure was not recorded");
+    }
+}
+
 fn issue_monitor_owner_launch_profile_choice(
     cache: &LaunchWizardMemoryCache,
     provider_usage_accounts: &[gwt_core::usage::ProviderUsage],
@@ -9482,13 +9585,22 @@ fn issue_monitor_owner_launch_profile_choice(
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
     let mut prefs =
         gwt::load_issue_monitor_prefs(&prefs_path).map_err(|error| error.to_string())?;
+    let mut nominee = None;
     if request.launch_session_strategy == gwt::IssueMonitorLaunchSessionStrategy::ExplicitAlongside
         && request.delivery_id.is_none()
     {
+        nominee = prefs
+            .next_alongside_nominee(issue_number)
+            .flatten()
+            .map(str::to_string);
         // Only filter this selection snapshot. Ordinary delivery may reuse
         // the holder of this Issue, but a second session needs an idle member.
         if let Some(roster) = &mut prefs.agent_roster {
             roster.members.retain(|member| {
+                if let Some(nominee) = &nominee {
+                    // The owner's reservation proves this member idle.
+                    return member.agent_member_id == *nominee;
+                }
                 member.assignment.is_none()
                     && !prefs.pending_launch_deliveries.iter().any(|delivery| {
                         delivery.agent_member_id.as_ref() == Some(&member.agent_member_id)
@@ -9496,6 +9608,7 @@ fn issue_monitor_owner_launch_profile_choice(
             });
         }
     }
+    let nominee = nominee;
     let store = gwt::execution_environments::load().ok();
     let auth_state = |tool: &str| {
         let state = auth_probe(tool);
@@ -9522,8 +9635,16 @@ fn issue_monitor_owner_launch_profile_choice(
                 .is_none_or(|option| option.available)
             && auth_state(tool) != ProviderAuthState::Unauthenticated
     };
-    if !prefs.launch_auto {
-        let pool = prefs.registered_launch_profiles_with_tool_filter(issue_number, usable);
+    if nominee.is_some() || !prefs.launch_auto {
+        // A nominated launch runs that member's own profile or nobody's.
+        let pool = match nominee.as_deref() {
+            Some(member) => vec![prefs
+                .member_launch_candidate_with_tool_filter(member, usable)
+                .ok_or_else(|| {
+                    format!("nominated_member_unavailable: {member} is not idle or has no usable launch profile")
+                })?],
+            None => prefs.registered_launch_profiles_with_tool_filter(issue_number, usable),
+        };
         if prefs
             .launch_profile_pool()
             .first()
