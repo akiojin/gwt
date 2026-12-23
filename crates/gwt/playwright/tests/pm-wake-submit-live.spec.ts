@@ -145,7 +145,7 @@ test.describe('Windows real PM wake submission', () => {
             await new Promise(resolve => setTimeout(resolve, 200));
           }
         })();
-        await page.locator('#op-pm-entry').click();
+        await page.locator('.app-head [data-destination=agents]').click();
         await page.getByRole('button', { name: 'Execution log', exact: true }).click();
         await expect(page.locator('.pm-conversation-log')).toBeVisible();
         await expect.poll(() => composer(page, id), { timeout: 60_000 }).toMatch(/Ask Codex|Trust and continue/);

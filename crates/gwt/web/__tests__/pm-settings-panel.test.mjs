@@ -1,9 +1,7 @@
 /* SPEC-3431 FR-026 / FR-132 — shared Project Manager settings editor.
  *
- * The PM is the one agent the user never launches through the wizard, so the
- * canonical editor lives in Settings and may be mounted in more than one
- * Settings window. The rail gear only routes to that tab; it does not own a
- * second editor or state path.
+ * Agent roster hosts PM operations. The settings command and existing
+ * settings views share one controller.
  *
  * These are DOM-level contract assertions over the real index.html +
  * components.css plus wiring assertions over app.js / operator-shell.js — a
@@ -47,6 +45,42 @@ test("PM patrol uses the same project and monitor state on both surfaces", () =>
   assert.equal(patrol(running,true,"stopped"),"Autonomous loop stopped with the project");
   assert.equal(patrol({...running, paused:true},true,"running"),"Autonomous loop stopped with the project");
   assert.equal(patrol({...running,is_running:false},true,"running"),"");
+});
+
+test("#8521: one read-only project status resolves conflicting PM, Monitor and execution inputs", () => {
+  for (const [run, paused, enabled, effective, label, patrol] of [
+    [true, false, true, "running", "Running", "Autonomous loop active"],
+    [false, false, true, "running", "PM stopped", ""],
+    [false, false, true, "stopped", "Project stopped", ""],
+    [true, true, true, "running", "Project stopped", "Autonomous loop stopped with the project"],
+    [true, false, false, "stopping", "Project stopping", "Autonomous loop stopped with the project"],
+    [true, false, false, "running", "Off", "Issues monitoring stopped"],
+    [true, false, true, "waiting", "Waiting", "Project waiting"],
+    [true, false, true, "selection_pending", "Selection pending", "Project selection pending"],
+    [true, false, true, "unknown", "Unknown", "Project status unavailable"],
+  ]) {
+    const result = projectManagerState({ available: true, is_running: run, paused },
+      { enabled, state: "active" }, { effective_state: effective });
+    assert.deepEqual([result.label, result.patrol], [label, patrol]);
+    assert.ok(Object.isFrozen(result));
+  }
+});
+
+test("#8521: missing observations, degraded execution and Monitor holds never claim active patrol", () => {
+  const pm = { available: true, is_running: true };
+  const running = { effective_state: "running" };
+  const enabled = { enabled: true };
+  for (const [monitor, execution, label, patrol] of [
+    [null, running, "Unknown", "Issues monitoring status unavailable"],
+    [enabled, null, "Unknown", "Project status unavailable"],
+    [enabled, { ...running, degraded: true }, "Unknown", "Project status unavailable"],
+    [{ ...enabled, state: "error" }, running, "Error", "Issues monitoring: Error"],
+    [{ ...enabled, state: "auth_required" }, running, "Sign-in needed", "Issues monitoring: Sign-in needed"],
+    [{ ...enabled, quota_hold: { provider: "provider", reset_at: "later" } }, running, "On hold", "Issues monitoring: On hold"],
+  ]) {
+    const status = projectManagerState(pm, monitor, execution);
+    assert.deepEqual([status.label, status.patrol], [label, patrol]);
+  }
 });
 
 const RUNNING_STATUS = {
@@ -219,39 +253,18 @@ test("AC-6: PM Settings explains existing controls on focus and hover without ac
   assert.deepEqual(confirmed, []);
 });
 
-test("FR-132: rail gear remains separate from the PM launcher without a standalone overlay", () => {
+test("#8519: no standalone PM gear or overlay remains", () => {
   const { document } = parseHTML(html);
-  const gear = document.getElementById("op-pm-settings-button");
-  assert.ok(gear, "設定を開く歯車が必要");
-  // 歯車が PM ボタンの子だと、歯車クリックが PM の click に必ず bubble して
-  // 設定を開くたびに PM が起動してしまう。構造で排除する。
-  assert.equal(
-    document.getElementById("op-pm-entry").contains(gear),
-    false,
-    "歯車は PM ボタンの内側に置かない",
-  );
-  assert.equal(gear.classList.contains("op-rail__item"), false);
-  assert.equal(
-    document.getElementById("pm-settings-panel"),
-    null,
-    "standalone PM overlay must be removed",
-  );
-  assert.equal(gear.getAttribute("aria-controls"), null);
-
-  assert.match(
-    appJs,
-    /document\.getElementById\("op-pm-entry"\)/,
-    "PM ランチャーの click 配線は維持する",
-  );
+  assert.equal(document.querySelector("#op-pm-settings-button, #pm-settings-panel"), null);
+  assert.doesNotMatch(componentsCss, /\.pm-launcher-gear/);
   assert.match(appJs, /openAgents\("ledger"\)/);
 });
 
-test("FR-132: gear and command route to Agents without mutation", () => {
+test("FR-132: command route to Agents without mutation", () => {
   const { document, panel, sent, openedAgents } = fixture({ mounts: 0 });
   panel.bindEntryPoints({ document });
-  required(document, "#op-pm-settings-button").click();
   document.dispatchEvent(new document.defaultView.CustomEvent("op:command", { detail: { id: "pm-settings" } }));
-  assert.deepEqual(openedAgents, [true, true]);
+  assert.deepEqual(openedAgents, [true]);
   assert.deepEqual(sent, []);
 });
 
@@ -477,6 +490,8 @@ test("FR-026: Auto start トグルは set_pm_auto_start を送る", () => {
 // the one project stop/start and only reports the state it is in.
 test("#7728 AC-2: the PM patrol follows the project stop/start without its own switch", () => {
   const { document, views, sent, panel } = fixture({ mounts: 2 });
+  panel.applyExecutionStatus({ effective_state: "running" });
+  panel.applyMonitorStatus({ enabled: true });
   panel.applyStatus({ ...RUNNING_STATUS, paused: true });
   const lateView = document.createElement("section");
   document.body.appendChild(lateView);
@@ -717,22 +732,8 @@ test("FR-121: Pending チップは agent/model が同じでも effort 差分を�
   assert.equal(chip.hidden, false, "effort だけの変更も再起動待ちになる");
 });
 
-test("FR-026: PM 設定の CSS は Operator トークンのみを使う", () => {
-  const start = componentsCss.indexOf(".pm-launcher-shell");
-  assert.ok(start >= 0, "PM 設定の CSS が存在すること");
-  const block = componentsCss.slice(start);
-  assert.doesNotMatch(
-    block,
-    /#[0-9a-fA-F]{3,8}\b|\brgba?\(/,
-    "PM 設定の CSS は Operator トークンのみを使う",
-  );
-  // 歯車は常時表示すると rail のノイズになるので hover/focus で現れる。
-  assert.match(block, /\.pm-launcher-shell:hover \.pm-launcher-gear/);
-  assert.match(block, /\.pm-launcher-shell:focus-within \.pm-launcher-gear/);
-});
-
 test("FR-132: app owns one controller and applies pm_status to it", () => {
-  assert.match(appJs, /import \{ createPmSettingsPanel, projectManagerState \} from "\/pm-settings-panel\.js"/);
+  assert.match(appJs, /import \{ createPmSettingsPanel \} from "\/pm-settings-panel\.js"/);
   assert.equal(
     appJs.match(/\bcreatePmSettingsPanel\s*\(/g)?.length ?? 0,
     1,
@@ -866,6 +867,8 @@ test("PM settings do not repeat the saved profile shown in the member details", 
 // Issue #8511: one PM state from pm_status; never "patrolling" while stopped.
 test("Agents shows exactly one PM state line, and the patrol line only while the PM runs", () => {
   const { panel, views } = fixture();
+  panel.applyExecutionStatus({ effective_state: "running" });
+  panel.applyMonitorStatus({ enabled: true });
   const view = views[0];
   const line = () => required(view, '[data-role="pm-running-as"]');
   const patrol = () => required(view, '[data-role="pm-autonomy-status"]');

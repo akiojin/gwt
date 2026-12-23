@@ -58,6 +58,7 @@ test("Agent environment priority removes the last override and shows a deletion 
     agent_priorities: { m1: { environment_ids: ["codex"], reverted_to_project: false } },
   };
   const f = await fixture({ environmentView, onSetEnvironmentPriority: (...args) => writes.push(args) });
+  f.surface.setView("ledger");
   const panel = f.surface.element.querySelector(".roster-detail [data-member-environments]");
   const downgrade = panel.querySelector('[aria-label="Allow downgrade for Codex pool"]');
   assert.equal(downgrade.checked, false);
@@ -159,6 +160,7 @@ test("Agents replaces the old terminal surface with the approved roster contract
 
 test("Agents identifies the exact PM before the implementation pool without adding a member", async () => {
   const f = await fixture();
+  f.surface.setView("ledger");
   const pm = { id: "pm", session_id: "pm-session", agent_name: "Yuu", is_pm: true, status: "running" };
   const withPm = name => {
     const catalog = f.windowCatalogModel.read().catalog, project = catalog.appState.tabs[0];
@@ -769,6 +771,7 @@ test("an observation timestamp alone preserves roster detail, controls and selec
 
 test("one member row shows both project assignments without granting foreign terminal access", async () => {
   const navigated = [], f = await fixture({ onNavigateProject: key => navigated.push(key) });
+  f.surface.setView("ledger");
   const summaries = [
     { project_key: "project", project_name: "Alpha", session_id: "s1", issue_number: 4777, state: "Recorded Running" },
     { project_key: "project-b", project_name: "Beta", session_id: "foreign", issue_number: null, state: "Recorded Waiting" },
@@ -1145,20 +1148,19 @@ test("PM navigation retains its member through initial roster hydration and resp
 
 test("PM entries reveal Team from Past with known and unknown members", async () => {
   const f = await fixture(), sent = [];
-  const gear = f.document.createElement("button"); gear.id = "op-pm-settings-button"; f.document.body.append(gear);
   const panel = createPmSettingsPanel({ document: f.document, projectKey: "project", send: message => sent.push(message), onOpenAgents: id => f.surface.openPmSettings(id) });
   panel.bindEntryPoints({ document: f.document });
   installSettingsOpenHandler({ document: f.document, settingsWindowBodies: new Set(), onOpenAgents: () => panel.openAgents(), focusOrSpawnPreset: () => assert.fail("no settings window"), setPendingTarget: () => assert.fail("no pending tab") });
   const past = f.surface.element.querySelector('[data-tab="past"]'), team = f.surface.element.querySelector('.roster-team');
   const name = f.surface.element.querySelector('[aria-label="Display name"]');
   name.dispatchEvent(new f.window.Event("compositionstart")); name.value = "unfinished"; name.dispatchEvent(new f.window.Event("input"));
-  past.click(); assert.equal(team.hidden, true); gear.click(); assert.equal(team.hidden, false);
+  past.click(); assert.equal(team.hidden, true); panel.openAgents(); assert.equal(team.hidden, false);
   assert.equal(f.surface.element.querySelector('[aria-label="Display name"]'), name); assert.equal(name.value, "unfinished");
   panel.applyStatus({ project_key: "project", available: true, paused: false, auto_start: true, loop_interval_secs: 60, configured_member_id: "m2" });
   past.click(); f.document.dispatchEvent(new f.window.CustomEvent("op:command", { detail: { id: "pm-settings" } }));
   assert.equal(team.hidden, false); assert.equal(f.surface.element.querySelector('[aria-label="Display name"]').value, "Two");
   panel.applyStatus({ project_key: "project", available: true, paused: false, auto_start: true, loop_interval_secs: 60, configured_member_id: "not-in-roster" });
-  past.click(); gear.click(); assert.equal(team.hidden, false); assert.equal(f.surface.element.querySelector('[aria-label="Display name"]').value, "Two");
+  past.click(); panel.openAgents(); assert.equal(team.hidden, false); assert.equal(f.surface.element.querySelector('[aria-label="Display name"]').value, "Two");
   past.click(); f.document.dispatchEvent(new f.window.CustomEvent("settings:open", { detail: { target: "project-manager" } }));
   assert.equal(team.hidden, false); assert.deepEqual(sent, []); f.surface.dispose();
 });
@@ -1365,7 +1367,7 @@ test("AC-3: the ledger shows no history, current work or planned assignments", a
 test("AC-1/AC-2: the project's agents screen lists every member's history and the assignment plan", async () => {
   const f = await fixture({ schedule: planned() });
   f.surface.setView("ledger"); f.surface.setView("project");
-  assert.equal(f.surface.element.querySelector("h2").textContent, "Agent history & plans");
+  assert.equal(f.surface.element.querySelector("h2").textContent, "Agent history");
   for (const [name, node] of Object.entries(historyAndPlans(f.surface))) assert.equal(node.hidden, name === "past", `${name} follows the project view`);
   const host = f.surface.element.querySelector(".agent-history-plans-host");
   assert.equal(host.closest(".roster-team") !== null, true);
@@ -1381,6 +1383,7 @@ test("AC-1/AC-2: the project's agents screen lists every member's history and th
 // Issue #7647 AC-1 / AC-2: the ledger shows and saves an agent's fixed traits.
 test("the ledger shows and saves each member's traits and keeps the draft until it is saved", async () => {
   const f = await fixture(), root = f.surface.element;
+  f.surface.setView("ledger");
   const traits = () => root.querySelector(".roster-detail [data-member-traits]");
   const field = name => traits().querySelector(`[data-trait="${name}"]`);
   const save = () => traits().querySelector('[data-action="save-traits"]');

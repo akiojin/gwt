@@ -3,6 +3,7 @@
 // theme toggle, hotkey overlay, mission briefing intro,
 // status strip live clock, and Living Telemetry counter logic.
 
+import { monitorPresentation } from "/project-page-metadata.js";
 import { createThemeManager, createBrowserEnv } from "/theme-manager.js";
 import { createHotkeyManager } from "/hotkey.js";
 import { wireThemeToggle as wireSegmentedThemeToggle } from "/theme-toggle.js";
@@ -218,22 +219,23 @@ export function subscribeIssueMonitorStatus(doc, model) {
     const summary = state.awaitingDecision?.summary ?? "";
     const counts = { queue: state.queued ?? 0, active: state.active ?? 0, maxActive: state.maxActive ?? 1 };
     // Subscribe to the strip's presentation, not unrelated Monitor settings.
-    const key = JSON.stringify([issueMonitorStatusStripView(state.autoRun ?? {}, counts), summary]);
+    const key = JSON.stringify([issueMonitorStatusStripView(state.autoRun ?? {}, counts, state.projectStatus), state.projectStatus, summary]);
     if (!selected || selectedKey !== key) {
       selectedKey = key;
-      selected = { status: state.autoRun, counts, summary };
+      selected = { status: state.autoRun, counts, summary, projectStatus: state.projectStatus };
     }
     return selected;
   }, state => renderIssueMonitorStatus(doc, state, state.summary));
 }
 
-export function renderIssueMonitorStatus(doc, { status = {}, counts = { queue: 0, active: 0, maxActive: 1 } } = {}, attentionSummary = "") {
+export function renderIssueMonitorStatus(doc, { status = {}, projectStatus, counts = { queue: 0, active: 0, maxActive: 1 } } = {}, attentionSummary = "") {
   const cell = doc.getElementById("op-strip-issue-monitor");
   const value = doc.getElementById("op-strip-issue-monitor-value");
   if (!cell || !value) return;
 
   wireIssueMonitorStatusCell(doc, cell);
-  const view = issueMonitorStatusStripView(status, counts);
+  const view = issueMonitorStatusStripView(status, counts, projectStatus);
+  const detail = projectStatus?.detail;
   value.textContent = view.value;
   const needsHuman = doc.getElementById("op-strip-needs-human");
   const needsHumanLabel = view.needsHuman == null ? "" : `Needs attention: ${view.needsHuman}`;
@@ -243,9 +245,9 @@ export function renderIssueMonitorStatus(doc, { status = {}, counts = { queue: 0
   }
   const attention = attentionSummary || needsHumanLabel;
   cell.dataset.state = view.state;
-  cell.setAttribute("aria-label", [`Open Issues: ${view.value}`, attention].filter(Boolean).join(". "));
+  cell.setAttribute("aria-label", [`Open Issues: ${view.value}`, detail, attention].filter(Boolean).join(". "));
   // Issue #8516: say what Auto-run is; the full value stays here when the strip ellipsizes it.
-  cell.setAttribute("title", ["Open Issues", view.title, attention, "Auto-run starts agents on queued Issues automatically."].filter(Boolean).join(" | "));
+  cell.setAttribute("title", ["Open Issues", view.title, detail, attention, "Auto-run starts agents on queued Issues automatically."].filter(Boolean).join(" | "));
   if (view.alert) {
     cell.classList.add("op-status-strip__cell--alert");
   } else {
@@ -261,57 +263,24 @@ function wireIssueMonitorStatusCell(doc, cell) {
   });
 }
 
-function normalizedIssueMonitorQuotaHold(status) {
-  const quotaHold = status?.quota_hold;
-  if (!quotaHold || typeof quotaHold !== "object" || Array.isArray(quotaHold)) {
-    return null;
-  }
-  const provider =
-    typeof quotaHold.provider === "string" ? quotaHold.provider.trim() : "";
-  const resetAt =
-    typeof quotaHold.reset_at === "string" ? quotaHold.reset_at.trim() : "";
-  return provider && resetAt ? { provider, reset_at: resetAt } : null;
-}
-
-function issueMonitorStatusStripView(status, counts) {
-  const enabled = Boolean(status.enabled);
-  const quotaHold = normalizedIssueMonitorQuotaHold(status);
-  const rawState = String(status.state || (enabled ? "idle" : "disabled"));
-  let state = enabled ? rawState : "disabled";
-  const quotaHoldEligible = [
-    "quota_hold",
-    "active",
-    "launching",
-    "settings_required",
-    "idle",
-  ].includes(rawState);
-  if (enabled && quotaHold && quotaHoldEligible) {
-    state = "quota_hold";
-  } else if (state === "quota_hold") {
-    state = "idle";
-  }
+function issueMonitorStatusStripView(status, counts, projectStatus) {
+  const { state, label, quotaHold, monitorState = state } = projectStatus ?? monitorPresentation(status);
   const { queue, active, maxActive } = counts;
   const needsHuman = status.needs_human_count ?? null;
 
   if (state === "disabled") {
     return {
       state,
-      value: "Off",
+      value: label,
       needsHuman,
-      title: "Auto-run: Off",
+      title: `Auto-run: ${label}`,
       alert: false,
     };
   }
 
-  let label = "Idle";
-  if (state === "error") label = "Error";
-  else if (state === "auth_required") label = "Sign-in needed";
-  else if (state === "launching" || state === "active") label = "Running";
-  else if (state === "quota_hold") label = "On hold";
-
   const value = `${label} · ${queue} queued · ${active} of ${maxActive} active`;
   const lastError = typeof status.last_error === "string" ? status.last_error.trim() : "";
-  const quotaHoldDetail = state === "quota_hold"
+  const quotaHoldDetail = monitorState === "quota_hold"
     ? `Provider ${quotaHold.provider} | Reset ${quotaHold.reset_at}`
     : "";
   const detail = [quotaHoldDetail, lastError].filter(Boolean).join(" | ");
@@ -320,7 +289,7 @@ function issueMonitorStatusStripView(status, counts) {
     value,
     needsHuman,
     title: detail ? `Auto-run: ${value} | ${detail}` : `Auto-run: ${value}`,
-    alert: state === "error" || state === "auth_required",
+    alert: monitorState === "error" || monitorState === "auth_required",
   };
 }
 

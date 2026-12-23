@@ -65,7 +65,7 @@ test.describe("Issues candidate pool", () => {
           sequence > cursor && payload.kind === "agent_roster" && payload.roster.revision > revision)?.payload.roster,
       { cursor, revision }).then(handle => handle.jsonValue());
       const rosterCursor = await sequence();
-      await page.locator('.op-rail [data-surface="agents"]').click();
+      await page.locator('.app-head [data-destination=agents]').click();
       await sendLiveGwtEvent(page, { kind: "agent_roster", action: { kind: "read" }, expected_revision: null });
       let roster = await freshRoster(rosterCursor);
       // Issue #7647: the ledger asks for no tool, so a member that must be

@@ -1,6 +1,6 @@
 import { surfaceForWindow } from "./surface-rail.js";
 
-const SURFACES = { themes: "Themes", issues: "Issues", works: "Works", agents: "Agents", board: "Board", settings: "Settings", environments: "Environments" };
+const SURFACES = { themes: "Themes", issues: "Issues", works: "Works", agents: "Agent history", board: "Board", settings: "Settings", environments: "Environments" };
 const PROJECT_SURFACES = ["themes", "issues", "works", "agents", "board"];
 const PRESETS = { issues: "issue", board: "board", settings: "settings" };
 // Surfaces the app hosts itself instead of a backend window.

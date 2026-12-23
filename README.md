@@ -212,8 +212,8 @@ is unavailable, Agents shows a notice and **Retry model catalog** rereads it
 without changing saved values or an unfinished edit. Once every seven
 days, gwt checks for catalog and saved-profile differences and adds each new
 difference to PM Reports once.
-The selected member's ID stays visible while names change. The project's **Agents**
-surface shows recorded sessions under **Agent history**.
+The selected member's ID stays visible while names change. The project's
+**Agent history** shows recorded sessions.
 
 In **Works**, the PM row shows what triggers the next step under **Next** and any request for you under **User action**. **None** means the PM reported no request. **—** means no current report is available.
 
@@ -364,12 +364,12 @@ unknown).
   **Open**, **Recent**, and **Projects awaiting shutdown** lists. A project
   opens in a new browser tab.
 - **Project page** (`/p/<project-hash>`) — the rail selects **Themes**,
-  **Issues**, **Agents**, **Board**, and **Settings**; **Logs**, **Index**, and
-  **Env vars** sit below them. The rail's PM button opens the agent ledger, and
-  the gear beside it opens Project Manager settings. **Themes** lists themes
+  **Issues**, **Agent history**, **Board**, and **Settings**; **Logs**, **Index**, and
+  **Env vars** sit below them. Open **Agent roster** in the header to manage
+  members and the Project Manager. **Themes** lists themes
   and the issues under each.
   **Issues** is the issue board with each issue's detail and agent output.
-  **Agents** here shows **Agent history & plans** for this project. **Board**
+  **Agent history** shows assignments and plans for this project. **Board**
   is the record of what agents, the PM, and you posted, including PM reports. **Split view** shows two of
   these side by side, including **Works**, the list of live agent terminals.
 - **Execution environments** — the environments a project's sessions start on.
@@ -2781,20 +2781,18 @@ an entry removes its copied policy on the next refresh.
 
 ## Surface Navigation
 
-- On a project page, select **Themes**, **Issues**, **Agents**, **Board**, or **Settings** from the rail. The header's **PM**, **Projects**, **Agent roster**, **Environments**, and **Menu ▾ → Settings** stay the same on every page (see [Screens](#screens)).
+- On a project page, select **Themes**, **Issues**, **Agent history**, **Board**, or **Settings** from the rail. The header's **PM**, **Projects**, **Agent roster**, **Environments**, and **Menu ▾ → Settings** stay the same on every page (see [Screens](#screens)).
 - **Themes** lists the themes of the project: GitHub Issues that have sub-issues, and the themes the PM records from your conversation on Home. When you ask for something or decide something, the PM records it as a theme (a GitHub Issue labelled `gwt-theme`) or adds it to an existing one, with no extra step from you; tell the PM when something should not become a theme. A recorded theme shows **Source of this theme**, and **Show in conversation** opens the PM on that message. Each row shows how many issues are under the theme and how many are completed, as GitHub reports them. Select a theme to see its issues, and select an issue to open it in Issues. **Issues completed today** counts the closes gwt took in today. **Delete theme** asks for confirmation, then closes the theme's GitHub Issue as not planned. The issues under it are kept, and reopening the Issue on GitHub brings the theme back.
 - Open **Logs**, **Index**, and **Env vars** directly from their sidebar entries. Scroll the sidebar vertically when its items do not fit. Individual agent stop/restart remain available through the existing controls.
-- The project footer shows the assigned Project Manager. The PM button in the
-  project rail opens the agent ledger. Use the gear beside it to open Project
-  Manager settings.
+- The project footer shows the assigned Project Manager. In the header, open **PM** for decisions or **Agent roster** for PM settings and the PM terminal.
 - **Works**, the list of agent terminals, opens in **Split view**; it is not a rail entry. It lists each local live agent once, with its latest terminal output. Choose 3–10 lines (default 3) in **Settings → System → Works output lines**; the saved value applies immediately to Works and its read-only list and survives reloads and app restarts. Select or scroll the output without opening a terminal. When the session identifies a single Work, select **Board** to see its posts, earlier handoffs and General messages. Use **Load earlier entries** for older posts or **All** for the whole project. Click the row background, or use Enter or Space, to use the same native terminal. **Back to Works** returns to the list; the arrows switch between current agents. Esc and other terminal keys go to the agent.
-- Use **Agent roster** to register members and edit their display names and traits. Use **Agents** in the project rail for its assignment plans and session history.
+- Use **Agent roster** to register members and edit their display names and traits. Use **Agent history** in the project rail for its assignment plans and session history.
 - **Switch to next issue** waits for current activity to finish, then asks the agent to save and push a coherent checkpoint before the same member starts the selected issue. The current task stays open when activity or saved state cannot be confirmed. Use **Cancel switch** before stopping begins; after a launch failure, **Continue saved work** uses the saved task's normal continuation flow. A Host restart discards an unexecuted switch request.
 - **Register** adds one member to the shared roster. Machine safety limits can lower the effective allocation.
 - **Agent roster** in the header opens the agent ledger. On each member row, **▲** / **▼** change the member's position; an idle member nearer the top is assigned first. **Delete** removes a member from this machine for every project after confirmation. The current Project Manager, a member with assigned work, and a launch candidate cannot be deleted until that role or work is moved. **Settings → System → Open agent ledger** leads to the same ledger. On Home, **Agent roster** opens the ledger on the first open project; with no project open it shows **Projects**.
 - Any idle member can be made the Project Manager: select the member and click **Select as Project Manager**. The project page's footer names the chosen member at once, and the project's Project Manager settings show it as **Project Manager for this project**. The ledger order is not used to pick the Project Manager.
 - Each member's **Traits** in the ledger are fixed for that agent on every tool. **Reasoning level** (Low / Standard / High / Max) and **Speed** (Normal / Fast / Fastest) are steps common to all tools: a session that Issues starts for the agent takes the nearest step its tool has at or below the chosen one, and **Tool default** leaves the tool's own setting in place. Speed applies to Claude Code and Codex. They apply to the agent serving as Project Manager too, over the reasoning and speed of its launch profile, from its next new conversation. **Personality** is instructions of up to 4,000 characters that the agent reads when a session starts on Claude Code, Codex or Grok. **Save traits** stores them; a launch can override a value for that session, and never changes the saved traits.
-- **Agents** in the sidebar opens the project's **Agent history & plans**: the same members with this project's work. **Agent history** lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it. The ledger shows neither.
+- **Agent history** in the sidebar lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it. The ledger shows neither.
 - A registered PM can send the `pm.agent.add` JSON operation with `name` and `agent_id` to add one member and receive its ID. Projects that use saved member profiles can select that ID with `issue.monitor.profiles.set`.
 - Use **Split view** to choose each pane independently; **Close split** keeps the active surface in one pane. Shells remain auxiliary terminals and do not count as members or live agents.
 
@@ -2890,7 +2888,7 @@ falls back to system colors so accessibility is preserved.
 | `⌘?` | Toggle the Hotkey Overlay (cheat sheet) |
 | `Esc` | Close any open overlay / drawer / dropdown |
 
-The project rail lists **Themes**, **Issues**, **Agents**, **Board**, **Settings**,
+The project rail lists **Themes**, **Issues**, **Agent history**, **Board**, **Settings**,
 **Logs**, **Index**, and **Env vars**. The selected surface fills a fixed pane.
 **Split view** adds an optional second pane. The status strip remains below the
 content area. Reach other actions through the rail or their hotkeys.

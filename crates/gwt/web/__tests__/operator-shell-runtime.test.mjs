@@ -932,6 +932,7 @@ async function importOperatorShell() {
   const source = readFileSync(modulePath, "utf8")
     .replace('from "/theme-manager.js"', `from "${pathToFileURL(resolve(here, "../theme-manager.js")).href}"`)
     .replace('from "/hotkey.js"', `from "${pathToFileURL(resolve(here, "../hotkey.js")).href}"`)
+    .replace('from "/project-page-metadata.js"', `from "${new URL("../project-page-metadata.js", import.meta.url).href}"`)
     .replace('from "/theme-toggle.js"', `from "${pathToFileURL(resolve(here, "../theme-toggle.js")).href}"`);
   const tmpDir = resolve(here, "../../../../.tmp-tests");
   mkdirSync(tmpDir, { recursive: true });

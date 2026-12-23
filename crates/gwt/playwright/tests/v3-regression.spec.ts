@@ -23,7 +23,7 @@ const QUESTIONS = ['Which storage should the queue use?', 'Where should the task
 const RAIL_SURFACES: [string, RegExp][] = [
   ['[data-surface="themes"]', /Themes/],
   ['[data-surface="issues"]', /Issues/i],
-  ['[data-surface="agents"]', /Agent history & plans/],
+  ['[data-surface="agents"]', /Agent history/],
   ['[data-surface="board"]', /Board/i],
   ['[data-surface="settings"]', /Settings/i],
   ['[data-cmd="open-logs"]', /Logs/i],
@@ -281,8 +281,8 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await expect(project.locator('.op-rail [data-surface="works"]')).toHaveCount(0);
 
       // The PM view (design decision 29) is retired: no PM chat window, no
-      // tab of it, and the PM shortcut in App tools opens the Agent roster.
-      await project.locator('#op-pm-entry').click();
+      // tab of it, and the header opens the Agent roster.
+      await project.locator('.app-head [data-destination=agents]').click();
       await expect(registeredMembers).toBeVisible();
       await expect(project.locator('.pm-chat')).toHaveCount(0);
       await expect(project.getByRole('tab', { name: /^(Reports|Chat|Log|Progress|Decide)$/ })).toHaveCount(0);

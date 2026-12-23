@@ -123,7 +123,7 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
   });
 
   test("PM settings save and restore explicit Codex speed without starting PM", async ({ page }) => {
-    await page.locator('.op-rail__surface[data-surface="agents"]').click();
+    await page.locator('.app-head [data-destination=agents]').click();
     const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
     const detail = surface.locator(".roster-detail");
     const projectKey = new URL(page.url()).pathname.slice(3);
@@ -178,8 +178,7 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
       await expect.poll(() => latestPmStatus(page)).toMatchObject({ configured_agent_id: "codex", configured_model: "gpt-6-astra", is_running: false });
     }
     const openSettings = async () => {
-      await page.locator(".pm-launcher-shell").hover();
-      await page.locator("#op-pm-settings-button").click();
+      await page.locator(".app-head [data-destination=agents]").click();
       await expect(surface).toBeVisible();
       await expect(surface.locator('[data-tab="team"]')).toHaveAttribute("aria-selected", "true");
       await expect(surface.locator(`.roster-row[data-member-id="${memberId}"]`)).toHaveAttribute("aria-selected", "true");

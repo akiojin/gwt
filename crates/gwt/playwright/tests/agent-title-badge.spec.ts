@@ -33,7 +33,7 @@ test.describe("Agent title role and worktree badges", () => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installAgentTitleBadgeBackend(page, undefined, false, false, true);
     await page.goto(appUrl);
-    await page.locator("#op-pm-entry").click();
+    await page.locator(".app-head [data-destination=agents]").click();
     await page.getByRole("button", { name: "Open PM terminal" }).click();
     const pane = page.locator('.workspace-window[data-id="agent-1"]');
     const title = pane.locator(".title-text");

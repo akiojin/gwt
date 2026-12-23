@@ -129,10 +129,10 @@
               type="button"
               data-surface="agents"
               aria-pressed="false"
-              title="Agents: project members, capacity and assignment history"
+              title="Agent history: assignments and plans for this project"
             >
               <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 4h18v16H3z"/><path d="M7 9l3 3-3 3"/><path d="M12 15h5"/></svg>
-              <span class="op-rail__surface-label">Agents</span>
+              <span class="op-rail__surface-label">Agent history</span>
             </button>
             <button
               class="op-rail__item op-rail__surface"
@@ -151,33 +151,6 @@
           </nav>
           <div class="app-tools op-rail__group" id="app-tools" role="group" aria-label="Application tools">
             <span class="app-tools__label">App</span>
-            <!-- The PM status dot remains visible. Open the agent ledger
-                 to use the PM terminal or manage the project's PM. -->
-            <div class="pm-launcher-shell">
-              <button
-                class="op-rail__item op-rail__item--pm"
-                type="button"
-                id="op-pm-entry"
-                data-pm-state="absent"
-                data-surface="pm"
-                aria-pressed="false"
-                aria-label="Project Manager"
-                title="Project Manager"
-              >
-                <svg class="op-rail__icon op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v10H10l-6 4z"/><path d="M8 9h8"/><path d="M8 12h5"/></svg>
-                <span class="op-rail__surface-label" aria-hidden="true">PM</span>
-                <span class="op-rail__pm-dot" aria-hidden="true"></span>
-              </button>
-              <button
-                class="pm-launcher-gear"
-                type="button"
-                id="op-pm-settings-button"
-                aria-label="Project Manager settings"
-                title="Project Manager settings"
-              >
-                <span aria-hidden="true">⚙</span>
-              </button>
-            </div>
             <button
               class="op-rail__item op-rail__surface"
               type="button"
@@ -311,7 +284,7 @@
         <div class="app-foot__info">
           <span class="app-version" id="app-version" role="button" tabindex="0" hidden></span>
           <span class="update-check" id="update-check"></span>
-          <span class="react-island" id="app-foot-pm"></span>
+          <span class="react-island" id="app-foot-pm" data-pm-state="absent"></span>
         </div>
         </footer>
       </div>

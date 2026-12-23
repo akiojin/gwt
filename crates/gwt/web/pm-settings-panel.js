@@ -5,6 +5,7 @@
 // rendering cannot grow separate mutation paths.
 
 import { bindControlExplanations } from "./control-explanations.js";
+import { projectOperationStatus } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { mountIsland } from "./react/islands.js";
 import { agentAvatar } from "./agent-avatar.js";
@@ -113,7 +114,7 @@ function agentLabel(state, agentId) {
 }
 
 // Issue #8511: the one Project Manager state, decided from pm_status alone.
-// Agents and the rail PM dot both read it, so they never disagree.
+// Project and Monitor state affect patrol, never the resident PM process.
 function pmStateOf(state) {
   if (state?.received === false) return { kind: "loading", text: "Loading Project Manager status…" };
   if (!state?.available) return { kind: "unavailable", text: "Project Manager unavailable for this project." };
@@ -128,14 +129,7 @@ function pmStateOf(state) {
 }
 
 function projectState(state, monitor, execution) {
-  const pm = pmStateOf(state);
-  const stopped = state.paused || ["stopped", "stopping"].includes(execution?.effective_state);
-  const patrol = pm.kind !== "running" ? ""
-    : stopped ? "Autonomous loop stopped with the project"
-    : monitor?.enabled === false ? "Issues monitoring stopped"
-    : execution?.degraded || execution?.effective_state === "unknown" ? "Project status unavailable"
-    : "Autonomous loop active";
-  return { ...pm, patrol };
+  return projectOperationStatus(pmStateOf(state), Boolean(state.available && state.paused), monitor, execution);
 }
 
 export function projectManagerState(status, monitor, execution) {
@@ -159,6 +153,13 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
   const boundDocuments = new Set();
   let nextErrorId = 0;
   let monitorStatus = null, executionStatus = null;
+  // Publish one immutable snapshot, even before a settings view is mounted.
+  const projection = createUiStateStore(projectState(model.read(), null, null), { scheduleFrame });
+  function publishStatus() {
+    const next = projectState(model.read(), monitorStatus, executionStatus);
+    projection.update(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
+  }
+  model.subscribe(state => state, publishStatus);
   let repairView = null;
 
   function paint(view) {
@@ -261,13 +262,14 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
 
   // Patrol and roster notifications do not commit or reset an interval draft.
   function updatePatrol() {
+    publishStatus();
     for (const view of mounts.values()) {
       const previous = view.props.pmState;
-      const { patrol } = projectState(model.read(), monitorStatus, executionStatus);
+      const next = projection.read();
       const drain = view.props.drain;
       renderDrain(view);
-      if (previous.patrol === patrol && drain === view.props.drain) continue;
-      view.props.pmState = { ...previous, patrol };
+      if (previous === next && drain === view.props.drain) continue;
+      view.props.pmState = next;
       paint(view);
       onRender();
     }
@@ -278,7 +280,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     const profile = [name];
     if (state.runningModel) profile.push(`Model: ${state.runningModel}`);
     if (state.runningReasoning) profile.push(`Effort: ${state.runningReasoning}`);
-    const pmState = projectState(state, monitorStatus, executionStatus);
+    const pmState = projection.read();
     const repairEnabled = Boolean(projectKey && state.repairProjectKey === projectKey);
     if (!repairEnabled && repairView === view) {
       repairView = null;
@@ -396,6 +398,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
   }
 
   return {
+    subscribeProjectStatus: listener => projection.subscribe(state => state, listener),
     openAgents: openSettings,
     mount(container) {
       if (!container) {
@@ -441,13 +444,6 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       if (!entryDocument || boundDocuments.has(entryDocument)) return this;
       boundDocuments.add(entryDocument);
 
-      entryDocument
-        .getElementById("op-pm-settings-button")
-        ?.addEventListener("click", (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          openSettings(entryDocument);
-        });
       entryDocument.addEventListener("op:command", (event) => {
         if (event.detail?.id !== "pm-settings") return;
         openSettings(entryDocument);
