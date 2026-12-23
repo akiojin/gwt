@@ -800,6 +800,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           appendRenderKeyPart(parts, windowData.id || "");
           appendRenderKeyPart(parts, "preset");
           appendRenderKeyPart(parts, windowData.preset || "");
+          appendRenderKeyPart(parts, "session_id");
+          appendRenderKeyPart(parts, windowData.session_id);
           appendRenderKeyPart(parts, "linked_issue");
           appendRenderKeyPart(parts, windowData.linked_issue_number ?? "");
           const issueNumber = Number(windowData.linked_issue_number);
@@ -3329,9 +3331,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             || previous.identity?.runtime_incarnation !== identity?.runtime_incarnation
             || entryIdentity?.runtime_incarnation !== identity?.runtime_incarnation) return null;
         const currentRoot = runtime.terminalContainer;
-        const returned = currentRoot === previous.container && previous.container?.isConnected
-          && windowMap.get(windowId)?.contains(previous.container);
-        return currentRoot === root || returned ? { runtime, previous, currentRoot } : null;
+        const placement = currentNativeWindow(windowId)?.placement;
+        const container = previous.container;
+        const validHost = container?.isConnected && (placement?.kind === "agent_kanban"
+          ? !placement.collapsed && windowMap.get(placement.board_id)?.contains(container)
+            && container.closest(".agent-kanban-card")?.dataset.windowId === windowId
+          : windowMap.get(windowId)?.contains(container));
+        const returned = currentRoot === container && validHost;
+        return currentRoot === root || returned ? { runtime, previous, currentRoot, validHost } : null;
       }
 
       function revokeWorksTerminal(windowId, root, identity) {
@@ -3357,9 +3364,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         const live = hostMatches && projectMatches && activity.count !== null && sessionMatches
           && activity.agents.some(agent => agent.window_id === windowId && agent.session_id === identity.session_id
             && agent.runtime_incarnation === identity.runtime_incarnation);
-        const validHost = previous?.runtime === runtime && previous.root === root
-          && sameNativeSession(previous.identity, identity) && sessionMatches
-          && previous.container?.isConnected && windowMap.get(windowId)?.contains(previous.container);
+        const validHost = owner.validHost && sessionMatches;
         if (cause === "departure" && hostMatches && projectMatches && sessionMatches && !live) {
           reparentTerminalRuntime(windowId, runtime, root, { readOnly: true });
           return;
@@ -4572,9 +4577,12 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       function mountWindowBody(windowData, element) {
         const body = element.querySelector(".window-body");
-        body.innerHTML = "";
-        deferredTerminalSessions.delete(windowData.id);
         const surface = presetSurface(windowData.preset);
+        if (surface !== "agent-kanban") {
+          agentKanbanSurface.dispose(body);
+          body.innerHTML = "";
+        }
+        deferredTerminalSessions.delete(windowData.id);
         element.classList.remove(
           "surface-terminal",
           "surface-agent-kanban",
@@ -5076,6 +5084,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
                     workspaceOverviewSurface.deleteState(windowId);
                     clearBranchCleanupForWindow(windowId);
 
+                    agentKanbanSurface.dispose(element.querySelector(".window-body"));
                     disposeSettingsBody(element.querySelector(".window-body"));
                     element.remove();
                     windowMap.delete(windowId);
@@ -5922,6 +5931,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
         worksSurface?.dispose();
         agentsSurface?.dispose();
+        agentKanbanSurface.disposeAll();
         railExplanations.dispose();
         splitSurfaces?.dispose();
         windowCatalogModel.dispose();
@@ -6085,7 +6095,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onReleaseTerminal: settleWorksTerminal,
         mountTerminal: (id, root, options = {}) => {
           const runtime = terminalMap.get(id);
-          if (runtime && runtime.terminalContainer !== root && !worksPreviousHosts.get(id)?.container?.isConnected) {
+          if (runtime && runtime.terminalContainer !== root && worksPreviousHosts.get(id)?.container !== runtime.terminalContainer) {
             recordWorksPreviousHost(id, runtime, root, runtime.terminalContainer, runtime.readOnly, options.identity);
           }
           const mounted = createTerminalRuntime(id, root, { ...options, nativeHost: true });

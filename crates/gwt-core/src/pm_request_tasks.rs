@@ -128,6 +128,14 @@ pub struct Request {
     pub action: Action,
 }
 
+impl Request {
+    fn digest(&self, actor: &Actor) -> Result<String, TaskError> {
+        let bytes = serde_json::to_vec(&(actor, self))
+            .map_err(|error| TaskError::Invalid(error.to_string()))?;
+        Ok(crate::pm_authorization::digest(&bytes))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -190,6 +198,9 @@ pub struct Receipt {
     pub at: UtcTimestamp,
     pub reason: String,
     pub source_id: Option<String>,
+    // Multiple children are stored in ID order, losing the request's digest order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_count: Option<usize>,
     pub tasks: Vec<Task>,
 }
 
@@ -414,10 +425,7 @@ impl TaskStore {
             tasks: BTreeMap::new(),
             receipts: Vec::new(),
         });
-        let digest = crate::pm_authorization::digest(
-            &serde_json::to_vec(&(actor, request))
-                .map_err(|error| TaskError::Invalid(error.to_string()))?,
-        );
+        let digest = request.digest(actor)?;
         let receipt = if let Some(previous) = state
             .receipts
             .iter()
@@ -425,6 +433,12 @@ impl TaskStore {
         {
             if previous.request_digest != digest {
                 return Err(TaskError::OperationConflict);
+            }
+            // A retry supplies the original count even for legacy receipts.
+            if let Action::Decompose { children, .. } = &request.action {
+                if previous.tasks.len() != children.len() + 1 {
+                    return Err(TaskError::Unreadable("incomplete decomposition".into()));
+                }
             }
             previous.clone()
         } else {
@@ -448,6 +462,12 @@ impl TaskStore {
                 at: UtcTimestamp::now(),
                 reason: request.reason.clone(),
                 source_id,
+                child_count: match &request.action {
+                    Action::Decompose { children, .. } if children.len() > 1 => {
+                        Some(children.len())
+                    }
+                    _ => None,
+                },
                 tasks: state
                     .tasks
                     .iter()
@@ -510,17 +530,110 @@ impl TaskDraft {
     }
 }
 
+impl Receipt {
+    fn matches_decomposition(&self) -> bool {
+        let Some(root) = self.tasks.iter().find(|task| task.parent_id.is_none()) else {
+            return false;
+        };
+        if self.source_id.as_ref() != Some(&root.source_id) {
+            return false;
+        }
+        let count = self.tasks.len() - 1;
+        if let Some(expected) = self.child_count {
+            return count == expected;
+        }
+        // Legacy multi-child receipts cannot recover the original input order.
+        // With zero or one child the initial request is unambiguous.
+        count > 1
+            || self.matches_action(Action::Decompose {
+                source_id: root.source_id.clone(),
+                root: root.draft.clone(),
+                children: self
+                    .tasks
+                    .iter()
+                    .filter(|task| task.parent_id.is_some())
+                    .map(|task| task.draft.clone())
+                    .collect(),
+            })
+    }
+
+    // The reader has already checked that revisions are consecutive and one-based.
+    fn matches_action(&self, action: Action) -> bool {
+        let request = Request {
+            operation_id: self.operation_id.clone(),
+            expected_revision: self.revision - 1,
+            reason: self.reason.clone(),
+            action,
+        };
+        request
+            .digest(&self.actor)
+            .is_ok_and(|digest| digest == self.request_digest)
+    }
+}
+
 impl Snapshot {
     fn intake_matches_receipts(&self) -> bool {
         // Only the first capture makes a turn pending. Replaying it after
         // classification must not put the turn back in the inbox.
+        let mut imports = BTreeSet::new();
         let mut pending_by_source = BTreeMap::new();
         for receipt in &self.receipts {
             match receipt.action.as_str() {
+                "add_child" => {
+                    // Adding a child increments every ancestor's review generation.
+                    // Only the new child is still at its initial generation.
+                    let mut added = receipt
+                        .tasks
+                        .iter()
+                        .filter(|task| task.review_generation == 1);
+                    let Some(child) = added.next() else {
+                        return false;
+                    };
+                    let Some(parent_id) = &child.parent_id else {
+                        return false;
+                    };
+                    if added.next().is_some()
+                        || receipt.source_id.as_ref() != Some(&child.source_id)
+                        || !receipt.matches_action(Action::AddChild {
+                            parent_id: parent_id.clone(),
+                            child: child.draft.clone(),
+                        })
+                    {
+                        return false;
+                    }
+                }
+                "import_history" => {
+                    let (Some(id), [root]) = (&receipt.source_id, receipt.tasks.as_slice()) else {
+                        return false;
+                    };
+                    let Some(source) = self.unverified_history.get(id) else {
+                        return false;
+                    };
+                    // The current task may have been edited since the original import.
+                    if !imports.insert(id)
+                        || root.source_id != *id
+                        || root.parent_id.is_some()
+                        || !receipt.matches_action(Action::ImportHistory {
+                            source: source.clone(),
+                            root: root.draft.clone(),
+                        })
+                    {
+                        return false;
+                    }
+                }
                 "capture" => {
                     let Some(id) = &receipt.source_id else {
                         return false;
                     };
+                    let Some(source) = self.sources.get(id) else {
+                        return false;
+                    };
+                    // The prompt hash alone cannot bind the text to its original turn.
+                    if !receipt.matches_action(Action::Capture {
+                        source: source.clone(),
+                    }) {
+                        return false;
+                    }
                     pending_by_source.entry(id).or_insert(true);
                 }
                 "classify_non_task" | "decompose" => {
@@ -531,12 +644,16 @@ impl Snapshot {
                     else {
                         return false;
                     };
+                    if receipt.action == "decompose" && !receipt.matches_decomposition() {
+                        return false;
+                    }
                     *pending = false;
                 }
                 _ => {}
             }
         }
-        pending_by_source.keys().copied().eq(self.sources.keys())
+        imports.len() == self.unverified_history.len()
+            && pending_by_source.keys().copied().eq(self.sources.keys())
             && pending_by_source
                 .into_iter()
                 .filter_map(|(id, pending)| pending.then_some(id))
@@ -1080,14 +1197,18 @@ mod tests {
     }
 
     #[test]
-    fn pending_request_needs_a_nonblank_human_turn_after_restart() {
+    fn pending_request_must_match_the_captured_human_turn_after_restart() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
         apply(&store, "capture", 0, source()).unwrap();
         let snapshot = store.read().unwrap().unwrap();
-        for field in ["session_id", "turn_id"] {
+        for (field, value) in [
+            ("session_id", "  "),
+            ("turn_id", "  "),
+            ("turn_id", "another-turn"),
+        ] {
             let mut saved = serde_json::to_value(&snapshot).unwrap();
-            saved["sources"]["turn-1"]["authority"][field] = json!("  ");
+            saved["sources"]["turn-1"]["authority"][field] = json!(value);
             let bytes = serde_json::to_vec(&saved).unwrap();
             std::fs::write(&store.path, &bytes).unwrap();
 
@@ -1115,12 +1236,20 @@ mod tests {
         assert_eq!(snapshot.pending.len(), 2);
 
         // A turn ID is unique only within its session.
-        snapshot
-            .sources
-            .get_mut("turn-2")
-            .unwrap()
-            .authority
-            .session_id = "human-session".into();
+        let source = snapshot.sources.get_mut("turn-2").unwrap();
+        source.authority.session_id = "human-session".into();
+        // Keep both captures internally consistent so only turn uniqueness fails.
+        let receipt = &mut snapshot.receipts[1];
+        let request = Request {
+            operation_id: receipt.operation_id.clone(),
+            expected_revision: 1,
+            reason: receipt.reason.clone(),
+            action: Action::Capture {
+                source: source.clone(),
+            },
+        };
+        receipt.request_digest = request.digest(&receipt.actor).unwrap();
+        assert!(snapshot.intake_matches_receipts());
         let bytes = serde_json::to_vec(&snapshot).unwrap();
         std::fs::write(&store.path, &bytes).unwrap();
         let restarted = self::store(&dir);
@@ -1165,6 +1294,98 @@ mod tests {
             ));
             assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
         }
+    }
+
+    #[test]
+    fn missing_added_child_cannot_acknowledge_a_retry_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        let action = json!({"kind":"add_child","parent_id":"child","child":draft("grandchild")});
+        let original = apply(&db, "add", 2, action.clone()).unwrap();
+        assert_eq!(
+            apply(&store(&dir), "add", 2, action.clone()).unwrap(),
+            original
+        );
+        let mut snapshot = db.read().unwrap().unwrap();
+        snapshot.tasks.remove("grandchild");
+        snapshot.receipts[2]
+            .tasks
+            .retain(|task| task.draft.id != "grandchild");
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+        assert!(matches!(
+            apply(&store(&dir), "add", 2, action),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert!(matches!(db.read(), Err(TaskError::Unreadable(_))));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn missing_child_cannot_acknowledge_a_retry_after_restart() {
+        for children in [vec![draft("z")], vec![draft("z"), draft("b"), draft("a")]] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = store(&dir);
+            let action = json!({"kind":"decompose","source_id":"turn-1","root":draft("parent"),"children":children});
+            apply(&db, "capture", 0, source()).unwrap();
+            let original = apply(&db, "split", 1, action.clone()).unwrap();
+            assert_eq!(
+                apply(&store(&dir), "split", 1, action.clone()).unwrap(),
+                original
+            );
+
+            let mut snapshot = db.read().unwrap().unwrap();
+            snapshot.tasks.remove("z");
+            snapshot.receipts[1]
+                .tasks
+                .retain(|task| task.draft.id != "z");
+            let bytes = serde_json::to_vec(&snapshot).unwrap();
+            std::fs::write(&db.path, &bytes).unwrap();
+
+            assert!(matches!(store(&dir).read(), Err(TaskError::Unreadable(_))));
+            assert!(matches!(
+                apply(&store(&dir), "split", 1, action.clone()),
+                Err(TaskError::Unreadable(_))
+            ));
+            assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+
+            // Older receipts sorted tasks by ID and did not record the child count.
+            let mut legacy = serde_json::to_value(&snapshot).unwrap();
+            legacy["receipts"][1]
+                .as_object_mut()
+                .unwrap()
+                .remove("child_count");
+            let bytes = serde_json::to_vec(&legacy).unwrap();
+            std::fs::write(&db.path, &bytes).unwrap();
+            assert!(matches!(
+                apply(&store(&dir), "split", 1, action),
+                Err(TaskError::Unreadable(_))
+            ));
+            assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn lost_decomposition_cannot_acknowledge_a_retry_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        let action =
+            json!({"kind":"decompose","source_id":"turn-1","root":draft("parent"),"children":[]});
+        apply(&db, "capture", 0, source()).unwrap();
+        apply(&db, "split", 1, action.clone()).unwrap();
+        let mut snapshot = db.read().unwrap().unwrap();
+        snapshot.tasks.clear();
+        snapshot.receipts.last_mut().unwrap().tasks.clear();
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        assert!(matches!(
+            apply(&store(&dir), "split", 1, action),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert!(matches!(db.read(), Err(TaskError::Unreadable(_))));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
     }
 
     #[test]
@@ -1534,6 +1755,31 @@ mod tests {
             foreign_store.read(),
             Err(TaskError::ForeignProject)
         ));
+    }
+
+    #[test]
+    fn imported_original_must_match_the_first_receipt_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        let import = json!({
+            "kind":"import_history",
+            "source":{"id":"legacy","project_key":"project-a","original":"original request",
+                "status":"unknown","completion_evidence":[]},
+            "root":draft("first")
+        });
+        apply(&db, "import", 0, import.clone()).unwrap();
+        let mut saved = db.read().unwrap().unwrap();
+        saved.unverified_history.get_mut("legacy").unwrap().original = Some("replacement".into());
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        let restarted = store(&dir);
+        assert!(matches!(restarted.read(), Err(TaskError::Unreadable(_))));
+        assert!(matches!(
+            apply(&restarted, "import", 0, import),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
     }
 
     #[test]

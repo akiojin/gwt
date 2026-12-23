@@ -766,8 +766,8 @@ test("Works app revocation downgrades only its existing exact-root runtime synch
   const terminalMap = new Map([["one", runtime]]);
   const previous = new Map([["one", { runtime, root, container: null, identity }]]);
   const surface = { nativeIdentity: (_id, candidate) => candidate === root ? identity : null };
-  const revoke = new Function("terminalMap", "worksPreviousHosts", "worksSurface", "windowMap", "attachTerminalContainerBindings", "scheduleInitialFitHandshake", "requestAnimationFrame", "scheduleTerminalFit",
-    Object.entries(definitions).filter(([key]) => key !== "callback").map(([, value]) => value).join("\n") + `\nreturn ${definitions.callback};`)(terminalMap, previous, surface, new Map(),
+  const revoke = new Function("currentNativeWindow", "terminalMap", "worksPreviousHosts", "worksSurface", "windowMap", "attachTerminalContainerBindings", "scheduleInitialFitHandshake", "requestAnimationFrame", "scheduleTerminalFit",
+    Object.entries(definitions).filter(([key]) => key !== "callback").map(([, value]) => value).join("\n") + `\nreturn ${definitions.callback};`)(() => null, terminalMap, previous, surface, new Map(),
     (_id, host, _terminal, options) => { assert.ok(host === root); events.push(options.readOnly ? "readonly bindings" : "interactive bindings"); return () => {}; },
     () => events.push("handshake"), callback => frames.push(callback), () => events.push("fit"));
   revoke("missing", root, identity);
@@ -827,6 +827,7 @@ async function nativeLifetimeFixture(outputBatcher = null) {
     agentAttentionToaster: { forgetWindow: noop }, alertsToasts: { dismiss: noop }, settingsNavigationModel: createUiStateStore({}),
     terminalOutputBatcher: outputBatcher || { clear: id => events.push(`clear:${id}`) }, disposeProfileWindow: noop, disposeIndexSearchWindow: noop,
     clearKnowledgeBridgeState: noop, workspaceOverviewSurface: { deleteState: noop }, clearBranchCleanupForWindow: noop,
+    agentKanbanSurface: { dispose: noop },
     pmSettingsPanel: { unmount: noop }, disposeSettingsBody: noop, ensureWindow: noop, recomputeOperatorTelemetry: noop,
     cleanupTextPreviews: noop, resumeKnowledgeEventRefresh: noop, attachTerminalContainerBindings: (_id, _root, _terminal, options) => { events.push(options.readOnly ? "readonly" : "interactive"); return noop; },
     scheduleInitialFitHandshake: noop, requestAnimationFrame: callback => frames.push(callback), scheduleTerminalFit: noop,
@@ -916,6 +917,34 @@ test("Works actual native release returns a same-Session diagnostic owner readon
   f.dispose();
 });
 
+
+test("Works returns a previously undocked terminal to its current Kanban card", async () => {
+  const f = await nativeLifetimeFixture();
+  try {
+    const worksRoot = f.runtime.terminalContainer;
+    f.api.leave();
+    assert.ok(f.runtime.terminalContainer === f.original);
+    const board = f.env.document.createElement("article");
+    board.innerHTML = '<article class="agent-kanban-card" data-window-id="one"><div class="terminal-root"></div></article>';
+    f.shell.after(board);
+    f.windowMap.set("board", board);
+    const cardRoot = board.querySelector(".terminal-root");
+    const workspace = f.initial.tabs[0].workspace;
+    workspace.windows = [{ ...windows[0], placement: { kind: "agent_kanban", board_id: "board", lane_id: "active" } }];
+    f.api.create("one", cardRoot);
+    assert.ok(f.runtime.terminalContainer === cardRoot);
+    f.api.enter();
+    assert.ok(f.runtime.terminalContainer === worksRoot);
+    f.api.leave();
+    assert.ok(f.runtime.terminalContainer === cardRoot, "departure must restore the card without another render");
+    assert.ok(cardRoot.contains(f.runtime.terminal.element));
+    f.api.enter();
+    board.querySelector(".agent-kanban-card").dataset.windowId = "other";
+    f.api.leave();
+    assert.ok(f.runtime.terminalContainer === worksRoot, "a recycled card cannot receive another agent's terminal");
+    assert.equal(f.runtime.readOnly, true);
+  } finally { f.dispose(); }
+});
 
 test("Works ordinary surface departure keeps unavailable native ownership readonly and restores only fresh exact hosts", async () => {
   const f = await nativeLifetimeFixture();

@@ -137,13 +137,17 @@ test.describe("Surface rail", () => {
       node.textContent = "High · CPU 100% · Memory 5.0 GiB";
     });
     await expect(strip.locator(".op-status-strip__cell--running")).not.toHaveCSS("border-radius", "0px");
-    for (const width of [1278, 1024, 900]) {
+    const counts = strip.locator("#op-strip-running, #op-strip-waiting, #op-strip-error");
+    await counts.evaluateAll(nodes => nodes.forEach(node => { node.textContent = "12"; }));
+    for (const width of [1278, 1024, 900, 899, 800, 720, 640, 480, 375, 320]) {
       await page.setViewportSize({ width, height: 900 });
       const box = await strip.evaluate(node => ({ scroll: node.scrollWidth, client: node.clientWidth, height: node.getBoundingClientRect().height,
         line: parseFloat(getComputedStyle(node).fontSize) * 3 }));
       const overflowing = await strip.locator(".op-status-strip__cell:visible").evaluateAll(cells =>
         cells.filter(cell => cell.scrollWidth > cell.clientWidth).map(cell => cell.className));
       expect(overflowing, `card contents fit at ${width}px`).toEqual([]);
+      expect(await counts.evaluateAll(nodes => nodes.every(node =>
+        node.clientWidth > 0 && node.scrollWidth <= node.clientWidth)), `counts fit at ${width}px`).toBe(true);
       expect(box.scroll, `strip fits at ${width}px`).toBeLessThanOrEqual(box.client);
       expect(box.height, `strip stays on one line at ${width}px`).toBeLessThan(box.line * 2);
       await expect(page.locator("#op-strip-idle")).toBeVisible({ visible: width > 1100 });

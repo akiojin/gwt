@@ -1156,7 +1156,7 @@ body {
 
   /* Five project screens fit a 320px viewport. */
   .workspace-tools .op-rail__surface {
-    width: 60px;
+    width: max-content;
     padding-block: var(--space-1);
   }
 }
@@ -1240,15 +1240,48 @@ body {
   }
 }
 
-/* Keep the status labels legible when even the primary cells cannot fit. */
+/* Share the available width even when Auto-run has an attention count. */
 @media (max-width: 899px) {
-  .app-foot .op-status-strip {
-    overflow-x: auto;
-    scrollbar-width: none;
+  .app-foot .op-status-strip__cell {
+    gap: var(--space-0-5);
+    flex-shrink: 1;
   }
 
-  .app-foot .op-status-strip__cell {
+  .app-foot .op-status-strip__cell--issue-monitor {
+    flex: 2 1 12em;
+  }
+
+  .app-foot .op-status-strip__cell--runtime-health {
+    flex: 1 1 8em;
+  }
+
+  #op-strip-running,
+  #op-strip-waiting,
+  #op-strip-error,
+  .op-status-strip__live-dot {
     flex-shrink: 0;
+  }
+
+  .app-foot .op-status-strip__cell--issue-monitor .op-status-strip__value,
+  .app-foot .op-status-strip__cell--runtime-health .op-status-strip__value,
+  .app-foot .op-status-strip__sub {
+    flex-shrink: 4;
+  }
+
+  .app-foot .op-status-strip__label,
+  .app-foot .op-status-strip__sub {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .app-foot .op-status-strip__cell--runtime-health .op-status-strip__value {
+    min-width: 0;
+  }
+}
+
+@media (max-width: 600px) {
+  .app-foot .op-status-strip__cell {
+    padding-inline: var(--space-0-5);
   }
 }
 
