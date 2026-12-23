@@ -28,7 +28,8 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
 
   let ownsCatalog = false;
 
-  test.beforeAll(async () => {
+  // Both themes share one HOME, so the catalog changes only under the backend lock.
+  async function installCatalog() {
     await mkdir(join(CHECK_HOME, ".codex"), { recursive: true });
     // browser-check may link .codex to the user's real one, which must not be written.
     expect(await realpath(join(CHECK_HOME, ".codex")), "CHECK_HOME needs its own .codex directory")
@@ -39,18 +40,20 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
     });
     ownsCatalog = true;
     await writeFile(catalogPath, CODEX_CATALOG);
-  });
-  test.afterAll(async () => {
+  }
+  async function restoreCatalog() {
     if (!ownsCatalog) return;
+    ownsCatalog = false;
     if (previousCatalog === null) await rm(catalogPath, { force: true });
     else await writeFile(catalogPath, previousCatalog);
-  });
+  }
 
   test.beforeEach(async ({ page }, testInfo) => {
     errors = [];
     page.on("pageerror", error => errors.push(error.message));
     page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
     release = await acquireLiveGwtBackendLock(BASE, testInfo);
+    await installCatalog();
     pmEditorRequests = [];
     page.on("websocket", socket => socket.on("framesent", ({ payload }) => {
       try {
@@ -75,7 +78,10 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
       await testInfo.attach("speed-settings-failure-screen", { body: await page.screenshot(), contentType: "image/png" });
     }
     try { await clearLiveLaunchWizard(page); }
-    finally { await release?.(); release = undefined; }
+    finally {
+      try { await restoreCatalog(); }
+      finally { await release?.(); release = undefined; }
+    }
     expect(errors, "console and page errors").toEqual([]);
   });
 

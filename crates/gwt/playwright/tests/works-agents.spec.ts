@@ -1929,6 +1929,9 @@ test.describe("Works and Agents approved baseline", () => {
     await support.scrollIntoViewIfNeeded();
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
     await page.screenshot({ path: info.outputPath("agents-ultrafast-unavailable-400.png") });
+    await page.evaluate(() => (window as any).__worksAgentsFixture.setCodexPm(null, null));
+    await expect(support).toHaveText("Choose a model to see whether Codex offers Ultrafast for it.");
+    await expect(speed.locator("option")).toHaveText(["Agent Settings default", "Off", "Fast"]);
     await page.evaluate(() => (window as any).__worksAgentsFixture.setCodexPm(null));
     await expect(support).toBeHidden();
     await speed.selectOption("ultrafast");
@@ -2194,8 +2197,8 @@ async function installWorksAgentsBackend(page: Page) {
           models: [{ value: "tiered", label: "Tiered", reasoning_options: [], ultrafast_unavailable_reason: reason }] }];
         socket.emit(rosterSnapshot());
       },
-      setCodexPm(reason: string | null) {
-        pmProfile = { agent_id: "codex", model: null, reasoning: null, codex_speed: undefined }; pmProfileRevision++;
+      setCodexPm(reason: string | null, model: string | null = "tiered") {
+        pmProfile = { agent_id: "codex", model, reasoning: null, codex_speed: undefined }; pmProfileRevision++;
         this.setCodexTiers(reason); socket.emit(pmStatus());
       },
       setDedicatedPm(id: string) {

@@ -418,7 +418,9 @@ test("Issue #7030: shared PM editor restores Codex speed and keeps Claude speed 
   const saved = speed.querySelector('option[value="ultrafast"]');
   assert.equal(speed.value, "ultrafast", "unknown availability keeps the saved speed");
   assert.equal(saved.textContent, "Ultrafast (unavailable)"); assert.equal(saved.disabled, true);
-  assert.match(support.textContent, /availability is unknown/); assert.equal(sent.length, 0);
+  assert.match(support.textContent, /^Choose a model/); assert.equal(sent.length, 0);
+  panel.applyStatus({ ...RUNNING_STATUS, configured_agent_id: "codex", configured_model: "listed", configured_codex_speed: "ultrafast", profile_revision: "pm-listed" }); render();
+  assert.match(support.textContent, /availability is unknown/); assert.equal(saved.isConnected, false);
   reason = "Codex does not offer Ultrafast for listed on this account."; render();
   assert.equal(support.textContent, reason); assert.equal(support.hidden, false);
   reason = null; render(); assert.equal(support.hidden, true);
@@ -428,20 +430,20 @@ test("Issue #7030: shared PM editor restores Codex speed and keeps Claude speed 
   speed.querySelector('option[value="fast"]').selected = true; speed.dispatchEvent(changeEvent(document));
   const request = sent.at(-1);
   assert.equal(request.codex_speed, "fast"); assert.equal(request.fast_mode, undefined);
-  assert.equal(request.member_id, "pm-member"); assert.equal(request.expected_profile_revision, RUNNING_STATUS.profile_revision);
+  assert.equal(request.member_id, "pm-member"); assert.equal(request.expected_profile_revision, "pm-listed");
   tuningController.applyPmTuningResult({ project_key: "project", member_id: "pm-member", request_id: request.request_id,
-    success: true, profile_revision: "pm-speed-next", profile: { agent_id: "codex", model: null, reasoning: null, codex_speed: "fast" } });
+    success: true, profile_revision: "pm-speed-next", profile: { agent_id: "codex", model: "listed", reasoning: null, codex_speed: "fast" } });
   flush(); render(); assert.equal(host.querySelector('[data-member-tuning-status]').textContent, "Saved");
   speed.querySelector('option[value=""]').selected = true; speed.dispatchEvent(changeEvent(document));
   assert.equal(sent.at(-1).codex_speed, undefined, "the inherited choice clears the provider override");
   tuningController.applyPmTuningResult({ project_key: "project", member_id: "pm-member", request_id: sent.at(-1).request_id,
-    success: true, profile_revision: "pm-speed-inherited", profile: { agent_id: "codex", model: null, reasoning: null, codex_speed: "fast" } });
+    success: true, profile_revision: "pm-speed-inherited", profile: { agent_id: "codex", model: "listed", reasoning: null, codex_speed: "fast" } });
   flush(); render(); assert.match(host.querySelector('[data-member-tuning-status]').textContent, /changed elsewhere/);
   assert.equal(speed.value, "", "a receipt retaining Fast cannot replace the clear-override draft");
   tuningController.retryTuning("pm", "pm-member");
   assert.equal(sent.at(-1).expected_profile_revision, "pm-speed-inherited");
   tuningController.applyPmTuningResult({ project_key: "project", member_id: "pm-member", request_id: sent.at(-1).request_id,
-    success: true, profile_revision: "pm-speed-clear", profile: { agent_id: "codex", model: null, reasoning: null, codex_speed: null } });
+    success: true, profile_revision: "pm-speed-clear", profile: { agent_id: "codex", model: "listed", reasoning: null, codex_speed: null } });
   flush(); render(); assert.equal(host.querySelector('[data-member-tuning-status]').textContent, "Saved");
   assert.equal(speed.value, "", "a None receipt confirms the inherited setting");
   panel.applyStatus({ ...RUNNING_STATUS, profile_revision: "pm-speed-claude", configured_fast_mode: true }); render();

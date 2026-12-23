@@ -661,9 +661,10 @@ export function renderMemberTuningControls(host, options) {
     speed.disabled = !target || !editable;
     const selected = agentId === "codex" ? target?.draft.codex_speed || ""
       : typeof target?.draft.fast_mode === "boolean" ? target.draft.fast_mode ? "fast" : "off" : "";
-    const launchModel = target?.draft.model || entry?.default_model;
-    const unavailable = agentId === "codex"
-      ? ultrafastUnavailableReason(entry?.models?.find(model => model.value === launchModel)?.ultrafast_unavailable_reason) : "";
+    // Without a saved model this editor cannot tell which one Codex will use.
+    const unavailable = agentId !== "codex" ? "" : target?.draft.model
+      ? ultrafastUnavailableReason(entry?.models?.find(model => model.value === target.draft.model)?.ultrafast_unavailable_reason)
+      : "Choose a model to see whether Codex offers Ultrafast for it.";
     speed.replaceChildren();
     // A saved Ultrafast stays visible when unavailable, but cannot be chosen.
     for (const value of ["", "off", "fast", ...(agentId === "codex" && (!unavailable || selected === "ultrafast") ? ["ultrafast"] : [])]) {

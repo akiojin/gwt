@@ -877,6 +877,12 @@ test("Codex speed choices dispatch typed speed and explain Ultrafast availabilit
     assert.match(harness.document.querySelector("#wizard-body").textContent, /Ultrafast availability is unknown/);
     render({ codex_speed: "ultrafast", codex_ultrafast_unavailable_reason: reason });
     assert.deepEqual(labels(), ["Off", "Fast", "Ultrafast"], "a saved speed stays visible");
+    const saved = harness.document.querySelector('[aria-label="Speed"] [data-value="ultrafast"]');
+    assert.equal(saved.getAttribute("aria-checked"), "true");
+    assert.equal(saved.getAttribute("aria-disabled"), "true");
+    const sentBefore = harness.sent.length;
+    saved.dispatchEvent(new harness.document.defaultView.Event("click", { bubbles: true }));
+    assert.equal(harness.sent.length, sentBefore, "an unavailable speed cannot be chosen again");
     render({ codex_ultrafast_unavailable_reason: null });
     const group = harness.document.querySelector('[role="radiogroup"][aria-label="Speed"]');
     assert.ok(group, "Codex exposes the shared segmented Speed control");
