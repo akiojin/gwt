@@ -152,6 +152,11 @@ struct CacheModel {
 }
 
 #[derive(Deserialize)]
+struct CacheServiceTier {
+    id: String,
+}
+
+#[derive(Deserialize)]
 struct CacheEffort {
     effort: String,
 }
@@ -184,12 +189,12 @@ pub fn parse_models_cache(body: &str) -> Option<Vec<CodexModelRow>> {
                 .filter(|level| efforts.contains(level))
                 .or_else(|| efforts.first().cloned())
                 .unwrap_or_default();
-            let ultrafast = match (&model.service_tiers, &model.additional_speed_tiers) {
-                (Some(tiers), _) => tiers
-                    .as_array()
-                    .map(|tiers| tiers.iter().any(|tier| tier["id"] == "ultrafast")),
-                (None, Some(tiers)) => tiers
-                    .as_array()
+            let ultrafast = match (model.service_tiers, model.additional_speed_tiers) {
+                (Some(tiers), _) => serde_json::from_value::<Vec<CacheServiceTier>>(tiers)
+                    .ok()
+                    .map(|tiers| tiers.iter().any(|tier| tier.id == "ultrafast")),
+                (None, Some(tiers)) => serde_json::from_value::<Vec<String>>(tiers)
+                    .ok()
                     .map(|tiers| tiers.iter().any(|tier| tier == "ultrafast")),
                 (None, None) => None,
             };

@@ -69,16 +69,17 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
     await clearLiveLaunchWizard(page);
   });
   test.afterEach(async ({ page }, testInfo) => {
-    if (testInfo.status !== testInfo.expectedStatus) {
-      await testInfo.attach("speed-settings-failure", {
-        body: JSON.stringify({ url: page.url(), wizard: await latestWizardView(page),
-          body: await page.locator("body").innerText() }, null, 2),
-        contentType: "application/json",
-      });
-      await testInfo.attach("speed-settings-failure-screen", { body: await page.screenshot(), contentType: "image/png" });
-    }
-    try { await clearLiveLaunchWizard(page); }
-    finally {
+    try {
+      if (testInfo.status !== testInfo.expectedStatus) {
+        await testInfo.attach("speed-settings-failure", {
+          body: JSON.stringify({ url: page.url(), wizard: await latestWizardView(page),
+            body: await page.locator("body").innerText() }, null, 2),
+          contentType: "application/json",
+        });
+        await testInfo.attach("speed-settings-failure-screen", { body: await page.screenshot(), contentType: "image/png" });
+      }
+      await clearLiveLaunchWizard(page);
+    } finally {
       try { await restoreCatalog(); }
       finally { await release?.(); release = undefined; }
     }

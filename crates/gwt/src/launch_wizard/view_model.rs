@@ -1117,7 +1117,12 @@ mod tests {
                 {"slug":"unreadable","visibility":"list","priority":5,
                  "service_tiers":"ultrafast"},
                 {"slug":"tiers-win","visibility":"list","priority":6,
-                 "service_tiers":[{"id":"ultrafast"}],"additional_speed_tiers":7}
+                 "service_tiers":[{"id":"ultrafast"}],"additional_speed_tiers":7},
+                {"slug":"odd-entry","visibility":"list","priority":7,
+                 "service_tiers":[{"id":7}]},
+                {"slug":"odd-older","visibility":"list","priority":8,
+                 "additional_speed_tiers":["ultrafast",7]},
+                {"slug":"no-tiers","visibility":"list","priority":9,"service_tiers":[]}
             ]}"#,
         )
         .unwrap();
@@ -1130,6 +1135,9 @@ mod tests {
             // Unreadable speeds hide only the choice, never the live catalog.
             ("unreadable", Some("unknown")),
             ("tiers-win", None),
+            ("odd-entry", Some("unknown")),
+            ("odd-older", Some("unknown")),
+            ("no-tiers", Some("does not offer")),
         ];
         let choices = serde_json::to_value(state.issue_monitor_agent_choices(&[])).unwrap();
         let codex = choices
@@ -1138,7 +1146,7 @@ mod tests {
             .iter()
             .find(|row| row["id"] == "codex")
             .unwrap();
-        assert_eq!(codex["models"].as_array().unwrap().len(), 6);
+        assert_eq!(codex["models"].as_array().unwrap().len(), 9);
         for (model, reason) in expected {
             state.model = model.into();
             let mut reported = vec![wizard_reason(&state)];
