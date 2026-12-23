@@ -78,15 +78,18 @@ export function createBoardLogsSurface({
           return;
         }
         const state = ensureLogState(response.windowId);
-        const recoversGap = Boolean(state.pendingScope?.recoversGap);
         if (!finishLogRequest(response.windowId)) return;
         if (response.kind === "log_error") {
           state.error = response.message;
+          state.readsAlerts = false;
         } else {
           // Live appends still own a mutable local array; the receipt stays
           // immutable and detached from the caller's nested entry data.
           const entries = [...response.entries];
-          state.unreadAlerts = recoversGap ? unreadAlertsAfterGap(state, entries) : 0;
+          const recovered = recordSnapshotAlerts(state, entries);
+          state.unreadAlerts = state.readsAlerts ? 0 : state.unreadAlerts + recovered;
+          state.readsAlerts = false;
+          state.loaded = true;
           state.entries = entries;
           state.error = "";
           // Snapshot ids differ from live ids; the jump falls back to the
@@ -176,6 +179,12 @@ export function createBoardLogsSurface({
             loading: false,
             pendingScope: null,
             gapPending: false,
+            // A read the user caused marks alerts as read when it settles.
+            readsAlerts: false,
+            // The entries hold a snapshot of the current scope.
+            loaded: false,
+            // Every alert this window has received in the current scope.
+            seenAlerts: new Set(),
             error: "",
             scope: "project",
             projectScope: projectWindowContextById(windowId)?.tab.project_scope || "",
@@ -593,17 +602,53 @@ export function createBoardLogsSurface({
         requestLogs(windowId, true);
       }
 
-      // Nobody asked for a gap re-read, so it must not mark alerts as read.
-      // Snapshot and live entries carry unrelated ids: compare the alert counts
-      // over the time range both sides hold to find the recovered ones.
-      function unreadAlertsAfterGap(state, entries) {
-        const time = (entry) => Date.parse(entry?.timestamp) || 0;
-        const since = Math.max(time(state.entries[0]), time(entries[0]));
-        const alerts = (list) => list.filter((entry) =>
-          logMatchesScope(entry, state) && time(entry) >= since &&
-          logSeverityRank(entry.severity) >= logSeverityRank("warn")).length;
-        const unread = state.unreadAlerts + alerts(entries) - alerts(state.entries);
-        return Math.max(unread, Math.min(state.unreadAlerts, 1));
+      // An alert can reach the window twice, live and in a snapshot, in either
+      // order. The copies have unrelated ids but share the timestamp that the
+      // backend gave the event.
+      const maxSeenAlerts = 10 * maxLogEntries;
+      const logReaderSource = "gwt_core::logging::reader";
+
+      function isLogAlert(entry) {
+        return logSeverityRank(entry.severity) >= logSeverityRank("warn");
+      }
+
+      // Another scope shares neither rows nor read state with the previous one.
+      function resetLogSlice(state) {
+        state.entries = [];
+        state.loaded = false;
+        state.seenAlerts.clear();
+        state.selectedEntryId = null;
+        state.unreadAlerts = 0;
+        state.unreadEntryId = null;
+      }
+
+      // Returns whether the alert is new to this window. The reader repeats its
+      // notice after every read, with a new timestamp each time.
+      function recordAlert(state, entry) {
+        const key = entry.source === logReaderSource
+          ? `${logReaderSource}|${entry.message}` : entry.timestamp;
+        if (state.seenAlerts.has(key)) return false;
+        state.seenAlerts.add(key);
+        if (state.seenAlerts.size > maxSeenAlerts) {
+          state.seenAlerts.delete(state.seenAlerts.values().next().value);
+        }
+        return true;
+      }
+
+      // Returns how many alerts of a snapshot are news. Without an earlier
+      // snapshot, alerts older than the live entries are history, not news.
+      function recordSnapshotAlerts(state, entries) {
+        const time = (entry) => Date.parse(entry.timestamp) || 0;
+        const since = state.loaded ? -Infinity
+          : state.entries.length ? time(state.entries[0]) : Infinity;
+        if (state.readsAlerts) {
+          // A read the user asked for makes the reader's notice news again.
+          for (const key of state.seenAlerts) {
+            if (key?.startsWith(logReaderSource)) state.seenAlerts.delete(key);
+          }
+        }
+        return entries.filter((entry) => isLogAlert(entry) && logMatchesScope(entry, state) &&
+          recordAlert(state, entry) && time(entry) >= since).length;
       }
 
       function resyncBoardLogs(windowIds) {
@@ -647,17 +692,26 @@ export function createBoardLogsSurface({
       }
 
 
+      // A window that is in no tab right now has not moved to another project.
+      function currentLogProjectScope(windowId, state) {
+        return projectWindowContextById(windowId)?.tab.project_scope || state.projectScope;
+      }
+
       function requestLogs(windowId, recoversGap = false) {
         const state = ensureLogState(windowId);
+        // Also applies to a read already in flight: it answers this request.
+        if (!recoversGap) state.readsAlerts = true;
         if (state.scope === "project") {
-          state.projectScope = projectWindowContextById(windowId)?.tab.project_scope || "";
+          const projectScope = currentLogProjectScope(windowId, state);
+          if (projectScope !== state.projectScope) resetLogSlice(state);
+          state.projectScope = projectScope;
         }
         if (state.loading) {
           return;
         }
         state.loading = true;
         state.gapPending = false;
-        state.pendingScope = { scope: state.scope, projectScope: state.projectScope, recoversGap };
+        state.pendingScope = { scope: state.scope, projectScope: state.projectScope };
         state.error = "";
         send({
           kind: "load_logs",
@@ -673,7 +727,7 @@ export function createBoardLogsSurface({
         state.pendingScope = null;
         // Scope changes coalesce behind the one in-flight request. Resolve
         // the owner again because another project can now be the active tab.
-        const projectScope = projectWindowContextById(windowId)?.tab.project_scope || "";
+        const projectScope = currentLogProjectScope(windowId, state);
         if (pending && (pending.scope !== state.scope ||
           (state.scope === "project" && pending.projectScope !== projectScope))) {
           requestLogs(windowId);
@@ -786,7 +840,7 @@ export function createBoardLogsSurface({
           if (state.entries.length > maxLogEntries) {
             state.entries = state.entries.slice(-maxLogEntries);
           }
-          if (logSeverityRank(entry.severity) >= logSeverityRank("warn")) {
+          if (isLogAlert(entry) && recordAlert(state, entry)) {
             state.unreadAlerts += 1;
             state.unreadEntryId = entry.id;
           }
@@ -1322,10 +1376,7 @@ export function createBoardLogsSurface({
           },
           onScope(scope) {
             state.scope = scope;
-            state.entries = [];
-            state.selectedEntryId = null;
-            state.unreadAlerts = 0;
-            state.unreadEntryId = null;
+            resetLogSlice(state);
             state.error = "";
             requestLogs(id);
             renderLogs(id);
