@@ -327,77 +327,6 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     if (statsHost.parentElement !== panel) panel.insertBefore(statsHost, current ? currentHost : plansHost);
     if (current && actionsHost.parentElement !== panel) panel.append(actionsHost);
   }
-  function syncEnvironmentPriority(panel, memberId) {
-    const { view, agentPriorityPending, agentPriorityError } = executionEnvironmentsModel.read();
-    const environments = view?.environments || [];
-    const priority = memberPriority(memberId);
-    const ids = priority?.environment_ids || [];
-    const allowed = priority?.downgrade_environment_ids || [];
-    const list = panel.querySelector("ol"), picker = panel.querySelector("select");
-    const disabled = !view || !!agentPriorityPending;
-    const key = JSON.stringify([environments.map(({ id, name }) => [id, name]), ids]);
-    if (panel.dataset.environmentKey !== key) {
-      const previousPick = picker.value;
-      picker.replaceChildren(...environments.filter(environment => !ids.includes(environment.id)).map(environment => {
-        const option = document.createElement("option"); option.value = environment.id; option.textContent = environment.name;
-        option.selected = option.value === previousPick;
-        return option;
-      }));
-      list.replaceChildren(...ids.map((id, index) => {
-        const name = environments.find(environment => environment.id === id)?.name || id;
-        const row = document.createElement("li"); row.className = "project-environments__item"; row.dataset.environmentId = id;
-        const title = document.createElement("span"); title.className = "project-environments__name"; title.textContent = name;
-        const actions = document.createElement("div"); actions.className = "project-environments__actions";
-        for (const [label, offset] of [["Move up", -1], ["Move down", 1], ["Remove", 0]]) {
-          const button = document.createElement("button"); button.type = "button"; button.className = "wizard-button"; button.textContent = label;
-          button.setAttribute("aria-label", `${label} ${name}`);
-          const target = index + offset, edge = target < 0 || target >= ids.length;
-          button.dataset.edge = String(edge);
-          button.addEventListener("click", () => {
-            if (button.disabled || executionEnvironmentsModel.read().agentPriorityPending) return;
-            const next = [...(memberPriority(memberId)?.environment_ids || [])];
-            const from = next.indexOf(id), to = from + offset;
-            if (from < 0 || to < 0 || to >= next.length) return;
-            if (offset) [next[from], next[to]] = [next[to], next[from]];
-            else next.splice(from, 1);
-            onSetEnvironmentPriority(memberId, next, next.filter(value => memberPriority(memberId)?.downgrade_environment_ids?.includes(value)));
-          });
-          actions.append(button);
-        }
-        const label = document.createElement("label");
-        label.className = "settings-checkbox-label";
-        const allow = document.createElement("input");
-        allow.type = "checkbox";
-        allow.className = "settings-checkbox";
-        allow.setAttribute("aria-label", `Allow downgrade for ${name}`);
-        allow.addEventListener("change", () => {
-          const current = memberPriority(memberId);
-          if (allow.disabled || !current?.environment_ids.includes(id) || executionEnvironmentsModel.read().agentPriorityPending) return;
-          const selected = current.environment_ids.filter(value => value === id ? allow.checked : current.downgrade_environment_ids?.includes(value));
-          onSetEnvironmentPriority(memberId, current.environment_ids, selected);
-        });
-        label.append(allow, "Allow downgrade");
-        row.append(title, label, actions);
-        return row;
-      }));
-      panel.dataset.environmentKey = key;
-    }
-    for (const allow of list.querySelectorAll("input")) {
-      allow.disabled = disabled;
-      if (!agentPriorityPending) allow.checked = allowed.includes(allow.closest("li").dataset.environmentId);
-    }
-    list.hidden = ids.length === 0;
-    const status = panel.querySelector("[role=status]");
-    status.textContent = !view ? "Loading execution environments…" : priority?.reverted_to_project
-      ? ENVIRONMENT_ORDER_RESTORED : ids.length ? "" : "Using the project's order";
-    const hasOptions = picker.options.length > 0;
-    panel.querySelector("form").hidden = !hasOptions;
-    picker.disabled = panel.querySelector("[type=submit]").disabled = disabled || !hasOptions;
-    for (const button of list.querySelectorAll("button")) button.disabled = disabled || button.dataset.edge === "true";
-    const error = panel.querySelector("[role=alert]");
-    error.textContent = agentPriorityError?.memberId === memberId ? agentPriorityError.message : "";
-    error.hidden = !error.textContent;
-  }
   function memberNameField(member) {
     let field = nameFields.get(member.member_id);
     if (!field) {
@@ -447,20 +376,6 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       if (executionEnvironmentsModel) {
         const priority = document.createElement("fieldset");
         priority.className = "settings-section project-environments"; priority.dataset.memberEnvironments = "";
-        priority.innerHTML = `<legend>Execution environment priority</legend>
-          <p class="settings-help">Only environments allowed by the project can be used. Clear the list to use the project's order.</p>
-          <ol class="project-environments__list" aria-label="Execution environments in priority order"></ol>
-          <p class="settings-help" role="status"></p>
-          <form class="project-environments__add"><label class="settings-field"><span>Add an execution environment</span><select class="settings-select"></select></label><button type="submit" class="wizard-button">Add to the end</button></form>
-          <p class="settings-status" data-kind="error" role="alert" hidden></p>`;
-        priority.querySelector("form").addEventListener("submit", event => {
-          event.preventDefault();
-          const selected = priority.querySelector("select").value;
-          const ids = memberPriority(member.member_id)?.environment_ids || [];
-          if (selected && !ids.includes(selected) && !executionEnvironmentsModel.read().agentPriorityPending) {
-            onSetEnvironmentPriority(member.member_id, [...ids, selected], memberPriority(member.member_id)?.downgrade_environment_ids || []);
-          }
-        });
         field.environmentPriority = priority;
       }
       // Issue #7635: the avatar is the agent's own; choosing one changes every display of it.
@@ -549,7 +464,6 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       control.disabled = !rosterReady(rosterModel.read());
     }
     explainDisabled(field.traits.querySelector('[data-action="save-traits"]'), "Save traits", held ? IN_PROGRESS : !field.traitsDraft ? "No changes to save." : null);
-    if (field.environmentPriority) syncEnvironmentPriority(field.environmentPriority, member.member_id);
     const shown = renderAgentAvatar(field.avatar, member).dataset;
     for (const button of field.avatarPicker.querySelectorAll("[data-avatar-choice]")) {
       const id = button.dataset.avatarChoice;
@@ -777,6 +691,12 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       },
       assignment: selected && {
         plansHost, plans: memberPlans(selected, current),
+        environmentHost: field.environmentPriority,
+        environments: field.environmentPriority && {
+          model: executionEnvironmentsModel, memberId: selected.member_id,
+          restoredMessage: ENVIRONMENT_ORDER_RESTORED, onSave: onSetEnvironmentPriority,
+          pick: field.environmentPick, onPick: id => { field.environmentPick = id; },
+        },
         reasoningHost: field.reasoningHost, isConfiguredPm: configuredPm(selected),
         reasoningLabel: traitLabel("reasoning_level", selected.traits?.reasoning_level),
         identityHost: field.identityHost, shortId: shortIdentifier(selected.member_id),
