@@ -187,12 +187,61 @@ pub enum Action {
     },
 }
 
+// The writer and reader share a closed set of wire tags. Adding a variant
+// requires a validation branch even if no fixture exercises it yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReceiptKind {
+    HistoryAlreadyImported,
+    HistorySkippedCompleted,
+    ImportHistory,
+    Capture,
+    ClassifyNonTask,
+    Decompose,
+    AddChild,
+    Update,
+    Progress,
+    Complete,
+    Reopen,
+    Reassess,
+    Cancel,
+}
+
+impl ReceiptKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::HistoryAlreadyImported => "history_already_imported",
+            Self::HistorySkippedCompleted => "history_skipped_completed",
+            Self::ImportHistory => "import_history",
+            Self::Capture => "capture",
+            Self::ClassifyNonTask => "classify_non_task",
+            Self::Decompose => "decompose",
+            Self::AddChild => "add_child",
+            Self::Update => "update",
+            Self::Progress => "progress",
+            Self::Complete => "complete",
+            Self::Reopen => "reopen",
+            Self::Reassess => "reassess",
+            Self::Cancel => "cancel",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(name))
+            .ok()
+    }
+}
+
 /// A receipt is also the immutable audit entry, including the resulting tasks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Receipt {
     pub operation_id: String,
     pub action: String,
     pub request_digest: String,
+    // Progress outside Waiting discards wait_reason. Retain only the
+    // canonical digest for replay, never the discarded text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalized_progress_digest: Option<String>,
     pub revision: u64,
     pub actor: Actor,
     pub at: UtcTimestamp,
@@ -431,6 +480,26 @@ impl TaskStore {
                     return Err(TaskError::Unreadable("incomplete decomposition".into()));
                 }
             }
+            // A legacy progress receipt may have discarded a supplied wait reason.
+            // The retry identifies the exact task and its expected post-state.
+            if let Action::Progress {
+                task_id,
+                status,
+                next_action,
+                ..
+            } = &request.action
+            {
+                let recorded = state.receipts[..previous.revision as usize]
+                    .iter()
+                    .rev()
+                    .flat_map(|entry| &entry.tasks)
+                    .find(|task| &task.draft.id == task_id);
+                if recorded.is_none_or(|task| {
+                    task.status != *status || task.next_action.as_ref() != Some(next_action)
+                }) {
+                    return Err(TaskError::Unreadable("incomplete progress".into()));
+                }
+            }
             previous.clone()
         } else {
             if state.revision != request.expected_revision {
@@ -446,7 +515,22 @@ impl TaskStore {
                 .ok_or_else(|| TaskError::Invalid("revision exhausted".into()))?;
             let receipt = Receipt {
                 operation_id: request.operation_id.clone(),
-                action: action.into(),
+                action: action.name().into(),
+                normalized_progress_digest: match &request.action {
+                    Action::Progress {
+                        status,
+                        wait_reason: Some(_),
+                        ..
+                    } if *status != TaskStatus::Waiting => {
+                        let mut normalized = request.clone();
+                        if let Action::Progress { wait_reason, .. } = &mut normalized.action {
+                            *wait_reason = None;
+                        }
+                        Some(normalized.digest(actor)?)
+                    }
+                    Action::Progress { .. } => Some(digest.clone()),
+                    _ => None,
+                },
                 request_digest: digest,
                 revision: state.revision,
                 actor: actor.clone(),
@@ -522,21 +606,65 @@ impl TaskDraft {
 }
 
 impl Receipt {
+    // These operations can succeed without changing a task. For an empty
+    // receipt, only an action that reproduces the prior state is a no-op.
+    fn single_task_action(kind: ReceiptKind, task: &Task) -> Option<Action> {
+        let task_id = task.draft.id.clone();
+        Some(match kind {
+            ReceiptKind::Update => Action::Update {
+                task: task.draft.clone(),
+            },
+            ReceiptKind::Progress => Action::Progress {
+                task_id,
+                status: task.status,
+                wait_reason: task.wait_reason.clone(),
+                next_action: task.next_action.clone()?,
+            },
+            ReceiptKind::Complete => {
+                let completion = task.completion.as_ref()?;
+                Action::Complete {
+                    task_id,
+                    condition_revision: completion.condition_revision,
+                    review_generation: completion.review_generation,
+                    evidence: completion.evidence.clone(),
+                }
+            }
+            ReceiptKind::Reassess => Action::Reassess {
+                task_id,
+                condition_revision: task.condition_revision,
+                review_generation: task.review_generation,
+                next_action: task.next_action.clone()?,
+            },
+            _ => return None,
+        })
+    }
+
+    fn matches_no_change(&self, kind: ReceiptKind, task: &Task, project_key: &str) -> bool {
+        let Some(action) = Self::single_task_action(kind, task) else {
+            return false;
+        };
+        let mut replay = Snapshot::empty(project_key);
+        replay.tasks.insert(task.draft.id.clone(), task.clone());
+        replay.transition(&action).is_ok()
+            && replay.tasks.get(&task.draft.id) == Some(task)
+            && self.matches_action(action)
+    }
+
     // Reuse the writer's invalidation rules. Only load the recorded tasks at
     // their previous revision: a missing ancestor then fails the transition.
-    fn matches_task_change(&self, previous: &BTreeMap<&str, &Task>, project_key: &str) -> bool {
+    fn matches_task_change(
+        &self,
+        kind: ReceiptKind,
+        previous: &BTreeMap<&str, &Task>,
+        project_key: &str,
+    ) -> bool {
         let Some(source) = &self.source_id else {
             return false;
         };
         if self.tasks.is_empty() {
-            // An identical update produces no delta, including no target ID.
-            return self.action == "update"
-                && previous.values().any(|task| {
-                    &task.source_id == source
-                        && self.matches_action(Action::Update {
-                            task: task.draft.clone(),
-                        })
-                });
+            return previous.values().any(|task| {
+                &task.source_id == source && self.matches_no_change(kind, task, project_key)
+            });
         }
 
         let parents: BTreeSet<_> = self
@@ -554,8 +682,8 @@ impl Receipt {
         if targets.next().is_some() {
             return false;
         }
-        let action = match self.action.as_str() {
-            "add_child" => {
+        let action = match kind {
+            ReceiptKind::AddChild => {
                 let Some(parent_id) = &target.parent_id else {
                     return false;
                 };
@@ -564,16 +692,18 @@ impl Receipt {
                     child: target.draft.clone(),
                 }
             }
-            "update" => Action::Update {
-                task: target.draft.clone(),
-            },
-            "reopen" => Action::Reopen {
+            ReceiptKind::Reopen => Action::Reopen {
                 task_id: target.draft.id.clone(),
             },
-            "cancel" => Action::Cancel {
+            ReceiptKind::Cancel => Action::Cancel {
                 task_id: target.draft.id.clone(),
             },
-            _ => return false,
+            _ => {
+                let Some(action) = Self::single_task_action(kind, target) else {
+                    return false;
+                };
+                action
+            }
         };
         let mut replay = Snapshot::empty(project_key);
         for task in &self.tasks {
@@ -619,6 +749,17 @@ impl Receipt {
 
     // The reader has already checked that revisions are consecutive and one-based.
     fn matches_action(&self, action: Action) -> bool {
+        // Non-waiting progress used to discard wait_reason without storing
+        // the normalized digest. Only the retry can bind those old results
+        // to the original request. State transitions are still checked here.
+        let expected = match &action {
+            Action::Progress { status, .. } => match &self.normalized_progress_digest {
+                Some(digest) => digest,
+                None if *status != TaskStatus::Waiting => return true,
+                None => &self.request_digest,
+            },
+            _ => &self.request_digest,
+        };
         let request = Request {
             operation_id: self.operation_id.clone(),
             expected_revision: self.revision - 1,
@@ -627,7 +768,7 @@ impl Receipt {
         };
         request
             .digest(&self.actor)
-            .is_ok_and(|digest| digest == self.request_digest)
+            .is_ok_and(|digest| &digest == expected)
     }
 }
 
@@ -652,13 +793,31 @@ impl Snapshot {
         let mut pending_by_source = BTreeMap::new();
         let mut previous = BTreeMap::new();
         for receipt in &self.receipts {
-            match receipt.action.as_str() {
-                "add_child" | "update" | "reopen" | "cancel" => {
-                    if !receipt.matches_task_change(&previous, &self.project_key) {
+            use ReceiptKind::*;
+            let Some(kind) = ReceiptKind::parse(&receipt.action) else {
+                return false;
+            };
+            if kind != Progress && receipt.normalized_progress_digest.is_some() {
+                return false;
+            }
+            match kind {
+                AddChild | Update | Reopen | Cancel | Progress | Complete | Reassess => {
+                    if !receipt.matches_task_change(kind, &previous, &self.project_key) {
                         return false;
                     }
                 }
-                "import_history" => {
+                HistoryAlreadyImported | HistorySkippedCompleted => {
+                    let Some(id) = &receipt.source_id else {
+                        return false;
+                    };
+                    if id.trim().is_empty()
+                        || !receipt.tasks.is_empty()
+                        || (kind == HistoryAlreadyImported) != imports.contains(id)
+                    {
+                        return false;
+                    }
+                }
+                ImportHistory => {
                     let (Some(id), [root]) = (&receipt.source_id, receipt.tasks.as_slice()) else {
                         return false;
                     };
@@ -677,7 +836,10 @@ impl Snapshot {
                         return false;
                     }
                 }
-                "capture" => {
+                Capture => {
+                    if !receipt.tasks.is_empty() {
+                        return false;
+                    }
                     let Some(id) = &receipt.source_id else {
                         return false;
                     };
@@ -692,20 +854,26 @@ impl Snapshot {
                     }
                     pending_by_source.entry(id).or_insert(true);
                 }
-                "classify_non_task" | "decompose" => {
-                    let Some(pending) = receipt
-                        .source_id
-                        .as_ref()
-                        .and_then(|id| pending_by_source.get_mut(id))
-                    else {
+                ClassifyNonTask | Decompose => {
+                    let Some(id) = &receipt.source_id else {
                         return false;
                     };
-                    if receipt.action == "decompose" && !receipt.matches_decomposition() {
+                    let Some(pending) = pending_by_source.get_mut(id) else {
+                        return false;
+                    };
+                    if kind == Decompose && !receipt.matches_decomposition() {
+                        return false;
+                    }
+                    if kind == ClassifyNonTask
+                        && (!receipt.tasks.is_empty()
+                            || !receipt.matches_action(Action::ClassifyNonTask {
+                                source_id: id.clone(),
+                            }))
+                    {
                         return false;
                     }
                     *pending = false;
                 }
-                _ => {}
             }
             for task in &receipt.tasks {
                 previous.insert(task.draft.id.as_str(), task);
@@ -788,7 +956,7 @@ impl Snapshot {
         Ok(())
     }
 
-    fn transition(&mut self, action: &Action) -> Result<(&'static str, Option<String>), TaskError> {
+    fn transition(&mut self, action: &Action) -> Result<(ReceiptKind, Option<String>), TaskError> {
         match action {
             Action::ImportHistory { source, root } => {
                 require_text(&source.id)?;
@@ -802,7 +970,7 @@ impl Snapshot {
                     if existing != source {
                         return Err(TaskError::Invalid("historical source is immutable".into()));
                     }
-                    return Ok(("history_already_imported", Some(source.id.clone())));
+                    return Ok((ReceiptKind::HistoryAlreadyImported, Some(source.id.clone())));
                 }
                 if source.status == HistoricalStatus::Completed
                     && source
@@ -810,12 +978,15 @@ impl Snapshot {
                         .iter()
                         .any(|item| !item.trim().is_empty())
                 {
-                    return Ok(("history_skipped_completed", Some(source.id.clone())));
+                    return Ok((
+                        ReceiptKind::HistorySkippedCompleted,
+                        Some(source.id.clone()),
+                    ));
                 }
                 self.insert_task(root, &source.id, None)?;
                 self.unverified_history
                     .insert(source.id.clone(), source.clone());
-                Ok(("import_history", Some(source.id.clone())))
+                Ok((ReceiptKind::ImportHistory, Some(source.id.clone())))
             }
             Action::Capture { source } => {
                 if self.unverified_history.contains_key(&source.id) {
@@ -840,7 +1011,7 @@ impl Snapshot {
                     self.sources.insert(source.id.clone(), source.clone());
                     self.pending.insert(source.id.clone());
                 }
-                Ok(("capture", Some(source.id.clone())))
+                Ok((ReceiptKind::Capture, Some(source.id.clone())))
             }
             Action::ClassifyNonTask { source_id } => {
                 if !self.sources.contains_key(source_id) {
@@ -852,7 +1023,7 @@ impl Snapshot {
                     ));
                 }
                 self.pending.remove(source_id);
-                Ok(("classify_non_task", Some(source_id.clone())))
+                Ok((ReceiptKind::ClassifyNonTask, Some(source_id.clone())))
             }
             Action::Decompose {
                 source_id,
@@ -870,7 +1041,7 @@ impl Snapshot {
                     self.insert_task(child, source_id, Some(root.id.clone()))?;
                 }
                 self.pending.remove(source_id);
-                Ok(("decompose", Some(source_id.clone())))
+                Ok((ReceiptKind::Decompose, Some(source_id.clone())))
             }
             Action::AddChild { parent_id, child } => {
                 let parent = self.tasks.get(parent_id).ok_or(TaskError::MissingTask)?;
@@ -882,7 +1053,7 @@ impl Snapshot {
                 let source_id = parent.source_id.clone();
                 self.insert_task(child, &source_id, Some(parent_id.clone()))?;
                 self.invalidate(parent_id)?;
-                Ok(("add_child", Some(source_id)))
+                Ok((ReceiptKind::AddChild, Some(source_id)))
             }
             Action::Update { task: draft } => {
                 draft.validate()?;
@@ -901,7 +1072,7 @@ impl Snapshot {
                 if changed_conditions {
                     self.invalidate(&draft.id)?;
                 }
-                Ok(("update", Some(source_id)))
+                Ok((ReceiptKind::Update, Some(source_id)))
             }
             Action::Progress {
                 task_id,
@@ -934,7 +1105,7 @@ impl Snapshot {
                     None
                 };
                 task.next_action = Some(next_action.clone());
-                Ok(("progress", Some(task.source_id.clone())))
+                Ok((ReceiptKind::Progress, Some(task.source_id.clone())))
             }
             Action::Complete {
                 task_id,
@@ -992,12 +1163,15 @@ impl Snapshot {
                 });
                 task.wait_reason = None;
                 task.next_action = None;
-                Ok(("complete", Some(task.source_id.clone())))
+                Ok((ReceiptKind::Complete, Some(task.source_id.clone())))
             }
             Action::Reopen { task_id } => {
                 self.task_mut(task_id)?.status = TaskStatus::Pending;
                 self.invalidate(task_id)?;
-                Ok(("reopen", Some(self.task_mut(task_id)?.source_id.clone())))
+                Ok((
+                    ReceiptKind::Reopen,
+                    Some(self.task_mut(task_id)?.source_id.clone()),
+                ))
             }
             Action::Reassess {
                 task_id,
@@ -1013,13 +1187,13 @@ impl Snapshot {
                 }
                 task.review_required = false;
                 task.next_action = Some(next_action.clone());
-                Ok(("reassess", Some(task.source_id.clone())))
+                Ok((ReceiptKind::Reassess, Some(task.source_id.clone())))
             }
             Action::Cancel { task_id } => {
                 self.invalidate(task_id)?;
                 let task = self.task_mut(task_id)?;
                 task.status = TaskStatus::Cancelled;
-                Ok(("cancel", Some(task.source_id.clone())))
+                Ok((ReceiptKind::Cancel, Some(task.source_id.clone())))
             }
         }
     }
@@ -1353,6 +1527,119 @@ mod tests {
             ));
             assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
         }
+    }
+
+    #[test]
+    fn unknown_receipt_kind_cannot_silently_skip_validation() {
+        // Every writer tag must reach the exhaustive match in the reader.
+        use ReceiptKind::*;
+        for kind in [
+            ImportHistory,
+            HistoryAlreadyImported,
+            HistorySkippedCompleted,
+            Capture,
+            ClassifyNonTask,
+            Decompose,
+            AddChild,
+            Update,
+            Progress,
+            Complete,
+            Reopen,
+            Reassess,
+            Cancel,
+        ] {
+            assert_eq!(ReceiptKind::parse(kind.name()), Some(kind));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        let mut snapshot = db.read().unwrap().unwrap();
+        snapshot.receipts[1].action = "future_operation".into();
+        // Keep the intake accounting consistent so only the unknown kind fails.
+        snapshot.pending.insert("turn-1".into());
+        assert!(!snapshot.intake_matches_receipts());
+    }
+
+    fn assert_single_task_delta_required(action: Value) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        let before = db.read().unwrap().unwrap();
+        let original = apply(&db, "change", 2, action.clone()).unwrap();
+        assert_eq!(original.tasks.len(), 1);
+        assert_eq!(
+            apply(&store(&dir), "change", 2, action.clone()).unwrap(),
+            original
+        );
+        let mut lost = db.read().unwrap().unwrap();
+        lost.receipts[2].tasks.clear();
+        lost.tasks = before.tasks;
+
+        // Repeating the same result with a new operation ID legitimately changes nothing.
+        let repeated = apply(&db, "same", 3, action.clone()).unwrap();
+        assert!(repeated.tasks.is_empty());
+        assert_eq!(
+            apply(&store(&dir), "same", 3, action.clone()).unwrap(),
+            repeated
+        );
+
+        let bytes = serde_json::to_vec(&lost).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+        let restarted = store(&dir);
+        let read = restarted.read();
+        let retry = apply(&restarted, "change", 2, action);
+        assert!(
+            matches!(read, Err(TaskError::Unreadable(_))),
+            "read={read:?}, retry={retry:?}"
+        );
+        assert!(matches!(retry, Err(TaskError::Unreadable(_))));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn complete_requires_its_recorded_change() {
+        assert_single_task_delta_required(complete("child", 1, 1));
+    }
+
+    #[test]
+    fn non_waiting_progress_can_discard_a_reason_and_repeat() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        let action = json!({"kind":"progress","task_id":"child",
+            "status":"in_progress","wait_reason":"no longer waiting","next_action":"Verify outcome"});
+        for (id, revision) in [("start", 2), ("repeat", 3)] {
+            let receipt = apply(&db, id, revision, action.clone()).unwrap();
+            assert_eq!(
+                apply(&store(&dir), id, revision, action.clone()).unwrap(),
+                receipt
+            );
+            assert_eq!(db.read().unwrap().unwrap().tasks["child"].wait_reason, None);
+        }
+        let mut legacy = serde_json::to_value(db.read().unwrap().unwrap()).unwrap();
+        for receipt in legacy["receipts"].as_array_mut().unwrap() {
+            receipt
+                .as_object_mut()
+                .unwrap()
+                .remove("normalized_progress_digest");
+        }
+        std::fs::write(&db.path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(apply(&store(&dir), "repeat", 3, action)
+            .unwrap()
+            .tasks
+            .is_empty());
+    }
+
+    #[test]
+    fn progress_requires_its_recorded_change() {
+        assert_single_task_delta_required(json!({"kind":"progress","task_id":"child",
+            "status":"in_progress","wait_reason":null,"next_action":"Verify outcome"}));
+    }
+
+    #[test]
+    fn reassess_requires_its_recorded_change() {
+        assert_single_task_delta_required(json!({"kind":"reassess","task_id":"child",
+            "condition_revision":1,"review_generation":1,"next_action":"Verify outcome"}));
     }
 
     #[test]
