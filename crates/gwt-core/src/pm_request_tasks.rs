@@ -721,6 +721,27 @@ impl Receipt {
             && self.matches_action(action)
     }
 
+    // The latest snapshot and the creation receipt can agree on an
+    // impossible initial state. Rebuild it using the writer's defaults.
+    fn matches_initial_tasks(&self, project_key: &str, previous: &BTreeMap<&str, &Task>) -> bool {
+        let Some(source_id) = &self.source_id else {
+            return false;
+        };
+        let Some(root) = self.tasks.iter().find(|task| task.parent_id.is_none()) else {
+            return false;
+        };
+        let mut initial = Snapshot::empty(project_key);
+        for task in &self.tasks {
+            let parent = (task.draft.id != root.draft.id).then(|| root.draft.id.clone());
+            if previous.contains_key(task.draft.id.as_str())
+                || initial.insert_task(&task.draft, source_id, parent).is_err()
+            {
+                return false;
+            }
+        }
+        initial.tasks.values().eq(&self.tasks)
+    }
+
     fn matches_decomposition(&self) -> bool {
         let Some(root) = self.tasks.iter().find(|task| task.parent_id.is_none()) else {
             return false;
@@ -798,6 +819,11 @@ impl Snapshot {
                 return false;
             };
             if kind != Progress && receipt.normalized_progress_digest.is_some() {
+                return false;
+            }
+            if matches!(kind, Decompose | ImportHistory)
+                && !receipt.matches_initial_tasks(&self.project_key, &previous)
+            {
                 return false;
             }
             match kind {
@@ -1260,6 +1286,50 @@ mod tests {
 
     fn complete(id: &str, condition: u64, generation: u64) -> Value {
         json!({"kind":"complete","task_id":id,"condition_revision":condition,"review_generation":generation,"evidence":["verified:original-outcome"]})
+    }
+
+    fn assert_initial_completion_rejected(db: &TaskStore, revision: u64, action: Value, id: &str) {
+        apply(db, "create", revision, action.clone()).unwrap();
+        let mut saved = db.read().unwrap().unwrap();
+        let initial = saved.tasks.get_mut(id).unwrap();
+        assert_eq!(initial.status, TaskStatus::Pending);
+        initial.status = TaskStatus::Completed;
+        let recorded = saved
+            .receipts
+            .last_mut()
+            .unwrap()
+            .tasks
+            .iter_mut()
+            .find(|task| task.draft.id == id)
+            .unwrap();
+        *recorded = initial.clone();
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        let read = db.read();
+        let retry = apply(db, "create", revision, action);
+        assert!(matches!(read, Err(TaskError::Unreadable(_))));
+        assert!(matches!(retry, Err(TaskError::Unreadable(_))));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn decomposition_cannot_create_a_completed_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        apply(&db, "capture", 0, source()).unwrap();
+        let action = json!({"kind":"decompose","source_id":"turn-1",
+            "root":draft("parent"),"children":[draft("child")]});
+        assert_initial_completion_rejected(&db, 1, action, "child");
+    }
+
+    #[test]
+    fn unknown_history_cannot_create_a_completed_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let action = json!({"kind":"import_history","source":{
+            "id":"past","project_key":"project-a","original":"prior request",
+            "status":"unknown","completion_evidence":[]},"root":draft("root")});
+        assert_initial_completion_rejected(&store(&dir), 0, action, "root");
     }
 
     #[test]
