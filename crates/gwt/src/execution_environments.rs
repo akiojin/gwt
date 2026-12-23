@@ -1673,16 +1673,71 @@ mod tests {
         assert_eq!(started("own"), (false, false), "the agent's settings win");
         assert_eq!(started("unset"), (true, true), "earlier launches are kept");
 
-        // An Auto tier row carries its own permissions, not the agent's.
-        let in_auto = |member: &str, tier_skips: bool| {
+        // What the launch really carries, not the profile on the way to it.
+        let skips = |member: &str, issue: Option<u64>, tier_row: Option<bool>| {
             let row = serde_json::from_value(serde_json::json!({
-                "agent_id": "claude", "agent_member_id": member, "skip_permissions": tier_skips,
+                "agent_id": "claude", "agent_member_id": member,
+                "skip_permissions": tier_row.unwrap_or_default(),
             }))
             .unwrap();
-            candidate_as_started(&prefs, row, true).skip_permissions
+            let started = candidate_as_started(&prefs, row, tier_row.is_some());
+            let mut wizard = crate::LaunchWizardState::open_with_previous_profile(
+                crate::LaunchWizardContext {
+                    selected_branch: crate::BranchListEntry {
+                        name: "work/fixture".into(),
+                        scope: crate::BranchScope::Local,
+                        is_head: false,
+                        upstream: None,
+                        ahead: 0,
+                        behind: 0,
+                        last_commit_date: None,
+                        cleanup_ready: true,
+                        cleanup: Default::default(),
+                        resume: crate::BranchResumeInfo::unavailable(),
+                        start_work_eligibility: None,
+                    },
+                    normalized_branch_name: "work/fixture".into(),
+                    worktree_path: Some(home.path().to_path_buf()),
+                    quick_start_root: home.path().to_path_buf(),
+                    live_sessions: vec![],
+                    docker_context: None,
+                    docker_service_status: gwt_docker::ComposeServiceStatus::NotFound,
+                    linked_issue_number: issue,
+                    linked_issue_kind: issue.map(|_| crate::LinkedIssueKind::Issue),
+                    ultracode_supported: false,
+                    claude_workflows_enabled: false,
+                },
+                vec![crate::AgentOption {
+                    id: "claude".into(),
+                    name: "Claude Code".into(),
+                    available: true,
+                    installed_version: None,
+                    custom_agent: None,
+                }],
+                vec![],
+                Some(started.into()),
+            );
+            wizard.use_profile_launch_preferences();
+            let config = wizard.build_launch_config().unwrap();
+            assert_eq!(config.linked_issue_number, issue);
+            config
+                .args
+                .contains(&"--dangerously-skip-permissions".to_string())
         };
-        assert!(!in_auto("own", true), "Require permission prompts holds");
-        assert!(in_auto("skips", false), "Skip permission prompts holds");
+        // `None` is the agent's own profile, `Some` an Auto tier row, which
+        // carries its own permissions.
+        for tier_row in [None, Some(true), Some(false)] {
+            assert!(!skips("own", None, tier_row), "asks: {tier_row:?}");
+            assert!(skips("skips", None, tier_row), "skips: {tier_row:?}");
+            // issue-auto-improve-monitor FR-029: work on an Issue never waits
+            // at a permission prompt, whatever the agent chose.
+            for member in ["own", "skips", "unset"] {
+                assert!(
+                    skips(member, Some(4777), tier_row),
+                    "{member}: {tier_row:?}"
+                );
+            }
+        }
     }
 
     /// Issue #4777, runtime-environment-model FR-008: an environment no longer

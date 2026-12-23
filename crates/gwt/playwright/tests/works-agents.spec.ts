@@ -1882,6 +1882,11 @@ test.describe("Works and Agents approved baseline", () => {
     // Issue #7647 AC-3: an implementation member's ledger entry offers where
     // it runs and its permissions, but no tool, model or reasoning.
     await expect(detail.locator('[data-member-tuning-field="model"]')).toBeHidden();
+    // #4777: Permissions says where it does not apply.
+    const permissionScope = detail.getByText("Work on an Issue always starts without permission prompts, whatever Permissions says.");
+    await permissionScope.scrollIntoViewIfNeeded();
+    await expect(permissionScope).toBeVisible();
+    await page.screenshot({ path: info.outputPath("agent-permissions-scope.png") });
     await detail.locator('[data-member-tuning-field="runtime_target"]').selectOption("Docker");
     await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
     let writes = (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind === "set_tuning");

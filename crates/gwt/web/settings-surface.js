@@ -568,7 +568,7 @@ export function renderMemberTuningControls(host, options) {
       }
       const support = document.createElement("p"); support.className = "settings-help"; support.dataset.permissionsSupport = ""; support.setAttribute("role", "status"); host.append(support);
       const scope = document.createElement("p"); scope.className = "settings-help";
-      scope.textContent = "Saved member settings apply to new saved-profile candidate launches. Launch Agent uses its current form and keeps its prompt-free permission policy; Auto uses tier settings with this member's Permissions. Current work, history and resumed conversations keep their recorded settings. Inherit uses each route's existing defaults; Docker availability is checked at launch."; host.append(scope);
+      scope.textContent = "Saved member settings apply to new saved-profile candidate launches. Launch Agent uses its current form and keeps its prompt-free permission policy; Auto uses tier settings. Work on an Issue always starts without permission prompts, whatever Permissions says. Current work, history and resumed conversations keep their recorded settings. Inherit uses each route's existing defaults; Docker availability is checked at launch."; host.append(scope);
       const tools = document.createElement("button"); tools.type = "button"; tools.className = "wizard-button"; tools.dataset.action = "manage-tools"; tools.textContent = "Manage tools";
       tools.title = "Open supported tools to manage installation and updates.";
       tools.addEventListener("click", () => { if (owns(tools) && !tools.disabled) document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { target: "supported-agents" } })); });

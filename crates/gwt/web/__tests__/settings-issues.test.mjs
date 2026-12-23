@@ -888,6 +888,9 @@ test("implementation execution controls preserve inheritance and offer only supp
   assert.equal([...permissions.options].find(option => option.value === 'true').disabled, true);
   assert.equal(permissions.disabled, false, 'inherit and require remain available to clear unsupported skipping');
   assert.match(panel.querySelector('[data-permissions-support]').textContent, /does not support/i);
+  // #4777: work on an Issue never waits at a permission prompt.
+  assert.match(panel.textContent, /Work on an Issue always starts without permission prompts, whatever Permissions says/);
+  assert.doesNotMatch(panel.textContent, /with this member's Permissions/);
   selectValue(permissions, 'true'); permissions.dispatchEvent(new Event('change'));
   assert.equal(edits.length, 3, 'unsupported synthetic selection is refused');
   selectValue(permissions, ''); permissions.dispatchEvent(new Event('change'));
