@@ -473,7 +473,7 @@ test("log_stream_gap keeps unread alerts and counts the ones it recovers", async
     id, severity, source: "gwt", message: `event ${second}`, project_scope: "project-alpha",
     timestamp: `2026-12-23T00:00:${String(second).padStart(2, "0")}Z`,
   });
-  const skippedLines = { ...entry(900, "warn", 50), message: "Skipped 1 malformed line" };
+  const skippedLines = { ...entry(900, "warn", 50), source: "gwt_core::logging::reader", message: "Skipped 1 malformed line" };
   receive({ kind: "log_entries", id: "logs-1", entries: [entry(1, "error", 1), entry(2, "info", 2)] });
   assert.equal(state.unreadAlerts, 0, "opening the window reads the existing alerts");
   receive({ kind: "log_entry_appended", entry: entry(7, "error", 3) });
@@ -584,4 +584,106 @@ test("a gap after a failed first load reads old alerts and keeps live ones unrea
   empty.receive("log_stream_gap");
   empty.receive("log_entries", { entries: [empty.alert(1)] });
   assert.equal(empty.state.unreadAlerts, 1, "an empty slice is still a baseline");
+});
+
+// The file copy of an alert and its live copy have unrelated ids and share the
+// timestamp. Alerts repeat the same message, as they do in a real burst.
+test("each alert counts once however its file and live copies interleave", async () => {
+  let unread;
+  const cases = {
+    "a dropped alert is news although a live entry came first": [1, ({ file, live, gap }) => {
+      file();
+      gap();
+      live(3);
+      file(1, 3);
+    }],
+    "a live copy that arrives after its file copy is the same alert": [0, ({ file, live, gap, read }) => {
+      file();
+      gap();
+      file(1);
+      read();
+      live(1);
+    }],
+    "a late live copy does not hide the next dropped alert": [1, ({ file, live, gap, read }) => {
+      file();
+      gap();
+      file(1);
+      live(1);
+      read();
+      gap();
+      file(1, 2);
+    }],
+    "a read alert missing from one snapshot stays read in the next": [0, ({ file, live, gap, read }) => {
+      file();
+      gap();
+      live(1);
+      read();
+      file();
+      gap();
+      file(1);
+    }],
+    "the notice of a broken line repeats after a requested read only": [1, ({ gap, read, file, notice, refresh }) => {
+      file();
+      notice(1);
+      read();
+      gap();
+      file();
+      notice(2);
+      assert.equal(unread(), 0, "a gap re-read repeats a notice that was read");
+      refresh();
+      file();
+      notice(4);
+    }],
+    "a repeated alert is a separate alert": [2, ({ file, live, gap }) => {
+      file();
+      gap();
+      file(1);
+      live(2);
+    }],
+    "a repeated alert that was read stays read": [0, ({ file, live, gap, read }) => {
+      file();
+      gap();
+      file(1);
+      live(2);
+      read();
+      gap();
+      file(1, 2);
+    }],
+  };
+  for (const [name, [expected, run]] of Object.entries(cases)) {
+    const { receive, state, surface } = await logsGapFixture();
+    unread = () => state.unreadAlerts;
+    // Second 3 is an info entry, every other one an alert.
+    const entry = (id, second) => ({
+      id, severity: second === 3 ? "info" : "error", source: "gwt", message: "same", project_scope: "project-alpha",
+      timestamp: `2026-12-23T00:00:00.00000${second}Z`,
+    });
+    let liveId = 100;
+    run({
+      file: (...seconds) => receive("log_entries", {
+        entries: seconds.map((second, line) => entry(line + 1, second)),
+      }),
+      live: (second) => receive("log_entry_appended", { entry: entry((liveId += 1), second) }),
+      gap: () => receive("log_stream_gap"),
+      read: () => surface.jumpToUnreadLogs("logs-1"),
+      refresh: () => surface.requestLogs("logs-1"),
+      notice: (second) => receive("log_entry_appended", { entry: {
+        ...entry((liveId += 1), second),
+        source: "gwt_core::logging::reader", message: "Skipped 1 malformed line while reading log",
+      } }),
+    });
+    assert.equal(state.unreadAlerts, expected, name);
+  }
+});
+
+test("a gap re-read after a project migration reads the alerts of the new project", async () => {
+  const { receive, alert, state, setWindowProjectScope } = await logsGapFixture();
+  receive("log_entries", { entries: [alert(1)] });
+  setWindowProjectScope("project-beta");
+  receive("log_stream_gap");
+  receive("log_error", { message: "unreadable" });
+  receive("log_stream_gap");
+  receive("log_entries", { entries: [{ ...alert(2), project_scope: "project-beta" }] });
+  assert.equal(state.entries.length, 1);
+  assert.equal(state.unreadAlerts, 0);
 });
