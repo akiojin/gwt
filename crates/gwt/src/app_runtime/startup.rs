@@ -366,6 +366,13 @@ impl RestoreAdmissionLog {
     }
 }
 
+/// An Issues seat whose window this host will not bring back.
+struct RefusedIssueSeat {
+    project_root: PathBuf,
+    session_id: String,
+    reason: String,
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct StartupGenerationReaperSummary {
     pub inspected: usize,
@@ -970,6 +977,7 @@ impl AppRuntime {
         let mut restored_owner_issues = std::collections::HashSet::new();
         let mut resume_tabs = HashMap::new();
         let mut admission = RestoreAdmissionLog::default();
+        let mut refused_seats = Vec::new();
         for session in sessions {
             // The startup prune plan is the authoritative fixed snapshot of
             // detached intake paths that are about to be removed. Exclude
@@ -1027,6 +1035,13 @@ impl AppRuntime {
             }
             if let Err(refusal) = selection {
                 if refusal != RestoreRefusal::NoResumeSession {
+                    if refusal != RestoreRefusal::AlreadyRunning {
+                        let tab_id = placeholder_tab
+                            .or_else(|| self.auto_resume_tab_id_for_session(&session));
+                        refused_seats.extend(
+                            tab_id.and_then(|tab| self.refused_issue_seat(&tab, &session, refusal)),
+                        );
+                    }
                     admission.refuse(&session.id, refusal);
                     continue;
                 }
@@ -1042,6 +1057,11 @@ impl AppRuntime {
                 continue;
             };
             if tab.kind != gwt::ProjectKind::Git || tab.migration_pending {
+                refused_seats.extend(self.refused_issue_seat(
+                    &tab_id,
+                    &session,
+                    RestoreRefusal::TabNotRestorable,
+                ));
                 admission.refuse(&session.id, RestoreRefusal::TabNotRestorable);
                 continue;
             }
@@ -1080,6 +1100,62 @@ impl AppRuntime {
         // actually restores a window completes asynchronously — so the counts
         // are only final once every prepared window has settled.
         self.pending_startup_restore_log = Some(admission);
+        self.report_refused_issue_seats(refused_seats);
+    }
+
+    /// The Issues seat of `session`, when this host will not restore it.
+    fn refused_issue_seat(
+        &self,
+        tab_id: &str,
+        session: &gwt_agent::Session,
+        refusal: RestoreRefusal,
+    ) -> Option<RefusedIssueSeat> {
+        (session.linked_issue_number.is_some()
+            && session.launch_route == gwt_agent::LaunchRoute::Autonomous
+            && !session.review_dispatch)
+            .then(|| self.tab(tab_id))
+            .flatten()
+            .map(|tab| RefusedIssueSeat {
+                project_root: tab.project_root.clone(),
+                session_id: session.id.clone(),
+                reason: refusal.label(),
+            })
+    }
+
+    /// Issue #8938 (AC-4): a refusal decided here never reaches the project
+    /// owner, so tell Issues to stop holding the seat for its restore.
+    fn report_refused_issue_seats(&self, seats: Vec<RefusedIssueSeat>) {
+        if seats.is_empty() {
+            return;
+        }
+        let mut by_project = std::collections::BTreeMap::<PathBuf, Vec<(String, String)>>::new();
+        for seat in seats {
+            by_project
+                .entry(seat.project_root)
+                .or_default()
+                .push((seat.session_id, seat.reason));
+        }
+        // The wait's own deadline still ends it when this cannot be recorded.
+        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            for (root, refused) in by_project {
+                if let Err(error) = gwt::refuse_issue_restores(&root, &refused) {
+                    tracing::warn!(%error, "refused restores not reported to Issues");
+                }
+            }
+        }) {
+            tracing::warn!(%error, "refused restore report could not be scheduled");
+        }
+    }
+
+    /// Whether some restore of `session_id` is still on its way or done.
+    fn restore_is_pending_or_live(&self, session_id: &str) -> bool {
+        self.pending_auto_resume_sources
+            .values()
+            .any(|source| source == session_id)
+            || self
+                .active_agent_sessions
+                .values()
+                .any(|active| active.session_id == session_id)
     }
 
     fn restore_source_is_reserved(&self, session: &gwt_agent::Session) -> bool {
@@ -1795,6 +1871,7 @@ impl AppRuntime {
             waiting_for_policy: false,
         });
         let previous_windows: HashSet<_> = self.restore_launch_windows.keys().cloned().collect();
+        let mut refused_seats = Vec::new();
         for (pending_session, admitted) in pending {
             if !admitted {
                 self.pending_startup_auto_resume_sessions
@@ -1815,6 +1892,11 @@ impl AppRuntime {
                         })
                 });
             if !pending_session.session.worktree_path.is_dir() {
+                refused_seats.extend(self.refused_issue_seat(
+                    &pending_session.tab_id,
+                    &pending_session.session,
+                    RestoreRefusal::WorktreeMissing,
+                ));
                 summary
                     .admission
                     .refuse(&pending_session.session.id, RestoreRefusal::WorktreeMissing);
@@ -1832,6 +1914,11 @@ impl AppRuntime {
                 continue;
             }
             let session_id = pending_session.session.id.clone();
+            let seat = self.refused_issue_seat(
+                &pending_session.tab_id,
+                &pending_session.session,
+                RestoreRefusal::LaunchNotStarted,
+            );
             let pending_before = self.pending_auto_resume_sources.len();
             let mut spawned = self.spawn_restored_agent_session(
                 &pending_session.tab_id,
@@ -1840,12 +1927,15 @@ impl AppRuntime {
                 RestoreOrigin::Automatic,
             );
             if self.pending_auto_resume_sources.len() == pending_before {
+                refused_seats
+                    .extend(seat.filter(|seat| !self.restore_is_pending_or_live(&seat.session_id)));
                 summary
                     .admission
                     .refuse(&session_id, RestoreRefusal::LaunchNotStarted);
             }
             events.append(&mut spawned);
         }
+        self.report_refused_issue_seats(refused_seats);
         if queued_sweep {
             summary.pending.extend(
                 self.restore_launch_windows
@@ -2284,6 +2374,7 @@ impl AppRuntime {
         let mut events = Vec::new();
         let mut admission = RestoreAdmissionLog::default();
         let mut restored = 0usize;
+        let mut refused_seats = Vec::new();
         let previous_windows = self.restore_launch_windows.keys().cloned().collect();
         for restore in restores {
             let window_id = match &restore {
@@ -2305,6 +2396,11 @@ impl AppRuntime {
                     ..
                 } => {
                     if !session.worktree_path.is_dir() {
+                        refused_seats.extend(self.refused_issue_seat(
+                            tab_id,
+                            &session,
+                            RestoreRefusal::WorktreeMissing,
+                        ));
                         admission.refuse(&session.id, RestoreRefusal::WorktreeMissing);
                         continue;
                     }
@@ -2330,6 +2426,8 @@ impl AppRuntime {
                         continue;
                     }
                     let session_id = session.id.clone();
+                    let seat =
+                        self.refused_issue_seat(tab_id, &session, RestoreRefusal::LaunchNotStarted);
                     let pending_before = self.pending_auto_resume_sources.len();
                     let mut spawned = self.spawn_restored_agent_session(
                         tab_id,
@@ -2338,6 +2436,9 @@ impl AppRuntime {
                         RestoreOrigin::Automatic,
                     );
                     if self.pending_auto_resume_sources.len() == pending_before {
+                        refused_seats.extend(
+                            seat.filter(|seat| !self.restore_is_pending_or_live(&seat.session_id)),
+                        );
                         admission.refuse(&session_id, RestoreRefusal::LaunchNotStarted);
                     }
                     events.append(&mut spawned);
@@ -2356,6 +2457,7 @@ impl AppRuntime {
                 }
             }
         }
+        self.report_refused_issue_seats(refused_seats);
         self.defer_restore_summary(
             "open project restore",
             &previous_windows,
