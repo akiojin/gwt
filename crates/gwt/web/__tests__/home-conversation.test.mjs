@@ -507,7 +507,7 @@ test("Home Tasks loads project details and submits completion with fresh evidenc
   projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: '0123456789abcdef', workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
   const read = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
   projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: read.request_id,
-    version: { epoch: 'a', revision: 1 }, snapshot: true, reports: [], current: { request_tasks: {
+    version: { epoch: 'a', revision: 1 }, snapshot: true, current: { request_tasks: {
       state: 'ready', revision: 4, total: 1, tasks: [{ key: 'one', title: 'Prepare Task report', status: 'in_progress' }] } } });
   await settle();
   const panel = document.querySelector('[aria-label="Themes"]');
@@ -537,7 +537,7 @@ test('Home Tasks reuses Home refreshes with the last task snapshot version', asy
   projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: '0123456789abcdef', workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
   const first = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
   projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: first.request_id,
-    version: { epoch: 'a', revision: 1 }, snapshot: true, reports: [], current: { request_tasks: { state: 'ready', revision: 1, total: 0, tasks: [] } } });
+    version: { epoch: 'a', revision: 1 }, snapshot: true, current: { request_tasks: { state: 'ready', revision: 1, total: 0, tasks: [] } } });
   app.home.connected();
   socket.deliver({ kind: 'home_conversation', request_id: reads().at(-1).request_id + 1, projects: [project(alpha, [])] });
   const last = projectSocket.sent.filter(event => event.kind === 'load_pm_reports').at(-1);
@@ -552,7 +552,7 @@ test('Home Tasks exposes task completion status as a labelled checkbox', async (
   projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: '0123456789abcdef', workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
   const request = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
   projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: request.request_id,
-    version: { epoch: 'a', revision: 1 }, snapshot: true, reports: [], current: { request_tasks: {
+    version: { epoch: 'a', revision: 1 }, snapshot: true, current: { request_tasks: {
       state: 'ready', revision: 1, total: 1, tasks: [{ key: 'one', title: 'Prepare report', status: 'completed' }] } } });
   await settle();
   const checkbox = document.querySelector('[aria-label="Completed: Prepare report"]');
@@ -568,7 +568,7 @@ test('Home Tasks separates standing instructions from task checkboxes', async ()
     workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
   const request = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
   projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: request.request_id,
-    version: { epoch: 'a', revision: 1 }, snapshot: true, reports: [], current: {
+    version: { epoch: 'a', revision: 1 }, snapshot: true, current: {
       standing_instructions: ['Keep the user informed'], request_tasks: { state: 'ready', revision: 1, total: 0, tasks: [] } } });
   await settle();
   const policy = document.querySelector('[aria-label="Standing instructions"]');
@@ -585,7 +585,7 @@ test('Home Tasks sends a bounded title correction through the selected key', asy
     workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
   const read = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
   projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: read.request_id,
-    version: { epoch: 'a', revision: 1 }, snapshot: true, reports: [], current: { request_tasks: {
+    version: { epoch: 'a', revision: 1 }, snapshot: true, current: { request_tasks: {
       state: 'ready', revision: 4, total: 1, tasks: [{ key: 'one', title: 'Original', status: 'pending' }] } } });
   await settle();
   const panel = document.querySelector('[aria-label="Themes"]');

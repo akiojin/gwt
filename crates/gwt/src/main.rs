@@ -2822,7 +2822,6 @@ enum UserEvent {
         request_id: u64,
         version: Option<gwt::protocol::PmReportsVersion>,
         snapshot: bool,
-        reports: Vec<gwt_core::pm_report::PmReport>,
         current: Option<Box<gwt::pm_current::PmCurrentSnapshot>>,
         error: Option<String>,
         current_error: Option<String>,
@@ -12629,14 +12628,13 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::PmConversationLoaded { client_id, window_id, session_id, snapshot }) => {
                 clients.dispatch(app.pm_conversation_loaded_events(client_id, &window_id, &session_id, snapshot));
             }
-            Event::UserEvent(UserEvent::PmReportsLoaded { client_id, window_id, session_id, request_id, version, snapshot, reports, current, error, current_error, decisions }) => {
+            Event::UserEvent(UserEvent::PmReportsLoaded { client_id, window_id, session_id, request_id, version, snapshot, current, error, current_error, decisions }) => {
                 clients.dispatch(app.pm_reports_loaded_events(client_id, BackendEvent::PmReports {
                     id: window_id,
                     session_id: Some(session_id),
                     request_id,
                     version,
                     snapshot,
-                    reports,
                     current,
                     error,
                     current_error,

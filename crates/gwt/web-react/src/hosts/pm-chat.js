@@ -5,31 +5,13 @@ import { scrollIntoCenter, scrollToEnd } from "./scroll.js";
 // publishing a snapshot, while the old scroll geometry is still available.
 export function createPmChatHost(root) {
   const document = root.ownerDocument;
-  const observer = document.defaultView.ResizeObserver;
-  const resize = observer ? new observer(restore) : null;
-  let body, log, draft, top = 0, tail = true, focused;
+  let log, draft, focused;
   const following = node => node.scrollHeight - node.clientHeight - node.scrollTop <= 32;
-  function remember() {
-    if (!body?.clientHeight) return;
-    top = body.scrollTop;
-    tail = following(body);
-  }
-  function restore() {
-    if (body?.clientHeight) body.scrollTop = tail ? body.scrollHeight : top;
-  }
   function reset() {
-    top = 0;
-    tail = true;
-    if (body) body.scrollTop = 0;
     if (draft) draft.value = "";
   }
   root.classList.add("pm-chat");
   return {
-    body(node) {
-      resize?.disconnect();
-      body = node;
-      if (node) resize?.observe(node);
-    },
     log(node) { log = node; },
     input(node) { draft = node; },
     draft: () => draft?.value,
@@ -37,15 +19,13 @@ export function createPmChatHost(root) {
     focusDraft() { draft.focus(); },
     end: () => scrollToEnd(log),
     following: () => !log || following(log),
-    remember, restore, reset,
+    reset,
     beforeUpdate() {
-      if (body?.querySelector(".pm-chat__message")) remember();
       const active = document.activeElement;
       if (root.contains(active) && active?.matches(".pm-chat__decision-options button, .pm-chat__task-detail-button, .pm-chat__task-criteria summary, .pm-chat__task-cancel *")) focused = active;
       else if (active && active !== document.body) focused = null;
     },
     afterUpdate() {
-      restore();
       if (!focused) return;
       if (focused.closest("[hidden]")?.matches(".pm-chat__task-cancel, .pm-chat__task-cancel button")) {
         root.querySelector(".pm-chat__task-detail button")?.focus();
@@ -74,7 +54,6 @@ export function createPmChatHost(root) {
       (row?.querySelector(".pm-chat__task-detail-button") || root.querySelector(".pm-chat__tasks button")).focus();
     },
     dispose() {
-      resize?.disconnect();
       root.classList.remove("pm-chat", "pm-chat--logs", "pm-chat--chat");
     },
   };

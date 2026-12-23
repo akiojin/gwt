@@ -39,7 +39,7 @@ export function PmChat({ store, home, decide, progress, actions, host }) {
       <TaskProgress store={progress} onCreateTask={createTask} onReviewDecision={review}
         onViewTaskDetails={key => { actions.onTaskDetail(key); showView("tasks"); }} onViewAllTasks={() => showView("tasks")} />
     </div>
-    <PmReports state={state} hidden={view !== "reports"} attention={model.humanAttention} host={host} copyText={actions.copyText} />
+    <PmReports state={state} hidden={view !== "reports"} attention={model.humanAttention} />
     <div className="pm-chat__workspace" hidden={!workspace}>
       <Conversation model={model} actions={actions} host={host} />
       <PmThemes include={model.includeCompleted} state={state} hidden={!workspace} actions={actions} host={host} />
