@@ -426,6 +426,21 @@ test("registering through a tool offers every tool and explains the ones that ca
 });
 
 // AC-3: the account's own tool has editable runtime options.
+test("a saved Claude version stays editable without becoming a family suggestion (#8925)", async () => {
+  const saved = definition("claude", { runtime: { model: "claude-opus-4-8" } });
+  const { document, calls } = await mount({ accounts: [claude()] }, {
+    definitions: { ...definitionsOf(saved), model_choices: { claude: [
+      { label: "Default", value: "" }, { label: "Opus", value: "opus" },
+    ] } },
+    view: { name: "edit", key: "claude" },
+  });
+  const input = document.querySelector('input[placeholder="Tool default"]');
+  assert.equal(input.value, "claude-opus-4-8");
+  const list = document.getElementById(input.getAttribute("list"));
+  assert.deepEqual([...list.querySelectorAll("option")].map(option => option.value), ["opus"]);
+  assert.deepEqual(calls.updated, []);
+});
+
 test("runtime options of an account's own environment are edited and saved as they change", async () => {
   const saved = definition("claude", { runtime: { model: "opus", skip_permissions: false, fast_mode: false } });
   const { document, click, calls } = await mount({ accounts: [claude()] }, {

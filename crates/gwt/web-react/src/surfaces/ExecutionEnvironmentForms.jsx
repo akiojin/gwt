@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { DeletionImpact } from "./AccountPool.jsx";
 
 // Issue #7741 (SPEC #7007 items 77-82): registering, editing and deleting an
@@ -172,6 +172,7 @@ function ToolSettings({ environment }) {
 
 export function EditEnvironment({ model, environment, headingRef, onNavigate, onUpdate }) {
   const [name, setName] = useState(environment?.name || "");
+  const modelListId = useId();
   const [modelName, setModelName] = useState(environment?.runtime?.model || "");
   // Another window may have saved; follow the saved values when they change.
   useEffect(() => { setName(environment?.name || ""); }, [environment?.id, environment?.name]);
@@ -187,6 +188,8 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
   }
   const readOnly = Boolean(environment.readOnlyReason);
   const runtime = environment.runtime || {};
+  // The wizard's empty Default row is represented by clearing this editable field.
+  const choices = (model.definitions?.model_choices?.[environment.viaTool] || []).filter(row => row.value);
   const saveRuntime = change => onUpdate(environment.id, { runtime: { model: runtime.model || null, skip_permissions: Boolean(runtime.skip_permissions), fast_mode: Boolean(runtime.fast_mode), ...change } });
   const saveName = () => {
     const next = name.trim();
@@ -224,6 +227,7 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
             <span>Model</span>
             <input
               type="text"
+              list={choices.length ? modelListId : undefined}
               value={modelName}
               placeholder="Tool default"
               onChange={event => setModelName(event.target.value)}
@@ -231,7 +235,16 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
               onKeyDown={onEnter(saveModel)}
             />
           </label>
-          <p className="exec-env__hint">Leave empty to use the tool&apos;s default model. Automatic tiers choose their own model.</p>
+          {choices.length > 0 && (
+            <datalist id={modelListId}>
+              {choices.map(row => <option key={row.value} value={row.value} label={row.label} />)}
+            </datalist>
+          )}
+          <p className="exec-env__hint">
+            {environment.viaTool === "claude" && "Choose a family. Claude Code resolves its current version. "}
+            {environment.viaTool === "codex" && "Choose a specific model version. "}
+            Leave empty to use the tool&apos;s default model. Automatic tiers choose their own model.
+          </p>
           <label className="settings-toggle">
             <input type="checkbox" checked={Boolean(runtime.skip_permissions)} onChange={() => saveRuntime({ skip_permissions: !runtime.skip_permissions })} />
             <span>Skip permissions — do not ask before each risky operation</span>

@@ -120,7 +120,9 @@ pub enum WizardPhase {
     Confirm,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+pub use view_model::model_choices_for_tool;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LaunchWizardOptionView {
     pub value: String,
     pub label: String,
