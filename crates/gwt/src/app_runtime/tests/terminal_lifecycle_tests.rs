@@ -28,6 +28,27 @@ fn load_log_entries_from_dir_counts_skipped_lines() {
     assert_eq!(outcome.diagnostics.skipped, 1);
 }
 
+// Issue #5016 T-LGAP: the Logs surface keeps 1000 entries, so a re-read after
+// a transport gap must not decode and send the whole day.
+#[test]
+fn load_log_entries_from_dir_is_bounded_to_the_latest_entries() {
+    let dir = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(dir.path());
+    let lines: String = (0..1005)
+        .map(|index| {
+            format!(
+                "{{\"timestamp\":\"2026-05-20T09:00:00Z\",\"level\":\"INFO\",\"fields\":{{\"message\":\"event {index}\"}},\"target\":\"gwt\"}}\n"
+            )
+        })
+        .collect();
+    fs::write(current_log_file(dir.path()), lines).expect("write log");
+
+    let outcome = super::super::load_log_entries_from_dir(dir.path()).expect("read ok");
+    assert_eq!(outcome.entries.len(), 1000);
+    assert_eq!(outcome.entries[0].message, "event 5");
+    assert_eq!(outcome.entries[999].message, "event 1004");
+}
+
 #[test]
 fn load_log_entries_from_dir_returns_empty_outcome_when_file_missing() {
     let dir = tempdir().expect("tempdir");

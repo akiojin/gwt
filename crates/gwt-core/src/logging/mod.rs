@@ -33,7 +33,7 @@ pub use config::{LogLevel, LoggingConfig};
 pub use event::LogEvent;
 pub use housekeep::{housekeep, HousekeepReport};
 pub use init::{apply_log_level_to_handle, init, LoggingHandles, ReloadHandle};
-pub use reader::{read_log_file, LogFileEntry, ReadDiagnostics, ReadOutcome};
+pub use reader::{read_log_file, read_log_file_tail, LogFileEntry, ReadDiagnostics, ReadOutcome};
 pub use writer::{
     current_log_file, log_file_for_date, ProjectLogRouter, ProjectLogScope, LOG_FILE_BASENAME,
 };
