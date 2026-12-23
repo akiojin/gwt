@@ -255,6 +255,9 @@ pub struct AgentMemberAssignment {
     pub host_id: String,
     pub host_pid: u32,
     pub host_started_at: Option<u64>,
+    /// Issue #8951: what this member leads among those sharing its worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<crate::assignment_scope::AssignmentScope>,
 }
 
 /// Accounting facts only; PM authority still comes from the registered Session.
@@ -265,6 +268,16 @@ pub enum AgentAssignmentRole {
     Implementation,
     Review,
     Pm,
+}
+
+impl AgentMemberAssignment {
+    /// The PM may write the scope at any time, so a copy captured earlier
+    /// still names this reservation when only its scope differs (#8951).
+    pub(crate) fn is_same_reservation(&self, other: &Self) -> bool {
+        let mut other = other.clone();
+        other.scope.clone_from(&self.scope);
+        *self == other
+    }
 }
 
 impl AgentMember {
@@ -805,7 +818,7 @@ pub(crate) fn resize_shared_roster(
     Ok(())
 }
 
-fn assignment_belongs_to(root: &Path, assignment: &AgentMemberAssignment) -> bool {
+pub(crate) fn assignment_belongs_to(root: &Path, assignment: &AgentMemberAssignment) -> bool {
     assignment
         .project_key
         .as_deref()
@@ -974,6 +987,7 @@ pub(crate) fn observed_project_member_seeds(
                     host_started_at: crate::process::host_process_start_time(
                         observed.session.host_pid,
                     ),
+                    scope: None,
                 }),
                 traits: Default::default(),
                 avatar: Default::default(),
@@ -1492,7 +1506,7 @@ fn unpinned_dead_assignments(
                     && (intent.request.disposition
                         == crate::issue_monitor::AgentSwitchDisposition::SaveAndReturn
                         || !intent.runtime_exit_confirmed)
-                    && &intent.source.assignment == *assignment
+                    && intent.source.assignment.is_same_reservation(assignment)
             })
         })
         .cloned()
@@ -1820,6 +1834,7 @@ pub(crate) fn reserve_review_member(
             host_id: host,
             host_pid: std::process::id(),
             host_started_at: crate::process::host_process_start_time(std::process::id()),
+            scope: None,
         });
         Ok(member.clone())
     })
@@ -2128,7 +2143,8 @@ fn reserve_project_member_inner(
             host_id: crate::process::current_hostname(),
             host_pid: std::process::id(),
             host_started_at: crate::process::host_process_start_time(std::process::id()),
-        });
+scope: None,
+});
         member.last_issue_number = issue_number;
         member.last_spec_number = spec_number;
         member.last_owner_project_key = Some(gwt_core::paths::project_scope_hash(root).to_string());
@@ -2278,6 +2294,7 @@ pub fn adopt_project_member_session(
                 host_id: crate::process::current_hostname(),
                 host_pid: observed.host_pid,
                 host_started_at: crate::process::host_process_start_time(observed.host_pid),
+                scope: None,
             }),
         traits: Default::default(),
         avatar: Default::default(),
@@ -2432,7 +2449,7 @@ pub fn release_project_member(
             intent.request.disposition
                 == crate::issue_monitor::AgentSwitchDisposition::SaveAndReturn
                 && intent.has_admission_pin()
-                && intent.source.assignment == observed
+                && intent.source.assignment.is_same_reservation(&observed)
         }) {
             return Err(std::io::Error::other(
                 "Saved Work return is waiting for an exact reaped-member release",
@@ -2440,7 +2457,11 @@ pub fn release_project_member(
         }
         if let Some(roster) = prefs.agent_roster.as_mut() {
             if let Some(member) = roster.members.iter_mut().find(|member| {
-                member.agent_member_id == member_id && member.assignment.as_ref() == Some(&observed)
+                member.agent_member_id == member_id
+                    && member
+                        .assignment
+                        .as_ref()
+                        .is_some_and(|current| current.is_same_reservation(&observed))
             }) {
                 member.assignment = None;
                 roster.revision = roster
@@ -2574,7 +2595,12 @@ pub(crate) fn release_reaped_project_member(
                 member.agent_member_id == member_id
                     && captured_assignment
                         .as_ref()
-                        .is_none_or(|expected| member.assignment.as_ref() == Some(expected))
+                        .is_none_or(|expected| {
+                            member
+                                .assignment
+                                .as_ref()
+                                .is_some_and(|current| current.is_same_reservation(expected))
+                        })
                     && member.assignment.as_ref().is_some_and(|assignment| {
                         assignment
                             .project_key
@@ -2605,7 +2631,9 @@ pub(crate) fn release_reaped_project_member(
                     && (!intent.runtime_exit_confirmed
                         || (intent.request.disposition == AgentSwitchDisposition::SaveAndReturn
                             && !intent.accepts_runtime_exit_receipt()))
-                    && member.assignment.as_ref() == Some(&intent.source.assignment)
+                    && member.assignment.as_ref().is_some_and(|current| {
+                            current.is_same_reservation(&intent.source.assignment)
+                        })
             }) {
                 if captured_assignment.is_some()
                     || intent.request.disposition == AgentSwitchDisposition::SaveAndReturn
@@ -2623,7 +2651,9 @@ pub(crate) fn release_reaped_project_member(
                     intent.request.disposition == AgentSwitchDisposition::SaveAndReturn
                         && intent.stage == AgentSwitchStage::StoppingCurrent
                         && intent.request.member_id == member_id
-                        && member.assignment.as_ref() == Some(&intent.source.assignment)
+                        && member.assignment.as_ref().is_some_and(|current| {
+                            current.is_same_reservation(&intent.source.assignment)
+                        })
                 })
                 .map(|intent| {
                     if !terminal_session
@@ -3090,6 +3120,7 @@ mod tests {
             host_id: crate::process::current_hostname(),
             host_pid: std::process::id(),
             host_started_at: crate::process::host_process_start_time(std::process::id()),
+            scope: None,
         });
         let before = prefs.clone();
         synchronize_roster_tools(&root, &mut prefs, &prefs_path, &sessions, None).unwrap();
@@ -3350,6 +3381,13 @@ mod tests {
         prefs.agent_switch_intents.get_mut("switch").unwrap().stage =
             crate::issue_monitor::AgentSwitchStage::StoppingCurrent;
         assert!(unpinned_dead_assignments(&prefs, &observed_dead).is_empty());
+        // Issue #8951: a scope written after the capture keeps the pin.
+        let mut scoped = observed_dead.clone();
+        scoped[0].scope = Some(crate::assignment_scope::AssignmentScope {
+            areas: vec!["GUI".into()],
+            shared: Vec::new(),
+        });
+        assert!(unpinned_dead_assignments(&prefs, &scoped).is_empty());
         prefs
             .agent_switch_intents
             .get_mut("switch")
@@ -4356,6 +4394,7 @@ mod tests {
                 host_id: crate::process::current_hostname(),
                 host_pid: i32::MAX as u32,
                 host_started_at: None,
+                scope: None,
             });
             Ok(())
         })

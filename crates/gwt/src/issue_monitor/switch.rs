@@ -209,7 +209,11 @@ impl IssueMonitorState {
                 .iter_mut()
                 .find(|member| member.agent_member_id == intent.request.member_id)
         }) {
-            if member.assignment.as_ref() == Some(&intent.source.assignment) {
+            if member
+                .assignment
+                .as_ref()
+                .is_some_and(|current| current.is_same_reservation(&intent.source.assignment))
+            {
                 member.assignment = None;
             }
         }

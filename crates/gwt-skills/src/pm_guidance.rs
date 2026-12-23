@@ -1289,6 +1289,10 @@ body cannot hold `plan` / `tasks` sections.
   the existing `reservation` and adds nobody. To add another agent to a running
   Issue, pass a new `reservation_id`, or `agent_member_id` to start only that
   member; a member who cannot start is refused with the reason, never replaced.
+  When several members implement in one worktree, give each area one primary
+  member and each shared file, generated file and dependency lock one owner
+  with `issue.monitor.assignment.set_scope`. Members read them with
+  `issue.monitor.assignment.read`. After a restart, write them again.
 - `issue.monitor.config.set`: the registered PM for this repository may turn
   `enabled` / `autonomous_mode` ON or OFF. Other JSON callers may only turn
   them OFF; enabling either requires the GUI. `max_active` changes are allowed
