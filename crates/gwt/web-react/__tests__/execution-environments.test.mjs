@@ -103,9 +103,9 @@ async function mount(reported, {
   const root = createRoot(document.body);
   await act(async () => root.render(React.createElement(ExecutionEnvironments, {
     store: model,
-    renderAccountUsage: (element, provider, poolAccountId) => {
+    getAccountUsage: (provider, poolAccountId) => {
       calls.rendered.push(`${provider}:${poolAccountId}`);
-      element.textContent = `usage card for ${provider}:${poolAccountId}`;
+      return { account: { provider }, descriptor: { display_name: `usage card for ${provider}:${poolAccountId}` } };
     },
     onNavigate: navigate,
     onOpenToolManagement: () => { calls.tools += 1; },
@@ -127,6 +127,25 @@ async function mount(reported, {
     item.textContent.trim() === label || item.getAttribute("aria-label") === label);
   return { document, model, calls, click, button, focused };
 }
+
+test("Issue #8713 keeps the six tool sections in order and marks the parent of each detail", async () => {
+  const { document, model, calls, click } = await mount({ accounts: [] });
+  const nav = document.querySelector('nav[aria-label="Tool sections"]');
+  assert.ok(nav);
+  const items = [...nav.querySelectorAll("button")];
+  assert.deepEqual(items.map(item => item.textContent), ["Agents", "Tools", "Accounts", "Execution environments", "Distribution", "Hooks"]);
+  assert.equal(items[4].getAttribute("aria-disabled"), "true");
+  assert.match(items[4].title, /not available/i);
+  await click(items[1]);
+  assert.equal(calls.tools, 1);
+  await click(items[2]);
+  assert.equal(model.read().view.name, "accounts");
+  for (const name of ["account", "add", "edit", "delete", "environments"]) {
+    await act(async () => model.update(state => ({ ...state, view: { name, key: "missing" } })));
+    assert.deepEqual([...nav.querySelectorAll('[aria-current="page"]')].map(node => node.textContent),
+      [name === "account" ? "Accounts" : "Execution environments"]);
+  }
+});
 
 test("Copilot enrollment uses a masked token input instead of a login terminal", async () => {
   const { document, click, button, calls } = await mount({ accounts: [] }, {
@@ -270,13 +289,13 @@ test("every account row opens its detail and the detail hosts the usage card", a
 
   await click(button("Details for the Codex 1 account"));
   assert.equal(document.querySelector("h1").textContent, "Codex 1 account");
-  assert.equal(document.querySelector("[data-usage-slot]").textContent, "usage card for codex:codex");
+  assert.equal(document.querySelector("[data-usage-slot] .op-usage-card__name").textContent, "usage card for codex:codex");
   assert.ok(calls.rendered.includes("codex:codex"));
   assert.equal(document.querySelector("input[type=checkbox]"), null, "Codex usage has no opt-in");
 
   await click(button("← Accounts"));
   await click(button("Details for the Claude Code 1 account"));
-  assert.equal(document.querySelector("[data-usage-slot]").textContent, "usage card for claude_code:claude");
+  assert.equal(document.querySelector("[data-usage-slot] .op-usage-card__name").textContent, "usage card for claude_code:claude");
   await click(button("← Accounts"));
   await click(button("← Execution environments"));
   assert.equal(document.querySelector("h1").textContent, "Execution environments");
@@ -407,6 +426,21 @@ test("registering through a tool offers every tool and explains the ones that ca
 });
 
 // AC-3: the account's own tool has editable runtime options.
+test("a saved Claude version stays editable without becoming a family suggestion (#8925)", async () => {
+  const saved = definition("claude", { runtime: { model: "claude-opus-4-8" } });
+  const { document, calls } = await mount({ accounts: [claude()] }, {
+    definitions: { ...definitionsOf(saved), model_choices: { claude: [
+      { label: "Default", value: "" }, { label: "Opus", value: "opus" },
+    ] } },
+    view: { name: "edit", key: "claude" },
+  });
+  const input = document.querySelector('input[placeholder="Tool default"]');
+  assert.equal(input.value, "claude-opus-4-8");
+  const list = document.getElementById(input.getAttribute("list"));
+  assert.deepEqual([...list.querySelectorAll("option")].map(option => option.value), ["opus"]);
+  assert.deepEqual(calls.updated, []);
+});
+
 test("runtime options of an account's own environment are edited and saved as they change", async () => {
   const saved = definition("claude", { runtime: { model: "opus", skip_permissions: false, fast_mode: false } });
   const { document, click, calls } = await mount({ accounts: [claude()] }, {

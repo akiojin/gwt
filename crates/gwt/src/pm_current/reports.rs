@@ -641,6 +641,8 @@ fn load_with(
                     ..Default::default()
                 },
                 request_tasks: Some(super::tasks::load(repo)),
+                standing_instructions: Vec::new(),
+                standing_instruction_count: 0,
             });
             data.current_error = Some(error);
         }
@@ -1054,6 +1056,8 @@ mod tests {
                 stale_minutes: Some(15),
                 facts: Default::default(),
                 request_tasks: None,
+                standing_instructions: Vec::new(),
+                standing_instruction_count: 0,
             }),
             refresh_at: Some(now + time::Duration::minutes(2)),
             ..Default::default()
@@ -1123,6 +1127,8 @@ mod tests {
                 stale_minutes: None,
                 facts: Default::default(),
                 request_tasks: None,
+                standing_instructions: Vec::new(),
+                standing_instruction_count: 0,
             }),
             ..Default::default()
         };

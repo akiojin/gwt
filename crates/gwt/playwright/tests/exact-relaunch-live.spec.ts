@@ -629,7 +629,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
     });
     const errors = capture(page), secondErrors = capture(secondPage);
     const theme = info.project.name.includes("light") ? "light" : "dark";
-    const openAgents = async (target: Page) => target.locator('.op-rail__surface[data-surface="agents"]').click();
+    const openAgents = async (target: Page) => target.locator('.app-head [data-destination=agents]').click();
     let secondOwner: { pid: number; birth: number } | undefined;
     let secondWindow: AgentWindow | undefined;
     try {
@@ -742,7 +742,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
     try {
       await page.setViewportSize({ width: 400, height: 1000 });
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-      await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      await page.locator('.app-head [data-destination=agents]').click();
       const before = await readRoster(page);
       expect(before.capacity).toBe(2);
       const legacyMember = before.members.find(member => member.name === legacyName)!;
@@ -837,14 +837,14 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       await displayName.scrollIntoViewIfNeeded();
       await page.screenshot({ path: info.outputPath(`named-registration-${theme}.png`) });
       await page.reload();
-      await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      await page.locator('.app-head [data-destination=agents]').click();
       expect((await readRoster(page)).members.find(value => value.agent_member_id === member.agent_member_id)).toEqual(member);
       // Leave the old page before intentionally stopping its server so its
       // reconnect loop does not create unrelated connection-refused errors.
       await page.goto("about:blank");
       const restarted = await fixture.restart();
       await gotoLiveGwt(page, restarted, { enableTestBridge: true });
-      await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      await page.locator('.app-head [data-destination=agents]').click();
       const restored = await readRoster(page);
       expect(restored.members.find(value => value.name === legacyName)).toEqual(legacyMember);
       await expect(legacyRow.locator(".roster-state")).toHaveText("Waiting");
@@ -984,14 +984,14 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         }
       };
       await expectOnlyNewStores();
-      await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      await page.locator('.app-head [data-destination=agents]').click();
       await readRoster(page);
       await surface.locator(`.roster-row[data-member-id="${memberId}"] h3`).click();
       await expect(surface.locator(".roster-current-config")).toHaveText(expected);
       await expect(surface.locator(".roster-member-id")).toHaveText(`Member ID: ${memberId}`);
       await expect(surface.locator(".roster-current-role")).toHaveText("Role: Implementation");
       await gotoLiveGwt(secondPage, liveGwtProjectUrl(fixture.url, secondProjectKey), { enableTestBridge: true });
-      await secondPage.locator('.op-rail__surface[data-surface="agents"]').click();
+      await secondPage.locator('.app-head [data-destination=agents]').click();
       const secondSurface = secondPage.locator(".agents-surface:not(.agents-surface--preview)");
       const secondBefore = await readRoster(secondPage);
       expect(secondBefore.project_key).toBe(secondProjectKey);
@@ -1234,11 +1234,11 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await expect(settingsWizard.locator('.launch-range__tick[data-active="true"]')).toHaveAttribute("data-value", savedCandidate.reasoning);
       await secondPage.locator("#wizard-cancel-button").click();
       await expect(settingsWizard).not.toHaveClass(/open/);
-      await secondPage.locator('.op-rail__surface[data-surface="agents"]').click();
+      await secondPage.locator('.app-head [data-destination=agents]').click();
       await assertSharedSaved();
       expect(await savedSettings()).toEqual(beforeSelection);
       await page.getByRole("button", { name: "Close split", exact: true }).click();
-      await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      await page.locator('.app-head [data-destination=agents]').click();
       // Exercise the new fields while the exact original child is still alive.
       // Restore inherited settings before the pre-existing two-project assertions.
       const liveRecord = await sessionRecord(fixture.home, launch.gwt_session_id);
@@ -1286,11 +1286,11 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       const afterSaveRecord = await sessionRecord(fixture.home, launch.gwt_session_id);
       expect(tomlString(afterSaveRecord, "model")).toBe(facts.model);
       expect(tomlString(afterSaveRecord, "reasoning_level")).toBe(tomlString(record, "reasoning_level"));
-      await page.reload(); await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      await page.reload(); await page.locator('.app-head [data-destination=agents]').click();
       await assertSaved(); await assertSharedSaved();
       await expect(surface.locator(".roster-current-config")).toHaveText(expected);
       await secondPage.reload();
-      await secondPage.locator('.op-rail__surface[data-surface="agents"]').click();
+      await secondPage.locator('.app-head [data-destination=agents]').click();
       await assertSharedSaved();
       await secondPage.setViewportSize({ width: 400, height: 1000 });
       expect(await secondSurface.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
@@ -1301,7 +1301,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await sendLiveGwtEvent(page, { kind: "terminal_input", id: window.id, data: "GWT_FIXTURE_EXIT\r" });
       await expect.poll(async () => tomlString(await sessionRecord(fixture.home, launch.gwt_session_id), "status"),
         { timeout: 60_000 }).toBe("Stopped");
-      await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      await page.locator('.app-head [data-destination=agents]').click();
       const before = await readRoster(page);
       const member = before.members.find(value => value.agent_member_id === memberId)!;
       expect(member.history.find(value => value.session_id === launch.gwt_session_id)).toMatchObject(facts);
@@ -1319,6 +1319,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       expect(await sessionRecord(fixture.home, launch.gwt_session_id)).toBe(beforeRename);
       const assertHistory = async () => {
         await assertSaved();
+        await page.locator('.op-rail__surface[data-surface="agents"]').click();
         const roster = await readRoster(page);
         const saved = roster.members.find(value => value.agent_member_id === memberId)!;
         expect(saved.name).toBe("Current renamed member");
@@ -1340,7 +1341,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await gotoLiveGwt(page, liveGwtProjectUrl(restarted, firstProjectKey), { enableTestBridge: true });
       await page.locator('.op-rail__surface[data-surface="agents"]').click();
       await gotoLiveGwt(secondPage, liveGwtProjectUrl(restarted, secondProjectKey), { enableTestBridge: true });
-      await secondPage.locator('.op-rail__surface[data-surface="agents"]').click();
+      await secondPage.locator('.app-head [data-destination=agents]').click();
       await assertHistory();
       await assertSharedSaved();
       await expect(secondPage.locator("html")).toHaveAttribute("data-theme", theme);
@@ -1396,8 +1397,9 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       const beforePmRead = await cursor(page);
       await readRoster(page);
       await pmStatus(page, firstProjectKey, beforePmRead, { configured_member_id: pmMemberId });
+      await page.locator('.op-rail__surface[data-surface="agents"]').click();
       await surface.locator('[data-tab="past"]').click();
-      await page.locator("#op-pm-settings-button").click();
+      await page.locator(".app-head [data-destination=agents]").click();
       await expect(surface.locator('[data-tab="team"]')).toHaveAttribute("aria-selected", "true");
       await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
       await expect(detail).toContainText("Saved Project Manager profile");
@@ -1471,7 +1473,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await page.reload();
       await pmStatus(page, firstProjectKey, -1, { configured_member_id: pmMemberId, configured_model: "gpt-6.1-sol",
         loop_interval_secs_decimal: "90", paused: true, auto_start: false });
-      await page.locator("#op-pm-settings-button").click();
+      await page.locator(".app-head [data-destination=agents]").click();
       await expect(operations).toBeVisible();
       await expect(interval).toHaveValue("90");
       await expect(autoStart).not.toBeChecked();
@@ -1483,7 +1485,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       expect(await pmSettings(pmSettingsPath)).toEqual(savedPm);
       await expectOnlyNewStores();
       await secondPage.reload();
-      await secondPage.locator('.op-rail__surface[data-surface="agents"]').click();
+      await secondPage.locator('.app-head [data-destination=agents]').click();
       await pmStatus(secondPage, secondProjectKey, -1, { configured_member_id: pmMemberId,
         configured_agent_id: "codex", configured_model: "gpt-6.1-sol",
         loop_interval_secs_decimal: "90", paused: secondStatusBefore.paused, auto_start: false });
@@ -1534,6 +1536,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       expect(await pmSettings(secondPmSettingsPath)).toEqual(secondPmBefore);
       expect((await fixture.launches()).length).toBe(launchesBeforePm + 1);
       // A member's saved execution settings change future NEW launches, never the old conversation.
+      await page.locator(".app-head [data-destination=agents]").click();
       await surface.locator(`.roster-row[data-member-id="${memberId}"]`).click();
       const beforeExecutionEdit = await readRoster(page);
       const beforeExecutionMember = beforeExecutionEdit.members.find(member => member.agent_member_id === memberId)!;
@@ -1571,7 +1574,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       expect(await sessionRecord(fixture.home, launch.gwt_session_id)).toBe(originalBytes);
       await saveExecution("runtime_target", "Docker", { runtime_target: "Docker" });
       await saveExecution("skip_permissions", "false", { runtime_target: "Docker", skip_permissions: false });
-      await page.reload(); await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      await page.reload(); await page.locator('.app-head [data-destination=agents]').click();
       await surface.locator(`.roster-row[data-member-id="${memberId}"]`).click();
       await expect(detail.locator('[data-member-tuning-field="agent_id"]')).toHaveValue("claude");
       await expect(detail.locator('[data-member-tuning-field="runtime_target"]')).toHaveValue("Docker");
@@ -2113,7 +2116,8 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
         }
         return true;
       }, { timeout: 45_000, message: "Today and Fleet match all five measured wire conversations" }).toBe(true);
-      await expect(main.locator('[data-metric="today-cost"], [data-metric="today-landed"]')).toHaveCount(0);
+      await expect(main.locator('[data-metric="today-cost"]')).toHaveCount(0);
+      await expect(main.locator('[data-metric="today-landed"]')).toHaveText("—");
       await expect(main.locator('[data-availability="today"]')).toHaveAttribute("data-state", "measured");
       await expect(main.locator('[data-availability="fleet"]')).toHaveAttribute("data-state", "partial");
       await expect(main.locator(".works-source-note")).toHaveCount(0);
@@ -2230,7 +2234,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       const images: { name: string; image: string }[] = [];
       for (const surface of ["pm", "agents", "works"]) {
         if (surface === "pm") {
-          await page.locator("#op-pm-entry").click();
+          await page.locator(".app-head [data-destination=agents]").click();
           await page.getByRole("button", { name: "Open PM terminal" }).click();
         } else if (surface === "works") {
           await openWorks(page);
@@ -2462,7 +2466,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       await expect(page.locator(`.works-full .works-terminal[data-window-id="${firstWindow.id}"] .xterm-helper-textarea`)).toBeVisible();
       await attachScreenshot(page, testInfo, `launched-${theme}`);
       const initialRoster = await checkMemberLinks(page, firstWindow, first.gwt_session_id!, "initial");
-      await page.locator(".op-rail").getByRole("button", { name: "Agents", exact: true }).click();
+      await page.locator(".app-head [data-destination=agents]").click();
       const registeredBefore = new Set(initialRoster.members.map(member => member.agent_member_id));
       await page.getByLabel("Name for new member", { exact: true }).fill("Relaunch helper");
       const beforeAdd = await cursor(page);

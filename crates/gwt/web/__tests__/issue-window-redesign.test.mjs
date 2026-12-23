@@ -220,7 +220,7 @@ test("Issue #5321: four states distinguish current failures, waiting and stopped
     assert.equal(pill.textContent, label);
     assert.equal(pill.dataset.tone, tone);
   }
-  assert.ok(reported.some(item => item.message === "old error"), "history remains in notifications");
+  assert.ok(reported.some(item => item.details === "old error"), "history remains in notifications");
 });
 
 // --- T-033 / AC-24 ---------------------------------------------------------
@@ -294,7 +294,8 @@ test("AC-24: a monitor error links the pill to its center item without adding a 
   assert.deepEqual(reported.at(-1), {
     key: monitorDiagnostic({ message: "issue #3785: scan failed\nstack line" }).key,
     title: "Issues",
-    message: "issue #3785: scan failed\nstack line",
+    message: "The Issues scan failed. Issue information may be out of date. Check Issues before starting more work.",
+    details: "issue #3785: scan failed\nstack line",
   });
 });
 
@@ -311,7 +312,8 @@ test("AC-24: a fleet outage is announced through the pill and the center, not a 
   assert.deepEqual(reported.at(-1), {
     key: "issue-monitor:agent_blackout",
     title: "Issues",
-    message: outage,
+    message: "No implementation agent is running. Ready issues are waiting. Check agent availability in Agents.",
+    details: outage,
   });
 
   surface.applyIssueMonitorStatus(STATUS);
@@ -345,6 +347,79 @@ test("AC-25: issueAcceptanceProgress counts only `- [ ] AC-N:` lines", async () 
   );
   assert.deepEqual(issueAcceptanceProgress(""), { items: [], done: 0, total: 0 });
   assert.deepEqual(issueAcceptanceProgress(null), { items: [], done: 0, total: 0 });
+});
+
+for (const [name, example] of [
+  ["indented code", "    - [ ] AC-1: example"],
+  ["ordered list fence", "10. sample\n    ```md\n    - [ ] AC-1: example\n    ```"],
+  ["HTML comment", "<!--\n- [ ] AC-1: example\n-->"],
+  ["unclosed list fence", "- sample\n  ```\n  - [ ] AC-1: example"],
+  ["list marker fence", "- ```\n  - [ ] AC-1: example\n  ```"],
+  ["nested CRLF fence", "- sample\r\n  ~~~\r\n  - [ ] AC-1: example\r\n  ~~~"],
+]) {
+  test(`#8905 AC formatting follows the task after ${name}`, async () => {
+    const { issueAcceptanceProgress } = await importSurfaceModule();
+    const body = example + "\n\n- [ ] AC-1: **actual**\n- [x] AC-2: `next`";
+    const line = example.split("\n").length + 2;
+    const task = (source_line, checked, label, node) => ({
+      source_line, checked, children: [{ type: "paragraph", children: [{ type: "text", text: label }, node] }],
+    });
+    const actual = { type: "strong", children: [{ type: "text", text: "actual" }] };
+    const next = { type: "code", text: "next" };
+    const nodes = [{ type: "list", items: [
+      task(line, false, "AC-1: ", actual), task(line + 1, true, "AC-2: ", next),
+    ] }];
+    const { items, total, done } = issueAcceptanceProgress(body, nodes);
+    assert.deepEqual([done, total], [1, 3]);
+    assert.deepEqual(items[0], { id: "AC-1", done: false, text: "example" });
+    assert.deepEqual(items[1].nodes?.[0].children.at(-1), actual);
+    assert.deepEqual(items[2].nodes?.[0].children.at(-1), next);
+  });
+}
+
+test("#8905 identical source rows use only the parser-selected line", async () => {
+  const { issueAcceptanceProgress } = await importSurfaceModule();
+  const row = "- [ ] AC-1: **same**";
+  const body = ["```", row, "```", "", row].join("\r\n");
+  const task = { checked: false, source_line: 5, children: [{ type: "paragraph", children: [
+    { type: "text", text: "AC-1: " }, { type: "strong", children: [{ type: "text", text: "same" }] },
+  ] }] };
+  const nodes = [{ type: "list", items: [task] }];
+  const formatted = () => issueAcceptanceProgress(body, nodes).items.map(item => Boolean(item.nodes));
+  assert.deepEqual(formatted(), [false, true]);
+  task.source_line = 4;
+  assert.deepEqual(formatted(), [false, false]);
+});
+
+test("#8534 fenced AC examples cannot claim a real task's formatting", async () => {
+  const { issueAcceptanceProgress } = await importSurfaceModule();
+  const strong = { type: "strong", children: [{ type: "text", text: "actual" }] };
+  const task = { checked: false, children: [{ type: "paragraph", children: [
+    { type: "text", text: "AC-1: " }, strong,
+  ] }] };
+  const nodes = [{ type: "list", items: [task] }];
+  // A shorter run inside a longer fence must not close the example.
+  for (const [open, close] of [["```", "```"], ["~~~~md\n~~~", "~~~~"]]) {
+    const markdown = [open, "- [ ] AC-1: example", close, "", "- [ ] AC-1: **actual**"].join("\n");
+    const { items, total, done } = issueAcceptanceProgress(markdown, nodes);
+    assert.deepEqual([done, total], [0, 2]);
+    assert.deepEqual(items[0], { id: "AC-1", done: false, text: "example" });
+    assert.deepEqual(items[1].nodes[0].children.at(-1), strong);
+  }
+});
+
+test("#8354 AC summaries reuse matching task paragraphs without changing the full body", async () => {
+  const { issueAcceptanceProgress } = await importSurfaceModule();
+  const task = (label, text) => ({ checked: false, children: [{ type: "paragraph", children: [
+    { type: "text", text: label }, { type: "code", text },
+  ] }] });
+  const parent = task("AC-1: ", "one");
+  parent.children.push({ type: "list", items: [task("AC-2: ", "two")] });
+  const nodes = [{ type: "list", items: [task("Other: ", "ignored"), parent] }];
+  const progress = issueAcceptanceProgress("- [ ] AC-1: `one`\n  - [ ] AC-2: `two`\n- [x] AC-3: fallback", nodes);
+  assert.deepEqual(progress.items.map(row => row.nodes?.[0].children.at(-1).text), ["one", "two", undefined]);
+  assert.equal(parent.children[0].children[0].text, "AC-1: ");
+  assert.equal(progress.items[2].text, "fallback");
 });
 
 test("AC-25: issueDetailActionModel gives each state its FR-023 action set", async () => {
@@ -897,7 +972,7 @@ test("Issues list bursts render once while controls and notifications stay synch
   assert.equal(surface.issueMonitorModel.read().status.queue_len, 49);
   assert.equal(surface.issueMonitorModel.read().inboxByIssue[11].state, "launched");
   assert.equal(before.status.queue_len, 0, "previous snapshots remain immutable");
-  assert.ok(reported.some(error => error.message === "Transient error"), "transient errors are not coalesced away");
+  assert.ok(reported.some(error => error.details === "Transient error"), "transient errors are not coalesced away");
   assert.ok(resolved.includes(monitorDiagnostic({ message: "Transient error" }).key), "error recovery stays synchronous");
   assert.equal(body.querySelector('[data-metric="queue"]').textContent, "Queue 49", "independent controls stay current");
   assert.equal(body.querySelector('[data-metric="active"]').textContent, "Active —", "inbox updates cannot prove local child liveness");

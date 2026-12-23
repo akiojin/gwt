@@ -11,6 +11,10 @@
 //! Individual hook handlers (runtime-state, block-*, forward) will live in
 //! sibling files and consume these types.
 
+// Issue #8141: `print!`-family macros panic when the agent window has already
+// closed the stream. Use `diagnostics::stderr_line` for diagnostics.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 pub mod action_obligation_stop_check;
 pub mod autonomous_question_guard;
 pub mod block_bash_policy;

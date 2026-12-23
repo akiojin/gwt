@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 8
+version: 9
 revision: 1
 status: current
 depends_on: []
@@ -465,6 +465,10 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-8006-R6（再開経路）: 再開は既存 Monitor の通常 admission だけが行う。owner Issue は同じプロジェクトの claim planning の候補になり、通常の JIT claim、`reserve_project_member_inner` の inherited-source 分岐（元の member と固定 tool）、machine common admission lock 下の Manual 上限判定、launch profile / readiness を通る。launch は保存済み Work を対象にした既存 Continue Work の意味論で行い、checkpoint 入力の再送・Monitor feedback の偽造・admission 外の直接 launch はしない。元の member が使えない場合は tool を替えず `Returned` に留める。
 - FR-8006-R7（一度だけの continuation）: `Returned → Resuming` は、claim と予約を書き込む同じ永続 prefs transaction の中で、operation_id・stage=`Returned`・roster revision を比較して 1 回だけ行う。`Resuming` は admission pin を持つ。認証済みの readiness binding の後に `Completed` とする。現在の delivery が生きている間は再開 launch を再発行しない。restart 後に binding 前の `Resuming` で claim が失効し、materialize 済み window と観測 runtime が無い場合に限り、予約を解放して `Returned` に戻す。重複する観測者や再起動後の観測者は、永続 stage と receipt を読むだけで stop / resume を再発行しない。
 - FR-8006-R8（保護の維持）: AC-3165-AR1 の保護を緩めない。checkpoint 前と停止前の既存 census・exact Session / incarnation / writer / input 検証、未登録・照合失敗・失効・未完 job・unknown の保護、cwd 不明時の保留をそのまま適用する。unknown identity を clear 扱いしない。明示 OFF・hold・固定担当・foreign live claim の Issue は返却要求・再開のどちらでも上書きしない。getter の観測は admission の許可にならず、provider usage は新しい閾値にならない。新しい store・public operation（既存 operation の disposition 追加を除く）・scheduler・authority・Idle kill を追加しない。
+- FR-8651-1（#8651 候補照合の起動用留保）: Issues 走査は、候補読み込みから候補照合までの起動準備より前の段に、走査の期限から起動用の留保（10 秒）を引いた共通の期限を与える。これらの段の I/O（プロセスの待ち、ロックの待ち、読み取り）はその期限で打ち切られ、起動用の留保を消費しない。読み取りごとの予算は、この共通の期限から留保を二重に差し引かない。走査の残り時間が留保以下の場合は共通の期限を設けず、従来の単一の期限で動く。
+- FR-8651-2: 候補照合は Monitor 状態の写しの上で行う。共通の期限に達した照合は、途中まで書き換えた結果を丸ごと捨て、走査を中止せずに前回の照合結果で続ける。劣化は `candidate-reconciliation` 段の `continued_with_previous_candidates` として記録し、`launch_suppressed` を出さない。捨てた回は自律実行の進行（PR 検出、レビュー、マージ、整理）の提案を出さず、次の完全な回に回す。自律実行の適格判定はこの回の Live 行で行う。最終の走査期限と起動直前の確認は引き続き強制する。
+- FR-8651-3: 照合を捨てた回に claim を許すのは、この回の Live 一覧が返した行の版（`updated_at`）が、前回の照合で処理した行の版と一致する候補だけとする。版が異なる候補、行が無い候補、Cache 由来の回の候補は claim しない（前回 Open という記憶だけで起動しない）。
+- FR-8651-4: 候補照合の内訳（候補の反映、欠落時の再照会、担当者の予定の同期、世代保留の検査、個別の再確認）を段ごとの所要時間と残り時間として `gwt.issue_monitor.scan` に記録する。Implementing の claim が権限変更で取り消されたら取消時点を保存する。レビュー履歴だけでは解除せず、取消後の新鮮な窓とプロセスの観測で非稼働が確認できるまで再提案しない。
 
 ### 原典の Addendum・子 Issue の節の ID なしの要件（2026-12-09 追加、原典の出現順）
 
@@ -975,6 +979,9 @@ ID は `AS-<節の識別子>-<原典の番号>`。節の識別子は、原典の
 - AC-130: ユーザーシナリオ: 同じSource Session/incarnation/process/statusのStop A/Bが重なっても、古いAのdecision/output completionが後続BのSession/runtimeを変更しない。decision済みでも未出力のBをNormal完了と扱わず、実出力成功した本人の観測だけを記録する。historical timestamp/outcomeは別の履歴pairとして保持する。（原典「2026-11-01 PM0453/0454: AR1 observed hook correlation の限定要件」。元は ID なし、転記時に付番）
 - AC-131: 成功基準: 既hook_contractsのissue_3165_stop_completion_選択ケース、必要最小追加negative、既Session/runtime/agent-switch guard、正規base後のfull canonical/実headed/CIがPASS。plan/tasksへ対象SHAとrawを保存し、旧expected FAILは消去しない。（原典「2026-11-01 PM0453/0454: AR1 observed hook correlation の限定要件」。元は ID なし、転記時に付番）
 - AC-132: 受け入れシナリオは、Open のキャッシュと Closed のリモート、永続 launch がない稼働観測、Issue #7536 の外部確認待ちの回帰とする。（原典「Issue #7569 — Closed Issue の起動前照合と停止診断」。元は ID なし、転記時に付番）
+- AC-8121a: 終了済み担当と異なる Session の後続窓は、起動直後に Idle と観測しても旧担当の終了を根拠に閉じない。起動確定前後の双方で保護する。
+- AC-8121b: 実行台帳の担当 worktree が判明していれば、その照合で全 worktree を列挙しない。担当パスのない記録でも、同一 worktree の手動 Session を見落とさない。
+- AC-8121: 入れ子の bare リポジトリで一意の実行台帳を照合する。起動済みの担当が Blocked で終了し、子プロセスの終了も確認できたら、待機理由を保ったまま枠を返す。生存、不明、後続の起動は保護する。台帳のない旧形式の記録は、子の識別情報がなく、現在の同一 PID の開始が最終更新より後で、直下の子もない場合に限り、無関係な席の回収を妨げない。
 - AC-133: 受け入れシナリオは、永続 launch が消えた後に古い Open キャッシュ行と物理ランタイムが残る場合。回収した次の状態で occupied_slot_count が減り、working_without_active_row が空になる。リリース後の実機確認は Issue #7584 の AC-4 として PM が記録する。（原典「Issue #7584 — クローズ・精算済みのネイティブ稼働枠」。元は ID なし、転記時に付番）
 - AC-134: 受け入れシナリオは、検証 admission が deferred となり、過去の待機期限を過ぎた launch が再申告したとき、応答と `issue.monitor.status` が待機無効について一致すること。期限が有効な launch の待機と既存の clear / invalidation を回帰検証する。（原典「Issue #7365 — 待機上限を過ぎた再申告」。元は ID なし、転記時に付番）
 - AC-135: Windows の共有 HOME テストで暗色・明色とも起動順 [43, 45, 43] を観測する。共有上限と明示停止後の hold の検証を維持する。（原典「Issue #8088 — 起動前の delivery claim 拒否」。元は ID なし、転記時に付番）

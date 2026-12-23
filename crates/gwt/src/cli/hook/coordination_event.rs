@@ -58,10 +58,10 @@ fn current_session_from_env(sessions_dir: &Path) -> Option<Session> {
     match Session::load_and_migrate(&path) {
         Ok(session) => Some(session),
         Err(error) => {
-            eprintln!(
+            crate::cli::hook::diagnostics::stderr_line(format_args!(
                 "gwtd hook coordination-event: failed to load session metadata {}: {error}",
                 path.display()
-            );
+            ));
             None
         }
     }

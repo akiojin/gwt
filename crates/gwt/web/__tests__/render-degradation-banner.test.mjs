@@ -29,6 +29,7 @@ test("report shows a persistent alert banner", () => {
 
   const el = bannerIn(document);
   assert.ok(el, "banner element must mount into document.body");
+  assert.ok(el.closest(".react-island"), "the alert is owned by a React island");
   assert.equal(el.getAttribute("role"), "alert");
   assert.match(el.textContent, /1 update failed to render/);
 });
@@ -52,7 +53,7 @@ test("dismiss removes the banner and a new report re-shows it with the cumulativ
   banner.report({ source: "render_workspace", error: new Error("first") });
   const dismiss = document.querySelector(".render-degradation-banner__dismiss");
   assert.ok(dismiss, "banner must expose a dismiss button");
-  dismiss.dispatchEvent(new document.defaultView.Event("click"));
+  dismiss.dispatchEvent(new document.defaultView.Event("click", { bubbles: true }));
   assert.equal(bannerIn(document), null, "dismiss must remove the banner");
 
   banner.report({ source: "render_workspace", error: new Error("second") });
@@ -74,7 +75,7 @@ test("reload button invokes the injected reload callback", () => {
   banner.report({ source: "render_workspace", error: new Error("boom") });
   const reload = document.querySelector(".render-degradation-banner__reload");
   assert.ok(reload, "banner must expose a reload button");
-  reload.dispatchEvent(new document.defaultView.Event("click"));
+  reload.dispatchEvent(new document.defaultView.Event("click", { bubbles: true }));
   assert.equal(reloads, 1);
 });
 

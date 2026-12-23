@@ -2113,6 +2113,7 @@ fn app_runtime_local_driver_surfaces_remote_claim_failures_in_the_monitor_snapsh
         };
         let mut monitor = test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), prefs);
         monitor.terminal_queue_push(&[42], "operator", "2026-07-28T00:00:00Z");
+        monitor.record_candidate(owner_monitor_issue(42));
         monitor
             .prepare_pending_effect(
                 "claim-effect-42",
@@ -7485,14 +7486,35 @@ fn assert_expired_launch_ack_cleanup(
     startup_timeout: bool,
     disabled_monitor: bool,
 ) {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let run = || {
+        run_expired_launch_ack_cleanup(
+            preserve_successor,
+            conflicting_owner,
+            startup_timeout,
+            disabled_monitor,
+        )
+    };
+    if startup_timeout {
+        assert_monitor_startup_timeout_log(run);
+    } else {
+        run();
+    }
+}
+
+fn run_expired_launch_ack_cleanup(
+    preserve_successor: bool,
+    conflicting_owner: bool,
+    startup_timeout: bool,
+    disabled_monitor: bool,
+) {
     use gwt::project_runtime::{
         events::{OwnerCommand, OwnerEvent},
         launch_payload::OwnerLaunchMetadata,
         test_support::OwnerLaunchStage,
     };
-    let _env_lock = env_test_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // This verifies ownership across ACKs, not the daemon's wall-clock latency.
     let _control_budget = ScopedEnvOverride::set(
         "GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS",
@@ -7596,6 +7618,12 @@ fn assert_expired_launch_ack_cleanup(
             .as_ref()
             .unwrap()
             .contains("startup timed out after 180s"));
+        assert_monitor_startup_failure_record(
+            42,
+            &finalized.id,
+            &pane.id,
+            "Issues startup timed out after 180s",
+        );
         return;
     }
     let checkpoint = owner_fixture_block_on(
@@ -7851,21 +7879,96 @@ fn issue_4735_monitor_off_before_ack_preserves_the_materialized_owner() {
 
 #[test]
 fn issue_7569_monitor_launch_refuses_a_live_close_after_the_cached_open_observation() {
-    assert_issue_7569_launch_denied(Some("CLOSED"), "Issue #42 is closed on GitHub");
+    assert_monitor_launch_denied(MonitorDenial::Closed, "Issue #42 is closed on GitHub");
 }
 
 #[test]
 fn issue_7569_monitor_defers_launch_without_a_fresh_open_state() {
-    assert_issue_7569_launch_denied(None, gwt_agent::TRANSIENT_LAUNCH_RETRY_HINT);
+    assert_monitor_launch_denied(
+        MonitorDenial::Unavailable,
+        gwt_agent::TRANSIENT_LAUNCH_RETRY_HINT,
+    );
 }
 
-fn assert_issue_7569_launch_denied(observed_state: Option<&str>, expected: &str) {
-    use gwt::project_runtime::{events::OwnerCommand, launch_payload::OwnerLaunchMetadata};
+#[test]
+fn issue_8855_unclaimed_monitor_admission_reports_the_failure_once() {
+    assert_monitor_launch_denied(
+        MonitorDenial::MissingProvenance,
+        "has no project root provenance",
+    );
+}
 
+#[test]
+fn issue_8855_unclaimed_monitor_requeue_has_no_launch_diagnostic() {
+    assert_monitor_launch_denied(MonitorDenial::Capacity, "Issues max_active reached");
+}
+
+#[derive(Clone, Copy)]
+enum MonitorDenial {
+    Closed,
+    Unavailable,
+    MissingProvenance,
+    Capacity,
+}
+
+fn assert_monitor_launch_denied(reason: MonitorDenial, expected: &str) {
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
+    // Capture before starting the owner so its worker inherits the subscriber.
+    let mut denial = None;
+    let events = capture_tracing_events(|| {
+        denial = Some(run_monitor_launch_denied(temp.path(), reason, expected));
+    });
+    let (id, detail) = denial.unwrap();
+    let sanitized = gwt::project_runtime::launch::sanitize_launch_log_error(&detail);
+    let logs: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.level == Level::ERROR
+                && event.target == "gwt::agent_launch"
+                && event.fields.get("window_id") == Some(&id)
+                && event.fields.get("stage").map(String::as_str) == Some("launch_complete")
+                && event.fields.get("message").map(String::as_str) == Some("window launch failed")
+        })
+        .collect();
+    let failures: Vec<_> = gwt_core::error_ledger::list_since(None)
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.kind == gwt_core::error_ledger::ErrorKind::LaunchFailure)
+        .collect();
+    if matches!(reason, MonitorDenial::Capacity) {
+        assert_eq!((failures.len(), logs.len()), (0, 0));
+        return;
+    }
+    assert_eq!(
+        (failures.len(), logs.len()),
+        (1, 1),
+        "ledger rows and error logs for {id}"
+    );
+    assert_eq!(failures[0].target.issue, Some(42));
+    assert_eq!(failures[0].target.window_id.as_deref(), Some(id.as_str()));
+    assert_eq!(failures[0].message, sanitized);
+    assert_eq!(logs[0].fields.get("error"), Some(&sanitized));
+}
+
+fn run_monitor_launch_denied(
+    temp: &Path,
+    reason: MonitorDenial,
+    expected: &str,
+) -> (String, String) {
+    use gwt::project_runtime::{
+        events::{OwnerCommand, OwnerEvent},
+        launch_payload::OwnerLaunchMetadata,
+    };
+
     let (root, owner, delivery_id) =
-        owner_monitor_fixture(temp.path(), 42, true, &["pane-contract-fixture"]);
+        owner_monitor_fixture(temp, 42, true, &["pane-contract-fixture"]);
+    let mut observed = owner.subscribe();
+    let observed_state = match reason {
+        MonitorDenial::Closed => Some("CLOSED"),
+        MonitorDenial::Unavailable => None,
+        MonitorDenial::MissingProvenance | MonitorDenial::Capacity => Some("OPEN"),
+    };
     let response = observed_state.map_or_else(
         || serde_json::json!({}),
         |state| {
@@ -7874,16 +7977,48 @@ fn assert_issue_7569_launch_denied(observed_state: Option<&str>, expected: &str)
         },
     );
     gwt::issue_cache::set_issue_launch_readback_fixture(&root, 42, &response.to_string());
-    let id = owner.pane_id("closed-issue");
+    if matches!(reason, MonitorDenial::Capacity) {
+        // Reserve the only available slot for an earlier delivery.
+        let path = gwt::issue_monitor_prefs_path_for_repo_path(&root);
+        let mut prefs = gwt::load_issue_monitor_prefs(&path).unwrap();
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+        let mut earlier = prefs.pending_launch_deliveries[0].clone();
+        earlier.issue_number = 41;
+        earlier.delivery_id = "launch:effect-41".into();
+        earlier.claim_id = "claim-41".into();
+        earlier.branch_name = "work/issue-41".into();
+        prefs.pending_launch_deliveries.insert(0, earlier);
+        prefs
+            .launching_issues
+            .push(gwt::issue_monitor::IssueMonitorLaunchingIssue {
+                issue_number: 41,
+                claimed_at: Some(now.clone()),
+            });
+        gwt::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        gwt::machine_agent_settings::set(
+            Some(1),
+            gwt::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+            &now,
+        )
+        .unwrap();
+    }
+    let id = owner.pane_id("denied-issue");
     let mut config = super::pane_control_tests::control_launch_config(&root, 42);
     config.launch_route = gwt_agent::LaunchRoute::Autonomous;
     let mut feedback = issue_monitor_feedback(42);
     feedback.issue_monitor_delivery_id = delivery_id;
-    feedback.issue_monitor_project_root = Some(root.clone());
+    if matches!(reason, MonitorDenial::MissingProvenance) {
+        // Codex checks provenance before claiming the delivery. The live
+        // Issue readback used by #7569 happens after the claim.
+        config.agent_id = gwt_agent::AgentId::Codex;
+        feedback.issue_monitor_project_root = None;
+    } else {
+        feedback.issue_monitor_project_root = Some(root.clone());
+    }
 
     let result = owner_fixture_block_on(owner.command(OwnerCommand::LaunchAgent {
         id: id.clone(),
-        operation_id: "closed-issue-launch".into(),
+        operation_id: "denied-issue-launch".into(),
         tab_id: id.split_once("::").unwrap().0.into(),
         config: Box::new(config),
         metadata: Box::new(OwnerLaunchMetadata {
@@ -7899,7 +8034,7 @@ fn assert_issue_7569_launch_denied(observed_state: Option<&str>, expected: &str)
         (true, Err(error)) => error,
         (false, Ok(receipt)) => receipt["monitor_failure_closed"]["detail"]
             .as_str()
-            .expect("transient retry receipt")
+            .expect("Monitor failure receipt")
             .to_string(),
         (_, outcome) => panic!("unexpected Monitor launch outcome: {outcome:?}"),
     };
@@ -7913,8 +8048,22 @@ fn assert_issue_7569_launch_denied(observed_state: Option<&str>, expected: &str)
         }),
         closed
     );
-    assert!(prefs.pending_launch_deliveries.is_empty());
+    if matches!(reason, MonitorDenial::Capacity) {
+        assert_eq!(prefs.pending_launch_deliveries.len(), 1);
+        assert_eq!(prefs.pending_launch_deliveries[0].issue_number, 41);
+    } else {
+        assert!(prefs.pending_launch_deliveries.is_empty());
+    }
     if !closed {
+        let mut failures = 0;
+        while let Ok(event) = observed.try_recv() {
+            if matches!(event, OwnerEvent::LaunchFailed { id: ref failed, .. } if failed == &id) {
+                failures += 1;
+            }
+        }
+        assert_eq!(failures, 1);
+    }
+    if matches!(reason, MonitorDenial::Unavailable | MonitorDenial::Capacity) {
         assert!(prefs
             .autonomous_records
             .iter()
@@ -7923,6 +8072,7 @@ fn assert_issue_7569_launch_denied(observed_state: Option<&str>, expected: &str)
     let inventory = owner_fixture_block_on(owner.command(OwnerCommand::ListPanes)).unwrap();
     assert_eq!(inventory["panes"], serde_json::json!([]));
     owner_fixture_block_on(owner.shutdown());
+    (id, detail)
 }
 
 #[test]

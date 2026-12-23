@@ -459,83 +459,6 @@ fn spawn_startup_orphan_intake_prune(plans: Vec<(PathBuf, OrphanIntakePrunePlan)
     });
 }
 
-pub(super) fn self_heal_managed_hooks_in_worktrees<'a>(
-    worktrees: impl IntoIterator<Item = &'a Path>,
-) {
-    let expected_hook_bin = gwt_core::env::var("GWT_HOOK_BIN")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            gwt::managed_assets::resolve_public_gwt_bin_path()
-                .ok()
-                .map(|path| path.to_string_lossy().into_owned())
-        });
-    self_heal_managed_hooks_in_worktrees_with_expected(worktrees, expected_hook_bin.as_deref());
-}
-
-pub(super) fn self_heal_managed_hooks_in_worktrees_with_expected<'a>(
-    worktrees: impl IntoIterator<Item = &'a Path>,
-    expected_hook_bin: Option<&str>,
-) {
-    // Issue #3808: the host error ledger is read once per sweep, not once per
-    // worktree.
-    let failures = gwt::cli::hook::health::ManagedHookFailureSnapshot::read();
-    let started = std::time::Instant::now();
-    let mut seen = HashSet::new();
-    for worktree in worktrees {
-        let canonical = dunce::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
-        if !seen.insert(canonical.clone()) {
-            continue;
-        }
-        let mut input = gwt::cli::hook::health::ManagedHookHealthInput::new(&canonical);
-        input.runtime_state_path = None;
-        if let Some(expected_hook_bin) = expected_hook_bin {
-            input.expected_hook_bin = Some(expected_hook_bin.to_string());
-        }
-        let health = failures.read_health(&input);
-        let needs_repair = matches!(
-            health.status,
-            gwt::cli::hook::health::ManagedHookHealthStatus::NeedsAttention
-                | gwt::cli::hook::health::ManagedHookHealthStatus::Degraded
-        );
-        let only_current_binary_is_missing = expected_hook_bin.is_some()
-            && !health.issues.is_empty()
-            && health
-                .issues
-                .iter()
-                .all(|issue| issue.starts_with("managed hook binary missing:"));
-        if only_current_binary_is_missing {
-            continue;
-        }
-        if !needs_repair {
-            continue;
-        }
-        if let Err(error) =
-            gwt::managed_assets::regenerate_existing_managed_hook_configs(&canonical)
-        {
-            tracing::warn!(
-                worktree = %canonical.display(),
-                %error,
-                "managed hook startup self-heal failed"
-            );
-        } else if needs_repair {
-            if let Err(error) = gwt::cli::hook::health::record_managed_hook_self_healed(&canonical)
-            {
-                tracing::warn!(
-                    worktree = %canonical.display(),
-                    %error,
-                    "managed hook self-heal marker failed"
-                );
-            }
-        }
-    }
-    tracing::info!(
-        worktrees = seen.len(),
-        elapsed_ms = started.elapsed().as_millis() as u64,
-        "managed hook startup self-heal completed"
-    );
-}
-
 fn session_project_scope_hash(session: &gwt_agent::Session) -> Option<String> {
     session
         .repo_hash
@@ -850,17 +773,8 @@ impl AppRuntime {
             .collect::<Vec<_>>();
         let startup_inventories = startup_worktree_inventories.clone();
         self.startup_worktree_inventories = startup_worktree_inventories;
-        // Issue #3808 AC-4: this sweep audited every worktree of the repo
-        // (235 here) for 191 s on the startup path, ahead of the embedded
-        // server bind. Launches refresh the managed assets of the worktree
-        // they start in, so the sweep is a repair rather than a launch
-        // precondition and runs on the blocking worker.
-        let self_heal_worktrees = startup_worktrees.clone();
-        if let Err(error) = self.blocking_tasks.try_spawn(move || {
-            self_heal_managed_hooks_in_worktrees(self_heal_worktrees.iter().map(PathBuf::as_path));
-        }) {
-            tracing::warn!(%error, "managed hook startup self-heal could not be scheduled");
-        }
+        // #8653: keep the inventory for reconciliation and generation cleanup.
+        // Hook preparation belongs to the resolved launch, including restores.
 
         // Issue #4075: managed Codex config keys, fail-open. Issue #4229: the
         // pass probes `codex --version` (~0.6s), so it runs off the startup
@@ -1385,6 +1299,7 @@ impl AppRuntime {
         self.pending_startup_auto_resume_sessions
             .iter()
             .map(|pending| pending.session.id.clone())
+            .chain(self.startup_admission_session_ids.iter().cloned())
             .chain(self.restore_launch_windows.values().flatten().cloned())
             .collect()
     }
@@ -1686,7 +1601,7 @@ impl AppRuntime {
             }
         }
 
-        if self.startup_auto_resume_admission_in_flight {
+        if !self.startup_admission_session_ids.is_empty() {
             // A newly accepted view can supersede the worker's policy facts.
             // Retain one notification until its deferred Sessions are requeued.
             self.startup_auto_resume_ready_pending = true;
@@ -1697,6 +1612,10 @@ impl AppRuntime {
             events.extend(self.startup_auto_resume_admitted_events(Vec::new()));
             return events;
         }
+        // Keep the same protection while the worker owns the queue. Otherwise
+        // a concurrent scan can settle these sessions before admission (#8121).
+        self.startup_admission_session_ids =
+            pending.iter().map(|item| item.session.id.clone()).collect();
         // Issue #5379: Project admission reads the policy, the Work items and
         // the Session lineage from disk for every queued Session, and a
         // policy-deferred Session is re-evaluated on every surface-ready round
@@ -1713,7 +1632,6 @@ impl AppRuntime {
         let candidates = std::sync::Arc::new(std::sync::Mutex::new(Some(candidates)));
         let worker_candidates = std::sync::Arc::clone(&candidates);
         let proxy = self.proxy.clone();
-        self.startup_auto_resume_admission_in_flight = true;
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             let Some(candidates) = worker_candidates
                 .lock()
@@ -1751,7 +1669,7 @@ impl AppRuntime {
         &mut self,
         prepared: StartupAutoResumeAdmissionPrepared,
     ) -> Vec<OutboundEvent> {
-        self.startup_auto_resume_admission_in_flight = false;
+        self.startup_admission_session_ids.clear();
         let ready_pending = std::mem::take(&mut self.startup_auto_resume_ready_pending);
         if self.agent_maintenance.busy {
             // Maintenance started while the worker ran; the deferred

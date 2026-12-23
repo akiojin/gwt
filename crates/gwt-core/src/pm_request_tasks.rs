@@ -23,6 +23,25 @@ pub enum ActorKind {
     User,
 }
 
+/// PM-supplied tracking data. Never evidence of an authenticated turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoricalSource {
+    pub id: String,
+    pub project_key: String,
+    pub original: Option<String>,
+    pub status: HistoricalStatus,
+    pub completion_evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoricalStatus {
+    Unknown,
+    Incomplete,
+    Completed,
+}
+
 /// Capture only after the adapter has authenticated this exact human turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,6 +50,30 @@ pub struct IntakeSource {
     pub project_key: String,
     pub original: String,
     pub authority: crate::user_instruction::InstructionAuthority,
+}
+
+impl IntakeSource {
+    fn human_turn(&self) -> (&str, &str) {
+        (&self.authority.session_id, &self.authority.turn_id)
+    }
+
+    fn validate(&self) -> Result<(), TaskError> {
+        for value in [
+            &self.id,
+            &self.original,
+            &self.authority.session_id,
+            &self.authority.turn_id,
+        ] {
+            require_text(value)?;
+        }
+        if self.authority.prompt_sha256 != crate::pm_authorization::digest(self.original.as_bytes())
+        {
+            return Err(TaskError::Invalid(
+                "source does not match the captured prompt hash".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,9 +128,21 @@ pub struct Request {
     pub action: Action,
 }
 
+impl Request {
+    fn digest(&self, actor: &Actor) -> Result<String, TaskError> {
+        let bytes = serde_json::to_vec(&(actor, self))
+            .map_err(|error| TaskError::Invalid(error.to_string()))?;
+        Ok(crate::pm_authorization::digest(&bytes))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    ImportHistory {
+        source: HistoricalSource,
+        root: TaskDraft,
+    },
     Capture {
         source: IntakeSource,
     },
@@ -132,17 +187,69 @@ pub enum Action {
     },
 }
 
+// The writer and reader share a closed set of wire tags. Adding a variant
+// requires a validation branch even if no fixture exercises it yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReceiptKind {
+    HistoryAlreadyImported,
+    HistorySkippedCompleted,
+    ImportHistory,
+    Capture,
+    ClassifyNonTask,
+    Decompose,
+    AddChild,
+    Update,
+    Progress,
+    Complete,
+    Reopen,
+    Reassess,
+    Cancel,
+}
+
+impl ReceiptKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::HistoryAlreadyImported => "history_already_imported",
+            Self::HistorySkippedCompleted => "history_skipped_completed",
+            Self::ImportHistory => "import_history",
+            Self::Capture => "capture",
+            Self::ClassifyNonTask => "classify_non_task",
+            Self::Decompose => "decompose",
+            Self::AddChild => "add_child",
+            Self::Update => "update",
+            Self::Progress => "progress",
+            Self::Complete => "complete",
+            Self::Reopen => "reopen",
+            Self::Reassess => "reassess",
+            Self::Cancel => "cancel",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(name))
+            .ok()
+    }
+}
+
 /// A receipt is also the immutable audit entry, including the resulting tasks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Receipt {
     pub operation_id: String,
     pub action: String,
     pub request_digest: String,
+    // Progress outside Waiting discards wait_reason. Retain only the
+    // canonical digest for replay, never the discarded text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalized_progress_digest: Option<String>,
     pub revision: u64,
     pub actor: Actor,
     pub at: UtcTimestamp,
     pub reason: String,
     pub source_id: Option<String>,
+    // Multiple children are stored in ID order, losing the request's digest order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_count: Option<usize>,
     pub tasks: Vec<Task>,
 }
 
@@ -152,6 +259,8 @@ pub struct Snapshot {
     pub project_key: String,
     pub revision: u64,
     pub sources: BTreeMap<String, IntakeSource>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unverified_history: BTreeMap<String, HistoricalSource>,
     pub pending: BTreeSet<String>,
     pub tasks: BTreeMap<String, Task>,
     pub receipts: Vec<Receipt>,
@@ -167,7 +276,9 @@ pub enum TaskError {
     Conflict { current_revision: u64 },
     #[error("operation_conflict: reconcile the original operation id")]
     OperationConflict,
-    #[error("stale_review: read the current conditions and review generation")]
+    #[error(
+        "stale_review: read the current conditions and review generation and supply fresh evidence"
+    )]
     StaleReview,
     #[error("reassessment_required: record a fresh PM assessment first")]
     ReassessmentRequired,
@@ -236,24 +347,48 @@ impl TaskStore {
                     .into(),
             ));
         }
+        // Each imported source owns exactly one root. Children share its source.
+        let mut imported_roots = BTreeSet::new();
+        let mut captured_turns = BTreeSet::new();
+        let mut checked_tasks = BTreeSet::new();
+        let mut operation_ids = BTreeSet::new();
         if snapshot.schema_version != 1
             || snapshot.revision != snapshot.receipts.len() as u64
             || snapshot
                 .receipts
                 .iter()
                 .enumerate()
-                .any(|(index, receipt)| receipt.revision != index as u64 + 1)
-            || snapshot
-                .pending
-                .iter()
-                .any(|id| !snapshot.sources.contains_key(id))
-            || snapshot
-                .sources
-                .iter()
-                .any(|(id, source)| id != &source.id || source.project_key != self.project_key)
+                .rev()
+                .any(|(index, receipt)| {
+                    // Receipts contain only changed tasks. Compare each task to its
+                    // latest change so a stale completion cannot hide a reopen.
+                    receipt.revision != index as u64 + 1
+                        || !operation_ids.insert(&receipt.operation_id)
+                        || receipt.tasks.iter().any(|task| {
+                            checked_tasks.insert(&task.draft.id)
+                                && snapshot.tasks.get(&task.draft.id) != Some(task)
+                        })
+                })
+            || checked_tasks.len() != snapshot.tasks.len()
+            || !snapshot.intake_matches_receipts()
+            || snapshot.sources.iter().any(|(id, source)| {
+                id != &source.id
+                    || source.project_key != self.project_key
+                    || !captured_turns.insert(source.human_turn())
+                    || source.validate().is_err()
+            })
+            || snapshot.unverified_history.iter().any(|(id, source)| {
+                id != &source.id
+                    || source.project_key != self.project_key
+                    || snapshot.sources.contains_key(id)
+            })
             || snapshot.tasks.iter().any(|(id, task)| {
                 id != &task.draft.id
-                    || !snapshot.sources.contains_key(&task.source_id)
+                    || (!snapshot.sources.contains_key(&task.source_id)
+                        && !snapshot.unverified_history.contains_key(&task.source_id))
+                    || (task.parent_id.is_none()
+                        && snapshot.unverified_history.contains_key(&task.source_id)
+                        && !imported_roots.insert(&task.source_id))
                     || task.parent_id.as_ref().is_some_and(|parent| {
                         snapshot
                             .tasks
@@ -261,6 +396,7 @@ impl TaskStore {
                             .is_none_or(|parent| parent.source_id != task.source_id)
                     })
             })
+            || imported_roots.len() != snapshot.unverified_history.len()
         {
             return Err(TaskError::Unreadable(
                 "invalid request task snapshot".into(),
@@ -288,7 +424,8 @@ impl TaskStore {
             || (actor.kind == ActorKind::User
                 && matches!(
                     request.action,
-                    Action::Reassess { .. }
+                    Action::ImportHistory { .. }
+                        | Action::Reassess { .. }
                         | Action::Decompose { .. }
                         | Action::ClassifyNonTask { .. }
                         | Action::AddChild { .. }
@@ -302,21 +439,7 @@ impl TaskStore {
             if source.project_key != self.project_key {
                 return Err(TaskError::ForeignProject);
             }
-            for value in [
-                &source.id,
-                &source.original,
-                &source.authority.session_id,
-                &source.authority.turn_id,
-            ] {
-                require_text(value)?;
-            }
-            if source.authority.prompt_sha256
-                != crate::pm_authorization::digest(source.original.as_bytes())
-            {
-                return Err(TaskError::Invalid(
-                    "source does not match the captured prompt hash".into(),
-                ));
-            }
+            source.validate()?;
         }
         let parent = self
             .path
@@ -341,19 +464,8 @@ impl TaskStore {
         .map_err(|error| TaskError::PersistenceUnconfirmed(error.to_string()))?;
         let existing = self.read()?;
         let initialize = existing.is_none();
-        let mut state = existing.unwrap_or_else(|| Snapshot {
-            schema_version: 1,
-            project_key: self.project_key.clone(),
-            revision: 0,
-            sources: BTreeMap::new(),
-            pending: BTreeSet::new(),
-            tasks: BTreeMap::new(),
-            receipts: Vec::new(),
-        });
-        let digest = crate::pm_authorization::digest(
-            &serde_json::to_vec(&(actor, request))
-                .map_err(|error| TaskError::Invalid(error.to_string()))?,
-        );
+        let mut state = existing.unwrap_or_else(|| Snapshot::empty(&self.project_key));
+        let digest = request.digest(actor)?;
         let receipt = if let Some(previous) = state
             .receipts
             .iter()
@@ -361,6 +473,32 @@ impl TaskStore {
         {
             if previous.request_digest != digest {
                 return Err(TaskError::OperationConflict);
+            }
+            // A retry supplies the original count even for legacy receipts.
+            if let Action::Decompose { children, .. } = &request.action {
+                if previous.tasks.len() != children.len() + 1 {
+                    return Err(TaskError::Unreadable("incomplete decomposition".into()));
+                }
+            }
+            // A legacy progress receipt may have discarded a supplied wait reason.
+            // The retry identifies the exact task and its expected post-state.
+            if let Action::Progress {
+                task_id,
+                status,
+                next_action,
+                ..
+            } = &request.action
+            {
+                let recorded = state.receipts[..previous.revision as usize]
+                    .iter()
+                    .rev()
+                    .flat_map(|entry| &entry.tasks)
+                    .find(|task| &task.draft.id == task_id);
+                if recorded.is_none_or(|task| {
+                    task.status != *status || task.next_action.as_ref() != Some(next_action)
+                }) {
+                    return Err(TaskError::Unreadable("incomplete progress".into()));
+                }
             }
             previous.clone()
         } else {
@@ -377,13 +515,34 @@ impl TaskStore {
                 .ok_or_else(|| TaskError::Invalid("revision exhausted".into()))?;
             let receipt = Receipt {
                 operation_id: request.operation_id.clone(),
-                action: action.into(),
+                action: action.name().into(),
+                normalized_progress_digest: match &request.action {
+                    Action::Progress {
+                        status,
+                        wait_reason: Some(_),
+                        ..
+                    } if *status != TaskStatus::Waiting => {
+                        let mut normalized = request.clone();
+                        if let Action::Progress { wait_reason, .. } = &mut normalized.action {
+                            *wait_reason = None;
+                        }
+                        Some(normalized.digest(actor)?)
+                    }
+                    Action::Progress { .. } => Some(digest.clone()),
+                    _ => None,
+                },
                 request_digest: digest,
                 revision: state.revision,
                 actor: actor.clone(),
                 at: UtcTimestamp::now(),
                 reason: request.reason.clone(),
                 source_id,
+                child_count: match &request.action {
+                    Action::Decompose { children, .. } if children.len() > 1 => {
+                        Some(children.len())
+                    }
+                    _ => None,
+                },
                 tasks: state
                     .tasks
                     .iter()
@@ -446,7 +605,321 @@ impl TaskDraft {
     }
 }
 
+impl Receipt {
+    // These operations can succeed without changing a task. For an empty
+    // receipt, only an action that reproduces the prior state is a no-op.
+    fn single_task_action(kind: ReceiptKind, task: &Task) -> Option<Action> {
+        let task_id = task.draft.id.clone();
+        Some(match kind {
+            ReceiptKind::Update => Action::Update {
+                task: task.draft.clone(),
+            },
+            ReceiptKind::Progress => Action::Progress {
+                task_id,
+                status: task.status,
+                wait_reason: task.wait_reason.clone(),
+                next_action: task.next_action.clone()?,
+            },
+            ReceiptKind::Complete => {
+                let completion = task.completion.as_ref()?;
+                Action::Complete {
+                    task_id,
+                    condition_revision: completion.condition_revision,
+                    review_generation: completion.review_generation,
+                    evidence: completion.evidence.clone(),
+                }
+            }
+            ReceiptKind::Reassess => Action::Reassess {
+                task_id,
+                condition_revision: task.condition_revision,
+                review_generation: task.review_generation,
+                next_action: task.next_action.clone()?,
+            },
+            _ => return None,
+        })
+    }
+
+    fn matches_no_change(&self, kind: ReceiptKind, task: &Task, project_key: &str) -> bool {
+        let Some(action) = Self::single_task_action(kind, task) else {
+            return false;
+        };
+        let mut replay = Snapshot::empty(project_key);
+        replay.tasks.insert(task.draft.id.clone(), task.clone());
+        replay.transition(&action).is_ok()
+            && replay.tasks.get(&task.draft.id) == Some(task)
+            && self.matches_action(action)
+    }
+
+    // Reuse the writer's invalidation rules. Only load the recorded tasks at
+    // their previous revision: a missing ancestor then fails the transition.
+    fn matches_task_change(
+        &self,
+        kind: ReceiptKind,
+        previous: &BTreeMap<&str, &Task>,
+        project_key: &str,
+    ) -> bool {
+        let Some(source) = &self.source_id else {
+            return false;
+        };
+        if self.tasks.is_empty() {
+            return previous.values().any(|task| {
+                &task.source_id == source && self.matches_no_change(kind, task, project_key)
+            });
+        }
+
+        let parents: BTreeSet<_> = self
+            .tasks
+            .iter()
+            .filter_map(|task| task.parent_id.as_deref())
+            .collect();
+        let mut targets = self
+            .tasks
+            .iter()
+            .filter(|task| !parents.contains(task.draft.id.as_str()));
+        let Some(target) = targets.next() else {
+            return false;
+        };
+        if targets.next().is_some() {
+            return false;
+        }
+        let action = match kind {
+            ReceiptKind::AddChild => {
+                let Some(parent_id) = &target.parent_id else {
+                    return false;
+                };
+                Action::AddChild {
+                    parent_id: parent_id.clone(),
+                    child: target.draft.clone(),
+                }
+            }
+            ReceiptKind::Reopen => Action::Reopen {
+                task_id: target.draft.id.clone(),
+            },
+            ReceiptKind::Cancel => Action::Cancel {
+                task_id: target.draft.id.clone(),
+            },
+            _ => {
+                let Some(action) = Self::single_task_action(kind, target) else {
+                    return false;
+                };
+                action
+            }
+        };
+        let mut replay = Snapshot::empty(project_key);
+        for task in &self.tasks {
+            if let Some(&prior) = previous.get(task.draft.id.as_str()) {
+                if task == prior {
+                    return false;
+                }
+                replay.tasks.insert(task.draft.id.clone(), prior.clone());
+            }
+        }
+        replay
+            .transition(&action)
+            .is_ok_and(|(_, id)| id == self.source_id)
+            && replay.tasks.values().eq(&self.tasks)
+            && self.matches_action(action)
+    }
+
+    // The latest snapshot and the creation receipt can agree on an
+    // impossible initial state. Rebuild it using the writer's defaults.
+    fn matches_initial_tasks(&self, project_key: &str, previous: &BTreeMap<&str, &Task>) -> bool {
+        let Some(source_id) = &self.source_id else {
+            return false;
+        };
+        let Some(root) = self.tasks.iter().find(|task| task.parent_id.is_none()) else {
+            return false;
+        };
+        let mut initial = Snapshot::empty(project_key);
+        for task in &self.tasks {
+            let parent = (task.draft.id != root.draft.id).then(|| root.draft.id.clone());
+            if previous.contains_key(task.draft.id.as_str())
+                || initial.insert_task(&task.draft, source_id, parent).is_err()
+            {
+                return false;
+            }
+        }
+        initial.tasks.values().eq(&self.tasks)
+    }
+
+    fn matches_decomposition(&self) -> bool {
+        let Some(root) = self.tasks.iter().find(|task| task.parent_id.is_none()) else {
+            return false;
+        };
+        if self.source_id.as_ref() != Some(&root.source_id) {
+            return false;
+        }
+        let count = self.tasks.len() - 1;
+        if let Some(expected) = self.child_count {
+            return count == expected;
+        }
+        // Legacy multi-child receipts cannot recover the original input order.
+        // With zero or one child the initial request is unambiguous.
+        count > 1
+            || self.matches_action(Action::Decompose {
+                source_id: root.source_id.clone(),
+                root: root.draft.clone(),
+                children: self
+                    .tasks
+                    .iter()
+                    .filter(|task| task.parent_id.is_some())
+                    .map(|task| task.draft.clone())
+                    .collect(),
+            })
+    }
+
+    // The reader has already checked that revisions are consecutive and one-based.
+    fn matches_action(&self, action: Action) -> bool {
+        // Non-waiting progress used to discard wait_reason without storing
+        // the normalized digest. Only the retry can bind those old results
+        // to the original request. State transitions are still checked here.
+        let expected = match &action {
+            Action::Progress { status, .. } => match &self.normalized_progress_digest {
+                Some(digest) => digest,
+                None if *status != TaskStatus::Waiting => return true,
+                None => &self.request_digest,
+            },
+            _ => &self.request_digest,
+        };
+        let request = Request {
+            operation_id: self.operation_id.clone(),
+            expected_revision: self.revision - 1,
+            reason: self.reason.clone(),
+            action,
+        };
+        request
+            .digest(&self.actor)
+            .is_ok_and(|digest| &digest == expected)
+    }
+}
+
 impl Snapshot {
+    fn empty(project_key: &str) -> Self {
+        Self {
+            schema_version: 1,
+            project_key: project_key.to_owned(),
+            revision: 0,
+            sources: BTreeMap::new(),
+            unverified_history: BTreeMap::new(),
+            pending: BTreeSet::new(),
+            tasks: BTreeMap::new(),
+            receipts: Vec::new(),
+        }
+    }
+
+    fn intake_matches_receipts(&self) -> bool {
+        // Only the first capture makes a turn pending. Replaying it after
+        // classification must not put the turn back in the inbox.
+        let mut imports = BTreeSet::new();
+        // Classification clears pending but, unlike decomposition, creates no tasks.
+        let mut decomposed = BTreeSet::new();
+        let mut pending_by_source = BTreeMap::new();
+        let mut previous = BTreeMap::new();
+        for receipt in &self.receipts {
+            use ReceiptKind::*;
+            let Some(kind) = ReceiptKind::parse(&receipt.action) else {
+                return false;
+            };
+            if kind != Progress && receipt.normalized_progress_digest.is_some() {
+                return false;
+            }
+            if matches!(kind, Decompose | ImportHistory)
+                && !receipt.matches_initial_tasks(&self.project_key, &previous)
+            {
+                return false;
+            }
+            match kind {
+                AddChild | Update | Reopen | Cancel | Progress | Complete | Reassess => {
+                    if !receipt.matches_task_change(kind, &previous, &self.project_key) {
+                        return false;
+                    }
+                }
+                HistoryAlreadyImported | HistorySkippedCompleted => {
+                    let Some(id) = &receipt.source_id else {
+                        return false;
+                    };
+                    // A skipped import leaves the ID free for a later capture, not vice versa.
+                    if id.trim().is_empty()
+                        || pending_by_source.contains_key(id)
+                        || !receipt.tasks.is_empty()
+                        || (kind == HistoryAlreadyImported) != imports.contains(id)
+                    {
+                        return false;
+                    }
+                }
+                ImportHistory => {
+                    let (Some(id), [root]) = (&receipt.source_id, receipt.tasks.as_slice()) else {
+                        return false;
+                    };
+                    let Some(source) = self.unverified_history.get(id) else {
+                        return false;
+                    };
+                    // The current task may have been edited since the original import.
+                    if !imports.insert(id)
+                        || root.source_id != *id
+                        || root.parent_id.is_some()
+                        || !receipt.matches_action(Action::ImportHistory {
+                            source: source.clone(),
+                            root: root.draft.clone(),
+                        })
+                    {
+                        return false;
+                    }
+                }
+                Capture => {
+                    if !receipt.tasks.is_empty() {
+                        return false;
+                    }
+                    let Some(id) = &receipt.source_id else {
+                        return false;
+                    };
+                    let Some(source) = self.sources.get(id) else {
+                        return false;
+                    };
+                    // The prompt hash alone cannot bind the text to its original turn.
+                    if !receipt.matches_action(Action::Capture {
+                        source: source.clone(),
+                    }) {
+                        return false;
+                    }
+                    pending_by_source.entry(id).or_insert(true);
+                }
+                ClassifyNonTask | Decompose => {
+                    let Some(id) = &receipt.source_id else {
+                        return false;
+                    };
+                    let Some(pending) = pending_by_source.get_mut(id) else {
+                        return false;
+                    };
+                    if kind == Decompose
+                        && (!decomposed.insert(id) || !receipt.matches_decomposition())
+                    {
+                        return false;
+                    }
+                    if kind == ClassifyNonTask
+                        && (decomposed.contains(id)
+                            || !receipt.tasks.is_empty()
+                            || !receipt.matches_action(Action::ClassifyNonTask {
+                                source_id: id.clone(),
+                            }))
+                    {
+                        return false;
+                    }
+                    *pending = false;
+                }
+            }
+            for task in &receipt.tasks {
+                previous.insert(task.draft.id.as_str(), task);
+            }
+        }
+        imports.len() == self.unverified_history.len()
+            && pending_by_source.keys().copied().eq(self.sources.keys())
+            && pending_by_source
+                .into_iter()
+                .filter_map(|(id, pending)| pending.then_some(id))
+                .eq(self.pending.iter())
+    }
+
     fn task_mut(&mut self, id: &str) -> Result<&mut Task, TaskError> {
         self.tasks.get_mut(id).ok_or(TaskError::MissingTask)
     }
@@ -516,18 +989,54 @@ impl Snapshot {
         Ok(())
     }
 
-    fn transition(&mut self, action: &Action) -> Result<(&'static str, Option<String>), TaskError> {
+    fn transition(&mut self, action: &Action) -> Result<(ReceiptKind, Option<String>), TaskError> {
         match action {
+            Action::ImportHistory { source, root } => {
+                require_text(&source.id)?;
+                if source.project_key != self.project_key {
+                    return Err(TaskError::ForeignProject);
+                }
+                if self.sources.contains_key(&source.id) {
+                    return Err(TaskError::Invalid("source already captured".into()));
+                }
+                if let Some(existing) = self.unverified_history.get(&source.id) {
+                    if existing != source {
+                        return Err(TaskError::Invalid("historical source is immutable".into()));
+                    }
+                    return Ok((ReceiptKind::HistoryAlreadyImported, Some(source.id.clone())));
+                }
+                if source.status == HistoricalStatus::Completed
+                    && source
+                        .completion_evidence
+                        .iter()
+                        .any(|item| !item.trim().is_empty())
+                {
+                    return Ok((
+                        ReceiptKind::HistorySkippedCompleted,
+                        Some(source.id.clone()),
+                    ));
+                }
+                self.insert_task(root, &source.id, None)?;
+                self.unverified_history
+                    .insert(source.id.clone(), source.clone());
+                Ok((ReceiptKind::ImportHistory, Some(source.id.clone())))
+            }
             Action::Capture { source } => {
+                if self.unverified_history.contains_key(&source.id) {
+                    return Err(TaskError::Invalid(
+                        "source already imported as unverified history".into(),
+                    ));
+                }
                 if let Some(existing) = self.sources.get(&source.id) {
                     if existing != source {
                         return Err(TaskError::Invalid("captured source is immutable".into()));
                     }
                 } else {
-                    if self.sources.values().any(|existing| {
-                        existing.authority.session_id == source.authority.session_id
-                            && existing.authority.turn_id == source.authority.turn_id
-                    }) {
+                    if self
+                        .sources
+                        .values()
+                        .any(|existing| existing.human_turn() == source.human_turn())
+                    {
                         return Err(TaskError::Invalid(
                             "human turn already captured under another source id".into(),
                         ));
@@ -535,7 +1044,7 @@ impl Snapshot {
                     self.sources.insert(source.id.clone(), source.clone());
                     self.pending.insert(source.id.clone());
                 }
-                Ok(("capture", Some(source.id.clone())))
+                Ok((ReceiptKind::Capture, Some(source.id.clone())))
             }
             Action::ClassifyNonTask { source_id } => {
                 if !self.sources.contains_key(source_id) {
@@ -547,7 +1056,7 @@ impl Snapshot {
                     ));
                 }
                 self.pending.remove(source_id);
-                Ok(("classify_non_task", Some(source_id.clone())))
+                Ok((ReceiptKind::ClassifyNonTask, Some(source_id.clone())))
             }
             Action::Decompose {
                 source_id,
@@ -565,7 +1074,7 @@ impl Snapshot {
                     self.insert_task(child, source_id, Some(root.id.clone()))?;
                 }
                 self.pending.remove(source_id);
-                Ok(("decompose", Some(source_id.clone())))
+                Ok((ReceiptKind::Decompose, Some(source_id.clone())))
             }
             Action::AddChild { parent_id, child } => {
                 let parent = self.tasks.get(parent_id).ok_or(TaskError::MissingTask)?;
@@ -577,7 +1086,7 @@ impl Snapshot {
                 let source_id = parent.source_id.clone();
                 self.insert_task(child, &source_id, Some(parent_id.clone()))?;
                 self.invalidate(parent_id)?;
-                Ok(("add_child", Some(source_id)))
+                Ok((ReceiptKind::AddChild, Some(source_id)))
             }
             Action::Update { task: draft } => {
                 draft.validate()?;
@@ -596,7 +1105,7 @@ impl Snapshot {
                 if changed_conditions {
                     self.invalidate(&draft.id)?;
                 }
-                Ok(("update", Some(source_id)))
+                Ok((ReceiptKind::Update, Some(source_id)))
             }
             Action::Progress {
                 task_id,
@@ -629,7 +1138,7 @@ impl Snapshot {
                     None
                 };
                 task.next_action = Some(next_action.clone());
-                Ok(("progress", Some(task.source_id.clone())))
+                Ok((ReceiptKind::Progress, Some(task.source_id.clone())))
             }
             Action::Complete {
                 task_id,
@@ -653,6 +1162,25 @@ impl Snapshot {
                 for reference in evidence {
                     require_text(reference)?;
                 }
+                // Reassessment advances the review, but cannot make old evidence fresh.
+                if *review_generation > 1 {
+                    let prior: BTreeSet<_> = self
+                        .receipts
+                        .iter()
+                        .flat_map(|receipt| &receipt.tasks)
+                        .filter(|past| past.draft.id == *task_id)
+                        .filter_map(|past| past.completion.as_ref())
+                        .filter(|completion| completion.review_generation < *review_generation)
+                        .flat_map(|completion| &completion.evidence)
+                        .map(|reference| reference.trim())
+                        .collect();
+                    if evidence
+                        .iter()
+                        .all(|reference| prior.contains(reference.trim()))
+                    {
+                        return Err(TaskError::StaleReview);
+                    }
+                }
                 if self.tasks.values().any(|child| {
                     child.parent_id.as_deref() == Some(task_id)
                         && child.status != TaskStatus::Completed
@@ -668,12 +1196,15 @@ impl Snapshot {
                 });
                 task.wait_reason = None;
                 task.next_action = None;
-                Ok(("complete", Some(task.source_id.clone())))
+                Ok((ReceiptKind::Complete, Some(task.source_id.clone())))
             }
             Action::Reopen { task_id } => {
                 self.task_mut(task_id)?.status = TaskStatus::Pending;
                 self.invalidate(task_id)?;
-                Ok(("reopen", Some(self.task_mut(task_id)?.source_id.clone())))
+                Ok((
+                    ReceiptKind::Reopen,
+                    Some(self.task_mut(task_id)?.source_id.clone()),
+                ))
             }
             Action::Reassess {
                 task_id,
@@ -689,13 +1220,13 @@ impl Snapshot {
                 }
                 task.review_required = false;
                 task.next_action = Some(next_action.clone());
-                Ok(("reassess", Some(task.source_id.clone())))
+                Ok((ReceiptKind::Reassess, Some(task.source_id.clone())))
             }
             Action::Cancel { task_id } => {
                 self.invalidate(task_id)?;
                 let task = self.task_mut(task_id)?;
                 task.status = TaskStatus::Cancelled;
-                Ok(("cancel", Some(task.source_id.clone())))
+                Ok((ReceiptKind::Cancel, Some(task.source_id.clone())))
             }
         }
     }
@@ -764,6 +1295,246 @@ mod tests {
         json!({"kind":"complete","task_id":id,"condition_revision":condition,"review_generation":generation,"evidence":["verified:original-outcome"]})
     }
 
+    fn assert_rejected_after_decomposition(action: Value) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        let mut saved = db.read().unwrap().unwrap();
+
+        // Obtain a valid revision-3 receipt from a history without tracked tasks.
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = store(&other_dir);
+        apply(&other, "capture", 0, source()).unwrap();
+        apply(
+            &other,
+            "question",
+            1,
+            json!({"kind":"classify_non_task","source_id":"turn-1"}),
+        )
+        .unwrap();
+        let receipt = apply(&other, "later", 2, action.clone()).unwrap();
+        other.read().unwrap();
+        for task in &receipt.tasks {
+            saved.tasks.insert(task.draft.id.clone(), task.clone());
+        }
+        saved.revision = receipt.revision;
+        saved.receipts.push(receipt);
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        let read = db.read();
+        let retry = apply(&db, "later", 2, action);
+        assert!(matches!(read, Err(TaskError::Unreadable(_))));
+        assert!(matches!(retry, Err(TaskError::Unreadable(_))));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn second_decomposition_is_unreadable_even_with_distinct_task_ids() {
+        assert_rejected_after_decomposition(json!({
+            "kind":"decompose","source_id":"turn-1","root":draft("second"),"children":[]
+        }));
+    }
+
+    #[test]
+    fn non_task_classification_after_decomposition_is_unreadable() {
+        assert_rejected_after_decomposition(
+            json!({"kind":"classify_non_task","source_id":"turn-1"}),
+        );
+    }
+
+    fn assert_initial_completion_rejected(db: &TaskStore, revision: u64, action: Value, id: &str) {
+        apply(db, "create", revision, action.clone()).unwrap();
+        let mut saved = db.read().unwrap().unwrap();
+        let initial = saved.tasks.get_mut(id).unwrap();
+        assert_eq!(initial.status, TaskStatus::Pending);
+        initial.status = TaskStatus::Completed;
+        let recorded = saved
+            .receipts
+            .last_mut()
+            .unwrap()
+            .tasks
+            .iter_mut()
+            .find(|task| task.draft.id == id)
+            .unwrap();
+        *recorded = initial.clone();
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        let read = db.read();
+        let retry = apply(db, "create", revision, action);
+        assert!(matches!(read, Err(TaskError::Unreadable(_))));
+        assert!(matches!(retry, Err(TaskError::Unreadable(_))));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn decomposition_cannot_create_a_completed_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        apply(&db, "capture", 0, source()).unwrap();
+        let action = json!({"kind":"decompose","source_id":"turn-1",
+            "root":draft("parent"),"children":[draft("child")]});
+        assert_initial_completion_rejected(&db, 1, action, "child");
+    }
+
+    #[test]
+    fn unknown_history_cannot_create_a_completed_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let action = json!({"kind":"import_history","source":{
+            "id":"past","project_key":"project-a","original":"prior request",
+            "status":"unknown","completion_evidence":[]},"root":draft("root")});
+        assert_initial_completion_rejected(&store(&dir), 0, action, "root");
+    }
+
+    #[test]
+    fn completed_history_skip_must_precede_capture_of_the_same_source() {
+        let history = json!({"kind":"import_history","source":{
+            "id":"turn-1","project_key":"project-a","original":null,
+            "status":"completed","completion_evidence":["PR 42 merged"]},"root":draft("old")});
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        apply(&db, "skip", 0, history.clone()).unwrap();
+        apply(&db, "capture", 1, source()).unwrap();
+        let mut saved = db.read().unwrap().unwrap();
+        assert!(saved.pending.contains("turn-1"));
+        assert!(matches!(
+            apply(&db, "retry", 2, history.clone()),
+            Err(TaskError::Invalid(_))
+        ));
+
+        // A real revision-3 skip is valid only while the ID is still free.
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = store(&other_dir);
+        apply(&other, "skip", 0, history.clone()).unwrap();
+        apply(&other, "again", 1, history.clone()).unwrap();
+        let receipt = apply(&other, "retry", 2, history.clone()).unwrap();
+        saved.revision = receipt.revision;
+        saved.receipts.push(receipt);
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        assert!(matches!(db.read(), Err(TaskError::Unreadable(_))));
+        assert!(matches!(
+            apply(&db, "retry", 2, history),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn history_import_is_unverified_and_stable_across_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        let import = |id: &str, status: &str, evidence: Vec<&str>| {
+            json!({
+                "kind":"import_history","source":{"id":id,"project_key":"project-a",
+                "original":"[redacted]","status":status,"completion_evidence":evidence},
+                "root":draft(id)
+            })
+        };
+        let cases = [
+            import("unknown", "unknown", vec![]),
+            import("open", "incomplete", vec![]),
+            import("done", "completed", vec!["PR 42 merged"]),
+        ];
+        for revision in 0..6 {
+            apply(
+                &db,
+                &format!("retry-{revision}"),
+                revision,
+                cases[revision as usize % 3].clone(),
+            )
+            .unwrap();
+        }
+        let saved = store(&dir).read().unwrap().unwrap();
+        assert!(saved.sources.is_empty());
+        assert_eq!(saved.tasks.len(), 2);
+        for id in ["open", "unknown"] {
+            assert_eq!(saved.tasks[id].status, TaskStatus::Pending);
+            assert_eq!(saved.tasks[id].source_id, id);
+            assert_eq!(saved.tasks[id].draft.issue_numbers, vec![3431]);
+            assert_eq!(
+                json!(saved)["unverified_history"][id]["original"],
+                "[redacted]"
+            );
+        }
+        assert!(matches!(
+            apply(
+                &db,
+                "collision",
+                6,
+                json!({"kind":"import_history","source":{
+            "id":"open","project_key":"project-a","original":"changed","status":"unknown",
+            "completion_evidence":[]},"root":draft("other")})
+            ),
+            Err(TaskError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn history_retry_after_user_reopen_preserves_the_original_task_and_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        let mut history = json!({
+            "kind":"import_history",
+            "source":{"id":"legacy","project_key":"project-a","original":null,
+                "status":"completed","completion_evidence":["  "]},
+            "root":draft("first")
+        });
+        history["root"]["goal_ids"] = json!(["original-goal"]);
+        let original = apply(&db, "import", 0, history.clone()).unwrap();
+        assert_eq!(original.tasks[0].status, TaskStatus::Pending);
+        apply(&db, "finish", 1, complete("first", 1, 1)).unwrap();
+        let reopen = Request {
+            operation_id: "reopen".into(),
+            expected_revision: 2,
+            reason: "The original goal is not met".into(),
+            action: Action::Reopen {
+                task_id: "first".into(),
+            },
+        };
+        let reopened = db.apply(&actor(ActorKind::User), &reopen).unwrap();
+        let before = db.read().unwrap().unwrap();
+        drop(db);
+
+        let restored = store(&dir);
+        assert_eq!(
+            apply(&restored, "import", 0, history.clone()).unwrap(),
+            original
+        );
+        assert_eq!(restored.read().unwrap().unwrap(), before);
+        history["root"] = draft("replacement");
+        let retry = restored
+            .apply(
+                &Actor {
+                    kind: ActorKind::Pm,
+                    id: "replacement-pm".into(),
+                },
+                &Request {
+                    operation_id: "retry".into(),
+                    expected_revision: 3,
+                    reason: "Retry with the new import policy".into(),
+                    action: serde_json::from_value(history).unwrap(),
+                },
+            )
+            .unwrap();
+        assert_eq!(retry.action, "history_already_imported");
+        assert!(retry.tasks.is_empty());
+        let saved = restored.read().unwrap().unwrap();
+        assert_eq!(saved.tasks, before.tasks);
+        assert_eq!(saved.unverified_history, before.unverified_history);
+        assert!(saved.receipts.starts_with(&before.receipts));
+        assert!(saved.receipts.contains(&reopened));
+        let task = &saved.tasks["first"];
+        assert_eq!(task.source_id, "legacy");
+        assert_eq!(task.draft.goal_ids, ["original-goal"]);
+        assert_eq!(task.status, TaskStatus::Pending);
+        assert!(task.review_required);
+        assert_eq!(task.review_generation, 2);
+        assert!(task.completion.is_none());
+    }
+
     #[test]
     fn pending_source_survives_restart_and_cannot_be_replaced_or_decomposed_twice() {
         let dir = tempfile::tempdir().unwrap();
@@ -819,6 +1590,456 @@ mod tests {
     }
 
     #[test]
+    fn pending_request_must_match_the_captured_human_turn_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        apply(&store, "capture", 0, source()).unwrap();
+        let snapshot = store.read().unwrap().unwrap();
+        for (field, value) in [
+            ("session_id", "  "),
+            ("turn_id", "  "),
+            ("turn_id", "another-turn"),
+        ] {
+            let mut saved = serde_json::to_value(&snapshot).unwrap();
+            saved["sources"]["turn-1"]["authority"][field] = json!(value);
+            let bytes = serde_json::to_vec(&saved).unwrap();
+            std::fs::write(&store.path, &bytes).unwrap();
+
+            let restarted = self::store(&dir);
+            let action = json!({"kind":"decompose","source_id":"turn-1","root":draft("parent"),"children":[]});
+            assert!(matches!(
+                apply(&restarted, "decompose", 1, action),
+                Err(TaskError::Unreadable(_))
+            ));
+            assert!(matches!(restarted.read(), Err(TaskError::Unreadable(_))));
+            assert_eq!(std::fs::read(&store.path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn duplicate_human_turn_cannot_be_decomposed_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        apply(&store, "first", 0, source()).unwrap();
+        let mut second = source();
+        second["source"]["id"] = json!("turn-2");
+        second["source"]["authority"]["session_id"] = json!("another-session");
+        apply(&store, "second", 1, second).unwrap();
+        let mut snapshot = store.read().unwrap().unwrap();
+        assert_eq!(snapshot.pending.len(), 2);
+
+        // A turn ID is unique only within its session.
+        let source = snapshot.sources.get_mut("turn-2").unwrap();
+        source.authority.session_id = "human-session".into();
+        // Keep both captures internally consistent so only turn uniqueness fails.
+        let receipt = &mut snapshot.receipts[1];
+        let request = Request {
+            operation_id: receipt.operation_id.clone(),
+            expected_revision: 1,
+            reason: receipt.reason.clone(),
+            action: Action::Capture {
+                source: source.clone(),
+            },
+        };
+        receipt.request_digest = request.digest(&receipt.actor).unwrap();
+        assert!(snapshot.intake_matches_receipts());
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        std::fs::write(&store.path, &bytes).unwrap();
+        let restarted = self::store(&dir);
+        let action = json!({"kind":"decompose","source_id":"turn-2","root":draft("duplicate"),"children":[]});
+        assert!(matches!(
+            apply(&restarted, "decompose", 2, action),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert!(matches!(restarted.read(), Err(TaskError::Unreadable(_))));
+        assert_eq!(std::fs::read(&store.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn pending_must_match_capture_and_classification_even_after_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        apply(&db, "capture", 0, source()).unwrap();
+        let mut missing = db.read().unwrap().unwrap();
+        missing.pending.clear();
+        let mut lost = missing.clone();
+        lost.sources.clear();
+
+        apply(
+            &db,
+            "question",
+            1,
+            json!({"kind":"classify_non_task","source_id":"turn-1"}),
+        )
+        .unwrap();
+        apply(&db, "recapture", 2, source()).unwrap();
+        let mut revived = db.read().unwrap().unwrap();
+        assert!(revived.pending.is_empty());
+        revived.pending.insert("turn-1".into());
+
+        for broken in [missing, lost, revived] {
+            let bytes = serde_json::to_vec(&broken).unwrap();
+            std::fs::write(&db.path, &bytes).unwrap();
+            assert!(matches!(db.read(), Err(TaskError::Unreadable(_))));
+            assert!(matches!(
+                apply(&db, "capture", 0, source()),
+                Err(TaskError::Unreadable(_))
+            ));
+            assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn unknown_receipt_kind_cannot_silently_skip_validation() {
+        // Every writer tag must reach the exhaustive match in the reader.
+        use ReceiptKind::*;
+        for kind in [
+            ImportHistory,
+            HistoryAlreadyImported,
+            HistorySkippedCompleted,
+            Capture,
+            ClassifyNonTask,
+            Decompose,
+            AddChild,
+            Update,
+            Progress,
+            Complete,
+            Reopen,
+            Reassess,
+            Cancel,
+        ] {
+            assert_eq!(ReceiptKind::parse(kind.name()), Some(kind));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        let mut snapshot = db.read().unwrap().unwrap();
+        snapshot.receipts[1].action = "future_operation".into();
+        // Keep the intake accounting consistent so only the unknown kind fails.
+        snapshot.pending.insert("turn-1".into());
+        assert!(!snapshot.intake_matches_receipts());
+    }
+
+    fn assert_single_task_delta_required(action: Value) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        let before = db.read().unwrap().unwrap();
+        let original = apply(&db, "change", 2, action.clone()).unwrap();
+        assert_eq!(original.tasks.len(), 1);
+        assert_eq!(
+            apply(&store(&dir), "change", 2, action.clone()).unwrap(),
+            original
+        );
+        let mut lost = db.read().unwrap().unwrap();
+        lost.receipts[2].tasks.clear();
+        lost.tasks = before.tasks;
+
+        // Repeating the same result with a new operation ID legitimately changes nothing.
+        let repeated = apply(&db, "same", 3, action.clone()).unwrap();
+        assert!(repeated.tasks.is_empty());
+        assert_eq!(
+            apply(&store(&dir), "same", 3, action.clone()).unwrap(),
+            repeated
+        );
+
+        let bytes = serde_json::to_vec(&lost).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+        let restarted = store(&dir);
+        let read = restarted.read();
+        let retry = apply(&restarted, "change", 2, action);
+        assert!(
+            matches!(read, Err(TaskError::Unreadable(_))),
+            "read={read:?}, retry={retry:?}"
+        );
+        assert!(matches!(retry, Err(TaskError::Unreadable(_))));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn complete_requires_its_recorded_change() {
+        assert_single_task_delta_required(complete("child", 1, 1));
+    }
+
+    #[test]
+    fn non_waiting_progress_can_discard_a_reason_and_repeat() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        let action = json!({"kind":"progress","task_id":"child",
+            "status":"in_progress","wait_reason":"no longer waiting","next_action":"Verify outcome"});
+        for (id, revision) in [("start", 2), ("repeat", 3)] {
+            let receipt = apply(&db, id, revision, action.clone()).unwrap();
+            assert_eq!(
+                apply(&store(&dir), id, revision, action.clone()).unwrap(),
+                receipt
+            );
+            assert_eq!(db.read().unwrap().unwrap().tasks["child"].wait_reason, None);
+        }
+        let mut legacy = serde_json::to_value(db.read().unwrap().unwrap()).unwrap();
+        for receipt in legacy["receipts"].as_array_mut().unwrap() {
+            receipt
+                .as_object_mut()
+                .unwrap()
+                .remove("normalized_progress_digest");
+        }
+        std::fs::write(&db.path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(apply(&store(&dir), "repeat", 3, action)
+            .unwrap()
+            .tasks
+            .is_empty());
+    }
+
+    #[test]
+    fn progress_requires_its_recorded_change() {
+        assert_single_task_delta_required(json!({"kind":"progress","task_id":"child",
+            "status":"in_progress","wait_reason":null,"next_action":"Verify outcome"}));
+    }
+
+    #[test]
+    fn reassess_requires_its_recorded_change() {
+        assert_single_task_delta_required(json!({"kind":"reassess","task_id":"child",
+            "condition_revision":1,"review_generation":1,"next_action":"Verify outcome"}));
+    }
+
+    #[test]
+    fn title_only_and_unchanged_updates_need_no_ancestor_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        let mut task = draft("child");
+        task["title"] = json!("New title");
+        let action = json!({"kind":"update","task":task});
+        for (id, revision, count) in [("rename", 2, 1), ("unchanged", 3, 0)] {
+            let receipt = apply(&db, id, revision, action.clone()).unwrap();
+            assert_eq!(receipt.tasks.len(), count);
+            assert_eq!(
+                apply(&store(&dir), id, revision, action.clone()).unwrap(),
+                receipt
+            );
+        }
+    }
+
+    #[test]
+    fn reopen_requires_all_invalidated_ancestors_after_restart() {
+        assert_missing_ancestor_rejected(json!({"kind":"reopen","task_id":"child"}));
+    }
+
+    #[test]
+    fn cancel_requires_all_invalidated_ancestors_after_restart() {
+        assert_missing_ancestor_rejected(json!({"kind":"cancel","task_id":"child"}));
+    }
+
+    #[test]
+    fn update_requires_all_invalidated_ancestors_after_restart() {
+        let mut task = draft("child");
+        task["purpose"] = json!("Changed outcome");
+        assert_missing_ancestor_rejected(json!({"kind":"update","task":task}));
+    }
+
+    #[test]
+    fn added_child_requires_all_invalidated_ancestors_after_restart() {
+        for parent in ["parent", "child"] {
+            assert_missing_ancestor_rejected(
+                json!({"kind":"add_child","parent_id":parent,"child":draft("late")}),
+            );
+        }
+    }
+
+    fn assert_missing_ancestor_rejected(action: Value) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        apply(&db, "finish-child", 2, complete("child", 1, 1)).unwrap();
+        apply(&db, "finish-parent", 3, complete("parent", 1, 1)).unwrap();
+        let before = db.read().unwrap().unwrap();
+
+        apply(&db, "change", 4, action.clone()).unwrap();
+
+        // Lose only the root invalidation, preserving any intermediate parent.
+        let mut snapshot = db.read().unwrap().unwrap();
+        snapshot
+            .tasks
+            .insert("parent".into(), before.tasks["parent"].clone());
+        snapshot.receipts[4]
+            .tasks
+            .retain(|task| task.draft.id != "parent");
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+        let restarted = store(&dir);
+        let read = restarted.read();
+        let retry = apply(&restarted, "change", 4, action);
+        assert!(
+            matches!(read, Err(TaskError::Unreadable(_))),
+            "read={read:?}, retry={retry:?}"
+        );
+        assert!(matches!(retry, Err(TaskError::Unreadable(_))));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn missing_added_child_cannot_acknowledge_a_retry_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        let action = json!({"kind":"add_child","parent_id":"child","child":draft("grandchild")});
+        let original = apply(&db, "add", 2, action.clone()).unwrap();
+        assert_eq!(
+            apply(&store(&dir), "add", 2, action.clone()).unwrap(),
+            original
+        );
+        let mut snapshot = db.read().unwrap().unwrap();
+        snapshot.tasks.remove("grandchild");
+        snapshot.receipts[2]
+            .tasks
+            .retain(|task| task.draft.id != "grandchild");
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+        assert!(matches!(
+            apply(&store(&dir), "add", 2, action),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert!(matches!(db.read(), Err(TaskError::Unreadable(_))));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn missing_child_cannot_acknowledge_a_retry_after_restart() {
+        for children in [vec![draft("z")], vec![draft("z"), draft("b"), draft("a")]] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = store(&dir);
+            let action = json!({"kind":"decompose","source_id":"turn-1","root":draft("parent"),"children":children});
+            apply(&db, "capture", 0, source()).unwrap();
+            let original = apply(&db, "split", 1, action.clone()).unwrap();
+            assert_eq!(
+                apply(&store(&dir), "split", 1, action.clone()).unwrap(),
+                original
+            );
+
+            let mut snapshot = db.read().unwrap().unwrap();
+            snapshot.tasks.remove("z");
+            snapshot.receipts[1]
+                .tasks
+                .retain(|task| task.draft.id != "z");
+            let bytes = serde_json::to_vec(&snapshot).unwrap();
+            std::fs::write(&db.path, &bytes).unwrap();
+
+            assert!(matches!(store(&dir).read(), Err(TaskError::Unreadable(_))));
+            assert!(matches!(
+                apply(&store(&dir), "split", 1, action.clone()),
+                Err(TaskError::Unreadable(_))
+            ));
+            assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+
+            // Older receipts sorted tasks by ID and did not record the child count.
+            let mut legacy = serde_json::to_value(&snapshot).unwrap();
+            legacy["receipts"][1]
+                .as_object_mut()
+                .unwrap()
+                .remove("child_count");
+            let bytes = serde_json::to_vec(&legacy).unwrap();
+            std::fs::write(&db.path, &bytes).unwrap();
+            assert!(matches!(
+                apply(&store(&dir), "split", 1, action),
+                Err(TaskError::Unreadable(_))
+            ));
+            assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn lost_decomposition_cannot_acknowledge_a_retry_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        let action =
+            json!({"kind":"decompose","source_id":"turn-1","root":draft("parent"),"children":[]});
+        apply(&db, "capture", 0, source()).unwrap();
+        apply(&db, "split", 1, action.clone()).unwrap();
+        let mut snapshot = db.read().unwrap().unwrap();
+        snapshot.tasks.clear();
+        snapshot.receipts.last_mut().unwrap().tasks.clear();
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        assert!(matches!(
+            apply(&store(&dir), "split", 1, action),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert!(matches!(db.read(), Err(TaskError::Unreadable(_))));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn missing_recorded_child_cannot_allow_parent_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        seed(&store);
+        let mut snapshot = store.read().unwrap().unwrap();
+        snapshot.tasks.remove("child").unwrap();
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        std::fs::write(&store.path, &bytes).unwrap();
+
+        let result = apply(&store, "complete-parent", 2, complete("parent", 1, 1));
+        assert!(
+            matches!(result, Err(TaskError::Unreadable(_))),
+            "{result:?}"
+        );
+        assert_eq!(std::fs::read(&store.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn changed_original_cannot_be_used_to_complete_a_task_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        let mut saved = db.read().unwrap().unwrap();
+        saved.sources.get_mut("turn-1").unwrap().original.push('!');
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        let restored = store(&dir);
+        assert!(matches!(restored.read(), Err(TaskError::Unreadable(_))));
+        assert!(matches!(
+            apply(&restored, "finish", 2, complete("child", 1, 1)),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn stale_completion_cannot_hide_a_recorded_reopen_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        apply(&db, "finish", 2, complete("child", 1, 1)).unwrap();
+        let completed = db.read().unwrap().unwrap().tasks["child"].clone();
+        db.apply(
+            &actor(ActorKind::User),
+            &Request {
+                operation_id: "reopen".into(),
+                expected_revision: 3,
+                reason: "Missing evidence".into(),
+                action: Action::Reopen {
+                    task_id: "child".into(),
+                },
+            },
+        )
+        .unwrap();
+        let mut saved = db.read().unwrap().unwrap();
+        saved.tasks.insert("child".into(), completed);
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        let restored = store(&dir);
+        assert!(matches!(restored.read(), Err(TaskError::Unreadable(_))));
+        assert!(matches!(
+            apply(&restored, "retry", 4, complete("child", 1, 1)),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+    }
+
+    #[test]
     fn parent_needs_all_children_and_its_own_current_evidence() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
@@ -854,7 +2075,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
         seed(&store);
-        apply(&store, "complete-child", 2, complete("child", 1, 1)).unwrap();
+        let original = apply(&store, "complete-child", 2, complete("child", 1, 1)).unwrap();
         let reopen = Request {
             operation_id: "user-uncheck".into(),
             expected_revision: 3,
@@ -880,7 +2101,26 @@ mod tests {
             Err(TaskError::Unauthorized)
         ));
         apply(&store, "reassess", 4, json!({"kind":"reassess","task_id":"child","condition_revision":1,"review_generation":2,"next_action":"Verify the original outcome again"})).unwrap();
-        apply(&store, "fresh-review", 5, complete("child", 1, 2)).unwrap();
+        let pending = store.read().unwrap().unwrap();
+        assert_eq!(
+            pending.tasks["child"].next_action.as_deref(),
+            Some("Verify the original outcome again")
+        );
+        assert_eq!(pending.receipts[2], original);
+        assert_eq!(pending.receipts[3], receipt);
+        assert_eq!(
+            apply(&store, "complete-child", 2, complete("child", 1, 1)).unwrap(),
+            original
+        );
+        let mut review = complete("child", 1, 2);
+        review["evidence"] = json!(["verified:original-outcome", " verified:original-outcome "]);
+        assert!(matches!(
+            apply(&store, "fresh-review", 5, review.clone()),
+            Err(TaskError::StaleReview)
+        ));
+        assert_eq!(store.read().unwrap().unwrap(), pending);
+        review["evidence"][1] = json!("verified:after-reassessment");
+        apply(&store, "fresh-review", 5, review).unwrap();
         let state = store.read().unwrap().unwrap();
         assert_eq!(state.receipts[2].actor.kind, ActorKind::Pm);
         assert_eq!(state.receipts[3], receipt);
@@ -971,6 +2211,23 @@ mod tests {
             })
         ));
         assert_eq!(store.read().unwrap().unwrap().revision, 3);
+    }
+
+    #[test]
+    fn ambiguous_operation_id_cannot_acknowledge_a_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        seed(&store);
+        let mut snapshot = store.read().unwrap().unwrap();
+        snapshot.receipts[1].operation_id = "capture".into();
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        std::fs::write(&store.path, &bytes).unwrap();
+
+        assert!(matches!(
+            apply(&store, "capture", 0, source()),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert_eq!(std::fs::read(&store.path).unwrap(), bytes);
     }
 
     #[test]
@@ -1079,6 +2336,72 @@ mod tests {
             foreign_store.read(),
             Err(TaskError::ForeignProject)
         ));
+    }
+
+    #[test]
+    fn imported_original_must_match_the_first_receipt_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        let import = json!({
+            "kind":"import_history",
+            "source":{"id":"legacy","project_key":"project-a","original":"original request",
+                "status":"unknown","completion_evidence":[]},
+            "root":draft("first")
+        });
+        apply(&db, "import", 0, import.clone()).unwrap();
+        let mut saved = db.read().unwrap().unwrap();
+        saved.unverified_history.get_mut("legacy").unwrap().original = Some("replacement".into());
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        let restarted = store(&dir);
+        assert!(matches!(restarted.read(), Err(TaskError::Unreadable(_))));
+        assert!(matches!(
+            apply(&restarted, "import", 0, import),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn history_retry_refuses_missing_or_duplicate_import_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        let import = json!({
+            "kind":"import_history",
+            "source":{"id":"legacy","project_key":"project-a","original":null,
+                "status":"unknown","completion_evidence":[]},
+            "root":draft("first")
+        });
+        apply(&db, "import", 0, import.clone()).unwrap();
+        let saved = db.read().unwrap().unwrap();
+        apply(
+            &db,
+            "child",
+            1,
+            json!({
+                "kind":"add_child","parent_id":"first","child":draft("child")
+            }),
+        )
+        .unwrap();
+        assert_eq!(db.read().unwrap().unwrap().tasks.len(), 2);
+        for duplicate in [false, true] {
+            let mut broken = saved.clone();
+            if duplicate {
+                let mut second = broken.tasks["first"].clone();
+                second.draft.id = "second".into();
+                broken.tasks.insert("second".into(), second);
+            } else {
+                broken.tasks.clear();
+            }
+            let bytes = serde_json::to_vec(&broken).unwrap();
+            std::fs::write(&db.path, &bytes).unwrap();
+            assert!(matches!(
+                apply(&db, "retry", 1, import.clone()),
+                Err(TaskError::Unreadable(_))
+            ));
+            assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+        }
     }
 
     #[test]

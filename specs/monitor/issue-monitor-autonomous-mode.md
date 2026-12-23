@@ -2,7 +2,7 @@
 id: issue-monitor-autonomous-mode
 title: Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 area: monitor
-version: 8
+version: 10
 revision: 1
 status: current
 depends_on: []
@@ -235,7 +235,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-041: — Stale-result rejection: scan 開始後に control frame が canonical monitor state を変更した場合、その scan result は canonical state を上書きしてはならない。古い result を破棄して最新 state から再 scan し、Heartbeat、ReviewVerdict、enabled、max-active、launch/failed/window-close の各更新を保持する。
 - FR-042: — Staleness visibility: enabled な monitor の最終 scan 時刻が poll interval の 3 倍以上更新されていない場合、status payload は既存の error surface を通じて stalled scan と最終 scan 時刻を operator に表示しなければならない。明示的な既存 error は優先し、時刻が欠落・不正・未来の場合は後方互換のため誤警報を出さない。
 - FR-043: — Side-effect-free scan proposal: background scan は GitHub comment create/patch、claim 確定、auto-merge arm/disarm を直接実行してはならない。scan は observation に基づく local state proposal と typed effect intent だけを返し、driver の受理前に外部 mutation が発生しないことを保証する。
-- FR-044: — Durable effect authority: effect intent は stable effect id、authority epoch、対象 Issue/PR/SHA、effect kind、`Prepared` / `Attempting` state と attempt number を持つ。driver は scan revision と current authority を検証した後、対応する canonical state と `Prepared` intent を同一 prefs transaction で永続化し、別 transaction で current `(effect id, epoch, attempt)` の `Prepared → Attempting` を commit できた場合だけ remote call を開始する。旧 prefs JSON は空 journal と epoch 0 へ後方互換 deserialize する。
+- FR-044: — Durable effect authority: effect intent は stable effect id、authority epoch、対象 Issue/PR/SHA、effect kind、`Prepared` / `Attempting` state と attempt number を持つ。driver は scan revision と current authority を検証した後、対応する canonical state と `Prepared` intent を同一 prefs transaction で永続化し、別 transaction で current `(effect id, epoch, attempt)` の `Prepared → Attempting` を commit できた場合だけ remote call を開始する。旧 prefs JSON は空 journal と epoch 0 へ後方互換 deserialize する。 正本確定後の複製公開失敗や再起動で担当権の取得要求だけが復元され、対象 Issue の inbox 行がない場合、未送信の Prepared は送信せず保持する。走査で行が戻ったら同じ要求を通常の起動条件で再評価する。送信済みの可能性がある Attempting の再照合と、取得後に起動できない場合の解放は妨げない。
 - FR-045: — Revocation and compensation: 全 Issue Monitor control と effect authority に関わる直接 prefs mutation は checked increment で canonical authority epoch を進める。未開始の stale `Prepared` effect は実行しない。claim が `Attempting` または成否不明の時に monitor が disabled になった場合は新 epoch の durable release-claim intent を残し、auto-merge arm が `Attempting` または成否不明の時に autonomous mode が OFF になった場合は新 epoch の durable disarm intent を残す。単一 executor は古い mutation attempt の終了/cleanup を確認してから compensation を実行し、再度 ON になっても未完了 compensation を取り消さない。古い effect result は新しい control stateまたは補償 intent を消去してはならない。〔原典「FR-045 clarification — scan invalidation と effect revocation の分離」節を引用〕FR-045 の「全 Issue Monitor control」は、全 control が scan revision を進めて stale scan result を拒否することを意味する。remote effect authority epoch を進め、Prepared effect の取消や Attempting effect の compensation を作るのは、Enabled、AutonomousMode、launch profile、effect target/SHA など effect の authorizing predicate を変更する control/prefs mutation に限定する。Heartbeat、ReviewVerdict、Launched/Failed ACK、max-active、priority reorder、window lifecycle は current scan を invalidate するが、単独では有効な claim/arm grant を revoke または compensate してはならない。
 - FR-046: — Bounded effect execution and recovery: effect executor は同時に 1 件だけを共有 absolute deadline 下で実行する。claim は永続化済み claim id を再利用して既存 winner reconciliation を行い、auto-merge arm は reviewed SHA と current HEAD の一致を再確認し、release/disarm は安全側へ反復可能とする。mutation outcome は未送信、成功確認、remote outcome unknown、authority mismatch を区別する。timeout、応答喪失、daemon restart 後は journal から再 reconcile し、成功確認済み effect だけを canonical state へ反映して journal から除去する。
 - FR-047: — Bounded control-plane persistence and shutdown: control/persist の file-lock 待機も有限 deadline を持ち、scan/effect watchdog の期限超過は control/tick/status publish を停止させてはならない。canonical control state は commit receipt 後に publish し、commit failure 時は volatile execution authority を即時 revokeして error を表示するが、未永続 control を成功扱いにしない。開始済み blocking task は abort 可能と仮定せず、shutdown は authority を revoke し、外部 process cleanup と durable compensation/retry state の確定を bounded に待ってから worker を終了する。
@@ -346,7 +346,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-095: 状態「エラー」になった課題の判定と立て直しは、基本は自動で行う。何度もエラーを繰り返す場合は、自動の立て直しを続けず、PM の扱いに委ねる（PM が原因を見て、進め方を決める）（#7007 項目163）（2026-12-10 のオーナー裁定との関係：やり直しの上限は残し、上限で対応待ちとする。やり直すか担当を替えるかは PM が決める（裁定の要点 (5)）。この行の、PM の判断を待たない自動のやり直しがどこまで残るかは未決（specs/core/scheduler.md の未決事項 6）。置き換えとは明記していない）
 - FR-096: ラベルは「隠れたスイッチ」にしてはならない。挙動に影響するラベルの効果は、課題の行や詳細で属性として見える形にし、設定側（取り込み条件）からも各ラベルの定義に辿れる形にする。挙動に影響するラベルは、資格ラベル、除外ラベル、gwt-feedback（担当の振り分け）、gwt-spec（種別の印）とする（#7007 項目142）
   - **廃止済み（上記の現行要件に置換）** ラベルは「隠れたスイッチ」にしてはならない。挙動に影響するラベルの効果は、課題の行や詳細で属性として見える形にし、設定側（取り込み条件）からも各ラベルの定義に辿れる形にする。挙動に影響するラベルは、資格ラベル、除外ラベル、gwt-feedback（担当の振り分け）、gwt-spec（種別の印）、auto-merge（課題ではなく PR に効く印）とする（#7007 項目142）
-- FR-097: 「止める」系の操作は、同じ結果に複数の名前を持たせず、結果が読める名前に寄せる。操作は次の3つに分ける。(1) 自律駆動を止める：プロジェクト一覧の開始・停止。対象は自律駆動全体とし、再起動後の継続と監視はこの停止に従う内訳であり、独立した止める操作は持たない。(2) エージェントを一時停止する：対象はエージェント1人への新規割り当てだけとする。(3) プロジェクトを閉じる：対象はプロジェクト自体とし、止める操作とは別の、開く・閉じるの操作とする（#7007 項目140 単位 (h)）
+- FR-097: 「止める」系の操作は、同じ結果に複数の名前を持たせず、結果が読める名前に寄せる。現行の操作は (1) と (3) の2つとする。(1) 自律駆動を止める：プロジェクト一覧の開始・停止。対象は自律駆動全体とし、再起動後の継続と監視はこの停止に従う内訳であり、独立した止める操作は持たない。(2) エージェント1人への新規割り当てを一時停止する操作は廃止済み（#7775 / PR #7818）。作業の停止は (1) のドレイン停止で扱う。(3) プロジェクトを閉じる：対象はプロジェクト自体とし、止める操作とは別の、開く・閉じるの操作とする（#7007 項目140 単位 (h)）
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B11）
 
@@ -422,6 +422,9 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-162: FR-5616-01 の補足。追跡済みの起動予約がなくても、対応する Session の生存が確認できる間は、マージの完了判定で有効な待機宣言を解除しない。待機を status に投影し続け、Stop は従来どおり待機主体と期限を検証する。Session 終了後は既存の完了処理が待機を解除する。（元は ID なし、転記時に付番。原典「Issue #7343 — マージ後も生存中の Session の待機」）
 - FR-163: US-3620-A の補足。CPU 制約は P コア数から GUI CPU を差し引いて求める。GUI CPU の観測値が上がった場合は、1 回の測定更新でその差の一部（6 分の 1）だけを反映し、持続した負荷は約 2 分で収束させる。観測値が下がった場合は直ちに反映する。GUI プロセスの同一性が変わった場合や前回の測定が失効している場合は、平滑化せずに新しい測定値を使う。これにより一度の負荷スパイクで新規起動枠が 0 まで落ちて分単位で戻る揺れを防ぐ。観測不能を小さい容量として扱わない既存の扱い（直前に受理した上限の維持）は変えない。受け入れは実装 owner #7922 に記録する。（元は ID なし、転記時に付番。原典「Issue #7922 — GUI CPU の一時的な急上昇で容量が揺れない」）
 - FR-164: An unattended saved Session marked as an independent review must enter the existing locked physical-spawn machine fence during automatic restore. A fresh observed Auto limit holds the restore when the live process count is full or cannot be established. The hold starts no child and keeps the exact saved review Session, conversation and existing stopped window eligible for a later automatic restore without changing the implementation binding. After capacity becomes available, a new restore request for the same source may proceed. Manual restart, answered handoff, pre-claim scheduling and release/main/other-host criteria are outside this slice.（元は ID なし、転記時に付番。原典「T-188c — Automatic independent review restore admission」）
+- FR-165: #8640 による FR-015・FR-020・FR-024・FR-161 の補足。独立レビューは受け入れ条件の外でも失敗経路を探し、根拠を伴う指摘を文字列の配列 findings に返す。指摘なしは空配列とし、旧 v1 の欄省略も空配列として読む。指摘が残る判定は overall や外部検証の扱いによらず通さない。条件ごとの失敗と指摘一覧を対象 SHA に束縛して保存・表示する。
+- FR-166: #8640 の指摘だけが残り必須チェックが成功した場合、監視側は本人性と生存を確認した実装席に指摘を未信頼の資料として返す。修正後の新しい HEAD を別セッションで再レビューする。通常の条件不合格・CI 失敗・実装席不在では自動で実装を再起動しない。モデル数・ベンダー数は追加条件としない。Deliver の自動修正は同じ PR の間、再起動・HEAD 更新をまたいで deliver_fix_loop_cap 回まで（既定 5、0 なら自動修正なし）。さらに修正が必要なら PM 判断待ちとし、再レビューの起動失敗とは別に数える。
+- FR-167: #7697 による FR-012 の補足。独立レビューの起動時に渡す基準は、起動時に保存した受け入れ基準 snapshot の ID と文面とし、判定に使う基準と一致させる。外部検証の条件は必須の基準に含めない。レビューを起動する scan が対象 Issue の行を持たない場合は、その Issue を 1 件だけ読み直して種別と本文を得る。読み直せない間はレビューを起動せず、次の scan で再試行する。snapshot が無い記録では、読めた本文の基準を snapshot として保存してから渡す。SPEC の PR の範囲は slice-pr-review-scope に従う。
 
 ### 2026-12-10 のオーナー裁定（自律モードの既定値）
 
@@ -549,7 +552,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - AC-100: 同時実行数は自動算出（材料は端末の負荷のみ）または固定設定で決まり、待ち行列には上限がなく資格のある課題が全部入る。「補充の上限」の設定が存在しない。（検証方法：プロジェクト設定の自律駆動の節と待ち行列の確認）（#7007 項目146）
 - AC-101: Hold の仕組みが存在せず、資格ラベルの無い課題は待ち行列に入らない。除外ラベルを付けた課題は、資格ラベルが付いていても取り込まれない。（検証方法：取り込み条件の確認）（#7007 項目148・160）
 - AC-102: エラーになった課題は自動で立て直され、何度も繰り返す場合は自動の立て直しが止まり、PM の扱いに委ねられる。（検証方法：エラーを繰り返す課題の取り扱い確認）（#7007 項目163）
-- AC-103: 「止める」系の操作が、自律駆動を止める／エージェントを一時停止する／プロジェクトを閉じるの3つに分かれ、それぞれ対象が名前と結果から読み取れる。再起動後の継続を止める独立した操作が存在しない。（検証方法：プロジェクト一覧・プロジェクト設定の操作確認）（#7007 項目140 単位 (h)）
+- AC-103: 「止める」系の操作が、自律駆動を止める／プロジェクトを閉じるの2つに分かれ、それぞれ対象が名前と結果から読み取れる。個別のエージェントへの新規割り当てを停止する操作も、再起動後の継続を止める独立した操作も存在しない。（検証方法：プロジェクト一覧・プロジェクト設定の操作確認）（#7007 項目140 単位 (h)）
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B11）
 
@@ -649,6 +652,8 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - AC-170: **受け入れシナリオ**: 設計成果を記録した実行に対応する PR がなく、過去の PR の head が検証済み HEAD と一致しない状態で、`execution.complete` が現在の実行を完了する。製品ソースの差分、証明不足、または明示 PR がある場合は通常の PR 判定を行う。（元は ID なし、転記時に付番。原典「Issue #7362 — 設計のみの実行完了」）
 - AC-171: Acceptance — 通常の実装・Fix の確定済みキュー配信では、機械の Auto 上限が観測済みの場合、子プロセス起動の直前に既存の共有ロックの下で現在の生存数を照合する。別プロジェクトの稼働と同じ Issue の別レビューをそれぞれ数える。上限では起動処理に入らず、exact claim を既存経路で解放し、試行を増やさず再キューする。別の子が終了したら空き枠を再利用する。同じペインで続く Fix は追加のプロセスを作らない。（元は ID なし、転記時に付番。原典「T-188a — 実装・Fix の起動境界で確定済み Auto 上限を再確認」）
 - AC-172: Acceptance — A fresh autonomous independent review uses the final Auto machine admission fence and exact live-process count. If another live process occupies the last slot, close the exact unspawned candidate and keep the original Issue, PR, reviewed SHA, and evidence authorization queued without a failed attempt or a change to the implementation binding. A later attempt may start when the measured capacity allows it. Apply the existing refusal for a stale dispatch. Review restore, answered handoff and pre-claim scheduling are separate FR-029 slices.（元は ID なし、転記時に付番。原典「T-188b — Fresh independent review admission」）
+- AC-173: #8640。条件をすべて満たしても指摘があれば通過しない。上限 1 の場合、最初の指摘を実装席に一度返し、再起動後に修正 SHA で指摘が再発しても二度目の修正を出さず PM 判断を求める。修正 SHA で指摘が解消したときは通常のゲート判定に戻る。
+- AC-174: #7697。受け入れ基準を持つ一般 Issue の行が scan に無い場合も、レビュー窓は本文の基準の ID と文面を受け取り、基準「(none)」では起動しない。Issue を読み直せない scan ではレビューを起動せず、記録の段階を変えない。
 
 ## 非機能要件
 
@@ -688,3 +693,5 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - v6 r1（2026-12-10、#8149）：意味変更。2026-12-10 のオーナー裁定の要点 (1)(2)(3)(4)(5) と向きが逆の行 13 行に「置き換え」と後継を明記した（行の全体ではなく、当該の部分が対象）。文面は変えていない。対象：自律モードの既定を OFF とする FR-001・AC-001・AC-023・AC-029（裁定の要点 (3)。FR-001 の 2026-07-31 改訂と同じ向き）／取り込みと自動補充を Monitor が行う FR-082・FR-087・FR-088・FR-089・FR-092・FR-093／失敗の 3 分類 FR-020／完了を Monitor が確定させる FR-028・FR-070。FR-022・FR-026・FR-095（自動の再試行・回収・立て直し）は、PM の判断なしにやり直してよい範囲が未決（specs/core/scheduler.md の未決事項 6）のため、裁定との関係だけを書き、置き換えとは明記していない。全文を読んで付けなかった行：FR-003・FR-006・FR-014（autonomous-eligible の条件と再評価で、自動マージのゲートの資格を定める行であり、割当や投入を決める行ではない）、FR-024（Deliver Fix ループの上限で、やり直しの上限を残す裁定と同じ向き）、FR-094（資格ラベルと除外ラベルの区別。ラベルの役目は specs/core/scheduler.md の未決事項 3）。FR-080〜FR-097 に対応する受け入れ基準（AC-094〜AC-103）には付けていない。
 - v7 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定「自律モードの既定は ON」を FR-Z395-1 として追加した。転記元の既定 OFF（opt-in）と読める記述との差分を、この行に注記した。 既存の文面は変えていない。（develop に先に着地した v6 r1 と番号が重なったので、v7 r1 へ送った。v6 r1 が FR-001・AC-001・AC-023・AC-029 に付けた「置き換え」の後継の要件が、この FR-Z395-1 である）
 - v8 r1（2026-12-15、#8630）裁定65・68・70 により、記録のない Issue PR には対象外の成功を送らず、FR-003 の無人着手許可をホストの起動キューへ移し、FR-018 のマージ制御を各リポジトリの CI に委ねた。
+- v9 r1（2026-12-19、#4777） #7775 / PR #7818 に合わせて FR-097 (2) と AC-103 の個別停止を廃止し、プロジェクト単位のドレイン停止に統一した（agent-windows-tabs-split AC-105）。
+- v10 r1（2026-12-23、#7697）意味変更。独立レビューの起動時に渡す基準の出所と、scan に Issue の行が無い場合の扱いを FR-167・AC-174 に追加した。

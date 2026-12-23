@@ -54,9 +54,15 @@ test("Hook Center audits and regenerates the selected project's managed configur
       for (const path of audit.report.codex_hook_audit.expected_hook_paths)
         await expect(panel).toContainText(path);
     }
-    await panel.getByRole("button", { name: "Refresh audit", exact: true }).click();
+    const script = panel.locator('[data-role="user-hook-script"]');
+    await script.fill(".gwt/hooks/draft.sh");
+    const refresh = panel.getByRole("button", { name: "Refresh audit", exact: true });
+    const originalRefresh = await refresh.elementHandle();
+    await refresh.click();
     await expect.poll(async () => (await latest())?.request_id).toBeGreaterThan(audit.request_id);
     await expect(panel).toHaveAttribute("data-hook-audit-status", "loaded");
+    await expect(script).toHaveValue(".gwt/hooks/draft.sh");
+    expect(await originalRefresh.evaluate(button => button.isConnected)).toBe(true);
     for (const [path, original] of originals) {
       expect(await readFile(path)).toEqual(original.bytes);
       expect((await stat(path)).mtimeMs).toBe(original.mtime);
@@ -86,7 +92,10 @@ test("Hook Center audits and regenerates the selected project's managed configur
     expect(managedStop, "only a recognized managed Stop command may receive drift").toBeDefined();
     const commandLiteral = JSON.stringify(managedStop.command);
     expect(originalText).toContain(commandLiteral);
-    const drift = originalText.replace(commandLiteral, JSON.stringify(`${managedStop.command} `));
+    // A trailing space makes the dispatcher an unrecognized user command.
+    // Use the pre-guard dispatcher that regeneration explicitly migrates.
+    const legacyStop = 'gwt_bin="${GWT_BIN_PATH:-gwtd}"; "$gwt_bin" hook event Stop';
+    const drift = originalText.replace(commandLiteral, JSON.stringify(legacyStop));
     expect(drift).not.toBe(originalText);
     expect(JSON.parse(drift).hooks.Stop).toBeDefined();
     try {

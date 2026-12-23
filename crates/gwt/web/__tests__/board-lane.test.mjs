@@ -15,6 +15,8 @@ import { groupBoardLanes, GENERAL_LANE_KEY } from "../board-surface.js";
 // board-logs-surface.js; source-pattern asserts scan both files so the
 // dispatcher case arms (app.js) and the moved renderers stay covered.
 const appSource = [
+  readFileSync(new URL("../../web-react/src/surfaces/BoardComposer.jsx", import.meta.url), "utf8"),
+  readFileSync(new URL("../../web-react/src/surfaces/BoardTimeline.jsx", import.meta.url), "utf8"),
   readFileSync(
     resolve(dirname(fileURLToPath(import.meta.url)), "../app.js"),
     "utf8",
@@ -136,18 +138,19 @@ test("legacy entries (parent_id, no audience) still group into General (SPEC-295
     ["root", "reply"],
   );
   // The card builder preserves the reply quote affordance for parent_id.
-  assert.match(appSource, /if \(entry\.parent_id\) \{[\s\S]{0,200}?board-reply-quote/);
+  assert.match(appSource, /entry\.parent_id &&[\s\S]{0,200}?board-reply-quote/);
 });
 
 test("renderBoard groups entries into lanes via groupBoardLanes (SPEC-2959)", () => {
   assert.match(appSource, /groupBoardLanes\(visibleEntries,\s*\{/);
+  assert.match(appSource, /mountIsland\("board-timeline", timeline,/);
   assert.match(appSource, /"board-lane-header"/);
   assert.match(appSource, /"board-lane-unread"/);
 });
 
 test("composer To: selector offers General and resolves a default target (SPEC-2959)", () => {
   assert.match(appSource, /"board-composer-to-select/);
-  assert.match(appSource, /generalOption\.value\s*=\s*GENERAL_LANE_KEY/);
+  assert.match(appSource, /<option value=\{generalKey\}>General \(broadcast\)/);
   assert.match(appSource, /function boardComposerTarget\(state\)/);
 });
 

@@ -293,16 +293,13 @@ impl Listener for TlsListener {
 
 #[cfg(test)]
 mod tests {
+    use super::super::config::ring_provider;
     use super::*;
     use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, ServerName};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     const BOUND: Duration = Duration::from_secs(10);
     const NEVER: Duration = Duration::from_secs(600);
-
-    fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-        Arc::new(rustls::crypto::ring::default_provider())
-    }
 
     struct Fixture {
         addr: SocketAddr,
@@ -331,7 +328,7 @@ mod tests {
         let certificate = CertificateDer::from(issued.cert.der().to_vec());
         let key =
             PrivateKeyDer::from_pem_slice(issued.signing_key.serialize_pem().as_bytes()).unwrap();
-        let tls = rustls::ServerConfig::builder_with_provider(provider())
+        let tls = rustls::ServerConfig::builder_with_provider(ring_provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
@@ -363,7 +360,7 @@ mod tests {
         addr: SocketAddr,
         roots: rustls::RootCertStore,
     ) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
-        let client = rustls::ClientConfig::builder_with_provider(provider())
+        let client = rustls::ClientConfig::builder_with_provider(ring_provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_root_certificates(roots)
@@ -396,7 +393,7 @@ mod tests {
     }
 
     async fn https_get(addr: SocketAddr, roots: rustls::RootCertStore) -> io::Result<String> {
-        let client = rustls::ClientConfig::builder_with_provider(provider())
+        let client = rustls::ClientConfig::builder_with_provider(ring_provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_root_certificates(roots)

@@ -12,7 +12,6 @@ const FLEET = process.env.GWT5538_FLEET === '1';
 type Project = { path: string; project_key: string; branch_name: string };
 type Surface = { page: Page; id: string; session_id: string; project_path: string; heartbeat_shell_pid?: number };
 type ProcessIdentity = { pid: number; parent_pid: number; name: string; started_at: string };
-test.use({ headless: false });
 test.describe('Issue #5538 dispatch measurement (isolated live checkout)', () => {
   test.skip(!BASE || !HOME, 'requires scripts/verify-issue-5538.ps1');
   test.setTimeout(FLEET ? 2_700_000 : 120_000);
@@ -20,7 +19,7 @@ test.describe('Issue #5538 dispatch measurement (isolated live checkout)', () =>
     const fixture = JSON.parse(await readFile(join(HOME, 'fixture.json'), 'utf8'));
     const projects: Project[] = JSON.parse(await readFile(join(HOME, 'projects.json'), 'utf8'));
     const theme = info.project.name.includes('light') ? 'light' : 'dark';
-    // The long real-fleet run occurs once. Light still exercises the headed UI.
+    // The long real-fleet run occurs once. Light still exercises the UI.
     const measureFleet = FLEET && theme === 'dark';
     const errors: string[] = [];
     const surfaces: Surface[] = [];
@@ -42,7 +41,7 @@ test.describe('Issue #5538 dispatch measurement (isolated live checkout)', () =>
       await clearLiveLaunchWizard(page);
       await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-      await page.locator('.op-rail').getByRole('button', { name: 'Settings', exact: true }).click();
+      await page.locator('#app-tools').getByRole('button', { name: 'Settings', exact: true }).click();
       await expect(page.locator('.split-pane[data-surface="settings"][data-active="true"] .workspace-window[data-preset="settings"]').first()).toBeVisible();
       await sendLiveGwtEvent(page, { kind: 'list_windows' });
       expect(await page.evaluate(() => document.visibilityState)).toBe('visible');
@@ -122,7 +121,7 @@ test.describe('Issue #5538 dispatch measurement (isolated live checkout)', () =>
         && profile.dispatch_summary_rows.every((row: any) => row.dispatch.dropped_windows === 0);
       const evidence = { issue: 5538, theme, passed, fixture, workload: measureFleet
         ? '8 real builtin Codex agents executing a fixture command; 5s heartbeat and private progress receipts'
-        : 'short headed UI smoke; no provider agent launched',
+        : 'short UI smoke; no provider agent launched',
       observation_started_at: observationStart, observation_ended_at: observationEnd, elapsed_ms: elapsedMs,
       fleet_samples: samples, ...profile, browser_errors: errors,
       user_verification_result: 'n/a (autonomous)', agent_visual_check: passed ? 'pass' : 'fail' };

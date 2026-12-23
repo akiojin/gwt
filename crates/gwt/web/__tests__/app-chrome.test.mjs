@@ -19,7 +19,7 @@ const click = async node => {
   await new Promise(resolve => setImmediate(resolve));
 };
 
-const DESTINATIONS = ["pm", "notifications", "projects", "agents", "environments", "menu"];
+const DESTINATIONS = ["notifications", "projects", "environments", "menu", "pm", "agents"];
 
 // The project page ships the header skeleton in index.html and mounts the nav.
 function projectPage() {
@@ -40,7 +40,7 @@ test("AC-1: the header lists its destinations in one fixed order and opens each 
   const { document, calls, item } = projectPage();
   assert.equal(document.querySelector(".app-head .app-head__brand").textContent, "gwt");
   assert.deepEqual(
-    [...document.querySelectorAll(".app-head__row .app-head__nav > [data-destination]")].map(node => node.dataset.destination),
+    [...document.querySelectorAll(".app-head .app-head__nav > [data-destination]")].map(node => node.dataset.destination),
     DESTINATIONS,
   );
   assert.equal(item("settings"), null, "Settings is not an entry of the tab row (design item 155)");
@@ -74,7 +74,7 @@ test("AC-2: a destination the page cannot open stays visible, disabled, and expl
   assert.equal(agents.getAttribute("aria-disabled"), "true");
   assert.equal(agents.disabled, false, "the entry stays focusable so its reason can be reached");
   assert.match(agents.getAttribute("title"), /Open a project/);
-  assert.match(agents.getAttribute("aria-label"), /^Agents\. Unavailable: /);
+  assert.match(agents.getAttribute("aria-label"), /^Agent roster\. Unavailable: /);
   await click(agents);
   assert.deepEqual(calls, []);
   const popover = document.querySelector('body > .app-head-popover[role="status"]');
@@ -112,11 +112,14 @@ test("AC-1/AC-2: pages without a project get the same header and footer and say 
   assert.equal(settings.getAttribute("aria-disabled"), "true");
   assert.match(settings.querySelector(".app-head-popover__reason").textContent, /Open a project/);
 
-  // The footer carries the version and the PM name only (design item 155).
+  // No socket or project metrics are available on the not-found page.
   const footer = document.querySelector("footer.app-foot");
-  assert.deepEqual([...footer.children].map(node => node.textContent), ["PM: —"]);
+  assert.equal(footer.firstElementChild.getAttribute("role"), "status");
+  assert.equal(footer.firstElementChild.textContent, "Not connected");
+  const info = footer.querySelector(".app-foot__info");
+  assert.deepEqual([...info.children].map(node => node.textContent), ["PM: —"]);
   chrome.setVersion("v9.9.9");
-  assert.deepEqual([...footer.children].map(node => node.textContent), ["v9.9.9", "PM: —"]);
+  assert.deepEqual([...info.children].map(node => node.textContent), ["v9.9.9", "PM: —"]);
 });
 
 test("the PM entry and the footer name the PM and count the waiting decisions", () => {
@@ -141,25 +144,37 @@ test("the PM entry and the footer name the PM and count the waiting decisions", 
 });
 
 // SPEC #3206 FR-009: the bell mirrors the unread model. It moved from the rail.
-test("the Notifications entry is the bell: unread count, error emphasis and drawer state", () => {
+// Issue #8522 (item 211): the number counts decisions only; errors have their own mark.
+test("the Notifications entry is the bell: decision count, error mark and drawer state", () => {
   const { chrome, item } = projectPage();
   const bell = item("notifications");
   assert.equal(bell.id, "op-notifications-button");
   assert.equal(bell.getAttribute("aria-controls"), "notification-center");
   assert.equal(bell.getAttribute("aria-expanded"), "false");
-  assert.equal(bell.querySelector(".app-head__count").hidden, true, "0 unread hides the count");
+  assert.equal(bell.querySelector(".app-head__count").hidden, true, "no decision hides the count");
+  assert.equal(bell.querySelector(".app-head__error").hidden, true, "no error hides the mark");
   assert.equal(bell.dataset.unread, "0");
 
-  chrome.setNotifications({ count: 3, hasError: false, open: false });
-  assert.equal(bell.querySelector(".app-head__count").textContent, "3");
+  chrome.setNotifications({ count: 3, decisions: 2, hasError: false, open: false });
+  assert.equal(bell.querySelector(".app-head__count").textContent, "2");
   assert.equal(bell.querySelector(".app-head__count").hidden, false);
+  assert.equal(bell.querySelector(".app-head__error").hidden, true);
   assert.equal(bell.dataset.unread, "3");
-  assert.equal(bell.getAttribute("aria-label"), "Notifications (3 unread)");
+  assert.equal(bell.getAttribute("aria-label"), "Notifications (3 unread, 2 decisions)");
 
-  chrome.setNotifications({ count: 120, hasError: true, open: true });
+  chrome.setNotifications({ count: 4, decisions: 0, hasError: true, open: false });
+  assert.equal(bell.querySelector(".app-head__count").hidden, true, "an error is not a decision");
+  assert.equal(bell.querySelector(".app-head__error").hidden, false);
+  assert.equal(bell.getAttribute("aria-label"), "Notifications (4 unread, includes error notifications)");
+
+  chrome.setNotifications({ count: 1, decisions: 1, hasError: false, open: false });
+  assert.equal(bell.getAttribute("aria-label"), "Notifications (1 unread, 1 decision)");
+
+  chrome.setNotifications({ count: 130, decisions: 120, hasError: true, open: true });
+  assert.equal(bell.querySelector(".app-head__error").hidden, false, "the count and the mark show together");
   assert.equal(bell.querySelector(".app-head__count").textContent, "99+", "the count is clamped");
   assert.equal(bell.dataset.hasError, "true", "state token emphasis hook");
-  assert.equal(bell.getAttribute("aria-label"), "Notifications (120 unread, includes error notifications)");
+  assert.equal(bell.getAttribute("aria-label"), "Notifications (130 unread, 120 decisions, includes error notifications)");
   assert.equal(bell.getAttribute("aria-expanded"), "true");
 });
 
@@ -175,7 +190,9 @@ test("AC-4: the project page moves the old top-bar entries into the shared heade
   assert.equal(document.querySelector('.op-rail [data-cmd="toggle-notifications"]'), null, "the rail no longer carries a second bell");
 
   const footer = document.querySelector("footer.app-foot");
-  assert.deepEqual([...footer.children].map(node => node.id), ["app-version", "update-check", "app-foot-pm"]);
+  assert.equal(document.querySelectorAll(".project-shell > footer").length, 1);
+  assert.equal(footer.firstElementChild.id, "op-status-strip");
+  assert.deepEqual([...footer.querySelector(".app-foot__info").children].map(node => node.id), ["app-version", "update-check", "app-foot-pm"]);
   assert.equal(header.querySelector("#app-version"), null, "the version lives in the footer only");
 });
 

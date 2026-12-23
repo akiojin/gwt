@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { createFocusTrap } from "../../../web/focus-trap.js";
+import { createFocusTrap } from "../hosts/createFocusTrap.js";
 import { focusElement } from "../hosts/focus.js";
 
 function AccountDialog({ title, initialFocus, onDismiss, terminal = false, children }) {

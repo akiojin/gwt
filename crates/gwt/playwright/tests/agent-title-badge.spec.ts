@@ -33,7 +33,7 @@ test.describe("Agent title role and worktree badges", () => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installAgentTitleBadgeBackend(page, undefined, false, false, true);
     await page.goto(appUrl);
-    await page.locator("#op-pm-entry").click();
+    await page.locator(".app-head [data-destination=agents]").click();
     await page.getByRole("button", { name: "Open PM terminal" }).click();
     const pane = page.locator('.workspace-window[data-id="agent-1"]');
     const title = pane.locator(".title-text");
@@ -102,6 +102,23 @@ test.describe("Agent title role and worktree badges", () => {
     await info.attach("Board agent names", { path: screenshot, contentType: "image/png" });
   });
 
+  test("Agent Kanban expands, collapses and moves a card through workspace updates", async ({ page }, info) => {
+    if (!liveBase) await installEmbeddedRoutes(page);
+    await installAgentTitleBadgeBackend(page, undefined, true);
+    await page.goto(appUrl);
+    const board = page.locator(".workspace-window[data-id='kanban-1']");
+    const card = board.locator(".agent-kanban-card[data-window-id='agent-3']");
+    await card.getByRole("button", { name: "Expand card" }).click();
+    await expect(card.locator(".terminal-root")).toBeAttached();
+    await card.getByRole("button", { name: "Collapse card" }).click();
+    await expect(card.locator(".terminal-root")).toHaveCount(0);
+    const plan = board.getByRole("region", { name: "Plan agents" });
+    await card.dragTo(plan.locator(".agent-kanban-card-stack"));
+    await expect(plan.locator(".agent-kanban-card-title")).toHaveText("Lyra");
+    await expect(board.getByRole("region", { name: "Active agents" })).toContainText("Drop agents here");
+    await board.screenshot({ path: info.outputPath("kanban-moved.png") });
+  });
+
   test("late names reach Kanban and live purpose updates reach Works in both themes", async ({ page }, info) => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installAgentTitleBadgeBackend(page, undefined, true);
@@ -139,7 +156,8 @@ test.describe("Agent title role and worktree badges", () => {
           renders += records.length;
           if (title.textContent === expected) completed();
         });
-        observer.observe(title, { childList: true });
+        // React can update the existing text node instead of replacing it.
+        observer.observe(title, { childList: true, characterData: true, subtree: true });
         if (suspended) window.requestAnimationFrame = () => 0;
         const started = performance.now();
         let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -343,6 +361,13 @@ async function installAgentTitleBadgeBackend(
           msg = JSON.parse(data);
         } catch {
           return;
+        }
+        if (msg.kind === "set_agent_kanban_card_collapsed" || msg.kind === "move_agent_kanban_card") {
+          const card = workspaceState.workspace.tabs[0].workspace.windows.find(item => item.id === msg.id);
+          if (!card?.placement) return;
+          if (msg.kind === "set_agent_kanban_card_collapsed") card.placement.collapsed = msg.collapsed;
+          else Object.assign(card.placement, { board_id: msg.board_id, lane_id: msg.lane_id, order: msg.order });
+          this.emit(workspaceState);
         }
         if (msg.kind === "list_windows") {
           this.emit(windowListState);

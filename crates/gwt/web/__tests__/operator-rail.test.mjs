@@ -21,6 +21,13 @@ import { createUiStateStore } from "../ui-state-store.js";
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(resolve(here, "../index.html"), "utf8");
 
+// SPEC #5016 AC-HS1: the derived operator summary lives in the page metadata.
+// A Home (non-project) instance needs no real document to derive it.
+const operatorSummary = (createProjectPageMetadata, scheduleFrame = run => { run(); return () => {}; }) =>
+  createProjectPageMetadata({ project: false, scheduleFrame, send() {},
+    document: { title: "", addEventListener() {}, querySelector: () => null },
+    window: { addEventListener() {}, navigator: {} } });
+
 test("Issues strip batches the latest status while model reads and other subscribers stay synchronous", async () => {
   const { subscribeIssueMonitorStatus } = await importOperatorShell();
   const fixture = await mountFixture();
@@ -30,7 +37,13 @@ test("Issues strip batches the latest status while model reads and other subscri
   });
   let unsubscribe = () => {};
   try {
-    unsubscribe = subscribeIssueMonitorStatus(fixture.document, model);
+    // SPEC #5016 AC-HS1: the strip reads the derived operator summary fed by the model.
+    const { createProjectPageMetadata } = await import("../project-page-metadata.js");
+    const operator = operatorSummary(createProjectPageMetadata,
+      callback => { frames.add(callback); return () => frames.delete(callback); });
+    const bridge = model.subscribe(state => state, state => operator.applyMonitor(state));
+    const strip = subscribeIssueMonitorStatus(fixture.document, operator.summary);
+    unsubscribe = () => { strip(); bridge(); };
     const cell = fixture.document.getElementById("op-strip-issue-monitor");
     const value = fixture.document.getElementById("op-strip-issue-monitor-value");
     assert.equal(value.textContent, "Off", "initial status renders immediately");
@@ -471,6 +484,7 @@ async function importOperatorShell() {
   const source = readFileSync(modulePath, "utf8")
     .replace('from "/theme-manager.js"', `from "${pathToFileURL(resolve(here, "../theme-manager.js")).href}"`)
     .replace('from "/hotkey.js"', `from "${pathToFileURL(resolve(here, "../hotkey.js")).href}"`)
+    .replace('from "/project-page-metadata.js"', `from "${new URL("../project-page-metadata.js", import.meta.url).href}"`)
     .replace('from "/theme-toggle.js"', `from "${pathToFileURL(resolve(here, "../theme-toggle.js")).href}"`);
   const module = await import(`data:text/javascript,${encodeURIComponent(source)}`);
   // Standalone view fixtures supply the same snapshot contract as the app model.

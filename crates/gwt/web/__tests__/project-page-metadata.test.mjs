@@ -72,7 +72,8 @@ test("unchanged metadata skips frames while acknowledgements and shared counts a
   }
   assert.equal(frames.length, 0, "revision, idle and positive error counts do not change metadata");
   assert.deepEqual(sent.map(event => event.revision), [1, 2, 3], "every accepted unread revision is acknowledged synchronously");
-  assert.deepEqual(controller.summary.read(), { running: 2, block: 1, idle: 3, error: 3 });
+  const { running, block, idle, error } = controller.summary.read();
+  assert.deepEqual({ running, block, idle, error }, { running: 2, block: 1, idle: 3, error: 3 });
   controller.update({ ...aggregate, error_count: 0, revision: 4 });
   assert.equal(frames.length, 1, "clearing errors changes the semantic favicon");
   flush();
@@ -201,4 +202,31 @@ test("first aggregate after reconnect resyncs capability once after Project mate
   controller.reportAttention();
   controller.update({ unread: false, revision: 1 });
   assert.equal(sent.length, 4, "each fresh connection gets one materialization resync");
+});
+test("SPEC #5016 AC-HS1: one derived operator summary owns every count and reason the surfaces read", () => {
+  const { controller, flush } = setup();
+  controller.update({ running_count: 2, block_count: 1, idle_count: 0, error_count: 0, unread: false, revision: 1 });
+  controller.applyMonitor({ status: { enabled: true, state: "active", needs_human_count: 2, total_candidates: 40 },
+    counts: { queue: 3, active: 1, maxActive: 2 },
+    decisionAttention: { count: 4, summary: "Awaiting attention 4 | Needs human 2" },
+    humanAttention: { count: 9, summary: "Needs human 9", byIssue: {} } });
+  controller.applyStuck("Ship change: Await token");
+  flush();
+  const summary = controller.summary.read();
+  assert.deepEqual(summary, {
+    running: 2, block: 1, idle: 0, error: 0, queued: 3, active: 1, maxActive: 2,
+    autoRun: { enabled: true, state: "active", quota_hold: null, last_error: null, needs_human_count: 2 },
+    awaitingDecision: { count: 4, summary: "Awaiting attention 4 | Needs human 2" },
+    stuck: "Ship change: Await token",
+  }, "component values (humanAttention, unrelated status fields) are not copied beside the combined value");
+  assert.ok(Object.isFrozen(summary) && Object.isFrozen(summary.awaitingDecision) && Object.isFrozen(summary.autoRun));
+  controller.applyMonitor({ status: { enabled: true, state: "active", needs_human_count: 2, total_candidates: 41 },
+    counts: { queue: 3, active: 1, maxActive: 2 },
+    decisionAttention: { count: 4, summary: "Awaiting attention 4 | Needs human 2" } });
+  assert.equal(controller.summary.read(), summary, "inputs outside the derived values keep the same snapshot");
+  controller.applyMonitor(null);
+  controller.applyStuck(undefined);
+  const unknown = controller.summary.read();
+  assert.deepEqual([unknown.queued, unknown.active, unknown.maxActive, unknown.awaitingDecision.count, unknown.stuck],
+    [0, 0, 1, null, ""], "an unobserved monitor is unknown attention, never zero");
 });

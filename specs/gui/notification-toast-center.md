@@ -2,7 +2,7 @@
 id: notification-toast-center
 title: 通知トースト統一 — 共有 toast-host primitive と通知センター
 area: gui
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -50,7 +50,7 @@ Current Baseline（2026-08-07、normative。矛盾する場合は下位の旧本
 - **region**: トーストの配置・スタッキング・寿命方針を束ねる単位。v2 では floating region は `alerts` の 1 つのみ（v1 の `log` region は通知センターに置換され廃止）。
 - **alerts region**: 右下・transient・自動整列スタック。一過性の通知（完了 / 注意 / Board メンション）を集約する。
 - **notification center（通知センター）**: operator-shell のベルアイコンから開閉するドロワー。全通知種別の session-scoped 履歴を newest-on-top で保持する「後から見返す」唯一のサーフェス。
-- **bell / unread badge**: operator-shell 常設のベルアイコンと未読件数バッジ。未読 0 件でバッジ非表示、未読に error を含む場合は state token で強調する。
+- **bell / unread badge**: 共通ヘッダー常設の通知入口と、その未読表示。数字は未読の「判断」の件数、エラー印は未読の error の有無を表す（FR-009）。
 - **push handle**: `push()` が返す制御オブジェクト `{ dismiss, update, element }`。
 - **controller**: 通知の発火判定・dedup・gating を持つ既存ロジック（`createAgentCompletionNotifier` / `createAgentAttentionToaster` 等）。primitive へは移さない。
 
@@ -91,7 +91,7 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 
 ### v2: 通知センター（2026-07-13 合意）
 
-- **FR-009**: operator-shell に常設のベルアイコンと未読バッジを追加する。未読 0 件でバッジ非表示、未読に error を含む場合は state token による強調表示を行う。
+- **FR-009**: 共通ヘッダーに常設の通知入口（ベル）と未読表示を置く。バッジの数字は未読の「判断」の件数とし、0 件では出さない。未読に error を含むことは、数字とは別の印（state token の色と「!」の字形）で示す。判断も error も無く、ほかの未読だけがある場合は、件数を持たない小さな点で未読を示す。未読の総数・判断の件数・error の有無は、入口の読み上げ名とツールチップで読める。未読 0 件ではどの表示も出さない（Issue #8522 で改訂。#7007 項目211）。
 - **FR-010**: ベルアイコンで通知センタードロワーを開閉する。ドロワーは全通知履歴を newest-on-top で表示し、件数 cap（既定値は plan 策定時に確定）、dropped 数保持、per-item dismiss、clear-all、level→accent rim を備える。
 - **FR-011**: 全通知種別（agent completion / attention / board mention / autonomous Issue Monitor イベント）を通知センター履歴に記録する。右下 alerts への transient 表示は従来の発火条件・寿命ポリシー（error sticky 含む）を維持し、履歴記録はトースト表示の有無に依らず必ず行う。
 - **FR-012**: `.autonomous-notifications`（右上 floating log region）を廃止する。`issue_monitor_toast` の fan-out を「in-card inline（FR-008、不変） + 通知センター履歴」に変更する。toast-host の `log` region 提供（v1 FR-002/FR-005）は本 FR で撤廃する。
@@ -116,7 +116,7 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B19）
 
-- **FR-022**: 通知画面では、通知を「判断」「完了報告」「情報」の3分類で扱い、各通知に分類が読める形（分類のバッジ）を付け、分類ごとの件数を出す。同一の通知は1行にまとめ、その発生回数を併記する（履歴行への集約は FR-021 の単一ルールに従う）（#7007 項目211）。
+- **FR-022**: 通知画面では、通知を「判断」「完了報告」「情報」の3分類で扱い、各通知に分類が読める形（分類のバッジ）を付け、分類ごとの件数を出す。同一の通知は1行にまとめ、その発生回数を併記する（履歴行への集約は FR-021 の単一ルールに従う）。分類は通知を出す側が決めて通知に必ず付け、表示側はその値をそのまま使い、レベルや種別から推測しない。分類の無い通知は「情報」とする。分類は `notice_category` で送り、OS 通知の既存項目 `category`（stopped／interrupted／error／needs_human）の名前・値・意味は変えない。更新前から開いているページがこの項目で受信可否を決めるためである。`notice_category` の無い OS 通知は `category` から分類を導く（Issue #8522）（#7007 項目211）。
 - **FR-023**: 通知画面の案内文は、実在する設定項目（通知のタイミングと静かな時間）への案内に合わせ、実在しない設定項目への案内を置かない（#7007 項目140の是正単位 (k)）。
 
 ## 受け入れ基準
@@ -125,10 +125,10 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 - **AC-002**: 通知センター履歴（v2）— すべての通知（completion / attention / board mention / autonomous イベント）が通知センターに newest-on-top で累積し、件数 cap 超過は古いものから落として dropped 数を保持し、per-item dismiss と clear-all ができる（原典 受け入れシナリオ 2）。
 - **AC-003**: 挙動保存 — attention の error=sticky / done=8s / needs_input=14s、completion=12s + 離席 gating、board-mention=8s、各 jump-to アクション、per-toast の aria role/live、level→accent rim、ウィンドウ単位 dedup が移行後も不変である。error sticky は v2 でも右下に残る(即対応が必要な失敗を見逃さない)（原典 受け入れシナリオ 3）。
 - **AC-004**: controller 不変 — `createAgentCompletionNotifier` / `createAgentAttentionToaster` の dedup / gating ロジックは toast-host に移されず、`showToast` を注入したまま動作する（原典 受け入れシナリオ 4）。
-- **AC-005**: 未読バッジ（v2）— ドロワーが閉じている間に通知が届くと未読件数がベルに表示され、未読に error が含まれる場合は強調される。ドロワーを開くと既読化される（原典 受け入れシナリオ 5）。
+- **AC-005**: 未読バッジ（v2）— ドロワーが閉じている間に通知が届くとベルに未読が表示される。数字は未読の「判断」の件数だけを数え、未読に error が含まれる場合は数字とは別のエラー印が出る。どちらも無い未読は点で示される。ドロワーを開くと既読化される（原典 受け入れシナリオ 5。Issue #8522 で改訂）。
 - **AC-006**: 右上 region 廃止（v2）— autonomous イベントは右上 floating スタックに表示されず、通知センター履歴（+ Issue Monitor カード内 inline toast）に集約される。画面を長時間覆う floating 永続 UI が存在しない（原典 受け入れシナリオ 6）。
 - **AC-007**: jump-to 保存（v2）— 通知センター内の履歴項目からも既存の jump-to（ウィンドウへ / プロジェクトタブへ / Board エントリへ）を起動できる（原典 受け入れシナリオ 7）。
-- **AC-008**: エラーの単一集約（v2）— Issue ウィンドウで Monitor スキャン失敗や GitHub rate limit が発生しても surface には何も表示されず、ベルの未読バッジが error 強調で増え、内容は通知センターの履歴（error 種別・dedup 回数付き）から読める。解消すると当該履歴行は自動で既読になる（原典 受け入れシナリオ 8。ただし #5284 節の単一行 status badge への改訂は差異注記を参照）。
+- **AC-008**: エラーの単一集約（v2）— Issue ウィンドウで Monitor スキャン失敗や GitHub rate limit が発生しても surface には何も表示されず、ベルにエラー印が出て、内容は通知センターの履歴（error 種別・dedup 回数付き）から読める。解消すると当該履歴行は自動で既読になる（原典 受け入れシナリオ 8。ただし #5284 節の単一行 status badge への改訂は差異注記を参照）。
 - **AC-009**: `bash scripts/run-frontend-unit-tests.sh` が GREEN（v1: toast-host の unit + 既存系統の contract test / v2: 通知センターの履歴蓄積・cap・未読カウント・既読化・clear-all の unit + `issue_monitor_toast` fan-out 変更の contract test）（原典 成功基準）。
 - **AC-010**: `bash scripts/run-visual-tests.sh --project=chromium-dark crates/gwt/playwright/tests/toast-host.spec.ts` が GREEN（v1: alerts 単一スタック / v2: ベル + ドロワー表示、右上 floating region の非存在）（原典 成功基準）。
 - **AC-011**: `cargo test -p gwt embedded_web` が GREEN（配信 + ROOT_MODULES 登録）（原典 成功基準）。
@@ -148,6 +148,7 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 ### #7007 設計項目からの統合（2026-12-05、バッチ B19）
 
 - **AC-021**: 通知画面で各通知に分類（判断／完了報告／情報）のバッジが付き、分類ごとの件数が表示され、同一の通知は1行に発生回数つきでまとまっている（検証方法：通知画面の表示確認）（#7007 項目211）。
+- **AC-026**: 通知を出す側が付けた分類（判断／完了報告／情報）が通知に必ず含まれ、表示側はレベルや種別にかかわらずその値を表示する。更新前から開いているページでも、OS 通知の 4 種類がすべて表示される（検証方法：Rust の送信形式テスト、同じ送信データを変更前と現行の受信処理に渡す単体テスト、通知センターの単体テスト）（Issue #8522）。
 - **AC-022**: 通知画面の案内文が、実在する設定項目（通知のタイミング、静かな時間）への案内だけになっている（検証方法：通知画面と設定画面の表示確認）（#7007 項目140の是正単位 (k)）。
 
 ## 非機能要件
@@ -169,3 +170,4 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 - v1（2026-12-04、#8148）：Issue #3206 から転記。受け入れシナリオ・成功基準・後続 Issue 節の受け入れへ AC 番号を対応づけた。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B19 として、項目211 と項目140の是正単位 (k) を統合し、FR-022・FR-023・AC-021・AC-022 を追記した。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-08、#8149）：原典（Issue #3206 のコメント 5520078025）と箇条単位で照合し、後続の文・括弧書きが落ちていた受け入れ基準 2 件（AC-003・AC-016）の文面を原典の全文へ差し替え、仕様に無かった Issue 節の受け入れ 3 件（Issue #7520 節の Acceptance → AC-023、原典 AC-3852 の行 → AC-024、Issue #5284 節の Verification → AC-025）を足した。
+- v3 r1（2026-12-22、#8522）：ベルのバッジを未読総数から「判断」の件数へ変え、エラーの有無を別の印に分けた（FR-009・AC-005・AC-008）。分類は出す側が決めることを FR-022 と AC-026 に加えた。

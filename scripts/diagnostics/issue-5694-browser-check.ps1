@@ -12,6 +12,7 @@ $version = (Get-Content (Join-Path $checkout 'scripts/playwright-version.txt') -
 $deps = Join-Path $env:LOCALAPPDATA "Temp/gwt-playwright-win-$version"
 $realProfile = $env:USERPROFILE
 $checkHome = Join-Path $checkout ('target/issue-5694-home-' + [Guid]::NewGuid().ToString('N'))
+. (Join-Path $checkout 'scripts/lib/directory-link.ps1')
 $process = $null
 $daemon = $null
 $keeper = $null
@@ -254,6 +255,7 @@ skipPermissionsArgs = ["--fixture-unattended"]
                 if (!$daemon.WaitForExit(5000)) { throw 'Owned isolated daemon survived cleanup.' }
             }
         } finally {
+            Remove-DirectoryLink "$checkHome/.gwt/runtime"
             foreach ($key in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key]) }
             if ($process -and $daemon) {
                 @{gui_pid=$process.Id;gui_exited=$process.HasExited;daemon_pid=$daemon.Id;daemon_exited=$daemon.HasExited;

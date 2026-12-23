@@ -10,7 +10,7 @@
 //! gate-unavailable.
 
 /// Branch-protection status relevant to autonomous-mode eligibility (FR-010).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BranchProtectionStatus {
     /// All three structural conditions are verified present: at least one
     /// required status check exists, merge permissions are restricted, and

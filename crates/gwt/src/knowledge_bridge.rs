@@ -9,7 +9,7 @@ use gwt_github::{Cache, CacheEntry, IssueState, IssueSummary, SectionName};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    board_remote::markdown::{render_markdown_html, MarkdownHtmlProfile},
+    board_remote::markdown_tree::{markdown_to_tree, MarkdownBlock},
     issue_cache::{
         issue_cache_root_for_repo_path, issue_cache_root_for_repo_path_or_detached,
         sync_issue_cache_from_remote_if_stale_with_fingerprint,
@@ -196,8 +196,10 @@ pub struct KnowledgeRelatedWorkView {
 pub struct KnowledgeDetailSection {
     pub title: String,
     pub body: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub body_html: Option<String>,
+    /// SPEC #5016 AC-019: the Markdown body as an allow-listed node tree,
+    /// so the frontend never receives host-built HTML.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body_tree: Vec<MarkdownBlock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1058,7 +1060,7 @@ fn knowledge_detail_section(
     let body = body.into();
     KnowledgeDetailSection {
         title: title.into(),
-        body_html: Some(render_markdown_html(&body, MarkdownHtmlProfile::Knowledge)),
+        body_tree: markdown_to_tree(&body),
         body,
     }
 }
@@ -1153,12 +1155,13 @@ fn issue_detail_view(
     linked_branches: Option<&Vec<String>>,
 ) -> KnowledgeDetailView {
     let mut sections = Vec::new();
-    let body = entry.snapshot.body.trim();
+    // Leading indentation can make the first checklist line a code example.
+    let body = entry.snapshot.body.trim_end();
     if !body.is_empty() {
         sections.push(knowledge_detail_section("Description", body));
     }
     for (index, comment) in entry.snapshot.comments.iter().enumerate() {
-        let comment_body = comment.body.trim();
+        let comment_body = comment.body.trim_end();
         if comment_body.is_empty() {
             continue;
         }
@@ -1211,7 +1214,7 @@ fn spec_detail_view(entry: &CacheEntry) -> KnowledgeDetailView {
     for name in ["spec", "plan", "tasks"] {
         if let Some(body) = entry.spec_body.sections.get(&SectionName(name.to_string())) {
             if !body.trim().is_empty() {
-                sections.push(knowledge_detail_section(name, body.trim()));
+                sections.push(knowledge_detail_section(name, body.trim_end()));
             }
         }
     }
@@ -1219,7 +1222,7 @@ fn spec_detail_view(entry: &CacheEntry) -> KnowledgeDetailView {
         if matches!(name.0.as_str(), "spec" | "plan" | "tasks") || body.trim().is_empty() {
             continue;
         }
-        sections.push(knowledge_detail_section(name.0.clone(), body.trim()));
+        sections.push(knowledge_detail_section(name.0.clone(), body.trim_end()));
     }
     if sections.is_empty() {
         sections.push(knowledge_detail_section(
@@ -1967,7 +1970,27 @@ Extra context.
     }
 
     #[test]
-    fn knowledge_detail_sections_include_sanitized_markdown_html() {
+    fn issue8905_detail_preserves_initial_code_indentation_in_body_and_comments() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::new(root.path().to_path_buf());
+        let body = "    - [ ] AC-1: example\n\n- [ ] AC-1: **actual**";
+        let mut snapshot = issue_snapshot(31, "Example", body, &[], IssueState::Open);
+        snapshot.comments[0].body = body.into();
+        cache.write_snapshot(&snapshot).unwrap();
+        let entry = cache.load_entry(snapshot.number).unwrap();
+        let detail = issue_detail_view(&entry, None);
+        assert_eq!(detail.sections.len(), 2);
+        for section in detail.sections {
+            assert_eq!(section.body, body);
+            assert!(matches!(
+                section.body_tree[0],
+                MarkdownBlock::CodeBlock { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn knowledge_detail_sections_send_a_typed_markdown_tree() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2011,18 +2034,23 @@ Extra context.
             .expect("description section");
 
         assert_eq!(description.body, raw_body.trim());
-        let html = description
-            .body_html
-            .as_deref()
-            .expect("description should include sanitized markdown html");
-        assert!(html.contains("<h1>Markdown title</h1>"), "{html}");
-        assert!(html.contains("<table>"), "{html}");
-        assert!(html.contains("type=\"checkbox\""), "{html}");
-        assert!(html.contains("disabled"), "{html}");
-        assert!(html.contains("checked"), "{html}");
-        assert!(!html.contains("<script"), "{html}");
-        assert!(!html.contains("onclick"), "{html}");
-        assert!(!html.contains("javascript:"), "{html}");
+        // SPEC #5016 AC-019 (T-HTML-3): the wire carries a typed Markdown
+        // tree, never host-built HTML.
+        let wire = serde_json::to_value(description).expect("section json");
+        let text = wire.to_string();
+        assert!(!text.contains("_html"), "{text}");
+        let tree = wire["body_tree"].as_array().expect("body_tree array");
+        assert_eq!(tree[0]["type"], "heading", "{text}");
+        assert_eq!(tree[0]["level"], 1, "{text}");
+        assert_eq!(tree[0]["children"][0]["text"], "Markdown title", "{text}");
+        assert_eq!(tree[1]["type"], "list", "{text}");
+        assert_eq!(tree[1]["items"][0]["checked"], true, "{text}");
+        assert!(tree[1]["items"][1].get("checked").is_none(), "{text}");
+        assert_eq!(tree[2]["type"], "table", "{text}");
+        assert_eq!(tree[2]["rows"][0][1][0]["text"], "B", "{text}");
+        // Raw HTML stays literal text; the javascript: link never becomes a link.
+        assert!(text.contains("<script>alert('xss')</script>"), "{text}");
+        assert!(!text.contains("\"type\":\"link\""), "{text}");
     }
 
     #[derive(Debug, Default)]

@@ -165,37 +165,8 @@ test.describe('pull-render runner contract', () => {
     expect(rateStatistics([100, 0], start, end, 100).mean).toBe(1000);
   });
 
-  test('slow report CLI leaves the sampler and next report free and reaps owned children', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'gwt-report-async-'));
-    const binary = join(directory, 'gwtd-fixture');
-    writeFileSync(binary, `#!${process.execPath}\nconst fs = require('node:fs'); process.stdin.resume(); process.stdin.on('end', () => fs.writeFileSync(process.env.REPORT_READY + '/' + process.pid + '.ready', '')); setInterval(() => {}, 1000);\n`, { mode: 0o755 });
-    let clock = 1000;
-    const poster = createReportPoster({ binary, project: directory, env: { ...process.env, REPORT_READY: directory }, now: () => clock });
-    let pids: number[] = [];
-    try {
-      poster.post(1, 1000);
-      let sampled = false;
-      await Promise.resolve().then(() => { sampled = true; });
-      expect(sampled).toBe(true);
-      clock = 6000; poster.post(2, 6000);
-      await expect.poll(() => readdirSync(directory).filter(name => name.endsWith('.ready')).length).toBe(2);
-      expect(poster.records.map(record => record.started)).toEqual([1000, 6000]);
-      pids = poster.records.map(record => record.pid!);
-    } finally { await poster.stop(); rmSync(directory, { recursive: true, force: true }); }
-    for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
-  });
-
   test('timing validation rejects missing boundaries and missed cadence while accepting jitter', () => {
-    const schedule = spawnSync(process.execPath, ['--input-type=module', '-e',
-      `const { reportDeadlineOffsetMs } = await import(process.argv[1]); console.log(JSON.stringify(typeof reportDeadlineOffsetMs === 'function' ? Array.from({ length: 360 }, (_, index) => reportDeadlineOffsetMs(1800, index)) : []));`,
-      pathToFileURL(RUNNER).href], { encoding: 'utf8', timeout: 10_000 });
-    expect(schedule.status, schedule.stderr).toBe(0);
-    const deadlines: number[] = JSON.parse(schedule.stdout);
-    expect(deadlines).toHaveLength(360);
-    expect(deadlines[0]).toBe(1000);
-    expect(deadlines.at(-1)).toBe(1_790_000);
-    expect(deadlines.every((value, index) => index === 0 || value > deadlines[index - 1])).toBe(true);
-    const run: any = { seconds: 10, samples: 10, ws_payload_bytes: 100, reports_posted: 2,
+    const run: any = { seconds: 10, samples: 10, ws_payload_bytes: 100,
       metrics: { ws_payload_bytes_per_second: { mean: 10 }, backend_cpu_percent: { mean: 10 } },
       timing: { barrier_at: 0, ws: { start: 0, end: 10_000, counter_start: 0, counter_end: 100, start_lateness_ms: 0 },
         cpu: { start: 1, end: 10_001, counter_start: 0, counter_end: 1, initial_probe_duration_ms: 1, start_lateness_ms: 1 } },
@@ -203,9 +174,7 @@ test.describe('pull-render runner contract', () => {
         status: 'observed', deadline: (index + 1) * 1000, ws_at: (index + 1) * 1000 + (index === 9 ? 0 : 50),
         ws_counter: (index + 1) * 10, cpu_at: (index + 1) * 1000 + (index === 9 ? 1 : 51),
         cpu_counter: (index + 1) / 10, cpu_probe_duration_ms: 1,
-        collected_at: (index + 1) * 1000 + (index === 9 ? 2 : 52) })) },
-      report_timings: [1000, 6000].map((deadline, index) => ({ sequence: index + 1, deadline,
-        started: deadline + 50, finished: deadline + 200, pid: index + 100, exit_code: 0, timed_out: false })) };
+        collected_at: (index + 1) * 1000 + (index === 9 ? 2 : 52) })) } };
     const validate = (value: unknown) => {
       const result = spawnSync(process.execPath, ['--input-type=module', '-e',
         `import(process.argv[1]).then(({validateMeasurementTiming}) => { let text = ''; process.stdin.on('data', x => text += x); process.stdin.on('end', () => console.log(JSON.stringify(validateMeasurementTiming(JSON.parse(text))))); });`,
@@ -221,19 +190,11 @@ test.describe('pull-render runner contract', () => {
     expect(validate({ ...run, timing: undefined })).toContain('timing metadata missing');
     const missed = structuredClone(run); missed.raw.seconds[2].ws_at += 1000;
     expect(validate(missed)).toContain('sample cadence missed');
-    const late = structuredClone(run); late.report_timings[1].started += 5000;
-    expect(validate(late)).toContain('Reports cadence missed');
     expect(validate({ ...run, ws_payload_bytes: 101 })).toContain('WS counter/window mismatch');
     const lagging = structuredClone(run); lagging.timing.barrier_at = -1000;
     expect.soft(validate(lagging)).toContain('barrier start missed');
     const early = structuredClone(run); early.timing.barrier_at = 1;
     expect.soft(validate(early)).toContain('barrier clock mismatch');
-    const overtime = structuredClone(run); overtime.report_timings[0].finished = overtime.report_timings[0].started + 30_001;
-    expect.soft(validate(overtime)).toContain('Reports timeout');
-    const outsideWindow = structuredClone(run); outsideWindow.report_timings[1].finished = run.timing.ws.end + 1;
-    expect(validate(outsideWindow)).toContain('Reports completion/window mismatch');
-    const missingTimeout = structuredClone(run); delete missingTimeout.report_timings[0].timed_out;
-    expect.soft(validate(missingTimeout)).toContain('Reports completion/window mismatch');
     const synchronized = structuredClone(run);
     synchronized.timing.browser_clock_rule = 'segmented_conservative_hull_v1';
     synchronized.timing.browser_clock = [{ before: -1, after: 0, browser: 0, time_origin: 1000 },
@@ -363,6 +324,142 @@ test.describe('pull-render runner contract', () => {
     expect(JSON.parse(full.stdout)).toMatchObject({ seconds: 1800, agents: 5, ac17_pass: false });
   });
 
+  // SPEC #5016 AC-15: an 8-hour soak only records memory; it never replaces
+  // the 1800-second A/B comparison.
+  test('soak runs accept 600 to 28800 seconds and never claim AC-17', async () => {
+    const invoke = (...args: string[]) => spawnSync(process.execPath, [RUNNER, '--validate-only', ...args],
+      { encoding: 'utf8', timeout: 10_000 });
+    const full = invoke('--mode', 'soak');
+    expect(full.status, full.stderr).toBe(0);
+    expect(JSON.parse(full.stdout)).toMatchObject({ mode: 'soak', seconds: 28800, agents: 5, ac17_pass: false });
+    // The warm-up hour forces terminal resyncs so the second-hour baseline
+    // already holds their memory high-water mark; resyncs then repeat every
+    // 30 minutes inside the compared hours (AC-15 measures leaks, not one step).
+    expect(JSON.parse(full.stdout).forced_resync_seconds).toEqual([
+      ...Array.from({ length: 11 }, (_, k) => (k + 1) * 300),
+      ...Array.from({ length: 14 }, (_, k) => 3600 + k * 1800)]);
+    const short = invoke('--mode', 'soak', '--seconds', '600');
+    expect(short.status).toBe(0);
+    expect(JSON.parse(short.stdout).forced_resync_seconds).toEqual([300]);
+    expect(JSON.parse(invoke('--mode', 'smoke').stdout).forced_resync_seconds).toEqual([]);
+    for (const seconds of ['599', '28801']) {
+      const refused = invoke('--mode', 'soak', '--seconds', seconds);
+      expect(refused.status).toBe(1);
+      expect(refused.stderr).toContain('28800');
+    }
+  });
+
+  test('soak plateau compares the second hour with the last hour', async () => {
+    const plateau = (run: unknown, fraction?: number) => {
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e',
+        `const module = await import(process.argv[1]);
+         let input = ''; process.stdin.on('data', value => input += value);
+         process.stdin.on('end', () => {
+           const [run, fraction] = JSON.parse(input);
+           console.log(JSON.stringify(module.soakPlateau(run, fraction)));
+         });`,
+        // Hours of samples exceed Linux's 128 KiB per-argument limit, so the run travels on stdin.
+        pathToFileURL(RUNNER).href], { input: JSON.stringify([run, fraction]), encoding: 'utf8', timeout: 10_000 });
+      expect(result.status, result.stderr).toBe(0);
+      return JSON.parse(result.stdout);
+    };
+    const schedule = (seconds: number) => [...Array.from({ length: 11 }, (_, k) => (k + 1) * 300),
+      ...Array.from({ length: 14 }, (_, k) => 3600 + k * 1800)].filter(at => at < seconds);
+    // Each forced resync sends one terminal snapshot burst that the cumulative
+    // wire counter of every later observed row carries.
+    const snapshotBytes = (k: number, seconds: number, resent = true) =>
+      resent ? schedule(seconds).filter(at => at < k).length * 4_000_000 : 0;
+    const run = (seconds: number, heap: (k: number) => number, rss: (k: number) => number = () => 400e6,
+      resent = true) => ({
+      mode: 'soak', seconds, forced_resync_seconds: schedule(seconds),
+      forced_resyncs: schedule(seconds).map(second => ({ second, project_sockets: 1, hub_sockets: 1 })) as any[],
+      raw: { seconds: Array.from({ length: seconds }, (_, k) => k % 97 === 0
+        ? { status: 'missing' }
+        : { status: 'observed', renderer_heap_bytes: heap(k), renderer_rss_bytes: rss(k),
+          ws_wire: { received: { terminal_snapshot: { bytes: snapshotBytes(k, seconds, resent), frames: 0 } } } }) } });
+    const hours = 3 * 3600;
+    // A plateau only counts when every scheduled resync closed the Project
+    // socket and the terminal snapshots were resent afterwards.
+    const unforced = run(hours, () => 20e6);
+    // 9000 s never ran and 7200 s found no open Project socket: 13 of 15 happened.
+    unforced.forced_resyncs = schedule(hours).slice(0, 14)
+      .map((second, k) => ({ second, project_sockets: k === 13 ? 0 : 1, hub_sockets: 1 }));
+    const skipped = plateau(unforced);
+    expect(skipped.pass).toBe(false);
+    expect(skipped.failures).toEqual(['forced resyncs incomplete: 13 of 15']);
+    const absent = run(hours, () => 20e6) as any;
+    delete absent.forced_resyncs;
+    expect(plateau(absent).failures).toEqual(['forced resyncs incomplete: 0 of 15']);
+    // Closing only the Hub socket resends no terminal snapshot.
+    const hubOnly = run(hours, () => 20e6);
+    hubOnly.forced_resyncs = schedule(hours).map(second => ({ second, project_sockets: 0, hub_sockets: 1 }));
+    expect(plateau(hubOnly).failures).toEqual(['forced resyncs incomplete: 0 of 15']);
+    // A closed Project socket without a resent snapshot is not a resync.
+    expect(plateau(run(hours, () => 20e6, () => 400e6, false)).failures)
+      .toEqual(['forced resyncs incomplete: 0 of 15']);
+    // A bare socket count carries no evidence of which socket closed.
+    const counted = run(hours, () => 20e6, () => 400e6, false);
+    counted.forced_resyncs = schedule(hours).map(second => ({ second, sockets: 1 }));
+    expect(plateau(counted).failures).toEqual(['forced resyncs incomplete: 0 of 15']);
+    // The verdict reports the snapshot bytes each resync received.
+    expect(plateau(run(hours, () => 20e6)).forced_resync_evidence[0])
+      .toEqual({ second: 300, project_sockets: 1, hub_sockets: 1, snapshot_bytes: 4_000_000 });
+    // Snapshots resent outside the forced resyncs are load evidence only.
+    expect(plateau(run(hours, () => 20e6)).unforced_snapshot_resends).toEqual({ frames: 0, bytes: 0 });
+    const noisy = run(hours, () => 20e6);
+    noisy.raw.seconds.forEach((row: any, k: number) => {
+      const snapshot = row.ws_wire?.received?.terminal_snapshot;
+      if (snapshot && k >= 4000) { snapshot.bytes += 857_377 * (k >= 4001 ? 2 : 1); snapshot.frames += k >= 4001 ? 2 : 1; }
+    });
+    const noisyVerdict = plateau(noisy);
+    expect(noisyVerdict.unforced_snapshot_resends).toEqual({ frames: 2, bytes: 2 * 857_377 });
+    expect(noisyVerdict.pass).toBe(true);
+    // Warm-up growth in the first hour is not a leak.
+    const flat = plateau(run(hours, k => (k < 3600 ? 10e6 + k * 1000 : 20e6)));
+    expect(flat.pass).toBe(true);
+    expect(flat.metrics.renderer_heap_bytes).toMatchObject({ second_hour_mean: 20e6, last_hour_mean: 20e6 });
+    const leak = plateau(run(hours, k => 20e6 + k * 1000));
+    expect(leak.pass).toBe(false);
+    expect(leak.failures).toEqual(['renderer_heap_bytes grew beyond 5% of the second hour']);
+    // RSS is judged by its high-water mark across the forced resyncs of the
+    // compared hours, not by its hourly mean: a rising mark is a leak.
+    const rssLeak = plateau(run(hours, () => 20e6, k => 400e6 + k * 20000));
+    expect(rssLeak.failures).toEqual(['renderer_rss_bytes high-water rose beyond 5% across forced resyncs']);
+    expect(rssLeak.metrics.renderer_rss_bytes.high_water).toEqual({
+      first_half_peak: 400e6 + 7199 * 20000, second_half_peak: 400e6 + (hours - 1) * 20000 });
+    expect(rssLeak.rss_peak_bytes).toBe(400e6 + (hours - 1) * 20000);
+    expect(flat.rss_peak_bytes).toBe(400e6);
+    // One resync that lifts RSS to a higher, then held, mark is bounded: the
+    // hourly mean grows past 5% but the mark does not keep rising.
+    const stepped = plateau(run(hours, () => 20e6, k => (k < 5400 ? 500e6 : 600e6)));
+    expect(stepped.metrics.renderer_rss_bytes.last_hour_mean).toBeGreaterThan(
+      stepped.metrics.renderer_rss_bytes.second_hour_mean * 1.05);
+    expect(stepped.failures).toEqual([]);
+    expect(stepped.pass).toBe(true);
+    // Any observed sample above the ceiling fails, however flat the mark.
+    const ceiling = plateau(run(hours, () => 20e6, k => (k === 100 ? 700e6 + 1 : 650e6)));
+    expect(ceiling.rss_ceiling_bytes).toBe(700e6);
+    expect(ceiling.failures).toEqual(['renderer_rss_bytes exceeded the 700 MB ceiling']);
+    expect(plateau(run(hours, () => 20e6, () => 700e6)).pass).toBe(true);
+    expect(plateau(run(hours, k => 20e6 + k * 1000), 0.5).pass).toBe(true);
+    // A window with no observed sample fails the judgement instead of throwing.
+    const emptySecondHour = run(hours, () => 20e6);
+    for (let k = 3600; k < 7200; k++) emptySecondHour.raw.seconds[k] = { status: 'missing' };
+    const empty = plateau(emptySecondHour);
+    expect(empty.pass).toBe(false);
+    // Missing samples cannot show the 3600 s and 5400 s resends either.
+    expect(empty.failures).toEqual(['forced resyncs incomplete: 13 of 15',
+      'renderer_heap_bytes has no observed sample in the second hour',
+      'renderer_rss_bytes has no observed sample in the second hour',
+      'renderer_rss_bytes has no observed sample after the forced resyncs']);
+    const broken = plateau(run(hours, k => (k === hours - 1 ? Number.NaN : 20e6)));
+    expect(broken.pass).toBe(false);
+    expect(broken.failures).toEqual(['renderer_heap_bytes has a non-finite sample in the last hour']);
+    const short = plateau(run(600, () => 20e6));
+    expect(short.pass).toBe(false);
+    expect(short.failures).toEqual(['soak shorter than 3 hours cannot show a plateau']);
+  });
+
   test('comparison refuses incomplete, mismatched or regressed evidence', async () => {
     const compare = (name: string, runs: unknown[]) => {
       const result = spawnSync(process.execPath, ['--input-type=module', '-e',
@@ -387,7 +484,7 @@ test.describe('pull-render runner contract', () => {
     const baseline = { sample_status: { observed: 1800, overrun: 0, missing: 0, missing_fraction: 0, overrun_fraction: 0 }, schema_version: 1, comparison_rule: 'observed_slot_coverage_host_covariates_v1', mode: 'before', complete: true, seconds: 1800,
       elapsed_seconds: 1800, agents: 5, environment: { host: 'same', browser: 'same', theme: 'dark',
         viewport: '1440x1000', profile: 'debug', workload: 'f'.repeat(64), harness: 'e'.repeat(64), fixture: 'd'.repeat(64) }, metrics,
-      source_sha: 'a'.repeat(40), source_diff_sha256: 'c'.repeat(64), binary_sha256: 'b'.repeat(64), reports_posted: 360,
+      source_sha: 'a'.repeat(40), source_diff_sha256: 'c'.repeat(64), binary_sha256: 'b'.repeat(64),
       ws_payload_bytes: 1000, long_tasks: { count: 0, duration_ms: 0 }, errors: 0,
       lost_markers: 0, dropped_pending: 0, samples: 1800,
       workload: Array.from({ length: 5 }, (_, index) => ({ index, pid: index + 100, sequence: 1800,
@@ -398,12 +495,7 @@ test.describe('pull-render runner contract', () => {
       raw: { seconds: Array.from({ length: 1800 }, (_, index) => ({ status: 'observed', deadline: (index + 1) * 1000,
         ws_at: (index + 1) * 1000, ws_counter: (index + 1) * 1000 / 1800,
         cpu_at: (index + 1) * 1000 + 1, cpu_counter: (index + 1) / 10,
-        cpu_probe_duration_ms: 1, collected_at: (index + 1) * 1000 + 2 })) },
-      report_timings: Array.from({ length: 360 }, (_, index) => {
-        const deadline = 1000 + 1_789_000 * index / 359;
-        return { sequence: index + 1, deadline, started: deadline, finished: deadline + 1,
-          pid: index + 1000, exit_code: 0, timed_out: false };
-      }) });
+        cpu_probe_duration_ms: 1, collected_at: (index + 1) * 1000 + 2 })) } });
     (baseline as any).timing.browser_clock = [{ before: 0, after: 10, browser: 5 }, { before: 1800000, after: 1800010, browser: 1800005 }];
     const hostTicks = Array.from({ length: 1801 }, (_, k) => ({ at: k * 1000, busy_ms: k * 200, total_ms: k * 1000, logical_cpus: 1 }));
     (baseline as any).raw.seconds.forEach((row: any, k: number) => Object.assign(row, { renderer_rss_bytes: 10, renderer_heap_bytes: 10,
@@ -535,6 +627,10 @@ function installMeasurementProbe() {
   (window as any).__gwtPlaywrightTestBridge = true;
   const NativeWebSocket = window.WebSocket;
   let active = false;
+  // SPEC #5016 AC-15: a soak measures memory only; marker latency tracking
+  // (bounded to 1800 sequences and 9000 raw rows) stays off so it neither
+  // fails the long run nor adds its own retention to the measured heap.
+  let trackLatency = true;
   let ids: string[] = [];
   const tails = ['', '', '', '', ''];
   const received = [0, 0, 0, 0, 0];
@@ -559,9 +655,22 @@ function installMeasurementProbe() {
     totals[series].count++; totals[series].sum += value;
     totals[series].max = Math.max(totals[series].max, value);
   };
+  // Roster replies answer the fixture's member registration. They may arrive as a
+  // spliced binary frame (#8121) that the app rebuilds and hands to this recorder.
+  const recordRoster = (payload: any) => {
+    if ((payload?.kind !== 'agent_roster' && payload?.kind !== 'agent_roster_error') || !payload.request_id) return false;
+    ((window as any).__gwtPullRenderRoster ??= {})[payload.request_id] = payload;
+    return true;
+  };
+  (window as any).__gwtPlaywrightRecordFrame = (data: unknown) => {
+    if (typeof data !== 'string') return;
+    try { recordRoster(JSON.parse(data)); } catch { /* not a roster reply */ }
+  };
   window.WebSocket = new Proxy(NativeWebSocket, {
     construct(Target, args) {
       const socket = new Target(...args as ConstructorParameters<typeof WebSocket>);
+      // SPEC #5016 AC-15: the soak closes these to force a terminal resync.
+      ((window as any).__gwtPullRenderSockets ??= []).push(socket);
       socket.addEventListener('message', event => {
         if (typeof event.data !== 'string') return;
         const at = performance.now();
@@ -577,6 +686,7 @@ function installMeasurementProbe() {
             const id = entry.id.includes('::') || !entry.tabId ? entry.id : `${entry.tabId}::${entry.id}`;
             ((window as any).__gwtPullRenderWindows ??= {})[entry.agent_id] = { id, status: entry.status };
           }
+          if (recordRoster(payload)) return;
           if (payload.kind === 'launch_wizard_state') {
             const wizard = payload.wizard;
             (window as any).__gwtPullRenderWizard = {
@@ -586,11 +696,11 @@ function installMeasurementProbe() {
               branch: wizard?.branch_name,
               runtime_options: (wizard?.runtime_target_options ?? []).map((option: any) => option.value),
               busy: Boolean(wizard?.is_hydrating || wizard?.runtime_resolution_pending || wizard?.launch_materialization_pending),
-              failed: Boolean(wizard?.error), enabled: Boolean(wizard?.primary_action_enabled),
+              failed: Boolean(wizard?.error), error: wizard?.error ?? null, enabled: Boolean(wizard?.primary_action_enabled),
             };
             return;
           }
-          if (!active) return;
+          if (!active || !trackLatency) return;
           if (payload.kind !== 'terminal_output' && payload.kind !== 'terminal_snapshot') return;
           const index = ids.indexOf(payload.id);
           if (index < 0) return;
@@ -626,15 +736,17 @@ function installMeasurementProbe() {
     },
   });
   (window as any).__gwtPullRenderProbe = {
-    start(windowIds: string[]) {
+    start(windowIds: string[], options: { latency?: boolean } = {}) {
       ids = windowIds;
-      for (const id of ids) if (!document.querySelector(`.workspace-window[data-id="${id}"] .xterm-rows`)) {
+      trackLatency = options.latency !== false;
+      const rowsFor = (id: string) => document.querySelector(`.workspace-window[data-id="${id}"] .xterm-rows, .works-terminal[data-window-id="${id}"] .xterm-rows`);
+      for (const id of ids) if (!rowsFor(id)) {
         throw new Error('Measurement requires the actual xterm DOM renderer');
       }
       observer = new MutationObserver(mutations => {
         if (!active) return;
         ids.forEach((id, index) => {
-          const rows = document.querySelector(`.workspace-window[data-id="${id}"] .xterm-rows`);
+          const rows = rowsFor(id);
           const matches = [...(rows?.textContent ?? '').matchAll(/GWT_PULL_5016_(\d)_(\d{4})/g)];
           const marker = matches.filter(match => Number(match[1]) === index).at(-1);
           if (!marker) return;
@@ -664,7 +776,7 @@ function installMeasurementProbe() {
           });
         });
       });
-      observer.observe(document.querySelector('#canvas-stage') ?? document.body,
+      if (trackLatency) observer.observe(document.querySelector('#canvas-stage') ?? document.body,
         { subtree: true, childList: true, characterData: true });
       longObserver = new PerformanceObserver(list => { for (const entry of list.getEntries()) {
         longCount++; longDuration += entry.duration;
@@ -852,68 +964,6 @@ function rateStatistics(values: number[], first: { counter: number; at: number }
     ? scale * (last.counter - first.counter) / ((last.at - first.at) / 1000) : null };
 }
 
-type ReportTiming = { sequence: number; deadline: number; started: number; finished: number | null;
-  pid: number | null; exit_code: number | null; timed_out: boolean };
-
-function createReportPoster({ binary, project, env, now = () => performance.now() }: {
-  binary: string; project: string; env: NodeJS.ProcessEnv; now?: () => number;
-}) {
-  const records: ReportTiming[] = [];
-  const failures = new Set<string>();
-  const pending = new Map<ChildProcess, Promise<void>>();
-  let closed = false;
-  async function stopChild(child: ChildProcess) {
-    for (const signal of ['SIGTERM', 'SIGKILL'] as const) {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      child.kill(signal);
-      const deadline = performance.now() + 10_000;
-      while (child.exitCode === null && child.signalCode === null && performance.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 100));
-      }
-    }
-    if (child.exitCode === null && child.signalCode === null) throw new Error('Report child cleanup residue');
-  }
-  function post(sequence: number, deadline: number) {
-    if (closed || pending.size >= 7) { failures.add('Reports pending limit or closed'); return; }
-    const record: ReportTiming = { sequence, deadline, started: now(), finished: null, pid: null, exit_code: null, timed_out: false };
-    records.push(record);
-    const child = spawn(binary, [], { cwd: project, env, stdio: ['pipe', 'pipe', 'ignore'] });
-    record.pid = child.pid ?? null;
-    let output = '', failed = false;
-    const done = new Promise<void>(resolve => {
-      const timeout = setTimeout(() => {
-        record.timed_out = true; failures.add('Reports timeout');
-        stopChild(child).catch(() => failures.add('Report child cleanup residue')).finally(resolve);
-      }, 30_000);
-      child.on('error', () => { failed = true; failures.add('Reports child error'); });
-      child.stdout!.on('data', chunk => {
-        if (output.length + chunk.length <= 65_536) output += chunk.toString('utf8');
-        else { failed = true; failures.add('Reports response bound exceeded'); }
-      });
-      child.once('close', code => {
-        clearTimeout(timeout); record.finished = now(); record.exit_code = code;
-        try { if (failed || code !== 0 || !JSON.parse(output).ok) failures.add('Reports post failed'); }
-        catch { failures.add('Reports response invalid'); }
-        output = ''; pending.delete(child); resolve();
-      });
-    });
-    pending.set(child, done);
-    child.stdin!.on('error', () => { failed = true; });
-    child.stdin!.end(JSON.stringify({ schema_version: 1, operation: 'pm.report.post', params: {
-      kind: 'progress', body: `# Fixed report ${sequence}\n\n${'fixed task '.repeat(40)}` } }));
-  }
-  return { records, failures, post,
-    async finish() { await Promise.all([...pending.values()]); },
-    async stop() {
-      closed = true;
-      for (const child of [...pending.keys()]) {
-        try { await stopChild(child); } catch { failures.add('Report child cleanup residue'); }
-      }
-      if (!failures.has('Report child cleanup residue')) await Promise.all([...pending.values()]);
-    },
-  };
-}
-
 async function waitUntil(deadline: number) {
   while (performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, Math.max(1, deadline - performance.now())));
 }
@@ -988,12 +1038,32 @@ async function launchWorkload(page: Page, branch: string, index: number): Promis
   const action = async (value: any) => {
     const after = await cursor();
     await sendLiveGwtEvent(page, { kind: 'launch_wizard_action', action: value,
-      });
+      // The before tree (046f94d660) still places the launched window and refuses without
+      // bounds; later trees retired placement (1bf8868b39) and ignore the field.
+      bounds: { x: 30, y: 50, width: 440, height: 350 } });
     return waitWizard(after, value.kind === 'set_agent' ? { agent: value.agent_id }
       : value.kind === 'set_runtime_target' ? { runtime: 'host' }
         : value.kind === 'set_branch_name' ? { branch: value.value }
           : value.kind === 'use_start_method' ? { path: 'manual_setup', phase: 'settings' } : {});
   };
+  // Launch admission requires an idle roster member registered for this fixed tool.
+  // Trees without the roster ignore the unknown event, so before/after stay comparable.
+  const agent = `pull-render-${index}`;
+  const rosterRequest = async (rosterAction: unknown, expectedRevision: number | null = null) => {
+    const requestId = `pull-render-roster-${index}-${Date.now()}`;
+    await sendLiveGwtEvent(page, { kind: 'agent_roster', action: rosterAction, expected_revision: expectedRevision, request_id: requestId });
+    return page.waitForFunction(requestId => (window as any).__gwtPullRenderRoster?.[requestId] || null,
+      requestId, { timeout: 10_000 }).then(handle => handle.jsonValue(), () => null);
+  };
+  const read = await rosterRequest({ kind: 'read' });
+  if (read) {
+    expect(read.kind, read.message ?? 'workload roster read').toBe('agent_roster');
+    if (!read.roster.members.some((member: any) => member.agent_id === agent && !member.assignment)) {
+      const added = await rosterRequest({ kind: 'add', agent_id: agent }, read.roster.revision);
+      expect(added?.kind, added?.message ?? 'workload roster add').toBe('agent_roster');
+      expect(added.roster.error, 'workload member preparation').toBeFalsy();
+    }
+  }
   const after = await cursor();
   await sendLiveGwtEvent(page, { kind: 'open_active_work_launch_wizard', branch_name: branch });
   await waitWizard(after, { open: true });
@@ -1005,7 +1075,7 @@ async function launchWorkload(page: Page, branch: string, index: number): Promis
   await expect(wizard.getByLabel('Agent', { exact: true })).toBeVisible();
   let state = await action({ kind: 'set_agent', agent_id: `pull-render-${index}` });
   for (let attempt = 0; attempt < 12 && state.open; attempt++) {
-    if (state.failed) throw new Error(`Workload ${index} Launch Wizard refused`);
+    if (state.failed) throw new Error(`Workload ${index} Launch Wizard refused: ${JSON.stringify(state.error)}`);
     expect(state.agent).toBe(`pull-render-${index}`);
     if (state.runtime !== 'host' && state.runtime_options.includes('host')) {
       state = await action({ kind: 'set_runtime_target', target: 'Host' });
@@ -1017,12 +1087,58 @@ async function launchWorkload(page: Page, branch: string, index: number): Promis
   expect(state.open).toBe(false);
   await expect(wizard).toBeHidden({ timeout: 90_000 });
   await sendLiveGwtEvent(page, { kind: 'list_windows' });
-  const id = await page.waitForFunction(agent => (window as any).__gwtPullRenderWindows?.[agent]?.id,
+  return page.waitForFunction(agent => (window as any).__gwtPullRenderWindows?.[agent]?.id,
     `pull-render-${index}`, { timeout: 30_000 }).then(handle => handle.jsonValue());
+}
+
+// Harness v5 (#5016 PM ruling A'): both trees render all five agent terminals. The before
+// tree shows canvas windows (undocked here); the after tree's Works surface (#4777) already
+// hosts one xterm per running agent, so it needs no layout change.
+// Harness v6 (#5016 T-RNDR): never resize the PTY behind a mounted xterm. The xterm owns its
+// grid; a forced PTY grid it does not follow makes snapshots carry the PTY's scroll region
+// (DECSTBM), which pins stale rows under a taller xterm. Each tree's real grid is recorded.
+// Harness v7 (#5016 T-RNDR-6): a Works tree waits for its Works terminal; the hidden canvas
+// window it also keeps sent the harness down the before tree's undock path.
+async function showMeasuredTerminal(page: Page, id: string) {
+  const works = page.locator(`.works-terminal[data-window-id="${id}"] .xterm-rows`);
+  // The Works surface mounts each terminal once its work is ready. Trees with that surface
+  // also keep a hidden canvas window, so only a tree without Works may take the canvas path.
+  await expect.poll(async () => await works.count() > 0
+    || (await page.locator('.works-surface').count() === 0
+      && await page.locator(`.workspace-window[data-id="${id}"]`).count() > 0), { timeout: 90_000 }).toBe(true);
+  if (await works.count()) {
+    // Works keeps every running terminal mounted and updating in a visibility:hidden
+    // cache; only an opened one paints. The probe measures DOM commit and the next
+    // animation frame, never paint, so an attached renderer is the measured unit.
+    await expect(works).toBeAttached();
+    return;
+  }
   await sendLiveGwtEvent(page, { kind: 'undock_agent_window', id });
-  await sendLiveGwtEvent(page, { kind: 'update_terminal_grid', id, cols: 50, rows: 16 });
   await expect(page.locator(`.workspace-window[data-id="${id}"] .xterm-rows`)).toBeVisible();
-  return id;
+}
+
+// Harness v8 (#5016 T-RNDR-7, PM ruling 2026-12-20 09:09Z): both trees present the same
+// visibility — one measured terminal on screen, the other four alive but hidden with
+// `visibility: hidden`, the mechanism the Works runtime cache uses. Hidden content makes no
+// paint damage, so Chrome thins frames; an asymmetric layout (five visible canvas windows
+// against five hidden Works terminals) measured that difference instead of rendering cost.
+async function presentOneVisibleTerminal(page: Page, ids: string[]) {
+  const open = page.locator(`.work-row[data-window-id="${ids[0]}"] .work-open`);
+  if (await page.locator('.works-surface').count() > 0) {
+    await open.click();
+    await expect(page.locator(`.works-terminal[data-window-id="${ids[0]}"] .xterm-rows`)).toBeVisible();
+  } else {
+    await page.evaluate(hidden => { for (const id of hidden) {
+      const element = document.querySelector(`.workspace-window[data-id="${id}"]`) as HTMLElement | null;
+      if (!element) throw new Error(`Measured window ${id} is missing`);
+      element.style.setProperty('visibility', 'hidden', 'important');
+    } }, ids.slice(1));
+    await expect(page.locator(`.workspace-window[data-id="${ids[0]}"] .xterm-rows`)).toBeVisible();
+  }
+  return page.evaluate(windowIds => windowIds.map(id => {
+    const rows = document.querySelector(`.workspace-window[data-id="${id}"] .xterm-rows, .works-terminal[data-window-id="${id}"] .xterm-rows`);
+    return { id, visible: !!rows && getComputedStyle(rows).visibility === 'visible' && rows.getClientRects().length > 0 };
+  }), ids);
 }
 
 test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
@@ -1061,11 +1177,14 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
   });
   const rows: any[] = [];
   const ids: string[] = [];
+  let terminalGrids: { id: string; cols: number | null; rows: number | null }[] = [];
+  let terminalVisibility: { id: string; visible: boolean }[] = [];
   let probe: any;
   let complete = false;
   let elapsed = 0;
   let browserPid: number | undefined;
   const invalidReasons: string[] = [];
+  const forcedResyncs: { second: number; project_sockets: number; hub_sockets: number }[] = [];
   let firstWs = { counter: NaN, at: NaN, wire: wire.read() }, lastWs = firstWs;
   let firstCpu = { counter: NaN, at: NaN }, lastCpu = firstCpu;
   let firstCpuProbeDuration = NaN;
@@ -1074,9 +1193,6 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
   let finalWsTimer: ReturnType<typeof setTimeout> | undefined;
   let frozenWs: ReturnType<typeof captureWs> | undefined;
   const clockBrackets: any[] = [];
-  let poster: ReturnType<typeof createReportPoster> | undefined;
-  let reportTask: Promise<void> | undefined;
-  let reportsClosed = false;
   const browserCdp = await browser.newBrowserCDPSession();
   const pageCdp = await page.context().newCDPSession(page);
   await pageCdp.send('Performance.enable');
@@ -1092,13 +1208,16 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
         try { return JSON.parse(readFileSync(join(manifest.agentDir, `${index}.json`), 'utf8')).pid > 0; } catch { return false; }
       }, { timeout: 90_000 }).toBe(true);
     }
-    const pm = page.locator('.workspace-window').filter({ has: page.locator('.pm-chat') });
-    await expect(pm).toHaveCount(1);
-    await pm.getByRole('button', { name: 'Reports', exact: true }).click();
-    await expect(pm.getByRole('log', { name: 'PM reports' })).toBeVisible();
+    for (const id of ids) await showMeasuredTerminal(page, id);
+    terminalVisibility = await presentOneVisibleTerminal(page, ids);
+    terminalGrids = await page.evaluate(windowIds => windowIds.map(id => {
+      const metrics = (window as any).__gwtTerminalTestApi?.metrics?.(id);
+      return { id, cols: metrics?.cols ?? null, rows: metrics?.rows ?? null };
+    }), ids);
     const fixedRendererPids = rendererPids((await browserCdp.send('SystemInfo.getProcessInfo')).processInfo);
     clockBrackets.push(await browserClock(page));
-    await page.evaluate(windowIds => (window as any).__gwtPullRenderProbe.start(windowIds), ids);
+    const soak = manifest.mode === 'soak';
+    await page.evaluate(([windowIds, latency]) => (window as any).__gwtPullRenderProbe.start(windowIds, { latency }), [ids, !soak] as const);
     const start = Date.now() + 1000;
     barrierAt = performance.now() + (start - Date.now());
     writeFileSync(manifest.barrier, JSON.stringify({ start, seconds: manifest.seconds }));
@@ -1124,27 +1243,27 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
     }
     const measureStart = barrierAt;
     let previousWs = firstWs, previousCpu = firstCpu;
-    const env = { ...process.env, HOME: manifest.home, USERPROFILE: manifest.home };
-    for (const key of Object.keys(env)) if (key.startsWith('GWT_')) delete env[key];
-    poster = createReportPoster({ binary: join(ROOT, 'target/debug/gwtd'), project: manifest.project, env });
     finalWsTask = new Promise(resolve => {
       finalWsTimer = setTimeout(async () => { await waitUntil(measureStart + manifest.seconds * 1000); frozenWs = captureWs(); measuring = false; resolve(); },
         Math.max(0, measureStart + manifest.seconds * 1000 - performance.now()));
     });
-    reportTask = (async () => {
-      for (let index = 0; index < Math.ceil(manifest.seconds / 5); index++) {
-        const deadline = measureStart + manifest.report_deadlines_ms[index];
-        await waitUntil(deadline);
-        if (reportsClosed) return;
-        if (performance.now() >= deadline + 5000) { invalidReasons.push('Reports cadence missed'); return; }
-        poster!.post(index + 1, deadline);
-      }
-    })().catch(() => { invalidReasons.push('Reports scheduler failed'); });
     for (let index = 0; index < manifest.seconds; index++) {
       const deadline = measureStart + (index + 1) * 1000;
       await waitUntil(deadline);
       if (performance.now() >= deadline + 1000) { rows.push({ status: 'missing', deadline }); continue; }
       if (index === manifest.seconds - 1) await finalWsTask;
+      if ((manifest.forced_resync_seconds ?? []).includes(index)) {
+        // The Project socket (`repo_hash`) carries terminals; the Hub socket does not.
+        const closed = await page.evaluate(() => {
+          const counts = { project_sockets: 0, hub_sockets: 0 };
+          for (const socket of (window as any).__gwtPullRenderSockets ?? []) if (socket.readyState === WebSocket.OPEN) {
+            socket.close();
+            counts[new URL(socket.url).searchParams.has('repo_hash') ? 'project_sockets' : 'hub_sockets']++;
+          }
+          return counts;
+        });
+        forcedResyncs.push({ second: index, ...closed });
+      }
       const sampleWs = index === manifest.seconds - 1 ? frozenWs! : captureWs();
       lastWs = sampleWs;
       const cpuProbeStarted = performance.now();
@@ -1166,9 +1285,6 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
       const clockBefore = performance.now();
       const { browser_clock: browserReading, ...retention } = await page.evaluate(windowIds => ({
         browser_clock: { browser: performance.now(), time_origin: performance.timeOrigin },
-        report_count: document.querySelectorAll('.pm-chat article').length,
-        report_text_bytes: Array.from(document.querySelectorAll('.pm-chat__text')).reduce((sum, node) =>
-          sum + new TextEncoder().encode(node.textContent ?? '').byteLength, 0),
         terminal_buffer_lines: windowIds.map(id => (window as any).__gwtTerminalTestApi.metrics(id).bufferLength),
       }), ids);
       clockBrackets.push({ before: clockBefore, after: performance.now(), ...browserReading });
@@ -1193,8 +1309,6 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
     await finalWsTask;
     lastWs = frozenWs!;
     elapsed = (lastWs.at - barrierAt) / 1000;
-    await reportTask;
-    await poster.finish();
     await expect.poll(() => Array.from({ length: 5 }, (_, index) =>
       JSON.parse(readFileSync(join(manifest.agentDir, `${index}.json`), 'utf8')).complete).every(Boolean), { timeout: 30_000 }).toBe(true);
     await expect.poll(() => page.evaluate(() => (window as any).__gwtPullRenderProbe ? true : false)).toBe(true);
@@ -1203,10 +1317,6 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
   } finally {
     if (finalWsTimer) clearTimeout(finalWsTimer);
     measuring = false;
-    reportsClosed = true;
-    await reportTask;
-    await poster?.stop();
-    invalidReasons.push(...(poster?.failures ?? []));
     probe = await page.evaluate(() => (window as any).__gwtPullRenderProbe.stop()).catch(() => null);
     try { clockBrackets.push(await browserClock(page)); }
     catch { invalidReasons.push('Browser clock final synchronization failed'); }
@@ -1216,10 +1326,11 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
         received_sequence: probe?.received[index] ?? 0,
         dom_sequence: probe?.dom[index] ?? 0, render_sequence: probe?.rendered[index] ?? 0 };
     });
-    const visualPass = complete && invalidReasons.length === 0 && errorCount === 0 && probe?.lost === 0 && probe?.dropped === 0
+    const latencyPass = manifest.mode === 'soak' || (probe?.lost === 0 && probe?.dropped === 0
       && probe?.domStats?.count === manifest.seconds * 5 && probe?.frameStats?.count === manifest.seconds * 5
-      && rows.length === manifest.seconds && workload.every(record => record.sequence === manifest.seconds
-        && record.dom_sequence === manifest.seconds && record.render_sequence === manifest.seconds);
+      && workload.every(record => record.dom_sequence === manifest.seconds && record.render_sequence === manifest.seconds));
+    const visualPass = complete && invalidReasons.length === 0 && errorCount === 0 && latencyPass
+      && rows.length === manifest.seconds && workload.every(record => record.sequence === manifest.seconds);
     const counts = { observed: 0, overrun: 0, missing: 0 };
     for (const row of rows) counts[row.status as keyof typeof counts]++;
     const sampleStatus = { ...counts, missing_fraction: counts.missing / manifest.seconds, overrun_fraction: counts.overrun / manifest.seconds };
@@ -1231,15 +1342,14 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
       environment: { host: manifest.host, platform: manifest.platform, architecture: manifest.architecture,
         host_cpu_method: 'whole_host_cpu_covariates_v1', browser: browser.version(), theme: manifest.theme, viewport: '1440x1000', profile: manifest.profile,
         workload: manifest.workload_hash, harness: manifest.harness_hash, fixture: manifest.fixture_hash, contains_5335: manifest.contains_5335 },
-      workload, reports_posted: poster?.records.filter(record => record.exit_code === 0 && !record.timed_out).length ?? 0,
-      report_timings: poster?.records ?? [], ws_payload_bytes: lastWs.counter - firstWs.counter, samples: rows.length,
+      workload, ws_payload_bytes: lastWs.counter - firstWs.counter, samples: rows.length,
       timing: { barrier_at: barrierAt, browser_clock_rule: 'segmented_conservative_hull_v1', browser_clock: clockBrackets,
         ws: { start: firstWs.at, end: lastWs.at, counter_start: firstWs.counter, counter_end: lastWs.counter,
           start_lateness_ms: firstWs.at - barrierAt, wire_start: firstWs.wire, wire_end: lastWs.wire },
         cpu: { start: firstCpu.at, end: lastCpu.at, counter_start: firstCpu.counter, counter_end: lastCpu.counter,
           initial_probe_duration_ms: firstCpuProbeDuration, start_lateness_ms: firstCpu.at - barrierAt } },
       host_cpu_semantics: 'Whole-host busy/total CPU ratio and loadavg are numeric covariates only. Missing and overrun slots remain explicit; common observed coverage is required; host conditions never exclude data or change strict metric acceptance.',
-      window_metadata: probe?.window_metadata ?? [],
+      window_metadata: probe?.window_metadata ?? [], terminal_grids: terminalGrids, terminal_visibility: terminalVisibility,
       metrics: { ...Object.fromEntries(['renderer_rss_bytes', 'renderer_heap_bytes']
         .map(name => [name, numericStats(measuredRows.map(row => (row as any)[name]))])),
         backend_cpu_percent: rateStatistics(measuredRows.map(row => row.backend_cpu_percent), firstCpu, lastCpu, 100),
@@ -1247,6 +1357,7 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
         dom_latency_ms: probe?.domStats ?? null, render_frame_latency_ms: probe?.frameStats ?? null },
       long_tasks: probe?.long_tasks ?? null, errors: errorCount,
       lost_markers: probe?.lost ?? 1, dropped_pending: probe?.dropped ?? 1, snapshot_updates: probe?.snapshot_updates ?? 0,
+      forced_resync_seconds: manifest.forced_resync_seconds ?? [], forced_resyncs: forcedResyncs,
       raw: { seconds: rows, latency: probe?.raw ?? [], long_tasks: probe?.long_raw ?? [] },
       coalesced_updates: probe?.coalesced ?? 0, invalid_reasons: [...new Set(invalidReasons)], evidence_valid: false, cleanup_success: false,
       latency_semantics: 'native WS output or explicit snapshot marker -> actual xterm DOM commit of pending updates (including coalesced updates) -> next rAF callback; tuple source records recovery, never inferred gaps; performance.now clock; no compositor/presentation claim',
@@ -1255,8 +1366,10 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
     await browserCdp.detach(); await pageCdp.detach();
   }
   expect(errorCount).toBe(0);
-  expect(probe.lost).toBe(0); expect(probe.dropped).toBe(0);
-  expect(probe.dom).toEqual(Array(5).fill(manifest.seconds));
-  expect(probe.rendered).toEqual(Array(5).fill(manifest.seconds));
+  if (manifest.mode !== 'soak') {
+    expect(probe.lost).toBe(0); expect(probe.dropped).toBe(0);
+    expect(probe.dom).toEqual(Array(5).fill(manifest.seconds));
+    expect(probe.rendered).toEqual(Array(5).fill(manifest.seconds));
+  }
   expect(rows).toHaveLength(manifest.seconds);
 });

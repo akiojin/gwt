@@ -26,11 +26,19 @@ const lexical = source => Object.fromEntries(Object.entries(patterns).map(([name
 const git = (args, repository) => execFileSync('git', args,
   { cwd: repository, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024 });
 
+const rendererHost = 'crates/gwt/web-react/src/hosts/renderUiContent.js';
+// Scopes deleted from the after tree by a known commit. They stay in the list so the
+// before tree keeps its measurement; any other missing scope still fails the audit.
+const retiredScopes = { [`${appFile}:syncPmChat`]: '8c69dd61c5ccbad3949344430faa6939faa04392' };
+
 export function readSourceTree(revision, repository = repositoryRoot) {
   const sha = git(['rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`], repository).trim();
-  const files = git(['ls-tree', '-r', '--name-only', sha, '--', 'crates/gwt/web/'], repository).trim().split('\n')
+  const paths = git(['ls-tree', '-r', '--name-only', sha, '--', 'crates/gwt/web/', rendererHost], repository).trim().split('\n');
+  // The shared renderer moved outside the historical lexical measurement boundary.
+  const renderer = paths.includes(rendererHost) ? git(['show', `${sha}:${rendererHost}`], repository) : undefined;
+  const files = paths
     .filter(file => /^crates\/gwt\/web\/[^/]+\.js$/.test(file));
-  return { sha, modules: new Map(files.map(file => [file, git(['show', `${sha}:${file}`], repository)])) };
+  return { sha, renderer, modules: new Map(files.map(file => [file, git(['show', `${sha}:${file}`], repository)])) };
 }
 
 function walk(node, visit, parent = null) {
@@ -38,9 +46,14 @@ function walk(node, visit, parent = null) {
   for (const child of children(node)) walk(child, visit, node);
 }
 
-function findNode(node, predicate, label) {
+function findFirst(node, predicate) {
   let found;
   walk(node, candidate => { if (!found && predicate(candidate)) found = candidate; });
+  return found;
+}
+
+function findNode(node, predicate, label) {
+  const found = findFirst(node, predicate);
   if (!found) throw new Error(`Missing audit scope: ${label}`);
   return found;
 }
@@ -67,20 +80,29 @@ function domScope(file, scope, node) {
   return { file, scope, line: node.loc.start.line, construction_sites, dom_operation_sites, xterm_entry_sites };
 }
 
-export function measureModules(modules) {
+export function measureModules(modules, renderer) {
   const lexical_files = Object.fromEntries([...modules].map(([file, source]) => [file, lexical(source)]));
   const lexical_totals = Object.fromEntries(Object.keys(patterns).map(name => [name,
     Object.values(lexical_files).reduce((total, counts) => total + counts[name], 0)]));
-  const asts = new Map([appFile, pmFile, 'crates/gwt/web/ui-content.js'].map(file => {
-    if (!modules.has(file)) throw new Error(`Missing audit module: ${file}`);
-    return [file, parse(modules.get(file), { ecmaVersion: 'latest', sourceType: 'module', locations: true })];
+  const rendererFile = renderer === undefined ? 'crates/gwt/web/ui-content.js' : rendererHost;
+  const asts = new Map([appFile, pmFile, rendererFile].map(file => {
+    const source = file === rendererHost ? renderer : modules.get(file);
+    if (source === undefined) throw new Error(`Missing audit module: ${file}`);
+    return [file, parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true })];
   }));
-  const named = (file, name) => findNode(asts.get(file), node => node.type === 'FunctionDeclaration' && node.id.name === name, `${file}:${name}`);
+  const declares = name => node => node.type === 'FunctionDeclaration' && node.id.name === name;
+  const named = (file, name) => findNode(asts.get(file), declares(name), `${file}:${name}`);
+  const appScope = name => {
+    const retired_by = retiredScopes[`${appFile}:${name}`];
+    if (!retired_by || findFirst(asts.get(appFile), declares(name))) return domScope(appFile, name, named(appFile, name));
+    return { file: appFile, scope: name, line: null, absent: true, retired_by,
+      construction_sites: [], dom_operation_sites: [], xterm_entry_sites: [] };
+  };
   const dom_scopes = [
     domScope(pmFile, 'createPmChat', named(pmFile, 'createPmChat')),
-    domScope('crates/gwt/web/ui-content.js', 'renderUiContent (shared renderer inventory)', named('crates/gwt/web/ui-content.js', 'renderUiContent')),
+    domScope(rendererFile, 'renderUiContent (shared renderer inventory)', named(rendererFile, 'renderUiContent')),
     ...['syncPmChat', 'createTerminalRuntime', 'reparentTerminalRuntime', 'writeOutput', 'replaceTerminalSnapshot']
-      .map(name => domScope(appFile, name, named(appFile, name))),
+      .map(appScope),
   ];
   const mount = named(appFile, 'mountWindowBody');
   const reset = mount.body.body.find(node => node.type === 'ExpressionStatement'
@@ -144,7 +166,7 @@ export function measureStructure({ after = 'HEAD' } = {}) {
       working_tree_dirty: git(['status', '--porcelain', '--untracked-files=normal'], repositoryRoot).trim().length > 0 },
     method: { files: 'crates/gwt/web/[^/]+.js (top-level only)', lexical_patterns: patterns,
       lexical_counting: 'Equivalent to grep -rhoE <pattern> web/*.js | wc -l; includes comments and strings.',
-      dom_scopes: 'Named function syntax, including nested callbacks; terminal mount branch and common reset are separate. Shared renderer inventory does not imply receiver reachability.',
+      dom_scopes: 'Named function syntax, including nested callbacks; terminal mount branch and common reset are separate. A scope deleted by a recorded commit is reported with absent: true and retired_by; any other missing scope fails the audit. Shared renderer inventory does not imply receiver reachability.',
       construction_sites: 'createElement/createTextNode/insertAdjacentHTML calls and innerHTML/outerHTML assignments; one location per syntactic site, not runtime node instances.',
       dom_operation_sites: 'DOM property writes and method spellings recognized by the existing guard; inventories may include non-DOM objects with the same spelling.',
       guard: 'scripts/check-pull-render.mjs:scanModule', guard_sha256: hash('./check-pull-render.mjs'),
@@ -155,8 +177,8 @@ export function measureStructure({ after = 'HEAD' } = {}) {
       xterm: 'new Terminal/terminal.open entry sites are listed separately; vendor renderer internals are outside the original top-level scope.',
       receiver_history: 'pm_conversation was replaced by durable pm_reports; the common audit includes both spellings and the two RAW events. Before findings may be unresolved calls, not direct DOM-write findings.',
     },
-    before: { sha: beforeTree.sha, ...measureModules(beforeTree.modules) },
-    after: { sha: afterTree.sha, ...measureModules(afterTree.modules) },
+    before: { sha: beforeTree.sha, ...measureModules(beforeTree.modules, beforeTree.renderer) },
+    after: { sha: afterTree.sha, ...measureModules(afterTree.modules, afterTree.renderer) },
     historical_baseline: { sha: historicalTree.sha, recorded, recounted,
       status: Object.keys(recorded).every(key => recorded[key] === recounted[key]) ? 'reproduced' : 'not_reproduced',
       explanation: 'The Issue opening cites this running-build SHA but records different checkout totals. The original measured checkout is unproven; preserve those historical claims without treating them as this fixed migration baseline.' },

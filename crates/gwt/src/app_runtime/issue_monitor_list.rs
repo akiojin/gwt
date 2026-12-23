@@ -253,6 +253,7 @@ impl AppRuntime {
                         BackendEvent::IssueMonitorInbox { items },
                     ));
                 }
+                events.extend(self.local_drain_hub_update(&context.project_root));
                 events
             }
             Ok(None) => Vec::new(),

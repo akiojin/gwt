@@ -1,3 +1,6 @@
+import { createToastRegion, mountIsland } from "./react/islands.js";
+import { createUiStateStore } from "./ui-state-store.js";
+
 // SPEC #3206 — shared floating-toast primitive.
 //
 // `createToastStack` is the reusable mechanics (mount / push / level rim /
@@ -5,8 +8,8 @@
 // Callers supply the region's class + CSS and map their notice onto push();
 // firing, dedup and gating stay in the callers (the primitive is a pure DOM
 // sink). It powers the bottom-right `alerts` region (completion / attention /
-// board-mention, one managed stack instead of hand-coded offsets) and, in v2,
-// the notification-center history list mounted inside the drawer.
+// board-mention, one managed stack instead of hand-coded offsets) and shares
+// its React list with the independently retained notification history.
 
 const DEFAULT_LEVELS = ["info", "success", "warn", "error", "done", "neutral"];
 
@@ -36,8 +39,7 @@ function makeLevelNormalizer(levels, fallback) {
  * @param {string[]} [opts.levels] allowed level keywords.
  * @param {string} [opts.defaultLevel] fallback level for unknown input.
  * @param {boolean} [opts.dismissOnActivate] remove an item after its
- *   onActivate ran (default true = transient alerts). The notification-center
- *   history passes false so a jump-to stays reusable (SPEC #3206 v2).
+ *   onActivate ran (default true = transient alerts). Pass false to allow repeated activation.
  */
 export function createToastStack({
   document,
@@ -67,196 +69,87 @@ export function createToastStack({
     const host = view && typeof view.setTimeout === "function" ? view : globalThis;
     return host.setTimeout(fn, ms);
   };
-  let region = null;
-  let list = null;
+  const rows = createUiStateStore([]);
+  const nodes = new Map();
+  const actions = new Map();
+  let island;
+  let serial = 0;
   let dropped = 0;
 
-  // Remove an item, optionally with a collapse+fade so the rest of the stack
-  // settles smoothly (alerts region). A fallback timer guarantees removal even
-  // when the transition is skipped (reduced-motion / detached node).
-  function removeItem(item) {
-    if (!item || item.dataset.leaving === "true") {
-      return;
-    }
-    if (!animateDismiss) {
-      item.remove();
-      return;
-    }
-    item.dataset.leaving = "true";
-    item.addEventListener("transitionend", () => item.remove(), { once: true });
-    setTimer(() => item.remove(), dismissMs);
+  function bindRow(id, node) {
+    if (node) nodes.set(id, node);
+    else nodes.delete(id);
   }
 
-  function ensureStyle(root) {
-    if (!styleText) {
-      return;
-    }
-    const owner = root.ownerDocument || document;
-    const head = owner.head || owner.body || root;
-    if (styleMarker && head.querySelector?.(`style[${styleMarker}]`)) {
-      return;
-    }
-    const style = owner.createElement("style");
-    if (styleMarker) {
-      style.setAttribute(styleMarker, "true");
-    }
-    style.textContent = styleText;
-    head.appendChild(style);
+  function props(items) {
+    return { rows: items, className, bindRow, activate, dismiss: leave, finish };
   }
+
+  rows.subscribe(items => items, items => {
+    const retained = new Set(items.map(item => item.id));
+    for (const id of actions.keys()) if (!retained.has(id)) actions.delete(id);
+    island?.update(props(items));
+  });
 
   function mount(parent) {
-    if (!parent) {
-      return null;
-    }
-    ensureStyle(parent);
-    region = document.createElement("aside");
-    region.className = className;
-    region.setAttribute("role", ariaRole);
-    region.setAttribute("aria-live", ariaLive);
-    if (ariaLabel) {
-      region.setAttribute("aria-label", ariaLabel);
-    }
-    list = document.createElement("div");
-    list.className = `${className}__list`;
-    region.appendChild(list);
-    parent.appendChild(region);
-    return region;
+    if (!parent) return null;
+    const container = createToastRegion(parent, { className, ariaRole, ariaLive, ariaLabel, styleText, styleMarker });
+    island = mountIsland("toast-stack", container, props(rows.read()));
+    return container;
   }
 
-  function enforceCap() {
-    if (!maxRetained) {
-      return;
-    }
-    while (list.children.length > maxRetained) {
-      // Drop the OLDEST item: the tail when newest is prepended, else the head.
-      list.removeChild(newestOnTop ? list.lastChild : list.firstChild);
-      dropped += 1;
-    }
+  function finish(id) {
+    if (nodes.has(id)) rows.update(items => items.filter(item => item.id !== id));
   }
 
-  // Whole-card activation (jump-to-window / jump-to-project / jump-to-entry):
-  // the item becomes a keyboard-operable button that runs the handler then
-  // dismisses itself — unless the region opted out (history keeps its rows).
-  function enableActivation(item, onActivate) {
-    item.setAttribute("role", "button");
-    item.setAttribute("tabindex", "0");
-    const activate = () => {
-      onActivate();
-      if (dismissOnActivate) {
-        removeItem(item);
-      }
-    };
-    item.addEventListener("click", activate);
-    item.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        activate();
-      }
-    });
+  function leave(id) {
+    const row = rows.read().find(item => item.id === id);
+    if (!row || row.leaving) return;
+    if (!animateDismiss) return finish(id);
+    rows.update(items => items.map(item => item === row ? { ...item, leaving: true } : item));
+    setTimer(() => finish(id), dismissMs);
   }
 
-  /**
-   * Render and insert one toast. `notice` = { level, title, message?,
-   * dismissible? (default true) }. Returns the item element, or null when not
-   * mounted. The DOM order (title, dismiss, message) matches the shared CSS
-   * grid (title | dismiss on row 1, message spanning row 2).
-   */
+  function activate(id) {
+    actions.get(id)?.();
+    if (dismissOnActivate) leave(id);
+  }
+
   function push(notice) {
-    if (!list) {
-      return null;
-    }
-
-    // Dedup / replace: a notice with an `id` supersedes the prior item carrying
-    // that id (completion/board singletons, attention per-window).
-    if (notice?.id != null) {
-      const idStr = String(notice.id);
-      for (const child of [...list.children]) {
-        if (child.dataset.toastId === idStr) {
-          child.remove();
-        }
+    if (!island) return null;
+    // Every replacement gets a fresh identity so stale timers cannot retire it.
+    const id = ++serial;
+    const toastId = notice?.id == null ? null : String(notice.id);
+    const activatable = typeof notice?.onActivate === "function";
+    if (activatable) actions.set(id, notice.onActivate);
+    const row = {
+      id, toastId, activatable, level: normalizeLevel(notice?.level),
+      title: String(notice?.title || ""), dismissible: notice?.dismissible !== false,
+      message: notice?.message == null ? null : String(notice.message),
+    };
+    rows.update(items => {
+      const retained = items.filter(item => toastId === null || item.toastId !== toastId);
+      if (maxRetained > 0 && retained.length >= maxRetained) {
+        if (newestOnTop) retained.pop();
+        else retained.shift();
+        dropped++;
       }
-    }
-
-    const item = document.createElement("div");
-    item.className = `${className}__item`;
-    item.dataset.level = normalizeLevel(notice?.level);
-    if (notice?.id != null) {
-      item.dataset.toastId = String(notice.id);
-    }
-
-    if (typeof notice?.onActivate === "function") {
-      enableActivation(item, notice.onActivate);
-    }
-
-    const titleEl = document.createElement("div");
-    titleEl.className = `${className}__title`;
-    titleEl.textContent = notice?.title || "";
-    item.appendChild(titleEl);
-
-    if (notice?.dismissible !== false) {
-      const dismiss = document.createElement("button");
-      dismiss.type = "button";
-      dismiss.className = `${className}__dismiss`;
-      dismiss.setAttribute("aria-label", "Dismiss notification");
-      dismiss.textContent = "×";
-      dismiss.addEventListener("click", (event) => {
-        event.stopPropagation();
-        removeItem(item);
-      });
-      item.appendChild(dismiss);
-    }
-
-    if (notice?.message != null) {
-      const message = document.createElement("div");
-      message.className = `${className}__message`;
-      message.textContent = notice.message;
-      item.appendChild(message);
-    }
-
-    if (newestOnTop) {
-      list.insertBefore(item, list.firstChild);
-    } else {
-      list.appendChild(item);
-    }
-
-    // Auto-dismiss after `timeoutMs`; absent / 0 keeps the toast sticky.
-    if (notice?.timeoutMs > 0) {
-      setTimer(() => {
-        if (item.isConnected) {
-          removeItem(item);
-        }
-      }, notice.timeoutMs);
-    }
-
-    enforceCap();
-    return item;
+      return newestOnTop ? [row, ...retained] : [...retained, row];
+    });
+    if (notice?.timeoutMs > 0) setTimer(() => leave(id), notice.timeoutMs);
+    return nodes.get(id);
   }
 
-  // Dismiss the toast(s) carrying `id` (e.g. a per-window attention toast when
-  // its window is removed) so a sticky toast never orphans a gone target.
   function dismiss(id) {
-    if (!list || id == null) {
-      return;
-    }
-    const idStr = String(id);
-    for (const child of [...list.children]) {
-      if (child.dataset.toastId === idStr) {
-        removeItem(child);
-      }
-    }
+    if (id == null) return;
+    const row = rows.read().find(item => item.toastId === String(id));
+    if (row) leave(row.id);
   }
 
   return Object.freeze({
-    mount,
-    push,
-    enableActivation,
-    dismiss,
-    count: () => (list ? list.children.length : 0),
+    mount, push, dismiss,
+    count: () => rows.read().length,
     droppedCount: () => dropped,
-    clear: () => {
-      if (list) {
-        list.replaceChildren();
-      }
-    },
+    clear: () => { if (island) rows.update(() => []); },
   });
 }

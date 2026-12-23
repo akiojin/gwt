@@ -175,6 +175,7 @@ pub(crate) struct AgentRuntimeRecord {
     monitor_ready: bool,
     monitor_retry_at: Option<std::time::Instant>,
     monitor_startup_at: Option<std::time::Instant>,
+    monitor_startup_reported: bool,
     monitor_adopt_claim: bool,
     monitor_ack_replies: Vec<oneshot::Sender<OwnerReply>>,
     pub(crate) current: Arc<AtomicBool>,
@@ -3869,8 +3870,12 @@ impl OwnerState {
         ) {
             let admission = crate::project_execution_policy::admission(&self.root, &lineage);
             if let Err(reason) = admission {
-                let _ = reply.send(Err(reason));
-                return;
+                if !matches!(&request.command, OwnerCommand::LaunchAgent { config, metadata, .. }
+                    if crate::project_execution_policy::monitor_agent_permitted(&self.root, config, metadata))
+                {
+                    let _ = reply.send(Err(reason));
+                    return;
+                }
             }
         }
         if !self.stopping {
@@ -6887,8 +6892,6 @@ impl OwnerState {
                     };
                     preparation.map_err(AgentLaunchError::from)?;
                     let phase = super::launch::LaunchPhaseTimer::start("owner_admission");
-                    let host_project_roots = super::installation::owner_host_project_roots(&root)
-                        .map_err(AgentLaunchError::from)?;
                     let mut admitted = super::installation::prepare_owner_agent_admission(
                         super::installation::OwnerAgentAdmissionInput {
                             project_root: &root,
@@ -6896,7 +6899,7 @@ impl OwnerState {
                             issue_link_cache_dir: &input.issue_link_cache_dir,
                             window_id: &id,
                             materializer_id: &input.materializer_id,
-                            host_project_roots: &host_project_roots,
+                            load_host_project_roots: &|| super::installation::owner_host_project_roots(&root),
                             snapshot,
                             snapshot_tabs,
                             runtime_handles: &runtime_handles,
@@ -7409,7 +7412,7 @@ impl OwnerState {
                 Ok(())
             };
             let mut stale_monitor_cleanup = None;
-            let mut monitor_failure_committed = false;
+            let mut admission = MonitorAdmissionSettlement::Unsettled;
             if let Err(error) = &result {
                 if !input.physical_spawn_started
                     && input.failure_session.is_none()
@@ -7447,7 +7450,9 @@ impl OwnerState {
                         match cleanup.finish(&input.current) {
                             Ok(committed) => {
                                 cancelled_cleanup = true;
-                                monitor_failure_committed = committed;
+                                if committed {
+                                    admission = MonitorAdmissionSettlement::Deferred;
+                                }
                             }
                             Err(error) => {
                                 tracing::warn!(%error, "stale Monitor admission cleanup remains unconfirmed");
@@ -7463,7 +7468,7 @@ impl OwnerState {
                         )
                         .and_then(|requeued| {
                             if requeued {
-                                return Ok(true);
+                                return Ok(Some(MonitorAdmissionSettlement::Deferred));
                             }
                             fail_unclaimed_monitor_admission(
                                 &root,
@@ -7472,14 +7477,15 @@ impl OwnerState {
                                 &error.detail,
                                 error.retryable,
                             )
+                            .map(|failed| failed.then_some(MonitorAdmissionSettlement::Failed))
                         }) {
-                            Ok(true) => match cleanup_monitor_window_record() {
-                                Ok(()) => monitor_failure_committed = true,
+                            Ok(Some(settlement)) => match cleanup_monitor_window_record() {
+                                Ok(()) => admission = settlement,
                                 Err(error) => {
                                     tracing::warn!(%error, "unclaimed Monitor admission row cleanup remains unconfirmed");
                                 }
                             },
-                            Ok(false) => {}
+                            Ok(None) => {}
                             Err(error) => {
                                 tracing::warn!(%error, "unclaimed Monitor admission settlement remains unconfirmed");
                             }
@@ -7488,6 +7494,8 @@ impl OwnerState {
                 }
             }
             if let Err(error) = &mut result {
+                // Review dispatches are excluded from unclaimed delivery settlement,
+                // so a review hold cannot overwrite a committed admission failure.
                 let deferred_review = input.origin == gwt_agent::SessionLaunchOrigin::Launch
                     && admission_feedback
                         .as_ref()
@@ -7524,7 +7532,7 @@ impl OwnerState {
                         cleanup_monitor_window_record()
                     })();
                     match cleanup {
-                        Ok(()) => monitor_failure_committed = true,
+                        Ok(()) => admission = MonitorAdmissionSettlement::Deferred,
                         Err(cleanup) => {
                             error.detail = format!(
                                 "Review launch cleanup requires reconciliation: {cleanup}. {}",
@@ -7534,8 +7542,9 @@ impl OwnerState {
                     }
                 }
             }
+            let mut monitor_failure_committed = admission.is_committed();
             if let Some(error) = result.as_ref().err().filter(|_| {
-                !monitor_failure_committed
+                admission.reports_failure()
                     && restore
                         .as_ref()
                         .filter(|restore| {
@@ -8246,6 +8255,7 @@ impl OwnerState {
             monitor_commit_inflight: false,
             monitor_ready: !awaiting_readiness,
             monitor_retry_at: None,
+            monitor_startup_reported: false,
             monitor_startup_at: input
                 .launch_feedback_context
                 .as_ref()
@@ -9715,6 +9725,23 @@ impl OwnerState {
             eprintln!("owner readiness finalization refused: outcome_committed={}, exact={exact}, snapshot_current={snapshot_current}, readback={readback}, token_current={token_current}, closing={closing}",
                 outcome.committed());
         }
+        self.trace_monitor_stage(
+            &fence.id,
+            "readiness",
+            if !exact {
+                "session_changed"
+            } else if !outcome.committed() {
+                "commit_failed"
+            } else if !snapshot_current {
+                "snapshot_changed"
+            } else if !readback {
+                "readback_failed"
+            } else if !committed {
+                "grant_changed"
+            } else {
+                "committed"
+            },
+        );
         if committed {
             if let Some(agent) = self
                 .runtimes
@@ -11062,6 +11089,15 @@ impl OwnerState {
         } else {
             event.source_event.as_deref() == Some("UserPromptSubmit")
         };
+        if progress
+            && self
+                .runtimes
+                .get(&id)
+                .and_then(|r| r.agent.as_ref())
+                .is_some_and(|a| a.monitor_startup_at.is_some())
+        {
+            self.trace_monitor_stage(&id, "work_start", "confirmed");
+        }
         if hook_status.is_none() && !progress {
             return;
         }
@@ -11544,26 +11580,13 @@ impl OwnerState {
                 agent.monitor_startup_at = Some(monotonic_now);
             }
             if let Some(detail) = sandbox_failure {
-                let target = gwt_core::error_ledger::ErrorTarget {
-                    window_id: Some(id.to_string()),
-                    session_id: Some(agent.active.session_id.clone()),
-                    project_root: Some(self.root.display().to_string()),
-                    issue: agent
-                        .feedback
-                        .as_ref()
-                        .and_then(|feedback| feedback.issue_monitor_launch_binding_issue_number()),
-                };
-                self.input_jobs += 1;
-                let sender = self.sender.clone();
-                spawn_owner_worker(move || {
-                    crate::error_report::report_error(
-                        gwt_core::error_ledger::ErrorKind::LaunchFailure,
-                        detail,
-                        target,
-                    );
-                    let _ =
-                        sender.send(OwnerMessage::MonitorNotificationFinished { result: Ok(()) });
-                });
+                agent.report_monitor_startup_failure_once(
+                    id,
+                    &self.root,
+                    &detail,
+                    &self.sender,
+                    &mut self.input_jobs,
+                );
             }
         }
         let approval_settle_due = runtime
@@ -12661,6 +12684,15 @@ impl OwnerState {
         self.commit_monitor_launch(&id);
     }
 
+    fn trace_monitor_stage(&self, id: &str, stage: &'static str, outcome: &'static str) {
+        let Some(launch) = self.monitor_launch(id) else {
+            return;
+        };
+        if let Some(delivery) = launch.feedback.issue_monitor_delivery_id.as_deref() {
+            crate::launch_trace::mark(delivery, &launch.session_id, stage, outcome);
+        }
+    }
+
     fn commit_monitor_launch(&mut self, id: &str) {
         let Some(launch) = self.monitor_launch(id) else {
             return;
@@ -12900,15 +12932,26 @@ impl OwnerState {
                     .lock()
                     .ok()
                     .map(|pane| pane.screen().contents());
+                if let Some(delivery) = launch.feedback.issue_monitor_delivery_id.as_deref() {
+                    crate::launch_trace::mark(
+                        delivery,
+                        &launch.session_id,
+                        "startup_timeout",
+                        crate::launch_trace::screen_kind(issue, screen.as_deref()),
+                    );
+                }
                 let detail =
                     super::monitor::monitor_startup_failure_detail(issue, screen.as_deref());
-                self.runtimes
-                    .get_mut(&id)
-                    .unwrap()
-                    .agent
-                    .as_mut()
-                    .unwrap()
-                    .monitor_startup_at = Some(now + std::time::Duration::from_secs(60));
+                let agent = self.runtimes.get_mut(&id).unwrap().agent.as_mut().unwrap();
+                agent.report_monitor_startup_failure_once(
+                    &id,
+                    &self.root,
+                    &detail,
+                    &self.sender,
+                    &mut self.input_jobs,
+                );
+                let watch_at = now + std::time::Duration::from_secs(60);
+                agent.monitor_startup_at = Some(watch_at);
                 if !self.begin_readiness(
                     &id,
                     None,
@@ -12920,12 +12963,6 @@ impl OwnerState {
                 ) {
                     self.input_jobs += 1;
                     let sender = self.sender.clone();
-                    let watch_at = self.runtimes[&id]
-                        .agent
-                        .as_ref()
-                        .unwrap()
-                        .monitor_startup_at
-                        .unwrap();
                     spawn_owner_worker(move || {
                         let result = launch.commit_startup_failure(&detail);
                         let _ = sender.send(OwnerMessage::MonitorStartupFailed {
@@ -13298,6 +13335,48 @@ fn publish_closed_monitor_census(
     };
     scan.publish_current_census()
         .map_err(|error| format!("Monitor census did not release the closed slot: {error}"))
+}
+
+impl AgentRuntimeRecord {
+    fn report_monitor_startup_failure_once(
+        &mut self,
+        id: &str,
+        root: &Path,
+        detail: &str,
+        sender: &mpsc::Sender<OwnerMessage>,
+        input_jobs: &mut usize,
+    ) {
+        // Sandbox detection can advance the deadline, and the post-report
+        // watch can fire again. Claim the diagnostic on the owner thread
+        // before dispatching I/O so these paths cannot race two ledger writes.
+        if self.monitor_startup_reported {
+            return;
+        }
+        self.monitor_startup_reported = true;
+        let target = gwt_core::error_ledger::ErrorTarget {
+            window_id: Some(id.to_owned()),
+            session_id: Some(self.active.session_id.clone()),
+            project_root: Some(root.display().to_string()),
+            issue: self
+                .feedback
+                .as_ref()
+                .and_then(|feedback| feedback.issue_monitor_launch_binding_issue_number()),
+        };
+        let sanitized = super::launch::sanitize_launch_log_error(detail);
+        tracing::error!(target: "gwt::agent_launch", stage = "monitor_startup_timeout",
+            window_id = %id, session_id = %self.active.session_id, agent_id = %self.active.agent_id,
+            error = %sanitized, "window launch failed");
+        *input_jobs += 1;
+        let sender = sender.clone();
+        spawn_owner_worker(move || {
+            crate::error_report::report_error_and_publish(
+                gwt_core::error_ledger::ErrorKind::LaunchFailure,
+                sanitized,
+                target,
+            );
+            let _ = sender.send(OwnerMessage::MonitorNotificationFinished { result: Ok(()) });
+        });
+    }
 }
 
 fn monitor_launch_for_agent(
@@ -13957,6 +14036,25 @@ fn is_transient_monitor_capacity_refusal(detail: &str) -> bool {
         || detail.starts_with("Machine Agent census is uncertain;")
 }
 
+// A durable failure closes the operation just like a deferral, but still
+// needs the normal launch diagnostic, even when a later retry is possible.
+#[derive(Clone, Copy)]
+enum MonitorAdmissionSettlement {
+    Unsettled,
+    Deferred,
+    Failed,
+}
+
+impl MonitorAdmissionSettlement {
+    fn is_committed(self) -> bool {
+        !matches!(self, Self::Unsettled)
+    }
+
+    fn reports_failure(self) -> bool {
+        !matches!(self, Self::Deferred)
+    }
+}
+
 fn retry_unclaimed_monitor_capacity(
     root: &Path,
     feedback: Option<&super::launch_payload::LaunchFeedbackContext>,
@@ -14350,6 +14448,19 @@ mod worker_tests {
         let after = crate::load_issue_monitor_prefs(&path).unwrap();
         assert!(after.pending_launch_deliveries.is_empty());
         assert!(after.autonomous_records[0].retry_not_before.is_some());
+    }
+
+    #[test]
+    fn monitor_admission_suppresses_only_deferred_failures() {
+        use MonitorAdmissionSettlement::*;
+
+        assert!(!Unsettled.is_committed());
+        assert!(Unsettled.reports_failure());
+        // Capacity requeue, stale cleanup and review capacity wait.
+        assert!(Deferred.is_committed());
+        assert!(!Deferred.reports_failure());
+        assert!(Failed.is_committed());
+        assert!(Failed.reports_failure());
     }
 
     #[test]
@@ -15884,6 +15995,7 @@ mod tests {
             monitor_commit_inflight: false,
             monitor_ready: false,
             monitor_retry_at: None,
+            monitor_startup_reported: false,
             monitor_startup_at: None,
             current: current.clone(),
             active: active_fixture(root.path(), &snapshot),
@@ -16225,6 +16337,7 @@ mod tests {
             monitor_commit_inflight: false,
             monitor_ready: false,
             monitor_retry_at: None,
+            monitor_startup_reported: false,
             monitor_startup_at: None,
             current,
             active: active_fixture(root.path(), &snapshot),
@@ -16815,6 +16928,158 @@ mod tests {
         owner.join().unwrap();
     }
 
+    /// Issue #8129: an installed runtime whose close fails is retained for
+    /// an exact retry. Its status thread observes the child exit on its own
+    /// and releases the master and writer (Issue #4142), so retention holds
+    /// descriptors only while the child is alive, whatever the close returns.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_runtime_close_holds_descriptors_only_while_child_is_alive() {
+        if !runs_alone_for_tty_fd_count(
+            "project_runtime::owner::tests::failed_runtime_close_holds_descriptors_only_while_child_is_alive",
+        ) {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let (mut state, receiver, handle) = owner_fixture(root.path());
+        settle_tty_fds();
+        let baseline = open_tty_fds();
+        let snapshot = gwt_agent::Session::new(
+            root.path(),
+            "main",
+            gwt_agent::AgentId::Custom("owner-fixture".into()),
+        );
+        snapshot.save(&sessions).unwrap();
+        let pane = super::super::spawn_unbound_pane(
+            "pane",
+            SpawnConfig {
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "echo gwt-8129-final-output; read line".into()],
+                cols: 80,
+                rows: 24,
+                env: Default::default(),
+                remove_env: Vec::new(),
+                cwd: Some(root.path().into()),
+            },
+            None,
+            1,
+            Some((&sessions, &snapshot.id)),
+            true,
+        )
+        .unwrap();
+        let pty = pane.shared_pty();
+        let current = Arc::new(AtomicBool::new(true));
+        state
+            .install_pane("pane".into(), 1, pane, current.clone())
+            .unwrap();
+        let screen = state.runtimes["pane"].pane.clone();
+        state.runtimes.get_mut("pane").unwrap().agent = Some(AgentRuntimeRecord {
+            feedback: None,
+            monitor_owner: None,
+            monitor_terminal_failure: None,
+            monitor_answer_inflight: false,
+            binding_repair_inflight: false,
+            monitor_source: None,
+            monitor_ack_replies: Vec::new(),
+            monitor_adopt_claim: false,
+            monitor_commit_inflight: false,
+            monitor_ready: false,
+            monitor_retry_at: None,
+            monitor_startup_reported: false,
+            monitor_startup_at: None,
+            current,
+            active: active_fixture(root.path(), &snapshot),
+            snapshot: snapshot.clone(),
+            capability_token: None,
+            issuer: state.issuer.clone(),
+            pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
+            pending_continue: None,
+            purpose_title: None,
+            readiness_deadline: None,
+        });
+        // test-hygiene: allow-wall-clock-deadline Bounds the fixture's first output; the parsed screen is the completion proof.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !screen
+            .lock()
+            .unwrap()
+            .screen()
+            .contents()
+            .contains("gwt-8129-final-output")
+        {
+            // test-hygiene: allow-wall-clock-deadline Expiry check of the output bound above.
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let live = open_tty_fds();
+        assert!(live >= baseline + 2, "a live runtime holds its descriptors");
+
+        // A changed durable proof fails the close before the kill.
+        set_fixture_incarnation(&snapshot, 2);
+        let mut events = handle.events.subscribe();
+        let owner = spawn_owner_worker(move || run_fixture_owner(state, receiver));
+        let close = || {
+            handle.request(request(OwnerCommand::Close {
+                id: "pane".into(),
+                incarnation: 1,
+            }))
+        };
+        assert!(close().await.is_err());
+        assert!(
+            pty.try_wait().unwrap().is_none(),
+            "the child is still alive"
+        );
+        settle_tty_fds();
+        assert_eq!(
+            open_tty_fds(),
+            live,
+            "a failed close must not take the PTY away from a live child"
+        );
+
+        // The tree exits, but the retry still cannot commit its Session.
+        assert!(crate::session_finalizer::kill_and_reap(&pty, "pane").unwrap());
+        for _ in 0..2 {
+            assert!(close().await.is_err());
+            // test-hygiene: allow-wall-clock-deadline Bounds the status thread's release; the descriptor count is the completion proof.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while open_tty_fds() != baseline {
+                // test-hygiene: allow-wall-clock-deadline Expiry check of the release bound above.
+                let expired = std::time::Instant::now() >= deadline;
+                assert!(
+                    !expired,
+                    "a retained runtime with an exited child must not hold PTY descriptors"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+        let health = handle.request(request(OwnerCommand::Health)).await.unwrap();
+        assert_eq!(health["reconciliation_required"], true);
+
+        // The released runtime still completes its exact close with the
+        // final screen, which lives in the parser, not the descriptors.
+        set_fixture_incarnation(&snapshot, 1);
+        close().await.unwrap();
+        let final_screen = loop {
+            if let OwnerEvent::Closed {
+                error: None,
+                final_screen,
+                ..
+            } = events.recv().await.unwrap()
+            {
+                break final_screen.expect("a successful close carries its final screen");
+            }
+        };
+        assert!(final_screen.screen.contains("gwt-8129-final-output"));
+        let health = handle.request(request(OwnerCommand::Health)).await.unwrap();
+        assert_eq!(health["reconciliation_required"], false);
+        handle.shutdown().await;
+        owner.join().unwrap();
+        settle_tty_fds();
+        assert_eq!(open_tty_fds(), baseline);
+    }
+
     /// Issue #8128: an unproven pane retirement that survives an owner
     /// shutdown is handed off as a durable record only. The next owner
     /// observes it without allocating a PTY or respawning the pane, no
@@ -17217,6 +17482,7 @@ mod tests {
             monitor_commit_inflight: false,
             monitor_ready: false,
             monitor_retry_at: None,
+            monitor_startup_reported: false,
             monitor_startup_at: None,
             monitor_adopt_claim: false,
             monitor_ack_replies: Vec::new(),
@@ -17356,6 +17622,7 @@ mod tests {
             monitor_commit_inflight: false,
             monitor_ready: false,
             monitor_retry_at: None,
+            monitor_startup_reported: false,
             monitor_startup_at: None,
             current,
             active: active_fixture(&worktree, &snapshot),
@@ -17530,6 +17797,7 @@ mod tests {
             monitor_commit_inflight: false,
             monitor_ready: false,
             monitor_retry_at: None,
+            monitor_startup_reported: false,
             monitor_startup_at: None,
             current,
             active: active_fixture(root.path(), &snapshot),
@@ -18138,6 +18406,7 @@ mod tests {
             monitor_commit_inflight: false,
             monitor_ready: false,
             monitor_retry_at: None,
+            monitor_startup_reported: false,
             monitor_startup_at: None,
             current,
             active,
@@ -18235,6 +18504,7 @@ mod tests {
             monitor_commit_inflight: false,
             monitor_ready: false,
             monitor_retry_at: None,
+            monitor_startup_reported: false,
             monitor_startup_at: None,
             current,
             active: active_fixture(root.path(), &snapshot),

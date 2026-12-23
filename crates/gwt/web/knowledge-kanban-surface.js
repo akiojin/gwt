@@ -187,7 +187,7 @@ const MONITOR_STATE_VIEWS = Object.freeze({
   blocked_by_claim: Object.freeze({ label: "Blocked by claim", tone: "needs-input" }),
   blocked_by_dependency: Object.freeze({ label: "Blocked by dependency", tone: "needs-input" }),
   skipped: Object.freeze({ label: "Skipped", tone: "idle" }),
-  needs_human: Object.freeze({ label: "Needs human", tone: "needs-input" }),
+  needs_human: Object.freeze({ label: "Needs your attention", tone: "needs-input" }),
 });
 
 export function monitorStateView(value) {
@@ -601,12 +601,50 @@ export function issueRowStateModel({
 // readiness gate reads — so the gauge never disagrees with "Missing AC".
 const ISSUE_ACCEPTANCE_LINE = /^\s*[-*]\s+\[([ xX])\]\s+(AC-\d+):\s*(.*)$/;
 
-export function issueAcceptanceProgress(markdown) {
+// Source lines own the gauge. Only borrow formatting from matching task
+// paragraphs, including nested lists, without mutating the full Issue body.
+function* acceptanceTasks(nodes) {
+  for (const block of nodes) {
+    if (block.type !== "list") continue;
+    for (const task of block.items) {
+      if (typeof task.checked === "boolean") yield task;
+      yield* acceptanceTasks(task.children);
+    }
+  }
+}
+
+export function issueAcceptanceProgress(markdown, nodes = []) {
+  // Count every source row as before. Only the Markdown parser knows which
+  // rows are real tasks rather than examples inside code or comments (#8905).
   const items = [];
-  for (const line of String(markdown || "").split(/\r?\n/)) {
+  const byLine = new Map();
+  const lines = String(markdown || "").split(/\r?\n/);
+  for (const [index, line] of lines.entries()) {
     const match = ISSUE_ACCEPTANCE_LINE.exec(line);
     if (!match) continue;
-    items.push({ id: match[2], done: match[1] !== " ", text: match[3].trim() });
+    const item = { id: match[2], done: match[1] !== " ", text: match[3].trim() };
+    items.push(item);
+    byLine.set(index + 1, item);
+  }
+  for (const task of acceptanceTasks(nodes)) {
+    const paragraph = task.children[0];
+    if (paragraph?.type !== "paragraph" || paragraph.children[0]?.type !== "text") continue;
+    const [first, ...rest] = paragraph.children;
+    const match = /^(AC-\d+):\s*/.exec(first.text);
+    if (!match) continue;
+    const text = first.text.slice(match[0].length);
+    const matches = item => item && !item.nodes && item.id === match[1] && item.done === task.checked;
+    let item = byLine.get(task.source_line);
+    if (task.source_line == null) {
+      // Older trees have no positions. Leave ambiguous rows literal.
+      const candidates = items.filter(matches);
+      const hint = text || rest[0]?.text || rest[0]?.children?.[0]?.text;
+      const compatible = candidates.length > 1 && hint
+        ? candidates.filter(row => row.text.includes(hint)) : candidates;
+      if (compatible.length === 1) item = compatible[0];
+    }
+    if (!matches(item)) continue;
+    item.nodes = [{ type: "paragraph", children: [{ type: "text", text }, ...rest] }];
   }
   return { items, done: items.filter((item) => item.done).length, total: items.length };
 }
@@ -1128,7 +1166,9 @@ export function createKnowledgeKanbanSurface({
         if (blackout === reportedIssueMonitorBlackout) return;
         reportedIssueMonitorBlackout = blackout;
         if (blackout) {
-          reportSurfaceError({ key: ISSUE_MONITOR_BLACKOUT_KEY, title: "Issues", message: blackout });
+          reportSurfaceError({ key: ISSUE_MONITOR_BLACKOUT_KEY, title: "Issues",
+            message: "No implementation agent is running. Ready issues are waiting. Check agent availability in Agents.",
+            details: blackout });
         } else {
           resolveSurfaceError(ISSUE_MONITOR_BLACKOUT_KEY);
         }
@@ -1139,7 +1179,7 @@ export function createKnowledgeKanbanSurface({
         syncIssueMonitorCapacityReport();
         const diagnostic = currentMonitorDiagnostic();
         const status = issueMonitorModel.read().status;
-        const occurrence = diagnostic ? JSON.stringify([diagnostic.key, diagnostic.message,
+        const occurrence = diagnostic ? JSON.stringify([diagnostic.key, diagnostic.stalled ? null : diagnostic.details,
           !diagnostic.stalled && status.last_error_source === "scan_failure"
             ? status.last_scan_error?.recorded_at || status.last_scan_at : ""]) : "";
         if (occurrence === reportedIssueMonitorError) return;
@@ -1150,7 +1190,7 @@ export function createKnowledgeKanbanSurface({
           ISSUE_MONITOR_ERROR_KEY = diagnostic.key;
           surfaceErrorSequence += 1;
           issueMonitorErrorSequence = surfaceErrorSequence;
-          const notice = { key: ISSUE_MONITOR_ERROR_KEY, title: "Issues", message: diagnostic.message };
+          const notice = { key: ISSUE_MONITOR_ERROR_KEY, title: "Issues", message: diagnostic.message, details: diagnostic.details };
           if (diagnostic.stalled) reportSurfaceNotice({ ...notice, level: "error" });
           else reportSurfaceError(notice);
         } else {
@@ -1653,6 +1693,8 @@ export function createKnowledgeKanbanSurface({
             tier_config_token: nextStatus?.tier_config_token ?? null,
             // Issue #3628: omitted (skip_serializing_if) once the fleet recovers.
             agent_blackout: nextStatus?.agent_blackout ?? null,
+            // A completed project drain is omitted on the wire.
+            drain: nextStatus?.drain ?? null,
             update_drain: nextStatus?.update_drain ?? null,
             autonomous_issues: Array.isArray(nextStatus?.autonomous_issues) ? nextStatus.autonomous_issues : [],
           };
@@ -4135,8 +4177,11 @@ export function createKnowledgeKanbanSurface({
       }
 
       function renderIssueDetailAcceptance(detail) {
-        const text = (detail.sections || []).map((section) => section?.body || "").join("\n");
-        return renderIssueDetailProgress("Acceptance criteria", issueAcceptanceProgress(text));
+        const items = (detail.sections || []).flatMap(section =>
+          issueAcceptanceProgress(section?.body, section?.content?.nodes).items);
+        return renderIssueDetailProgress("Acceptance criteria", {
+          items, done: items.filter(item => item.done).length, total: items.length,
+        });
       }
 
       function renderIssueDetailProgress(label, progress, onRemove) {
@@ -4167,7 +4212,9 @@ export function createKnowledgeKanbanSurface({
           row.dataset.done = item.done ? "true" : "false";
           row.appendChild(createNode("span", "issue-detail-ac-mark", item.done ? "✓" : "○"));
           if (item.id) row.appendChild(createNode("span", "issue-detail-ac-id", item.id));
-          row.appendChild(createNode("span", "issue-detail-ac-text", item.text));
+          row.appendChild(item.nodes
+            ? renderUiContent(document, { type: "markdown_tree", nodes: item.nodes, body: item.text }, "issue-detail-ac-text")
+            : createNode("span", "issue-detail-ac-text", item.text));
           if (onRemove && item.remove_at != null) {
             const remove = createNode("button", null, "Remove");
             remove.type = "button";
@@ -5979,7 +6026,7 @@ export function createKnowledgeKanbanSurface({
           }
           state.detail = event.detail ? { ...event.detail,
             sections: (event.detail.sections || []).map(section => ({ ...section,
-              content: { type: "markdown", body: section.body || "", body_html: section.body_html || "" } })) } : null;
+              content: { type: "markdown_tree", nodes: Array.isArray(section.body_tree) ? section.body_tree : [], body: section.body || "" } })) } : null;
           state.selectedNumber = event.detail?.number ?? state.selectedNumber ?? null;
           if (matchesLoadRequest) {
             finishKnowledgeLoad(state, event.id, event.knowledge_kind);

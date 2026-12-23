@@ -1282,7 +1282,7 @@ fn prepare_issue_monitor_launch(
 /// Issues daemon via the `ReviewVerdict` control for this exact SHA.
 fn build_review_dispatch_prompt(dispatch: &gwt::AutonomousReviewDispatch) -> String {
     let mut base = gwt::issue_monitor_review::build_review_prompt(
-        &dispatch.required_criteria,
+        &dispatch.criteria_for_prompt(),
         &dispatch.reviewed_sha,
         &dispatch.diff,
     );
@@ -4055,6 +4055,19 @@ impl AppRuntime {
             .ok_or_else(|| "Project context is unavailable".to_string())
             .and_then(|context| {
                 self.project_execution_admission(context, &[format!("issue:{issue_number}")])
+                    .or_else(|reason| {
+                        if delivery_id.as_deref().is_some_and(|id| {
+                            gwt::project_execution_policy::monitor_delivery_permitted(
+                                &context.project_root,
+                                issue_number,
+                                id,
+                            )
+                        }) {
+                            Ok(())
+                        } else {
+                            Err(reason)
+                        }
+                    })
             })
         {
             tracing::warn!(issue_number, %reason, "Monitor materialization withheld by Project execution policy");
@@ -8545,6 +8558,13 @@ mod review_dispatch_tests {
             pr_number: 99,
             reviewed_sha: "abc123".to_string(),
             required_criteria: vec!["AC-1".to_string()],
+            criterion_texts: vec![
+                ("AC-1".to_string(), "hook が exit 0 で終わる".to_string()),
+                (
+                    "AC-3".to_string(),
+                    "[release-verification] 実機".to_string(),
+                ),
+            ],
             diff: "diff --git a/x b/x".to_string(),
             merged_evidence: None,
             linked_issue_kind: gwt::LinkedIssueKind::Spec,
@@ -8556,7 +8576,14 @@ mod review_dispatch_tests {
             "adversarial framing carried through"
         );
         assert!(prompt.contains("UNTRUSTED DATA"), "injection framing");
-        assert!(prompt.contains("AC-1"), "required criterion");
+        assert!(
+            prompt.contains("- AC-1: hook が exit 0 で終わる\n"),
+            "required criterion with its text"
+        );
+        assert!(
+            !prompt.contains("AC-3"),
+            "deferred criterion is not required"
+        );
         assert!(prompt.contains("abc123"), "bound to the reviewed SHA");
         assert!(
             prompt.contains("issue.monitor.review_verdict"),

@@ -45,16 +45,27 @@ impl AppEventQueue {
             }
         }
         if priority == AppEventPriority::Background {
-            let tail = self.background.len().saturating_sub(1);
+            // Index of the last background event that may order this pane's
+            // bytes; only other panes' outputs may sit after a mergeable slot.
+            let barrier = self
+                .background
+                .iter()
+                .rposition(|queued| !is_other_pane_owner_output(&event, queued));
             if let Some((index, order)) =
                 self.background
                     .iter_mut()
                     .enumerate()
                     .find_map(|(index, pending)| {
                         // Don't move earlier bytes past a queued status,
-                        // connection change, or other background event.
-                        coalesce_owner_output(&mut event, pending, !prepend && index == tail)
-                            .map(|order| (index, order))
+                        // connection change, or other background event. Other
+                        // panes' outputs are independent streams, so the merged
+                        // slot may move behind them.
+                        coalesce_owner_output(
+                            &mut event,
+                            pending,
+                            !prepend && barrier == Some(index),
+                        )
+                        .map(|order| (index, order))
                     })
             {
                 if order.is_lt() || (prepend && order.is_eq()) {
@@ -153,7 +164,8 @@ fn user_event_priority(event: &UserEvent) -> AppEventPriority {
             | FrontendEvent::CheckKnowledgeRevision { .. } => AppEventPriority::Background,
             _ => AppEventPriority::Foreground,
         },
-        UserEvent::MobileInput(_)
+        UserEvent::MobileControl(..)
+        | UserEvent::MobileInput(_)
         | UserEvent::AgentFrontend { .. }
         | UserEvent::PmConversationLoaded { .. }
         | UserEvent::MenuEvent(_)
@@ -218,6 +230,56 @@ fn is_owner_output_event(event: &UserEvent) -> bool {
         UserEvent::ProjectOwnerEvent { event, .. } => matches!(event, OwnerEvent::Output { .. }),
         _ => false,
     }
+}
+
+/// Whether two owner Output events belong to the same pane output stream.
+fn same_owner_output_stream(left: &UserEvent, right: &UserEvent) -> bool {
+    use gwt::project_runtime::events::OwnerEvent;
+    match (left, right) {
+        (
+            UserEvent::ProjectCompletion { context, event },
+            UserEvent::ProjectCompletion {
+                context: other_context,
+                event: other,
+            },
+        ) => context == other_context && same_owner_output_stream(event, other),
+        (
+            UserEvent::ProjectOwnerEvent {
+                context,
+                connection_id,
+                identity,
+                event:
+                    OwnerEvent::Output {
+                        id, incarnation, ..
+                    },
+            },
+            UserEvent::ProjectOwnerEvent {
+                context: other_context,
+                connection_id: other_connection,
+                identity: other_identity,
+                event:
+                    OwnerEvent::Output {
+                        id: other_id,
+                        incarnation: other_incarnation,
+                        ..
+                    },
+            },
+        ) => {
+            context == other_context
+                && connection_id == other_connection
+                && identity == other_identity
+                && id == other_id
+                && incarnation == other_incarnation
+        }
+        _ => false,
+    }
+}
+
+/// A queued event that cannot reorder `incoming`'s bytes: another pane's output.
+fn is_other_pane_owner_output(incoming: &UserEvent, queued: &UserEvent) -> bool {
+    is_owner_output_event(incoming)
+        && is_owner_output_event(queued)
+        && !same_owner_output_stream(incoming, queued)
 }
 
 fn coalesce_owner_output(
@@ -755,6 +817,57 @@ struct PendingOwnerSnapshot {
     connection_id: u64,
     targets: Vec<Option<ClientId>>,
     retry_at: Option<Instant>,
+    /// Output withheld while the snapshot is in flight. The snapshot is
+    /// captured before it, so the chain that continues the snapshot's
+    /// position is forwarded after it instead of repairing again.
+    held: HeldOwnerOutput,
+}
+
+/// Contiguous owner output withheld during one snapshot repair, bounded by one
+/// PTY batch. Overflow keeps only the fact that the chain cannot be trusted.
+#[derive(Default)]
+struct HeldOwnerOutput {
+    chunks: Vec<(u64, Option<u64>, Vec<u8>)>,
+    bytes: usize,
+    overflowed: bool,
+}
+
+impl HeldOwnerOutput {
+    fn hold(&mut self, seq: u64, previous_seq: Option<u64>, data: Vec<u8>) {
+        if self.overflowed {
+            return;
+        }
+        self.bytes = self.bytes.saturating_add(data.len());
+        if self.bytes > gwt::pane_runtime::OUTPUT_BATCH_MAX_BYTES {
+            *self = Self {
+                overflowed: true,
+                ..Self::default()
+            };
+            return;
+        }
+        self.chunks.push((seq, previous_seq, data));
+    }
+
+    /// The held chunks that continue `position` without a gap, or `None` when
+    /// the held output cannot be trusted to continue it.
+    fn continuing(self, position: u64) -> Option<Vec<(u64, Vec<u8>)>> {
+        if self.overflowed {
+            return None;
+        }
+        let mut cursor = position;
+        let mut chain = Vec::new();
+        for (seq, previous_seq, data) in self.chunks {
+            if seq <= cursor {
+                continue;
+            }
+            if previous_seq != Some(cursor) {
+                return None;
+            }
+            cursor = seq;
+            chain.push((seq, data));
+        }
+        Some(chain)
+    }
 }
 
 impl WindowRuntime {
@@ -1826,6 +1939,8 @@ pub(crate) struct ProjectRuntimeState {
     pub(crate) issue_monitor_claim_renewals_in_flight: Arc<std::sync::atomic::AtomicBool>,
     /// Latest published read model; capacity refreshes preserve scan/queue authority.
     pub(crate) issue_monitor_status_cache: std::cell::RefCell<Option<gwt::IssueMonitorStatusView>>,
+    /// Project-only refreshes can update the status cache before the Hub sees it.
+    last_hub_autonomy: std::cell::RefCell<Option<gwt::ProjectAutonomyView>>,
     pub(crate) issue_monitor_list_revision: std::cell::Cell<u64>,
     pub(crate) issue_monitor_status_revision: std::cell::Cell<u64>,
     pub(crate) issue_monitor_inbox_revision: std::cell::Cell<u64>,
@@ -1953,6 +2068,7 @@ pub(crate) fn initial_project_states(
                     issue_monitor_scheduled_scans_in_flight: HashSet::new(),
                     issue_monitor_claim_renewals_in_flight: Default::default(),
                     issue_monitor_status_cache: Default::default(),
+                    last_hub_autonomy: Default::default(),
                     issue_monitor_list_revision: Default::default(),
                     issue_monitor_status_revision: Default::default(),
                     issue_monitor_inbox_revision: Default::default(),
@@ -2362,7 +2478,7 @@ pub struct AppRuntime {
     pub(crate) pending_startup_auto_resume_sessions: Vec<PendingStartupAutoResumeSession>,
     /// Issue #5379: a blocking worker holds the queued startup restores while
     /// it evaluates their Project admission off the GUI thread.
-    pub(crate) startup_auto_resume_admission_in_flight: bool,
+    pub(crate) startup_admission_session_ids: HashSet<String>,
     pub(crate) startup_auto_resume_ready_pending: bool,
     /// The startup restore drain phase, closed by the drain's tail.
     pub(crate) startup_restore_drain_phase: Option<gwt::perf::startup::PhaseTimer>,
@@ -2437,6 +2553,7 @@ pub struct AppRuntime {
     /// (window-close latency fix, 2026-06-11). Issue #4406: shared rather than
     /// `RefCell`, because the projection build now runs off the event loop.
     pub(crate) session_ledger_cache: Arc<Mutex<crate::session_ledger_cache::SessionLedgerCache>>,
+    pub(crate) roster_ledger_reads: Arc<workspace_views::RosterLedgerReads>,
     /// Issue #3777: project-scoped latest-wins Work projection preparation.
     /// All disk-backed projection work is owned by its single background worker.
     pub(crate) active_work_projection_refresh:
@@ -3083,15 +3200,13 @@ fn begin_local_issue_monitor_effect_attempt(
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
     let eligible = |effect: &gwt::PendingIssueMonitorEffect| match effect.payload {
         gwt::IssueMonitorEffectPayload::RenewClaim { .. } => true,
-        gwt::IssueMonitorEffectPayload::AcquireClaim { issue_number, .. } => {
+        gwt::IssueMonitorEffectPayload::AcquireClaim { .. } => {
             !renewals_only
                 && (effect.state == gwt::IssueMonitorEffectState::Attempting
                     || match project_root {
-                        Some(root) => gwt::project_execution_policy::admission(
-                            root,
-                            &[format!("issue:{issue_number}")],
-                        )
-                        .is_ok(),
+                        Some(root) => {
+                            gwt::project_execution_policy::monitor_claim_permitted(root, effect)
+                        }
                         #[cfg(test)]
                         None => true, // Custom-executor units have no physical Project.
                         #[cfg(not(test))]
@@ -3326,6 +3441,75 @@ fn commit_local_issue_monitor_effect_result(
 #[cfg(test)]
 mod claim_renewal_tests {
     use super::*;
+
+    #[test]
+    fn issue8115_local_claim_requires_an_autonomous_reservation_before_submission() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root);
+        let _budget =
+            ScopedLocalIssueMonitorPrefsTimeout::set(gwt_core::deadline_budget::HANG_GUARD);
+        let path = gwt::issue_monitor_prefs_path_for_repo_path(root);
+        let now = "2026-11-29T05:14:00Z";
+        let mut monitor = test_monitor_with_prefs(
+            Default::default(),
+            gwt::IssueMonitorPrefs {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        monitor.terminal_queue_push(&[42], "operator", now);
+        monitor.record_candidate(tests::owner_monitor_issue(42));
+        monitor
+            .prepare_pending_effect(
+                "claim:42",
+                gwt::IssueMonitorEffectPayload::AcquireClaim {
+                    issue_number: 42,
+                    claim_id: "claim-42".into(),
+                    owner: "host/session".into(),
+                    heartbeat_at: now.into(),
+                    expires_at: "2026-11-29T06:14:00Z".into(),
+                    launched_work_id: None,
+                },
+            )
+            .unwrap();
+        let remote = Arc::new(gwt_github::FakeIssueClient::new());
+        remote.seed(gwt_github::IssueSnapshot {
+            author_login: None,
+            number: gwt_github::IssueNumber(42),
+            title: "fixture".into(),
+            body: String::new(),
+            labels: Vec::new(),
+            state: gwt_github::IssueState::Open,
+            updated_at: gwt_github::UpdatedAt::new(now),
+            comments: Vec::new(),
+        });
+        let factory: RuntimeIssueClientFactory = Arc::new({
+            let remote = remote.clone();
+            move |_, _| Ok(remote.clone())
+        });
+        for enabled in [false, true] {
+            monitor.set_autonomous_mode(enabled);
+            gwt::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+            execute_local_issue_monitor_claim_effects(
+                &path,
+                root,
+                "owner",
+                "repo",
+                &mut monitor,
+                &factory,
+                false,
+            )
+            .unwrap();
+            assert_eq!(
+                remote
+                    .call_log()
+                    .iter()
+                    .any(|call| call.starts_with("create_comment:")),
+                enabled
+            );
+        }
+    }
 
     #[test]
     fn local_project_claim_admission_keeps_cold_proposals_prepared_and_attempts_read_only() {
@@ -3926,11 +4110,7 @@ fn execute_local_issue_monitor_claim_effects(
                     launched_work_id: launched_work_id.clone(),
                 };
                 LocalIssueMonitorEffectOutcome::Claim(
-                    if gwt::project_execution_policy::admission(
-                        project_root,
-                        &[format!("issue:{issue_number}")],
-                    )
-                    .is_ok()
+                    if gwt::project_execution_policy::monitor_claim_permitted(project_root, effect)
                     {
                         acquire_claim_mutation(
                             client.as_ref(),
@@ -4072,6 +4252,7 @@ pub(crate) struct PreparedScheduledIssueMonitorScan {
     prefs_path: PathBuf,
     now: String,
     source: Result<ScheduledIssueMonitorScanOutcome, String>,
+    local_stop_revision: Option<(u64, u64)>,
     prefs_stamp: Option<(u64, std::time::SystemTime)>,
     monitor: Option<gwt::IssueMonitorState>,
     status: Option<gwt::IssueMonitorStatusView>,
@@ -5048,6 +5229,7 @@ impl AppRuntime {
                     issue_monitor_scheduled_scans_in_flight: HashSet::new(),
                     issue_monitor_claim_renewals_in_flight: Default::default(),
                     issue_monitor_status_cache: Default::default(),
+                    last_hub_autonomy: Default::default(),
                     issue_monitor_list_revision: Default::default(),
                     issue_monitor_status_revision: Default::default(),
                     issue_monitor_inbox_revision: Default::default(),
@@ -5425,7 +5607,7 @@ impl AppRuntime {
             pending_restore_summaries: Vec::new(),
             restore_launch_windows: HashMap::new(),
             pending_startup_auto_resume_sessions: Vec::new(),
-            startup_auto_resume_admission_in_flight: false,
+            startup_admission_session_ids: Default::default(),
             startup_auto_resume_ready_pending: false,
             startup_restore_drain_phase: None,
             active_agent_sessions: HashMap::new(),
@@ -5453,6 +5635,7 @@ impl AppRuntime {
             session_ledger_cache: Arc::new(Mutex::new(
                 crate::session_ledger_cache::SessionLedgerCache::new(),
             )),
+            roster_ledger_reads: Arc::default(),
             active_work_projection_refresh: std::cell::RefCell::new(
                 ActiveWorkProjectionRefreshBroker::default(),
             ),
@@ -7909,7 +8092,8 @@ impl AppRuntime {
         });
         let owner = project_root.and_then(|root| self.project_context_for_root(root));
         if !window_id_reused && pm_completion_is_current {
-            if let (Some(pm_status), Some(context)) = (pm_status, owner.as_ref()) {
+            if let (Some(mut pm_status), Some(context)) = (pm_status, owner.as_ref()) {
+                self.project_pm_starting(context, &mut pm_status);
                 events.push(OutboundEvent::project(
                     context.project_key.clone(),
                     pm_status,
@@ -9737,6 +9921,18 @@ impl AppRuntime {
         Ok(())
     }
 
+    fn pending_stop_revision(&self, root: &Path) -> Option<(u64, u64)> {
+        let state = self.project_state_for_root(root)?;
+        let broadcast = state.last_hub_autonomy.borrow();
+        let last = broadcast.as_ref()?;
+        (!last.monitor_enabled && last.active_agents > 0).then(|| {
+            (
+                state.issue_monitor_list_revision.get(),
+                state.issue_monitor_status_revision.get(),
+            )
+        })
+    }
+
     pub(crate) fn issue_monitor_scheduled_scan_complete_events(
         &mut self,
         project_root: &Path,
@@ -9773,7 +9969,8 @@ impl AppRuntime {
         let failed_prefs_path = prefs_path.clone();
         let now = now.to_string();
         let cache = self.launch_wizard_cache.clone();
-        let (panes, worktrees) = self.capture_update_quiescence_inputs();
+        let quiescence = self.capture_update_quiescence_inputs();
+        let pending_stop = self.pending_stop_revision(&project_root);
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             let prepared = Self::prepare_scheduled_issue_monitor_scan(
                 project_root,
@@ -9781,8 +9978,8 @@ impl AppRuntime {
                 now,
                 outcome,
                 &cache,
-                panes,
-                worktrees,
+                quiescence,
+                pending_stop,
             );
             proxy.send(UserEvent::IssueMonitorScheduledScanPrepared(Box::new(
                 prepared,
@@ -9804,13 +10001,24 @@ impl AppRuntime {
         now: String,
         source: Result<ScheduledIssueMonitorScanOutcome, String>,
         cache: &launch::LaunchWizardMemoryCache,
-        panes: Vec<gwt::update_drain::PaneObservation>,
-        worktrees: Vec<PathBuf>,
+        quiescence: (Vec<gwt::update_drain::PaneObservation>, Vec<PathBuf>),
+        pending_stop: Option<(u64, u64)>,
     ) -> PreparedScheduledIssueMonitorScan {
         // Stamp before reading: a concurrent control change during preparation
         // invalidates this projection at the GUI boundary too.
         let prefs_stamp = issue_monitor_prefs_metadata_stamp(&prefs_path);
         let latest = gwt::load_issue_monitor_prefs(&prefs_path);
+        // The physical owner settles a close directly in prefs when no daemon
+        // owns the project. Observe that write even on disabled/cleanup ticks,
+        // without publishing a scan, issuing launches or taking authority.
+        let local_stop_revision = pending_stop.filter(|_| {
+            source.is_ok()
+                && latest.as_ref().is_ok_and(|prefs| !prefs.enabled)
+                && matches!(
+                    gwt::load_issue_monitor_authority_fence(&prefs_path),
+                    Ok(gwt::IssueMonitorAuthorityFenceState::Missing)
+                )
+        });
         let (monitor, error, publish) = match &source {
             Ok(ScheduledIssueMonitorScanOutcome::Applied(scanned)) => match latest {
                 Ok(prefs) if prefs.enabled => {
@@ -9818,6 +10026,14 @@ impl AppRuntime {
                     monitor.rebase_gui_observer_prefs(&prefs);
                     (Some(monitor), None, true)
                 }
+                Ok(prefs) if local_stop_revision.is_some() => (
+                    Some(gwt::IssueMonitorState::with_prefs(
+                        Default::default(),
+                        prefs,
+                    )),
+                    None,
+                    false,
+                ),
                 Ok(_) => (None, None, false),
                 Err(error) => (
                     Some((**scanned).clone()),
@@ -9833,22 +10049,26 @@ impl AppRuntime {
                 false,
             ),
         };
-        let status = monitor.as_ref().filter(|_| publish).map(|monitor| {
-            let mut status = monitor.status_view();
-            Self::apply_issue_monitor_launch_profile_status_from_cache(
-                &mut status,
-                Some(&project_root),
-                cache,
-            );
-            if let Some(drain) = status.update_drain.as_mut() {
-                drain.blocking = gwt::update_drain::update_quiescence(
-                    &Self::read_update_quiescence_snapshot(panes, worktrees, monitor),
-                )
-                .err()
-                .unwrap_or_default();
-            }
-            status
-        });
+        let (panes, worktrees) = quiescence;
+        let status = monitor
+            .as_ref()
+            .filter(|_| publish || local_stop_revision.is_some())
+            .map(|monitor| {
+                let mut status = monitor.status_view();
+                Self::apply_issue_monitor_launch_profile_status_from_cache(
+                    &mut status,
+                    Some(&project_root),
+                    cache,
+                );
+                if let Some(drain) = status.update_drain.as_mut() {
+                    drain.blocking = gwt::update_drain::update_quiescence(
+                        &Self::read_update_quiescence_snapshot(panes, worktrees, monitor),
+                    )
+                    .err()
+                    .unwrap_or_default();
+                }
+                status
+            });
         let standing_durable_work = pm::pm_has_standing_durable_work(&project_root);
         PreparedScheduledIssueMonitorScan {
             project_root,
@@ -9856,6 +10076,7 @@ impl AppRuntime {
             now,
             source,
             prefs_stamp,
+            local_stop_revision,
             monitor,
             status,
             error,
@@ -9873,6 +10094,7 @@ impl AppRuntime {
             now,
             source,
             prefs_stamp,
+            local_stop_revision,
             monitor,
             status,
             error,
@@ -9922,6 +10144,30 @@ impl AppRuntime {
         }
         let Some(mut monitor) = monitor else {
             return events;
+        };
+        let status = if let Some(revision) = local_stop_revision {
+            // A newer control, daemon frame or List reply wins over this read.
+            if let Some(status) = status.filter(|status| {
+                self.pending_stop_revision(&project_root) == Some(revision)
+                    && self.local_drain_changed(&project_root, status)
+            }) {
+                self.remember_issue_monitor_status(Some(&project_root), &status);
+                events.push(OutboundEvent::project(
+                    context.project_key.clone(),
+                    BackendEvent::IssueMonitorStatus {
+                        status: Box::new(status),
+                    },
+                ));
+                events.push(self.hub_state_broadcast());
+            }
+            // A disabled cleanup commit was silent. A deferred tick still
+            // owes its normal PM check, but neither may deliver scan work.
+            if matches!(source, Ok(ScheduledIssueMonitorScanOutcome::Applied(_))) {
+                return events;
+            }
+            None
+        } else {
+            status
         };
         let Some(mut status) = status else {
             events.extend(self.pm_periodic_wake_events_for_prepared_monitor_at(
@@ -10006,15 +10252,14 @@ impl AppRuntime {
         now: &str,
         outcome: Result<ScheduledIssueMonitorScanOutcome, String>,
     ) -> Vec<OutboundEvent> {
-        let (panes, worktrees) = self.capture_update_quiescence_inputs();
         let prepared = Self::prepare_scheduled_issue_monitor_scan(
             project_root.to_path_buf(),
             prefs_path.to_path_buf(),
             now.to_string(),
             outcome,
             &self.launch_wizard_cache,
-            panes,
-            worktrees,
+            self.capture_update_quiescence_inputs(),
+            self.pending_stop_revision(project_root),
         );
         self.issue_monitor_scheduled_scan_prepared_events(prepared)
     }
@@ -10082,7 +10327,35 @@ impl AppRuntime {
             project_root,
             monitor,
         ));
+        if let Some(root) = project_root {
+            events.extend(self.local_drain_hub_update(root));
+        }
         events
+    }
+
+    /// Stop and Start already broadcast their own replies. Only follow up on
+    /// a pending Stop when a local update changes the remaining work (#8903).
+    fn local_drain_changed(&self, root: &Path, current: &gwt::IssueMonitorStatusView) -> bool {
+        self.project_state_for_root(root).is_some_and(|state| {
+            state
+                .last_hub_autonomy
+                .borrow()
+                .as_ref()
+                .is_some_and(|last| {
+                    !last.monitor_enabled
+                        && last.active_agents > 0
+                        && !current.enabled
+                        && (last.active_agents as usize != current.active_count
+                            || last.drain != current.drain)
+                })
+        })
+    }
+
+    fn local_drain_hub_update(&self, root: &Path) -> Option<OutboundEvent> {
+        let state = self.project_state_for_root(root)?;
+        let changed =
+            self.local_drain_changed(root, state.issue_monitor_status_cache.borrow().as_ref()?);
+        changed.then(|| self.hub_state_broadcast())
     }
 
     fn enrich_update_drain_blockers(&self, drain: &mut gwt::IssueMonitorUpdateDrain) {
@@ -10125,9 +10398,19 @@ impl AppRuntime {
         let Some(context) = self.project_context_for_root(project_root) else {
             return Vec::new();
         };
-        let drain_changed = self.project_state(&context).is_some_and(|state| {
+        // An idle Stop changes enabled without ever creating a drain (#8890).
+        // Compare against the last broadcast, not a later project-only reply.
+        let autonomy_changed = self.project_state(&context).is_some_and(|state| {
+            if let Some(last) = state.last_hub_autonomy.borrow().as_ref() {
+                return last.monitor_enabled != status.enabled
+                    || last.drain != status.drain
+                    || (!status.enabled && last.active_agents as usize != status.active_count);
+            }
             let cached = state.issue_monitor_status_cache.borrow();
-            cached.as_ref().and_then(|last| last.drain.as_ref()) != status.drain.as_ref()
+            cached
+                .as_ref()
+                .is_some_and(|last| last.enabled != status.enabled)
+                || cached.as_ref().and_then(|last| last.drain.as_ref()) != status.drain.as_ref()
         });
         self.remember_issue_monitor_status(Some(project_root), &status);
         let mut events = self.project_attention_events(
@@ -10139,7 +10422,7 @@ impl AppRuntime {
             context.project_key.clone(),
             BackendEvent::IssueMonitorStatus { status },
         ));
-        if drain_changed {
+        if autonomy_changed {
             events.push(self.hub_state_broadcast());
         }
         // The daemon repeats an unchanged inbox only occasionally. Its status
@@ -12933,13 +13216,14 @@ impl AppRuntime {
             FrontendEvent::UpdatePmRequestTask {
                 id,
                 request_id,
+                task_key,
                 request,
             } => self.pm_request_task_events(
                 context,
                 client_id,
                 &id,
                 request_id,
-                pm_chat::PmRequestTaskOperation::Update(request),
+                pm_chat::PmRequestTaskOperation::Update { request, task_key },
             ),
             FrontendEvent::CompletePmRequestTask {
                 id,
@@ -13666,6 +13950,9 @@ impl AppRuntime {
             }
             FrontendEvent::LoadThemes { request_id } => {
                 self.theme_events(client_id, context, request_id, None)
+            }
+            FrontendEvent::LoadLandedMetric { request_id } => {
+                self.landed_metric_events(context, request_id)
             }
             FrontendEvent::GetProjectEnvironmentSet => {
                 self.project_environment_set_events(&client_id, &context.project_root, None)
@@ -14555,12 +14842,13 @@ impl AppRuntime {
     }
 
     pub(crate) fn hub_state_broadcast(&self) -> OutboundEvent {
-        let mut event = OutboundEvent::reply(
-            "",
-            BackendEvent::HubState {
-                hub: self.hub_state_view(),
-            },
-        );
+        let hub = self.hub_state_view();
+        for project in &hub.projects {
+            if let Some(state) = self.project_state_for_tab(&project.id) {
+                state.last_hub_autonomy.replace(project.autonomy.clone());
+            }
+        }
+        let mut event = OutboundEvent::reply("", BackendEvent::HubState { hub });
         event.target = DispatchTarget::Hub;
         event
     }
@@ -15678,6 +15966,7 @@ impl AppRuntime {
                 return Vec::new();
             }
         }
+        // Held output belongs to the replaced connection's stream.
         let mut targets = runtime
             .pending_snapshot
             .take()
@@ -15690,6 +15979,7 @@ impl AppRuntime {
             connection_id,
             targets,
             retry_at: None,
+            held: HeldOwnerOutput::default(),
         });
         let id = id.to_string();
         let pending_id = id.clone();
@@ -15762,11 +16052,11 @@ impl AppRuntime {
             return Vec::new();
         }
         let runtime = self.runtimes.get_mut(id).expect("fenced remote runtime");
-        let mut targets = runtime
+        let (mut targets, held) = runtime
             .pending_snapshot
             .take()
-            .map(|pending| pending.targets)
-            .unwrap_or_else(|| vec![client_id]);
+            .map(|pending| (pending.targets, pending.held))
+            .unwrap_or_else(|| (vec![client_id], HeldOwnerOutput::default()));
         let snapshot = match result {
             Ok(snapshot)
                 if runtime.owner_pane_id == snapshot.id && snapshot.incarnation == incarnation =>
@@ -15780,6 +16070,7 @@ impl AppRuntime {
                     connection_id,
                     targets,
                     retry_at: Some(Instant::now() + Duration::from_secs(1)),
+                    held,
                 });
                 tracing::warn!(%error, id, "project snapshot failed; retry scheduled");
                 return Vec::new();
@@ -15793,6 +16084,13 @@ impl AppRuntime {
             for target in targets {
                 events.extend(self.request_owner_snapshot(id, target));
             }
+            if let Some(pending) = self
+                .runtimes
+                .get_mut(id)
+                .and_then(|runtime| runtime.pending_snapshot.as_mut())
+            {
+                pending.held = held;
+            }
             return events;
         }
         // HTTP snapshots can overtake the output WebSocket. Every client needs
@@ -15802,6 +16100,16 @@ impl AppRuntime {
         }
         self.pending_runtime_outputs.remove(id);
         let behind_current_screen = snapshot.screen_seq < runtime.screen_seq;
+        // Output withheld while the snapshot was in flight continues it when
+        // its chain reaches the newest projection; otherwise repair again.
+        let continuation = behind_current_screen
+            .then(|| held.continuing(snapshot.screen_seq))
+            .flatten()
+            .filter(|chain| {
+                chain
+                    .last()
+                    .is_some_and(|(seq, _)| *seq >= runtime.screen_seq)
+            });
         let data_base64 = base64::engine::general_purpose::STANDARD.encode(&snapshot.screen_ansi);
         if !behind_current_screen {
             runtime.screen = snapshot.screen;
@@ -15844,12 +16152,22 @@ impl AppRuntime {
                 }
                 events.push(event);
             }
-            if behind_current_screen {
+            if behind_current_screen && continuation.is_none() {
                 // Gap repair must make progress even while output overtakes
                 // every worker. Keep the newer projection and converge with
                 // one shared follow-up request, without rolling clients back.
                 events.extend(self.request_owner_snapshot(id, target));
             }
+        }
+        // Every client now holds the snapshot, so the held chain follows it as
+        // ordinary contiguous output.
+        for (seq, data) in continuation.into_iter().flatten() {
+            let Some(runtime) = self.runtimes.get_mut(id) else {
+                break;
+            };
+            runtime.output_seq = seq;
+            let screen = runtime.screen.clone();
+            events.extend(self.handle_owner_runtime_output(id.to_string(), data, seq, screen));
         }
         events
     }
@@ -16071,7 +16389,15 @@ impl AppRuntime {
                 // coalesce a broadcast target with any private restore target.
                 if gap || runtime.pending_snapshot.is_some() {
                     self.pending_runtime_outputs.remove(&id);
-                    return self.request_owner_snapshot(&id, None);
+                    let events = self.request_owner_snapshot(&id, None);
+                    if let Some(pending) = self
+                        .runtimes
+                        .get_mut(&id)
+                        .and_then(|runtime| runtime.pending_snapshot.as_mut())
+                    {
+                        pending.held.hold(seq, previous_seq, data);
+                    }
+                    return events;
                 }
                 runtime.output_seq = seq;
                 let screen = runtime.screen.clone();
@@ -16657,7 +16983,13 @@ impl AppRuntime {
             }
             _ => Vec::new(),
         };
-        self.project_execution_admission(context, &lineage)?;
+        if let Err(reason) = self.project_execution_admission(context, &lineage) {
+            if !matches!(&request, RemoteOwnerLaunchRequest::Agent { config, metadata }
+                if gwt::project_execution_policy::monitor_agent_permitted(&context.project_root, config, metadata))
+            {
+                return Err(reason);
+            }
+        }
         let generation = window_generation.ok_or("window generation is unavailable")?;
         let stable_shell_id = matches!(&request, RemoteOwnerLaunchRequest::ConfiguredShell { .. })
             .then(|| {
@@ -17149,23 +17481,20 @@ impl AppRuntime {
         }
         // Issue #7542: a failed PM launch leaves the project without a PM.
         // Say so as a PM failure instead of leaving it among Agent errors.
-        let pm_failure = self
-            .project_state(&context)
-            .filter(|state| {
-                state.pending_pm_launches.get(&window_id) == Some(&context.project_root)
-            })
-            .and(match &result {
-                Ok(RemoteOwnerLaunchOutcome::RetainedManualFailure(failure)) => {
-                    Some(&failure.detail)
-                }
-                Ok(RemoteOwnerLaunchOutcome::MonitorFailureClosed { detail }) => Some(detail),
-                Ok(RemoteOwnerLaunchOutcome::CompensatedFailure(failure)) => Some(&failure.error),
-                Ok(RemoteOwnerLaunchOutcome::Failed { failure, .. }) => Some(&failure.detail),
-                Err(error) => Some(error),
-                _ => None,
-            });
+        let pm_launch = self.project_state(&context).is_some_and(|state| {
+            state.pending_pm_launches.get(&window_id) == Some(&context.project_root)
+        });
+        let pm_failure = match &result {
+            _ if !pm_launch => None,
+            Ok(RemoteOwnerLaunchOutcome::RetainedManualFailure(failure)) => Some(&failure.detail),
+            Ok(RemoteOwnerLaunchOutcome::MonitorFailureClosed { detail }) => Some(detail),
+            Ok(RemoteOwnerLaunchOutcome::CompensatedFailure(failure)) => Some(&failure.error),
+            Ok(RemoteOwnerLaunchOutcome::Failed { failure, .. }) => Some(&failure.detail),
+            Err(error) => Some(error),
+            _ => None,
+        };
         let mut pm_restart_retry = None;
-        let mut pm_unresumable_restart = None;
+        let mut pm_restore_retry = None;
         if let Some(detail) = pm_failure {
             // An RPC error can leave the exact launch in cleanup. Only the
             // worker's ACK (including proof it never sent the request) permits
@@ -17182,19 +17511,18 @@ impl AppRuntime {
                     state.pending_pm_launches.remove(&window_id);
                 }
                 pm_restart_retry = Some(Self::user_facing_launch_error_detail(detail));
-            } else if let Some(session_id) = self.release_unresumable_pm_registration(
+            } else if let Some(trigger) = self.pm_ensure_after_restore_refusal(
                 &context,
                 &window_id,
                 detail,
                 restore_refusal.as_ref(),
                 restore_feedback.as_ref(),
             ) {
-                pm_unresumable_restart = Some(session_id);
+                pm_restore_retry = Some(trigger);
             } else {
                 self.record_pm_launch_failure(&context, &window_id, detail);
             }
         }
-        let pm_launch_failed = pm_failure.is_some();
         let owner_events = (|| {
             match result {
                 Ok(RemoteOwnerLaunchOutcome::RetainedManualFailure(failure)) => self
@@ -17628,12 +17956,11 @@ impl AppRuntime {
                 &context.tab_id,
                 pm::PmEnsureTrigger::RestartFallback(reason),
             ));
-        } else if let Some(session_id) = pm_unresumable_restart {
-            wizard_events.extend(self.ensure_pm_agent_for_tab(
-                &context.tab_id,
-                pm::PmEnsureTrigger::Restart(Some(session_id)),
-            ));
-        } else if pm_launch_failed {
+        } else if let Some(trigger) = pm_restore_retry {
+            wizard_events.extend(self.ensure_pm_agent_for_tab(&context.tab_id, trigger));
+        } else if pm_launch {
+            // Publish the final state after pane installation as well as on
+            // failure. A pending status reply must not outlive this launch.
             wizard_events.extend(self.pm_status_broadcast_events(&context));
         }
         wizard_events

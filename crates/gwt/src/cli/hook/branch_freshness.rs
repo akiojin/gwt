@@ -250,10 +250,10 @@ fn warning() -> String {
 }
 
 fn unavailable(worktree: &Path, error: impl std::fmt::Display) -> String {
-    eprintln!(
+    crate::cli::hook::diagnostics::stderr_line(format_args!(
         "gwtd hook branch-freshness: optional evidence unavailable in {}: {error}",
         worktree.display()
-    );
+    ));
     format!(
         "Branch freshness warning: optional evidence is unavailable ({error}); freshness is \
          unknown. {}",

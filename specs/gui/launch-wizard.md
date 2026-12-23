@@ -2,7 +2,7 @@
 id: launch-wizard
 title: Launch Wizard（エージェント起動ウィザード）
 area: gui
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on:
@@ -400,6 +400,8 @@ Windows users launching an agent from Launch Wizard must be able to press `Conti
 
 ### US-3 への追記（2026-05-29）: Claude 既定モデルラベルの追従（Opus 4.8）
 
+> #8925 で版付きラベルを廃止した。現行の表示は FR-182 を参照。
+
 Launch Wizard の Claude モデル候補先頭 `Default (...)` は Claude Code CLI の現行既定モデルを情報表示するラベルであり、`Default` 選択時は `--model` を渡さず CLI 既定に委ねる。Claude Code 本体の既定が Opus 4.8 へ更新されたため、ラベルと xHigh effort の説明文を Opus 4.8 に追従させる（後者の説明は 2026-06-10 の effort 既定追記で supersede される）。
 
 1. Claude を選択したとき、モデル候補先頭は `Default (Opus 4.8)` と表示される。
@@ -490,6 +492,8 @@ US-3 は提示する選択肢を規定していたが、各入力をどの操作
 対象外（本追記）：Agent terminal window 起動後の overlay / PTY 表示仕様変更。新規 backend protocol event の追加。Start Work branch naming semantics の変更。
 
 ### US-3 への追記（2026-06-10）: Claude モデル候補に Fable 5 を追加
+
+> #8925 以降の表示順と既定ラベルは FR-182 を参照。
 
 Claude Code v2.1.170 で新モデル Fable 5（model ID `claude-fable-5`、CLI alias `fable`）がリリースされ、Launch Wizard の Claude モデル候補に `fable` を追加し、Claude Code と同じ順序（`Default` の直後）で提示する。Fable 5 は Opus と同じ effort surface を持つため、reasoning は Opus と同じ effort ladder を共有する。既定モデル（`Default (Opus 4.8)`）は不変。
 
@@ -793,6 +797,7 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **FR-179**: The current frontend shall render and update Fast mode using the generic fields. Reload shall replace stale browser View state with the current authoritative backend View（原典 Issue #4825 superseding amendment 節の Functional requirements。元は ID なし、転記時に付番）
 - **FR-180**: Branch and Workspace cleanup requests shall require operation_id. Missing operation_id shall be rejected during deserialization before cleanup begins. Cleanup tasks, tracked progress/results, reconnect and reload responses shall retain the same required identity（原典 Issue #4825 superseding amendment 節の Functional requirements。元は ID なし、転記時に付番）
 - **FR-181**: Untagged cleanup compatibility is retired under PM Board 020cbe0d. It is a transient frontend protocol contract, not a persistent-data migration subject to the v9.72.1 floor（原典 Issue #4825 superseding amendment 節の Functional requirements。元は ID なし、転記時に付番）
+- **FR-182**: 起動画面と実行環境設定のモデル候補は経由ツールごとに同じ一覧を使う。Claude Code は Default、Opus、Fable、Sonnet、Haiku の順で、既定はモデル指定なし、系列はバージョンを固定せず CLI が解決する。Codex は現行のカタログ順で各バージョンを選べる。過去の US-3 追記の版付き Default 表示と Fable の順序は本要件で置き換える（#8925）。
 
 ## 受け入れ基準
 
@@ -913,6 +918,7 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **AC-115**: regression test で `reserve_start_work_branch_name_with_reservations` の closure が候補ごとに 1 回 (= 1 回の `git for-each-ref`) になることを固定する（原典 SC-PERF-002。転記時に付番）
 - **AC-116**: regression test で `ProjectTabRuntime::main_worktree_root` が初回呼び出し以降は `main_worktree_root_cache` から返ることを固定する（原典 SC-PERF-003。転記時に付番）
 - **AC-117**: Windows 実機の手動 GUI smoke で Branch 起点 / Start Work 起点いずれの Launch Wizard も 1 秒以内に表示される (体感計測)（原典 SC-PERF-004。転記時に付番）
+- **AC-118**: 実行環境設定の入力候補は Claude Code では系列別名、Codex では版を含む識別子を使い、空欄はツール既定とする。候補にない保存値を一覧に追加したり表示時に書き換えたりしない。手入力と自動割り当ては維持する（#8925）。
 
 ## 非機能要件
 
@@ -943,3 +949,4 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - v2 r1（2026-12-08、#8149）：原典（Issue #2014 の spec コメント 5947078503・5947078703・5947078865）と照合し直した。切り詰められていた 2 行（FR-059、FR-168）を原典の全文へ差し替え、Issue #4825 superseding amendment 節の ID なし要件 4 件を FR-178〜FR-181 として追加した。振る舞いの節には、原典にあって落ちていた受け入れシナリオ 43 件（US-26 の 5 件、US-Docker-TTY の 5 件、US-33 追加分の 3 件、2026-06-12 Fix の 6 件、2026-06-13 Amendment の 6 件、US-40 の 11 件、Issue #3290 の 2 件、AS-41、Issue #4825 の 4 件）と US-40 のエッジケース 6 件・対象外 3 件、Issue #4825 の対象外を原文のまま足し、原典と食い違っていた US-40・US-41 のユーザーストーリーを原文へ直した。
 - v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 15 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-156、AC-101、AC-103、FR-150、（ID なし）、FR-003a、FR-016、FR-018、FR-056、FR-170、AC-006、AC-064。文面は変えていない。
 - v4 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定と食い違う FR-111・FR-112 に「置き換え」を明記した。 既存の文面は変えていない。
+- v5 r1（2026-12-23、#8925）：起動と設定で共有するツール別モデル候補を FR-182・AC-118 に定めた。

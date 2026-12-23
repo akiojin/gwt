@@ -13,15 +13,17 @@ import { createProjectAutonomyControl } from "./project-autonomy.js";
 //   (Issue #7648 AC-7), the same screen a project page opens from its header.
 import { renderProjectCloneModal, createFolderPickerController, createOpenProjectPathForm } from "./project-clone-modal.js";
 import { HUB_URL_PATH, projectUrlPath, routeWebSocketUrl } from "./frontend-route.js";
+import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createAppChrome } from "./app-chrome.js";
 import { createHomeConversation } from "./home-conversation.js";
+import { createHomeTasks } from "./home-tasks.js";
 import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js";
 import { createExecutionEnvironments } from "./execution-environments.js";
 import { createProviderUsageSurface } from "./provider-usage-surface.js";
 
 // The view a `/?view=…` link opens; anything else is Home.
-const HUB_VIEWS = Object.freeze(["home", "projects", "setup", "environments"]);
+const HUB_VIEWS = Object.freeze(["home", "tasks", "projects", "setup", "environments"]);
 // Issue #8079: the Projects search appears once the list is this long.
 const SEARCH_MIN_PROJECTS = 8;
 
@@ -86,7 +88,7 @@ function initialCloneState() {
   };
 }
 
-function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}, setActiveSurface = () => {} }) {
+function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {} }) {
   const node = (tag, className, text) => {
     const element = doc.createElement(tag);
     if (className) element.className = className;
@@ -209,8 +211,21 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
     onOpenFolder: () => openFolderDialog(),
     onClone: mode => openCloneDialog(mode),
     onOpenProjects: () => showView("projects"),
+    onOpenTasks: () => showView("tasks"),
   });
   const homeView = home.element;
+  const tasks = createHomeTasks({ document: doc, window: win, projects: () => catalog.projects, onBack: () => showView("home") });
+  const tasksView = tasks.element;
+  tasksView.hidden = true;
+  let view = "home";
+  const tasksRefresh = createUiStateStore(null);
+  let lastTasksHomeRequest = 0;
+  tasksRefresh.subscribe(value => value, requestId => {
+    if (view === 'tasks' && Number.isSafeInteger(requestId) && requestId > lastTasksHomeRequest) {
+      lastTasksHomeRequest = requestId;
+      tasks.refresh();
+    }
+  });
   const setup = createFirstRunSetup({
     document: doc, send,
     onOpenFolder: () => openFolderDialog(),
@@ -223,16 +238,17 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   // Issue #7648 AC-7: the execution environments screen. Its definitions,
   // the usage snapshot and the tool catalog reach this page as they reach a
   // project page; nothing here is project-scoped, so it has no priority list.
-  const { applyProviderUsageUi, renderAccountUsage, usageModel } = createProviderUsageSurface({ renderWorkspaceWindows: () => {} });
+  const { applyProviderUsageUi, getAccountUsage, usageModel } = createProviderUsageSurface({ renderWorkspaceWindows: () => {} });
   const supportedAgentsModel = createUiStateStore({ agents: null });
   const environmentDefinitions = createUiStateStore({ view: null, refusal: null });
   const poolLoginEvents = createUiStateStore(null);
   const environments = createExecutionEnvironments({
-    document: doc, usageModel, supportedAgentsModel, renderAccountUsage, send,
+    document: doc, usageModel, supportedAgentsModel, getAccountUsage, send,
     definitionsModel: environmentDefinitions,
     loginEventModel: poolLoginEvents,
     openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),
     // Tool management lives in a project's Settings; here the setup's Tools step registers them.
+    toolActions: { agents: openLedger },
     onOpenToolManagement: () => win.location.assign(firstRunSetupUrlPath("tools")),
     onSetUsageCollection: (provider, enabled) => {
       if (provider === "claude_code") send({ kind: "set_claude_account_usage_enabled", enabled });
@@ -271,13 +287,15 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
     }
   }
   projectsView.append(header, search, openSection.element, recentSection.element, orphanSection.element, addSection);
-  root.append(notice, error, homeView, projectsView, setupView, environmentsView);
+  root.append(notice, error, homeView, tasksView, projectsView, setupView, environmentsView);
 
-  let view = "home";
   function showView(next) {
     view = HUB_VIEWS.includes(next) ? next : "home";
     root.dataset.hubView = view;
     homeView.hidden = view !== "home";
+    tasksView.hidden = view !== "tasks";
+    if (view === "tasks") tasks.open();
+    else tasks.dispose();
     projectsView.hidden = view !== "projects";
     setupView.hidden = view !== "setup";
     const showEnvironments = view === "environments";
@@ -297,7 +315,7 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   }
 
   function projectLink(project, className = "gwt-hub__project") {
-    const link = node("a", className, project.title || project.project_key);
+    const link = node("a", className, projectDisplayName(project));
     link.href = projectUrlPath(project.project_key);
     link.target = "_blank";
     link.rel = "noopener";
@@ -309,7 +327,7 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
     list.replaceChildren();
     const needle = search.hidden ? "" : search.value.trim().toLowerCase();
     const entries = needle
-      ? all.filter(entry => String(entry.title || entry.project_key || "").toLowerCase().includes(needle))
+      ? all.filter(entry => projectDisplayName(entry).toLowerCase().includes(needle))
       : all;
     if (entries.length === 0) {
       list.append(node("li", "gwt-hub__empty", all.length ? "No project matches." : emptyText));
@@ -332,7 +350,7 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   // Issue #7728: the Hub list and Settings mount the same stop/start surface.
   function autonomyControl(project) {
     const control = createProjectAutonomyControl({
-      document: doc, projectTitle: project.title || project.project_key, onForceStopResult: showError,
+      document: doc, projectTitle: projectDisplayName(project), onForceStopResult: showError,
       send: (running, force_stop) => send({ kind: "set_project_autonomy", project_key: project.project_key, running, ...(force_stop && { force_stop }) }),
     });
     control.element.dataset.projectAutonomy = project.project_key;
@@ -384,7 +402,7 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
     orphanSection.element.hidden = orphans.length === 0;
     renderList(orphanSection.list, orphans, "", (project) => {
       const row = node("div", "gwt-hub__orphan");
-      row.append(node("span", "gwt-hub__project", project.title || project.project_key));
+      row.append(node("span", "gwt-hub__project", projectDisplayName(project)));
       row.append(node("span", "gwt-hub__orphan-detail", project.detail));
       const retry = node("button", "text-button", "Retry shutdown");
       retry.type = "button";
@@ -402,7 +420,7 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
       if (project.project_key) return projectRow(project);
       // The runtime resolves the key off-thread; until then the entry is
       // shown but not linkable (a link must never carry a path).
-      const pending = node("span", "gwt-hub__project is-pending", project.title);
+      const pending = node("span", "gwt-hub__project is-pending", projectDisplayName(project));
       pending.setAttribute("aria-disabled", "true");
       return pending;
     });
@@ -411,7 +429,7 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   function showNotice(project) {
     const link = projectLink(project, "gwt-hub__notice-link");
     link.textContent = "Open in a new tab";
-    notice.replaceChildren(node("span", "", `Opened ${project.title || project.project_key}. `), link);
+    notice.replaceChildren(node("span", "", `Opened ${projectDisplayName(project)}. `), link);
     notice.hidden = false;
   }
 
@@ -450,7 +468,6 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
       modalEl: cloneModal,
       dialogEl: cloneDialog,
       state: cloneState,
-      createNode: node,
       onClose: () => {
         if (cloneState.cloning) return;
         cloneState = { ...cloneState, open: false, searching: false, error: "", progress: "", existingProjectUrl: "" };
@@ -462,11 +479,16 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
       },
       onUrlChange: (url) => {
         cloneState = { ...cloneState, url };
+        renderClone();
       },
       onParentSelect: () => picker.begin("clone_parent"),
-      onParentChange: (parentPath) => { cloneState = { ...cloneState, parentPath }; },
+      onParentChange: (parentPath) => {
+        cloneState = { ...cloneState, parentPath };
+        renderClone();
+      },
       onSearchQueryChange: (query) => {
         cloneState = { ...cloneState, query };
+        renderClone();
       },
       onSearch: () => {
         const query = cloneState.query.trim();
@@ -567,12 +589,19 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   openResults.subscribe(state => state, result => {
     if (!result) return;
     if (result.kind === "project_opened") showNotice(result);
-    else if (result.kind === "orphan_daemon_result" || result.kind === "issue_monitor_toast") showError(result.message);
-    else showError(result.message || "Could not open the project.");
+    else if (result.kind === "orphan_daemon_result") showError(result.message);
+    else if (result.kind === "issue_monitor_toast") {
+      showError("An Issues request failed. Issue information may be out of date. Open the project and check Issues.");
+    } else if (/not a git repository/i.test(result.message)) {
+      showError("Home could not open this folder. It is not a Git repository. Choose a folder containing a Git repository.");
+    } else {
+      showError("Home could not open the project. Its workspace is unavailable here. Check the folder and your access, then try again.");
+    }
   });
 
   function receive(event) {
     if (event && picker.receive(event)) return;
+    if (event?.kind === 'home_conversation') tasksRefresh.update(() => event.request_id);
     if (event && home.receive(event)) return;
     if (event && setup.receive(event)) return;
     if (event && closeController.receive(event)) return;
@@ -611,10 +640,12 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   function connect() {
     if (reconnectTimer) win.clearTimeout(reconnectTimer);
     reconnectTimer = null;
+    setConnection("connecting");
     const connection = new win.WebSocket(routeWebSocketUrl(win.location.href, null));
     socket = connection;
     connection.addEventListener("open", () => {
       if (socket !== connection) return;
+      setConnection("connected");
       connection.send(JSON.stringify({ kind: "frontend_ready" }));
       closeController.reconnect();
       home.connected();
@@ -644,6 +675,7 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
     });
     connection.addEventListener("close", () => {
       if (socket !== connection) return;
+      setConnection("disconnected");
       closeController.connectionLost();
       home.connectionLost();
       setup.connectionLost();
@@ -717,7 +749,7 @@ export function mountHubApp({ window: win, document: doc }) {
     environments: () => app?.showView("environments"),
   } });
   const page = chrome.mountPage();
-  app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion,
+  app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion, setConnection: chrome.setConnection,
     setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface });
   doc.body.className = "route-body";
   doc.body.replaceChildren(page.header, app.root, app.cloneModal, app.closeModal, page.footer);

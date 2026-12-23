@@ -11,6 +11,7 @@ $gwtBinary = Join-Path $checkout 'target/debug/gwt.exe'
 $gwtdBinary = Join-Path $checkout 'target/debug/gwtd.exe'
 $deps = Join-Path $env:LOCALAPPDATA 'Temp/gwt-playwright-win-1.49.1'
 $checkHome = Join-Path $checkout ('target/issue-4104-home-' + [Guid]::NewGuid().ToString('N'))
+. (Join-Path $checkout 'scripts/lib/directory-link.ps1')
 $artifacts = Join-Path $checkHome 'headed'
 $ownedProcess = $null
 $keeper = $null
@@ -95,7 +96,7 @@ try {
     Set-CheckEnvironment @{GWT_PLAYWRIGHT_BASE_URL=$baseUrl;GWT_PLAYWRIGHT_CHECK_HOME=$checkHome;
         GWT_PLAYWRIGHT_NODE_MODULES="$deps/node_modules";NODE_PATH="$deps/node_modules";
         NODE_OPTIONS="--require $($deps.Replace('\','/'))/resolve-playwright.cjs"}
-    & node "$deps/node_modules/@playwright/test/cli.js" test agent-window-scroll.spec.ts --config=crates/gwt/playwright/playwright.config.ts --headed --workers=1 "--output=$artifacts" @PlaywrightArguments
+    & node "$deps/node_modules/@playwright/test/cli.js" test agent-window-scroll.spec.ts --config=crates/gwt/playwright/playwright.config.ts --workers=1 "--output=$artifacts" @PlaywrightArguments
     if ($LASTEXITCODE -ne 0) { throw "Playwright failed: $LASTEXITCODE" }
 } finally {
     try {
@@ -106,6 +107,7 @@ try {
             if (!$ownedProcess.WaitForExit(5000)) { throw "Owned PID $($ownedProcess.Id) survived cleanup" }
         }
     } finally {
+        Remove-DirectoryLink "$checkHome/.gwt/runtime"
         foreach ($key in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key]) }
         Pop-Location
     }

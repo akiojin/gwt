@@ -1182,10 +1182,20 @@ fn request_tasks(
                 unreachable!("ID pages handled above")
             }
             RequestTaskSelector::Summary {} => {
-                value["counts"] = json!({"sources":state.sources.len(),"pending":state.pending.len(),"tasks":state.tasks.len(),"receipts":state.receipts.len()});
+                value["counts"] = json!({"sources":state.sources.len()+state.unverified_history.len(),"pending":state.pending.len(),"tasks":state.tasks.len(),"receipts":state.receipts.len()});
             }
             RequestTaskSelector::Source { id } => {
-                value["source"] = json!(state.sources.get(&id).ok_or(TaskError::MissingSource)?);
+                if let Some(history) = state.unverified_history.get(&id) {
+                    value["provenance"] = json!("unverified_history");
+                    value["body_missing"] = json!(history
+                        .original
+                        .as_deref()
+                        .is_none_or(|text| text.trim().is_empty()));
+                    value["source"] = json!(history);
+                } else {
+                    value["source"] =
+                        json!(state.sources.get(&id).ok_or(TaskError::MissingSource)?);
+                }
                 value["pending"] = json!(state.pending.contains(&id));
             }
             RequestTaskSelector::Task { id } => {
@@ -1813,6 +1823,22 @@ mod tests {
             second["operation_id"] = json!("capture-2");
             second["expected_revision"] = json!(1);
             second["id"] = json!("native-2");
+            // The hook sees identical text before the second native ID arrives.
+            // It must preserve the observation without assigning it to turn one.
+            crate::cli::hook::pm_reporting::handle_user_prompt_submit(
+                &worktree,
+                &json!({"prompt":original}).to_string(),
+            )
+            .unwrap();
+            let candidates = read(json!({"kind":"candidates"})).1;
+            let [candidate_id] = candidates["ids"].as_array().unwrap().as_slice() else {
+                panic!("expected exactly one input observation");
+            };
+            let candidate = json!({"kind":"candidate","id":candidate_id});
+            let observation = read(candidate.clone()).1["candidate"].clone();
+            assert_eq!(observation["state"], "unverified");
+            assert_eq!(observation["original"], original);
+            assert!(observation.get("source_id").is_none());
             assert_eq!(capture(second.clone()).0, 1);
             assert_eq!(fs::read(&state_path).unwrap(), saved);
             rows.push(row("native-2"));
@@ -1868,6 +1894,32 @@ mod tests {
                 assert_eq!(capture(request.clone()).0, 1);
             }
             assert_eq!(fs::read(&state_path).unwrap(), saved);
+
+            // The replacement PM can recover the second turn before any Q&A
+            // post, even when the provider's original transcript is offline.
+            fs::rename(&path, path.with_extension("offline")).unwrap();
+            assert_eq!(read(json!({"kind":"native_turns"})).0, 1);
+            assert_eq!(read(candidate).1["candidate"], observation);
+            let pending = read(json!({"kind":"pending"})).1;
+            let second_id = &inventory.1["turns"][1]["source_id"];
+            assert_eq!(pending["ids"], json!([second_id]));
+            let recovered = read(json!({"kind":"source","id":second_id})).1;
+            assert_eq!(recovered["source"]["original"], original);
+            let resume = json!({
+                "operation_id":"resume-second","expected_revision":pending["revision"],
+                "reason":"Recover the unfinished request after PM replacement",
+                "action":{"kind":"decompose","source_id":second_id,"children":[],"root":{
+                    "id":"recovered","title":"Recovered request","purpose":original,
+                    "completion_conditions":["Verify the original outcome"],
+                    "issue_numbers":[],"goal_ids":[],"assignee":null
+                }}
+            });
+            let result = invoke(&repo, "pm.request_tasks.apply", resume.clone());
+            assert_eq!(result.0, 0, "{}", result.1);
+            assert_eq!(result.1["receipt"]["actor"]["id"], "pm-b");
+            assert_eq!(invoke(&repo, "pm.request_tasks.apply", resume), result);
+            assert_eq!(read(json!({"kind":"pending"})).1["ids"], json!([]));
+            assert_eq!(read(json!({"kind":"tasks"})).1["ids"], json!(["recovered"]));
         }
     }
 
@@ -2420,6 +2472,26 @@ mod tests {
             .1["ids"],
             json!(["source-3"])
         );
+        let mut root = apply["action"]["root"].clone();
+        root["id"] = json!("legacy-task");
+        let imported = invoke(
+            &repo,
+            "pm.request_tasks.apply",
+            json!({
+                "operation_id":"history","expected_revision":revision+1,"reason":"Recover a missing request",
+                "action":{"kind":"import_history","source":{"project_key":store.read().unwrap().unwrap().project_key,
+                "id":"legacy","original":null,"status":"unknown","completion_evidence":[]},"root":root}
+            }),
+        );
+        assert_eq!(imported.0, 0, "{imported:?}");
+        let detail = invoke(
+            &repo,
+            "pm.request_tasks.read",
+            json!({"selector":{"kind":"source","id":"legacy"}}),
+        );
+        assert_eq!(detail.1["provenance"], "unverified_history");
+        assert_eq!(detail.1["body_missing"], true);
+        assert!(detail.1["source"].get("authority").is_none());
         let committed = fs::read(&state_path).unwrap();
         register("replacement-pm");
         assert_eq!(

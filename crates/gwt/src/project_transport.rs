@@ -578,6 +578,15 @@ fn prepare_outbound_with_payload(
         crate::BackendEvent::TerminalSnapshot { id, .. } => {
             (Some(id.clone()), None, Some(id.clone()))
         }
+        // SPEC #5016 AC-14: a window's process status is state. Each window
+        // keeps only its latest status, which a flood can no longer drop.
+        crate::BackendEvent::TerminalStatus { id, .. }
+        | crate::BackendEvent::WindowState { window_id: id, .. } => (Some(id.clone()), None, None),
+        // SPEC #5016 AC-14: a maintenance result ends the request; each agent
+        // keeps only its latest progress or result.
+        crate::BackendEvent::SupportedAgentMaintenance { agent_id, .. } => {
+            (Some(agent_id.clone()), None, None)
+        }
         crate::BackendEvent::AttachmentProgress { operation_id, .. } => {
             (Some(operation_id.clone()), None, None)
         }
@@ -815,6 +824,7 @@ impl ClientQueue {
         };
         match effective_class {
             QueueClass::IdempotentLatest => {
+                Self::order_projection_family(&mut state, message.kind);
                 if let Some(entry) = state
                     .entries
                     .iter_mut()
@@ -829,6 +839,7 @@ impl ClientQueue {
             QueueClass::SnapshotLatest => {
                 Self::heal_torn_pane(&mut state, message);
                 Self::record_snapshot_position(&mut state, message);
+                Self::requeue_latest_state(&mut state, message);
                 if let Some(entry) = state.entries.iter_mut().find(|entry| {
                     entry.kind == message.kind && entry.coalesce_key == message.coalesce_key
                 }) {
@@ -854,6 +865,9 @@ impl ClientQueue {
                         // screen the client will never have.
                         state.torn_panes.insert(pane.clone());
                     }
+                    if message.kind == "log_entry_appended" {
+                        Self::queue_log_stream_gap(&mut state);
+                    }
                     return false;
                 }
                 state.entries.push_back(Self::queued(message));
@@ -872,6 +886,22 @@ impl ClientQueue {
         false
     }
 
+    /// Issue #5016 AC-14: the dropped append leaves a hole in the live Logs
+    /// slice that the receiver cannot see. Queue one gap notice behind the
+    /// appends that survived so the client re-reads that slice; a notice that
+    /// is still pending already covers every later drop.
+    fn queue_log_stream_gap(state: &mut ClientQueueState) {
+        if state
+            .entries
+            .iter()
+            .any(|entry| entry.kind == "log_stream_gap")
+        {
+            return;
+        }
+        let gap = prepare_outbound(&crate::BackendEvent::LogStreamGap {});
+        state.entries.push_back(Self::queued(&gap));
+    }
+
     fn queued(message: &PreparedOutbound) -> QueuedOutbound {
         QueuedOutbound {
             payload: message.payload.clone(),
@@ -886,6 +916,39 @@ impl ClientQueue {
     /// Issue #4095: a streamed chunk whose pane stream position is at or
     /// below a snapshot this queue already holds is reproduced by that
     /// snapshot; delivering it afterwards would re-apply its cursor moves.
+    /// SPEC #5016 AC-14: the full Active Work projection and its patch carry
+    /// one slice, so in-place coalescing by kind alone could deliver an older
+    /// one after a newer one. A full projection supersedes every queued
+    /// patch. A patch never stays ahead of a queued full projection: it
+    /// leaves its old position and re-enters behind it.
+    fn order_projection_family(state: &mut ClientQueueState, kind: &str) {
+        const FULL: &str = "active_work_projection";
+        const PATCH: &str = "active_work_projection_patch";
+        match kind {
+            FULL => state.entries.retain(|entry| entry.kind != PATCH),
+            PATCH if state.entries.iter().any(|entry| entry.kind == FULL) => {
+                state.entries.retain(|entry| entry.kind != PATCH);
+            }
+            _ => {}
+        }
+    }
+
+    /// SPEC #5016 AC-14: workspace snapshots also carry runtime status, and
+    /// the frontend applies statuses and snapshots in arrival order. A newer
+    /// window status therefore re-enters behind everything queued before it
+    /// instead of jumping ahead into its predecessor's position. A maintenance
+    /// update likewise stays behind a catalog that would clear it as pending.
+    fn requeue_latest_state(state: &mut ClientQueueState, message: &PreparedOutbound) {
+        if matches!(
+            message.kind,
+            "terminal_status" | "window_state" | "supported_agent_maintenance"
+        ) {
+            state.entries.retain(|entry| {
+                entry.kind != message.kind || entry.coalesce_key != message.coalesce_key
+            });
+        }
+    }
+
     fn superseded_by_snapshot(state: &ClientQueueState, message: &PreparedOutbound) -> bool {
         if message.kind != "terminal_output" {
             return false;
@@ -1728,11 +1791,32 @@ async fn hook_live_handler(
     State(state): State<TransportState>,
     Json(mut event): Json<RuntimeHookEvent>,
 ) -> StatusCode {
+    let received_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis();
+    let source_event = match event.source_event.as_deref() {
+        Some(
+            source @ ("SessionStart" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "Stop"
+            | "SubagentStart" | "SubagentStop" | "Notification" | "PermissionRequest"),
+        ) => source,
+        None => "none",
+        _ => "other",
+    };
     let Some(grant) = agent_capability_grant(&headers, &state) else {
+        crate::launch_trace::hook(
+            event.gwt_session_id.as_deref(),
+            source_event,
+            "invalid_grant",
+            &received_at,
+        );
         return StatusCode::UNAUTHORIZED;
     };
     let principal = grant.principal();
     if event.gwt_session_id.as_deref() != Some(principal.session_id()) {
+        crate::launch_trace::hook(
+            Some(principal.session_id()),
+            source_event,
+            "session_mismatch",
+            &received_at,
+        );
         tracing::warn!(
             target: "gwt_security",
             "hook-live session claim did not match the authenticated agent capability"
@@ -1749,14 +1833,12 @@ async fn hook_live_handler(
             .to_string_lossy()
             .into_owned(),
     );
-    let source_event = match event.source_event.as_deref() {
-        Some(
-            source @ ("SessionStart" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "Stop"
-            | "SubagentStart" | "SubagentStop" | "Notification" | "PermissionRequest"),
-        ) => source,
-        None => "none",
-        _ => "other",
-    };
+    crate::launch_trace::hook(
+        Some(principal.session_id()),
+        source_event,
+        "authenticated",
+        &received_at,
+    );
     let occurred_at =
         if gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&event.occurred_at).is_ok() {
             event.occurred_at.as_str()
@@ -4019,6 +4101,18 @@ mod tests {
             .await
             .unwrap();
         });
+        crate::launch_trace::send("launch:test-8812", "transport-session");
+        let rejected = reqwest::Client::new()
+            .post(format!("http://{addr}/internal/hook-live"))
+            .bearer_auth(&grant.token)
+            .json(&serde_json::json!({
+                "kind": "runtime_state", "gwt_session_id": "private-forged-session",
+                "source_event": "private-hook-content", "occurred_at": "2026-09-28T00:00:00Z"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
         let response = reqwest::Client::new()
             .post(format!("http://{addr}/internal/hook-live"))
             .bearer_auth(&grant.token)
@@ -4052,6 +4146,30 @@ mod tests {
         assert_eq!(receipt["fields"]["gwt_session_id"], "transport-session");
         assert_eq!(receipt["fields"]["source_event"], "PostToolUse");
         assert_eq!(receipt["fields"]["occurred_at"], "2026-09-28T00:00:00Z");
+        assert!(
+            records.iter().any(|record| {
+                record["fields"]["stage"] == "hook_auth"
+                    && record["fields"]["outcome"] == "session_mismatch"
+            }),
+            "a received but rejected hook must be distinguishable from no receipt"
+        );
+        let steps: Vec<_> = records
+            .iter()
+            .map(|r| &r["fields"])
+            .filter(|f| f["delivery_id"] == "launch:test-8812")
+            .map(|f| (f["stage"].as_str().unwrap(), f["outcome"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("initial_send", "spawn_requested"),
+                ("hook_receipt", "received"),
+                ("hook_auth", "session_mismatch"),
+                ("hook_receipt", "received"),
+                ("hook_auth", "authenticated")
+            ]
+        );
+        assert!(!text.contains("private-forged-session"));
         for private in [
             grant.token.as_str(),
             "private-provider-id",
@@ -5015,6 +5133,274 @@ mod tests {
         }
     }
 
+    fn log_appended(message: &str) -> BackendEvent {
+        BackendEvent::LogEntryAppended {
+            entry: gwt_core::logging::LogEvent::new(
+                gwt_core::logging::LogLevel::Info,
+                "test",
+                message,
+            ),
+        }
+    }
+
+    // Issue #5016 AC-14: a live Logs append dropped under queue pressure is a
+    // hole the receiver cannot see. The queue must hand the client exactly one
+    // gap notice, after every append that survived, so it re-reads the slice.
+    #[test]
+    fn client_queue_reports_one_log_stream_gap_after_dropped_appends() {
+        let queue = ClientQueue::default();
+        for index in 0..(LOSSY_HIGH_WATER + 5) {
+            queue.enqueue(&prepare_outbound(&log_appended(&format!("entry-{index}"))));
+        }
+
+        let (payloads, _) = drain_all(&queue);
+        let gaps: Vec<usize> = payloads
+            .iter()
+            .enumerate()
+            .filter(|(_, payload)| payload.contains("\"kind\":\"log_stream_gap\""))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(gaps.len(), 1, "one gap notice per saturated burst");
+        assert_eq!(
+            gaps[0],
+            payloads.len() - 1,
+            "gap follows the surviving appends"
+        );
+        assert_eq!(payloads.len(), LOSSY_HIGH_WATER + 1);
+
+        // A later burst that drops again reports again.
+        for index in 0..(LOSSY_HIGH_WATER + 1) {
+            queue.enqueue(&prepare_outbound(&log_appended(&format!("again-{index}"))));
+        }
+        let (payloads, _) = drain_all(&queue);
+        assert_eq!(
+            payloads
+                .iter()
+                .filter(|payload| payload.contains("\"kind\":\"log_stream_gap\""))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn client_queue_sends_no_log_stream_gap_without_a_dropped_append() {
+        let queue = ClientQueue::default();
+        for index in 0..LOSSY_HIGH_WATER {
+            queue.enqueue(&prepare_outbound(&log_appended(&format!("entry-{index}"))));
+        }
+        let (payloads, _) = drain_all(&queue);
+        assert!(payloads
+            .iter()
+            .all(|payload| !payload.contains("log_stream_gap")));
+
+        for index in 0..(LOSSY_HIGH_WATER + 5) {
+            queue.enqueue(&prepare_outbound(&terminal_output(
+                "tab-1::agent-1",
+                &format!("chunk-{index}"),
+            )));
+        }
+        let (payloads, _) = drain_all(&queue);
+        assert!(
+            payloads
+                .iter()
+                .all(|payload| !payload.contains("log_stream_gap")),
+            "terminal drops self-repair by snapshot, not by a Logs gap"
+        );
+    }
+
+    // Issue #5016 AC-14 (T-TRES): a reply that ends a pending UI state or
+    // mutates a model the UI never re-reads must survive a lossy flood.
+    // Dropping one left the surface waiting until the next reconnect.
+    const REQUEST_TERMINAL_RESPONSES: [&str; 14] = [
+        "branch_cleanup_result",
+        "clone_project_done",
+        "clone_project_parent_selected",
+        "github_repository_search_results",
+        "migration_done",
+        "custom_agent_saved",
+        "custom_agent_deleted",
+        "agent_backend_saved",
+        "agent_backend_deleted",
+        "system_settings_updated",
+        "ui_trace_saved",
+        "hook_doctor",
+        "orphan_daemon_result",
+        "project_closed",
+    ];
+
+    #[test]
+    fn request_terminal_responses_are_never_lossy() {
+        for kind in REQUEST_TERMINAL_RESPONSES {
+            assert_eq!(
+                queue_class_for_kind(kind),
+                QueueClass::Lossless,
+                "{kind} ends a pending request and must not be droppable"
+            );
+        }
+        // Pure progress and notices stay droppable.
+        for kind in ["branch_cleanup_progress", "issue_monitor_toast"] {
+            assert_eq!(queue_class_for_kind(kind), QueueClass::Lossy, "{kind}");
+        }
+    }
+
+    // SPEC #5016 AC-14: a maintenance result ends the operator's request and
+    // the following catalog clears pending entries, so a dropped result would
+    // leave the agent with no outcome at all. Each agent keeps its latest.
+    #[test]
+    fn client_queue_keeps_each_agents_latest_maintenance_result_through_a_flood() {
+        let queue = ClientQueue::default();
+        for index in 0..(LOSSY_HIGH_WATER + 5) {
+            queue.enqueue(&prepare_outbound(&terminal_output(
+                "tab-1::agent-1",
+                &format!("chunk-{index}"),
+            )));
+        }
+        for (agent, pending) in [("codex", true), ("claude", true), ("codex", false)] {
+            queue.enqueue(&prepare_outbound(
+                &BackendEvent::SupportedAgentMaintenance {
+                    agent_id: agent.into(),
+                    pending,
+                    success: (!pending).then_some(true),
+                    message: format!("{agent}-{pending}"),
+                    before_version: None,
+                    after_version: None,
+                },
+            ));
+        }
+        let (payloads, _) = drain_all(&queue);
+        let mut delivered: Vec<String> = payloads
+            .iter()
+            .filter_map(|payload| {
+                let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+                (value.get("kind")?.as_str()? == "supported_agent_maintenance").then_some(())?;
+                value.get("message")?.as_str().map(str::to_owned)
+            })
+            .collect();
+        delivered.sort();
+        assert_eq!(delivered, ["claude-true", "codex-false"]);
+    }
+
+    // SPEC #5016 AC-14: a newer status must not jump ahead of a workspace
+    // snapshot (which also carries runtime status) queued before it.
+    fn payloads_after_status_follow_snapshot() -> bool {
+        let queue = ClientQueue::default();
+        let status = |state| BackendEvent::WindowState {
+            window_id: "pane-a".into(),
+            state,
+        };
+        queue.enqueue(&prepare_outbound(&status(
+            crate::WindowProcessStatus::Starting,
+        )));
+        queue.enqueue_workspace_for_test(Arc::from(r#"{"kind":"workspace_state"}"#));
+        queue.enqueue(&prepare_outbound(&status(
+            crate::WindowProcessStatus::Running,
+        )));
+        let (payloads, _) = drain_all(&queue);
+        let kinds: Vec<_> = payloads
+            .iter()
+            .map(|payload| {
+                let value: serde_json::Value = serde_json::from_str(payload).expect("json");
+                format!(
+                    "{}:{}",
+                    value["kind"].as_str().unwrap_or(""),
+                    value["state"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        kinds == ["workspace_state:", "window_state:running"]
+    }
+
+    // SPEC #5016 AC-14: a window's process status is state, not progress. A
+    // terminal flood must not leave a stale status badge until the next
+    // reconnect; each window keeps only its latest status.
+    #[test]
+    fn client_queue_keeps_the_latest_window_status_through_a_lossy_flood() {
+        let queue = ClientQueue::default();
+        for index in 0..(LOSSY_HIGH_WATER + 5) {
+            queue.enqueue(&prepare_outbound(&terminal_output(
+                "tab-1::agent-1",
+                &format!("chunk-{index}"),
+            )));
+        }
+        for (pane, state) in [
+            ("pane-a", crate::WindowProcessStatus::Running),
+            ("pane-b", crate::WindowProcessStatus::Running),
+            ("pane-a", crate::WindowProcessStatus::Stopped),
+        ] {
+            queue.enqueue(&prepare_outbound(&BackendEvent::TerminalStatus {
+                id: pane.into(),
+                status: state,
+                detail: None,
+                error_code: None,
+                retryable: None,
+            }));
+            queue.enqueue(&prepare_outbound(&BackendEvent::WindowState {
+                window_id: pane.into(),
+                state,
+            }));
+        }
+
+        assert!(!queue.is_dead(), "statuses must not disconnect the client");
+        assert!(
+            payloads_after_status_follow_snapshot(),
+            "a newer status is delivered after a workspace snapshot queued before it"
+        );
+        let (payloads, _) = drain_all(&queue);
+        let statuses = |kind: &str| -> Vec<(String, String)> {
+            payloads
+                .iter()
+                .filter_map(|payload| {
+                    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+                    (value.get("kind")?.as_str()? == kind).then_some(())?;
+                    let id = value.get("id").or_else(|| value.get("window_id"))?;
+                    let state = value.get("status").or_else(|| value.get("state"))?;
+                    Some((id.as_str()?.to_owned(), state.as_str()?.to_owned()))
+                })
+                .collect()
+        };
+        for kind in ["terminal_status", "window_state"] {
+            let mut delivered = statuses(kind);
+            delivered.sort();
+            assert_eq!(
+                delivered,
+                vec![
+                    ("pane-a".to_owned(), "stopped".to_owned()),
+                    ("pane-b".to_owned(), "running".to_owned()),
+                ],
+                "{kind}: every window's latest status survives, once"
+            );
+        }
+    }
+
+    #[test]
+    fn client_queue_delivers_branch_cleanup_result_after_a_lossy_flood() {
+        let queue = ClientQueue::default();
+        for index in 0..(LOSSY_HIGH_WATER + 5) {
+            queue.enqueue(&prepare_outbound(&terminal_output(
+                "tab-1::agent-1",
+                &format!("chunk-{index}"),
+            )));
+        }
+        queue.enqueue(&prepare_outbound(
+            &crate::BackendEvent::BranchCleanupResult {
+                id: "branches-1".into(),
+                operation_id: "op-1".into(),
+                results: Vec::new(),
+            },
+        ));
+
+        assert!(!queue.is_dead(), "one reply must not disconnect the client");
+        let (payloads, _) = drain_all(&queue);
+        assert_eq!(
+            payloads
+                .iter()
+                .filter(|payload| payload.contains("\"kind\":\"branch_cleanup_result\""))
+                .count(),
+            1,
+            "the cleanup modal must leave its running stage"
+        );
+    }
+
     fn drain_all(queue: &ClientQueue) -> (Vec<String>, Vec<String>) {
         let mut payloads = Vec::new();
         let mut repairs = Vec::new();
@@ -5671,6 +6057,68 @@ mod tests {
         assert!(
             payloads[0].contains("project_index_status"),
             "replacement keeps the original queue position"
+        );
+    }
+
+    fn projection_event(full: bool, title: &str) -> BackendEvent {
+        let projection = serde_json::from_value(serde_json::json!({
+            "id": "projection", "title": title,
+            "status_category": "idle", "status_text": "Paused",
+            "active_agents": 0, "blocked_agents": 0,
+            "board_refs": [], "journal_entries": [], "works": [], "agents": []
+        }))
+        .expect("projection fixture");
+        if full {
+            BackendEvent::ActiveWorkProjection {
+                projection: Box::new(projection),
+            }
+        } else {
+            BackendEvent::ActiveWorkProjectionPatch {
+                projection: Box::new(projection),
+            }
+        }
+    }
+
+    fn drained_projection_titles(queue: &ClientQueue) -> Vec<String> {
+        drain_all(queue)
+            .0
+            .iter()
+            .filter_map(|payload| {
+                let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+                let kind = value.get("kind")?.as_str()?;
+                kind.starts_with("active_work_projection").then(|| {
+                    value
+                        .pointer("/projection/title")?
+                        .as_str()
+                        .map(str::to_owned)
+                })?
+            })
+            .collect()
+    }
+
+    // SPEC #5016 AC-14: the full projection and its patch carry the same
+    // slice. Coalescing either kind in place must never let an older one be
+    // delivered after a newer one.
+    #[test]
+    fn client_queue_never_delivers_an_older_projection_after_a_newer_one() {
+        let queue = ClientQueue::default();
+        queue.enqueue(&prepare_outbound(&projection_event(true, "A")));
+        queue.enqueue(&prepare_outbound(&projection_event(false, "B")));
+        queue.enqueue(&prepare_outbound(&projection_event(true, "C")));
+        assert_eq!(
+            drained_projection_titles(&queue).last().map(String::as_str),
+            Some("C"),
+            "a full projection supersedes every patch queued before it"
+        );
+
+        let queue = ClientQueue::default();
+        queue.enqueue(&prepare_outbound(&projection_event(false, "P1")));
+        queue.enqueue(&prepare_outbound(&projection_event(true, "F")));
+        queue.enqueue(&prepare_outbound(&projection_event(false, "P2")));
+        assert_eq!(
+            drained_projection_titles(&queue),
+            vec!["F".to_owned(), "P2".to_owned()],
+            "a patch is delivered after the full projection it follows"
         );
     }
 

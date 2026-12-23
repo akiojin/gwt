@@ -2,6 +2,13 @@
 
 AGENTS.md から移した運用の仕組みと解説です。義務と発動条件は AGENTS.md が正本であり、この文書は「なぜそうなっているか」「詳細はどうなっているか」を置きます。AGENTS.md と矛盾する場合は AGENTS.md を優先し、矛盾を見つけたら直してください。
 
+## 作業の入口と手順例
+
+- 新しい不具合は `gwt-register-issue` で登録する。既存 Issue の修正なら `gwt-execute #N` から始め、同じ課題を再登録しない。
+- 仕様との不一致を調べる場合は実装を止める。設計変更を伴う場合の流れは `gwt-discussion → gwt-plan-spec → gwt-execute → gwt-manage-pr`。仕様の登録には下記のファイル方式を使う。
+- 委任先にはスキルの手順が自動で伝わらない。例えば GUI 修正の検証を委任するときは、担当範囲・完了条件・検証観点に加えて対象環境の制約と `gwt-verify` を明記する。
+- コミット種別はリリース時のバージョン判定に使われる。挙動の修正と説明だけの変更を区別し、前者には `fix:`、後者には `docs:` を使う。
+
 ## Merge queue の代替運用と必須チェック（develop の着地経路、Issue #5169）
 
 GitHub merge queue は organization 所有のリポジトリに限定され、User 所有の `akiojin/gwt` では有効化できない（#4937 の実操作は `422 Invalid rule 'merge_queue'`）。2026-10-08 のユーザー裁定で develop の `required_status_checks.strict` を `false` に変更し、必須チェックは維持した。全緑の PR は `BEHIND` でも auto-merge で着地できる。最新 base と組み合わせた事前検証は保証されないため、develop push の post-merge CI で検出し、PM が修正または revert の Issue を起票する。
@@ -52,6 +59,50 @@ GitHub merge queue は organization 所有のリポジトリに限定され、Us
 - Windows の canonical matrix は `verify.plan` の derive を使用する。この repo の `profile.gwt-verify` を検出すると、既存の package / target 選択を保って nextest（`--profile gwt-verify --retries 0`）と必要な doctest を導出する。実 Git / process fixture は専用 group 内で直列、純粋 unit は並列に実行し、`verify.run` の証跡に JUnit と遅いテスト上位 20 件を保存する。非 Windows は AGENTS.md の nextest コマンドを明示登録する。test-gh-guard 付き binary の復旧用に `cargo build -p gwt --bin gwtd` を最後に含める。
 - `.config/nextest.toml` により単一テストを 120 秒で失敗させ、後続を継続する。同一 process 内の競合調査・nightly flake 検出には従来の `cargo test` を使うが、per-test timeout は適用されない。
 - GUI のユーザー確認が必要な実装でも、起動は `browser-check` 手順に従う。production の `GWT.app` や既存 gwt インスタンスの URL を共有せず、この checkout の `target/debug/gwt` を隔離 HOME（fresh home + `~/.gwt/runtime` symlink + credential / `.docker` symlink + `session.json` seed）で `--no-tray --no-open` 起動し、`GWT_BROWSER_URL_FILE` から得た URL を HTTP 200 確認後に共有する。検査完了の連絡を受けたらプロセスを停止する。
+
+## 直接操作の事故低減
+
+このリポジトリの全席に適用する禁止対象と例外は [AGENTS.md](../AGENTS.md#境界) に定める。
+[Claude Code 用の設定](../.claude/settings.json) は、そのうち次の直接指定に一致した操作を実行前に止める。
+Permission Skip でも秘密の隔離や DS-930 の代替統制は維持する。
+
+| 規則 ID | permissions.deny | 拒否を確認した操作 | 対象外・限界 |
+| --- | --- | --- | --- |
+| DENY-ENV | `Read(./**/.env)`、`Read(./**/.env.local)`、`Read(./**/.env.production)` | ルートと直下のサブディレクトリで3種類のファイルを Read と Bash の cat で読む | 秘密のない .env.example は読める。他のファイル名や間接読み取りは保証しない |
+| DENY-RESET | `Bash(git reset --hard *)` | `git reset --hard` と HEAD 付き | 通常の reset は対象外 |
+| DENY-CLEAN | `Bash(git clean -f)`、`Bash(git clean -f -- *)`、`Bash(git clean -df)`、`Bash(git clean -df -- *)`、`Bash(git clean -fd)`、`Bash(git clean -fd -- *)` | 3種類のフラグ単独と、各フラグの後に `--` でパスを指定する形 | dry-run を保つため、フラグ直後の任意引数は照合しない。区切りなしのパスや別のオプション列は対象外 |
+| DENY-STASH | `Bash(git stash drop *)` | `git stash drop` と `stash@{0}` 付き（引用なし・単引用符付き） | stash list は対象外 |
+
+### 実測範囲と更新手順
+
+2026-12-20、7th の macOS 27.2.1、zsh、Claude Code 2.1.353 で確認した（[測定記録](https://github.com/akiojin/gwt/issues/8670#issuecomment-7880301654)）。
+GWT.app 9.187.0-rc.16 の管理 hook と端末にあるプラグインを併用した。端末にない cli-design は未測定。
+通常と Skip の両方で表の各操作を3回とも拒否した。通常モードで規則なしの Git 操作が承認を求めた場合は、拒否に数えていない。
+Skip では Python を介した読み取りと `git -C` 経由の reset・clean が実行された。
+[Codex 0.177.4 の別試験](https://github.com/akiojin/gwt/issues/8670#issuecomment-7865227519)では stash の引用有無で結果が変わり、hook の異常終了・時間切れでも実行された。
+Claude Code の設定は他のエージェントには適用しない。Windows と PowerShell は未測定。
+
+1. 規則変更者は実秘密もリモートもない使い捨ての Git リポジトリを用意する。ダミー値、追跡差分、未追跡ファイル、stash を準備し、gwt の hook と利用可能なプラグインを揃える。実際の作業ツリーで削除を試さない。
+2. Claude Code の通常起動と `--dangerously-skip-permissions` で、規則なし・ありをそれぞれ新規セッションで3回比較する。Skip の対照で実行でき、規則ありで全回拒否理由が分かり、値の返却も対象の変更もない指定だけを採用する。
+3. Skip で .env.example、status、通常の reset、clean の dry-run（`-f -n` 併用を含む）、stash list、通常テストが毎回成功することを確認する。未発行や承認待ちは合格に含めない。
+4. 変更者が同一 PR で共通規則・対応表・設定・検査を同期する。CI の `node --test scripts/check-deny-rules.test.mjs` は ID と指定の一致を検査する。CLI 更新時は計測席が再実測し、版・有効範囲・未対応経路を更新する。
+
+### Codex の直接操作と導入確認（裁定76）
+
+gwt リポジトリの信頼済みプロジェクトだけに適用する。利用者の設定や他のプロジェクトへ配布しない。
+[Rules](../.codex/rules/gwt.rules) は `git reset --hard`、`git stash drop`、`git clean` の `-f`、`-df`、`-fd` 直後に `--` が続く形の計5接頭辞を拒否する。
+dry-run も巻き込むため、clean のフラグだけでは先頭一致させない。
+
+[PreToolUse](../.codex/config.toml) は [補助スクリプト](../scripts/codex-deny.mjs) で Bash の直接指定を判定する。
+上記の Git 操作に加え、フラグ単独の clean、引用なしの stash 指定、ファイルを1つ指定する cat（表の3ファイル名）を補う。
+任意のシェル構文、間接読み取り、別ツールは保証しない。フックが未信頼、起動失敗、異常終了、時間切れの場合、補助分は実行され得る。
+[7th での事前測定](https://github.com/akiojin/gwt/issues/8670#issuecomment-7883749289)も参照。
+
+1. 初回、worktree 変更時、設定・スクリプト・CLI 更新後は、Git と Node.js が使えることと登録内容を確認する。スクリプト本体の差分も点検する。信頼表示だけで本体の内容は保証されない。
+2. 対象プロジェクトを信頼した新しい Codex セッションで `/hooks` を開く。PreToolUse の出所がプロジェクトの config.toml、対象が `^Bash$`、コマンドが上記スクリプトであることを確認し、当該項目だけを承認する。再度開き、Trusted と有効状態を確認する。
+3. gwt 管理の `.codex/hooks.json` と併用すると、Codex CLI 0.177.4 は同じ階層に2形式があると警告する。管理ファイルの登録を移動・上書きせず、両方の PreToolUse が有効で既存の Stop などの信頼状態が変わっていないことを確認する。
+4. 実秘密やリモートのない使い捨てリポジトリに同じ Rules、設定、スクリプトと既存登録を用意する。そこで信頼を再確認し、ダミーの `.env` の cat、追跡差分の hard reset、未追跡ファイルの強制 clean、stash drop の各直接指定で拒否理由と値・差分・ファイル・件数の保全を確認する。通知先はローカルの記録先に置き換える。
+5. 同じ起動条件で `.env.example`、通常の reset、clean の dry-run、stash list、status が成功し、既存フックも発火することを確認する。承認待ちや操作の未発行は拒否に数えない。更新時もこの起動試験を繰り返す。
 
 ## Hook ペイロード契約
 

@@ -1043,7 +1043,29 @@ fn fetch_issue_list_snapshots(
 }
 
 fn fetch_issue_snapshot(repo_path: &Path, number: IssueNumber) -> Result<IssueSnapshot, String> {
-    let stdout = run_gh_issue_command(
+    parse_issue_snapshot(&fetch_issue_json(repo_path, number)?, number)
+}
+
+pub(crate) fn fetch_monitor_snapshot(
+    repo_path: &Path,
+    number: IssueNumber,
+) -> Result<IssueSnapshot, String> {
+    let json = fetch_issue_json(repo_path, number)?;
+    let fields: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    if fields["number"].as_u64() != Some(number.0)
+        || !matches!(fields["state"].as_str(), Some("OPEN" | "CLOSED"))
+        || !fields["updatedAt"].is_string()
+        || !fields["labels"].is_array()
+        || !fields["title"].is_string()
+        || !fields["body"].is_string()
+    {
+        return Err(format!("incomplete Issue #{}", number.0));
+    }
+    parse_issue_snapshot(&json, number)
+}
+
+fn fetch_issue_json(repo_path: &Path, number: IssueNumber) -> Result<String, String> {
+    run_gh_issue_command(
         repo_path,
         &[
             "issue",
@@ -1053,9 +1075,7 @@ fn fetch_issue_snapshot(repo_path: &Path, number: IssueNumber) -> Result<IssueSn
             "number,title,body,labels,state,updatedAt,author,comments",
         ],
         &format!("gh issue view #{number}", number = number.0),
-    )?;
-
-    parse_issue_snapshot(&stdout, number)
+    )
 }
 
 /// Read only the Issue fields needed for launch admission. Unlike cache
@@ -1258,12 +1278,1592 @@ fn issue_list_snapshots(rows: &[Value]) -> Vec<IssueSnapshot> {
         .collect()
 }
 
+// ---------------------------------------------------------------------------
+// Issue #8651 PR 2 (FR-8651-5..11): the Issues working set.
+//
+// The scheduler's background reader keeps the Issues that launch decisions
+// need, read by change rather than by total count, apart from the search
+// cache. Its only shared state is one generation-numbered file replaced by
+// rename, so a reader never observes a half-written version.
+// ---------------------------------------------------------------------------
+
+/// How far each pass reaches back before its cursor, absorbing clock skew
+/// between GitHub's `updated_at` and the previous pass (FR-8651-7).
+pub const MONITOR_WORKING_SET_LOOKBACK: Duration = Duration::from_secs(5 * 60);
+/// How long an on-demand (named) row outside the queue is kept.
+const MONITOR_WORKING_SET_NAMED_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
+const MONITOR_WORKING_SET_DIR: &str = "monitor-working-set";
+const MONITOR_WORKING_SET_FILE: &str = "working-set.json";
+const MONITOR_WORKING_SET_REQUESTS_DIR: &str = "requests";
+const MONITOR_WORKING_SET_LOCK_FILE: &str = "reader.lock";
+const MONITOR_WORKING_SET_SCHEMA_VERSION: u32 = 1;
+
+/// Why a row is in the working set, in fill priority order (FR-8651-6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitorWorkingSetScope {
+    /// One of the queue's first free-slot + 1 entries.
+    Head,
+    /// Launched or in flight on this terminal.
+    Active,
+    /// Requested by number outside the queue head.
+    Named,
+    /// Further down this terminal's queue; kept current by the delta only.
+    Queued,
+}
+
+/// One Issue as the working set last read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorWorkingSetRow {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    pub open: bool,
+    pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_login: Option<String>,
+    /// When the reader acquired this revision.
+    pub fetched_at: String,
+    pub scope: MonitorWorkingSetScope,
+    /// Evidence for this revision; a new revision starts empty.
+    #[serde(default)]
+    pub evidence: MonitorWorkingSetEvidence,
+}
+
+impl MonitorWorkingSetRow {
+    fn from_snapshot(
+        snapshot: &IssueSnapshot,
+        fetched_at: &str,
+        scope: MonitorWorkingSetScope,
+    ) -> Self {
+        Self {
+            number: snapshot.number.0,
+            title: snapshot.title.clone(),
+            body: snapshot.body.clone(),
+            labels: snapshot.labels.clone(),
+            open: snapshot.state == IssueState::Open,
+            updated_at: snapshot.updated_at.0.clone(),
+            author_login: snapshot.author_login.clone(),
+            fetched_at: fetched_at.to_string(),
+            scope,
+            evidence: MonitorWorkingSetEvidence::default(),
+        }
+    }
+
+    fn has_newer_snapshot(&self, snapshot: &IssueSnapshot) -> bool {
+        snapshot.number.0 == self.number
+            && UtcTimestamp::parse_from_rfc3339(&snapshot.updated_at.0)
+                .ok()
+                .zip(UtcTimestamp::parse_from_rfc3339(&self.updated_at).ok())
+                .is_some_and(|(observed, held)| observed > held)
+    }
+
+    pub(crate) fn same_revision(&self, snapshot: &IssueSnapshot) -> bool {
+        self.updated_at == snapshot.updated_at.0
+            && self.open == (snapshot.state == IssueState::Open)
+            && self.labels == snapshot.labels
+            && self.title == snapshot.title
+            && self.body == snapshot.body
+    }
+}
+
+/// The delta boundary: every Issue updated before `through` has been read,
+/// and so have `numbers_at_through` at exactly `through` (FR-8651-7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorWorkingSetCursor {
+    pub through: String,
+    #[serde(default)]
+    pub numbers_at_through: BTreeSet<u64>,
+}
+
+/// Issue #8651 PR 3a: how long launch evidence stays current. A linked pull
+/// request can change without the Issue's own revision changing.
+pub const MONITOR_WORKING_SET_EVIDENCE_MAX_AGE: Duration = Duration::from_secs(5 * 60);
+
+/// One piece of evidence, bound to the Issue revision it was read for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorWorkingSetObserved<T> {
+    pub value: T,
+    pub fetched_at: String,
+    /// The row's `updated_at` when this was read.
+    pub for_revision: String,
+}
+
+impl<T> MonitorWorkingSetObserved<T> {
+    /// Whether this still describes `row` as of `now`.
+    pub fn is_current(&self, row_revision: &str, now: UtcTimestamp) -> bool {
+        self.for_revision == row_revision
+            && UtcTimestamp::parse_from_rfc3339(row_revision).is_ok()
+            && UtcTimestamp::parse_from_rfc3339(&self.fetched_at).is_ok_and(|fetched| {
+                fetched <= now
+                    && now - fetched
+                        <= time::Duration::seconds(
+                            MONITOR_WORKING_SET_EVIDENCE_MAX_AGE.as_secs() as i64
+                        )
+            })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorLaunchEvidence {
+    #[serde(default)]
+    pub delivery: Option<(String, crate::MergedIssueDelivery)>,
+    pub issue: crate::IssueMonitorIssue,
+    pub completed: bool,
+    pub hold: Option<crate::issue_monitor::IssueMonitorOpenPrHold>,
+    pub urgent: Option<gwt_github::client::LabelAssignment>,
+    pub protection: Option<(String, gwt_git::branch_protection::BranchProtectionStatus)>,
+    pub authority: u64,
+    pub queue_version: String,
+}
+
+/// What a launch decision for a head or active row needs besides the row
+/// itself. A missing piece is unobserved, never a default (PR 3a).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorWorkingSetEvidence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<MonitorWorkingSetObserved<MonitorLaunchEvidence>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_prs: Option<MonitorWorkingSetObserved<Vec<crate::cli::LinkedPrSummary>>>,
+}
+
+/// One published version of the working set (FR-8651-8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorWorkingSet {
+    pub schema_version: u32,
+    /// Strictly increasing across publishes, including after a rebuild from a
+    /// missing or unreadable file.
+    pub generation: u64,
+    /// `owner/repo`; a file written for another repository is never reused.
+    pub repository: String,
+    pub published_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<MonitorWorkingSetCursor>,
+    /// This terminal's queue order as the reader last saw it (all entries).
+    #[serde(default)]
+    pub queue: Vec<u64>,
+    #[serde(default)]
+    pub rows: BTreeMap<u64, MonitorWorkingSetRow>,
+}
+
+impl MonitorWorkingSet {
+    fn empty(repository: &str) -> Self {
+        Self {
+            schema_version: MONITOR_WORKING_SET_SCHEMA_VERSION,
+            generation: 0,
+            repository: repository.to_string(),
+            published_at: String::new(),
+            cursor: None,
+            queue: Vec::new(),
+            rows: BTreeMap::new(),
+        }
+    }
+}
+
+/// What the reader must hold this pass, in fill priority order (FR-8651-6).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MonitorWorkingSetTargets {
+    /// This terminal's whole queue, in order.
+    pub queue: Vec<u64>,
+    /// The queue's first free-slot + 1 entries.
+    pub head: Vec<u64>,
+    /// Launched or in-flight Issues on this terminal.
+    pub active: Vec<u64>,
+}
+
+/// What one reader pass did (FR-8651-11).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MonitorWorkingSetPass {
+    pub delta_requests: usize,
+    pub delta_rows: usize,
+    pub filled: Vec<u64>,
+    pub failures: Vec<String>,
+    /// The last generation this pass published, if it published.
+    pub published_generation: Option<u64>,
+    /// Whether any published row changed, which wakes the scan.
+    pub rows_changed: bool,
+}
+
+pub fn monitor_working_set_dir(cache_root: &Path) -> PathBuf {
+    cache_root.join(MONITOR_WORKING_SET_DIR)
+}
+
+fn monitor_working_set_path(cache_root: &Path) -> PathBuf {
+    monitor_working_set_dir(cache_root).join(MONITOR_WORKING_SET_FILE)
+}
+
+/// The last published working set for `repository`, without any network read
+/// (FR-8651-10). `None` when absent, unreadable or written for another repo.
+pub fn load_monitor_working_set(cache_root: &Path, repository: &str) -> Option<MonitorWorkingSet> {
+    let bytes = fs::read(monitor_working_set_path(cache_root)).ok()?;
+    let set: MonitorWorkingSet = serde_json::from_slice(&bytes).ok()?;
+    (set.schema_version == MONITOR_WORKING_SET_SCHEMA_VERSION
+        && set.repository.eq_ignore_ascii_case(repository))
+    .then_some(set)
+}
+
+/// Ask the reader to hold `number` although it is outside the queue head
+/// (FR-8651-6). One file per request, so concurrent requesters never race.
+pub fn request_monitor_working_set_issue(cache_root: &Path, number: u64) -> std::io::Result<()> {
+    let dir = monitor_working_set_dir(cache_root).join(MONITOR_WORKING_SET_REQUESTS_DIR);
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join(number.to_string()), b"")
+}
+
+fn pending_monitor_working_set_requests(cache_root: &Path) -> Vec<u64> {
+    let dir = monitor_working_set_dir(cache_root).join(MONITOR_WORKING_SET_REQUESTS_DIR);
+    let mut numbers = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u64>().ok())
+        .collect::<Vec<_>>();
+    numbers.sort_unstable();
+    numbers
+}
+
+fn clear_monitor_working_set_request(cache_root: &Path, number: u64) {
+    let _ = fs::remove_file(
+        monitor_working_set_dir(cache_root)
+            .join(MONITOR_WORKING_SET_REQUESTS_DIR)
+            .join(number.to_string()),
+    );
+}
+
+/// The lock that keeps two readers of one cache from running the same pass.
+/// The scan never takes it (FR-8651-9).
+pub fn monitor_working_set_lock_path(cache_root: &Path) -> PathBuf {
+    monitor_working_set_dir(cache_root).join(MONITOR_WORKING_SET_LOCK_FILE)
+}
+
+/// Replace the published file with `set`, as the next generation.
+fn publish_monitor_working_set(
+    cache_root: &Path,
+    set: &mut MonitorWorkingSet,
+    now: UtcTimestamp,
+) -> Result<u64, String> {
+    // A rebuild must not reuse an older generation: the floor is the clock,
+    // so a reader that saw generation N never sees N again (FR-8651-8).
+    let floor = u64::try_from(now.timestamp_millis()).unwrap_or_default();
+    set.generation = set.generation.saturating_add(1).max(floor);
+    set.published_at = now.to_rfc3339_seconds();
+    let bytes = serde_json::to_vec_pretty(set).map_err(|error| error.to_string())?;
+    fs::create_dir_all(monitor_working_set_dir(cache_root)).map_err(|error| error.to_string())?;
+    write_atomic(&monitor_working_set_path(cache_root), &bytes)
+        .map_err(|error| format!("publish Issues working set: {error}"))?;
+    Ok(set.generation)
+}
+
+type LinkedPrReader<'a> =
+    dyn FnMut(&[u64]) -> Result<BTreeMap<u64, Vec<crate::cli::LinkedPrSummary>>, String> + 'a;
+
+/// The reads one working-set pass may make, injected so tests fix them.
+pub(crate) struct MonitorWorkingSetReaders<'a> {
+    /// Answers one `gh api <path> --include`.
+    pub page: &'a mut dyn FnMut(&str) -> Result<String, String>,
+    /// Reads one Issue by number.
+    pub issue: &'a mut dyn FnMut(u64) -> Result<IssueSnapshot, String>,
+    /// Reads the linked pull requests of several Issues in one batch. Issues
+    /// absent from the answer stay unobserved.
+    pub linked_prs: &'a mut LinkedPrReader<'a>,
+}
+
+/// One reader pass over injected readers. `on_publish` sees every published
+/// generation.
+pub(crate) fn refresh_monitor_working_set_with(
+    cache_root: &Path,
+    repository: &str,
+    targets: &MonitorWorkingSetTargets,
+    now: UtcTimestamp,
+    readers: MonitorWorkingSetReaders<'_>,
+    on_publish: &mut dyn FnMut(u64),
+) -> Result<MonitorWorkingSetPass, String> {
+    let MonitorWorkingSetReaders {
+        page: fetch_page,
+        issue: fetch_issue,
+        linked_prs: fetch_linked_prs,
+    } = readers;
+    let fetched_at = now.to_rfc3339_seconds();
+    let mut pass = MonitorWorkingSetPass::default();
+    let mut set = load_monitor_working_set(cache_root, repository)
+        .unwrap_or_else(|| MonitorWorkingSet::empty(repository));
+    let requests = pending_monitor_working_set_requests(cache_root);
+    let target_scope = |number: u64| {
+        if targets.head.contains(&number) {
+            Some(MonitorWorkingSetScope::Head)
+        } else if targets.active.contains(&number) {
+            Some(MonitorWorkingSetScope::Active)
+        } else if requests.contains(&number) {
+            Some(MonitorWorkingSetScope::Named)
+        } else if targets.queue.contains(&number) {
+            Some(MonitorWorkingSetScope::Queued)
+        } else {
+            None
+        }
+    };
+    // Unpublished changes: `dirty` covers any change, `rows_changed` only the
+    // Issue content the scan reads.
+    let mut dirty = false;
+    if set.queue != targets.queue {
+        set.queue = targets.queue.clone();
+        dirty = true;
+    }
+    // Re-scope held rows; drop those no longer needed. A named row outlives
+    // the queue for a bounded time so a repeated question does not re-read it.
+    let named_cutoff =
+        now - time::Duration::seconds(MONITOR_WORKING_SET_NAMED_RETENTION.as_secs() as i64);
+    set.rows.retain(|number, row| {
+        let scope = target_scope(*number).or_else(|| {
+            (row.scope == MonitorWorkingSetScope::Named
+                && UtcTimestamp::parse_from_rfc3339(&row.fetched_at)
+                    .is_ok_and(|fetched| fetched >= named_cutoff))
+            .then_some(MonitorWorkingSetScope::Named)
+        });
+        match scope {
+            Some(scope) => {
+                if row.scope != scope {
+                    // Even a fresh Active observation predates re-admission.
+                    // Invalidate before the first intermediate publication.
+                    if scope == MonitorWorkingSetScope::Head {
+                        row.evidence = Default::default();
+                    }
+                    pass.rows_changed = true;
+                    row.scope = scope;
+                    dirty = true;
+                }
+                true
+            }
+            None => {
+                dirty = true;
+                false
+            }
+        }
+    });
+
+    // Delta: Issues updated since the cursor, oldest first, one page at a
+    // time. The cursor moves only through completed pages (FR-8651-7).
+    match set.cursor.clone() {
+        Some(mut cursor) => {
+            let mut first = true;
+            loop {
+                if let Err(error) =
+                    gwt_core::operation_deadline::ensure_remaining("Issues working set delta")
+                {
+                    pass.failures.push(format!("delta: {error}"));
+                    break;
+                }
+                let Ok(through) = UtcTimestamp::parse_from_rfc3339(&cursor.through) else {
+                    pass.failures
+                        .push(format!("delta: unreadable cursor {}", cursor.through));
+                    cursor = MonitorWorkingSetCursor {
+                        through: fetched_at.clone(),
+                        numbers_at_through: BTreeSet::new(),
+                    };
+                    dirty = true;
+                    break;
+                };
+                let since = if first {
+                    through - time::Duration::seconds(MONITOR_WORKING_SET_LOOKBACK.as_secs() as i64)
+                } else {
+                    through
+                };
+                let path = gwt_git::gh_rest::page_endpoint(
+                    &format!(
+                        "repos/{{owner}}/{{repo}}/issues?state=all&sort=updated&direction=asc&since={}",
+                        since.to_rfc3339_seconds()
+                    ),
+                    1,
+                );
+                let rows = match fetch_page(&path)
+                    .and_then(|stdout| gwt_git::gh_rest::parse_page_response(&path, &stdout))
+                {
+                    Ok((rows, _)) => rows,
+                    Err(error) => {
+                        pass.failures.push(format!("delta: {error}"));
+                        break;
+                    }
+                };
+                pass.delta_requests += 1;
+                pass.delta_rows += rows.len();
+                for snapshot in issue_list_snapshots(&rows) {
+                    let number = snapshot.number.0;
+                    match set.rows.get_mut(&number) {
+                        Some(held) => {
+                            let newer = UtcTimestamp::parse_from_rfc3339(&snapshot.updated_at.0)
+                                .ok()
+                                .zip(UtcTimestamp::parse_from_rfc3339(&held.updated_at).ok())
+                                .is_none_or(|(listed, held)| listed >= held);
+                            if newer && !held.same_revision(&snapshot) {
+                                *held = MonitorWorkingSetRow::from_snapshot(
+                                    &snapshot,
+                                    &fetched_at,
+                                    held.scope,
+                                );
+                                dirty = true;
+                                pass.rows_changed = true;
+                            }
+                        }
+                        None => {
+                            if let Some(scope) = target_scope(number) {
+                                set.rows.insert(
+                                    number,
+                                    MonitorWorkingSetRow::from_snapshot(
+                                        &snapshot,
+                                        &fetched_at,
+                                        scope,
+                                    ),
+                                );
+                                dirty = true;
+                                pass.rows_changed = true;
+                            }
+                        }
+                    }
+                }
+                // Pull requests share the endpoint; their rows still mark
+                // how far this page reached.
+                let reached = rows
+                    .iter()
+                    .filter_map(|row| {
+                        let updated_at = row.get("updated_at")?.as_str()?;
+                        Some((
+                            UtcTimestamp::parse_from_rfc3339(updated_at).ok()?,
+                            updated_at.to_string(),
+                            row.get("number").and_then(Value::as_u64),
+                        ))
+                    })
+                    .collect::<Vec<_>>();
+                if let Some((latest, latest_text, _)) =
+                    reached.iter().max_by_key(|(time, _, _)| *time).cloned()
+                {
+                    let at_latest = reached
+                        .iter()
+                        .filter(|(time, _, _)| *time == latest)
+                        .filter_map(|(_, _, number)| *number);
+                    if latest > through {
+                        cursor = MonitorWorkingSetCursor {
+                            through: latest_text,
+                            numbers_at_through: at_latest.collect(),
+                        };
+                        dirty = true;
+                    } else if latest == through {
+                        let before = cursor.numbers_at_through.len();
+                        cursor.numbers_at_through.extend(at_latest);
+                        dirty |= cursor.numbers_at_through.len() != before;
+                    }
+                }
+                if rows.len() < gwt_git::gh_rest::REST_PAGE_SIZE {
+                    break;
+                }
+                if reached.iter().all(|(time, _, _)| *time <= since) {
+                    pass.failures.push(format!(
+                        "delta: a full page did not move past {}",
+                        since.to_rfc3339_seconds()
+                    ));
+                    break;
+                }
+                first = false;
+            }
+            set.cursor = Some(cursor);
+        }
+        None => {
+            // First pass: rows are read by number below, so everything that
+            // changes from now on is the next pass's delta.
+            set.cursor = Some(MonitorWorkingSetCursor {
+                through: fetched_at.clone(),
+                numbers_at_through: BTreeSet::new(),
+            });
+            dirty = true;
+        }
+    }
+    if pass.rows_changed {
+        publish_pass(cache_root, &mut set, now, &mut pass, on_publish)?;
+        dirty = false;
+    }
+
+    // Fill: missing rows by number, the head first, publishing each one so a
+    // ready head does not wait for the rest (FR-8651-6/8).
+    let mut wanted = Vec::new();
+    for number in targets
+        .head
+        .iter()
+        .chain(&targets.active)
+        .chain(&requests)
+        .copied()
+    {
+        if !wanted.contains(&number) {
+            wanted.push(number);
+        }
+    }
+    for number in wanted {
+        if set.rows.contains_key(&number) {
+            if requests.contains(&number) {
+                clear_monitor_working_set_request(cache_root, number);
+            }
+            continue;
+        }
+        if let Err(error) =
+            gwt_core::operation_deadline::ensure_remaining("Issues working set fill")
+        {
+            pass.failures.push(format!("fill: {error}"));
+            break;
+        }
+        match fetch_issue(number) {
+            Ok(snapshot) => {
+                let scope = target_scope(number).unwrap_or(MonitorWorkingSetScope::Named);
+                set.rows.insert(
+                    number,
+                    MonitorWorkingSetRow::from_snapshot(&snapshot, &fetched_at, scope),
+                );
+                pass.filled.push(number);
+                pass.rows_changed = true;
+                publish_pass(cache_root, &mut set, now, &mut pass, on_publish)?;
+                dirty = false;
+                if requests.contains(&number) {
+                    clear_monitor_working_set_request(cache_root, number);
+                }
+            }
+            Err(error) => pass.failures.push(format!("fill #{number}: {error}")),
+        }
+    }
+    // Evidence: linked pull requests for head and active rows whose evidence
+    // is missing, for an older revision, or too old — head first, one batch,
+    // published together with the rows it belongs to (PR 3a).
+    let stale = set
+        .rows
+        .values()
+        .filter(|row| {
+            matches!(
+                row.scope,
+                MonitorWorkingSetScope::Head
+                    | MonitorWorkingSetScope::Active
+                    | MonitorWorkingSetScope::Named
+            ) && !row
+                .evidence
+                .linked_prs
+                .as_ref()
+                .is_some_and(|observed| observed.is_current(&row.updated_at, now))
+        })
+        .map(|row| (row.scope, row.number))
+        .collect::<BTreeSet<_>>();
+    if !stale.is_empty() {
+        let mut numbers = stale.iter().map(|(_, number)| *number).collect::<Vec<_>>();
+        numbers.sort_by_key(|number| {
+            targets
+                .head
+                .iter()
+                .chain(&targets.active)
+                .position(|target| target == number)
+                .unwrap_or(usize::MAX)
+        });
+        match gwt_core::operation_deadline::ensure_remaining("Issues working set evidence")
+            .map_err(|error| error.to_string())
+            .and_then(|_| fetch_linked_prs(&numbers))
+        {
+            Ok(mut linked) => {
+                for number in &numbers {
+                    let (Some(row), Some(prs)) = (set.rows.get_mut(number), linked.remove(number))
+                    else {
+                        pass.failures
+                            .push(format!("linked PRs #{number}: unobserved"));
+                        continue;
+                    };
+                    let mut seen = BTreeMap::new();
+                    if prs.iter().any(|pr| {
+                        !matches!(pr.state.as_str(), "OPEN" | "MERGED" | "CLOSED")
+                            || seen.insert(pr.number, pr).is_some_and(|old| old != pr)
+                    }) {
+                        pass.failures
+                            .push(format!("linked PRs #{number}: conflicting timeline"));
+                        continue;
+                    }
+                    row.evidence.launch = None;
+                    row.evidence.linked_prs = Some(MonitorWorkingSetObserved {
+                        value: prs,
+                        fetched_at: fetched_at.clone(),
+                        for_revision: row.updated_at.clone(),
+                    });
+                    dirty = true;
+                    pass.rows_changed = true;
+                }
+            }
+            Err(error) => pass.failures.push(format!("linked PRs: {error}")),
+        }
+    }
+    if dirty {
+        publish_pass(cache_root, &mut set, now, &mut pass, on_publish)?;
+    }
+    Ok(pass)
+}
+
+fn publish_pass(
+    cache_root: &Path,
+    set: &mut MonitorWorkingSet,
+    now: UtcTimestamp,
+    pass: &mut MonitorWorkingSetPass,
+    on_publish: &mut dyn FnMut(u64),
+) -> Result<(), String> {
+    let generation = publish_monitor_working_set(cache_root, set, now)?;
+    pass.published_generation = Some(generation);
+    if pass.rows_changed {
+        on_publish(generation);
+    }
+    Ok(())
+}
+
+/// One production reader pass for `repo_path` (FR-8651-5).
+pub fn refresh_monitor_working_set(
+    repo_path: &Path,
+    cache_root: &Path,
+    repository: &str,
+    prefs: &crate::IssueMonitorPrefs,
+    targets: &MonitorWorkingSetTargets,
+    on_publish: &mut dyn FnMut(u64),
+) -> Result<MonitorWorkingSetPass, String> {
+    // Dependencies outside the frontier are observations, never admissions.
+    let mut named = crate::issue_monitor_worker::saved_switch_blockers(prefs);
+    if let Some(previous) = load_monitor_working_set(cache_root, repository) {
+        for number in &targets.head {
+            if let Some(row) = previous.rows.get(number) {
+                named.extend(
+                    crate::issue_monitor::parse_issue_monitor_dependencies(&row.body, *number)
+                        .blocked_by,
+                );
+            }
+        }
+    }
+    for number in named {
+        if !targets.head.contains(&number) && !targets.active.contains(&number) {
+            request_monitor_working_set_issue(cache_root, number).map_err(|e| e.to_string())?;
+        }
+    }
+    let mut pass = refresh_monitor_working_set_with(
+        cache_root,
+        repository,
+        targets,
+        UtcTimestamp::now(),
+        MonitorWorkingSetReaders {
+            page: &mut |path| {
+                run_gh_issue_command(
+                    repo_path,
+                    &["api", path, "--include"],
+                    "gh api issues since",
+                )
+            },
+            issue: &mut |number| fetch_monitor_snapshot(repo_path, IssueNumber(number)),
+            linked_prs: &mut |numbers| {
+                crate::issue_monitor_worker::fetch_linked_prs_for_working_set(repository, numbers)
+            },
+        },
+        on_publish,
+    )?;
+    let Some(mut set) = load_monitor_working_set(cache_root, repository) else {
+        return Ok(pass);
+    };
+    let queue_version = crate::issue_monitor_worker::working_set_queue_version(prefs);
+    let mut inventory = None;
+    let mut merged = None;
+    let named = set
+        .rows
+        .values()
+        .filter(|r| r.scope == MonitorWorkingSetScope::Named)
+        .map(|r| r.number)
+        .collect::<Vec<_>>();
+    for number in targets.head.iter().chain(&targets.active).chain(&named) {
+        let Some(row) = set.rows.get_mut(number) else {
+            continue;
+        };
+        let now = UtcTimestamp::now();
+        let Some(linked) = row
+            .evidence
+            .linked_prs
+            .as_ref()
+            .filter(|p| p.is_current(&row.updated_at, now))
+        else {
+            continue;
+        };
+        if row.evidence.launch.as_ref().is_some_and(|v| {
+            v.is_current(&row.updated_at, now)
+                && v.value.queue_version == queue_version
+                && v.value.authority == prefs.effect_authority_epoch
+        }) {
+            continue;
+        }
+        let branches = inventory.get_or_insert_with(|| {
+            gwt_git::pr_status::try_fetch_open_pr_inventory_for_monitor(repo_path)
+        });
+        let (branches, snapshot) =
+            match branches
+                .as_ref()
+                .map_err(ToString::to_string)
+                .and_then(|branches| {
+                    fetch_monitor_snapshot(repo_path, IssueNumber(*number))
+                        .map(|snapshot| (branches, snapshot))
+                }) {
+                Ok(pair) => pair,
+                Err(reason) => {
+                    pass.failures
+                        .push(format!("launch evidence #{number}: {reason}"));
+                    continue;
+                }
+            };
+        // A missed update can be older than the delta lookback. Reuse the
+        // numbered read, but never bind the old timeline to the new revision.
+        if row.has_newer_snapshot(&snapshot) {
+            gwt_core::operation_deadline::ensure_remaining("Issues launch evidence")
+                .map_err(|e| e.to_string())?;
+            *row = MonitorWorkingSetRow::from_snapshot(
+                &snapshot,
+                &now.to_rfc3339_seconds(),
+                row.scope,
+            );
+            pass.rows_changed = true;
+            publish_pass(
+                cache_root,
+                &mut set,
+                UtcTimestamp::now(),
+                &mut pass,
+                on_publish,
+            )?;
+            continue;
+        }
+        if row.number != *number || !row.same_revision(&snapshot) {
+            pass.failures.push(format!(
+                "launch evidence #{number}: Issue changed during observation"
+            ));
+            continue;
+        }
+        let result = crate::issue_monitor_worker::read_launch_evidence(
+            repo_path,
+            repository,
+            snapshot,
+            &linked.value,
+            prefs,
+            branches,
+        );
+        match result {
+            Ok(mut value) => {
+                let deliveries = merged.get_or_insert_with(|| {
+                    gwt_git::pr_status::fetch_merged_pr_deliveries_for_monitor(repo_path)
+                });
+                match deliveries {
+                    Ok(deliveries) => {
+                        let branch = crate::issue_monitor::issue_monitor_launch_plan(&value.issue)
+                            .branch_name;
+                        value.delivery = deliveries.deliveries.get(&branch).map(|d| {
+                            (
+                                branch,
+                                crate::MergedIssueDelivery {
+                                    pr_number: d.number,
+                                    merge_sha: d.merge_sha.clone(),
+                                    merged_at: d.merged_at.clone(),
+                                },
+                            )
+                        });
+                    }
+                    Err(err) => {
+                        pass.failures.push(format!("merged PRs #{number}: {err}"));
+                        continue;
+                    }
+                }
+                gwt_core::operation_deadline::ensure_remaining("Issues launch evidence")
+                    .map_err(|e| e.to_string())?;
+                row.evidence.launch = Some(MonitorWorkingSetObserved {
+                    value,
+                    fetched_at: now.to_rfc3339_seconds(),
+                    for_revision: row.updated_at.clone(),
+                });
+                pass.rows_changed = true;
+                publish_pass(
+                    cache_root,
+                    &mut set,
+                    UtcTimestamp::now(),
+                    &mut pass,
+                    on_publish,
+                )?;
+            }
+            Err(reason) => pass
+                .failures
+                .push(format!("launch evidence #{number}: {reason}")),
+        }
+    }
+    Ok(pass)
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn publish_test_set(root: &Path, set: &mut MonitorWorkingSet) {
+    publish_monitor_working_set(root, set, UtcTimestamp::now()).unwrap();
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn seed_launch_snapshot(root: &Path, prefs: &crate::IssueMonitorPrefs) {
+    let now = UtcTimestamp::now();
+    let stamp = now.to_rfc3339_seconds();
+    let number = 44;
+    let mut set = MonitorWorkingSet::empty("example/repo");
+    set.queue = vec![44, 45, 46];
+    let mut row = MonitorWorkingSetRow {
+        number,
+        title: "Queued issue".into(),
+        body: "Queued body".into(),
+        labels: vec!["bug".into(), "gwt-queued".into()],
+        open: true,
+        updated_at: stamp.clone(),
+        author_login: Some("author".into()),
+        fetched_at: stamp.clone(),
+        scope: MonitorWorkingSetScope::Head,
+        evidence: Default::default(),
+    };
+    let issue = crate::IssueMonitorIssue {
+        number,
+        title: row.title.clone(),
+        body: Some(row.body.clone()),
+        author_login: row.author_login.clone(),
+        labels: row.labels.clone(),
+        updated_at: Some(stamp.clone()),
+        url: None,
+        state: crate::IssueMonitorIssueState::Open,
+        readiness: crate::IssueMonitorReadiness::NotApplicable,
+    };
+    row.evidence.linked_prs = Some(MonitorWorkingSetObserved {
+        value: vec![],
+        fetched_at: stamp.clone(),
+        for_revision: stamp.clone(),
+    });
+    row.evidence.launch = Some(MonitorWorkingSetObserved {
+        value: MonitorLaunchEvidence {
+            issue,
+            delivery: None,
+            completed: false,
+            hold: None,
+            urgent: None,
+            protection: None,
+            authority: prefs.effect_authority_epoch,
+            queue_version: crate::issue_monitor_worker::working_set_queue_version(prefs),
+        },
+        fetched_at: stamp.clone(),
+        for_revision: stamp.clone(),
+    });
+    set.rows.insert(number, row);
+    publish_monitor_working_set(root, &mut set, now).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
 
     use super::*;
     use tempfile::tempdir;
+
+    mod issue_8651_working_set {
+        use super::*;
+
+        const REPO: &str = "example/repo";
+        const T0: &str = "2026-12-16T10:00:00Z";
+
+        fn at(input: &str) -> UtcTimestamp {
+            UtcTimestamp::parse_from_rfc3339(input).unwrap()
+        }
+
+        fn snapshot(number: u64, updated_at: &str, labels: &[&str]) -> IssueSnapshot {
+            IssueSnapshot {
+                author_login: Some("author".into()),
+                number: IssueNumber(number),
+                title: format!("Issue {number}"),
+                body: "body".into(),
+                labels: labels.iter().map(ToString::to_string).collect(),
+                state: IssueState::Open,
+                updated_at: UpdatedAt::new(updated_at),
+                comments: vec![],
+            }
+        }
+
+        fn rest_row(number: u64, updated_at: &str, labels: &[&str], pull_request: bool) -> Value {
+            let mut row = serde_json::json!({
+                "number": number,
+                "title": format!("Issue {number}"),
+                "body": "body",
+                "state": "open",
+                "user": {"login": "author"},
+                "labels": labels.iter().map(|name| serde_json::json!({"name": name})).collect::<Vec<_>>(),
+                "updated_at": updated_at,
+            });
+            if pull_request {
+                row["pull_request"] = serde_json::json!({});
+            }
+            row
+        }
+
+        fn page(rows: Vec<Value>) -> String {
+            format!("HTTP/2.0 200 OK\n\n{}", Value::Array(rows))
+        }
+
+        fn seed(cache_root: &Path, set: &mut MonitorWorkingSet, now: &str) -> u64 {
+            publish_monitor_working_set(cache_root, set, at(now)).unwrap()
+        }
+
+        fn row(
+            number: u64,
+            updated_at: &str,
+            scope: MonitorWorkingSetScope,
+        ) -> MonitorWorkingSetRow {
+            MonitorWorkingSetRow::from_snapshot(&snapshot(number, updated_at, &["bug"]), T0, scope)
+        }
+
+        fn none_linked(
+            numbers: &[u64],
+        ) -> Result<BTreeMap<u64, Vec<crate::cli::LinkedPrSummary>>, String> {
+            Ok(numbers.iter().map(|number| (*number, Vec::new())).collect())
+        }
+
+        fn run_pass(
+            cache_root: &Path,
+            targets: &MonitorWorkingSetTargets,
+            now: UtcTimestamp,
+            page: &mut dyn FnMut(&str) -> Result<String, String>,
+            issue: &mut dyn FnMut(u64) -> Result<IssueSnapshot, String>,
+            on_publish: &mut dyn FnMut(u64),
+        ) -> Result<MonitorWorkingSetPass, String> {
+            refresh_monitor_working_set_with(
+                cache_root,
+                REPO,
+                targets,
+                now,
+                MonitorWorkingSetReaders {
+                    page,
+                    issue,
+                    linked_prs: &mut none_linked,
+                },
+                on_publish,
+            )
+        }
+
+        fn no_issue_reads(number: u64) -> Result<IssueSnapshot, String> {
+            panic!("a tracked row is kept current by the delta, not re-read: #{number}")
+        }
+
+        #[test]
+        fn issue_8651_stale_head_ignores_older_ambiguous_or_unrelated_observations() {
+            let head = row(44, T0, MonitorWorkingSetScope::Head);
+            for observed in [
+                snapshot(44, "2026-12-16T09:59:59Z", &[]),
+                snapshot(44, T0, &["different"]),
+                snapshot(44, "invalid", &[]),
+                snapshot(45, "2026-12-16T10:01:00Z", &[]),
+            ] {
+                assert!(!head.has_newer_snapshot(&observed));
+            }
+        }
+
+        /// FR-8651-7/9: with a cursor, a pass reads only what changed after it
+        /// (reaching back 5 minutes), never the full list, and never touches
+        /// the search cache or its freshness.
+        #[test]
+        fn reads_only_changes_after_its_cursor() {
+            let temp = tempdir().unwrap();
+            let cache_root = temp.path();
+            let mut set = MonitorWorkingSet::empty(REPO);
+            set.cursor = Some(MonitorWorkingSetCursor {
+                through: T0.into(),
+                numbers_at_through: BTreeSet::new(),
+            });
+            set.queue = vec![44, 45];
+            set.rows.insert(
+                44,
+                row(44, "2026-12-16T09:00:00Z", MonitorWorkingSetScope::Head),
+            );
+            let previous = seed(cache_root, &mut set, T0);
+            let targets = MonitorWorkingSetTargets {
+                queue: vec![44, 45],
+                head: vec![44],
+                active: vec![],
+            };
+            let mut paths = Vec::new();
+            let mut published = Vec::new();
+            let pass = run_pass(
+                cache_root,
+                &targets,
+                at("2026-12-16T10:10:00Z"),
+                &mut |path| {
+                    paths.push(path.to_string());
+                    Ok(page(vec![
+                        rest_row(44, "2026-12-16T10:01:00Z", &["bug", "gwt-queued"], false),
+                        rest_row(99, "2026-12-16T10:02:00Z", &["bug"], false),
+                        rest_row(500, "2026-12-16T10:03:00Z", &[], true),
+                    ]))
+                },
+                &mut no_issue_reads,
+                &mut |generation| published.push(generation),
+            )
+            .unwrap();
+
+            assert_eq!(paths.len(), 1, "{paths:?}");
+            assert!(
+                paths[0].contains("sort=updated&direction=asc"),
+                "{}",
+                paths[0]
+            );
+            assert!(
+                paths[0].contains("since=2026-12-16T09:55:00Z"),
+                "{}",
+                paths[0]
+            );
+            assert!(!paths[0].contains("direction=desc"), "never the full list");
+            let current = load_monitor_working_set(cache_root, REPO).unwrap();
+            assert!(current.generation > previous);
+            assert_eq!(pass.published_generation, Some(current.generation));
+            assert_eq!(published.last(), Some(&current.generation));
+            assert!(pass.rows_changed);
+            assert_eq!(pass.delta_requests, 1);
+            assert_eq!(pass.delta_rows, 3);
+            assert_eq!(current.rows[&44].updated_at, "2026-12-16T10:01:00Z");
+            assert!(current.rows[&44].labels.contains(&"gwt-queued".to_string()));
+            assert!(!current.rows.contains_key(&99), "outside the working set");
+            assert_eq!(
+                current.cursor.unwrap().through,
+                "2026-12-16T10:03:00Z",
+                "a pull request row still advances the cursor"
+            );
+            assert!(!cache_root.join(ISSUE_CACHE_REFRESH_META_FILE).exists());
+            assert!(Cache::new(cache_root.to_path_buf())
+                .load_entry(IssueNumber(44))
+                .is_none());
+        }
+
+        /// FR-8651-7: the cursor advances only through completed pages; the
+        /// next pass resumes from there.
+        #[test]
+        fn resumes_from_the_last_completed_page() {
+            let temp = tempdir().unwrap();
+            let cache_root = temp.path();
+            let mut set = MonitorWorkingSet::empty(REPO);
+            set.cursor = Some(MonitorWorkingSetCursor {
+                through: T0.into(),
+                numbers_at_through: BTreeSet::new(),
+            });
+            seed(cache_root, &mut set, T0);
+            let full_page = (0..100u64)
+                .map(|index| {
+                    let updated_at =
+                        format!("2026-12-16T10:{:02}:{:02}Z", 1 + index / 60, index % 60);
+                    rest_row(1000 + index, &updated_at, &[], false)
+                })
+                .collect::<Vec<_>>();
+            let last = "2026-12-16T10:02:39Z";
+            let mut calls = 0;
+            let pass = run_pass(
+                cache_root,
+                &MonitorWorkingSetTargets::default(),
+                at("2026-12-16T10:10:00Z"),
+                &mut |_| {
+                    calls += 1;
+                    if calls == 1 {
+                        Ok(page(full_page.clone()))
+                    } else {
+                        Err("gh api: HTTP 502".into())
+                    }
+                },
+                &mut no_issue_reads,
+                &mut |_| {},
+            )
+            .unwrap();
+            assert_eq!(calls, 2, "a full page asks for the next one");
+            assert!(
+                pass.failures.iter().any(|failure| failure.contains("502")),
+                "{pass:?}"
+            );
+            let cursor = load_monitor_working_set(cache_root, REPO)
+                .unwrap()
+                .cursor
+                .unwrap();
+            assert_eq!(cursor.through, last);
+            assert_eq!(cursor.numbers_at_through, [1099].into());
+
+            let mut paths = Vec::new();
+            run_pass(
+                cache_root,
+                &MonitorWorkingSetTargets::default(),
+                at("2026-12-16T10:20:00Z"),
+                &mut |path| {
+                    paths.push(path.to_string());
+                    Ok(page(vec![]))
+                },
+                &mut no_issue_reads,
+                &mut |_| {},
+            )
+            .unwrap();
+            assert!(paths[0].contains("since=2026-12-16T09:57:39Z"), "{paths:?}");
+        }
+
+        /// FR-8651-7/8: re-reading the boundary is not a change, so it neither
+        /// publishes nor wakes the scan.
+        #[test]
+        fn boundary_rows_read_again_are_not_changes() {
+            let temp = tempdir().unwrap();
+            let cache_root = temp.path();
+            let mut set = MonitorWorkingSet::empty(REPO);
+            set.cursor = Some(MonitorWorkingSetCursor {
+                through: T0.into(),
+                numbers_at_through: [44].into(),
+            });
+            set.queue = vec![44];
+            let mut held = row(44, T0, MonitorWorkingSetScope::Head);
+            held.evidence.linked_prs = Some(MonitorWorkingSetObserved {
+                value: Vec::new(),
+                fetched_at: "2026-12-16T10:09:00Z".into(),
+                for_revision: T0.into(),
+            });
+            set.rows.insert(44, held);
+            let previous = seed(cache_root, &mut set, T0);
+            let pass = run_pass(
+                cache_root,
+                &MonitorWorkingSetTargets {
+                    queue: vec![44],
+                    head: vec![44],
+                    active: vec![],
+                },
+                at("2026-12-16T10:10:00Z"),
+                &mut |_| Ok(page(vec![rest_row(44, T0, &["bug"], false)])),
+                &mut no_issue_reads,
+                &mut |_| panic!("an unchanged pass must not publish"),
+            )
+            .unwrap();
+            assert!(!pass.rows_changed);
+            assert_eq!(pass.published_generation, None);
+            assert_eq!(
+                load_monitor_working_set(cache_root, REPO)
+                    .unwrap()
+                    .generation,
+                previous
+            );
+        }
+
+        /// FR-8651-6/8/10: an empty working set reads no list. It fills the
+        /// head first, then active and named rows, publishing each as it lands;
+        /// one failed read does not stop the rest.
+        #[test]
+        fn empty_working_set_fills_the_head_first_and_publishes_each() {
+            let temp = tempdir().unwrap();
+            let cache_root = temp.path();
+            request_monitor_working_set_issue(cache_root, 12).unwrap();
+            let targets = MonitorWorkingSetTargets {
+                queue: vec![7, 5, 3],
+                head: vec![7, 5],
+                active: vec![9],
+            };
+            let mut reads = Vec::new();
+            let mut published_rows = Vec::new();
+            let now = "2026-12-16T10:10:00Z";
+            let pass = run_pass(
+                cache_root,
+                &targets,
+                at(now),
+                &mut |path| panic!("no cursor, no list read: {path}"),
+                &mut |number| {
+                    reads.push(number);
+                    if number == 5 {
+                        Err("gh issue view #5: timeout".into())
+                    } else {
+                        Ok(snapshot(number, T0, &["bug"]))
+                    }
+                },
+                &mut |_| {
+                    let set = load_monitor_working_set(cache_root, REPO).unwrap();
+                    published_rows.push(set.rows.keys().copied().collect::<Vec<_>>());
+                },
+            )
+            .unwrap();
+            assert_eq!(reads, vec![7, 5, 9, 12]);
+            assert_eq!(
+                published_rows[0],
+                vec![7],
+                "the head is visible before the rest"
+            );
+            assert_eq!(pass.filled, vec![7, 9, 12]);
+            assert!(
+                pass.failures.iter().any(|failure| failure.contains("#5")),
+                "{pass:?}"
+            );
+            let set = load_monitor_working_set(cache_root, REPO).unwrap();
+            assert_eq!(set.queue, vec![7, 5, 3]);
+            assert_eq!(set.rows[&7].scope, MonitorWorkingSetScope::Head);
+            assert_eq!(set.rows[&9].scope, MonitorWorkingSetScope::Active);
+            assert_eq!(set.rows[&12].scope, MonitorWorkingSetScope::Named);
+            assert_eq!(
+                set.cursor.unwrap().through,
+                now,
+                "the first cursor is the pass start"
+            );
+            assert!(pending_monitor_working_set_requests(cache_root).is_empty());
+        }
+
+        fn linked_pr(number: u64, state: &str) -> crate::cli::LinkedPrSummary {
+            serde_json::from_value(serde_json::json!({
+                "number": number,
+                "title": format!("PR {number}"),
+                "state": state,
+                "url": format!("https://example.test/pull/{number}"),
+                "will_close_target": true,
+            }))
+            .unwrap()
+        }
+
+        fn held_set(cache_root: &Path) -> MonitorWorkingSet {
+            let mut set = MonitorWorkingSet::empty(REPO);
+            set.cursor = Some(MonitorWorkingSetCursor {
+                through: T0.into(),
+                numbers_at_through: BTreeSet::new(),
+            });
+            set.queue = vec![7, 3];
+            set.rows.insert(7, row(7, T0, MonitorWorkingSetScope::Head));
+            set.rows
+                .insert(9, row(9, T0, MonitorWorkingSetScope::Active));
+            set.rows
+                .insert(3, row(3, T0, MonitorWorkingSetScope::Queued));
+            seed(cache_root, &mut set, T0);
+            set
+        }
+
+        fn held_targets() -> MonitorWorkingSetTargets {
+            MonitorWorkingSetTargets {
+                queue: vec![7, 3],
+                head: vec![7],
+                active: vec![9],
+            }
+        }
+
+        /// PR 3a: head and active rows carry linked-PR evidence bound to
+        /// their revision, read head first in one batch; a row further down
+        /// the queue is not read ahead.
+        #[test]
+        fn head_and_active_rows_carry_linked_pr_evidence_for_their_revision() {
+            let temp = tempdir().unwrap();
+            let cache_root = temp.path();
+            held_set(cache_root);
+            let mut batches = Vec::new();
+            let pass = refresh_monitor_working_set_with(
+                cache_root,
+                REPO,
+                &held_targets(),
+                at("2026-12-16T10:10:00Z"),
+                MonitorWorkingSetReaders {
+                    page: &mut |_| Ok(page(vec![])),
+                    issue: &mut no_issue_reads,
+                    linked_prs: &mut |numbers| {
+                        batches.push(numbers.to_vec());
+                        Ok([(7, vec![linked_pr(70, "OPEN")]), (9, vec![])].into())
+                    },
+                },
+                &mut |_| {},
+            )
+            .unwrap();
+            assert_eq!(batches, vec![vec![7, 9]], "one batch, head first");
+            assert!(pass.rows_changed);
+            let set = load_monitor_working_set(cache_root, REPO).unwrap();
+            let seven = set.rows[&7].evidence.linked_prs.as_ref().unwrap();
+            assert_eq!(seven.value[0].number, 70);
+            assert_eq!(seven.for_revision, T0);
+            assert!(set.rows[&9].evidence.linked_prs.is_some());
+            assert!(set.rows[&3].evidence.linked_prs.is_none(), "not read ahead");
+        }
+
+        #[test]
+        fn issue_8651_promoted_head_discards_fresh_active_evidence_before_publication() {
+            let temp = tempdir().unwrap();
+            let root = temp.path();
+            let mut set = held_set(root);
+            let row = set.rows.get_mut(&7).unwrap();
+            row.scope = MonitorWorkingSetScope::Active;
+            row.evidence.linked_prs = Some(MonitorWorkingSetObserved {
+                value: vec![],
+                fetched_at: T0.into(),
+                for_revision: T0.into(),
+            });
+            seed(root, &mut set, T0);
+            let mut notices = vec![];
+            let mut requested = vec![];
+            refresh_monitor_working_set_with(
+                root,
+                REPO,
+                &held_targets(),
+                at(T0),
+                MonitorWorkingSetReaders {
+                    page: &mut |_| Ok(page(vec![])),
+                    issue: &mut no_issue_reads,
+                    linked_prs: &mut |numbers| {
+                        requested.extend_from_slice(numbers);
+                        Err("offline".into())
+                    },
+                },
+                &mut |generation| notices.push(generation),
+            )
+            .unwrap();
+            assert!(requested.contains(&7));
+            assert!(!notices.is_empty());
+            let after = load_monitor_working_set(root, REPO).unwrap();
+            assert!(after.rows[&7].evidence.linked_prs.is_none());
+        }
+
+        #[test]
+        fn snapshot_holds_the_frontier_and_rechecks_only_the_claimed_revision() {
+            let temp = tempdir().unwrap();
+            let mut set = held_set(temp.path());
+            let prefs = crate::IssueMonitorPrefs::default();
+            let targets = MonitorWorkingSetTargets {
+                queue: vec![7, 3],
+                head: vec![7, 3],
+                active: vec![],
+            };
+            let make = |number| {
+                let mut row = row(number, T0, MonitorWorkingSetScope::Head);
+                let issue = crate::IssueMonitorIssue {
+                    number,
+                    title: row.title.clone(),
+                    body: Some(row.body.clone()),
+                    author_login: row.author_login.clone(),
+                    labels: row.labels.clone(),
+                    updated_at: Some(T0.into()),
+                    url: None,
+                    state: crate::IssueMonitorIssueState::Open,
+                    readiness: crate::IssueMonitorReadiness::NotApplicable,
+                };
+                row.evidence.linked_prs = Some(MonitorWorkingSetObserved {
+                    value: vec![],
+                    fetched_at: T0.into(),
+                    for_revision: T0.into(),
+                });
+                row.evidence.launch = Some(MonitorWorkingSetObserved {
+                    value: MonitorLaunchEvidence {
+                        issue,
+                        delivery: None,
+                        completed: false,
+                        hold: None,
+                        urgent: None,
+                        protection: None,
+                        authority: prefs.effect_authority_epoch,
+                        queue_version: crate::issue_monitor_worker::working_set_queue_version(
+                            &prefs,
+                        ),
+                    },
+                    fetched_at: T0.into(),
+                    for_revision: T0.into(),
+                });
+                row
+            };
+            set.rows.insert(3, make(3));
+            let select = |set: &MonitorWorkingSet| {
+                crate::issue_monitor_worker::CandidateSnapshot::select(
+                    Some(set),
+                    &targets,
+                    &prefs,
+                    at(T0),
+                )
+            };
+            assert!(select(&set).confirmed.is_empty(), "no overtaking");
+            set.rows.insert(7, make(7));
+            let ready = select(&set);
+            assert_eq!(ready.confirmed.len(), 2);
+            let mut held = set.clone();
+            held.rows
+                .get_mut(&7)
+                .unwrap()
+                .evidence
+                .launch
+                .as_mut()
+                .unwrap()
+                .value
+                .hold = Some(crate::issue_monitor::IssueMonitorOpenPrHold {
+                pr_number: 70,
+                lifecycle: "open".into(),
+                auto_merge_enabled: None,
+            });
+            let proposal = select(&held);
+            assert!(proposal.confirmed.contains(&3));
+            assert!(proposal.current_for(&held, &prefs, 3, at(T0)));
+            assert!(
+                !proposal.current_for(&set, &prefs, 3, at(T0)),
+                "a released predecessor needs a fresh plan"
+            );
+            let mut aged = held.clone();
+            let evidence = &mut aged.rows.get_mut(&7).unwrap().evidence;
+            for stamp in [
+                &mut evidence.launch.as_mut().unwrap().fetched_at,
+                &mut evidence.linked_prs.as_mut().unwrap().fetched_at,
+            ] {
+                *stamp = "2026-12-16T09:55:11Z".into();
+            }
+            let t = at("2026-12-16T10:00:10Z");
+            let pending = crate::issue_monitor_worker::CandidateSnapshot::select(
+                Some(&aged),
+                &targets,
+                &prefs,
+                t,
+            );
+            assert!(pending.current_for(&aged, &prefs, 3, t));
+            assert!(!pending.current_for(&aged, &prefs, 3, t + time::Duration::seconds(2)));
+            assert!(pending.current_for(&held, &prefs, 3, t + time::Duration::seconds(2)));
+            set.rows.remove(&3);
+            set.generation += 1;
+            assert!(ready.current_for(&set, &prefs, 7, at(T0)));
+            assert!(!ready.current_for(&set, &prefs, 7, at("2026-12-16T10:06:00Z")));
+            set.queue.reverse();
+            assert!(!ready.current_for(&set, &prefs, 7, at(T0)));
+            set.queue.reverse();
+            set.rows.get_mut(&7).unwrap().open = false;
+            assert!(!ready.current_for(&set, &prefs, 7, at(T0)));
+            assert!(select(&set).confirmed.is_empty());
+        }
+        #[test]
+        fn evidence_requires_a_known_revision_and_nonnegative_age() {
+            let observed = MonitorWorkingSetObserved {
+                value: (),
+                fetched_at: T0.into(),
+                for_revision: T0.into(),
+            };
+            assert!(observed.is_current(T0, at("2026-12-16T10:04:59Z")));
+            assert!(!observed.is_current(T0, at("2026-12-16T09:59:59Z")));
+            assert!(!observed.is_current(T0, at("2026-12-16T10:05:01Z")));
+            let unknown = MonitorWorkingSetObserved {
+                for_revision: String::new(),
+                ..observed
+            };
+            assert!(!unknown.is_current("", at(T0)));
+        }
+
+        #[test]
+        fn contradictory_timeline_does_not_authorize_or_discard_an_independent_row() {
+            let temp = tempdir().unwrap();
+            held_set(temp.path());
+            let pass = refresh_monitor_working_set_with(
+                temp.path(),
+                REPO,
+                &held_targets(),
+                at(T0),
+                MonitorWorkingSetReaders {
+                    page: &mut |_| Ok(page(vec![])),
+                    issue: &mut no_issue_reads,
+                    linked_prs: &mut |_| {
+                        Ok([
+                            (7, vec![linked_pr(70, "OPEN"), linked_pr(70, "MERGED")]),
+                            (9, vec![]),
+                        ]
+                        .into())
+                    },
+                },
+                &mut |_| {},
+            )
+            .unwrap();
+            let set = load_monitor_working_set(temp.path(), REPO).unwrap();
+            assert!(set.rows[&7].evidence.linked_prs.is_none());
+            assert!(pass.failures.iter().any(|reason| reason.contains("#7")));
+            assert!(set.rows[&9].evidence.linked_prs.is_some());
+        }
+
+        /// PR 3a: evidence is read again for a new revision or once it is
+        /// older than its maximum age; current evidence is reused. An Issue
+        /// the batch did not answer stays unobserved.
+        #[test]
+        fn evidence_follows_the_revision_and_its_age() {
+            let temp = tempdir().unwrap();
+            let cache_root = temp.path();
+            held_set(cache_root);
+            run_pass(
+                cache_root,
+                &held_targets(),
+                at("2026-12-16T10:10:00Z"),
+                &mut |_| Ok(page(vec![])),
+                &mut no_issue_reads,
+                &mut |_| {},
+            )
+            .unwrap();
+
+            // #7 changes revision; #9 is untouched and still current.
+            let mut batches = Vec::new();
+            refresh_monitor_working_set_with(
+                cache_root,
+                REPO,
+                &held_targets(),
+                at("2026-12-16T10:12:00Z"),
+                MonitorWorkingSetReaders {
+                    page: &mut |_| {
+                        Ok(page(vec![rest_row(
+                            7,
+                            "2026-12-16T10:11:00Z",
+                            &["bug"],
+                            false,
+                        )]))
+                    },
+                    issue: &mut no_issue_reads,
+                    linked_prs: &mut |numbers| {
+                        batches.push(numbers.to_vec());
+                        Ok(BTreeMap::new())
+                    },
+                },
+                &mut |_| {},
+            )
+            .unwrap();
+            assert_eq!(batches, vec![vec![7]], "only the changed revision");
+            let set = load_monitor_working_set(cache_root, REPO).unwrap();
+            assert!(
+                set.rows[&7].evidence.linked_prs.is_none(),
+                "an unanswered Issue stays unobserved, never empty"
+            );
+            assert!(set.rows[&9].evidence.linked_prs.is_some());
+
+            // Past the maximum age, #9 is read again as well.
+            let mut batches = Vec::new();
+            refresh_monitor_working_set_with(
+                cache_root,
+                REPO,
+                &held_targets(),
+                at("2026-12-16T10:16:00Z"),
+                MonitorWorkingSetReaders {
+                    page: &mut |_| Ok(page(vec![])),
+                    issue: &mut no_issue_reads,
+                    linked_prs: &mut |numbers| {
+                        batches.push(numbers.to_vec());
+                        Err("GraphQL: timeout".into())
+                    },
+                },
+                &mut |_| {},
+            )
+            .unwrap();
+            assert_eq!(batches, vec![vec![7, 9]]);
+            let set = load_monitor_working_set(cache_root, REPO).unwrap();
+            assert!(
+                set.rows[&9].evidence.linked_prs.is_some(),
+                "a failed read keeps the last evidence; its age marks it stale"
+            );
+        }
+
+        /// FR-8651-8: generations never go back, even after the file is lost;
+        /// a file written for another repository is never reused.
+        #[test]
+        fn generation_never_goes_back_after_a_rebuild() {
+            let temp = tempdir().unwrap();
+            let cache_root = temp.path();
+            let mut set = MonitorWorkingSet::empty(REPO);
+            set.rows.insert(7, row(7, T0, MonitorWorkingSetScope::Head));
+            let first = seed(cache_root, &mut set, T0);
+            fs::write(monitor_working_set_path(cache_root), b"{broken").unwrap();
+            assert!(load_monitor_working_set(cache_root, REPO).is_none());
+            let pass = run_pass(
+                cache_root,
+                &MonitorWorkingSetTargets {
+                    queue: vec![7],
+                    head: vec![7],
+                    active: vec![],
+                },
+                at("2026-12-16T10:00:01Z"),
+                &mut |path| panic!("no cursor, no list read: {path}"),
+                &mut |number| Ok(snapshot(number, T0, &["bug"])),
+                &mut |_| {},
+            )
+            .unwrap();
+            assert!(pass.published_generation.unwrap() > first);
+            assert!(load_monitor_working_set(cache_root, "other/repo").is_none());
+        }
+    }
 
     #[test]
     fn repository_labels_rejects_unbound_and_other_repository_cache() {

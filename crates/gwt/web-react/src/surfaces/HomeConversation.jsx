@@ -4,6 +4,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement } from "../hosts/focus.js";
 import { restoreScrollAnchor, scrollIntoCenter, scrollToEnd } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
+import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 
 // Home: the conversation with the Project Manager (Issue #7639, SPEC #7007
 // T-021). The store carries the view the host derived; this surface keeps
@@ -23,6 +24,7 @@ const COPY = {
   replyWaiting: "Project Manager is replying",
   to: project => `to ${project}`,
   decisionWaiting: "Decision waiting",
+  allDecisions: "View all decisions",
   waitingFor: label => `waiting since ${label}`,
   reply: "Reply to this topic",
   later: "Decide later",
@@ -140,7 +142,7 @@ export function HomeConversation({ store, actions }) {
     } else if (anchorNode) {
       if (anchor.before === undefined || anchor.before !== view.topics[0]?.id) scrollAnchor.current = null;
       restoreScrollAnchor(logRef.current, anchorNode, anchor.top);
-    } else if (following.current) {
+    } else if (!view.decisionsOnly && following.current) {
       scrollToEnd(logRef.current);
     }
   }, [timelineKey, view.initialMessage]);
@@ -290,6 +292,7 @@ export function HomeConversation({ store, actions }) {
   return (
     <section className="gwt-home" data-home aria-label={COPY.conversation}>
       <header className="gwt-home__head">
+        {view.decisionsOnly ? <a className="text-button" href="/">Back to Home</a> : null}
         <PmFace avatar={view.pm.avatar} />
         <div className="gwt-home__who">
           <h1 className="gwt-home__name">{view.decisionsOnly ? "Decisions" : view.pm.name}</h1>
@@ -305,9 +308,14 @@ export function HomeConversation({ store, actions }) {
             >
               {view.waitingLabel}
             </button>
+            {view.decisionsUrl ? (
+              <a className="gwt-home__all-decisions" data-home-all-decisions href={view.decisionsUrl}>
+                {COPY.allDecisions}
+              </a>
+            ) : null}
           </p>
         </div>
-        {view.decisionsOnly ? <a className="text-button" href="/">Back to Home</a> : null}
+        {!view.decisionsOnly ? <button type="button" className="text-button" data-home-tasks disabled={!view.composer.projects.length} onClick={actions.openTasks}>Themes</button> : null}
       </header>
 
       <div className="gwt-home__timeline" role="log" aria-label={COPY.conversation} ref={logRef} tabIndex={0} onScroll={scrollTimeline}>
@@ -382,6 +390,7 @@ export function HomeConversation({ store, actions }) {
             className={`gwt-home__msg gwt-home__msg--pm${highlight === topic.id ? " is-highlighted" : ""}`}
             key={topic.id}
             data-home-topic={topic.id}
+            data-decision-waiting=""
             tabIndex={-1}
             ref={node => { if (node) messageRefs.current.set(topic.id, node); else messageRefs.current.delete(topic.id); }}
           >
@@ -430,7 +439,9 @@ export function HomeConversation({ store, actions }) {
               <span>{topic.kind === "pm-message" ? topic.project : COPY.to(topic.project)}</span>
               <Time iso={topic.createdAt} />
             </p>
-            <Lines lines={topic.lines} />
+            {topic.textTree?.length
+              ? <MarkdownTree nodes={topic.textTree} fallback={topic.lines[0]} />
+              : <Lines lines={topic.lines} />}
             <Attachments attachments={topic.attachments} />
             {topic.status ? <p className="gwt-home__status" role="status">{topic.status}</p> : null}
           </article>
@@ -502,7 +513,7 @@ export function HomeConversation({ store, actions }) {
           </button>
         </div>
         <p className="gwt-home__composer-status" aria-live="polite">
-          {(uploading ? "Uploading attachments…" : attachmentError) || composer.status || (composer.error ? `Not sent: ${composer.error} Your message is kept.` : needsProject ? COPY.needProject : noPm)}
+          {(uploading ? "Uploading attachments…" : attachmentError) || composer.status || composer.error || (needsProject ? COPY.needProject : noPm)}
         </p>
       </form>
 
@@ -535,6 +546,7 @@ export function HomeConversation({ store, actions }) {
 function mentionProject(text, projects) {
   const lower = String(text ?? "").toLowerCase();
   return [...projects].sort((a, b) => b.title.length - a.title.length).find(project => {
+    if (project.mentionable === false) return false;
     const needle = `@${project.title.toLowerCase()}`;
     const at = lower.indexOf(needle);
     if (at < 0) return false;

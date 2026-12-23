@@ -1529,13 +1529,13 @@ fn embedded_web_agent_color_is_bound_for_windows_wizard_and_board() {
             && html.contains("element.dataset.agentColor = windowData.agent_color"),
         "expected embedded bundle to bind workspace window colors from windowData.agent_color",
     );
+    let timeline = include_str!("../web-react/src/surfaces/BoardTimeline.jsx");
     assert!(
-        html.contains("card.dataset.agentColor = entry.agent_color"),
+        timeline.contains("data-agent-color={entry.agent_color || undefined}"),
         "expected embedded bundle to bind board cards from entry.agent_color",
     );
     assert!(
-        html.contains("if (entry.agent_color)")
-            && html.contains("createNode(\"span\", \"agent-dot\")"),
+        timeline.contains(r#"entry.agent_color && <span className="agent-dot" />"#),
         "expected embedded bundle to render board entry agent dots when agent_color is present",
     );
     assert!(
@@ -2526,9 +2526,7 @@ fn embedded_web_board_composer_textarea_keeps_scroll_surface_marker() {
     // `.board-scroll-surface` marker is now informational only but is
     // still applied to the composer textarea so any future Board-specific
     // styling can hang off it without reintroducing the whitelist.
-    // SPEC-3064 Phase 3 (E6c): the Board composer renderer moved into the
-    // extracted board & logs surface module.
-    let js = root_js_module_source("/board-logs-surface.js");
+    let js = root_js_module_source("/react/islands.js");
 
     assert!(
         js.contains("board-textarea board-scroll-surface"),
@@ -2538,6 +2536,7 @@ fn embedded_web_board_composer_textarea_keeps_scroll_surface_marker() {
 
 #[test]
 fn embedded_web_board_surface_uses_chat_first_layout() {
+    let timeline = root_js_module_source("/react/islands.js");
     let html = frontend_bundle_source();
 
     assert!(
@@ -2547,9 +2546,9 @@ fn embedded_web_board_surface_uses_chat_first_layout() {
         "expected Board scaffold to be a chat timeline with a bottom-fixed composer",
     );
     assert!(
-        html.contains("board-message user")
-            && html.contains("board-message agent")
-            && html.contains("board-message system"),
+        timeline.contains("board-message user")
+            && timeline.contains("board-message agent")
+            && timeline.contains("board-message system"),
         "expected Board entries to render through user/agent/system chat message classes",
     );
     assert!(
@@ -2560,16 +2559,17 @@ fn embedded_web_board_surface_uses_chat_first_layout() {
 
 #[test]
 fn embedded_web_board_surface_exposes_audience_reply_and_notification_ui() {
+    let timeline = root_js_module_source("/react/islands.js");
     let html = frontend_bundle_source();
 
     assert!(
         html.contains("board-for-you-filter")
-            && html.contains("board-audience-badge")
-            && html.contains("board-reply-button")
-            && html.contains("board-reply-banner")
-            && html.contains("board-reply-quote")
+            && timeline.contains("board-audience-badge")
+            && timeline.contains("board-reply-button")
+            && timeline.contains("board-reply-banner")
+            && timeline.contains("board-reply-quote")
             && html.contains("showBoardMentionNotification")
-            && html.contains("Jump to original"),
+            && timeline.contains("Jump to original"),
         "expected Board UI to expose mention audience, reply, quote, and notification affordances",
     );
 }
@@ -2745,7 +2745,7 @@ fn embedded_web_board_messages_put_user_on_right_and_agent_on_left() {
 #[test]
 fn embedded_web_board_message_body_renders_markdown_with_plaintext_fallback() {
     // SPEC-2963: the body is authored in Markdown and rendered from the
-    // server-sanitized `body_html`; only the plaintext fallback keeps
+    // host's typed Markdown tree (SPEC #5016 AC-019); only the plaintext fallback keeps
     // pre-wrap to preserve author-provided newlines.
     let html = frontend_bundle_source();
     let plaintext_block = {
@@ -2761,12 +2761,13 @@ fn embedded_web_board_message_body_renders_markdown_with_plaintext_fallback() {
         plaintext_block.contains("white-space: pre-wrap"),
         "Board plaintext fallback must preserve newlines, got: {plaintext_block}",
     );
+    let timeline = include_str!("../web-react/src/surfaces/BoardTimeline.jsx");
     assert!(
-        html.contains("renderUiContent(document, entry.content, \"board-message-body\")"),
+        timeline.contains(r#"<MarkdownTree className="board-message-body" nodes={content.nodes}"#),
         "Board body must render via the shared Markdown renderer",
     );
     assert!(
-        html.contains("createNode(\"div\", \"board-message-title\", entry.title)"),
+        timeline.contains(r#"className="board-message-title">{entry.title}"#),
         "Board card must render the optional post title",
     );
     assert!(
@@ -2778,12 +2779,7 @@ fn embedded_web_board_message_body_renders_markdown_with_plaintext_fallback() {
 #[test]
 fn embedded_web_board_composer_is_body_first_and_resets_after_post() {
     let html = frontend_bundle_source();
-    let anchor = html
-        .find("Share a Board update")
-        .expect("expected Board composer anchor copy");
-    let composer_start = anchor.saturating_sub(500);
-    let composer_end = html.len().min(anchor + 1_500);
-    let composer_snippet = &html[composer_start..composer_end];
+    let composer_snippet = include_str!("../web-react/src/surfaces/BoardComposer.jsx");
 
     assert!(
         composer_snippet.contains("Share a Board update"),
@@ -2810,19 +2806,14 @@ fn embedded_web_board_composer_is_body_first_and_resets_after_post() {
 
 #[test]
 fn embedded_web_board_composer_shift_enter_submits_without_ime_conflict() {
-    let html = frontend_bundle_source();
-    let keydown_start = html
-        .find("bodyInput.addEventListener(\"keydown\"")
-        .expect("expected Board composer textarea keydown handler");
-    let keydown_block = &html[keydown_start..html.len().min(keydown_start + 700)];
-
+    let composer = include_str!("../web-react/src/surfaces/BoardComposer.jsx");
     assert!(
-        keydown_block.contains("event.key === \"Enter\"")
-            && keydown_block.contains("event.shiftKey")
-            && keydown_block.contains("event.isComposing")
-            && keydown_block.contains("event.preventDefault()")
-            && keydown_block.contains("submitBoardEntry(windowId)"),
-        "expected Shift+Enter to submit while guarding IME composition, got: {keydown_block}",
+        composer.contains("event.key === \"Enter\"")
+            && composer.contains("event.shiftKey")
+            && composer.contains("event.nativeEvent.isComposing")
+            && composer.contains("event.preventDefault()")
+            && composer.contains("onSubmit()"),
+        "expected Shift+Enter to submit while guarding IME composition",
     );
 }
 
@@ -2909,7 +2900,7 @@ fn embedded_web_logs_surface_uses_cache_backed_contract() {
     let html = frontend_bundle_source();
 
     assert!(
-        html.contains("logs-root"),
+        root_js_module_source("/react/islands.js").contains("logs-root"),
         "expected Logs root scaffold in embedded html",
     );
     assert!(
@@ -2921,7 +2912,7 @@ fn embedded_web_logs_surface_uses_cache_backed_contract() {
         "expected Logs surface to accept both snapshot and live append events",
     );
     assert!(
-        html.contains("logs-unread-button"),
+        root_js_module_source("/react/islands.js").contains("logs-unread-button"),
         "expected Logs surface to expose an unread warning/error badge control",
     );
 }
@@ -3561,8 +3552,8 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
     let split_adopters = [
         "knowledge-split workspace-split",
         "profile-layout workspace-split",
-        "logs-layout workspace-split",
     ];
+    assert!(root_js_module_source("/react/islands.js").contains("logs-layout workspace-split"));
     for needle in split_adopters {
         assert!(
                 js.contains(needle),
@@ -3995,7 +3986,7 @@ fn embedded_web_completed_work_resume_surfaces_open_input_capable_sessions() {
 
     assert!(
         picker.contains("agent.resume_kind !== \"metadata_only\"")
-            && picker.contains("row.dataset.executionIntent = \"resume\""),
+            && root_js_module_source("/react/islands.js").contains("\"data-execution-intent\":\"resume\""),
         "expected the Work Resume picker to exclude fresh-start metadata and open sessions as plain input-capable resumes",
     );
     assert!(
@@ -4249,7 +4240,8 @@ fn embedded_web_pm_windows_mount_only_the_terminal() {
 fn embedded_web_pm_tasks_uses_the_shared_model_and_operator_tokens() {
     let pm_chat = root_js_module_source("/pm-chat.js");
     assert!(pm_chat.contains("requestTasks"));
-    assert!(pm_chat.contains("pm-chat__tasks"));
+    assert!(pm_chat.contains("mountIsland('pm-chat'"));
+    assert!(root_js_module_source("/react/islands.js").contains("pm-chat__tasks"));
     assert!(pm_chat.contains("showTasks"));
     let styles = styles_components_css();
     let tasks = styles.split(".pm-chat__tasks").nth(1).expect("Task styles");

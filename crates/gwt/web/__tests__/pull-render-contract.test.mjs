@@ -807,7 +807,7 @@ test("Release notes receivers resolve only shared model updates", () => {
   for (const name of ['handlePayload', 'handleError']) {
     assert.deepEqual(scanModule(surface, surfaceFile, { rootName: name }), []);
     const bypass = surface.replace(name === 'handlePayload' ? 'function handlePayload(payload) {' : 'function handleError(message, id = null) {',
-        `function ${name}(${name === 'handlePayload' ? 'payload' : 'message'}) { renderSidebar(model.read());`);
+        `function ${name}(${name === 'handlePayload' ? 'payload' : 'message'}) { document.createElement("aside");`);
     assert.notEqual(bypass, surface);
     assert.ok(scanModule(bypass, surfaceFile, { rootName: name }).some(finding => finding.kind.startsWith('dom-')));
   }
@@ -1291,7 +1291,7 @@ test("Close Project receiver commits shared data and rejects direct rendering", 
   const source = readFileSync(new URL('../close-project-confirm-modal.js', import.meta.url), 'utf8');
   assert.deepEqual(scanModule(source, file), []);
   const bypass = source.replace("if (event.kind === 'project_closed') {",
-    "if (event.kind === 'project_closed') { hide();");
+    "if (event.kind === 'project_closed') { doc.body.textContent = event.project_key;");
   assert.notEqual(bypass, source);
   assert.ok(scanModule(bypass, file).some(finding => finding.kind.startsWith('dom-')));
   for (const entry of ['app.js', 'hub-app.js']) {
@@ -1551,5 +1551,5 @@ test("checkout satisfies the React migration contract", () => {
   const state = assertMigrationContract();
   assert.equal(state.renderingModules.includes("crates/gwt/web/workspace-state-notice.js"), false,
     "the migrated notice only builds a model and mounts its island");
-  assert.ok(state.renderingModules.includes("crates/gwt/web/toast-host.js"));
+  assert.equal(state.renderingModules.includes("crates/gwt/web/toast-host.js"), false);
 });

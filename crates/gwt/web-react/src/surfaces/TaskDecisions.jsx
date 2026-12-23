@@ -1,3 +1,4 @@
+import { localTimeLabel } from "./time-labels.js";
 import { useEffect, useRef } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement, focusFirstEnabledButton } from "../hosts/focus.js";
@@ -118,17 +119,19 @@ export function TaskDecisions({ store, onAnswerDecision, onReplyInChat, onDeferD
       {model.deferNotice ? (
         <p className="task-decisions__notice" role="status">{model.deferNotice}</p>
       ) : null}
+      {model.staleDecisionsAt ? <p role="status">Showing the last known decisions. Last updated: {localTimeLabel(model.staleDecisionsAt)}</p> : null}
       {!model.loaded ? (
         <p role="status">Loading decisions…</p>
-      ) : model.error && decisions.length === 0 ? (
+      ) : (model.error || model.waiting === null) && decisions.length === 0 && !model.staleDecisionsAt ? (
         <div className="task-decisions__empty">
           <h2>Unable to refresh decisions</h2>
-          <p>{model.error}</p>
+          <p>{model.error || "Decision count unavailable."}</p>
         </div>
       ) : decisions.length === 0 ? (
         <div className="task-decisions__empty">
           <h2>No decisions waiting</h2>
           <p>When a decision needs your judgment, it will appear here with its reason and impact.</p>
+          {model.error && <p role="alert">{model.error}</p>}
         </div>
       ) : (
         <>
@@ -147,6 +150,7 @@ export function TaskDecisions({ store, onAnswerDecision, onReplyInChat, onDeferD
                 className="task-decisions__card"
                 key={item.id}
                 data-decision-id={item.id}
+                data-decision-waiting={answeredText ? undefined : ""}
                 ref={element => {
                   if (element) cardRefs.current.set(item.id, element);
                   else cardRefs.current.delete(item.id);

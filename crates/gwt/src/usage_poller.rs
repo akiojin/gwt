@@ -1,7 +1,7 @@
 //! Background provider-usage poller (SPEC-2970).
 //!
 //! Runs as a tokio task for the lifetime of the GUI process but only does work
-//! while at least one WebSocket client is connected (FR-007). Each tick it
+//! while at least one browser client is connected (FR-007). Each tick it
 //! builds a [`UsageSnapshot`] and broadcasts it as
 //! [`BackendEvent::ProviderUsage`].
 //!
@@ -48,6 +48,67 @@ const TICK_SECS: u64 = 30;
 /// this often (or immediately on a forced refresh).
 const CONSUMPTION_CACHE_SECS: i64 = 300;
 
+/// Resolve calendar boundaries in the host zone; an unknown zone is not UTC.
+fn landed_local_day_bounds(
+    now: UtcTimestamp,
+    zone: &jiff::tz::TimeZone,
+) -> Option<(UtcTimestamp, UtcTimestamp)> {
+    if zone.is_unknown() {
+        return None;
+    }
+    let today = jiff::Timestamp::from_second(now.timestamp())
+        .ok()?
+        .to_zoned_datetime(zone.clone());
+    let start = today.start_of_day().ok()?.timestamp().as_second();
+    let end = today
+        .tomorrow()
+        .ok()?
+        .start_of_day()
+        .ok()?
+        .timestamp()
+        .as_second();
+    Some((
+        UtcTimestamp::from_unix_seconds(start)?,
+        UtcTimestamp::from_unix_seconds(end)?,
+    ))
+}
+
+/// A complete observation and its conservatively rounded remaining lifetime.
+fn landed_measurement(
+    observation: &gwt_git::merged_pr_sync::MergedPrObservation,
+    base: &str,
+    now: UtcTimestamp,
+    zone: &jiff::tz::TimeZone,
+) -> Option<(usize, u64)> {
+    let (start, end) = landed_local_day_bounds(now, zone)?;
+    let count = observation.landed_count(base, start, end, now, SignedDuration::seconds(120))?;
+    let age_ns = now
+        .signed_duration_since(observation.observed_at)
+        .whole_nanoseconds();
+    let elapsed_ms = (age_ns + 999_999) / 1_000_000;
+    let freshness_ms = u64::try_from(120_000_i128.checked_sub(elapsed_ms)?).ok()?;
+    let day_ms =
+        u64::try_from(end.signed_duration_since(now).whole_nanoseconds() / 1_000_000).ok()?;
+    let remaining_ms = freshness_ms.min(day_ms);
+    (remaining_ms > 0).then_some((count, remaining_ms))
+}
+
+pub(crate) fn landed_metric_for_project(root: &std::path::Path) -> Option<(usize, u64)> {
+    let observation = gwt_git::merged_pr_sync::read_merged_pr_observation(root)?;
+    let base = gwt::issue_monitor::issue_monitor_implementation_base_branch(root).ok()?;
+    let zone = landed_host_timezone()?;
+    landed_measurement(&observation, &base, UtcTimestamp::now(), &zone)
+}
+
+fn landed_host_timezone() -> Option<jiff::tz::TimeZone> {
+    let value = match gwt_core::env::var("TZ") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => return None,
+    };
+    jiff::tz::TimeZone::try_system_with_tz_env(value.as_deref().map(str::as_bytes)).ok()
+}
+
 /// Called when the account rows meaningfully change, alongside the client broadcast.
 ///
 /// Issue #3616: the quota classifier lives in `AppRuntime`, which only the tao
@@ -89,7 +150,8 @@ async fn run(
         };
         // FR-007: do nothing (no network, no credential access) when the GUI
         // is closed.
-        if !clients.has_clients() {
+        // An agent pane socket can outlive the last browser (#8115).
+        if !clients.browser_session_state().1 {
             continue;
         }
         let now = UtcTimestamp::now();
@@ -478,10 +540,12 @@ impl Poller {
         self.transcripts.begin_poll();
         let config = Settings::load().unwrap_or_default().usage;
         let store = gwt::execution_environments::load().unwrap_or_default();
-        self.codex_owners = codex_owners(
-            &crate::session_ledger_cache::SessionLedgerCache::new()
-                .load_shared(&gwt_core::paths::gwt_sessions_dir()),
-        );
+        let ledger = crate::session_ledger_cache::SessionLedgerCache::new()
+            .read_for_usage(&gwt_core::paths::gwt_sessions_dir());
+        self.codex_owners = ledger
+            .as_ref()
+            .map(|read| codex_owners(read.sessions()))
+            .unwrap_or_default();
         // The registry borrows the poller for this poll only.
         let (providers, mut accounts) = {
             let mut registry = sources::default_account_sources();
@@ -515,7 +579,7 @@ impl Poller {
             ),
         );
         let consumption = self.consumption(&config, &accounts, now, force);
-        let sessions = collect_sessions(&config, &mut self.transcripts);
+        let sessions = collect_sessions(&config, &mut self.transcripts, ledger);
         self.transcripts.end_poll();
         UsageSnapshot {
             accounts,
@@ -766,8 +830,12 @@ fn is_active_status(status: AgentStatus) -> bool {
     )
 }
 
-fn collect_sessions(config: &UsageConfig, cache: &mut UsageCache) -> Vec<SessionUsage> {
-    collect_sessions_with_clock(config, cache, UtcTimestamp::now)
+fn collect_sessions(
+    config: &UsageConfig,
+    cache: &mut UsageCache,
+    ledger: Option<gwt_agent::session_ledger::SessionLedgerRead>,
+) -> Vec<SessionUsage> {
+    collect_sessions_with_clock(config, cache, ledger, UtcTimestamp::now)
 }
 
 /// Read only conversations referenced by the gwt ledger. Historical rows keep
@@ -780,12 +848,13 @@ fn collect_sessions_at(
     cache: &mut UsageCache,
     now: UtcTimestamp,
 ) -> Vec<SessionUsage> {
-    collect_sessions_with_clock(config, cache, || now)
+    collect_sessions_with_clock(config, cache, None, || now)
 }
 
 fn collect_sessions_with_clock(
     config: &UsageConfig,
     cache: &mut UsageCache,
+    ledger: Option<gwt_agent::session_ledger::SessionLedgerRead>,
     clock: impl FnOnce() -> UtcTimestamp,
 ) -> Vec<SessionUsage> {
     #[derive(PartialEq, Eq)]
@@ -797,7 +866,10 @@ fn collect_sessions_with_clock(
     let mut out = Vec::new();
     let dir = gwt_core::paths::gwt_sessions_dir();
     let codex_home = codex::codex_home();
-    let sessions = crate::session_ledger_cache::SessionLedgerCache::new().load_shared(&dir);
+    let sessions = match ledger {
+        Some(read) if read.directory() == dir => read.into_current().unwrap_or_default(),
+        _ => crate::session_ledger_cache::SessionLedgerCache::new().load_shared(&dir),
+    };
     let mut references = Vec::new();
     let mut owners: HashMap<(UsageProvider, String), Vec<Arc<gwt_agent::Session>>> = HashMap::new();
     for session in sessions {
@@ -993,6 +1065,154 @@ mod tests {
     use super::*;
 
     #[test]
+    fn issue8115_disconnected_autonomous_project_skips_usage_ticks_and_refreshes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let mut monitor = gwt::IssueMonitorState::with_prefs(
+            Default::default(),
+            gwt::IssueMonitorPrefs {
+                enabled: true,
+                autonomous_mode: true,
+                ..Default::default()
+            },
+        );
+        monitor.terminal_queue_push(&[42], "owner", "2026-11-29T05:14:00Z");
+        gwt::save_issue_monitor_prefs(
+            &gwt::issue_monitor_prefs_path_for_repo_path(&root),
+            &monitor.prefs(),
+        )
+        .unwrap();
+        let clients = ClientHub::default();
+        let _queue = clients.register("gui".into());
+        clients.unregister("gui");
+        let _pane = clients.register_pane_for_test("agent".into());
+        assert!(clients.has_clients());
+        assert!(!clients.browser_session_state().1);
+
+        // The current-thread runtime starts no worker of its own. Even a poll
+        // that would publish nothing must not start the blocking collector.
+        let workers = Arc::new(AtomicUsize::new(0));
+        let started = workers.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .on_thread_start(move || {
+                started.fetch_add(1, Ordering::SeqCst);
+            })
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let refresh = Arc::new(Notify::new());
+            let poller = run(
+                clients,
+                refresh.clone(),
+                Arc::new(RwLock::new(vec![root])),
+                Arc::new(|_| panic!("usage published without a GUI")),
+            );
+            tokio::pin!(poller);
+            // Exercise the initial tick, another interval and a forced refresh.
+            tokio::select! {
+                biased;
+                _ = &mut poller => panic!("poller terminated"),
+                _ = async {
+                    tokio::time::sleep(Duration::from_secs(TICK_SECS + 1)).await;
+                    refresh.notify_one();
+                    tokio::task::yield_now().await;
+                } => {}
+            }
+        });
+        drop(runtime);
+        assert_eq!(workers.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn landed_local_day_respects_dst_and_unknown_timezone() {
+        let at = UtcTimestamp::parse_rfc3339("2024-03-10T12:00:00Z").unwrap();
+        let zone = jiff::tz::TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+        let bounds = landed_local_day_bounds(at, &zone).unwrap();
+        assert_eq!(bounds.0.to_rfc3339_seconds(), "2024-03-10T05:00:00Z");
+        assert_eq!(bounds.1.to_rfc3339_seconds(), "2024-03-11T04:00:00Z");
+        assert_eq!(
+            landed_local_day_bounds(at, &jiff::tz::TimeZone::unknown()),
+            None
+        );
+    }
+
+    #[test]
+    fn landed_count_requires_fresh_complete_observation_and_correct_base() {
+        use gwt_git::merged_pr_sync::{MergedPrObservation, MergedPrRecord};
+        let now = UtcTimestamp::parse_rfc3339("2024-03-10T12:00:00Z").unwrap();
+        let timestamp = "2024-03-10T11:30:00Z".to_string();
+        let observation = MergedPrObservation {
+            observed_at: UtcTimestamp::parse_rfc3339("2024-03-10T11:58:01Z").unwrap(),
+            newest_updated_at: Some(timestamp.clone()),
+            oldest_updated_at: Some(timestamp.clone()),
+            exhausted: true,
+            merged: vec![MergedPrRecord {
+                number: 42,
+                head_ref: "work/issue-42".into(),
+                base_ref: Some("develop".into()),
+                merge_sha: None,
+                merged_at: Some(timestamp.clone()),
+                updated_at: timestamp,
+            }],
+        };
+        let zone = jiff::tz::TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+        assert_eq!(
+            landed_measurement(&observation, "develop", now, &zone),
+            Some((1, 1000))
+        );
+        assert_eq!(
+            landed_measurement(&observation, "main", now, &zone),
+            Some((0, 1000))
+        );
+        let stale = UtcTimestamp::parse_rfc3339("2024-03-10T12:00:01Z").unwrap();
+        assert_eq!(
+            landed_measurement(&observation, "develop", stale, &zone),
+            None
+        );
+        let mut incomplete = observation.clone();
+        incomplete.exhausted = false;
+        assert_eq!(landed_measurement(&incomplete, "develop", now, &zone), None);
+        assert_eq!(
+            landed_measurement(&observation, "develop", now, &jiff::tz::TimeZone::unknown()),
+            None
+        );
+    }
+
+    #[test]
+    fn landed_host_timezone_respects_scoped_override() {
+        let _tz = gwt_core::test_support::ScopedEnvOverride::set("TZ", "EST5EDT,M3.2.0,M11.1.0");
+        let zone = landed_host_timezone().unwrap();
+        let at = UtcTimestamp::parse_rfc3339("2024-03-10T12:00:00Z").unwrap();
+        let bounds = landed_local_day_bounds(at, &zone).unwrap();
+        assert_eq!(bounds.0.to_rfc3339_seconds(), "2024-03-10T05:00:00Z");
+        assert_eq!(bounds.1.to_rfc3339_seconds(), "2024-03-11T04:00:00Z");
+    }
+
+    #[test]
+    fn landed_measurement_expires_at_the_next_local_day() {
+        use gwt_git::merged_pr_sync::MergedPrObservation;
+        let now = UtcTimestamp::parse_rfc3339("2024-03-11T03:59:59Z").unwrap();
+        let observation = MergedPrObservation {
+            observed_at: now,
+            newest_updated_at: None,
+            oldest_updated_at: None,
+            exhausted: true,
+            merged: vec![],
+        };
+        let zone = jiff::tz::TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+        assert_eq!(
+            landed_measurement(&observation, "develop", now, &zone),
+            Some((0, 1000))
+        );
+    }
+
+    #[test]
     fn collect_sessions_freezes_reads_before_one_observation_clock() {
         use std::io::Write;
 
@@ -1058,7 +1278,7 @@ mod tests {
         };
         let mut cache = UsageCache::default();
         let identity_calls_before = CONFIRMED_IDENTITY_CALLS.get();
-        let rows = collect_sessions_with_clock(&config, &mut cache, || {
+        let rows = collect_sessions_with_clock(&config, &mut cache, None, || {
             // This append occurs after observation ends and belongs to the next poll.
             for (provider, _, path) in &paths {
                 std::fs::OpenOptions::new()
@@ -1129,6 +1349,12 @@ mod tests {
         let mut predecessor = make_session("current", "member-a", AgentStatus::Stopped);
         predecessor.created_at = current.created_at - SignedDuration::seconds(1);
         predecessor.save(&sessions_dir).unwrap();
+        // A second owner appears during account polling. The later session
+        // view must see this ambiguity even with a successful first read.
+        let ledger = crate::session_ledger_cache::SessionLedgerCache::new()
+            .read_for_usage(&sessions_dir)
+            .unwrap();
+        assert_eq!(ledger.sessions().len(), 2);
         for session in [
             make_session("ambiguous", "member-b", AgentStatus::Stopped),
             make_session("stopped", "member-a", AgentStatus::Stopped),
@@ -1153,7 +1379,7 @@ mod tests {
             codex_enabled: true,
             claude_account_enabled: false,
         };
-        let rows = collect_sessions(&config, &mut UsageCache::default());
+        let rows = collect_sessions(&config, &mut UsageCache::default(), Some(ledger));
         assert_eq!(
             rows.len(),
             6,
@@ -1573,6 +1799,7 @@ mod tests {
                         claude_account_enabled: false,
                     },
                     &mut UsageCache::default(),
+                    None,
                 );
             }
         });

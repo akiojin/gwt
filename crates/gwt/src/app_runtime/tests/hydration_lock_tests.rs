@@ -198,6 +198,24 @@ fn issue_8639_pm_status_reply_logs_its_wait_and_a_fence_drop() {
             _ => None,
         })
         .expect("prepared PM status reply");
+    // A valid delayed reply uses the project-local launch evidence at delivery.
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .pending_pm_worktree_preparations
+        .insert(context.project_root.clone());
+    let current = runtime.agent_roster_dispatch_prepared_events(
+        &context,
+        pm_status_epoch.clone(),
+        events.clone(),
+    );
+    assert!(current.iter().any(|event| matches!(
+        event.event,
+        BackendEvent::PmStatus {
+            is_starting: true,
+            ..
+        }
+    )));
     // A PM transition broadcasts a newer status before the reply is delivered.
     runtime.pm_status_broadcast_events(&context);
     let mut delivered = Vec::new();

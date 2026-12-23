@@ -26,8 +26,8 @@ async function gotoPmReports(page: Page, projectKey?: string, base = BASE, keepT
   }, { timeout: 30_000 }).toBe(1);
   // Open the existing stopped PM through its normal rail entry; this
   // selects its surface without starting an agent.
-  await expect(page.locator('#op-pm-entry')).toHaveAttribute('data-pm-state', 'stopped');
-  await page.locator('#op-pm-entry').click();
+  await expect(page.locator('#app-foot-pm')).toHaveAttribute('data-pm-state', 'stopped');
+  await page.locator('.app-head [data-destination=agents]').click();
   if (!keepTasks) await page.locator('.pm-chat').getByRole('button', { name: 'Reports', exact: true }).click();
 }
 
@@ -83,7 +83,7 @@ test.describe('PM reports', () => {
         await expect(messages).toHaveCount(37);
         await expect.poll(() => body.evaluate(node => node.scrollTop)).toBe(reading);
         await pane.getByRole('button', { name: 'Execution log', exact: true }).click();
-        await pane.getByRole('button', { name: 'Tasks', exact: true }).click();
+        await pane.getByRole('button', { name: 'Themes', exact: true }).click();
         await pane.getByRole('button', { name: 'Reports', exact: true }).click();
         await expect.poll(() => body.evaluate(node => node.scrollTop)).toBe(reading);
 
@@ -92,7 +92,7 @@ test.describe('PM reports', () => {
         appendFileSync(history, report(37) + '\n');
         await refreshPmReports(page);
         await expect(messages).toHaveCount(38);
-        await page.locator('#op-pm-entry').click();
+        await page.locator('.app-head [data-destination=agents]').click();
         await expect(body).toBeVisible();
         await expect.poll(() => body.evaluate(node => node.scrollTop)).toBe(reading);
         await body.evaluate(node => { node.scrollTop = node.scrollHeight; node.dispatchEvent(new Event('scroll')); });
@@ -100,7 +100,7 @@ test.describe('PM reports', () => {
         appendFileSync(history, report(38) + '\n');
         await refreshPmReports(page);
         await expect(messages).toHaveCount(39);
-        await page.locator('#op-pm-entry').click();
+        await page.locator('.app-head [data-destination=agents]').click();
         await expect.poll(gap, { message: 'hidden tail intent survives new Reports' }).toBeLessThanOrEqual(2);
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
         const screenshot = info.outputPath(`reports-scroll-${theme}.png`);
@@ -184,8 +184,8 @@ test.describe('PM reports', () => {
         socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ kind: 'pm_conversation', id, session_id: session,
           snapshot: { conversation_id: 'chat-fixture', availability: 'ready', detail: null, messages: [
             { id: 'u1', role: 'user', text: 'Ship <b>it</b>?' },
-            { id: 'a0', role: 'assistant', text: 'Checking the queue.', text_html: '<p>Checking the queue.</p>' },
-            { id: 'a1', role: 'assistant', text: '# Plan', text_html: '<h1>Plan</h1><ul><li>Verify</li></ul><table><thead><tr><th>Check</th></tr></thead><tbody><tr><td>CI</td></tr></tbody></table><pre><code>cargo test</code></pre>' },
+            { id: 'a0', role: 'assistant', text: 'Checking the queue.' },
+            { id: 'a1', role: 'assistant', text: '# Plan' },
           ] } }) }));
       }, { id, session: SESSION });
       const user = chat.locator('.pm-chat__bubble--user');
@@ -201,8 +201,9 @@ test.describe('PM reports', () => {
       await expect(folded).toBeVisible();
       expect((await earlier.boundingBox())!.y).toBeLessThan((await assistant.boundingBox())!.y);
       await expect(user.locator('b')).toHaveCount(0);
-      await expect(assistant.getByRole('heading', { name: 'Plan' })).toBeVisible();
-      await expect(assistant.locator('table')).toBeVisible();
+      // SPEC #5016 AC-019: the host sends text only, so the bubble shows the Markdown as text.
+      await expect(assistant).toContainText('# Plan');
+      await expect(assistant.getByRole('heading')).toHaveCount(0);
       const userBox = (await user.boundingBox())!, assistantBox = (await assistant.boundingBox())!, chatBox = (await chat.boundingBox())!;
       expect(userBox.x + userBox.width).toBeGreaterThan(chatBox.x + chatBox.width - 40);
       expect(assistantBox.x).toBeLessThan(chatBox.x + 40);
@@ -331,7 +332,7 @@ test.describe('PM reports', () => {
         await page.screenshot({ path: screenshot });
         await info.attach('Chat opens the same PM terminal in Works', { path: screenshot, contentType: 'image/png' });
 
-        await page.locator('#op-pm-entry').click();
+        await page.locator('.app-head [data-destination=agents]').click();
         await expect(chat).toBeVisible();
         await expect(pane.getByRole('button', { name: 'Chat', exact: true })).toHaveAttribute('aria-pressed', 'true');
         await expect(draft).toHaveValue('Keep this unsent PM draft');
@@ -463,13 +464,13 @@ test.describe('PM reports', () => {
       await expect.poll(async () => (await metrics()).viewportY).toBe(reading);
       await pane.getByRole('button', { name: 'Reports', exact: true }).click();
       await emit('terminal_snapshot', 220);
-      await pane.getByRole('button', { name: 'Tasks', exact: true }).click();
+      await pane.getByRole('button', { name: 'Themes', exact: true }).click();
       await pane.getByRole('button', { name: 'Execution log', exact: true }).click();
       await expect.poll(() => page.evaluate(id => window.__gwtTerminalTestApi!.bufferText(id!), id)).toContain('Execution line 220');
       await expect.poll(async () => (await metrics()).viewportY).toBe(reading);
       await openWorks(page);
       await emit('terminal_snapshot', 240);
-      await page.locator('#op-pm-entry').click();
+      await page.locator('.app-head [data-destination=agents]').click();
       await expect(pane.locator('.pm-conversation-log')).toBeVisible();
       await expect.poll(() => page.evaluate(id => window.__gwtTerminalTestApi!.bufferText(id!), id)).toContain('Execution line 240');
       await expect.poll(async () => (await metrics()).viewportY).toBe(reading);
@@ -508,8 +509,8 @@ test.describe('PM reports', () => {
       await expect.poll(() => page.evaluate(id => window.__gwtTerminalTestApi!.metrics(id!).isReady, id)).toBe(true);
       await pane.getByRole('button', { name: 'Reports', exact: true }).click();
       await expect(reports).toBeVisible();
-      await page.locator('#op-pm-entry').focus();
-      await expect(page.locator('#op-pm-entry')).toBeFocused();
+      await page.locator('.app-head [data-destination=agents]').focus();
+      await expect(page.locator('.app-head [data-destination=agents]')).toBeFocused();
 
       // Controlled inbound frames exercise the real checkout receive/model/view
       // deadline with rAF withheld, not real PTY throughput or OS background paint.
@@ -652,8 +653,8 @@ test.describe('PM reports', () => {
           await nativePage.goto(page.url());
           await expect.poll(() => nativePage.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
           await expect.poll(() => nativePage.evaluate(() => document.querySelectorAll('.pm-chat').length)).toBe(1);
-          await expect.poll(() => nativePage.evaluate(() => document.querySelector('#op-pm-entry')?.getAttribute('data-pm-state'))).toBe('stopped');
-          await nativePage.evaluate(() => (document.querySelector('#op-pm-entry') as HTMLElement).click());
+          await expect.poll(() => nativePage.evaluate(() => document.querySelector('#app-foot-pm')?.getAttribute('data-pm-state'))).toBe('stopped');
+          await nativePage.evaluate(() => (document.querySelector('.app-head [data-destination=agents]') as HTMLElement).click());
           await expect.poll(() => nativePage.evaluate(id => (window as any).__gwtPlaywrightMessages
             .some((entry: any) => entry.payload.kind === 'pm_reports' && entry.payload.id === id), id)).toBe(true);
           await expect.poll(() => nativePage.evaluate(() => document.querySelector('.pm-chat')?.textContent
@@ -851,8 +852,8 @@ test.describe('PM reports', () => {
         const phase = snapshot ? 'snapshot' : 'delta';
         const marker = `${phase} report ${info.project.name} ${randomUUID()}`;
         const fixture = JSON.parse(readFileSync(`${HOME}/issue-5023-isolated.json`, 'utf8'));
-        await page.locator('#op-pm-entry').focus();
-        await expect(page.locator('#op-pm-entry')).toBeFocused();
+        await page.locator('.app-head [data-destination=agents]').focus();
+        await expect(page.locator('.app-head [data-destination=agents]')).toBeFocused();
         await page.evaluate(({ id, marker, snapshot }) => {
           const pane = document.querySelector(`.workspace-window[data-id="${id}"]`)!;
           const report = pane.querySelector<HTMLElement>('.pm-chat')!;
@@ -1657,7 +1658,10 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
         await expect(qaRow.locator('details')).toHaveCount(0);
         const projected = await page.evaluate(id => (window as any).__gwtPlaywrightMessages.map((entry: any) => entry.payload)
           .findLast((message: any) => message.kind === 'pm_reports' && message.reports?.some((row: any) => row.id === id)), first.reports[0].id);
-        expect(projected.reports.find((row: any) => row.id === first.reports[0].id).details_html).toContain('TAIL: item 48 preserved');
+        // SPEC #5016 AC-019: the host sends the durable details, not render-only HTML.
+        const projectedRow = projected.reports.find((row: any) => row.id === first.reports[0].id);
+        expect(projectedRow.structured.details).toContain('TAIL: item 48 preserved');
+        expect(Object.keys(projectedRow).filter(key => key.endsWith('_html'))).toEqual([]);
         await saveEvidence('pm-report-view', JSON.stringify(projected), 'application/json');
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
         await reports.locator(`article[data-report-id="${resolved.reports[0].id}"]`).scrollIntoViewIfNeeded();
@@ -1890,19 +1894,19 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       const reopenDraft = reopenChat.locator('.pm-chat__draft');
       const preservedDraft = 'Keep this chat draft while reopening the completed task';
       await reopenDraft.fill(preservedDraft);
-      await reopenChat.getByRole('button', { name: 'Tasks', exact: true }).click();
-      const reopenTasksView = reopenChat.getByRole('region', { name: 'Request tasks', exact: true });
+      await reopenChat.getByRole('button', { name: 'Themes', exact: true }).click();
+      const reopenTasksView = reopenChat.getByRole('region', { name: 'Themes', exact: true });
       await reopenTasksView.getByRole('button', { name: 'Include completed', exact: true }).focus();
       await page.keyboard.press('Enter');
       const reopenRow = reopenTasksView.locator(`[data-task-key="${taskKey}"]`);
-      await reopenRow.getByRole('button', { name: 'View task details', exact: true }).focus();
+      await reopenRow.getByRole('button', { name: 'View theme details', exact: true }).focus();
       await page.keyboard.press('Enter');
-      const reopenDetail = reopenTasksView.getByRole('region', { name: 'Selected task details', exact: true });
+      const reopenDetail = reopenTasksView.getByRole('region', { name: 'Selected theme details', exact: true });
       await expect(reopenDetail).toContainText('Selected snapshot revision 5.');
       await expect(reopenDetail).toContainText(original);
       await expect(reopenDetail).toContainText(completeRequest.evidence[0]);
-      const reopenReason = reopenDetail.getByRole('textbox', { name: 'Reason for this task change', exact: true });
-      const reopenButton = reopenDetail.getByRole('button', { name: 'Reopen task', exact: true });
+      const reopenReason = reopenDetail.getByRole('textbox', { name: 'Reason for this theme change', exact: true });
+      const reopenButton = reopenDetail.getByRole('button', { name: 'Reopen theme', exact: true });
       await page.setViewportSize({ width: 404, height: 1000 });
       const reopenPane = page.locator('.workspace-window').filter({ has: reopenChat });
       await expect.poll(async () => Math.round((await reopenPane.boundingBox())!.width)).toBe(400);
@@ -1948,7 +1952,7 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       request = { ...request, operation_id: heldReopen.request.operation_id };
       await expect(reopenButton).toHaveAttribute('aria-disabled', 'true');
       await expect(reopenReason).toHaveAttribute('readonly', '');
-      await expect(reopenDetail.locator('.pm-chat__task-cancel-status')).toContainText('Reopening task…');
+      await expect(reopenDetail.locator('.pm-chat__task-cancel-status')).toContainText('Reopening theme…');
       await expect(reopenRow.locator('.pm-chat__task-meta').first()).toContainText('Completed');
       await expect(reopenDetail).toContainText(completeRequest.evidence[0]);
       await page.keyboard.press('Enter');
@@ -2158,9 +2162,9 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       appendFileSync(sessionPath, `\ndisplay_name = "PM"\nagent_session_id = "${nativeConversation}"\n`);
       await gotoPmReports(page, undefined, target.url, true);
       const chat = page.locator('.pm-chat');
-      const tasksView = chat.getByRole('region', { name: 'Request tasks' });
-      await chat.getByRole('button', { name: 'Tasks', exact: true }).click();
-      await expect(chat.getByRole('button', { name: 'Tasks', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      const tasksView = chat.getByRole('region', { name: 'Themes' });
+      await chat.getByRole('button', { name: 'Themes', exact: true }).click();
+      await expect(chat.getByRole('button', { name: 'Themes', exact: true })).toHaveAttribute('aria-pressed', 'true');
       await expect(tasksView).toBeVisible();
       await expect(tasksView.locator('.pm-chat__task')).toHaveCount(2);
       await expect(tasksView).toContainText('Part of: Original request still pending');
@@ -2176,13 +2180,13 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       await chat.getByRole('button', { name: 'Chat', exact: true }).click();
       const criteriaDraft = chat.locator('.pm-chat__draft');
       await criteriaDraft.fill('Keep this draft while reviewing the original request');
-      await chat.getByRole('button', { name: 'Tasks', exact: true }).click();
+      await chat.getByRole('button', { name: 'Themes', exact: true }).click();
       const rootKey = createHash('sha256').update(rootTask.draft.id).digest('hex');
       const rootRow = tasksView.locator(`[data-task-key="${rootKey}"]`);
-      const detailButton = rootRow.getByRole('button', { name: 'View task details', exact: true });
+      const detailButton = rootRow.getByRole('button', { name: 'View theme details', exact: true });
       await detailButton.focus();
       await page.keyboard.press('Enter');
-      const taskDetail = tasksView.getByRole('region', { name: 'Selected task details' });
+      const taskDetail = tasksView.getByRole('region', { name: 'Selected theme details' });
       await expect(taskDetail).toBeVisible();
       await expect(taskDetail).toContainText(original);
       await expect(taskDetail).toContainText('Showing 6 of 6 completion criteria');
@@ -2198,7 +2202,7 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       await expect(rootRow.locator('.pm-chat__task-meta').first()).toContainText('Pending');
       await chat.getByRole('button', { name: 'Chat', exact: true }).click();
       await expect(progress).toBeVisible();
-      await chat.getByRole('button', { name: 'Tasks', exact: true }).click();
+      await chat.getByRole('button', { name: 'Themes', exact: true }).click();
       const criteria = rootRow.locator('details.pm-chat__task-criteria');
       const criteriaSummary = criteria.locator('summary');
       await expect(criteriaSummary).toHaveText('Purpose and completion criteria');
@@ -2257,8 +2261,8 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
             && entry.payload.kind === 'pm_request_task' && entry.payload.id === id)?.payload,
         { cursor: detailErrorCursor, id: scopedWindowId }).then(handle => handle.jsonValue());
         expect(detailError.result).toMatchObject({ state: 'error', code: 'unreadable_store' });
-        await expect(taskDetail).toContainText('Request task details could not be read.');
-        await expect(taskDetail).not.toContainText('Loading task details');
+        await expect(taskDetail).toContainText('Theme details could not be read.');
+        await expect(taskDetail).not.toContainText('Loading theme details');
         await expect(taskDetail.getByRole('button', { name: 'Reload details', exact: true })).toBeFocused();
         await expect(taskDetail).toContainText('last confirmed');
         await expect(taskDetail).toContainText(original);
@@ -2267,7 +2271,7 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
         writeFileSync(statePath, overviewBytes);
       }
       await refreshPmReports(page);
-      await expect(tasksView.getByRole('status')).toContainText('4 of 4 recorded tasks shown');
+      await expect(tasksView.getByRole('status')).toContainText('4 of 4 recorded themes shown');
       const detailRecoveryCursor = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence || 0);
       await taskDetail.getByRole('button', { name: 'Reload details', exact: true }).click();
       const detailRecovery = await page.waitForFunction(({ cursor, id }) =>
@@ -2277,7 +2281,7 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       expect(detailRecovery.result).toMatchObject({ state: 'detail', revision: criteriaUpdate.revision, key: rootKey });
       await expect(taskDetail).toContainText('Selected snapshot revision');
       await expect(taskDetail).not.toContainText('last confirmed');
-      await expect(taskDetail).not.toContainText('Loading task details');
+      await expect(taskDetail).not.toContainText('Loading theme details');
       await expect(taskDetail.getByRole('button', { name: 'Reload details', exact: true })).toBeFocused();
       await taskDetail.getByRole('button', { name: 'Close details', exact: true }).click();
       await expect(detailButton).toBeFocused();
@@ -2333,7 +2337,7 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       await expect(chat.locator('.pm-chat__body')).toBeVisible();
       await chat.getByRole('button', { name: 'Execution log', exact: true }).click();
       await expect(page.locator('.pm-conversation-log')).toBeVisible();
-      await chat.getByRole('button', { name: 'Tasks', exact: true }).click();
+      await chat.getByRole('button', { name: 'Themes', exact: true }).click();
       await expect(completedFilter).toHaveAttribute('aria-pressed', 'true');
       await page.setViewportSize({ width: 720, height: 1000 });
       await expect(tasksView).toBeVisible();
@@ -2343,7 +2347,7 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       const criteriaPane = page.locator('.workspace-window').filter({ has: chat });
       await expect.poll(async () => Math.round((await criteriaPane.boundingBox())!.width)).toBe(400);
       const doneKey = createHash('sha256').update(doneChild.draft.id).digest('hex');
-      await tasksView.locator(`[data-task-key="${doneKey}"]`).getByRole('button', { name: 'View task details', exact: true }).focus();
+      await tasksView.locator(`[data-task-key="${doneKey}"]`).getByRole('button', { name: 'View theme details', exact: true }).focus();
       await page.keyboard.press('Enter');
       await expect(taskDetail).toContainText('synthetic:verified-child-outcome');
       await expect(taskDetail).toContainText('Showing 1 of 1 evidence references');
@@ -2396,8 +2400,8 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       await expect(criteriaSummary).toBeInViewport({ ratio: 1 });
       await info.attach(`T-TASK-CHILDREN ${theme} 400px`, { body: await criteriaPane.screenshot(), contentType: 'image/png' });
       await detailButton.click();
-      const cancelReason = taskDetail.getByRole('textbox', { name: 'Reason for this task change', exact: true });
-      const cancelButton = taskDetail.getByRole('button', { name: 'Cancel task', exact: true });
+      const cancelReason = taskDetail.getByRole('textbox', { name: 'Reason for this theme change', exact: true });
+      const cancelButton = taskDetail.getByRole('button', { name: 'Cancel theme', exact: true });
       await expect(cancelReason).toBeVisible();
       await expect(cancelButton).toHaveAttribute('aria-disabled', 'true');
       const beforeCancel = readFileSync(statePath, 'utf8');
@@ -2467,9 +2471,9 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       await expect(cancelReason).toHaveValue(cancelReasonText);
       await cancelButton.focus();
       await page.keyboard.press('Enter');
-      await expect(taskDetail.locator('.pm-chat__task-cancel-status')).toContainText('This task is cancelled.');
+      await expect(taskDetail.locator('.pm-chat__task-cancel-status')).toContainText('This theme is cancelled.');
       await expect(cancelReason).not.toBeVisible();
-      await expect(taskDetail.getByRole('button', { name: 'Reopen task', exact: true })).not.toBeVisible();
+      await expect(taskDetail.getByRole('button', { name: 'Reopen theme', exact: true })).not.toBeVisible();
       const afterCancel = JSON.parse(readFileSync(statePath, 'utf8'));
       const beforeConfirmedCancel = JSON.parse(competingBytes);
       expect(afterCancel.revision).toBe(competingUpdate.revision + 1);
@@ -2670,4 +2674,195 @@ test('typed model content selects the renderer across surfaces', async ({ page }
     await page.evaluate(() => { (window as any).__typedContentCleanup?.(); delete (window as any).__typedContentCleanup; });
     await style.evaluate(node => node.remove());
   }
+});
+
+test('Issue #3431 Home Tasks completes a saved request with evidence', async ({ page }, info) => {
+  test.skip(!process.env.GWT_PLAYWRIGHT_BASE_URL || !HOME, 'requires isolated checkout fixture');
+  test.setTimeout(90000);
+  const taskId = 'home-task-fixture';
+  const sourceId = 'home-source-fixture';
+  const original = 'Prepare the fixture report';
+  let statePath = '';
+  const target = await startExactRelaunchFixture(info, { page, async beforeStart({ home, project, preferences }) {
+    const projectKey = basename(join(preferences, '..'));
+    const at = '2026-11-06T00:00:00Z';
+    const draft = { id: taskId, title: 'Prepare the fixture report', purpose: original,
+      completion_conditions: ['Report is delivered'], issue_numbers: [], goal_ids: [], assignee: null };
+    const task = { draft, source_id: sourceId, parent_id: null, status: 'pending', condition_revision: 1,
+      review_generation: 1, review_required: false, next_action: null, wait_reason: null, completion: null };
+    const childDraft = { ...draft, id: 'home-child-fixture', title: 'Deliver source data', purpose: 'Prepare data' };
+    const pendingChild = { ...task, draft: childDraft, parent_id: taskId };
+    const child = { ...pendingChild, status: 'completed', completion: { condition_revision: 1, review_generation: 1, evidence: ['Fixture data delivered'] } };
+    const source = { id: sourceId, project_key: projectKey, original,
+      authority: { session_id: 'fixture-intake', turn_id: 'fixture-turn', prompt_sha256: createHash('sha256').update(original).digest('hex') } };
+    const directory = join(preferences, 'request-tasks'); mkdirSync(directory, { recursive: true, mode: 0o700 });
+    statePath = join(directory, 'state.json');
+    writeFileSync(join(directory, 'state.initialized'), projectKey, { mode: 0o600 });
+    const receipt = (actor: { kind: string; id: string }, operation_id: string, expected_revision: number,
+      action: Record<string, unknown>, tasks: unknown[]) => {
+      const request = { operation_id, expected_revision, reason: 'Fixture seed', action };
+      return { operation_id, action: action.kind, request_digest: createHash('sha256').update(JSON.stringify([actor, request])).digest('hex'),
+        revision: expected_revision + 1, actor, at, reason: request.reason, source_id: sourceId, tasks };
+    };
+    writeFileSync(statePath, JSON.stringify({ schema_version: 1, project_key: projectKey, revision: 3,
+      sources: { [sourceId]: source }, pending: [], tasks: { [taskId]: task, [childDraft.id]: child }, receipts: [
+        receipt({ kind: 'intake', id: 'fixture-intake' }, 'fixture-capture', 0, { kind: 'capture', source }, []),
+        receipt({ kind: 'pm', id: 'fixture-pm' }, 'fixture-decompose', 1, { kind: 'decompose', source_id: sourceId, root: draft, children: [childDraft] }, [task, pendingChild]),
+        receipt({ kind: 'pm', id: 'fixture-pm' }, 'fixture-child-complete', 2, { kind: 'complete', task_id: childDraft.id, condition_revision: 1, review_generation: 1, evidence: ['Fixture data delivered'] }, [child]),
+      ] }), { mode: 0o600 });
+    writeFileSync(join(preferences, 'user-instructions.json'), JSON.stringify([{ id: 'fixture-policy', created_at: at, original: 'private fixture policy',
+      summary: 'Keep the user informed', answer: 'Fixture answer', actions: [], issue_numbers: [], kind: 'standing', superseded_by: null }]));
+    seedFixturePm(preferences, { registration: { session_id: SESSION, agent_id: 'codex', worktree_path: project, created_at: at } });
+    writeFileSync(join(preferences, '../workspace.json'), JSON.stringify({ viewport: { x: 0, y: 0, zoom: 1 },
+      windows: [{ id: 'pm-home-task', title: 'PM', preset: 'agent', geometry: { x: 30, y: 30, width: 1050, height: 720 },
+        z_index: 1, status: 'stopped', session_id: SESSION, agent_id: 'codex', persist: true }], next_z_index: 2 }));
+    mkdirSync(join(home, '.gwt/sessions'), { recursive: true });
+    writeFileSync(join(home, '.gwt/sessions', `${SESSION}.toml`), `id = "${SESSION}"\nworktree_path = ${JSON.stringify(project)}\nbranch = "main"\nagent_id = { type = "Codex" }\nstatus = "Stopped"\ncreated_at = "${at}"\nupdated_at = "${at}"\nlast_activity_at = "${at}"\n`);
+  } });
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  try {
+    const theme = info.project.name.includes('light') ? 'light' : 'dark';
+    await page.addInitScript(value => localStorage.setItem('gwt:ui:theme', value), theme);
+    await gotoLiveGwt(page, target.url);
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('settings:open', { detail: { section: 'issues' } })));
+    const startProject = page.locator('[data-settings-launch-action="project-autonomy"] [data-project-autonomy-action="start"]');
+    await expect(startProject).toBeVisible();
+    await startProject.click();
+    await expect(page.locator('#app-foot-pm')).toHaveAttribute('data-pm-state', 'stopped', { timeout: 30000 });
+    await page.goto(target.url);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    const composer = page.getByRole('textbox', { name: 'Message to the Project Manager' });
+    await composer.fill('Keep this draft');
+    await page.locator('[data-home-tasks]').click();
+    const tasks = page.getByRole('region', { name: 'Themes' });
+    await expect(tasks.getByText('Prepare the fixture report').first()).toBeVisible();
+    const policies = tasks.getByRole('region', { name: 'Standing instructions' });
+    await expect(policies.getByText('Keep the user informed')).toBeVisible();
+    await expect(policies.getByRole('checkbox')).toHaveCount(0);
+    await expect(tasks.getByText('Deliver source data')).toBeVisible();
+    await expect(tasks.getByText('Subtasks: 1 of 1 completed')).toBeVisible();
+    await tasks.locator('article').filter({ has: page.getByRole('heading', { name: 'Prepare the fixture report', exact: true }) }).getByRole('button', { name: 'View theme details' }).click();
+    await expect(tasks.getByRole('heading', { name: 'Purpose' })).toBeVisible();
+    await tasks.getByLabel('Reason').fill('Verified delivery');
+    await tasks.getByLabel('Evidence').fill('Fixture report delivered');
+    await tasks.getByRole('button', { name: 'Mark complete' }).click();
+    await expect.poll(() => JSON.parse(readFileSync(statePath, 'utf8')).tasks[taskId].status).toBe('completed');
+    await expect(tasks.getByText(/Theme change recorded/)).toBeVisible();
+    await expect(tasks.getByLabel('Completed: Prepare the fixture report')).toBeChecked();
+    await tasks.getByRole('button', { name: 'Reload details' }).click();
+    await expect(tasks.getByLabel('Theme title')).toHaveValue('Prepare the fixture report');
+    await tasks.getByLabel('Theme title').fill('Corrected fixture report');
+    await tasks.getByLabel('Reason').fill('Correct the task title');
+    await tasks.getByRole('button', { name: 'Save correction' }).click();
+    await expect.poll(() => JSON.parse(readFileSync(statePath, 'utf8')).tasks[taskId].draft.title).toBe('Corrected fixture report');
+    await expect(tasks.getByLabel('Completed: Corrected fixture report')).toBeChecked();
+    await page.setViewportSize({ width: 400, height: 800 });
+    await expect(tasks.getByRole('button', { name: 'Back to Home' })).toBeVisible();
+    await tasks.getByRole('button', { name: 'Back to Home' }).click();
+    await expect(composer).toHaveValue('Keep this draft');
+    await page.locator('[data-home-tasks]').focus();
+    await page.keyboard.press('Enter');
+    await expect(tasks.getByLabel('Completed: Corrected fixture report')).toBeChecked();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    expect(errors).toEqual([]);
+    await tasks.evaluate(element => { element.scrollTop = 0; });
+    const screenshot = info.outputPath(`home-tasks-${theme}.png`);
+    await page.screenshot({ path: screenshot, fullPage: true, animations: 'disabled' });
+    await info.attach('Home Tasks', { path: screenshot, contentType: 'image/png' });
+
+    await tasks.getByRole('button', { name: 'View theme details: Corrected fixture report' }).click();
+    await tasks.getByLabel('Reason').fill('Report needs another review');
+    const reopen = tasks.getByRole('button', { name: 'Reopen theme' });
+    await expect(reopen).toBeEnabled();
+    await reopen.focus();
+    await expect(reopen).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => JSON.parse(readFileSync(statePath, 'utf8')).tasks[taskId]).toMatchObject({
+      status: 'pending', review_required: true, completion: null,
+    });
+    await expect(tasks.getByLabel('Completed: Corrected fixture report')).not.toBeChecked();
+    await expect(tasks.getByText('PM reassessment required', { exact: true })).toBeVisible();
+    await tasks.getByRole('button', { name: 'Reload details' }).click();
+    await expect(tasks.getByText('PM reassessment is required before completion.')).toBeVisible();
+    await tasks.getByLabel('Reason').fill('Verified delivery');
+    await tasks.getByLabel('Evidence').fill('Fixture report delivered');
+    await expect(tasks.getByRole('button', { name: 'Mark complete' })).toBeDisabled();
+    await expect(tasks.getByRole('button', { name: 'Cancel theme' })).toBeEnabled();
+    expect(errors).toEqual([]);
+  } finally { await target.stop(); }
+});
+
+// The shell mounts only a terminal for PM windows. Exercise the exported
+// surface against the real embedded module and its window model (#6943).
+test('T-051 PM chat keeps a failed draft across themes and reports', async ({ page }, info) => {
+  test.skip(!process.env.GWT_PLAYWRIGHT_BASE_URL, 'requires an isolated checkout server');
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  const theme = info.project.name.includes('light') ? 'light' : 'dark';
+  await page.addInitScript(value => localStorage.setItem('gwt:ui:theme', value), theme);
+  await gotoLiveGwt(page, BASE, { suppressProjectSurfaces: true });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+  await page.evaluate(async () => {
+    const { createPmChat, createPmWindowModel } = await import(new URL('/pm-chat.js', location.href).href);
+    const root = document.createElement('main');
+    root.id = 'pm-chat-fixture';
+    root.style.cssText = 'position:fixed;inset:0;z-index:10000';
+    document.body.append(root);
+    const model = createPmWindowModel();
+    model.bindPmWindowState('pm', 'session');
+    const view = createPmChat({ document, root, sessionId: 'session', onLogVisibility() {},
+      onSend(text: string) {
+        const request = model.requestPmChatSend('pm', text);
+        root.dataset.sent = request.text;
+        model.markPmChatSendUnavailable('pm');
+      } });
+    const unsubscribe = model.subscribePmWindowState((s: any) => s.windows.pm, view.update);
+    const request = model.requestPmReports('pm');
+    model.applyPmWindowReceiveEvent({ kind: 'pm_reports', id: 'pm', session_id: 'session',
+      request_id: request.request_id, version: { epoch: 'fixture', revision: 1 }, snapshot: true,
+      reports: [{ id: 'one', kind: 'progress', created_at: '2026-12-21T00:00:00Z', body: 'Review scheduled' }],
+      current: { request_tasks: { state: 'ready', revision: 1, total: 1, tasks: [
+        { key: 'review', title: 'Review changes', status: 'pending', source_key: 'source' },
+      ] } } });
+    model.applyPmWindowReceiveEvent({ kind: 'pm_conversation', id: 'pm', session_id: 'session',
+      snapshot: { conversation_id: 'chat', availability: 'ready', messages: [
+        { id: 'request', role: 'user', text: 'Review <b>changes</b>', source_key: 'source' },
+        { id: 'start', role: 'assistant', text: 'Checking changes' },
+        { id: 'finish', role: 'assistant', text: 'Review scheduled' },
+      ] } });
+    root.addEventListener('cleanup', () => { unsubscribe(); view.dispose(); root.remove(); }, { once: true });
+  });
+  const root = page.locator('#pm-chat-fixture');
+  const click = (name: string) => root.getByRole('button', { name, exact: true }).click();
+  try {
+    await click('Themes');
+    await click('Show in conversation');
+    const original = root.locator('[data-message-id="request"]');
+    await expect(original).toBeFocused();
+    await expect(original).toHaveText('Review <b>changes</b>');
+    await root.getByText('1 earlier message').click();
+    await expect(root.getByText('Checking changes')).toBeVisible();
+    const draft = root.getByRole('textbox', { name: 'Message to PM' });
+    await draft.fill('Review');
+    await draft.press('Shift+Enter');
+    await draft.pressSequentially('again');
+    await draft.press('Enter');
+    await expect(root).toHaveAttribute('data-sent', 'Review\nagain\r');
+    await expect(root.locator('.pm-chat__composer-status')).toContainText('Your message is kept.');
+    await click('Reports');
+    await expect(root.getByRole('log', { name: 'PM reports' })).toHaveText(/Review scheduled/);
+    await click('Chat');
+    await expect(draft).toHaveValue('Review\nagain');
+    await expect(root.getByText('Checking changes')).toBeVisible();
+    await expect(root.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
+    const path = info.outputPath(`pm-chat-${theme}.png`);
+    await root.screenshot({ path });
+    await info.attach('PM chat', { path, contentType: 'image/png' });
+  } finally {
+    await root.dispatchEvent('cleanup');
+  }
+  expect(errors).toEqual([]);
 });

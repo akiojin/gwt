@@ -3304,7 +3304,10 @@ fn app_runtime_issue_monitor_launch_now_uses_owner_delivery_prompt() {
         .wizard
         .initial_prompt;
     assert!(equal.contains("against origin/develop"), "{equal}");
-    assert!(equal.contains("close Issue #3165 and finish"), "{equal}");
+    assert!(
+        equal.contains("certify Issue #3165 with issue.settle, and finish"),
+        "{equal}"
+    );
 
     run_git(&repo, &["switch", "work/issue-3165"]);
     fs::write(repo.join("fix.rs"), "fn fixed() {}\n").expect("write source");
@@ -3330,7 +3333,10 @@ fn app_runtime_issue_monitor_launch_now_uses_owner_delivery_prompt() {
         ahead.contains("verify.run, a pull request, and its merge into develop"),
         "{ahead}"
     );
-    assert!(!ahead.contains("close Issue #3165 and finish"), "{ahead}");
+    assert!(
+        !ahead.contains("certify Issue #3165 with issue.settle"),
+        "{ahead}"
+    );
 }
 
 /// Issue #7728 AC-1/AC-2: one project stop/start halts and resumes Issue
@@ -3607,4 +3613,255 @@ fn app_runtime_project_autonomy_force_stop_checks_deadline_and_target() {
             .monitor_enabled,
         "the newer status still owns the Hub"
     );
+}
+
+#[test]
+fn issue8890_idle_project_stop_reaches_hub_when_daemon_confirms_it() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    for project_refresh_first in [false, true] {
+        let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+        let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+        let mut monitor = test_monitor(gwt::IssueMonitorConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        let hub_autonomy = |events: &[OutboundEvent]| {
+            events
+                .iter()
+                .find_map(|event| match (&event.target, &event.event) {
+                    (DispatchTarget::Hub, BackendEvent::HubState { hub }) => {
+                        hub.projects[0].autonomy.clone()
+                    }
+                    _ => None,
+                })
+        };
+        // A successful daemon publication returns before its status frame arrives.
+        runtime.issue_monitor_daemon_status_events(&repo, Box::new(monitor.status_view()));
+        gwt::pm_registry::set_pm_paused(&repo, true).unwrap();
+        let interim = hub_autonomy(&[runtime.hub_state_broadcast()]).unwrap();
+        assert!(interim.monitor_enabled && interim.pm_paused);
+        assert_eq!(interim.active_agents, 0);
+        assert!(interim.drain.is_none());
+
+        monitor.begin_project_drain().unwrap();
+        let status = monitor.status_view();
+        assert_eq!(status.state, "disabled");
+        assert_eq!(status.active_count, 0);
+        assert!(status.drain.is_none());
+        if project_refresh_first {
+            // A Project-only reply can refresh the cache without notifying the Hub.
+            runtime.remember_issue_monitor_status(Some(&repo), &status);
+        }
+        let events = runtime.issue_monitor_daemon_status_events(&repo, Box::new(status.clone()));
+        let stopped = hub_autonomy(&events).expect("Hub never received the idle Stop confirmation");
+        assert!(!stopped.monitor_enabled && stopped.pm_paused);
+        assert_eq!(stopped.active_agents, 0);
+        assert!(stopped.drain.is_none());
+        let repeat = runtime.issue_monitor_daemon_status_events(&repo, Box::new(status));
+        assert!(
+            hub_autonomy(&repeat).is_none(),
+            "unchanged ticks must stay quiet"
+        );
+    }
+}
+
+fn issue8903_busy_project() -> gwt::IssueMonitorPrefs {
+    gwt::IssueMonitorPrefs {
+        enabled: true,
+        launched_issues: vec![gwt::IssueMonitorLaunchedIssue {
+            issue_number: 42,
+            window_id: "tab-1::agent-1".into(),
+        }],
+        ..Default::default()
+    }
+}
+
+#[track_caller]
+fn assert_issue8903_hub_stop(events: &[OutboundEvent], remaining: u32) {
+    let mut updates = events
+        .iter()
+        .filter_map(|event| match (&event.target, &event.event) {
+            (DispatchTarget::Hub, BackendEvent::HubState { hub }) => Some(&hub.projects[0]),
+            _ => None,
+        });
+    let project = updates.next().expect("missing Hub stop transition");
+    assert!(updates.next().is_none(), "duplicate Hub stop transition");
+    let view = project.autonomy.as_ref().unwrap();
+    assert!(!view.monitor_enabled && view.pm_paused);
+    assert_eq!(view.active_agents, remaining);
+    assert_eq!(view.drain.is_some(), remaining > 0);
+}
+
+fn issue8903_after_owner_close(
+    root: &Path,
+    cleanup: bool,
+) -> (
+    AppRuntime,
+    Arc<Mutex<Vec<UserEvent>>>,
+    BlockingTestTaskQueue,
+) {
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    gwt::save_issue_monitor_prefs(&path, &issue8903_busy_project()).unwrap();
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, recorded) = sample_runtime_with_events(root, vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").unwrap();
+    let pending = runtime.set_project_autonomy_events(&context, "hub".into(), false, None);
+    assert_issue8903_hub_stop(&pending, 1);
+    if cleanup {
+        // An unrelated outstanding release makes the disabled tick run its
+        // cleanup-only commit instead of returning immediately.
+        let mut prefs = gwt::load_issue_monitor_prefs(&path).unwrap();
+        prefs
+            .pending_effects
+            .push(gwt::PendingIssueMonitorEffect::prepared(
+                "release:41",
+                prefs.effect_authority_epoch,
+                gwt::IssueMonitorEffectPayload::ReleaseClaim {
+                    issue_number: 41,
+                    claim_id: "claim-41".into(),
+                    owner: "host/session".into(),
+                },
+            ));
+        gwt::save_issue_monitor_prefs(&path, &prefs).unwrap();
+    }
+    gwt::project_runtime::test_support::close_bound_monitor_launch(
+        &repo,
+        "tab-1::agent-1",
+        issue_monitor_feedback(42),
+    )
+    .unwrap();
+    let disk = gwt::IssueMonitorState::with_prefs(
+        Default::default(),
+        gwt::load_issue_monitor_prefs(&path).unwrap(),
+    );
+    assert_eq!(disk.active_count(), 0);
+    assert_eq!(
+        runtime.hub_state_view().projects[0]
+            .autonomy
+            .as_ref()
+            .unwrap()
+            .active_agents,
+        1
+    );
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    recorded.lock().unwrap().clear();
+    (runtime, recorded, tasks)
+}
+
+#[test]
+fn issue8903_scheduled_tick_observes_owner_close_without_daemon() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for cleanup in [false, true] {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let (mut runtime, recorded, tasks) = issue8903_after_owner_close(temp.path(), cleanup);
+        let confirmation_tick = usize::from(cleanup);
+        for tick in 0..=confirmation_tick + 1 {
+            runtime.issue_monitor_scheduled_tick_events();
+            let (root, path, now, outcome) = run_scheduled_scan_to_completion(&tasks, &recorded);
+            assert!(outcome.is_ok(), "{outcome:?}");
+            if tick == 0 {
+                assert_eq!(
+                    matches!(outcome, Ok(ScheduledIssueMonitorScanOutcome::Applied(_))),
+                    cleanup
+                );
+            }
+            assert!(runtime
+                .issue_monitor_scheduled_scan_complete_events(&root, &path, &now, outcome)
+                .is_empty());
+            let task = tasks.lock().unwrap().remove(0);
+            task();
+            let event = recorded.lock().unwrap().pop().unwrap();
+            let Some(UserEvent::IssueMonitorScheduledScanPrepared(prepared)) =
+                runtime.accept_project_completion(event)
+            else {
+                panic!("missing scan projection")
+            };
+            if cleanup && tick == 0 {
+                // A control after the worker read invalidates that observation.
+                runtime.invalidate_issue_monitor_list(&root);
+            }
+            let events = runtime.issue_monitor_scheduled_scan_prepared_events(*prepared);
+            if tick == confirmation_tick {
+                assert_issue8903_hub_stop(&events, 0);
+            } else {
+                assert!(!events
+                    .iter()
+                    .any(|event| matches!(event.event, BackendEvent::HubState { .. })));
+            }
+        }
+    }
+}
+
+#[test]
+fn issue8903_list_observes_owner_close_without_daemon() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, recorded, tasks) = issue8903_after_owner_close(temp.path(), false);
+    runtime.list_issue_monitor_events_with_reader(
+        &runtime.test_context(),
+        "project",
+        gwt::daemon_publisher::read_issue_monitor_status,
+    );
+    let task = tasks.lock().unwrap().remove(0);
+    task();
+    let event = recorded.lock().unwrap().pop().unwrap();
+    let Some(UserEvent::IssueMonitorListPrepared(prepared)) =
+        runtime.accept_project_completion(event)
+    else {
+        panic!("missing list projection")
+    };
+    let events = runtime.issue_monitor_list_prepared_events(*prepared);
+    assert!(events.iter().any(|event| matches!(&event.event,
+        BackendEvent::IssueMonitorStatus { status } if !status.enabled && status.active_count == 0)));
+    assert_issue8903_hub_stop(&events, 0);
+}
+
+#[test]
+fn issue8903_daemon_reports_pending_then_stopped_once_per_transition() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let mut monitor =
+        gwt::IssueMonitorState::with_prefs(Default::default(), issue8903_busy_project());
+    runtime.issue_monitor_daemon_status_events(&repo, Box::new(monitor.status_view()));
+    gwt::pm_registry::set_pm_paused(&repo, true).unwrap();
+    monitor.begin_project_drain().unwrap();
+    let mut receive = |monitor: &gwt::IssueMonitorState, remaining| {
+        let events =
+            runtime.issue_monitor_daemon_status_events(&repo, Box::new(monitor.status_view()));
+        assert_issue8903_hub_stop(&events, remaining);
+        let repeat =
+            runtime.issue_monitor_daemon_status_events(&repo, Box::new(monitor.status_view()));
+        assert!(!repeat
+            .iter()
+            .any(|event| matches!(event.event, BackendEvent::HubState { .. })));
+    };
+    receive(&monitor, 1);
+    let target = monitor.project_drain().unwrap().targets.remove(0);
+    assert_eq!(monitor.requeue_exact_window(&target), Some(42));
+    receive(&monitor, 0);
 }

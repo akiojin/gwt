@@ -38,6 +38,20 @@ pub(crate) fn prepare_owner_shell_launch(
         .working_dir
         .clone()
         .unwrap_or_else(|| project_root.into());
+    if !current.load(Ordering::Acquire) {
+        return Err("shell launch cancelled after worktree resolution".into());
+    }
+    if worktree_path.join(".git").exists() {
+        crate::managed_assets::prepare_shell_git_hooks(&worktree_path, || {
+            current.load(Ordering::Acquire)
+        })
+        .map_err(|error| {
+            format!(
+                "Git hook preparation failed for {}: {error}",
+                worktree_path.display()
+            )
+        })?;
+    }
     gwt_agent::LaunchEnvironment::from_active_profile(
         &gwt_core::paths::gwt_config_path(),
         config.runtime_target,
@@ -1211,6 +1225,16 @@ pub fn install_agent_launch(
             .as_ref()
             .is_some_and(|context| context.issue_monitor_issue_number.is_some());
     let spawn_attempted = std::cell::Cell::new(false);
+    let delivery = input
+        .launch_feedback_context
+        .as_ref()
+        .and_then(|f| f.issue_monitor_delivery_id.as_deref());
+    let on_attempt = || {
+        spawn_attempted.set(true);
+        if let Some(id) = delivery {
+            crate::launch_trace::send(id, &session_id);
+        }
+    };
     let spawn_pane = || {
         if automatic_review_restore {
             // A capacity hold leaves the exact saved source eligible for restore.
@@ -1225,7 +1249,7 @@ pub fn install_agent_launch(
                 incarnation,
                 expected,
                 &mut handshake,
-                || spawn_attempted.set(true),
+                on_attempt,
             )
         } else {
             let policy_gate = process_launch
@@ -1241,7 +1265,7 @@ pub fn install_agent_launch(
                 incarnation,
                 Some((&input.sessions_dir, &session_id)),
                 monitor_admission || automatic_review_restore,
-                || spawn_attempted.set(true),
+                on_attempt,
             )
         }
     };
@@ -1288,6 +1312,20 @@ pub fn install_agent_launch(
     } else {
         spawn_pane()
     };
+    if let Some(id) = delivery {
+        crate::launch_trace::mark(
+            id,
+            &session_id,
+            "pty_spawn",
+            if spawn.is_ok() {
+                "started"
+            } else if spawn_attempted.get() {
+                "failed"
+            } else {
+                "not_attempted"
+            },
+        );
+    }
     input.physical_spawn_started |= spawn_attempted.get();
     let pane = match spawn {
         Ok(pane) => pane,
@@ -3149,7 +3187,7 @@ pub(crate) struct OwnerAgentAdmissionInput<'a> {
     pub issue_link_cache_dir: &'a Path,
     pub window_id: &'a str,
     pub materializer_id: &'a str,
-    pub host_project_roots: &'a [PathBuf],
+    pub load_host_project_roots: &'a dyn Fn() -> Result<Vec<PathBuf>, String>,
     pub snapshot: crate::IssueMonitorWindowSnapshot,
     pub snapshot_tabs: std::collections::BTreeSet<String>,
     pub runtime_handles:
@@ -3276,11 +3314,19 @@ pub(crate) fn prepare_owner_agent_admission(
         &config.agent_id,
         launch_feedback_context.as_ref(),
     )?;
+    // Only Monitor admission and the execution update-drain fence need the
+    // host catalog. A resident PM uses neither, even on Session restore.
+    let host_project_roots =
+        if issue_monitor_issue_number.is_some() || !config.suppress_execution_control {
+            (input.load_host_project_roots)()?
+        } else {
+            Vec::new()
+        };
     let mut prepared = if let Some(issue_number) = issue_monitor_issue_number {
         Some(
             IssueMonitorSpawnAdmissionInput {
                 project_root: input.project_root.into(),
-                host_project_roots: input.host_project_roots.to_vec(),
+                host_project_roots: host_project_roots.clone(),
                 issue_number,
                 target_branch: config.branch.clone().unwrap_or_default(),
                 issue_link_cache_dir: input.issue_link_cache_dir.into(),
@@ -3291,7 +3337,7 @@ pub(crate) fn prepare_owner_agent_admission(
         None
     };
     if !config.suppress_execution_control && prepared.is_none() {
-        if let Some(hold) = prepare_host_update_drain_launch_hold(input.host_project_roots)? {
+        if let Some(hold) = prepare_host_update_drain_launch_hold(&host_project_roots)? {
             return Err(hold);
         }
     }
@@ -3343,7 +3389,7 @@ pub(crate) fn prepare_owner_agent_admission(
         let prepared = prepared.as_mut().expect("Monitor admission");
         prepared.revalidate_if_needed(&IssueMonitorSpawnAdmissionInput {
             project_root: input.project_root.into(),
-            host_project_roots: input.host_project_roots.to_vec(),
+            host_project_roots,
             issue_number,
             target_branch: config.branch.clone().unwrap_or_default(),
             issue_link_cache_dir: input.issue_link_cache_dir.into(),
@@ -3797,39 +3843,69 @@ pub(crate) fn prepare_owner_agent_admission(
     } else if is_review {
         config.env_vars.remove("GWT_AGENT_MEMBER_ID");
         config.env_vars.remove("GWT_AGENT_RESERVATION_ID");
-        let history = gwt_core::paths::gwt_project_dir_for_repo_path(input.project_root)
-            .join("agent-names.jsonl");
-        let inherited = inherited_agent_name.or_else(|| {
-            name_predecessor_session_id
-                .as_ref()
-                .and_then(|id| {
-                    gwt_agent::Session::load(&input.sessions_dir.join(format!("{id}.toml"))).ok()
-                })
-                .and_then(|session| session.agent_name)
-        });
-        let name = match inherited {
-            Some(name) => {
-                let mut known = std::collections::HashSet::from([name.clone()]);
-                if is_review && !is_pm {
-                    crate::agent_names::ensure_available_initial(&name, input.known_names)?;
-                    known.extend(input.known_names.iter().cloned());
+        let token = uuid::Uuid::new_v4().to_string();
+        let reviewer = config
+            .linked_issue_number
+            .filter(|_| {
+                review_dispatch
+                    && input.restore_source.is_none()
+                    && inherited_agent_name.is_none()
+                    && name_predecessor_session_id.is_none()
+            })
+            .and_then(|issue| {
+                crate::agent_names::reserve_review_member(
+                    input.project_root,
+                    input.sessions_dir,
+                    &token,
+                    issue,
+                    config.agent_id.command(),
+                    input.known_names,
+                )
+            });
+        if let Some(member) = reviewer {
+            config
+                .env_vars
+                .insert("GWT_AGENT_MEMBER_ID".into(), member.agent_member_id);
+            config
+                .env_vars
+                .insert("GWT_AGENT_RESERVATION_ID".into(), token);
+            config.env_vars.insert("GWT_AGENT_NAME".into(), member.name);
+        } else {
+            let history = gwt_core::paths::gwt_project_dir_for_repo_path(input.project_root)
+                .join("agent-names.jsonl");
+            let inherited = inherited_agent_name.or_else(|| {
+                name_predecessor_session_id
+                    .as_ref()
+                    .and_then(|id| {
+                        gwt_agent::Session::load(&input.sessions_dir.join(format!("{id}.toml")))
+                            .ok()
+                    })
+                    .and_then(|session| session.agent_name)
+            });
+            let name = match inherited {
+                Some(name) => {
+                    let mut known = std::collections::HashSet::from([name.clone()]);
+                    if is_review && !is_pm {
+                        crate::agent_names::ensure_available_initial(&name, input.known_names)?;
+                        known.extend(input.known_names.iter().cloned());
+                    }
+                    crate::agent_names::remember(&history, &known)?;
+                    name
                 }
-                crate::agent_names::remember(&history, &known)?;
-                name
-            }
-            None => {
-                let language = gwt_config::Settings::load()
-                    .map(|settings| settings.ai.effective_language())
-                    .unwrap_or("en");
-                crate::agent_names::allocate(
-                    &history,
-                    language,
-                    input.known_names,
-                    input.known_names,
-                )?
-            }
-        };
-        config.env_vars.insert("GWT_AGENT_NAME".into(), name);
+                None => {
+                    let language = gwt_config::Settings::load()
+                        .map(|settings| settings.ai.effective_language())
+                        .unwrap_or("en");
+                    crate::agent_names::allocate(
+                        &history,
+                        language,
+                        input.known_names,
+                        input.known_names,
+                    )?
+                }
+            };
+            config.env_vars.insert("GWT_AGENT_NAME".into(), name);
+        }
     } else {
         let reservation_id = config
             .env_vars
@@ -5147,7 +5223,7 @@ mod owner_admission_tests {
             Ok(())
         })
         .unwrap();
-        let roots = vec![root.clone()];
+        let roots = || Ok(vec![root.clone()]);
         let known = std::collections::HashSet::new();
         let runtime_handles = std::collections::HashMap::new();
         let admit = |tier: Option<u8>| {
@@ -5193,7 +5269,7 @@ mod owner_admission_tests {
                     issue_link_cache_dir: temp.path(),
                     window_id: "pane",
                     materializer_id: "test",
-                    host_project_roots: &roots,
+                    load_host_project_roots: &roots,
                     snapshot: crate::IssueMonitorWindowSnapshot {
                         project_tab_id: "tab".into(),
                         observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -5278,7 +5354,7 @@ mod owner_admission_tests {
             Ok(())
         })
         .unwrap();
-        let roots = vec![root.clone()];
+        let roots = || Ok(vec![root.clone()]);
         let known = std::collections::HashSet::new();
         let runtime_handles = std::collections::HashMap::new();
         // Fresh covers wizard, successor and requeue; Resume is the answered
@@ -5297,7 +5373,7 @@ mod owner_admission_tests {
                     issue_link_cache_dir: temp.path(),
                     window_id: "pane",
                     materializer_id: "test",
-                    host_project_roots: &roots,
+                    load_host_project_roots: &roots,
                     snapshot: crate::IssueMonitorWindowSnapshot {
                         project_tab_id: "tab".into(),
                         observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -5476,7 +5552,7 @@ mod owner_admission_tests {
             issue_monitor_review_dispatch: false,
             pending_review_dispatch: None,
         };
-        let roots = vec![root.clone()];
+        let roots = || Ok(vec![root.clone()]);
         let known = std::collections::HashSet::new();
         let runtime_handles = std::collections::HashMap::new();
         let input = OwnerAgentAdmissionInput {
@@ -5485,7 +5561,7 @@ mod owner_admission_tests {
             issue_link_cache_dir: temp.path(),
             window_id: "pane",
             materializer_id: "test",
-            host_project_roots: &roots,
+            load_host_project_roots: &roots,
             snapshot: crate::IssueMonitorWindowSnapshot {
                 project_tab_id: "tab".into(),
                 observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -5562,7 +5638,7 @@ mod owner_admission_tests {
             issue_monitor_review_dispatch: false,
             pending_review_dispatch: None,
         };
-        let roots = vec![root.clone()];
+        let roots = || Ok(vec![root.clone()]);
         let known = std::collections::HashSet::new();
         let runtime_handles = std::collections::HashMap::new();
         let make_input = || OwnerAgentAdmissionInput {
@@ -5571,7 +5647,7 @@ mod owner_admission_tests {
             issue_link_cache_dir: temp.path(),
             window_id: "pane",
             materializer_id: "test",
-            host_project_roots: &roots,
+            load_host_project_roots: &roots,
             snapshot: crate::IssueMonitorWindowSnapshot {
                 project_tab_id: "tab".into(),
                 observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -5865,7 +5941,9 @@ mod owner_admission_tests {
             .is_none());
         let mut config = crate::session_launch::launch_config_from_persisted_session(&source);
         config.suppress_execution_control = true;
-        let roots = vec![root.clone()];
+        let roots = || {
+            panic!("non-Monitor restore without execution control must not scan the host catalog")
+        };
         let runtime_handles = std::collections::HashMap::new();
         let names = std::collections::HashSet::new();
         let before = std::fs::read(sessions.join(format!("{}.toml", source.id))).unwrap();
@@ -5875,7 +5953,7 @@ mod owner_admission_tests {
             issue_link_cache_dir: temp.path(),
             window_id: "restore",
             materializer_id: "test",
-            host_project_roots: &roots,
+            load_host_project_roots: &roots,
             snapshot: crate::IssueMonitorWindowSnapshot {
                 project_tab_id: "tab".into(),
                 observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -6163,7 +6241,7 @@ mod owner_admission_tests {
                     issue_link_cache_dir: &gwt_core::paths::gwt_cache_dir(),
                     window_id: "tab::agent",
                     materializer_id: "gui",
-                    host_project_roots: std::slice::from_ref(&repo),
+                    load_host_project_roots: &|| Ok(vec![repo.clone()]),
                     snapshot: crate::IssueMonitorWindowSnapshot {
                         project_tab_id: "tab".into(),
                         observed_at: now,

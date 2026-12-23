@@ -567,6 +567,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "issue.settle",
+        aliases: &[],
+    },
+    Operation {
         name: "issue.spec.audit",
         aliases: &[],
     },
@@ -616,6 +620,26 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "memory.add",
+        aliases: &[],
+    },
+    Operation {
+        name: "mobile.disable",
+        aliases: &[],
+    },
+    Operation {
+        name: "mobile.list_devices",
+        aliases: &[],
+    },
+    Operation {
+        name: "mobile.restore_disabled",
+        aliases: &[],
+    },
+    Operation {
+        name: "mobile.revoke",
+        aliases: &[],
+    },
+    Operation {
+        name: "mobile.status",
         aliases: &[],
     },
     Operation {

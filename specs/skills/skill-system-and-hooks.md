@@ -2,11 +2,16 @@
 id: skill-system-and-hooks
 title: スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
 area: skills
-version: 4
+version: 8
 revision: 1
 status: current
-depends_on: []
+depends_on:
+  - issue-completion-settlement
 issues:
+  - 8840
+  - 8829
+  - 8815
+  - 8653
   - 1935
 supersedes_issues:
   - 1935
@@ -51,16 +56,23 @@ gwt バイナリへ埋め込まれたスキル bundle の Worktree への配布�
 - existing six-state health display and exact labeled metadata acceptance, with same seven backend cases (no Cartesian expansion), plus one pre-existing CI fixture observing exact Closed(error=None) physical completion. Production hook/UI/owner/trust/lifecycle/guard/threads behavior is unchanged. Review's three intents were addressed and replied on PR #6676. Original d05 normal CI2066PASS/1FAIL and its old coverage, local daemon-source/Node26 trace FAILs, unknown original CI mailbox order, historical4735/3165/6576 FAIL/UNKNOWN and all budgets remain preserved. This record supersedes only the active T-HUX2-022 current-head AC907 pending status; it does not retroactively change any old failure.（補完 2026-12-10：原典 spec コメント 6623555809 452 行、「2026-11-03 T-HUX2-022 finite slice delivered (PR #6676)」の「Scope:」段落）
 - durable job/status API、新store/queue/configレイヤ、writer/trust/launch/runtime owner契約の再設計、別owner4777の復元精算修正。（補完 2026-12-10：原典 spec コメント 6623556045 76 行、「2026-11-03 PR6687 review remediation Plan」の「Non-goals:」段落）
 - timeout値の増加、global default変更、unknown/rejected時のfallback緩和、test assertionの弱体化、4777の他source取込、branch/cherry-pick/worktree操作、親Issue全体やinstalled own-actorの受入。（補完 2026-12-10：原典 spec コメント 6623556045 93 行、「2026-11-03 repeated coverage failure: bounded existing dependency repair」の「Non-goals:」段落）
+- 振る舞いを変えない変更（FR-218〜FR-229）の Out of Scope：新しいスキル、作業種別の分類表、PM 専用の完了条件の一覧、別の台帳、プロジェクト別の配布設定、エージェントの起動・終了を止める新しい制約。
+- 振る舞いを変えない変更（FR-218〜FR-229）の Out of Scope：壊れた変更の着地を止める仕組み。マージの条件は各リポジトリの CI と保護規則が持つ（issue-monitor-autonomous-mode の FR-018）。
+- 振る舞いを変えない変更（FR-218〜FR-229）の Out of Scope：独立レビューを使えないプロジェクトでの代替証拠。通常の基準すべてに関わるため issue-completion-settlement の所掌とする。
+- 着手前の下調べ（FR-231・FR-232）では、入口の質問の追加、毎回の全体調査、新しいスキル・種別表・プロジェクト別設定・別台帳、フック、PM の事前判定や完了条件、時間や理解率の目標を対象外とする。
+- 席間監査の運用と自動の独立レビューは、着手前の下調べとして配布する手順の対象外とする。席間監査では監査側が依頼範囲の実物を自分で確認し、既存の監査コメントで根拠を付けて担当へ返す。監査のために `gwt-execute` は起動しない。自動の独立レビュー手順は変更しない。
 
 ## 用語
 
 - **managed asset**：gwt が生成・再生成するスキル、コマンド、hook 設定、guidance ファイルの総称。
-- **self-heal**：起動時・hook 発火時に既存 managed provider surface だけを現行形式へ再整合する処理。
+- **self-heal**：対象を実際に使う準備、hook 発火、明示修復で既存の管理対象を現行形式へ整合する処理。GUI 起動だけでは予約も実行もしない。
 - **stable fallback**：managed hook command が指す binary の解決規則（FR-HBIN-001）。worktree-local build を指さない。
+- **維持する振る舞い**：その変更で変えないと約束する、外から観測できる振る舞い。出力、エラー、副作用（通知や試行の回数など）を含む。
+- **再演**：過去の変更を、変更前の版から同じ依頼でやり直し、手順や条件の有無による結果の差を比べる評価。
 
 ## 振る舞い
 
-- US-1: 起動時とエージェント起動時に埋め込みスキルを Worktree へ整合させる（P1、実装済み）。
+- US-1: エージェントの起動・再開時に埋め込みスキルを Worktree へ整合させる（P1、実装済み）。
 - US-2: ユーザー hook を保持しつつ管理対象 Claude/Codex hook 設定を生成する（P1、実装済み）。
 - US-3: 方法論ベースのスキル統合（P1、実装済み）。22 スキルを 9 方法論ベーススキルへ統合する。
 - US-4: 設計フェーズへの DDD 統合（P1、実装済み）。
@@ -68,6 +80,7 @@ gwt バイナリへ埋め込まれたスキル bundle の Worktree への配布�
 - US-6: Skill-aware autonomous Stop-block（P1、実装済み）。
 - US-7: Coordination Guidance Generator（2026-05-13 Update）。Board / Workspace operational body の正本は coordination_guidance.rs の SKILL_BODY_EN で、生成 SKILL.md として両 provider へ配布される。
 - US-8: Keep managed-hook governance independent from worktree lifetime（2026-08-04 Update、Issue #3398、P0）。managed hook は worktree-local build ではなく stable fallback を指す。
+- US-9: 振る舞いを変えない変更を、既存の実行手順の分岐で進める（2026-12-21 Update、Issue #8815）。席は着手時に「変えないと約束する振る舞いは何か」に答える。約束した部分は、変更前に通ったテストを同じ期待値のまま変更後も通す。意図して変える部分は、従来どおり RED から始める。混合作業では振る舞いごとに分ける。差分が確定したら、変更した既存経路と回答を 1 回突き合わせる。
 
 ### ID の無い追加要件（転記時付番）
 
@@ -109,11 +122,11 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 以下は原典の出現順の転記である（本体、2026-04-20〜2026-11-03 の各 Update / Addendum の順）。
 
 - **FR-001**: `.claude/skills/` と `.claude/commands/` 配下のすべてのスキル/コマンドファイルが、ビルド時に `include_dir` クレートを使用して gwt バイナリへ埋め込まれる。Codex 向けには `.codex/skills/` へ Claude と同一のスキル bundle を配布する。Claude/Codex hook script bundle は保持しない。
-- **FR-002**: `build.rs` がコンパイル時に `serde_yaml` を使用してすべての `SKILL.md` の YAML フロントマターを検証する。不正な YAML があればファイルパスとエラー詳細を伴ってビルドが失敗する。
+- **FR-002**: `build.rs` がコンパイル時に `serde_yaml` を使用してすべての `SKILL.md` の YAML フロントマターを検証する。不正な YAML があればファイルパスとエラー詳細を伴ってビルドが失敗する。（v7 補足：構文に加え、読み込みに必要な `name` と `description` も検証する。FR-230）
 - **FR-003**: TUI 設定画面における `BuiltinSkill` enum、`SKILL_CATALOG` 定数、`register_builtins()` 関数、および `skill_fields()` は削除される。スキルの解釈は gwt ではなく Claude Code / Codex の責務である。
-- **FR-004**: gwt はエージェント起動時と startup self-heal 判定時に managed local state を再整合する。
-- **FR-004a**: refresh / startup self-heal は、旧 `.claude/hooks/scripts/gwt-*.mjs` または `.codex/hooks/scripts/gwt-*.mjs` が残っている場合、それらを stale managed asset として削除し、再配布してはならない。
-- **FR-004b**: startup self-heal は、対象が Git repo/worktree である限り、pristine project を含めて `info/exclude` と hook 設定の補完判定を行う。
+- **FR-004**: gwt は新規 Agent、手動再開、自動復元、PM の起動準備で、解決した対象の Git 転送と、要求された provider および既存の管理対象をプロセス開始前に整合する。PM の Git は実 checkout、provider は PM runtime を使う。共有 JSON は [登録の所有権](hook-registration-ownership.md) に従い、初回も利用者の登録順、信頼、明示無効を保持する。
+- **FR-004a**: refresh / 起動準備 は、旧 `.claude/hooks/scripts/gwt-*.mjs` または `.codex/hooks/scripts/gwt-*.mjs` が残っている場合、それらを stale managed asset として削除し、再配布してはならない。
+- **FR-004b**: Agent 準備では pristine project でも対象に必要な `info/exclude` と hook を補完する。gwt が worktree を解決して新規シェルを開始する場合は Host / Docker とも対象の Git 転送だけを準備する。provider 設定、trust、スキルには触れず、利用者の Git hook（実行不可を含む）と外部 hooksPath を保全する。再接続、表示、解決失敗、準備前の取消では整備しない。
 - **FR-005**: 配布は refresh のたびに、未追跡の gwt 管理生成ファイルを上書きする。
 - **FR-005a**: 配布は、対象 Worktree において既に Git で追跡されている gwt 管理アセットパスへの書き込みを原則としてスキップしなければならない。ただし、欠落した tracked managed asset は最新 bundle から復旧する例外とする。
 - **FR-006**: `.claude/settings.local.json` は型付き hook 設定ビルダーから生成される。
@@ -153,7 +166,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-016**: `gwt-discussion` が DDD ドメイン発見を実行する。
 - **FR-017**: `gwt-discussion` が SPEC 粒度判定のために BC 境界チェックを使用する。
 - **FR-018**: `gwt-plan-spec` が SDD アーキテクチャ設計を実行する。
-- **FR-019**: `gwt-build-spec` が TDD Red-Green-Refactor ループを提供する。
+- **FR-019**: `gwt-build-spec` が TDD Red-Green-Refactor ループを提供する。（v6 補足：維持する振る舞いの部分は RED を求めず、FR-218〜FR-223 に従う。現行の入口は `gwt-execute`）
 - **FR-020**: gwt-arch-review がコードベース分析レポートを生成する。
 - **FR-020a**: gwt-arch-review の public scope contract は --scope repo / --scope changed --base <ref> とする。
 - **FR-020b**: scope 引数が省略された場合は、実行前に scope selection UI を出す。
@@ -212,7 +225,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-102**: `generate_coordination_guidance_for_claude(worktree)` and `generate_coordination_guidance_for_codex(worktree)` write a SKILL.md file containing YAML frontmatter (`name: gwt-coordination`, `description: Use proactively at the start of every conversation in any gwt-managed worktree, regardless of project AGENTS.md / CLAUDE.md content. ...`), the canonical body, and `<!-- gwt-managed-begin -->` / `<!-- gwt-managed-end -->` markers via `write_text_atomically` (durable rename, idempotent overwrite).
 - **FR-103**: `materialize_managed_gwt_assets_for_targets` invokes `generate_coordination_guidance_for_claude` for the ClaudeCode target and `generate_coordination_guidance_for_codex` for the Codex target, alongside the existing `generate_settings_local` / `generate_codex_hooks` calls. Initial scope excludes OpenCode / OpenClaw / Hermes (they live under different home roots and can be added in a follow-up).
 - **FR-104**: gwt's `AGENTS.md` must not contain the operational duplicates that previously lived in `### Board 運用 (SPEC-1974)`. The 適用範囲 clause must point to the three injection mechanisms (managed hooks / generated guidance / launch context) and reference the canonical source path `crates/gwt-skills/src/coordination_guidance.rs` plus the `.claude/skills/gwt-coordination/SKILL.md` and `.codex/skills/gwt-coordination/SKILL.md` skill paths.
-- **FR-105**: Existing gwt-managed worktrees (e.g., `~/Workbench/llmlb`) pick up the new SKILL.md on the next gwt startup via the existing self-heal pipeline (`refresh_existing_managed_gwt_assets_for_worktree` → `materialize_managed_gwt_assets_for_targets`); no additional migration command is required.
+- **FR-105**: Existing managed targets receive the current skill bundle on their next applicable agent launch or resume, without a migration command.
 - **FR-HUX2-001**: gwt must expose a managed hook status model per agent/worktree including installed/active events, last observed event/time, runtime sidecar path health, pending discussion/goal state, effective hook binary path/version/skew, provider discovery/trust state, managed asset freshness, and self-heal actions attempted/results.
 - **FR-HUX2-002**: The Agent/Work surface must show a compact hook health strip for active agents with one of `ready`, `needs attention`, `self-healed`, `degraded`, `inactive`, or `waiting for first hook event`.
 - **FR-HUX2-003**: Hook Center/Settings must provide an audit/repair view for managed hooks: materialized Claude/Codex assets, Codex trust entries, linked-worktree discovery path, `GWT_BIN_PATH` / `GWT_HOOK_BIN` / generated command effective binaries, and opt-in timing profile path.
@@ -227,9 +240,9 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-HBIN-001**: Managed-hook generation must use a dedicated stable-fallback resolver that is separate from the launch resolver. Automatic resolution order is installed application, stable PATH, then literal `gwtd`; worktree-local build candidates and bunx temporary candidates are rejected.
 - **FR-HBIN-002**: Host launch must retain the existing development contract: a checkout build may populate `GWT_BIN_PATH`, and a caller-provided value continues to win through `or_insert`.
 - **FR-HBIN-003**: Claude, Codex, OpenCode, OpenClaw, and Hermes command templates must use runtime `GWT_BIN_PATH` with the generated stable fallback and preserve their existing provider-specific fail-open behavior.
-- **FR-HBIN-004**: One canonical cross-platform predicate must identify worktree-local `target/debug` and `target/release` binaries and be reused by generation, health audit, bootstrap repair, and doctor repair.
+- **FR-HBIN-004**: One canonical cross-platform predicate must identify worktree-local `target/debug` and `target/release` binaries and be reused by generation, health audit, launch preparation, and doctor repair.
 - **FR-HBIN-005**: Managed-hook health must parse POSIX, PowerShell, JavaScript, and Hermes runtime selectors, deduplicate repeated event findings, and report stale or missing fallback binaries on the corresponding linked-worktree Work row.
-- **FR-HBIN-006**: GUI bootstrap must inspect the repository worktree inventory before auto-resume/spawn and repair all existing provider targets for each contaminated worktree without blocking startup on failure.
+- **FR-HBIN-006**: GUI bootstrap must not schedule, audit or repair hooks in the startup directory or from the inventory, even in deferred or periodic tasks. Keep the inventory for indexing, restoration and generation cleanup. Prepare only resolved launch targets. A required preparation failure identifies its target and cause and prevents that process from starting. GUI startup and independent launches continue.
 - **FR-HBIN-007**: `hook.doctor --repair` must use the same scoped `GWT_HOOK_BIN` override and stable resolver as normal materialization.
 - **FR-BC-001** — Generation/runtime separation: Browser-check MUST set a stable public `GWT_HOOK_BIN` for persisted managed-hook generation. Exercising edited hook behavior MUST use runtime-only `GWT_BIN_PATH`; the generated fallback MUST never be the checkout sibling.
 - **FR-BC-002** — Old-checkout compatibility: The generated browser-check guidance MUST pass the stable generation pin in a form already understood by pre-Phase-24 checkout binaries, so running an old debug GUI cannot restore a worktree-local fallback.
@@ -239,13 +252,13 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-HBIN-009**: Managed-hook health tests that validate a specific fallback or status classification must explicitly control GWT_HOOK_BIN and PATH; ambient launch authority must not change deterministic expectations.
 - **FR-HBIN-010**: Concurrent regeneration failure must not be hidden by retrying ENOENT. The writer must remove the shared staging-name collision at its source and leave no staging files after successful completion.
 - **FR-HBIN-011** (#3567): The stable-fallback resolver of FR-HBIN-001 decides per destination file, not per process. A destination that git tracks receives the canonical portable fallback `gwtd` so materialization converges on the committed bytes; an absolute path of any kind — a worktree-local build output, an installed application path, a Windows per-user install path — must never be written into a tracked file. Untracked, machine-local destinations keep the absolute pin of FR-HBIN-001.
-- **FR-HBIN-012** (#3567): The all-worktree repair of FR-HBIN-006 stays, but a process-global `GWT_HOOK_BIN` is generation authority only for the checkout that owns it. When the resolved binary is a build output of one checkout (`<root>/target/[<triple>/]{debug,release}/gwt[d]`), it may be written only into destinations under that same `<root>`; every other destination falls back to the canonical `gwtd`.
+- **FR-HBIN-012** (#3567): During the targeted preparation of FR-HBIN-006 a process-global `GWT_HOOK_BIN` is generation authority only for the checkout that owns it. When the resolved binary is a build output of one checkout (`<root>/target/[<triple>/]{debug,release}/gwt[d]`), it may be written only into destinations under that same `<root>`; every other destination falls back to the canonical `gwtd`.
 - **FR-PANE-001**: `pane.list` は capability-authenticated agent WebSocket 上の project-scoped observation request を使用し、terminal snapshot の mutex 取得・scrollback 整形・base64 化を実行せずに一覧を返さなければならない。
 - **FR-PANE-002**: agent pane scope は一覧観察でも server-side principal から project を決定し、他 project の window を返してはならない。client payload の path や Session claim を authority に使用しない。
 - **FR-PANE-003**: `pane.list` の失敗診断は connect / send / backend response wait のどの段階で失敗したかを識別できなければならない。timeout 値の単純延長を根本修正として扱わない。
 - **FR-WHOOK-001**: Managed-hook regression fixtures must serialize command values as JSON data. Windows drive separators, non-ASCII profile names, spaces, and 8.3 TEMP spellings must not make the fixture invalid JSON.
-- **FR-WHOOK-002**: Startup self-heal and repair tests must validate the existing managed-hook health semantics rather than a POSIX-only command substring. POSIX `command -v` and PowerShell `try`/`catch` remain equivalent host-native fail-open guards.
-- **FR-WHOOK-003**: Pull-request CI must execute the strict `gwt` / `gwt-core` Clippy surface on native Windows and must execute the deterministic startup self-heal regression on native Windows.
+- **FR-WHOOK-002**: Launch preparation and repair tests must validate the existing managed-hook health semantics rather than a POSIX-only command substring. POSIX `command -v` and PowerShell `try`/`catch` remain equivalent host-native fail-open guards.
+- **FR-WHOOK-003**: Pull-request CI must execute the strict `gwt` / `gwt-core` Clippy surface on native Windows and must execute the deterministic launch preparation regression on native Windows.
 - **FR-WHOOK-004**: A broad Windows `gwt` test suite is outside Issue #3534 while the independent baseline failures tracked by Issue #3453 remain open; this Issue adds only deterministic owner-scoped gates.
 - **FR-PANE-004**: Host `pane.*` endpoint authority MUST resolve the caller scope through the same effective GWT home resolver used by `daemon.*`; the endpoint URL alone MUST NOT authorize a Host connection.
 - **FR-PANE-005**: Before any Host loopback WebSocket connection, `pane.*` MUST require launch runtime evidence and verify that its recovered sessions directory equals the sessions directory under the effective GWT home. Missing, malformed, or foreign-HOME evidence MUST fail closed.
@@ -258,7 +271,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-DISCUSS-4956-2**: An implicit label matching multiple Active proposals is ambiguous; reject without changing the document and list label, title, line and Origin Session for each candidate.
 - **FR-DISCUSS-4956-3**: Historical records require explicit title and origin_session selectors with exact matching. A title with omitted origin_session matches only unattributed legacy records. An explicit selector still refuses multiple matches; it never authorizes a first-match write.
 - **FR-DISCUSS-4956-4**: Select, authorize, check the selected proposal's resolve Evidence Gate, and persist under the same work-notes lock. Successful responses name the changed title and Origin Session.
-- **FR-HBIN-5270-1**: Browser-check must obtain its automatic fallback from the same managed-assets resolver used by GUI launch, startup self-heal, hook front-door regeneration, and doctor repair. Doctor exposes that selected fallback additively; read-only selection must not register trust or rewrite hooks. Explicit valid generation pins, tracked-file sanitization, foreign-build protection, and runtime GWT_BIN_PATH precedence remain unchanged.
+- **FR-HBIN-5270-1**: Browser-check must obtain its automatic fallback from the same managed-assets resolver used by GUI launch and resume, hook front-door regeneration, and doctor repair. Doctor exposes that selected fallback additively; read-only selection must not register trust or rewrite hooks. Explicit valid generation pins, tracked-file sanitization, foreign-build protection, and runtime GWT_BIN_PATH precedence remain unchanged.
 - **FR-HBIN-5270-2**: The selected fallback is propagated unchanged to browser-check repair, trust registration, health audit, and isolated GUI generation. An unavailable or malformed resolver response fails closed. Do not duplicate installed/PATH priority in browser-check or its shared-root verification fixtures.
 - **FR-HBIN-5270-3**: Preserve managed-only trust and the existing per-file command/hash/recovery diagnostics. Regeneration logs must identify the writer process, destination, and effective fallback so future conflicting writes can be traced.
 - **FR-4267-1**: Pass the existing ManagedAssetTarget through both generated-guidance render/write paths, including explicitly opted-in PM policy regeneration. Share the rendering/selection mechanism and retain one common body per asset.
@@ -276,9 +289,40 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 
 - **FR-216**: フックの画面（Hook Center）は、managed hook の監査と再生成（FR-HUX2-003 の監査・修復ビュー）だけでなく、利用者のスクリプトを登録する場所を持つ。登録では、タイミングの選択とスクリプトの指定ができる（#7007 項目210）。
 
+### 振る舞いを変えない変更の分岐（2026-12-21、Issue #8815）
+
+背景：`gwt-execute` は 3 つのモードすべてで、失敗するテストを先に書くことを求める。振る舞いを変えない変更には正しく失敗するテストがないため、この手順に従えない。FR-218〜FR-226 は席の手順（第1段）、FR-227〜FR-229 は PM の完了認定への昇格（第2段）を定める。
+
+- **FR-218**: `gwt-execute` は、design-gated・direct・standalone の 3 モードに共通の手順として、維持する振る舞いの部分に使う分岐を 1 つ持つ。新しいスキルは作らない。担当 Issue がない standalone でも同じ分岐を使い、記録のためだけに Issue や台帳を作らない（記録先は FR-222）。
+- **FR-219**: 分岐の入口は、着手時に席が答える 1 問「この変更で、変えないと約束する振る舞いは何か」とする。コミットの種別、件名、変更行数では判定しない。約束がない作業には分岐を使わない。混合作業では、約束した部分だけに使う。PM による事前の種別判定は求めない。
+- **FR-220**: 維持する振る舞いの部分は、次の順で進める。(1) その振る舞いを観測する既存テストを、変更前の版で通す。(2) 観測が欠けている振る舞いにだけテストを足し、変更前の版で通す。(3) 小分けに変更し、同じテストを同じ期待値のまま通す。既存テストで足りる場合はテストを足さない。観測方法（操作の仕方や対象の指定）の変更は、期待する結果の変更と分けて記録する。テスト行の差分はレビュー箇所の目印に限り、期待値変更や合否の自動判定には使わない。
+- **FR-221**: 意図して変える振る舞いの部分は、従来の RED → GREEN で進める。変更前から失敗しているテストを、維持した証拠にしない。変更前の版での成功を RED と記録しない。
+- **FR-222**: 維持する振る舞いは、既存の仕様の基準があればその ID を参照し、なければ担当 Issue の受け入れ条件に 1 行で書く。担当 Issue がない standalone の場合は、着手時に記録する既存のタスク受け入れ条件に 1 行追記する。変更前後の版、テストと結果、意図した差、未確認の点は、既存の PR と検証の記録に残す。
+- **FR-223**: 席は、差分が確定して最終検証を始める前に 1 回、変更した既存経路の出力・エラー・副作用を FR-219 の回答と突き合わせる。「約束なし」と答えた場合も行う。その後に本番コードが変わったときは、変わった部分だけをやり直す。新しく足しただけの経路は対象にしない。漏れがあれば着手時の回答を更新し、変更前の版で観測する。意図した差なら受け入れ条件に明記する。変更前の版を観測できない場合は「未確認」と記録し、維持できたとは書かない。
+- **FR-224**: 席は、元に戻せる範囲の最小の変更案を記録して続行する。公開契約の変更など、元に戻しにくい判断だけ承認を求める。
+- **FR-225**: 「同じ形の繰り返しが 3 回以上になるまで抽象化しない」と「残骸は参照がないと確かめてから消し、再びテストする」は推奨とし、完了条件にしない。
+- **FR-226**: 分岐は Claude と Codex の両方へ同じ内容で配る。gwt リポジトリの AGENTS.md は `refactor` にも RED を求めているため、分岐の配布と同じ変更で整合させる。他プロジェクトの指示ファイルは書き換えない。
+- **FR-227**: PM の完了認定に加える条件の候補は「適用対象の各基準で、変更前と着地内容に対応する版の観測が同じ期待を満たし、未説明の差異が残っていないこと」とする。目的は着地後の誤完了の防止であり、着地の阻止ではない。独立レビューは、テストがその振る舞いを実際に観測しているかを判定し、PM はその結果と証拠の対応を確認する。証拠が足りなければ再検証、違反なら修正を手配する。既存の証拠で補える記入漏れだけを理由に認定を保留しない。FR-229 で昇格が決まるまでは、この候補を認定に使わず、issue-completion-settlement も変更しない。
+- **FR-228**: 昇格の前に、席の手順（FR-218〜FR-223）と PM の認定（FR-227）の効き目を、再演で別々に評価する。席の手順は、分岐の有無で、既知の不具合を防げたか、着地前に見つけたかを比べる。PM の認定は、分岐を使った同じ成果物と証拠に対し、従来の条件なら閉じたものを正しく未認定にできたかを比べる。第1段だけで誤完了を防げており、PM の条件で新たに防げた例がなければ、第1段だけで十分と判断する。どちらも、正しい変更で増えた不要な保留・停止と追加時間を並べて示す。判定者には、後で不具合が見つかった変更かどうかを知らせない。件数と合格の目安は、使える事例の数と判定のばらつきを確かめてから、再演の計画で決める。着地件数などの前後比較は、運用の負担の観測に限って使う。
+- **FR-229**: 第2段への昇格は、FR-228 の結果を添えてオーナーが決める。第1段だけで十分な場合は昇格しない。昇格前に対象事例が不足する場合は、推奨のまま判定を延期する。昇格時に見直し日を決める。昇格後の見直しで対象案件が足りなければ判定を保留し、条件を維持して見直し日を延ばす。対象が十分あって防いだ例がなければ推奨へ戻す。誤った保留が防いだ例に見合わなければ、推奨へ戻すか条件を狭める。昇格・変更・取り下げを、進行中の作業へさかのぼって適用しない。
+
+### SKILL.md の読み込みに必要な項目のビルド時検証（2026-12-21、Issue #8829）
+
+- **FR-230**: `crates/gwt-core/build.rs` は FR-002 の構文検証に加え、SKILL.md の frontmatter が `name` と `description` を空でない文字列で持つことを検証する。gwt は同じスキルを Claude Code と Codex の両方へ配り、Codex はこの 2 項目を必須とする（Claude Code ではどちらも任意）ため、gwt 共通スキルのビルド規則とする。欠けていれば、ファイルパスと欠けた項目を伴ってビルドを失敗させる。frontmatter のない SKILL.md も失敗とする。検証対象は、git が使える場合は `git ls-files -z -- '.claude/skills/*/SKILL.md'` の一覧とする。pathspec の `*` は `/` にも一致するため、`.claude/skills/example/inner/SKILL.md` のような入れ子も含む。パスは引用・エスケープされない形で受け取る。追跡済みで作業ツリーから消えたファイルは配布されないため対象外とし、それ以外の読み取りエラーはファイルパスを伴ってビルドを失敗させる。git が使えない場合は、`.claude/skills` 直下の各ディレクトリ（直下のシンボリックリンクはそのリンク先）にある `SKILL.md` とし、入れ子は対象にしない。どちらの場合も、検査対象の一覧を作る段階で起きたエラー（`.claude/skills` や各ディレクトリの列挙、項目の取得、`SKILL.md` の存在確認）は、実際の不在（存在しない、またはディレクトリでない）を除き、対象のパスと原因を伴ってビルドを失敗させる。git が使えない場合に追跡外のスキルも同じ基準で検証するのは意図した挙動である。追跡の有無を区別できないためである。検証の規則は `crates/gwt-skills/src/validate.rs` を共有し、複製しない。
+
+### 着手前の下調べ（2026-12-21、Issue #8840）
+
+- **FR-231**: `gwt-execute` の 3 モードに共通する `references/modes.md` の「Behavior-preserving branch」節の手順 1 と手順 5 に適用する。手順 1 では、引き継ぎや初めて扱う領域などで FR-219 の回答に根拠が必要なとき、既存の調査結果や `gwt-search` によるプロジェクトのセマンティック検索を出発点として活用することを推奨する。この手順では検索の実行や実行有無の記録を義務付けず、検索・追跡の実施を完了条件にしない。「約束なし」の場合も同じとする。目的・入口・生成元・確認方法など、足りない情報の候補を関連するコード、文書、Issue 等から絞る。対象版と要所を確認して根拠が揃えば、再検索や追加の経路追跡は不要とする。検索順位だけで呼び出し順や編集の可否を判断しない。検索対象外、索引の未準備・古さ、検索失敗や上位候補にないことを不在の根拠にせず、必要な正本は直接読む。
+
+  判断に必要な経路にまだ不明点があれば、受け入れの成否を分ける操作を 1 つ選び、入口から判断箇所を経て観測できる出力・副作用までのうち、裏付けのない区間だけを読み取りでたどることを推奨する。変更行数で区切らず、候補が同等なら誤ったときに元に戻しにくい操作を優先する。手順 5 では手順 1 の記録を再利用し、追跡の有無にかかわらず FR-223 の対象である変更した既存経路すべての出力・エラー・副作用を照合する。
+
+- **FR-232**: 下調べでは、経路上の生成物の正本と手編集の制約を確認し、関連する README・仕様と実装を照らし合わせる。外部プロセス・ファイルシステム・ネットワークとの境界では、権限内で安全かつ低コストに読める実出力があれば確認し、書き込みや外部送信を伴う追試は後の検証に回す。検索候補の一覧を転記せず、対象版、主要なパスと関数、必要な起動・テスト方法、編集上の制約、差異を既存の着手回答・引き継ぎ（standalone では既存のタスク記録）に数行で残す。予想と実測、コードの未読と変更前の未観測を区別し、裏付けのない部分は着手回答と見直しで「未確認」と明記する。読んだだけで振る舞いを維持できたとはしない。別の台帳やメモファイルは作らない。
+
+  下調べ中は編集せず、実装に合わせて仕様を自動で書き換えない。正本と意図が明確な担当範囲内の差異は通常の変更と検証で扱う。正本間の不一致が受け入れに影響する場合は、その判断だけを保留し担当 Issue で解決する。範囲外の独立した問題は既存 Issue を探し、追跡が必要で未登録の場合だけ権限に従って起票する。
+
 ## 受け入れ基準
 
-- **AC-001**: エージェント起動後、または startup self-heal 後、すべての埋め込みスキルファイルが対象 Worktree に存在する。（原典 SC-001）
+- **AC-001**: エージェントの起動・再開後、選択された配布先に必要な埋め込みスキルファイルが対象 Worktree に存在する。（原典 SC-001）
 - **AC-002**: build.rs が不正な YAML フロントマターの SKILL.md を拒否する。（原典 SC-002）
 - **AC-003**: Git が解決した exclude path が gwt 管理マーカーを含む。（原典 SC-003）
 - **AC-004**: managed block marker が不正な場合、gwt はエラーを返し既存ファイルを変更しない。（原典 SC-003a）
@@ -350,14 +394,14 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **AC-070**: Missing-binary tests prove no provider returns a blocking result.（原典 SC-HBIN-003）
 - **AC-071**: Full materialization tests prove every provider contains runtime indirection and no foreign worktree build fallback.（原典 SC-HBIN-004）
 - **AC-072**: Hook-health and projection tests show no selector false positive and isolate degraded state to the damaged Work row.（原典 SC-HBIN-005）
-- **AC-073**: Bootstrap tests prove all existing provider targets self-heal before resume/spawn and repair failures remain visible without blocking startup.（原典 SC-HBIN-006）
+- **AC-073**: Before and after queued bootstrap work drains, unused worktrees including the GUI startup directory have zero hook audits, Git plans, generation calls or marker changes. Health views remain read-only within the existing detection scope, including Git-only Inactive cases. Ordinary preparation does not stamp SelfHealed.（原典 SC-HBIN-006）
 - **AC-074**: Doctor/materialization parity tests prove identical fallback selection and user-content preservation.（原典 SC-HBIN-007）
 - **AC-075**: Given 同一 project の live pane が terminal snapshot mutex を保持している、When `pane.list` を実行する、Then mutex 解放を待たずに project-scoped window 一覧が client deadline 内へ返る。（原典 SC-PANE-001）
 - **AC-076**: Given 複数 project の window が同一 backend に存在する、When capability-authenticated agent が `pane.list` を実行する、Then agent の project に属する window だけが返る。（原典 SC-PANE-002）
 - **AC-077**: Given backend が一覧 response を返さない、When client deadline を超える、Then error は WebSocket handshake 後の `pane list` response wait で timeout したことを示す。（原典 SC-PANE-003）
 - **AC-078**: Given a legacy managed-hook fixture whose fallback is under a Windows 8.3 TEMP path, when the fixture is read, then it is valid JSON and health reports a missing runtime guard before repair.（原典 SC-WHOOK-001）
-- **AC-079**: Given startup self-heal regenerates the fixture on POSIX or Windows, when health is read again, then the runtime-guard issue is gone, only the intentionally missing binary may remain, and a second self-heal pass is byte-identical.（原典 SC-WHOOK-002）
-- **AC-080**: Given a pull request touches either contract, when CI runs on Windows, then strict Clippy detects Windows-only lint and the focused startup self-heal test passes without depending on ambient TEMP spelling.（原典 SC-WHOOK-003）
+- **AC-079**: Given launch preparation regenerates the fixture on POSIX or Windows, when health is read again, then the runtime-guard issue is gone, only the intentionally missing binary may remain, and a second preparation is byte-identical.（原典 SC-WHOOK-002）
+- **AC-080**: Given a pull request touches either contract, when CI runs on Windows, then strict Clippy detects Windows-only lint and the focused launch preparation test passes without depending on ambient TEMP spelling.（原典 SC-WHOOK-003）
 - **AC-081**: Given Windows full-suite failures outside managed-hook self-heal, when Issue #3534 is delivered, then those failures remain owned by Issue #3453 and do not weaken or disable the new focused gates.（原典 SC-WHOOK-004）
 - **AC-082**: Given a managed Host Session whose runtime evidence belongs to the effective GWT home, when any `pane.*` command resolves its endpoint, then the existing authenticated endpoint is used and the server returns only the principal-scoped panes.（原典 SC-PANE-004 (matching Host HOME)）
 - **AC-083**: Given an explicit isolated `HOME` and inherited production endpoint, token, and launch runtime evidence, when `pane.list` or `pane.read` runs, then it returns a deterministic scope-mismatch error before opening a WebSocket.（原典 SC-PANE-005 (isolated HOME rejects inherited production endpoint)）
@@ -365,14 +409,14 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **AC-085**: Given an explicit `HOME` override on macOS, when pane scope is resolved, then the expected sessions directory is derived from that override rather than the account home returned by `dirs::home_dir`.（原典 SC-PANE-007 (macOS HOME override)）
 - **AC-086**: Given a managed container Session using a reserved Docker/Podman bridge endpoint, when `pane.*` runs, then the existing server-side capability principal remains authoritative and the Host runtime path is not rejected merely because the container HOME differs.（原典 SC-PANE-008 (container compatibility)）
 - **AC-087**: An event-synchronized regression reproduces the existing writer interference before the repair and passes afterwards; an ambient pin installed by another thread survives materialization guard teardown.（原典 AC-3839-H1）
-- **AC-088**: Existing managed-assets and hook-health contracts inspect actual generated provider artifacts and confirm unchanged fallback and trust behavior. The self-heal regression passes in the ordinary threaded full-bin run.（原典 AC-3839-H2）
+- **AC-088**: Existing managed-assets and hook-health contracts inspect actual generated provider artifacts and confirm unchanged fallback and trust behavior. The launch preparation regression passes in the ordinary threaded full-bin run.（原典 AC-3839-H2）
 - **AC-089**: Preserve resolver ten-run normal and instrumented evidence and complete the Issue's accepted Cargo/nextest/coverage/lint verification without a target-induced failure.（原典 AC-3839-H3）
 - **AC-090**: Linked worktree and main-root generated identities and registered hashes survive subsequent ordinary materialization without repair or re-registration.（原典 AC-5270-4）
 - **AC-091**: Enumerate shared-root writers and prove browser-check selects the same default through the canonical resolver, including fail-closed resolver failure.（原典 AC-5270-5）
 - **AC-092**: Existing user-hook non-registration and both-discovery audit regressions continue to pass; diagnostics retain command/hash/recovery and writer/fallback provenance.（原典 AC-5270-6）
 - **AC-093**: Shared-root managed Codex hooks use portable `gwtd` regardless of writer GWT_HOOK_BIN and HOME. Worktree-local overrides retain their existing contract.（原典 AC-R1-5270）
 - **AC-094**: Shared managed-asset writes use one repository-common lock independent of HOME, while worktree-local materialization remains independent.（原典 AC-R2-5270）
-- **AC-095**: An update/startup refresh, GUI restart refresh, and new-window materialization sequence preserves registered command hashes without trusting user hooks.（原典 AC-R3-5270）
+- **AC-095**: An update, GUI restart without hook writes, and new-window materialization sequence preserves registered command hashes without trusting user hooks.（原典 AC-R3-5270）
 - **AC-096**: 合法exact例で技能inactive、Work/events/ECR/検証・上限の変更0。（原典 SC-LC-01）
 - **AC-097**: foreign/race/ambiguous/unreadableで技能・後継・Host write0。（原典 SC-LC-02）
 - **AC-098**: 既Active/Discarded/Completed/inactive/Stop回帰を維持。（原典 SC-LC-03）
@@ -400,12 +444,12 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 
 原典（Issue #1935 の spec コメント 6623555470 / 6623555809）で番号だけ、または ID なしで書かれている受け入れシナリオ・成功基準・受け入れの箇条を、原典の文面のまま 1 行ずつ収録する。行末に原典の節と番号を示す。チェック欄は原典に無い。
 
-US-1: 起動時とエージェント起動時に埋め込みスキルを Worktree へ整合させる の受け入れシナリオ：
+US-1: エージェントの起動・再開時に埋め込みスキルを Worktree へ整合させる の受け入れシナリオ：
 
 - **AC-109**: Given gwt からエージェントが起動された、When 起動が完了する、Then `.claude/skills/`、`.claude/commands/`、`.codex/skills/` がバンドルされたスキルファイルとともに対象 Worktree に書き出される。（原典 US-1 受け入れシナリオ 1）
 - **AC-110**: Given 対象 Worktree に既に古い未追跡の gwt 管理スキルファイルがある、When エージェントが起動される、Then それらの生成済みファイルは最新のバンドル版で上書きされる。（原典 US-1 受け入れシナリオ 2）
 - **AC-111**: Given 対象 Worktree が `.claude/*` または `.codex/*` の gwt アセットパスを Git で追跡している、When refresh が走る、Then 配布は既存の追跡対象ファイルを保持しつつ、削除済みの tracked managed asset は最新の bundle で復旧し、未追跡の生成対象を書き出す。（原典 US-1 受け入れシナリオ 3）
-- **AC-112**: Given 対象 repo/worktree が Git repo である、When gwt が起動される、Then pristine project を含めて次のエージェント起動を待たずに startup self-heal 判定が走る。埋め込みスキル bundle の materialize 自体は既存の gwt 管理アセット、または Git が追跡している gwt 管理アセットがある場合に限るが、`info/exclude` と hook 設定の補完判定は managed state の有無に関わらず行われる。（原典 US-1 受け入れシナリオ 4）
+- **AC-112**: Given 複数の登録済み worktree がある、When A だけを使う、Then 起動準備は A とその共有先だけを整備し、B 固有の設定は B を使うまで変更しない。新規シェルでは Git 転送の実行可否で判定する。hook 発火、明示修復、clone・移行時の main 保護、利用者単位の推奨設定は維持する。〔#8653、原典 US-1 受け入れシナリオ 4〕
 - **AC-113**: Given refresh が完了する、When pristine な Git Worktree、未追跡の Worktree、またはレガシーな gwt 管理ランタイム hook / 分割された Bash blocker をまだ持っている追跡対象 Worktree に対して確認する、Then `.claude/settings.local.json` と `.codex/hooks.json` が gwt 管理ランタイム hook で生成または移行される。既存のユーザー定義 hook は保持され、置換されるのは gwt 管理エントリのみとなる。（原典 US-1 受け入れシナリオ 5）
 - **AC-114**: Given refresh が完了する、When Git が `git rev-parse --git-path info/exclude` で解決した exclude path を確認する、Then gwt 管理アセットパス（`.claude/skills/gwt-*`、`.claude/commands/gwt-*`、`.codex/skills/gwt-*`、`.claude/settings.local.json`）が除外される。`.codex/hooks.json` は repo 利用者が version 管理可否を決める所有ファイルとして扱うため、自動では除外しない。linked worktree では worktree の `.git` ファイルをディレクトリ扱いせず、shared Git dir 側の exclude が更新される。旧 `hooks/scripts/gwt-*` 残骸が存在する場合は除外対象ではなく削除対象として扱われる。（原典 US-1 受け入れシナリオ 6）
 - **AC-115**: Given `# gwt-managed-begin` / `# gwt-managed-end` marker が壊れている、When refresh が走る、Then gwt は `.git/info/exclude` を best-effort で書き換えず、エラーを返して既存ファイルを変更しない。（原典 US-1 受け入れシナリオ 7）
@@ -493,7 +537,7 @@ US-8: Keep managed-hook governance independent from worktree lifetime（2026-08-
 - **AC-173**: Given the selected runtime binary does not exist, when a hook executes, then it fails open and does not return the provider's blocking exit/decision contract; the degraded state remains observable through managed-hook health.（原典 US-8 Acceptance Scenarios 3）
 - **AC-174**: Given all supported provider artifacts are materialized, when their generated content is inspected, then no automatically selected fallback contains another worktree's build path.（原典 US-8 Acceptance Scenarios 4）
 - **AC-175**: Given a generated runtime selector and a stable expected fallback, when GUI hook health audits it, then the selector is parsed without a false-positive skew; a stale, missing, or worktree-local fallback is shown on the affected Work row.（原典 US-8 Acceptance Scenarios 5）
-- **AC-176**: Given existing provider artifacts in any known linked worktree contain a worktree-local fallback, when GUI bootstrap runs before agent auto-resume/spawn, then all existing provider targets in that worktree are regenerated once through the stable resolver; failure is warning-only and remains visible as degraded health.（原典 US-8 Acceptance Scenarios 6）
+- **AC-176**: When a selected worktree has contaminated provider artifacts, launch preparation refreshes applicable targets through the stable resolver before spawn. A required write error blocks only that launch and identifies the target. A second use preserves converged files even if an explicitly pinned binary is missing.（原典 US-8 Acceptance Scenarios 6）
 - **AC-177**: Given `hook.doctor --repair` and normal materialization run under the same environment, when both regenerate managed hooks, then they write the same stable fallback while preserving user hooks and unrelated settings.（原典 US-8 Acceptance Scenarios 7）
 
 2026-08-11 Addendum — Concurrent hook regeneration safety の Acceptance Scenarios：
@@ -543,6 +587,25 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - **AC-909**: offline/unmatched socketでrepairをqueueせず、live送信とread recoveryは維持。lost repairは旧replyを採用せずunknownを保持し、通常read/refreshが前回修復結果を誤って消さない。同rootはbusyの相関付きerror、別rootは並行可、正常/IO error/spawn失敗/closure破棄でflight解放。元のlive headed暗明で安全なmanaged command driftがGUI repair後に期待bytesへ戻り、no-opを見逃さない。fresh完全matrix、独立review/threads、必須CI/scoped coverageと通常配送まで継続。（補完 2026-12-10：原典 spec コメント 6623556045 77 行、「2026-11-03 PR6687 review remediation Plan」の「Acceptance:」段落。元は ID なし、補完時に付番）
 - **AC-910**: 元Completed restore/terminal convergenceの既存testsを追加した全canonical matrixにPASS、元のassertは不変、失敗時は既tracing captureでboundary errorを出す。修正後exact-head必須CI/coverage成功まで配送を完了扱いにしない。前2FAIL/旧UNKNOWNを保存。（補完 2026-12-10：原典 spec コメント 6623556045 94 行、「2026-11-03 repeated coverage failure: bounded existing dependency repair」の「Acceptance:」段落。元は ID なし、補完時に付番）
 
+### 振る舞いを変えない変更の分岐（2026-12-21、Issue #8815）
+
+- **AC-911**: 配布される `gwt-execute` の手順に、3 モード共通の分岐が 1 つあり、入口の 1 問、変更前に通すテスト、同じ期待値での再実行、差分確定時の見直しが書かれている。Claude 向けと Codex 向けの内容は一致する（検証方法：配布スキルの契約テスト。FR-218〜FR-221・FR-223・FR-226）。
+- **AC-912**: 振る舞いを維持する変更の試行で、約束した振る舞いのテストが変更前後の両方の版で同じ期待値のまま通った記録が残り、変更前の成功が RED と記録されていない（検証方法：試行の PR と検証記録の確認。FR-220〜FR-222）。
+- **AC-913**: 維持する部分と変える部分が混じる変更の試行で、維持する部分だけに分岐が使われ、変える部分には RED → GREEN の記録がある（検証方法：試行の PR と検証記録の確認。FR-219・FR-221）。
+- **AC-914**: 着手時の回答に漏れた既存の副作用（例：失敗通知の再送で試行数が二重に増える）を含む変更の試行で、差分確定時の見直しが漏れを挙げ、変更前の版での観測か「未確認」のどちらかが記録される（検証方法：漏れを仕込んだ試行の記録の確認。FR-223）。
+- **AC-915**: 次の 2 つを別々に満たす。(1) 維持部分を覆う既存テストが十分なら、その部分のために新規テストを追加しない。(2) 可逆な最小案に、この分岐を理由とする承認待ちを追加しない。変える部分の RED と、元に戻しにくい判断の承認は、この基準の違反に数えない（検証方法：試行の差分と記録の確認。FR-220・FR-221・FR-224）。
+- **AC-916**: gwt リポジトリの AGENTS.md と `gwt-execute` が、維持する部分に RED を求めない点で一致している（検証方法：両方の文面の確認。FR-226）。
+- **AC-917**: 再演の報告に、席の手順と PM の認定の結果が別々に示され、それぞれに不要な保留・停止の件数と追加時間があり、判定者に正解を伏せたことが記録されている（検証方法：再演の報告の確認。FR-228）。
+- **AC-918**: オーナーの昇格の決定が記録されるまで、FR-227 の候補を理由に完了認定が保留されない（検証方法：完了認定の仕様と認定の記録の確認。FR-227・FR-229）。
+
+### SKILL.md の読み込みに必要な項目のビルド時検証（2026-12-21、Issue #8829）
+
+- **AC-919**: `name` か `description` を欠くか空である SKILL.md と、frontmatter のない SKILL.md で、ビルドが失敗する。対象は FR-230 の範囲とする。git が使える場合は非 ASCII 名と入れ子の追跡ファイルを含み、git が使えない場合は直下のディレクトリとリンク先の追跡外スキルを含む。正常な非 ASCII 名の追跡ファイルは通り、作業ツリーから消えた追跡ファイルではビルドを失敗させない。ファイルやディレクトリを権限不足などで検査できない場合は、パスと原因を伴ってビルドが失敗する。不正な YAML のときの失敗の文面、`cargo:rerun-if-changed` の出力、現在の SKILL.md 全件の通過は変わらない（検証方法：`validate.rs` のユニットテストと、build.rs を単体で実行する観測。FR-002・FR-230）。
+
+### 着手前の下調べ（2026-12-21、Issue #8840）
+
+- **AC-920**: Claude Code 版と Codex 版の `gwt-execute` の 3 モードに共通する `references/modes.md` の「Behavior-preserving branch」節の手順 1 と手順 5 を確認する。手順 1 では既存の調査・`gwt-search` の活用が推奨され、検索の実行や実行有無の記録を必須とせず、「約束なし」を含めて次の区別がある。対象版で根拠が揃えば追加の追跡は不要、経路の一部が不明なら 1 操作のその区間だけ追跡を推奨、検索で見つからなくても不在と断定せず、裏付けられない部分は「未確認」と明記する。手順 1 に外部境界での読み取りの範囲、予想と実測の区別、調査中の編集と実装に合わせた仕様の自動書き換えの禁止、差異の扱い（担当範囲内の通常対応、正本間の不一致による判断保留と担当 Issue での解決、範囲外の既存 Issue 確認と起票条件）が示されている。手順 5 では記録を再利用し、変更した既存経路すべてを照合する（検証方法：配布する両版の `references/modes.md` について、各項目の存在と内容の一致を契約テストで確認する。FR-231・FR-232）。
+
 ## 非機能要件
 
 - **NF-001**: 管理対象 Claude/Codex hook の再生成は、ユーザー定義 hook と無関係な top-level 設定の 100% を保持しなければならない。（原典 NFR-001）
@@ -550,7 +613,7 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - **NF-003**: No additional shim process or per-hook filesystem search is introduced.（原典 NFR-HBIN-001）
 - **NF-004**: Existing user hooks, unrelated top-level settings, Codex trust ownership, and provider-scoped materialization boundaries are preserved.（原典 NFR-HBIN-002）
 - **NF-005**: UI changes reuse the existing Managed Hooks detail surface and Operator Design System; no new modal, overlay, color palette, or user-facing Japanese text is introduced.（原典 NFR-HBIN-003）
-- **NF-006**: Startup repair is bounded to known worktrees and known managed provider artifacts and is fail-open.（原典 NFR-HBIN-004）
+- **NF-006**: Hook preparation scales with actual uses, independent of the number of registered idle worktrees. Startup and PaneCreate retain their existing performance budgets.
 
 ## 依存仕様
 
@@ -561,7 +624,8 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - Workspace / Work（#3214）：FR-036 の語彙 supersede 先、work-notes memory（SPEC-3214）。
 - プロセス環境の thread-local seam（process-env-thread-local-seam、#4072）：materialization pin isolation の serialization gate の一部（N4/N10）。
 - セマンティック検索基盤（semantic-search-infrastructure）：gwt-search の検索実装の owner。
-- 実行 owner Issue 群：#3398（stable hook binary routing）、#3393（recovery）、#3510（pane.list）、#3534（Windows self-heal）、#3567（per-destination resolver）、#3830（pane endpoint authority）、#3839（pin isolation）、#4125、#4172（入力遅延診断）、#4195、#4267、#4623（LC fallback）、#4798、#4896（Windows 実機 Codex 起動）、#4956、#5270、#5609。
+- 実行 owner Issue 群：#3398（stable hook binary routing）、#3393（recovery）、#3510（pane.list）、#3534（Windows launch preparation）、#3567（per-destination resolver）、#3830（pane endpoint authority）、#3839（pin isolation）、#4125、#4172（入力遅延診断）、#4195、#4267、#4623（LC fallback）、#4798、#4896（Windows 実機 Codex 起動）、#4956、#5270、#5609。
+- Issue の完了認定と精算（issue-completion-settlement）：観測・認定・精算の分担と、通常の基準に必要な証拠の owner。FR-227〜FR-229 はこの分担の上で候補と昇格の手順だけを定める。
 
 ## 変更履歴
 
@@ -572,3 +636,6 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - v2 r1（2026-12-09、#8149）：原典（Issue #1935 の spec コメント 6623555809、「Issue #4267: Provider-specific generated guidance」）で FR-4267-2 の直後に続き、仕様のどこにも無かった「Acceptance: …」の行（FR-4267-1・FR-4267-2 の受け入れ条件と、足してはならないものの列挙。1 行）を、FR-4267-2 の行の末尾へ原文のまま戻した。ID・既存の文面・ほかの行は変えていない。
 - v3 r1（2026-12-09、#8149）：原典（Issue #1935 の spec コメント 6623555470 / 6623555809）に同じ ID の定義が無い行 130 件と、原典の ID なしの規範的な箇条を照合した。FR-212 に、落ちていた「#4798 AC-2 clarification」の後半 1 文と原典の見出し語を戻した（差し替え 1 件）。原典に在って仕様に無かった受け入れシナリオ・成功基準・受け入れの箇条 82 件を AC-109〜AC-190 として、ID つきの AS-BC-1〜4・AS-LC-01〜06（10 件）を原典の ID のまま、2026-05-13 Review closure の closure contract を FR-217 として足した。対象外の節に、原典の Out of Scope の項目 11 件（2026-08-04 Update 4、2026-08-12 Correction 3、Phase 29 Addendum 2、Issue #4125 の節 1、Issue #5609 の節 1）を足した。振る舞いの節の Issue #4125 の段落に、訳で落ちていた条件を含む原文 2 箇条を併記した。ほかの行は変更なし。
 - v4 r1（2026-12-10、#8149）：段落単位の欠け 10 件を原典（Issue の spec コメント）から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 7 行（「Out of scope:」「Non-goals:」の段落）、受け入れ基準に AC-908〜AC-910 の 3 行（「Acceptance:」の段落。元は ID なし、補完時に付番）。文面は原典のまま、補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。
+- v6 r1（2026-12-21、#8815）：振る舞いを変えない変更の分岐を追加した（US-9、FR-218〜FR-229、AC-911〜AC-918、用語 2 件、対象外 3 行、依存仕様 1 件）。FR-019 に、維持する部分は RED を求めない旨の補足を付けた。根拠は Issue #8815 の 2 席の議論と収束判定（コメント 7890332267・7890411731）、第2段の目的を定めた裁定77（コメント 7890955907）、合意との監査（コメント 7890983386）。ほかの行は変更なし。
+- v7 r1（2026-12-21、#8829）：SKILL.md の `name` と `description` のビルド時検証を、Claude Code と Codex に同じスキルを配る gwt 共通スキルのビルド規則として追加した（FR-230、AC-919）。FR-002 に補足を付けた。根拠は #8829 の試行3、その差分確定時の見直しで見つけた git が使えない場合の検証対象の扱い、監査（#8829）で指摘された検証対象の範囲・非 ASCII のパス・根拠の訂正と、再監査で指摘された走査段階の権限エラーの扱い。ほかの行は変更なし。
+- v8 r1（2026-12-21、#8840）：着手前の下調べで既存の調査とプロジェクト検索を活用し、経路の追跡を根拠が不足する区間に絞った。検索の任意性、未確認点の記録、差異の扱いと監査との境界を明記し、差分確定時の照合範囲は維持した（FR-231・FR-232、AC-920）。

@@ -1,3 +1,7 @@
+// Issue #8141: `print!`-family macros panic when the agent window has already
+// closed the stream. Use `cli::hook::diagnostics::stderr_line` for diagnostics.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
@@ -804,7 +808,9 @@ impl HostBridgeObservation {
         if let Some(observation) = &self.observation {
             if let Err(error) = observation.record(self.kind, transport_failed) {
                 tracing::error!(%error, "could not persist launch bridge diagnostic receipt");
-                eprintln!("gwt: launch bridge diagnostic receipt could not be persisted: {error}");
+                crate::cli::hook::diagnostics::stderr_line(format_args!(
+                    "gwt: launch bridge diagnostic receipt could not be persisted: {error}"
+                ));
             }
         }
     }
@@ -1811,9 +1817,9 @@ fn live_event_agent_session_id(
                     gwt_core::env::var(GWT_SESSION_ID_ENV).unwrap_or_else(|_| "-".to_string());
                 let source_event = source_event.unwrap_or("-");
                 let tool_name = hook_event.and_then(RawHookEvent::tool_name).unwrap_or("-");
-                eprintln!(
+                crate::cli::hook::diagnostics::stderr_line(format_args!(
                     "gwtd hook live event: missing Codex hook session_id kind={kind:?} source_event={source_event} gwt_session_id={gwt_session_id} persisted_agent_session_id=- tool_name={tool_name}"
-                );
+                ));
             }
         }
         HookAgentSessionId::MissingOptional => {}
@@ -1869,9 +1875,9 @@ fn emit_live_event_fail_open(diagnostic_event: Option<&str>, event: RuntimeHookE
     let report_target = linked_issue
         .map(|number| format!("Board/Issue #{number}"))
         .unwrap_or_else(|| "Board/owning Issue".to_string());
-    eprintln!(
+    crate::cli::hook::diagnostics::stderr_line(format_args!(
         "gwtd hook live event: {source_event}/{handler} failed (fail-open): {detail} | diagnostic={diagnostic} report_status=not_sent report_target={report_target}"
-    );
+    ));
 }
 
 fn emit_live_event(event: &RuntimeHookEvent) -> Result<(), String> {
@@ -2237,10 +2243,10 @@ fn current_session_from_env() -> Option<Session> {
     match Session::load_and_migrate(&path) {
         Ok(session) => Some(session),
         Err(error) => {
-            eprintln!(
+            crate::cli::hook::diagnostics::stderr_line(format_args!(
                 "gwtd hook live event: failed to load session metadata {}: {error}",
                 path.display()
-            );
+            ));
             None
         }
     }

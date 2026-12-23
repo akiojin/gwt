@@ -372,13 +372,20 @@ test.describe("Issue Bridge load recovery", () => {
       const request = window.__knowledgeLoadMessages.filter(message => message.kind === "select_knowledge_bridge_entry").at(-1);
       window.__issueBridgeFixtureSocket.emit({ ...request, kind: "knowledge_detail", detail: {
         number: 3096, title: "Completed shared detail", subtitle: "#3096", state: "open", labels: ["bug"],
-        sections: [{ title: "Description", body: "Completed shared Markdown", body_html: "<p>Completed shared <strong>Markdown</strong></p>" }],
+        // SPEC #5016 AC-019: the host sends a typed Markdown tree, not HTML.
+        sections: [{ title: "Description", body: "Completed shared **Markdown** <b>raw</b>", body_tree: [{ type: "paragraph", children: [
+          { type: "text", text: "Completed shared " },
+          { type: "strong", children: [{ type: "text", text: "Markdown" }] },
+          { type: "text", text: " <b>raw</b>" },
+        ] }] }],
         related_works: [],
         launch_issue_number: 3096,
       } });
     });
     await expect(pane.locator(".knowledge-detail-title")).toHaveText("Completed shared detail");
     await expect(pane.locator("strong")).toHaveText("Markdown");
+    await expect(pane.locator(".knowledge-section-body b")).toHaveCount(0);
+    await expect(pane.locator(".knowledge-section-body")).toContainText("<b>raw</b>");
     expect(await page.evaluate(() => {
       const receipt = (window as any).__knowledgeDetailReceipt;
       return receipt && [Object.isFrozen(receipt), Object.isFrozen(receipt.detail),
@@ -1062,7 +1069,7 @@ test.describe("Issue Bridge load recovery", () => {
     );
     await expect(
       issueSurface.locator('[data-issue-number="3096"] .knowledge-row-badge'),
-    ).toHaveText("Needs human");
+    ).toHaveText("Needs your attention");
     await expect(
       issueSurface.locator('[data-issue-number="3097"] .knowledge-row-badge'),
     ).toHaveText("Needs triage");
@@ -1354,8 +1361,17 @@ test.describe("Issue Bridge load recovery", () => {
     await issueSurface.locator('.knowledge-row[data-issue-number="3273"]').click();
     const gauge = pane.locator('.issue-detail-ac [role="progressbar"]');
     await expect(gauge).toHaveAttribute("aria-valuenow", "1");
-    await expect(gauge).toHaveAttribute("aria-valuemax", "2");
-    await expect(pane.locator(".issue-detail-ac-count")).toHaveText("1 / 2");
+    await expect(gauge).toHaveAttribute("aria-valuemax", "3");
+    await expect(pane.locator(".issue-detail-ac-count")).toHaveText("1 / 3");
+    const checklist = pane.locator(".issue-detail-ac-list").first();
+    expect(await checklist.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const rows = checklist.locator(".issue-detail-ac-text");
+    await expect(rows.nth(0)).toHaveText("example");
+    await expect(rows.nth(1).locator("strong")).toHaveText("actual");
+    await expect(checklist.locator("code")).toHaveText("WINDOWS_PROCESS_TREE_FIXTURE_BUDGET".repeat(4));
+    await expect(checklist).not.toContainText("**");
+    await expect(checklist).not.toContainText("`");
+    await checklist.screenshot({ path: test.info().outputPath("ac-markdown.png") });
     const order = await pane.evaluate((node) =>
       [
         ".issue-detail-id",
@@ -1528,6 +1544,7 @@ test.describe("Issue Related Work Resume", () => {
     const row = modal.locator('.workspace-resume-picker-row[data-session-id="resume-list-session"]');
     await expect(row.locator(".workspace-resume-picker-row-name")).toHaveText("Fixture Resume");
     await row.focus();
+    const originalRow = await row.elementHandle();
     await page.evaluate(() => {
       const payload = (window as any).__resumeListOriginal;
       payload.agents[0].display_name = "Updated Resume";
@@ -1535,6 +1552,7 @@ test.describe("Issue Related Work Resume", () => {
     });
     await expect(row.locator(".workspace-resume-picker-row-name")).toHaveText("Updated Resume");
     await expect(row).toBeFocused();
+    expect(await row.evaluate((current, original) => current === original, originalRow)).toBe(true);
     expect(await page.evaluate(() => {
       const original = (window as any).__resumeListOriginal;
       const receipts = (window as any).__resumeListReceipts;
@@ -3211,8 +3229,21 @@ async function installIssueBridgeBackend(
                     // SPEC #3885 T-035: the queued row carries an AC checklist
                     // so the detail pane's progress gauge has something to count.
                     body: message.number === 3273
-                      ? ["Issue Bridge detail body", "", "- [x] AC-1: shipped", "- [ ] AC-2: pending"].join("\n")
+                      ? [
+                          "Issue Bridge detail body", "", "- ```md", "  - [ ] AC-1: example", "  ```", "",
+                          "- [ ] AC-1: **actual**",
+                          "- [x] AC-2: `" + "WINDOWS_PROCESS_TREE_FIXTURE_BUDGET".repeat(4) + "`",
+                        ].join("\n")
                       : "Issue Bridge detail body",
+                    body_tree: message.number === 3273 ? [{ type: "list", ordered: false, items: [
+                      { children: [{ type: "code_block", language: "md", text: "- [ ] AC-1: example" }] },
+                      { checked: false, source_line: 7, children: [{ type: "paragraph", children: [
+                        { type: "text", text: "AC-1: " }, { type: "strong", children: [{ type: "text", text: "actual" }] },
+                      ] }] },
+                      { checked: true, source_line: 8, children: [{ type: "paragraph", children: [
+                        { type: "text", text: "AC-2: " }, { type: "code", text: "WINDOWS_PROCESS_TREE_FIXTURE_BUDGET".repeat(4) },
+                      ] }] },
+                    ] }] : [],
                     body_html: "<p>Issue Bridge detail body</p>",
                   },
                   {

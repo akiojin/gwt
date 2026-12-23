@@ -34,9 +34,13 @@ test.describe("Agent history and planned assignments", () => {
   const header = (page: Page) => page.locator('.app-head [data-destination="agents"]');
   const surface = (page: Page) => page.locator(".split-pane .agents-surface");
 
-  test("AC-1/AC-2: the rail's Agents lists every member's history and the assignment plan", async ({ page }) => {
+  test("AC-1/AC-2: the rail's Agent history lists every member's history and the assignment plan", async ({ page }) => {
     await rail(page).click();
-    await expect(surface(page).locator("h2")).toHaveText("Agent history & plans");
+    await expect(surface(page).locator("h2")).toHaveText("Agent history");
+    await expect(rail(page)).toHaveText("Agent history");
+    await expect(page.locator("#app-tools [data-surface=pm], #op-pm-settings-button")).toHaveCount(0);
+    await expect(surface(page).getByText(/Agent roster in the header/)).toBeVisible();
+    await expect(surface(page).locator('[data-action=add]:visible, [data-role=pm-project-operations]:visible, .roster-pm-identity:visible, .roster-order:visible, .roster-detail-heading:visible, [data-assignment-project=other]:visible')).toHaveCount(0);
     await expect(rail(page)).toHaveAttribute("aria-pressed", "true");
     await expect(header(page)).not.toHaveAttribute("aria-current", "page");
 
@@ -65,12 +69,18 @@ test.describe("Agent history and planned assignments", () => {
     await expect(plans.locator("strong")).toHaveText(["Himeno → #5561"]);
   });
 
-  test("AC-3: the header's Agents opens the ledger without history or planned assignments", async ({ page }) => {
+  test("AC-3: the header opens the ledger without history or planned assignments", async ({ page }) => {
     await header(page).click();
-    await expect(surface(page).locator("h2")).toHaveText("Agents");
+    await expect(surface(page).getByRole("button", { name: "Register", exact: true })).toBeVisible();
+    await expect(surface(page).locator(".roster-detail-heading")).toBeVisible();
+    await expect(surface(page).locator("h2")).toHaveText("Agent roster");
     await expect(header(page)).toHaveAttribute("aria-current", "page");
     await expect(rail(page)).toHaveAttribute("aria-pressed", "false");
     await expect(surface(page).getByRole("list", { name: "Team members" }).locator(".roster-row")).toHaveCount(3);
+    const assignment = surface(page).locator('[data-member-id="m2"] [data-assignment-project="other"]');
+    await expect(assignment).toBeVisible();
+    await expect(assignment).toHaveText("Beta · #42 · Recorded Waiting");
+    await expect(assignment).toHaveAttribute("title", "Open project Beta");
     for (const hidden of [".agent-history-plans", ".roster-tabs", ".roster-past", ".roster-plans",
       ".roster-detail > .roster-history"]) {
       await expect(surface(page).locator(hidden).first(), hidden).toBeHidden();
@@ -81,9 +91,11 @@ test.describe("Agent history and planned assignments", () => {
 
     // The project's screen is one click away and shows them again.
     await rail(page).click();
-    await expect(surface(page).locator("h2")).toHaveText("Agent history & plans");
+    await expect(surface(page).locator("h2")).toHaveText("Agent history");
     await expect(surface(page).getByRole("table", { name: "Agent history" })).toBeVisible();
     await expect(surface(page).getByText("Next planned issues")).toBeVisible();
+    await expect(assignment).toBeHidden();
+    await expect(surface(page).locator(".roster-detail-heading")).toBeHidden();
     await expect(surface(page).locator(".roster-tabs")).toBeVisible();
   });
 });
@@ -111,7 +123,9 @@ async function installRosterBackend(page: Page) {
             issue_number: 7048, title: "Shared state model", result: "WaitingInput" }),
           session("s0", "implementation", "codex", "2026-11-19T10:00:00Z", { issue_number: 7047, ended_at: "2026-11-19T12:00:00Z" }),
         ] }),
-        member("m2", "Himeno"),
+        member("m2", "Himeno", { active_assignments: [
+          { project_key: "other", project_name: "Beta", session_id: "other-1", issue_number: 42, state: "Recorded Waiting" },
+        ] }),
       ],
     };
     let scheduleRevision = 7;

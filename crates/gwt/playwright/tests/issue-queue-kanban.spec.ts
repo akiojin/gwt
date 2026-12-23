@@ -208,7 +208,7 @@ test("Issue #6994 merged work awaits measurement in Backlog with an explicit req
   await expect(badge).toHaveText("Awaiting measurement");
   await expect(badge).toHaveAttribute("data-issue-explanation", /Only measurement evidence remains/);
   await expect(waiting).toContainText(reason);
-  await expect(waiting).not.toContainText(/Needs human|Agent failed/);
+  await expect(waiting).not.toContainText(/Needs (?:human|your attention)|Agent failed/);
   await expect(column(page, "queued").locator('[data-issue-number="6994"]')).toHaveCount(0);
   await waiting.locator('[data-action="requeue-issue"]').click();
   await expect.poll(() => page.evaluate(() => (window as any).__queueMessages
@@ -235,7 +235,7 @@ test("Issue #7536 merged work awaits external verification without taking attent
   await expect(badge).toHaveText("Awaiting verification");
   await expect(badge).toHaveAttribute("data-issue-explanation", /Only release, main or another host verification remains/);
   await expect(waiting).toContainText(reason);
-  await expect(waiting).not.toContainText(/Needs human|Agent failed|Old dispatch hold|Old steering request/);
+  await expect(waiting).not.toContainText(/Needs (?:human|your attention)|Agent failed|Old dispatch hold|Old steering request/);
   await expect(page.locator(".knowledge-monitor-pill")).toHaveAttribute("title", /Awaiting attention 0/);
   await expect(column(page, "active").locator("h3")).toHaveText("Active · 0 issues");
   await expect(column(page, "queued").locator('[data-issue-number="7536"]')).toHaveCount(0);
@@ -315,7 +315,7 @@ test("Issue #6690 delivered open parent waits without an Agent failed badge", as
   const parent = column(page, "queued").locator('[data-issue-number="42"]');
   await expect(parent).toBeVisible();
   await expect(parent.locator(".knowledge-row-badge")).toHaveText("Queued");
-  await expect(parent).not.toContainText(/Agent failed|Agent error|Needs human/);
+  await expect(parent).not.toContainText(/Agent failed|Agent error|Needs (?:human|your attention)/);
   await expect(column(page, "done").locator('[data-issue-number="42"]')).toHaveCount(0);
   await parent.locator(".knowledge-row-select").click();
   await page.locator('.knowledge-detail-pane [data-issue-detail-view="output"]').click();
@@ -763,7 +763,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   const issues = page.locator('.workspace-window[data-preset="issue"]');
   const root = issues.locator(".issue-bridge-root");
   const issuesRail = page.locator('.op-rail [data-surface="issues"]');
-  const settingsRail = page.locator('.op-rail [data-surface="settings"]');
+  const settingsTool = page.locator('#app-tools [data-surface="settings"]');
   const settings = page.locator('.workspace-window[data-preset="settings"]');
   const controls = settings.locator("[data-settings-issues-controls]");
   const candidates = settings.locator("[data-settings-candidates]");
@@ -788,7 +788,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   const search = root.locator(".knowledge-search");
   await root.locator('[data-action="monitor-settings"]').click();
   await expect(settings).toBeVisible();
-  await expect(settingsRail).toHaveAttribute("aria-pressed", "true");
+  await expect(settingsTool).toHaveAttribute("aria-pressed", "true");
   await expect(settings.locator(".issue-bridge-root, .issue-queue-board, .knowledge-detail-pane")).toHaveCount(0);
   await expect(settings.locator('[data-settings-tab="issues"]')).toHaveAttribute("aria-selected", "true");
   await expect(settings.locator('[data-settings-tab="issues"]')).toContainText("Issues execution settings");
@@ -816,7 +816,8 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await page.getByRole("button", { name: "Split view", exact: true }).click();
   const left = page.getByRole("region", { name: "Left pane", exact: true });
   const right = page.getByRole("region", { name: "Right pane", exact: true });
-  await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("settings");
+  await right.getByRole("combobox", { name: "Right pane surface" }).focus();
+  await settingsTool.click();
   await settings.locator('[data-settings-tab="issues"]').click();
   await expect(left).toHaveAttribute("data-surface", "issues");
   await expect(right).toHaveAttribute("data-surface", "settings");
@@ -846,7 +847,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(search).toHaveValue("First");
   await expect(issues.locator(".settings-tabs")).toHaveCount(0);
   await capture("issues-400");
-  await settingsRail.click();
+  await settingsTool.click();
   await expect(settings).toBeVisible();
   await expect(settings.locator(".issue-bridge-root")).toHaveCount(0);
   await settings.locator('[data-settings-tab="issues"]').click();
@@ -1020,7 +1021,7 @@ test("Issue #5491 judgment holds stay outside Active and counts follow live laun
   await expect(column(page, "backlog").locator("h3")).toHaveText("Backlog · 2");
   await expect(page.locator('[data-metric="active"]')).toHaveText("Active 0 · 0 issues · PM 0");
   await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Idle · 1 queued · 0 of 2 active");
-  await expect(row(page, 42).locator(".knowledge-row-badge")).toHaveText("Needs human");
+  await expect(row(page, 42).locator(".knowledge-row-badge")).toHaveText("Needs your attention");
   await expect(row(page, 42).locator('[data-key="reason"]')).toHaveText(reason);
   await row(page, 42).locator(".knowledge-row-select").click();
   await expect(page.locator(".knowledge-detail-title")).toHaveText("Decision issue 42");
@@ -1121,7 +1122,7 @@ test("Issue #6141 closed issues follow live sessions and explain cleanup, counts
   await expect(activeMetric).toHaveText("Active 0 · 0 issues · PM 0");
   await expect(row(page, 5).locator(".knowledge-row-badge")).toHaveText("Released");
   await expect(row(page, 5).locator('[data-key="closed"]')).toHaveCount(0);
-  await expect(row(page, 5)).not.toContainText(/Needs human|Session cleanup pending/);
+  await expect(row(page, 5)).not.toContainText(/Needs (?:human|your attention)|Session cleanup pending/);
   await row(page, 5).locator(".knowledge-row-badge").hover();
   await expect(popup).toContainText("confirmed delivery");
   await expect(popup).toContainText("GitHub issue may remain open");
@@ -2050,7 +2051,8 @@ test("live launched state survives stale cache and retains full queue positions"
 test("an unfocused Issue window reflects a launch while animation frames are suspended", async ({ page }, info) => {
   await page.getByRole("button", { name: "Split view", exact: true }).click();
   const right = page.getByRole("region", { name: "Right pane", exact: true });
-  await right.getByRole("combobox").selectOption("settings");
+  await right.getByRole("combobox").focus();
+  await page.locator('#app-tools [data-surface="settings"]').click();
   await right.locator(".workspace-window .titlebar").click();
   await expect(right.locator(".workspace-window")).toHaveClass(/focused/);
   await expect(page.locator('[data-id="tab-queue::issue-1"]')).not.toHaveClass(/focused/);

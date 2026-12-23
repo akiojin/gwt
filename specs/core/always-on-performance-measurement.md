@@ -3,12 +3,13 @@ id: always-on-performance-measurement
 title: 常時パフォーマンス計測基盤 — UI 応答・operation 実行時間・メモリの永続計測とパフォーマンスバジェット
 area: core
 version: 2
-revision: 1
+revision: 2
 status: current
 depends_on:
   - runtime-health-status-strip
 issues:
   - 3700
+  - 8812
 supersedes_issues:
   - 3700
 ---
@@ -77,6 +78,8 @@ Primary User Story（原典）: gwt の開発者・ユーザーは、gwt を普�
 - **FR-020**（#5230 diagnostic reliability、2026-10-11。転記時に付番）: The initial 100ms tracing warning must not prevent the watchdog from reaching its five-second durable report when a logging subscriber blocks. Dispatch timing warnings through a bounded, nonblocking handoff to one warning worker; keep the existing watchdog as the only observer and on-demand resource sampler. The GUI must not wait for the warning worker during shutdown. A regression deliberately blocks the initial warning, advances the active dispatch duration, and proves durable reporting and guard completion still progress. This fixes AC-1 observation reliability; it is not proof of the original Windows freeze cause (AC-2/3). Changed-file boundaries remain unchanged.
 - **FR-021**（#5230 diagnostic ledger contention、2026-10-13。転記時に付番）: The on-demand stall append must not wait indefinitely for another errors.lock holder, because watchdog shutdown joins its observer. Set a two-second lock-wait deadline with the existing ScopedOperationDeadline immediately before append. If contention outlasts that deadline, return the failure to the bounded warning worker; do not introduce another worker, retry loop, polling source, or a shared ledger policy change. Existing successful host persistence remains required. This addresses AC-1 diagnostic reliability, not proof of the original freeze cause.
 
+- **FR-022**（#8812）: Issues の起動要求ごとに既存の配信 ID を起動 ID として使い、初回送信、子プロセス起動、hook 受信、認証結果、作業開始の確定と失敗区分を時刻付きで関連付ける。保存失敗は要求と正本の取引 ID、複製段階、次回の読戻しと照合できること。認証前の観測を作業確定の根拠にしない。本文、画面、認証情報は記録しない。既存ログの保持・容量・書込み方針を維持する。
+
 ### #4292 Amendment: プロセスをまたぐ継続超過検知（実行 owner は #4292）
 
 FR-006 の単発除外を維持し、プロセス寿命による検知漏れを修正する:
@@ -107,6 +110,8 @@ FR-006 の単発除外を維持し、プロセス寿命による検知漏れを�
 - **AC-016**（原典 AC-4292-4）: 監視範囲、未計測 route、旧 collector 記録の制約を出力から確認できる
 - **AC-017**（原典 #5230 Acceptance）: deterministic threshold tests と worker/host-ledger regression が、dispatch がまだ active な間の報告、fast dispatch で error が出ないこと、必須 metadata と reporter がブロックされても GUI guard が進むことを証明する。これらの nonignored tests を必須 Windows CI path で実行する。本診断 slice は #5230 AC-1 を対象とし、元の freeze 原因と原因固有の回帰（AC-2/3）は相関する production evidence が証明するまで open。AC-4 は既存の remote heartbeat/expiry 診断で充足し、claim policy は変更しない
 
+- **AC-018**（#8812）: 実行中の表示だけが続く場合に、入力待ちを示す画面、hook の未観測、認証拒否、認証後の確定待ちを区別できる。根拠が足りない場合は不明として扱う。再試行を別の起動と混同せず、正本保存前と複製中の失敗を区別し、次回観測した取引と照合できる。
+
 ## 非機能要件
 
 なし（原典に独立した非機能要件の節はない。数値と計測条件は FR-005／FR-009／FR-016／FR-018 が担う）
@@ -131,6 +136,8 @@ Issue #5230 slice の変更ファイル境界（原典）: `crates/gwt/src/dispa
 実装参照（原典 Related Artifacts）: `crates/gwt/src/runtime_health_poller.rs` / `crates/gwt/src/app_runtime/ui_trace.rs` / `crates/gwt/web/ui-trace-profiler.js` / `crates/gwt/web/ui-trace-wiring.js`。
 
 ## 変更履歴
+
+- v2 r2（2026-12-20、#8812）起動 ID による初動と保存失敗の診断を追加。
 
 - 2026-12-04: Issue #3700 から転記（version 1, revision 1）
 - v2 r1（2026-12-08、#8149）：原典（Issue #3700 のコメント 5863106503）と照合し直した。FR-019〜FR-021 の 3 件を原典の全文（英文のまま）へ差し替えた（v1 の和訳は、on-demand sample と CPU counter baseline、GUI dispatch guard の mutex 外での I/O、fast dispatch の扱い、回帰試験の定め、AC-1 に限る旨の文が落ちていた）。振る舞いの起動フェーズ計測に、2026-09-09 Amendment の受け入れシナリオから落ちていた 1 句と 1 箇条を戻し、対象外に #4143 の境界を 1 項目足した。

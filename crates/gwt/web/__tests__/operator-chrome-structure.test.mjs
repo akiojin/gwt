@@ -93,7 +93,7 @@ const windowWorktreeFormPath = resolve(here, "../window-worktree-form.js");
 const windowWorktreeFormSource = existsSync(windowWorktreeFormPath)
   ? readFileSync(windowWorktreeFormPath, "utf8")
   : "";
-const branchCleanupSource = readFileSync(resolve(here, "../branch-cleanup-modal.js"), "utf8");
+const branchCleanupSource = readFileSync(resolve(here, "../../web-react/src/surfaces/BranchCleanupModal.jsx"), "utf8");
 const branchListStateSource = readFileSync(resolve(here, "../branch-list-state.js"), "utf8");
 const workspaceOverviewPath = resolve(here, "../issue-other-surface.js");
 const workspaceOverviewSource = existsSync(workspaceOverviewPath)
@@ -111,12 +111,12 @@ const frontendStyle = `${inlineStyle}\n${componentsStyle}`;
 test("Issue #6476: narrow project chrome keeps Operator tokens and shared controls", () => {
   const mobile = extractMediaBlocks(componentsStyle, "max-width: 600px");
   assert.match(mobile, /\.project-bar/, "project actions need a narrow-screen layout");
-  assert.match(mobile, /\.op-rail__group\s*\{[^}]*display:\s*contents/, "phone rail entries flow as one wrapping set");
+  assert.match(mobile, /\.op-rail__group\s*\{[^}]*width:\s*100%/, "each scope gets its own row on phones");
   assert.match(mobile, /\.op-rail__item\s*\{[^}]*min-height:\s*44px/, "rail entries keep 44px touch targets");
-  assert.doesNotMatch(mobile, /\.op-rail\s*\{[^}]*overflow-x:\s*(auto|scroll)/, "rail entries are never hidden behind a sideways scroll");
+  assert.doesNotMatch(mobile, /\.workspace-tools\s*\{[^}]*overflow-x:\s*(auto|scroll)/, "rail entries are never hidden behind a sideways scroll");
   assert.match(mobile, /var\(--space-/);
   assert.doesNotMatch(mobile, /#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
-  assert.equal(document.querySelector("#op-theme-toggle").getAttribute("role"), "radiogroup");
+  assert.ok(document.querySelector(".project-actions > #theme-toggle-island.react-island"));
   assert.ok(document.querySelector("#split-view-button"));
   assert.ok(document.querySelector("#close-project-button"));
 });
@@ -233,7 +233,7 @@ function extractContainerBlocks(css, condition) {
 
 test("index.html declares Operator chrome scaffold", () => {
   for (const sel of [
-    "#op-theme-toggle",
+    "#theme-toggle-island",
     ".op-rail",
     ".op-status-strip",
     "#op-strip-clock",
@@ -438,10 +438,10 @@ test("Sidebar retires the Active Works overview in favor of the Work surface (SP
 });
 
 test("Command Rail retains navigation and direct surface entries without retired window groups (#4777)", () => {
-  const groups = Array.from(document.querySelectorAll(".op-rail > .op-rail__group")).map(
+  const groups = Array.from(document.querySelectorAll(".workspace-tools > .op-rail__group")).map(
     (group) => group.getAttribute("aria-label"),
   );
-  assert.deepEqual(groups, ["Navigate", "Surfaces"]);
+  assert.deepEqual(groups, ["Project screens", "Application tools"]);
   for (const id of ["window-list-button", "window-list-panel", "op-rail-window-count", "add-button", "preset-modal"]) {
     assert.equal(Boolean(document.getElementById(id)), false, `${id} must be removed`);
   }
@@ -451,7 +451,7 @@ test("Command Rail retains navigation and direct surface entries without retired
     assert.equal(entry.textContent.trim().endsWith(label), true);
     if (command === "open-profile") assert.equal(entry.getAttribute("aria-label"), "Environment variables");
   }
-  assert.match(componentsStyle, /\.op-rail\s*\{[^}]*overflow-y:\s*auto/s);
+  assert.match(componentsStyle, /\.workspace-tools\s*\{[^}]*overflow-y:\s*auto/s);
 });
 
 // #7879 / SPEC #7007 item 36: the command palette is abolished. No rail
@@ -1351,7 +1351,7 @@ test("Runtime health PERF detail uses structured diagnostic classes", () => {
   );
   assert.match(
     operatorShellSource,
-    /value\.textContent\s*=\s*`\$\{stateLabel\}\s+\$\{cpuLabel\}\s+\$\{memoryLabel\}`/,
+    /const readings = \[runtimeHealthStateLabel\(state, true\)\][\s\S]*readings\.push\(`CPU \$\{cpuLabel\}`\)[\s\S]*value\.textContent = readings\.join\(" · "\)/,
     "compact PERF value must remain severity-first and render the aggregate CPU label",
   );
   assert.match(
@@ -1464,7 +1464,7 @@ test("Command Rail is always visible — hover-reveal chrome is fully retired (S
   const rail = document.getElementById("op-rail");
   assert.ok(rail, "expected #op-rail");
   assert.ok(rail.classList.contains("op-rail"), "rail root carries .op-rail");
-  assert.match(rail.getAttribute("aria-label") ?? "", /command rail/i);
+  assert.match(rail.getAttribute("aria-label") ?? "", /project screens/i);
 });
 
 test("fixed window headers offer no titlebar drag, docking, or ungroup controls", () => {
@@ -1621,23 +1621,6 @@ test("Mission Briefing splash has dismissible affordance (pointer-events + curso
   assert.match(briefing[0], /cursor:\s*pointer/);
 });
 
-test("theme-toggle wires aria-label updates on every render", () => {
-  // SPEC-2356 FR-024 — segmented toggle exposes the live preference + effective
-  // theme via the radiogroup container's aria-label so screen readers always
-  // announce the current state.
-  const themeToggle = readFileSync(resolve(here, "../theme-toggle.js"), "utf8");
-  assert.match(
-    themeToggle,
-    /root\.setAttribute\(\s*"aria-label"/,
-    "expected segmented theme toggle to update aria-label on every render",
-  );
-  assert.match(
-    themeToggle,
-    /Theme: \$\{pref === "auto" \? `auto/,
-    "expected aria-label format to disclose preference + effective theme",
-  );
-});
-
 test("xterm content uses the shared dark terminal palette across app theme changes", () => {
   assert.match(
     appSource,
@@ -1744,7 +1727,7 @@ test("components.css retires the floating window controls toolbar CSS (SPEC-2356
   // retired together with the overlay sidebar — the rail is grid-docked.
   assert.doesNotMatch(css, /op-sidebar/);
   assert.doesNotMatch(css, /\.op-layer\b/);
-  assert.match(css, /\.op-rail\s*\{/);
+  assert.match(css, /\.workspace-tools\s*\{/);
 });
 
 test("Windows group omits canvas arrangement commands", () => {
@@ -2651,46 +2634,6 @@ test("Wizard activates focus-trap on open and releases it on close", () => {
 
 });
 
-test("Drawer modal renderers activate focus-trap on open and release on close", () => {
-  // Focus trap prevents Tab from escaping the modal into background
-  // content. Both renderers must:
-  // - Import createFocusTrap
-  // - Maintain a focusTrapMap WeakMap to track release functions
-  // - Call createFocusTrap on fresh open and store the release
-  // - Invoke the release before restoring focus on close
-  const branchCleanupSrc = readFileSync(
-    resolve(here, "../branch-cleanup-modal.js"),
-    "utf8",
-  );
-  const migrationSrc = readFileSync(
-    resolve(here, "../migration-modal.js"),
-    "utf8",
-  );
-  for (const [src, name] of [[branchCleanupSrc, "branch-cleanup-modal"], [migrationSrc, "migration-modal"]]) {
-    assert.match(
-      src,
-      /import\s*\{\s*createFocusTrap\s*\}\s*from\s*"\.\/focus-trap\.js"/,
-      `${name} must import createFocusTrap from ./focus-trap.js (relative path so Node tests resolve)`,
-    );
-    assert.match(src, /const\s+focusTrapMap\s*=\s*new\s+WeakMap\(\)/, `${name} must define focusTrapMap`);
-    assert.match(
-      src,
-      /const\s+release\s*=\s*createFocusTrap\(dialogEl,\s*\{\s*document:\s*ownerDoc\s*\}\)/,
-      `${name} must activate focus trap on open with the dialog as container`,
-    );
-    assert.match(
-      src,
-      /focusTrapMap\.set\(modalEl,\s*release\)/,
-      `${name} must store the trap release in focusTrapMap`,
-    );
-    assert.match(
-      src,
-      /releaseTrap\s*=\s*focusTrapMap\.get\(modalEl\)[\s\S]*if\s*\(typeof\s+releaseTrap\s*===\s*"function"\)\s*releaseTrap\(\)/,
-      `${name} must release the trap before restoring focus on close`,
-    );
-  }
-});
-
 test("Dynamically-created form fields without surrounding <label> have aria-label", () => {
   // Form fields that aren't wrapped in a <label> element need aria-label
   // so screen readers announce their purpose instead of just "edit text"
@@ -2746,105 +2689,6 @@ test("Every role=\"dialog\" element has a programmatic accessible name", () => {
         `role="dialog" at #${id} aria-labelledby target must have non-empty text`,
       );
     }
-  }
-});
-
-test("Migration progress bar references the phase label via aria-labelledby", () => {
-  // The native <progress> element gets an implicit role="progressbar"
-  // but no programmatic name unless aria-label or aria-labelledby is
-  // provided. Without it, screen readers announce just "progressbar 50%"
-  // and the user doesn't know which phase is running.
-  const migrationSrc = readFileSync(
-    resolve(here, "../migration-modal.js"),
-    "utf8",
-  );
-  assert.match(
-    migrationSrc,
-    /phaseLabel\.id\s*=\s*"migration-modal-phase-label"/,
-    "expected migration phase label to have a stable id",
-  );
-  assert.match(
-    migrationSrc,
-    /progress\.setAttribute\("aria-labelledby",\s*"migration-modal-phase-label"\)/,
-    "expected migration <progress> to reference the phase label via aria-labelledby",
-  );
-});
-
-test("Drawer modal renderers signal busy state via aria-busy during async stages", () => {
-  // The branch-cleanup running stage and migration running stage are
-  // synchronous async operations. Without aria-busy, screen readers don't
-  // signal that the dialog is in a loading state — users may try to
-  // interact with controls that are about to disappear.
-  const branchCleanupSrc = readFileSync(
-    resolve(here, "../branch-cleanup-modal.js"),
-    "utf8",
-  );
-  const migrationSrc = readFileSync(
-    resolve(here, "../migration-modal.js"),
-    "utf8",
-  );
-  for (const [src, name] of [[branchCleanupSrc, "branch-cleanup-modal"], [migrationSrc, "migration-modal"]]) {
-    assert.match(
-      src,
-      /dialogEl\.setAttribute\("aria-busy",\s*"true"\)/,
-      `${name} must set aria-busy="true" during the running stage`,
-    );
-    assert.match(
-      src,
-      /dialogEl\.setAttribute\("aria-busy",\s*"false"\)/,
-      `${name} must clear aria-busy in non-running stages`,
-    );
-  }
-});
-
-test("Drawer modal renderers restore focus on close (WeakMap pattern)", () => {
-  // Companion to fresh-open focus management: when the modal closes the
-  // trigger element captured at open time must regain focus, otherwise
-  // keyboard users land on document.body. Both renderers must implement
-  // the WeakMap-keyed return-focus pattern.
-  const branchCleanupSrc = readFileSync(
-    resolve(here, "../branch-cleanup-modal.js"),
-    "utf8",
-  );
-  const migrationSrc = readFileSync(
-    resolve(here, "../migration-modal.js"),
-    "utf8",
-  );
-  for (const [src, name] of [[branchCleanupSrc, "branch-cleanup-modal"], [migrationSrc, "migration-modal"]]) {
-    assert.match(src, /const\s+focusReturnMap\s*=\s*new\s+WeakMap\(\)/, `${name} must define focusReturnMap WeakMap`);
-    assert.match(src, /focusReturnMap\.set\(modalEl,\s*ownerDoc\.activeElement\)/, `${name} must save activeElement on open`);
-    assert.match(src, /focusReturnMap\.get\(modalEl\)/, `${name} must read trigger on close`);
-    assert.match(src, /focusReturnMap\.delete\(modalEl\)/, `${name} must clear the map after close`);
-    assert.match(src, /returnTo\.focus\(\{\s*preventScroll:\s*true\s*\}\)/, `${name} must restore focus with preventScroll`);
-  }
-});
-
-test("Drawer modal renderers move focus into dialog on fresh open", () => {
-  // The Hotkey overlay (PR #2440) already does this; the drawer modals
-  // need parity so screen readers announce them and keyboard users land
-  // inside. Re-renders during running/result stages must NOT re-move focus
-  // (users keep their place navigating buttons).
-  const branchCleanupSrc = readFileSync(
-    resolve(here, "../branch-cleanup-modal.js"),
-    "utf8",
-  );
-  const migrationSrc = readFileSync(
-    resolve(here, "../migration-modal.js"),
-    "utf8",
-  );
-  for (const [src, name] of [[branchCleanupSrc, "branch-cleanup-modal"], [migrationSrc, "migration-modal"]]) {
-    // Each renderer must capture wasOpen BEFORE adding the .open class
-    // and gate the focus move on !wasOpen.
-    assert.match(
-      src,
-      /const\s+wasOpen\s*=\s*modalEl\.classList\.contains\("open"\)/,
-      `${name} must capture wasOpen before adding the .open class`,
-    );
-    assert.match(
-      src,
-      /!wasOpen[\s\S]*dialogEl\.focus\(\{\s*preventScroll:\s*true\s*\}\)/,
-      `${name} must focus dialogEl with preventScroll only on fresh open`,
-    );
   }
 });
 
@@ -2918,30 +2762,6 @@ test("Drawer modals close on Escape — keyboard parity with backdrop click", ()
     "expected Esc to send cancel when wizard modal is open",
   );
   assert.doesNotMatch(appSource, /enterOverview\(/);
-});
-
-test("Drawer modal renderers toggle aria-hidden alongside .open class", () => {
-  const branchCleanupSrc = readFileSync(
-    resolve(here, "../branch-cleanup-modal.js"),
-    "utf8",
-  );
-  const migrationSrc = readFileSync(
-    resolve(here, "../migration-modal.js"),
-    "utf8",
-  );
-  // Both renderers must flip aria-hidden in lockstep with the .open class.
-  for (const [src, name] of [[branchCleanupSrc, "branch-cleanup-modal"], [migrationSrc, "migration-modal"]]) {
-    assert.match(
-      src,
-      /modalEl\.setAttribute\("aria-hidden",\s*"true"\)/,
-      `${name} must set aria-hidden="true" on close`,
-    );
-    assert.match(
-      src,
-      /modalEl\.removeAttribute\("aria-hidden"\)/,
-      `${name} must remove aria-hidden on open`,
-    );
-  }
 });
 
 test("Hotkey overlay manages focus on open / close (modal dialog a11y)", () => {
@@ -4280,6 +4100,16 @@ test("Per-window render key avoids JSON stringify and mapped tab allocation", ()
   );
 });
 
+test("Issue #8704 PM return controls precede the title and keep both fixed destinations", () => {
+  const source = extractFunctionBody(appSource, "ensureWindow");
+  const { document } = parseHTML(source.match(/<div class="titlebar">[\s\S]*?(?=<div class="window-body">)/)[0]);
+  const bar = document.querySelector(".titlebar");
+  assert.deepEqual([...bar.children].slice(0, 3).map(child => child.dataset.action || child.className),
+    ["pm-home", "pm-agents", "title"]);
+  assert.match(source, /pm-home.*window\.location\.assign\(HUB_URL_PATH\)/);
+  assert.match(source, /pm-agents.*openAgents\("ledger"\)/);
+});
+
 test("fixed window template keeps actions without a resize handle", () => {
   const ensureWindowBody = extractFunctionBody(appSource, "ensureWindow");
   assert.doesNotMatch(ensureWindowBody, /resize-handle|resizeHandle/);
@@ -4753,10 +4583,10 @@ test("SPEC #3206 v2: the notification bell lives in the shared header, not the r
   assert.equal(document.querySelector(".op-rail #op-notifications-button"), null);
   assert.ok(document.querySelector(".project-bar.app-head #app-head-nav"), "the header nav hosts the bell");
   // The rail group order stays intact.
-  const groups = Array.from(document.querySelectorAll(".op-rail > .op-rail__group")).map(
+  const groups = Array.from(document.querySelectorAll(".workspace-tools > .op-rail__group")).map(
     (group) => group.getAttribute("aria-label"),
   );
-  assert.deepEqual(groups, ["Navigate", "Surfaces"]);
+  assert.deepEqual(groups, ["Project screens", "Application tools"]);
 });
 
 test("SPEC #3206 v2: bell → op:command toggle-notifications → drawer toggle, Esc closes, badge is wired (FR-009 / FR-014)", () => {
@@ -4808,7 +4638,7 @@ test("SPEC #3206 v2: notification-center / badge CSS only references defined Ope
   assert.match(frontendStyle, /\.notification-center__item\[data-severity="critical"\]\s*\{[^}]*--color-state-blocked/);
   assert.match(frontendStyle, /\.notification-center__item\[data-severity="warning"\]\s*\{[^}]*--color-state-needs-input/);
   assert.match(frontendStyle, /\.notification-center__severity\[data-severity="critical"\]\s*\{[^}]*border-radius/);
-  assert.match(frontendStyle, /\.app-head__count\[data-has-error="true"\]\s*\{[^}]*--color-state-blocked/);
+  assert.match(frontendStyle, /\.app-head__error\s*\{[^}]*--color-state-blocked/);
   // history scrolls inside the drawer body
   assert.match(frontendStyle, /\.notification-center__body\s*\{[^}]*overflow-y:\s*auto/);
   // User ruling 2026-09-04: errors are read in ONE place, so the Issue
@@ -4839,7 +4669,7 @@ test("SPEC #3206 v2: the --z-* ladder keeps the persistent drawer below the tran
     /\.operator-notice-stack\s*\{[^}]*z-index:\s*var\(--z-notice-stack\)/,
     "the notice stack takes its tier from the token",
   );
-  assert.match(frontendStyle, /\.op-rail\s*\{[^}]*z-index:\s*var\(--z-rail\)/);
+  assert.match(frontendStyle, /\.workspace-tools\s*\{[^}]*z-index:\s*var\(--z-rail\)/);
 });
 
 // SPEC-4777 T-3: the Windows rail must reveal legacy grouped windows.

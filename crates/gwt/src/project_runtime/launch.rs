@@ -1520,7 +1520,7 @@ pub fn maybe_register_codex_managed_hook_trust_for_launch(
             };
             // Issue #3967 AC-1: trust every managed hooks file that can exist
             // on disk, not just the one this launch would generate. The
-            // `Both`-mode managed-asset writers (startup self-heal, hook front
+            // `Both`-mode managed-asset writers (launch preparation, hook front
             // door, health repair, SessionStart re-materialization) keep the
             // worktree-local copy refreshed even when generation targets the
             // workspace-home copy, and Codex discovers whichever it finds

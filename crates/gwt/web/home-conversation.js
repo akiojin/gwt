@@ -1,7 +1,9 @@
 import { uploadAttachmentFile } from "./attachment-upload.js";
+import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { decisionItemFromQueue, decisionMessageLines } from "./pm-chat.js";
+import { HUB_DECISIONS_URL_PATH } from "./frontend-route.js";
 import { agentAvatar } from "./agent-avatar.js";
 
 // Home is the conversation with the Project Manager (Issue #7639, SPEC #7007
@@ -41,12 +43,14 @@ const COPY = {
   deferring: "Moving to the end of the queue…",
   deferred: "Kept waiting. Nothing was decided.",
   delivered: project => `Delivered to the Project Manager of ${project}.`,
-  notConfirmed: "Delivery was not confirmed. Check the project before sending again.",
-  disconnected: "Home is not connected. Reconnect, then send again.",
-  refused: "The Project Manager did not accept the message.",
-  answerRefused: "The answer could not be recorded.",
-  deferRefused: "The decision could not be deferred.",
-  loadFailed: (project, error) => `Decisions of ${project} could not be read: ${error}`,
+  notConfirmed: "Delivery was not confirmed. The request may have reached the project. Check the project before trying again.",
+  disconnected: "Home is not connected. The request was not sent. Reconnect, then try again.",
+  refused: "Not sent: The Project Manager did not accept the message. Open the project and check the conversation before trying again.",
+  noManager: "Not sent: No Project Manager is running for this project. Open the project, then try again.",
+  closed: "This decision is no longer open. Your answer was not recorded. Check the outcome in the project.",
+  answerRefused: "The project rejected the answer. The decision may still be waiting. Check it in the project before trying again.",
+  deferRefused: "The decision was not deferred. The queue order may be out of date. Check the decision in the project.",
+  loadFailed: project => `Decisions for ${project} could not be read. This list may be incomplete. Open the project to check for waiting decisions.`,
 };
 
 const SEND_TIMEOUT_MS = 15_000;
@@ -69,13 +73,16 @@ const EMPTY_STATE = Object.freeze({
 function withDecisions(state, event) {
   if (!Number.isSafeInteger(event.request_id) || event.request_id <= state.appliedRequest) return state;
   const priorProjects = new Map(state.projects.map(project => [project.key, project]));
-  const projects = (event.projects || []).map(project => ({
-    key: project.project_key, title: project.title || project.project_key,
-    pmAvailable: Boolean(project.pm_available), pmInterrupted: Boolean(project.pm_interrupted), error: project.error || null,
-    decisions: project.decisions || [], waitingCount: project.waiting_count ?? 0,
-    conversation: project.conversation,
-    ...conversationHistory(priorProjects.get(project.project_key), project.conversation),
-  }));
+  const projects = (event.projects || []).map((project, index) => {
+    const name = projectDisplayName(project, "");
+    return {
+      key: project.project_key, title: name || `Untitled project ${index + 1}`, mentionable: Boolean(name),
+      pmAvailable: Boolean(project.pm_available), pmInterrupted: Boolean(project.pm_interrupted), error: project.error || null,
+      decisions: project.decisions || [], waitingCount: project.waiting_count,
+      conversation: project.conversation,
+      ...conversationHistory(priorProjects.get(project.project_key), project.conversation),
+    };
+  });
   // A rejected worker reply has queues with errors but no fresh PM view.
   const pm = event.pm === undefined ? state.pm : event.pm;
   return withProjects({
@@ -84,7 +91,14 @@ function withDecisions(state, event) {
   }, projects);
 }
 
-function conversationHistory(previous, conversation) {
+// Issue #5016 AC-15: the most PM messages Home keeps per project as the live
+// conversation grows. Older ones are evicted from the front and come back
+// through "load older". Pages the user loads explicitly raise that project's
+// ceiling (`historyLimit`) so the next eviction does not drop them again; the
+// ceiling resets when the conversation source changes.
+export const HOME_HISTORY_LIMIT = 1000;
+
+export function conversationHistory(previous, conversation) {
   const latest = conversation?.messages || [];
   const sameSource = previous?.conversation?.conversation_id === conversation?.conversation_id;
   const prior = sameSource ? previous?.history || [] : [];
@@ -97,9 +111,16 @@ function conversationHistory(previous, conversation) {
   for (const message of [...older, ...prior.slice(0, Math.max(0, overlap)), ...latest]) {
     messages.set(message.id, message);
   }
+  const all = [...messages].map(([, message]) => message);
+  const priorLimit = (sameSource && previous?.historyLimit) || HOME_HISTORY_LIMIT;
+  const historyLimit = older.length ? Math.max(priorLimit, all.length) : priorLimit;
+  // The latest page is never evicted, whatever its size.
+  const evicted = Math.max(0, Math.min(all.length - historyLimit, all.length - latest.length));
   return {
-    history: [...messages].map(([, message]) => message),
-    hasOlder: Boolean(conversation?.has_older) && (older.length > 0 || overlap < 0 || previous?.hasOlder),
+    history: all.slice(evicted),
+    historyLimit,
+    hasOlder: evicted > 0
+      || (Boolean(conversation?.has_older) && (older.length > 0 || overlap < 0 || previous?.hasOlder)),
   };
 }
 
@@ -115,10 +136,10 @@ function withDecisionResult(state, event) {
   if (!pending?.decisionId || pending.requestId !== event.request_id) return state;
   const queue = event.decisions;
   const next = queue ? withProjects(state, state.projects.map(project => project.key !== pending.projectKey ? project
-    : { ...project, decisions: queue.items || [], waitingCount: queue.waiting_count ?? 0 })) : state;
+    : { ...project, decisions: queue.items || [], waitingCount: queue.waiting_count })) : state;
   if (!event.ok) {
     return { ...next, pending: null, failure: { topicId: pending.topicId,
-      message: event.error || (pending.defer ? COPY.deferRefused : COPY.answerRefused) } };
+      message: pending.defer ? COPY.deferRefused : /no longer open/i.test(event.error) ? COPY.closed : COPY.answerRefused } };
   }
   if (pending.defer) return { ...next, pending: null, failure: null };
   return {
@@ -166,7 +187,8 @@ function withSendResult(state, requestId, ok, error) {
   const pending = state.pending;
   if (!pending || pending.decisionId || pending.requestId !== requestId) return state;
   if (!ok) {
-    return { ...state, pending: null, failure: { topicId: null, message: error || COPY.refused } };
+    const message = /^No Project Manager is running for this project\./.test(error) ? COPY.noManager : COPY.refused;
+    return { ...state, pending: null, failure: { topicId: null, message } };
   }
   const receipt = {
     id: `sent-${requestId}`, projectKey: pending.projectKey, project: pending.project,
@@ -196,7 +218,7 @@ function decisionsOf(state) {
 function homeConversationView(state, route) {
   const settled = new Set(state.settled.map(entry => entry.id));
   const projects = state.projects.map(project => ({
-    key: project.key, title: project.title, pmAvailable: project.pmAvailable,
+    key: project.key, title: project.title, mentionable: project.mentionable, pmAvailable: project.pmAvailable,
   }));
   const pending = state.pending;
   const waiting = decisionsOf(state)
@@ -231,6 +253,7 @@ function homeConversationView(state, route) {
       if (message.role === "user") sentAt = sentByNativeId.get(id)?.at;
       const receipt = sentByNativeId.get(id);
       const topic = { id, kind: message.role === "assistant" ? "pm-message" : "message",
+        textTree: message.role === "assistant" ? message.text_tree : undefined,
         project: project.title, lines: [receipt?.text ?? message.text], attachments: receipt?.attachments };
       // Keep a submitted turn at its delivery position when native history
       // replaces the optimistic user message and the reply starts.
@@ -243,11 +266,20 @@ function homeConversationView(state, route) {
     .sort((a, b) => (a.sortAt ?? a.createdAt ?? "").localeCompare(b.sortAt ?? b.createdAt ?? "")), ...replyWaiting];
   // Issue #7742 AC-4: the queues' own waiting counts, never a recount of the
   // topics drawn here.
-  const count = state.loaded ? state.projects.reduce((sum, project) => sum + project.waitingCount, 0) : null;
+  const complete = state.loaded && state.projects.every(project =>
+    !project.error && Number.isSafeInteger(project.waitingCount) && project.waitingCount >= 0);
+  const count = complete ? state.projects.reduce((sum, project) => sum + project.waitingCount, 0) : null;
+  const notices = state.projects.filter(project => project.error)
+    .map(project => COPY.loadFailed(project.title === project.key ? "this project" : project.title));
+  // A refreshed queue can remove the card that would otherwise carry this error.
+  if (state.failure?.topicId && !topics.some(topic => topic.id === state.failure.topicId)) {
+    notices.push(state.failure.message);
+  }
   const greeting = !state.catalogLoaded || !state.loaded ? COPY.loading
     : !state.hasProjects ? COPY.greeting.noProjects
       : !projects.length ? COPY.greeting.noneOpen
-        : count ? COPY.greeting.waiting(count) : COPY.greeting.clear;
+        : count == null ? "Some decisions could not be checked."
+          : count ? COPY.greeting.waiting(count) : COPY.greeting.clear;
   const replyTo = waiting.find(topic => topic.id === state.replyTo) ?? null;
   return {
     pm: { name: state.pm?.name || COPY.pmName, role: COPY.pmRole,
@@ -256,18 +288,19 @@ function homeConversationView(state, route) {
     guide: state.catalogLoaded && !state.hasProjects,
     noneOpen: state.catalogLoaded && state.loaded && state.hasProjects && !projects.length,
     waiting: count,
-    waitingLabel: count ? COPY.waiting(count) : COPY.noneWaiting,
+    waitingLabel: !state.loaded ? "Loading decisions…" : count == null ? "Decision count unavailable"
+      : count ? COPY.waiting(count) : COPY.noneWaiting,
     // The first decision down the timeline that has not been put off.
     firstWaitingId: (topics.find(topic => topic.kind === "decision" && !topic.deferred)
       ?? topics.find(topic => topic.kind === "decision"))?.id ?? null,
     greeting,
-    notices: state.projects.filter(project => project.error)
-      .map(project => COPY.loadFailed(project.title, project.error)),
+    notices,
     resolved: state.settled.filter(entry => !state.hidden.includes(entry.id))
       .map(entry => ({ ...entry, answeredAt: isoTime(entry.answeredAt) })),
     topics,
     hasOlder: state.projects.some(project => project.hasOlder),
     decisionsOnly: route.decisions,
+    decisionsUrl: !route.decisions && count > 0 ? HUB_DECISIONS_URL_PATH : null,
     initialMessage: route.project && route.message ? topicId(route.project, route.message) : null,
     busy: Boolean(pending),
     composer: {
@@ -284,7 +317,7 @@ function homeConversationView(state, route) {
 
 export function createHomeConversation({
   document, window: win, send, onPmChange = () => {}, onOpenFolder = () => {}, onClone = () => {},
-  onOpenProjects = () => {}, scheduleFrame,
+  onOpenProjects = () => {}, onOpenTasks = () => {}, scheduleFrame,
 }) {
   const state = createUiStateStore(EMPTY_STATE);
   const query = new URL(win.location.href).searchParams;
@@ -405,6 +438,7 @@ export function createHomeConversation({
     importFromGitHub: () => onClone("search"),
     clone: () => onClone("url"),
     openProjects: () => onOpenProjects(),
+    openTasks: () => onOpenTasks(),
   };
 
   // A receive only commits state; everything that follows from it is below.
@@ -431,7 +465,7 @@ export function createHomeConversation({
     model.update(() => view);
     if (waitingChanged || current.pm !== lastPm) {
       lastPm = current.pm;
-      onPmChange({ name: current.pm?.name, avatar: current.pm?.avatar, decisions: view.waiting ?? 0 });
+      onPmChange({ name: current.pm?.name, avatar: current.pm?.avatar, decisions: view.waiting });
     }
   });
   // A message in flight is given a bounded time to be confirmed; once it is

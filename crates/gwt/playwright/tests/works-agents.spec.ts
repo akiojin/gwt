@@ -82,6 +82,39 @@ test.describe("Works and Agents approved baseline", () => {
     if (failures.length > 1) throw new AggregateError(failures, "Works assertions and source post proof failed");
   });
 
+  test("Work Board follows the selected session through paged predecessor history", async ({ page }, info) => {
+    await page.setViewportSize({ width: 400, height: 900 });
+    const button = workRow(page, "agent-one").getByRole("button", { name: "Board", exact: true });
+    await expect(button).toBeVisible({ timeout: 4000 });
+    await expect(workRow(page, "agent-two").locator(".work-board")).toBeHidden();
+    await button.click();
+    const board = page.locator('.workspace-window[data-id="board-window"]');
+    await expect(board.getByText("Current update", { exact: true })).toBeVisible();
+    await expect(board.getByText("General update", { exact: true })).toBeVisible();
+    await expect(board.getByText("Other update", { exact: true })).toHaveCount(0);
+    await board.locator(".board-load-older").click();
+    await expect(board.getByText("Before handoff", { exact: true })).toBeVisible();
+    expect(await sent(page)).toContainEqual(expect.objectContaining({ kind: "load_board_history", all: true }));
+    await expect(board.locator(".board-status")).toHaveText("3 entries", { timeout: 3000 });
+    await expect(board.locator(".board-composer-to-select")).toHaveValue("current");
+    await board.locator('[data-board-entry-id="old"] .board-reply-button').click();
+    await expect(board.locator(".board-reply-banner")).toContainText("Before handoff");
+    await page.screenshot({ path: info.outputPath("work-board-history.png") });
+    await board.getByRole("button", { name: "Cancel reply" }).click();
+    await board.locator(".board-all-filter").click();
+    await expect(board.getByText("Other update", { exact: true })).toBeVisible();
+  });
+
+  test("Landed PRs show measured zero and clear on disconnect at narrow width", async ({ page }, info) => {
+    await page.setViewportSize({ width: 400, height: 900 });
+    const landed = works(page).locator('[data-metric="today-landed"]');
+    await expect(landed).toHaveText("0");
+    await expectNoHorizontalOverflow(page, ".works-surface:not(.works-surface--preview)");
+    await page.screenshot({ path: info.outputPath("landed-prs.png") });
+    await page.evaluate(() => (window as any).__worksAgentsFixture.loseWorksProof("clear"));
+    await expect(landed).toHaveText("—");
+  });
+
   test("a workspace snapshot cannot roll back a later runtime status in the same burst", async ({ page }) => {
     await page.evaluate(() => {
       const fixture = (window as any).__worksAgentsFixture;
@@ -104,9 +137,12 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(works(page).locator('[data-count="running"]')).toHaveText("2");
     await expect(works(page).locator(".work-row")).toHaveCount(3);
     await expect(works(page).locator('[data-metric="fleet-now"]')).toHaveText("30");
+    const cards = works(page).locator(".works-counts .work-count-card");
+    await expect(cards.locator(".work-count-label")).toHaveText(["Running", "Blocked", "Idle", "Agent errors"]);
+    await expect(cards.first()).not.toHaveCSS("border-radius", "0px");
     const needsHuman = page.locator("#op-strip-needs-human");
     await expect(needsHuman).toBeVisible();
-    await expect(needsHuman).toHaveText("Needs human 2");
+    await expect(needsHuman).toHaveText("Needs attention: 2");
     await expect(needsHuman).toHaveCSS("white-space", "nowrap");
     await info.attach("works-status", { body: await page.screenshot(), contentType: "image/png" });
     await page.evaluate(() => {
@@ -115,7 +151,7 @@ test.describe("Works and Agents approved baseline", () => {
       fixture.monitorActive(3, 0);
     });
     await expect(works(page).locator('[data-metric="fleet-now"]')).toHaveText("—");
-    await expect(needsHuman).toHaveText("Needs human 0");
+    await expect(needsHuman).toHaveText("Needs attention: 0");
     await openRail(page, "agents");
     // Issue #8512: the running count is not repeated on Agents.
     await expect(roster(page).locator(".roster-active")).toHaveCount(0);
@@ -329,7 +365,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(page.locator("#op-strip-waiting")).toHaveText("1");
     await page.evaluate(() => (window as any).__worksAgentsFixture.output("agent-one", "Waiting for background terminal\r\n"));
-    await openRail(page, "agents");
+    await page.locator(".app-head [data-destination=agents]").click();
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 2 / Team 3");
     await expect(roster(page).locator('.roster-row[data-member-id="m-one"] .roster-state')).toContainText("In Works");
     await page.screenshot({ path: info.outputPath("issue-6362-background-busy.png") });
@@ -351,7 +387,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(works(page).locator(".work-row")).toHaveCount(1);
     await expect(workRow(page, "pm-window").locator(".window-role-badge")).toHaveText("PM");
     await expect(page.locator("#op-strip-running")).toHaveText("3");
-    await openRail(page, "agents");
+    await page.locator(".app-head [data-destination=agents]").click();
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 0 / Team 3");
 
     // An assigned idle child is still Busy while its runtime is counted as IDLE.
@@ -373,7 +409,7 @@ test.describe("Works and Agents approved baseline", () => {
     await page.evaluate(() => (window as any).__worksAgentsFixture.status("agent-one", "running"));
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(works(page).locator('[data-count="running"]')).toHaveText("3");
-    await openRail(page, "agents");
+    await page.locator(".app-head [data-destination=agents]").click();
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 1 / Team 3");
 
     // A Issues reservation retains its slot without inventing a live member.
@@ -391,20 +427,30 @@ test.describe("Works and Agents approved baseline", () => {
   });
 
   test("Issue #7035 Agents lists slot-occupying review windows and counts them as busy", async ({ page }, info) => {
-    await openRail(page, "agents");
+    await page.locator(".app-head [data-destination=agents]").click();
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 2 / Team 3");
     const reviews = roster(page).getByRole("list", { name: "Review windows" });
     await expect(reviews).toBeHidden();
-    await page.evaluate(() => (window as any).__worksAgentsFixture.reviewWindow(2970));
+    await page.evaluate(() => (window as any).__worksAgentsFixture.reviewWindow(4000));
     await expect(reviews).toBeVisible();
     const row = reviews.locator('.roster-row[data-review-session-id="s-review"]');
     await expect(row.locator("h3")).toHaveText("Uta");
-    await expect(row.locator(".roster-purpose")).toHaveText("Review · Issue #2970");
-    await expect(row.locator(".roster-state")).toHaveText("Reviewing #2970");
+    await expect(row.locator(".roster-purpose")).toHaveText("Review · Issue #4000");
+    await expect(row.locator(".roster-state")).toHaveText("Reviewing #4000");
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 3 / Team 3");
+    const button = await row.locator("button").elementHandle();
+    await button.focus();
+    await page.evaluate(() => (window as any).__worksAgentsFixture.updateReview(4001, 1));
+    await expect(row.locator(".roster-state")).toHaveText("Reviewing #4001");
+    expect(await button.evaluate(node => document.activeElement === node)).toBe(true);
+    await page.evaluate(() => (window as any).__worksAgentsFixture.updateReview(4000, 2));
+    await expect(row).toHaveAttribute("data-runtime-incarnation", "2");
+    expect(await button.evaluate(node => node.isConnected)).toBe(false);
+    await expect(row.locator("button")).not.toBeFocused();
     await page.evaluate(() => (window as any).__worksAgentsFixture.echoInputForWorks());
     for (const width of [1440, 400]) {
       await page.setViewportSize({ width, height: 1000 });
+      await expect(row.locator(".roster-implementers")).toHaveText("Implemented by Aster");
       const open = row.getByRole("button", { name: "Open Uta review terminal" });
       await open.focus(); await open.press("Enter");
       await expect(main(page)).toHaveAttribute("data-surface", "works");
@@ -427,9 +473,53 @@ test.describe("Works and Agents approved baseline", () => {
     }
     await expectNoHorizontalOverflow(page, ".agents-surface:not(.agents-surface--preview)");
     await page.screenshot({ path: info.outputPath("issue-7035-review-windows.png") });
+    await page.evaluate(() => (window as any).__worksAgentsFixture.bindReviewer());
+    await expect(reviews).toBeHidden();
+    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 3 / Team 3");
+    const reviewer = roster(page).locator('.roster-row[data-member-id="m-idle"] .roster-purpose');
+    await expect(reviewer).toContainText("Review · Issue #4000");
+    await reviewer.click();
+    await expect(full(page).locator(".xterm")).toHaveCount(1);
+    await full(page).getByRole("button", { name: "View Cedar in Agents" }).click();
+    await expect(roster(page).locator(".roster-detail h3")).toHaveText("Cedar");
     await page.evaluate(() => (window as any).__worksAgentsFixture.census(["pm-window", "agent-one"]));
     await expect(reviews).toBeHidden();
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 1 / Team 3");
+  });
+
+  test("Works PM status shows the next trigger and requested action", async ({ page }, info) => {
+    const row = workRow(page, "pm-window");
+    for (const width of [1440, 400]) {
+      await page.setViewportSize({ width, height: 1000 });
+      const next = row.getByText("Next Scan queue", { exact: true });
+      const action = row.getByText("User action Confirm scope", { exact: true });
+      await action.scrollIntoViewIfNeeded();
+      await expect(next).toBeInViewport({ ratio: 1 });
+      await expect(action).toBeInViewport({ ratio: 1 });
+      await expectNoHorizontalOverflow(page, ".works-surface:not(.works-surface--preview)");
+      await page.screenshot({ path: info.outputPath(`works-pm-status-${width}.png`) });
+    }
+  });
+
+  test("Issue #4777 links the PM in Works to its own Agents row and back", async ({ page }, info) => {
+    for (const width of [1440, 400]) {
+      await page.setViewportSize({ width, height: 1000 });
+      const source = width === 1440 ? workRow(page, "pm-window") : full(page);
+      await source.getByRole("button", { name: "View Yuu in Agents" }).press("Enter");
+      const pm = roster(page).getByRole("group", { name: "Project Manager", exact: true });
+      await expect(pm.locator(".roster-pm-name")).toHaveText("Yuu");
+      const open = pm.getByRole("button", { name: "View Yuu in Works" });
+      await expect(open).toBeFocused();
+      await expectNoHorizontalOverflow(page, ".agents-surface:not(.agents-surface--preview)");
+      await page.screenshot({ path: info.outputPath(`pm-navigation-${width}.png`) });
+      await open.press("Space");
+      await expect(main(page)).toHaveAttribute("data-surface", "works");
+      await expect(full(page).locator(".work-name")).toHaveText("Yuu");
+      await expect(full(page).locator('.works-terminal[data-window-id="pm-window"] .xterm')).toHaveCount(1);
+    }
+    await full(page).getByRole("button", { name: "View Yuu in Agents" }).click();
+    await roster(page).getByRole("button", { name: "Open PM terminal" }).click();
+    await expect(main(page)).toHaveAttribute("data-surface", "pm");
   });
 
   test("PM-first list opens the same native terminal, passes Esc and links exact current members", async ({ page }, info) => {
@@ -444,7 +534,8 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(works(page).locator('[data-metric="today-input"]')).toHaveText("—");
     await expect(works(page).locator('[data-metric="today-cache"]')).toHaveText("—");
     await expect(works(page).locator('[data-metric="today-output"]')).toHaveText("—");
-    await expect(works(page).locator('[data-metric="today-cost"], [data-metric="today-landed"]')).toHaveCount(0);
+    await expect(works(page).locator('[data-metric="today-cost"]')).toHaveCount(0);
+    await expect(works(page).locator('[data-metric="today-landed"]')).toHaveText("0");
     await expect(works(page).locator('[data-availability="today"]')).toContainText("No data");
     await expect(works(page).locator('[data-availability="fleet"]')).toContainText("No data");
     await expect(works(page).locator(".works-source-note")).toHaveCount(0);
@@ -560,6 +651,18 @@ test.describe("Works and Agents approved baseline", () => {
 
     await full(page).getByRole("button", { name: "Back to Works" }).click();
     await workRow(page, "agent-one").getByRole("button", { name: "View Aster in Agents" }).press("Enter");
+    const terminalAction = roster(page).getByRole("button", { name: "Open terminal in Works", exact: true });
+    await terminalAction.focus();
+    await page.keyboard.down("Space");
+    await page.evaluate(() => (window as any).__worksAgentsFixture.workspaceTitle("Updated before opening terminal"));
+    await expect(now).toContainText("Updated before opening terminal");
+    await expect(terminalAction).toBeFocused();
+    await page.keyboard.up("Space");
+    await expect(main(page)).toHaveAttribute("data-surface", "works");
+    expect(await full(page).locator(".xterm").evaluate(node => node === (window as any).__worksNativeTerminal)).toBe(true);
+
+    await full(page).getByRole("button", { name: "Back to Works" }).click();
+    await workRow(page, "agent-one").getByRole("button", { name: "View Aster in Agents" }).press("Enter");
     const memberOrder = () => roster(page).locator(".roster-row").evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.memberId));
     await page.evaluate(() => (window as any).__worksAgentsFixture.reorderMembers(["m-two", "m-one", "m-idle"]));
     await expect.poll(memberOrder).toEqual(["m-two", "m-one", "m-idle"]);
@@ -598,6 +701,36 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(works(page).locator(".works-fleet svg")).toHaveAttribute("data-known-count", "25");
     await expect(workRow(page, "agent-one").locator('[data-stat="context"]')).toHaveText("0%");
     await page.screenshot({ path: info.outputPath("works-measured-zero.png") });
+  });
+
+  test("SPEC 5016 AC-16 an equal usage push leaves Works and Agents untouched", async ({ page }, info) => {
+    const metric = works(page).locator('[data-metric="today-input"]');
+    await page.evaluate(() => (window as any).__worksAgentsFixture.usage("measured", 3, [0, 0], true));
+    await expect(metric).toHaveText("9");
+    await openRail(page, "agents");
+    await expect(roster(page)).toBeVisible();
+    // Opening Agents requests its own readbacks; start counting after two quiet frames.
+    await expect.poll(() => page.evaluate(() => new Promise<number>(resolve => {
+      let mutations = 0;
+      const observer = new MutationObserver(records => { mutations += records.length; });
+      observer.observe(document.querySelector('[aria-label="Main pane"]')!, { childList: true, subtree: true, characterData: true, attributes: true });
+      requestAnimationFrame(() => requestAnimationFrame(() => { observer.disconnect(); resolve(mutations); }));
+    }))).toBe(0);
+    await page.evaluate(() => {
+      const state = { mutations: 0, observer: null as MutationObserver | null };
+      state.observer = new MutationObserver(records => { state.mutations += records.length; });
+      state.observer.observe(document.querySelector('[aria-label="Main pane"]')!, { childList: true, subtree: true, characterData: true, attributes: true });
+      (window as any).__equalUsageObservation = state;
+    });
+    // The injected push is received synchronously; two frames cover its batched render.
+    await page.evaluate(() => (window as any).__worksAgentsFixture.usage("measured", 3, [0, 0], true));
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const equal = await page.evaluate(() => { const state = (window as any).__equalUsageObservation; state.observer.disconnect(); return state.mutations; });
+    expect(equal, "an equal usage push must not re-render the Agents roster").toBe(0);
+    await openRail(page, "works");
+    await page.evaluate(() => (window as any).__worksAgentsFixture.usage("measured", 4, [0, 0], true));
+    await expect(metric).toHaveText("12");
+    await page.screenshot({ path: info.outputPath("works-equal-usage.png") });
   });
 
   test("telemetry updates retain native host focus and unchanged SVG children", async ({ page }, info) => {
@@ -692,7 +825,7 @@ test.describe("Works and Agents approved baseline", () => {
         await expect(surface.locator('.work-row[data-window-id="agent-one"] .terminal-text-preview x')).toHaveCount(0);
         await expect(surface.locator(".work-row")).toHaveCount(3);
         await expect(surface.locator(".works-counts [data-count]")).toHaveCount(4);
-        await expect(surface.locator(".works-today [data-metric]")).toHaveCount(4);
+        await expect(surface.locator(".works-today [data-metric]")).toHaveCount(5);
         await expect(surface.locator(".works-fleet svg")).toHaveAttribute("data-known-count", "0");
         await expect(surface.locator('.work-row[data-window-id="agent-one"] .work-stats [data-stat]')).toHaveCount(8);
       }
@@ -757,9 +890,146 @@ test.describe("Works and Agents approved baseline", () => {
     await page.screenshot({ path: info.outputPath("works-output-lines-10.png") });
   });
 
+  test("Project assignments retain focused buttons across additions and removals and release them on disposal", async ({ page }) => {
+    const result = await page.evaluate(async () => {
+      const load = (path: string) => import(path);
+      const { createAgentsSurface } = await load("/agents-surface.js");
+      const { createUiStateStore } = await load("/ui-state-store.js");
+      const frames = new Set<() => void>();
+      const options = { scheduleFrame(fn: () => void) { frames.add(fn); return () => frames.delete(fn); } };
+      const foreign = { project_key: "other", project_name: "Beta", session_id: "remote" };
+      const local = { project_key: "here", project_name: "Alpha", session_id: "s1" };
+      const member = { member_id: "one", name: "One", assignment: { session_id: "s1" } };
+      const roster = (active_assignments: typeof local[]) => ({ project_key: "here", revision: 1, members: [{ ...member, active_assignments }] });
+      const rosterModel = createUiStateStore(roster([foreign]), options);
+      const activityModel = createUiStateStore({ agents: [{ window_id: "w", session_id: "s1", runtime_incarnation: 4 }], count: 1 }, options);
+      const windowCatalogModel = createUiStateStore({ catalog: { appState: { tabs: [{ workspace: {
+        windows: [{ id: "w", session_id: "s1", agent_member_id: "one" }],
+      } }] } } }, options);
+      const actions: string[] = [];
+      const surface = createAgentsSurface({ document, rosterModel, activityModel, windowCatalogModel,
+        onOpenWork: ({ session_id }: { session_id: string }) => actions.push(session_id),
+        onNavigateProject: (project: string) => actions.push(project) });
+      document.body.append(surface.element);
+      surface.setView("ledger");
+      const button = (key: string) => surface.element.querySelector(`[data-assignment-project="${key}"]`);
+      const original = button("other");
+      original.focus();
+      const update = (items: typeof local[]) => {
+        rosterModel.update(() => roster(items));
+        for (const frame of [...frames]) { frames.delete(frame); frame(); }
+        return original === button("other") && document.activeElement === original;
+      };
+      const added = update([local, foreign]);
+      button("here").click();
+      const removed = update([foreign]);
+      button("other").click();
+
+      const terminal = surface.element.querySelector(".roster-open");
+      activityModel.update(() => ({ agents: [{ window_id: "w", session_id: "s1", runtime_incarnation: 5 }], count: 1 }));
+      terminal.click(); // The old button must reject the successor even before the frame runs.
+      for (const frame of [...frames]) { frames.delete(frame); frame(); }
+      const successor = surface.element.querySelector(".roster-open");
+      const replaced = !terminal.isConnected && successor.isConnected;
+      successor.click();
+      surface.dispose();
+      const released = !successor.isConnected && !surface.element.querySelector(".roster-actions");
+      rosterModel.update(() => roster([]));
+      activityModel.update(() => ({ agents: [], count: 0 }));
+      windowCatalogModel.update(() => ({ catalog: { appState: {} } }));
+      const left = surface.element.querySelectorAll("[data-assignment-project]").length;
+      surface.element.remove();
+      return { added, removed, actions, replaced, released, left, pending: frames.size };
+    });
+    expect(result).toEqual({ added: true, removed: true, actions: ["s1", "other", "s1"], replaced: true, released: true, left: 0, pending: 0 });
+  });
+
+  test("Assignment history retains updated sessions and clears activity notices on disposal", async ({ page }) => {
+    const result = await page.evaluate(async () => {
+      const load = (path: string) => import(path);
+      const { createAgentsSurface } = await load("/agents-surface.js");
+      const { createUiStateStore } = await load("/ui-state-store.js");
+      const member = { member_id: "one", name: "One", traits: { dedicated_pm: true }, assignment: { session_id: "s1" }, history: [{ session_id: "past", title: "Earlier" }] };
+      const rosterModel = createUiStateStore({ revision: 1, members: [member] });
+      const activityModel = createUiStateStore({ agents: [], count: 0 });
+      const windowCatalogModel = createUiStateStore({ catalog: { appState: {} } });
+      const surface = createAgentsSurface({ document, rosterModel, activityModel, windowCatalogModel });
+      document.body.append(surface.element);
+      surface.setView("ledger");
+      const row = () => surface.element.querySelector(".roster-history li");
+      const original = row();
+      const heading = surface.element.querySelector(".roster-detail-heading h3");
+      const id = surface.element.querySelector(".roster-member-id");
+      const reasoning = surface.element.querySelector("[data-effective-reasoning]");
+      const defaultShown = reasoning.getBoundingClientRect().height > 0 && reasoning.textContent === "Reasoning at launch: tool default.";
+      const visible = heading.textContent === "One" && id.title === "one" && id.getBoundingClientRect().height > 0;
+      rosterModel.update(() => ({ revision: 2, members: [{ ...member, name: "Two", traits: { dedicated_pm: true, reasoning_level: "high" }, history: [{ ...member.history[0], title: "Updated" }] }] }));
+      surface.sync();
+      const retained = original === row() && row().textContent.includes("Updated")
+        && defaultShown && reasoning.isConnected && reasoning.textContent === "Reasoning at launch: High, from Traits."
+        && visible && heading.isConnected && heading.textContent === "Two";
+      const notice = () => surface.element.querySelector(".roster-detail p.roster-description");
+      surface.setView("project");
+      const activity = (count: number | null) => {
+        activityModel.update(() => ({ agents: [], count }));
+        surface.sync();
+        return notice();
+      };
+      const first = activity(null);
+      const ordered = first.getBoundingClientRect().height > 0 && first.textContent === "Activity unavailable"
+        && first.parentElement.previousElementSibling.matches(".roster-plans")
+        && first.parentElement.nextElementSibling.matches(".roster-history");
+      surface.sync();
+      const stable = first === notice();
+      const recovered = activity(0) === null;
+      const restored = activity(null)?.textContent;
+      surface.dispose();
+      const cleared = row() === null && notice() === null && !heading.isConnected && !id.isConnected && !reasoning.isConnected;
+      surface.element.remove();
+      return { retained, ordered, stable, recovered, restored, cleared };
+    });
+    expect(result).toEqual({ retained: true, ordered: true, stable: true, recovered: true, restored: "Activity unavailable", cleared: true });
+  });
+
+  test("Team metrics and Past retain cells and release contents and subscriptions on disposal", async ({ page }) => {
+    const result = await page.evaluate(async () => {
+      const load = (path: string) => import(path);
+      const { createAgentsSurface } = await load("/agents-surface.js");
+      const { createUiStateStore } = await load("/ui-state-store.js");
+      const frames = new Set<() => void>();
+      const options = { scheduleFrame(fn: () => void) { frames.add(fn); return () => frames.delete(fn); } };
+      const author = { session_id: "previous", name: "Author", post_count: 1 };
+      const member = { member_id: "one", name: "One" };
+      const rosterModel = createUiStateStore({ revision: 1, members: [member], past_contributors: [author] }, options);
+      const activityModel = createUiStateStore({ agents: [], count: 0 }, options);
+      const windowCatalogModel = createUiStateStore({ catalog: { appState: {} } }, options);
+      const surface = createAgentsSurface({ document, rosterModel, activityModel, windowCatalogModel });
+      const panel = surface.element.querySelector(".roster-past");
+      const row = panel.querySelector("tbody tr");
+      const cells = () => [...surface.element.querySelectorAll(".roster-detail .roster-stat b")];
+      const original = cells();
+      const missing = original.map(cell => cell.textContent);
+      rosterModel.update((state: object) => ({ ...state, revision: 2,
+        members: [{ ...member, issue_count: 3, landed_count: 0, active_seconds: 7200, tokens: 5000 }],
+        past_contributors: [{ ...author, post_count: 2 }] }));
+      for (const frame of [...frames]) { frames.delete(frame); frame(); }
+      const measured = cells().map(cell => cell.textContent);
+      const retained = original.every((cell, index) => cell === cells()[index]) && row === panel.querySelector("tbody tr") && row.lastElementChild.textContent === "2";
+      surface.dispose();
+      rosterModel.update(() => ({ members: [] }));
+      activityModel.update(() => ({ agents: [], count: null }));
+      windowCatalogModel.update(() => ({ catalog: { appState: {} } }));
+      return { missing, measured, retained, children: panel.childElementCount, pending: frames.size,
+        stats: surface.element.querySelectorAll(".roster-stats").length };
+    });
+    expect(result).toEqual({ missing: Array(4).fill("Not measured"), measured: ["3", "0", "2h", "5K"],
+      retained: true, children: 0, pending: 0, stats: 0 });
+  });
+
   test("Team/Past, revision readback, idle-safe links and 400px layouts retain the approved roster", async ({ page }, info) => {
     await openRail(page, "agents");
     await expect(roster(page).getByRole("tab", { name: "Team", exact: true })).toHaveAttribute("aria-selected", "true");
+    await page.locator(".app-head [data-destination=agents]").click();
     await expect(roster(page).locator(".roster-count")).toHaveText("3");
     await expect(roster(page).locator(".roster-capacity-value")).toHaveText("3");
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Recommended capacity 6");
@@ -771,10 +1041,12 @@ test.describe("Works and Agents approved baseline", () => {
       await expect(roster(page).getByLabel(label, { exact: true })).toHaveCount(0);
     for (const key of ["agent_id", "model", "reasoning"])
       await expect(roster(page).locator(`.roster-detail [data-member-tuning-field="${key}"]`)).toBeHidden();
-    await expect(roster(page).locator(".roster-description").first()).toContainText("available execution environments");
+    await expect(roster(page).locator(".roster-description[data-ledger-only]").first()).toContainText("available execution environments");
     await expect(roster(page).locator(".roster-detail-heading")).not.toContainText("Fixture model");
     await expect(roster(page).locator(".roster-saved-settings")).toHaveCount(0);
     await expect(roster(page).locator(".roster-detail")).not.toContainText("saved-manual-model");
+    await openRail(page, "agents");
+    await expect(roster(page).locator(".roster-current-start")).toHaveText("Started: 2026-10-23 00:00 UTC");
     await expect(roster(page).locator(".roster-current-config")).toHaveText("Recorded name: Launch author · Tool: codex · Recorded model: launch-model");
     expect(await roster(page).locator(".roster-history li").allTextContents()).toEqual([
       expect.stringMatching(/Now.*#4777.*Current issue/), expect.stringContaining("Later slice"), expect.stringContaining("Earlier slice"),
@@ -797,6 +1069,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-past tbody tr")).toContainText("2026-10-20");
     await page.screenshot({ path: info.outputPath("agents-approved-past.png") });
     await roster(page).getByRole("tab", { name: "Team", exact: true }).click();
+    await page.locator(".app-head [data-destination=agents]").click();
     await roster(page).getByLabel("Name for new member", { exact: true }).fill("Dahlia");
     await roster(page).locator('.roster-capacity [data-action="add"]').click();
     await expect(roster(page).locator(".roster-count")).toHaveText("4");
@@ -874,7 +1147,7 @@ test.describe("Works and Agents approved baseline", () => {
     await added.click();
     await expect(added).toHaveAttribute("aria-selected", "true");
     await page.reload();
-    await openRail(page, "agents");
+    await page.locator(".app-head [data-destination=agents]").click();
     await expect(added).toBeVisible();
     await expect(added.locator(".roster-state")).toHaveText("Waiting");
     expect(await page.evaluate(() => (window as any).__worksAgentsFixture.members.find(member => member.agent_member_id === "m-added"))).toEqual(registeredRecord);
@@ -913,6 +1186,7 @@ test.describe("Works and Agents approved baseline", () => {
     const beforeWorkEnded = await sent(page);
     await expect(busy.locator(".roster-state")).toHaveText("In Works #4777");
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Registered 4 · Busy 2 / Team 4");
+    await openRail(page, "agents");
     await roster(page).locator(".roster-now button").click();
     await expect(full(page).locator(".works-full-name")).toHaveText("Aster");
     await full(page).getByRole("button", { name: "Back to Works" }).click();
@@ -938,7 +1212,7 @@ test.describe("Works and Agents approved baseline", () => {
   // 31-32px), below a 44px tap target. Below 601px every control on Team and
   // Past is at least 44px; wider layouts keep their sizes.
   test("Agents controls are 44px tap targets on a phone and keep their desktop size", async ({ page }, info) => {
-    await openRail(page, "agents");
+    await page.locator(".app-head [data-destination=agents]").click();
     await expect(roster(page).locator(".roster-count")).toHaveText("3");
     const controls = ".agents-surface:not(.agents-surface--preview) :is(button, input, select, textarea):visible";
     const sizes = () => page.locator(controls).evaluateAll(nodes => nodes.filter(node => node.isConnected).map(node => {
@@ -953,10 +1227,13 @@ test.describe("Works and Agents approved baseline", () => {
     expect(desktop).not.toContain("44px");
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });
-      for (const tab of ["Past", "Team"]) {
-        await roster(page).getByRole("tab", { name: tab, exact: true }).click();
+      await openRail(page, "agents");
+      for (const tab of ["Past", "Team", "Roster"]) {
+        if (tab === "Roster") await page.locator(".app-head [data-destination=agents]").click();
+        else await roster(page).getByRole("tab", { name: tab, exact: true }).click();
         const measured = await sizes();
-        expect(measured.length, `${tab} has controls at ${width}px`).toBeGreaterThan(2);
+        if (tab === "Past") expect(measured.map(control => control.name)).toEqual(["Team", "Past"]);
+        else expect(measured.length, `${tab} has controls at ${width}px`).toBeGreaterThan(2);
         for (const control of measured) {
           expect(control.height, `${tab} ${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
           expect(control.width, `${tab} ${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);
@@ -972,8 +1249,8 @@ test.describe("Works and Agents approved baseline", () => {
   // 601px both are 44px tap targets that still open the full terminal view or
   // the member in Agents; wider layouts keep their size.
   test("Works row controls are 44px tap targets on a phone and keep their desktop size", async ({ page }, info) => {
-    const open = works(page).locator(".work-row :is(.work-open, .work-member):visible");
-    await expect(open).toHaveCount(5);
+    const open = works(page).locator(".work-row :is(.work-open, button.work-name):visible");
+    await expect(open).toHaveCount(6);
     const minHeights = () => open.evaluateAll(nodes => nodes.map(node => `${getComputedStyle(node).minWidth}x${getComputedStyle(node).minHeight}`));
     const desktop = await minHeights();
     expect(desktop.join(" ")).not.toContain("44px");
@@ -986,7 +1263,7 @@ test.describe("Works and Agents approved baseline", () => {
         return { name: node.getAttribute("aria-label") || node.textContent!.trim().slice(0, 40), width: box.width, height: box.height };
       }));
       expect(sizes.filter(control => control.name === "Open terminal")).toHaveLength(3);
-      expect(sizes.filter(control => /^View .* in Agents$/.test(control.name))).toHaveLength(2);
+      expect(sizes.filter(control => /^View .* in Agents$/.test(control.name))).toHaveLength(3);
       for (const control of sizes) {
         expect(control.height, `${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
         expect(control.width, `${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);
@@ -1003,7 +1280,7 @@ test.describe("Works and Agents approved baseline", () => {
 
   test("Agents registration needs no tool catalog and keeps the name draft across a reconnect", async ({ page }, info) => {
     await page.evaluate(() => (window as any).__worksAgentsFixture.holdCatalogs());
-    await openRail(page, "agents");
+    await page.locator(".app-head [data-destination=agents]").click();
     const name = roster(page).getByLabel("Name for new member", { exact: true });
     const register = roster(page).locator('.roster-capacity [data-action="add"]');
     await name.fill("Maple");
@@ -1018,7 +1295,7 @@ test.describe("Works and Agents approved baseline", () => {
   });
 
   test("inline member names preserve drafts, IME, current work and history through conflict retry", async ({ page }, info) => {
-    await openRail(page, "agents");
+    await page.locator(".app-head [data-destination=agents]").click();
     const name = roster(page).getByRole("textbox", { name: "Display name", exact: true });
     const status = roster(page).locator(".roster-name-status");
     const writes = async () => (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind === "rename");
@@ -1073,6 +1350,7 @@ test.describe("Works and Agents approved baseline", () => {
     // The fixture's explicit status refresh is unrelated to the rename.
     expect(renamedIdentity.agents).toEqual(identity.agents);
     expect(renamedIdentity.assignments).toEqual(identity.assignments);
+    await openRail(page, "agents");
     await expect(roster(page).locator(".roster-history-config")).toHaveText([
       "Recorded name: — · Tool: — · Recorded model: —",
       "Recorded name: Recorded author · Tool: claude · Recorded model: recorded-model",
@@ -1084,7 +1362,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(workRow(page, "agent-one").locator(".work-name")).toHaveText("Draft after conflict");
     await workRow(page, "agent-one").getByRole("button", { name: "Open terminal", exact: true }).click();
     await expect(full(page).locator(".works-full-name")).toContainText("Draft after conflict");
-    await openRail(page, "agents");
+    await page.locator(".app-head [data-destination=agents]").click();
     await page.setViewportSize({ width: 400, height: 1000 });
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
     await name.scrollIntoViewIfNeeded();
@@ -1098,6 +1376,20 @@ test.describe("Works and Agents approved baseline", () => {
     ]);
     await expect(page.locator(".agents-surface--preview .roster-saved-settings")).toHaveCount(0);
     await expect(page.locator(".agents-surface--preview .roster-current-config")).toHaveText("Recorded name: Launch author · Tool: codex · Recorded model: launch-model");
+  });
+
+  test("#8920 explains why switching is disabled without requiring a reassignment", async ({ page }) => {
+    await openRail(page, "agents");
+    const plan = roster(page).locator('.roster-plan[data-issue-number="5002"]');
+    const next = plan.locator('[data-action="switch-next"]');
+    await expect(next).toBeEnabled();
+    await page.evaluate(project_key => window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
+      detail: { kind: "agent_switch_error", project_key, message: "Switch status unavailable" },
+    })), APP_PROJECT_KEY);
+    const reason = "Refresh plans to check the switch before trying again.";
+    await expect(next).toBeDisabled();
+    await expect(next).toHaveAccessibleDescription(reason);
+    await expect(plan.getByText(reason)).toBeVisible();
   });
 
   test("ordered member plans keep current work through pending readback, stale rejection and reassignment", async ({ page }, info) => {
@@ -1120,7 +1412,11 @@ test.describe("Works and Agents approved baseline", () => {
     expect(await target.evaluate(node => node.tagName)).toBe("SELECT");
     expect(await target.locator("option").evaluateAll(nodes => nodes.map(node => (node as HTMLOptionElement).value))).not.toContain("m-one");
     await page.evaluate(() => (window as any).__worksAgentsFixture.deferSchedule());
+    const reassign = plan(5002).getByRole("button", { name: "Reassign issue #5002" });
+    await expect(reassign).toHaveAccessibleDescription("Choose a member to reassign this issue.");
+    await expect(plan(5002).getByText("Choose a member to reassign this issue.")).toBeVisible();
     await target.selectOption("m-idle");
+    await expect(reassign).toHaveAccessibleDescription("");
     await target.focus();
     await target.evaluate(node => { (window as any).__t20aSelectedTarget = node; });
     const previousCatalogVersion = await roster(page).getAttribute("data-catalog-version");
@@ -1260,6 +1556,79 @@ test.describe("Works and Agents approved baseline", () => {
       .toEqual([{ kind: "restart_pm_agent", new_conversation: true }]);
   });
 
+  test("#8521 strip and Agent roster follow PM and project changes without another Monitor event", async ({ page }, info) => {
+    await page.setViewportSize({ width: 1278, height: 800 });
+    await page.locator(".app-head [data-destination=agents]").click();
+    const strip = page.locator("#op-strip-issue-monitor");
+    const value = page.locator("#op-strip-issue-monitor-value");
+    const patrol = roster(page).locator('[data-role="pm-autonomy-status"]');
+    await page.evaluate(() => {
+      const f = (window as any).__worksAgentsFixture;
+      f.setDedicatedPm("m-idle");
+      f.execution("running");
+      f.monitorActive(1, 2);
+    });
+    await expect(patrol).toBeVisible();
+    await expect(patrol).toHaveText("Autonomous loop active");
+    await expect(strip).toHaveAttribute("title", /Autonomous loop active/);
+    const panel = roster(page).locator('[data-role="pm-project-operations"]');
+    await page.evaluate(() => (window as any).__worksAgentsFixture.pmStarting());
+    const line = panel.locator('[data-role="pm-running-as"]');
+    await expect(line).not.toContainText("Running as:");
+    await page.screenshot({ path: info.outputPath("pm-starting-1278.png") });
+    await expect(line).toHaveText("Starting");
+    await expect(panel.locator('[data-role="pm-autonomy-status"]')).toBeHidden();
+    await expect(panel.locator('[data-role="pm-restart"]')).toBeInViewport();
+    await expect(value).toHaveText("PM starting · 0 queued · 1 of 3 active");
+    await expect(page.locator("#app-foot-pm")).toHaveAttribute("data-pm-state", "starting");
+    await page.evaluate(() => (window as any).__worksAgentsFixture.pmRestoreFailure());
+    await expect(patrol).toBeHidden();
+    await expect(value).toHaveText("PM stopped · 0 queued · 1 of 3 active");
+    await expect(strip).toHaveAttribute("data-state", "pm_stopped");
+    await expect(strip).toHaveAttribute("title", /no longer marked for restore/);
+    await page.evaluate(() => (window as any).__worksAgentsFixture.execution("stopped"));
+    await expect(value).toHaveText("Project stopped · 0 queued · 1 of 3 active");
+    await expect(strip).toHaveAttribute("data-state", "project_stopped");
+    await expect(page.locator("#op-strip-needs-human")).toContainText("2");
+    await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-idle"));
+    await expect(patrol).toHaveText("Autonomous loop stopped with the project");
+    await expect(strip).toHaveAttribute("title", /Autonomous loop stopped with the project/);
+  });
+
+  test("Issue #8506 keeps PM status in the operations panel across launch failure and reassignment", async ({ page }) => {
+    await page.setViewportSize({ width: 1278, height: 800 });
+    await openRail(page, "agents");
+    await expect(page.locator('.project-bar [data-destination="agents"]')).toHaveText("Agent roster");
+    const agents = roster(page);
+    const row = agents.locator('.roster-row[data-member-id="m-idle"]');
+    const panel = agents.locator('[data-role="pm-project-operations"]');
+    await expect(row.locator(".roster-state")).toHaveText("Waiting");
+    await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-idle"));
+    await expect(panel.locator('[data-role="pm-running-as"]')).toContainText("Running as:");
+    await expect(row.locator(".roster-purpose")).toHaveText("Project Manager");
+    await expect(row.locator(".roster-state")).toBeHidden();
+    await page.evaluate(() => (window as any).__worksAgentsFixture.pmRestoreFailure());
+    await expect(panel.locator('[data-role="pm-running-as"]')).toContainText("no longer marked for restore");
+    await expect(panel.locator('[data-role="pm-autonomy-status"]')).toBeHidden();
+    await expect(row.locator(".roster-state")).toBeHidden();
+    await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-one"));
+    await expect(row.locator(".roster-state")).toHaveText("Waiting");
+    await expect(row.locator(".roster-state")).toBeVisible();
+  });
+
+  test("Issue #8530 shows the PM restart refusal next to the repair action", async ({ page }, info) => {
+    await page.locator('.project-bar [data-destination="agents"]').click();
+    await page.evaluate(() => (window as any).__worksAgentsFixture.pmRestoreFailure());
+    const panel = roster(page).locator('[data-role="pm-project-operations"]');
+    page.once("dialog", dialog => dialog.accept());
+    await panel.locator('[data-role="pm-restart"]').click({ timeout: 6000 });
+    await expect.poll(async () => (await sent(page)).some(event => event.kind === "restart_pm_agent")).toBe(true);
+    await page.evaluate(() => (window as any).__worksAgentsFixture.restartRejected());
+    await expect(panel.getByRole("alert")).toContainText("repo_hash");
+    await expect(panel.getByRole("button", { name: "Repair PM registration" })).toBeEnabled();
+    await panel.screenshot({ path: info.outputPath("pm-restart-rejected.png") });
+  });
+
   test("Issue #8553 repairs only the selected PM Session and confirms an overdue force stop", async ({ page }, info) => {
     await page.locator('.project-bar [data-destination="agents"]').click();
     await page.evaluate(() => (window as any).__worksAgentsFixture.pmRecovery());
@@ -1268,7 +1637,18 @@ test.describe("Works and Agents approved baseline", () => {
     const register = panel.getByRole("button", { name: "Register selected Session" });
     await expect(register).toBeDisabled();
     await expect(panel.getByRole("button", { name: "Unlink invalid registration" })).toBeVisible();
-    await panel.getByLabel("Verified Sessions for this project").selectOption("local-pm");
+    const reason = "Choose a Session to register it as Project Manager.";
+    await expect(register).toHaveAccessibleDescription(reason);
+    await expect(panel.getByText(reason)).toBeVisible();
+    const sessionId = "12345678-1234-5678-9012-123456789012";
+    await panel.getByLabel("Verified Sessions for this project").selectOption(sessionId);
+    await expect(register).toHaveAccessibleDescription("");
+    await expect(panel.getByText(reason)).toHaveCount(0);
+    const fullId = panel.locator("details code");
+    await expect(fullId).toBeHidden();
+    await panel.getByText("Full Session ID", { exact: true }).click();
+    await expect(fullId).toBeVisible();
+    await expect(fullId).toHaveText(sessionId);
     await expect(register).toBeEnabled();
     const choices = panel.getByLabel("Verified Sessions for this project");
     await expect.poll(() => choices.evaluate(node => node.clientWidth)).toBeGreaterThan(200);
@@ -1279,7 +1659,7 @@ test.describe("Works and Agents approved baseline", () => {
     await register.click();
     await expect(register).toHaveCount(0);
     expect((await sent(page)).filter(message => message.kind === "repair_pm_registration")).toEqual([
-      { kind: "repair_pm_registration", project_key: APP_PROJECT_KEY, revision: "receipt-1", session_id: "local-pm" },
+      { kind: "repair_pm_registration", project_key: APP_PROJECT_KEY, revision: "receipt-1", session_id: sessionId },
     ]);
     await panel.getByRole("button", { name: "Force stop #4777…" }).click();
     const dialog = page.getByRole("dialog", { name: "Force stop this agent?" });
@@ -1496,7 +1876,7 @@ test.describe("Works and Agents approved baseline", () => {
   });
 
   test("shared member and PM tuning retain identity, history and narrow layout", async ({ page }, info) => {
-    await openRail(page, "agents");
+    await page.locator(".app-head [data-destination=agents]").click();
     await roster(page).locator('.roster-row[data-member-id="m-idle"]').click();
     const detail = roster(page).locator('.roster-detail');
     // Issue #7647 AC-3: an implementation member's ledger entry offers where
@@ -1523,7 +1903,9 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(detail.locator('[data-member-tuning-field="model"]')).toHaveValue("opusplan");
     await detail.locator('[data-action="reload-tuning"]').click();
     await expect(detail.locator('[data-member-tuning-field="model"]')).toBeEnabled();
+    await openRail(page, "agents");
     await expect(detail.locator('.roster-history').filter({ hasText: "Assignment history" })).toBeVisible();
+    await page.locator(".app-head [data-destination=agents]").click();
     await page.setViewportSize({ width: 400, height: 1000 });
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
     await detail.locator('[data-trait="reasoning_level"]').scrollIntoViewIfNeeded();
@@ -1554,7 +1936,7 @@ async function installWorksAgentsBackend(page: Page) {
     const members: any[] = savedRoster?.members ?? [
       { agent_member_id: "m-one", agent_id: "codex", name: "Aster", created_at: "2026-10-20T00:00:00Z", last_issue_number: 4777, last_spec_number: null, assignment: assignment("s-one", 4777), provider: "Codex", model: "Fixture model", saved_manual_profile: { agent_id: "codex", agent_member_id: "m-one", model: "saved-manual-model", reasoning: "high", runtime_target: "Host", skip_permissions: false }, issue_count: 3, landed_count: 2, active_seconds: 7200, tokens: 5000, history: [
         { session_id: "s-one", name: "Launch author", provider: "codex", model: "launch-model", issue_number: 4777, title: "Current issue", result: "Running", started_at: "2026-10-23T00:00:00Z", ended_at: null },
-        { session_id: "s-earlier", name: "Recorded author", provider: "claude", model: "recorded-model", issue_number: 4000, title: "Earlier slice", result: "landed", started_at: "2026-10-20T00:00:00Z", ended_at: "2026-10-20T02:00:00Z" },
+        { session_id: "s-earlier", role: "implementation", name: "Recorded author", provider: "claude", model: "recorded-model", issue_number: 4000, title: "Earlier slice", result: "landed", started_at: "2026-10-20T00:00:00Z", ended_at: "2026-10-20T02:00:00Z" },
         { session_id: "s-later", issue_number: 4600, title: "Later slice", result: null, started_at: "2026-10-22T00:00:00Z", ended_at: "2026-10-22T02:00:00Z" },
       ] },
       { agent_member_id: "m-two", agent_id: "claude", name: "Birch", created_at: "2026-10-20T00:00:00Z", last_issue_number: 4001, last_spec_number: null, assignment: assignment("s-two", 4001), provider: "Claude", model: "Fixture model", issue_count: null, landed_count: null, active_seconds: null, tokens: null, history: [] },
@@ -1580,7 +1962,7 @@ async function installWorksAgentsBackend(page: Page) {
     let agents: any[] = [
       { window_id: "agent-two", session_id: "s-two", runtime_incarnation: 2, issue_number: 4001, is_pm: false },
       { window_id: "agent-one", session_id: "s-one", runtime_incarnation: 1, issue_number: 4777, is_pm: false },
-      { window_id: "pm-window", session_id: "s-pm", runtime_incarnation: 3, issue_number: null, is_pm: true },
+      { window_id: "pm-window", session_id: "s-pm", runtime_incarnation: 3, issue_number: null, is_pm: true, next_trigger: "Scan queue", user_action: "Confirm scope" },
     ];
     const sentMessages: any[] = [], rejectedRevisions: any[] = [];
     const rejectedScheduleRevisions: any[] = [];
@@ -1633,7 +2015,11 @@ async function installWorksAgentsBackend(page: Page) {
         block_count: count("waiting", "stopped", "interrupted", "error"), idle_count: count("idle"), error_count: count("error"),
         unread: false, revision: ++aggregateRevision } };
     };
-    const activity = () => ({ kind: "active_work_projection", projection: { id: "works-agents-fixture", active_works: [], local_agent_activity: { project_key: projectKey, host_id: "fixture-host", observed_at: new Date(1792886400000 + activityRevision++).toISOString(), agents } } });
+    const activity = () => ({ kind: "active_work_projection", projection: { id: "works-agents-fixture", active_works: [
+      { id: "container", title: "Workspace", agents: [], works: [
+        { id: "current", title: "Current issue", agents: [{ window_id: "agent-one", session_id: "s-one" }] },
+      ] },
+    ], board_predecessors: { current: "previous", previous: "original" }, local_agent_activity: { project_key: projectKey, host_id: "fixture-host", observed_at: new Date(1792886400000 + activityRevision++).toISOString(), agents } } });
     class FixtureWebSocket extends EventTarget {
       static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
       readyState = FixtureWebSocket.CONNECTING;
@@ -1654,6 +2040,19 @@ async function installWorksAgentsBackend(page: Page) {
           windows.push(baseWindow("settings-window", { title: "Settings", preset: "settings", z_index: 101, surface_owner: message.surface_owner }));
           this.emit(workspace());
         }
+        if (message.kind === "load_board" || message.kind === "load_board_history") {
+          const entry = (id: string, body: string, audience: string[], minute: number) => ({
+            id, audience, body, author: "Aster", author_kind: "agent", kind: "status", mentions: [],
+            created_at: new Date(Date.UTC(2026, 9, 25, 10, minute)).toISOString(),
+          });
+          const older = message.kind === "load_board_history";
+          this.emit({ kind: older ? "board_history_page" : "board_entries", id: message.id,
+            entries: older ? (message.all ? [entry("old", "Before handoff", ["original"], 0)] : [])
+              : [entry("now", "Current update", ["current"], 1), entry("general", "General update", [], 2),
+                entry("other", "Other update", ["unrelated"], 3)], has_more_before: !older });
+        }
+        if (message.kind === "load_landed_metric") this.emit({ kind: "landed_metric", project_key: projectKey,
+          request_id: message.request_id, count: 0, valid_for_ms: 120000 });
         if (message.kind === "get_system_settings") this.emit({ kind: "system_settings", language: "auto", works_preview_lines: worksPreviewLines });
         if (message.kind === "update_system_settings") {
           if (Number.isInteger(message.works_preview_lines) && message.works_preview_lines >= 3 && message.works_preview_lines <= 10) {
@@ -1673,7 +2072,7 @@ async function installWorksAgentsBackend(page: Page) {
         }
         if (message.kind === "get_pm_repair") {
           this.emit({ kind: "pm_repair", project_key: projectKey, revision: "receipt-1",
-            reason: "Session belongs to another project", candidates: [{ session_id: "local-pm", agent_id: "codex", created_at: "2026-12-14" }] });
+            reason: "Session belongs to another project", candidates: [{ session_id: "12345678-1234-5678-9012-123456789012", agent_id: "codex", created_at: "2026-12-14T05:06:07Z" }] });
         }
         if (message.kind === "repair_pm_registration") this.emit({ kind: "pm_repair", project_key: projectKey, saved: true });
         if (message.kind === "set_pm_launch_profile") {
@@ -1707,6 +2106,11 @@ async function installWorksAgentsBackend(page: Page) {
           if (message.action.kind !== "read") sessionStorage.setItem("fixture:works-roster", JSON.stringify({ members, revision }));
           this.emit({ ...rosterSnapshot(), request_id: message.request_id });
           if (message.action.kind === "read" && pmMemberId) this.emit(pmStatus());
+        }
+        if (message.kind === "agent_switch" && message.action.kind === "read") {
+          this.emit({ kind: "agent_switch", snapshot: {
+            project_key: projectKey, request_id: message.action.request_id, intents: [],
+          } });
         }
         if (message.kind === "agent_schedule") {
           if (message.action.kind === "read") this.emit(scheduleSnapshot());
@@ -1769,12 +2173,20 @@ async function installWorksAgentsBackend(page: Page) {
         socket.emit(rosterSnapshot());
         socket.emit(pmStatus());
       },
+      pmStarting() {
+        socket.emit({ ...pmStatus(), is_running: false, is_starting: true,
+          running_agent_id: null, running_model: null, running_reasoning: null });
+      },
       pmRestoreFailure() {
         socket.emit({ ...pmStatus(), is_running: false, start_block: {
           kind: "launch_failed", reason: "The saved Session is no longer marked for restore",
           restart_clears_it: true,
           required_operation: "Use Restart Project Manager in Agents to retry. If the saved conversation cannot be resumed, choose Restart with New Conversation in Agents.",
         } });
+      },
+      restartRejected() {
+        socket.emit({ kind: "pm_restart_rejected", project_key: pmStatus().project_key,
+          message: "Restart request declined. PM Session repo_hash mismatch. Use Repair PM registration in Agents." });
       },
       pmRecovery() {
         socket.emit({ ...pmStatus(), is_running: false, paused: true, start_block: {
@@ -1847,6 +2259,20 @@ async function installWorksAgentsBackend(page: Page) {
       changeQueueRevision() { queueRevision = "queue-v1:fixture-2"; },
       releaseSchedule() { if (!pendingSchedule) throw new Error("no schedule mutation is pending"); const action = pendingSchedule; pendingSchedule = null; applySchedule(action); },
       output(id: string, text: string) { socket.emit({ kind: "terminal_output", id, data_base64: btoa(text) }); },
+      bindReviewer() {
+        const reviewer = members.find(member => member.agent_member_id === "m-idle");
+        reviewer.assignment = { ...assignment("s-review", 4000), role: "review" };
+        agents.find(agent => agent.session_id === "s-review").agent_name = reviewer.name;
+        Object.assign(windows.find(data => data.id === "review-window")!, { agent_name: reviewer.name, agent_member_id: reviewer.agent_member_id });
+        revision++;
+        socket.emit(rosterSnapshot());
+        socket.emit(workspace());
+        socket.emit(activity());
+      },
+      updateReview(issue_number: number, runtime_incarnation: number) {
+        agents = agents.map(agent => agent.window_id === "review-window" ? { ...agent, issue_number, runtime_incarnation } : agent);
+        socket.emit(activity());
+      },
       reviewWindow(issue_number: number) {
         windows.push(baseWindow("review-window", { preset: "codex", agent_id: "codex", session_id: "s-review", agent_name: "Uta", dynamic_title: `Review · Issue #${issue_number}`, linked_issue_number: issue_number }));
         agents = [...agents, { window_id: "review-window", session_id: "s-review", runtime_incarnation: 1, issue_number,
@@ -1859,6 +2285,11 @@ async function installWorksAgentsBackend(page: Page) {
         const snapshot = activity().projection.local_agent_activity;
         socket.emit({ kind: "local_agent_activity", activity: { ...snapshot, agents: ids === null ? null : agents } });
       },
+      execution(effective_state: string) {
+        socket.emit({ kind: "project_execution_status", status: {
+          project_key: projectKey, generation: 1, revision: 1, effective_state,
+        } });
+      },
       monitorActive(active_count: number, needs_human_count?: number | null) {
         socket.emit({ kind: "issue_monitor_status", status: {
           enabled: true, state: "active", queue_len: 0, active_count, max_active_agents: 3, needs_human_count,
@@ -1867,9 +2298,10 @@ async function installWorksAgentsBackend(page: Page) {
       status(id: string, status: string) { const data = windows.find(data => data.id === id); if (data) data.status = status; socket.emit({ kind: "terminal_status", id, status }); socket.emit(aggregate()); },
       retire(id: string, immediate: boolean) { agents = agents.filter(agent => agent.window_id !== id); const event = activity(); if (immediate) window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: event })); else socket.emit(event); },
       error(message: string) { socket.emit({ kind: "agent_roster_error", project_key: projectKey, message }); },
-      usage(quality = "measured", inputTokens = 0, fleetTail = [0, 0]) {
+      usage(quality = "measured", inputTokens = 0, fleetTail = [0, 0], immediate = false) {
         const measured = quality === "measured", value = measured ? 0 : null;
-        socket.emit({ kind: "provider_usage", accounts: [], consumption: [], sessions: agents.map(agent => ({
+        const send = (event: unknown) => immediate ? window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: event })) : socket.emit(event);
+        send({ kind: "provider_usage", accounts: [], consumption: [], sessions: agents.map(agent => ({
           session_id: agent.session_id, provider_session_id: `provider-${agent.session_id}`,
           provider: agent.is_pm || agent.session_id === "s-two" ? "claude_code" : "codex", project_path: "/fixture",
           model: "Fixture model", active: true, input_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0,

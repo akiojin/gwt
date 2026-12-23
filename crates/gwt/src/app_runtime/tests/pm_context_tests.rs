@@ -1,6 +1,13 @@
 use super::*;
 
 fn completed_pm_request_task_fixture(repo: &Path) -> gwt_core::pm_request_tasks::TaskStore {
+    pm_request_task_fixture(repo, false)
+}
+
+fn pm_request_task_fixture(
+    repo: &Path,
+    capture_only: bool,
+) -> gwt_core::pm_request_tasks::TaskStore {
     use gwt_core::pm_request_tasks::{
         Action, Actor, ActorKind, IntakeSource, Request, TaskDraft, TaskStore,
     };
@@ -68,7 +75,10 @@ fn completed_pm_request_task_fixture(repo: &Path) -> gwt_core::pm_request_tasks:
                     action,
                 },
             )
-            .expect("seed completed request task");
+            .expect("seed request task");
+        if capture_only {
+            break;
+        }
     }
     store
 }
@@ -1976,6 +1986,7 @@ fn pm_close_completion_stays_with_owner_and_is_dropped_after_owner_closes() {
         running_model: None,
         running_reasoning: None,
         is_running: false,
+        is_starting: false,
         agent_options: Vec::new(),
         start_block: None,
     };
@@ -3702,7 +3713,7 @@ fn restart_pm_agent_without_native_handle_starts_a_new_conversation() {
 /// start; the PM takes the same path as Restart instead.
 #[test]
 fn unresumable_registered_pm_is_restarted_instead_of_retried() {
-    check_refused_automatic_pm_resume(false, true);
+    check_refused_automatic_pm_resume(false, true, false);
 }
 
 /// Issue #8623 (6th): the saved conversation never recorded its Claude
@@ -3710,17 +3721,22 @@ fn unresumable_registered_pm_is_restarted_instead_of_retried() {
 /// to a new conversation instead of a resume the launch would refuse.
 #[test]
 fn registered_pm_without_a_conversation_account_restarts_in_a_new_conversation() {
-    check_refused_automatic_pm_resume(false, false);
+    check_refused_automatic_pm_resume(false, false, false);
 }
 
 /// A refusal the owner marks retryable keeps the registration: the next
 /// automatic start retries the same conversation.
 #[test]
 fn retryable_registered_pm_resume_refusal_keeps_the_registration() {
-    check_refused_automatic_pm_resume(true, true);
+    check_refused_automatic_pm_resume(true, true, false);
 }
 
-fn check_refused_automatic_pm_resume(retryable: bool, recorded_account: bool) {
+#[test]
+fn unregistered_pm_restore_returns_to_automatic_ensure() {
+    check_refused_automatic_pm_resume(false, true, true);
+}
+
+fn check_refused_automatic_pm_resume(retryable: bool, recorded_account: bool, unregistered: bool) {
     let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
     let _env_lock = env_test_lock()
         .lock()
@@ -3799,6 +3815,9 @@ fn check_refused_automatic_pm_resume(retryable: bool, recorded_account: bool) {
             manual_wizard: None,
         },
     );
+    if unregistered {
+        gwt::pm_registry::deregister_pm(&prefs_path, "pm-session-live").unwrap();
+    }
     let message = "The saved Session is no longer marked for restore".to_string();
     let events =
         runtime.handle_remote_owner_launch_complete(super::super::RemoteOwnerLaunchComplete {
@@ -3811,7 +3830,12 @@ fn check_refused_automatic_pm_resume(retryable: bool, recorded_account: bool) {
             cancel_ack,
             restore_refusal: Some(super::super::RemoteRestoreRefusal {
                 message: message.clone(),
-                code: "window_closed".into(),
+                code: if unregistered {
+                    "unregistered_pm"
+                } else {
+                    "window_closed"
+                }
+                .into(),
                 remove_placeholder: false,
                 source_session_id: "pm-session-live".into(),
                 retryable,
@@ -3855,7 +3879,7 @@ fn check_refused_automatic_pm_resume(retryable: bool, recorded_account: bool) {
         .collect();
     assert_eq!(
         pending,
-        vec![recorded_account],
+        vec![recorded_account && !unregistered],
         "a resumable conversation resumes through the Restart path; one without its account starts a new conversation"
     );
     assert_eq!(
@@ -3898,6 +3922,15 @@ fn check_pm_restart(
     let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
+
+    let pending_request = failure_mode.as_ref().map(|_| {
+        let snapshot = pm_request_task_fixture(&repo, true)
+            .read()
+            .unwrap()
+            .unwrap();
+        assert!(snapshot.pending.contains("synthetic-source"));
+        snapshot
+    });
 
     let pm_worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
     fs::create_dir_all(pm_worktree.parent().expect("parent")).expect("pm dir");
@@ -3973,6 +4006,13 @@ fn check_pm_restart(
         serde_json::from_value(request).unwrap(),
     );
     let check_duplicate = |runtime: &mut AppRuntime| {
+        let status =
+            serde_json::to_value(runtime.pm_status_event(&runtime.test_context())).unwrap();
+        assert_eq!(
+            status["is_starting"], true,
+            "preparation and accepted pane launch are both starting"
+        );
+        assert_eq!(status["is_running"], false);
         if native_handle && !new_conversation {
             let rejected = runtime.handle_frontend_event(
                 "client-1".into(),
@@ -3981,8 +4021,8 @@ fn check_pm_restart(
                 },
             );
             assert!(rejected.iter().any(|event| matches!((&event.target, &event.event),
-                (DispatchTarget::Client(client), BackendEvent::IssueMonitorToast { level, message, .. })
-                    if client == "client-1" && level == "warn" && message.contains("Restart request declined")
+                (DispatchTarget::Client(client), BackendEvent::PmRestartRejected { message, .. })
+                    if client == "client-1" && message.contains("Restart request declined")
             )));
         }
     };
@@ -4039,12 +4079,16 @@ fn check_pm_restart(
             )),
         "the pane on the canvas must be the restart's new spawn"
     );
-    // FR-026: the panel is told the PM came back.
     assert!(
-        events
-            .iter()
-            .any(|outbound| matches!(outbound.event, BackendEvent::PmStatus { .. })),
-        "the restart must broadcast pm_status"
+        events.iter().any(|outbound| matches!(
+            outbound.event,
+            BackendEvent::PmStatus {
+                is_starting: true,
+                is_running: false,
+                ..
+            }
+        )),
+        "the accepted launch must publish Starting"
     );
     let id = crate::runtime_support::combined_window_id("tab-1", &windows[0].id);
     let pending = &runtime.pending_launch_completions[&id];
@@ -4098,27 +4142,44 @@ fn check_pm_restart(
             assert!(events.iter().any(|event| matches!(
                 &event.event,
                 BackendEvent::PmStatus {
+                    is_starting: false,
                     start_block: Some(_),
                     ..
                 }
             )));
-            return;
-        }
-        if matches!(mode, RestartFailure::Registered) {
+        } else if matches!(mode, RestartFailure::Registered) {
             assert!(events.iter().any(|event| matches!(&event.event,
                 BackendEvent::IssueMonitorToast { message, .. }
                     if message.contains("Original account unavailable") && message.contains("Resuming the registered conversation")
             )));
-            return;
+        } else {
+            assert!(events.iter().any(|event| matches!(&event.event,
+                BackendEvent::IssueMonitorToast { message, .. }
+                    if message.contains("Original account unavailable") && message.contains("new conversation")
+            )));
+            drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+            let pending = &runtime.pending_launch_completions;
+            assert_eq!(pending.len(), 1);
+            assert!(!pending.values().next().unwrap().pm_restart_resume);
         }
-        assert!(events.iter().any(|event| matches!(&event.event,
-            BackendEvent::IssueMonitorToast { message, .. }
-                if message.contains("Original account unavailable") && message.contains("new conversation")
-        )));
-        drain_pm_worktree_preparation(&mut runtime, &recorded_events);
-        let pending = &runtime.pending_launch_completions;
-        assert_eq!(pending.len(), 1);
-        assert!(!pending.values().next().unwrap().pm_restart_resume);
+        let before = pending_request.expect("pending request before failed restart");
+        let recovered = gwt_core::pm_request_tasks::TaskStore::for_repo(&repo)
+            .read()
+            .unwrap();
+        assert_eq!(recovered.as_ref(), Some(&before));
+    } else if !saved {
+        let closed = runtime.close_window_events(&id);
+        assert!(
+            closed.iter().any(|event| matches!(
+                event.event,
+                BackendEvent::PmStatus {
+                    is_starting: false,
+                    is_running: false,
+                    ..
+                }
+            )),
+            "closing an unfinished PM must clear Starting"
+        );
     }
 }
 
@@ -4827,4 +4888,221 @@ fn pm_repair_rejects_a_request_for_another_project_before_store_access() {
         }));
     }
     assert_eq!(before, fs::read(path).ok());
+}
+
+#[test]
+fn pm_request_task_browser_update_accepts_selected_key_without_exposing_id() {
+    use sha2::{Digest, Sha256};
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path().join(".gwt"));
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let store = completed_pm_request_task_fixture(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo,
+        WindowPreset::Agent,
+        WindowProcessStatus::Stopped,
+    );
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.test_context();
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let key = format!("{:x}", Sha256::digest(b"synthetic-task"));
+    let ambiguous = pm_request_task_browser_reply(
+        &mut runtime,
+        &context,
+        &tasks,
+        &recorded,
+        "browser-a",
+        serde_json::json!({"kind":"update_pm_request_task", "id":"tab-1::agent-1", "request_id":9,
+            "task_key": key, "request": { "operation_id":"ambiguous-update", "expected_revision":3,
+                "reason":"Correct the title", "task": {"id":"synthetic-task", "title":"Wrong", "purpose":"Purpose",
+                    "completion_conditions":["Outcome"], "issue_numbers":[], "goal_ids":[], "assignee":null} }}),
+    );
+    assert_eq!(ambiguous["code"], "invalid_request");
+    assert_eq!(store.read().unwrap().unwrap().revision, 3);
+    let result = pm_request_task_browser_reply(
+        &mut runtime,
+        &context,
+        &tasks,
+        &recorded,
+        "browser-a",
+        serde_json::json!({"kind":"update_pm_request_task", "id":"tab-1::agent-1", "request_id":1,
+            "task_key": key, "request": { "operation_id":"fixture-update", "expected_revision":3,
+                "reason":"Correct the title", "task": {"id":"", "title":"Corrected", "purpose":"Exercise only the browser adapter",
+                    "completion_conditions":["Synthetic fixture outcome"], "issue_numbers":[], "goal_ids":[], "assignee":null} }}),
+    );
+    assert_eq!(result["state"], "ready");
+    assert_eq!(result["receipt"]["actor"]["kind"], "user");
+    assert_eq!(
+        store.read().unwrap().unwrap().tasks["synthetic-task"]
+            .draft
+            .title,
+        "Corrected"
+    );
+}
+
+#[test]
+fn issue_8530_restart_replies_to_stale_context_and_preserves_foreign_session() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let mut stale = runtime.test_context();
+    stale.generation += 1;
+    let refused =
+        |events: Vec<OutboundEvent>, reason: &str| {
+            let delivered = events.iter().any(|out| matches!((&out.target, &out.event),
+            (DispatchTarget::Client(client), BackendEvent::PmRestartRejected { message, .. })
+                if client == "client-1" && message.contains(reason)
+        ));
+            assert!(delivered, "missing restart refusal: {reason}");
+        };
+    let path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    let mut foreign = gwt_agent::Session::new(&worktree, "gwt/pm", gwt_agent::AgentId::ClaudeCode);
+    foreign.repo_hash = Some("aaaaaaaaaaaaaaaa".into());
+    foreign.save(&runtime.sessions_dir).unwrap();
+    let registration = pm_registration_fixture(&foreign.id, &worktree);
+    gwt::pm_registry::try_register_pm(&path, registration.clone(), |_| false).unwrap();
+    for new_conversation in [false, true] {
+        let events = runtime.handle_frontend_event(
+            "client-1".into(),
+            FrontendEvent::RestartPmAgent { new_conversation },
+        );
+        assert_eq!(
+            gwt::pm_registry::load_pm_prefs(&path)
+                .unwrap()
+                .registration
+                .as_ref(),
+            Some(&registration)
+        );
+        refused(events, "Repair PM registration");
+    }
+    // A failed read is not an empty registration and must not start a new PM.
+    fs::write(&path, b"{").unwrap();
+    refused(
+        runtime.handle_frontend_event(
+            "client-1".into(),
+            FrontendEvent::RestartPmAgent {
+                new_conversation: true,
+            },
+        ),
+        "Cannot read PM settings",
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"{");
+    refused(
+        runtime.handle_frontend_event_for_project(
+            &stale,
+            "client-1".into(),
+            FrontendEvent::RestartPmAgent {
+                new_conversation: false,
+            },
+        ),
+        "project",
+    );
+}
+
+#[test]
+fn issue_8530_automatic_restore_never_resumes_a_foreign_pm() {
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let other = temp.path().join("other/repo");
+    init_git_clone_with_origin(&other);
+    let mut session = gwt_agent::Session::new(&other, "work", gwt_agent::AgentId::ClaudeCode);
+    session.update_status(gwt_agent::AgentStatus::Stopped);
+    session.restore_window_on_startup = true;
+    session.save(&runtime.sessions_dir).unwrap();
+    let path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    gwt::pm_registry::try_register_pm(&path, pm_registration_fixture(&session.id, &other), |_| {
+        false
+    })
+    .unwrap();
+    runtime.ensure_pm_agent_for_tab("tab-1", super::super::pm::PmEnsureTrigger::Automatic);
+    assert!(runtime
+        .tab("tab-1")
+        .unwrap()
+        .workspace
+        .persisted()
+        .windows
+        .is_empty());
+    let prefs = gwt::pm_registry::load_pm_prefs(&path).unwrap();
+    assert!(prefs.start_block.unwrap().reason.contains("worktree_path"));
+    assert_eq!(prefs.registration.unwrap().session_id, session.id);
+}
+
+#[test]
+fn issue_8530_foreign_live_window_is_not_this_projects_pm() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let other = temp.path().join("other/repo");
+    init_git_clone_with_origin(&other);
+    let tabs = vec![
+        sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]),
+        sample_project_tab_with_window_at(
+            "tab-2",
+            "agent-1",
+            other,
+            WindowPreset::Agent,
+            WindowProcessStatus::Running,
+        ),
+    ];
+    let mut runtime = sample_runtime(temp.path(), tabs, Some("tab-1"));
+    let window = "tab-2::agent-1";
+    let mut active = sample_active_agent_session("tab-2", window);
+    active.session_id = "foreign-pm".into();
+    runtime.active_agent_sessions.insert(window.into(), active);
+    let path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let registration = pm_registration_fixture(
+        "foreign-pm",
+        &gwt::pm_registry::pm_worktree_path_for_repo_path(&repo),
+    );
+    gwt::pm_registry::try_register_pm(&path, registration.clone(), |_| false).unwrap();
+    let context = runtime.project_context("tab-1").unwrap();
+    assert!(runtime
+        .pm_status_read_capture(&context)
+        .unwrap()
+        .1
+        .is_none());
+    assert!(matches!(
+        runtime.pm_status_event(&context),
+        BackendEvent::PmStatus {
+            is_running: false,
+            is_starting: false,
+            ..
+        }
+    ));
+    runtime.restart_pm_agent_events(&context, &"client-1".into(), true);
+    assert_eq!(
+        runtime.live_pm_window_id("foreign-pm").as_deref(),
+        Some(window)
+    );
+    assert_eq!(
+        gwt::pm_registry::load_pm_prefs(&path).unwrap().registration,
+        Some(registration)
+    );
 }

@@ -150,6 +150,9 @@ export function visibleBoardEntries(state, selfKeys = []) {
   if (state?.audienceFilter === "all") {
     return entries;
   }
+  if (state?.audienceFilter === "selected_work") {
+    return entries.filter(entry => entryVisibleForWorkspace(entry, state.boardWork.ids));
+  }
   if (state?.audienceFilter === "workspace") {
     return entries.filter((entry) => entryVisibleForWorkspace(entry, state?.currentWorkspaceId));
   }

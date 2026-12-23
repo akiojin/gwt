@@ -709,6 +709,7 @@ fn issue_3777_runtime_hook_failure_preserves_last_good_projection() {
     let (mut runtime, recorded_events) =
         sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
     let last_good = gwt::ActiveWorkProjectionView {
+        board_predecessors: Default::default(),
         id: "last-good".to_string(),
         title: "Last good".to_string(),
         status_category: "idle".to_string(),

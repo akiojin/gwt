@@ -203,6 +203,7 @@ test("Decide later reports a deferral, never an answer, and follows the reordere
   assert.deepEqual(cards(document).map(card => card.dataset.decisionId), ["d2", "d1"]);
   assert.equal(document.querySelector(".task-decisions__count").textContent, "2 decisions waiting",
     "a deferred decision still counts as waiting");
+  assert.ok(cards(document).every(card => card.hasAttribute("data-decision-waiting")));
   assert.match(cards(document)[1].querySelector(".task-decisions__chip").textContent, /Deferred/);
   assert.match(document.querySelector(".task-decisions__notice").textContent, /Kept waiting/);
   assert.equal(focused.at(-1), optionButtons(cards(document)[0])[0],
@@ -215,6 +216,7 @@ test("an answered decision stays listed as answer sent and cannot be answered ag
     feed([item], { answered: { d1: "Keep the detailed message" } }),
   );
   const card = cards(document)[0];
+  assert.equal(card.hasAttribute("data-decision-waiting"), false);
   assert.match(card.textContent, /Answer sent: Keep the detailed message/);
   assert.equal(optionButtons(card).length, 0, "answered decisions offer no options");
   assert.equal(document.querySelector(".task-decisions__count").textContent, "No decisions waiting",

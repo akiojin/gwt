@@ -263,13 +263,22 @@ pub struct AgentMemberAssignment {
 pub enum AgentAssignmentRole {
     #[default]
     Implementation,
+    Review,
     Pm,
 }
 
 impl AgentMember {
+    fn holds_pm_role(&self) -> bool {
+        self.traits.dedicated_pm
+            || self.pm_project_key.is_some()
+            || self
+                .assignment
+                .as_ref()
+                .is_some_and(|assignment| assignment.role == AgentAssignmentRole::Pm)
+    }
+
     pub fn implementation_eligible(&self) -> bool {
-        !self.traits.dedicated_pm
-            && self.pm_project_key.is_none()
+        !self.holds_pm_role()
             && self
                 .assignment
                 .as_ref()
@@ -382,9 +391,11 @@ impl AgentRoster {
     }
 
     pub fn implementation_enabled_count(&self) -> usize {
+        // A review is already counted in occupied slots. Keep its member in
+        // the workforce cap while excluding it from implementation selection.
         self.members
             .iter()
-            .filter(|member| member.implementation_eligible())
+            .filter(|member| !member.holds_pm_role())
             .count()
     }
 
@@ -703,7 +714,8 @@ pub fn validate_registered_profiles(
                 ))
             })?;
         let name = &member.name;
-        if !member.implementation_eligible() {
+        // A temporary review occupies the member without invalidating the saved profile.
+        if member.holds_pm_role() {
             return Err(RegisteredProfileError(format!(
                 "Agent {name} is configured or reserved as PM. Choose another implementation candidate."
             )));
@@ -1424,8 +1436,7 @@ fn dead_project_assignments(
         .flat_map(|roster| roster.members)
         .filter_map(|member| member.assignment)
         .filter(|assignment| {
-            assignment.role == AgentAssignmentRole::Implementation
-                && assignment_belongs_to(root, assignment)
+            assignment.role != AgentAssignmentRole::Pm && assignment_belongs_to(root, assignment)
         })
         .collect();
     // Missing recovery is deferred inside an existing Session operation;
@@ -1494,13 +1505,29 @@ pub(crate) fn previous_spec_members(
     sessions_dir: &Path,
     requested: &std::collections::BTreeSet<u64>,
 ) -> std::collections::BTreeMap<u64, String> {
-    let mut newest = std::collections::BTreeMap::new();
+    resolve_spec_history(root, sessions_dir, requested, |issue| {
+        Ok(crate::issue_monitor_worker::cached_agent_member_spec_owner(
+            root, issue,
+        ))
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .filter_map(|(spec, member)| member.map(|id| (spec, id)))
+    .collect()
+}
+
+/// A missing key means no prior assignment. None means the newest matching
+/// Session could not be resolved: never substitute an older owner for it.
+pub(crate) fn resolve_spec_history(
+    root: &Path,
+    sessions_dir: &Path,
+    requested: &std::collections::BTreeSet<u64>,
+    mut owner_for: impl FnMut(u64) -> io::Result<Option<u64>>,
+) -> io::Result<std::collections::BTreeMap<u64, Option<String>>> {
     if requested.is_empty() {
-        return newest;
+        return Ok(Default::default());
     }
-    let Ok(sessions) = gwt_agent::session_ledger::load_sessions_shared(sessions_dir) else {
-        return newest;
-    };
+    let sessions = gwt_agent::session_ledger::load_sessions_shared(sessions_dir)?;
     let mut member_snapshot = None;
     let normalized = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let project_root = normalized(root);
@@ -1535,18 +1562,21 @@ pub(crate) fn previous_spec_members(
         let owner = if requested.contains(&issue) {
             Some(issue)
         } else {
-            *specs.entry(issue).or_insert_with(|| {
-                crate::issue_monitor_worker::cached_agent_member_spec_owner(root, issue)
-            })
+            match specs.entry(issue) {
+                std::collections::hash_map::Entry::Occupied(owner) => *owner.get(),
+                std::collections::hash_map::Entry::Vacant(slot) => *slot.insert(owner_for(issue)?),
+            }
         };
         if let Some(owner) = owner.filter(|owner| requested.contains(owner)) {
-            let Ok(snapshot) = member_snapshot
+            let member = match member_snapshot
                 .get_or_insert_with(crate::agent_registry::SessionMemberSnapshot::load)
-            else {
-                continue;
-            };
-            let Ok(Some(member)) = snapshot.resolve_session(&session) else {
-                continue;
+            {
+                Ok(snapshot) => match snapshot.resolve_session(&session) {
+                    Ok(None) => continue,
+                    Ok(member) => member,
+                    Err(_) => None,
+                },
+                Err(_) => None,
             };
             let candidate = (session.created_at, session.id.clone(), member);
             if history
@@ -1557,12 +1587,10 @@ pub(crate) fn previous_spec_members(
             }
         }
     }
-    newest.extend(
-        history
-            .into_iter()
-            .map(|(spec, (_, _, member))| (spec, member)),
-    );
-    newest
+    Ok(history
+        .into_iter()
+        .map(|(spec, (_, _, member))| (spec, member))
+        .collect())
 }
 
 fn previous_spec_member(root: &Path, sessions_dir: &Path, spec_number: u64) -> Option<String> {
@@ -1691,6 +1719,114 @@ pub(crate) fn reserve_project_member_for_session_delivery(
     .map_err(|error| error.to_string())
 }
 
+/// Reviews never consume an implementation delivery or change SPEC affinity.
+/// Read history outside the writer lock, then fence intervening assignments
+/// with the roster revision. Missing evidence leaves the standalone review.
+pub(crate) fn reserve_review_member(
+    root: &Path,
+    sessions: &Path,
+    reservation: &str,
+    issue: u64,
+    tool: &str,
+    active: &HashSet<String>,
+) -> Option<AgentMember> {
+    let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+    let before = crate::load_issue_monitor_prefs(&path).ok()?.agent_roster?;
+    let snapshot = crate::agent_registry::SessionMemberSnapshot::load().ok()?;
+    let mut excluded = HashSet::new();
+    // The presentation ledger tolerates corrupt files. A skipped record could
+    // be an earlier implementer, so require every Session candidate to parse.
+    for entry in std::fs::read_dir(sessions).ok()? {
+        let file = entry.ok()?.path();
+        if file.extension().is_none_or(|ext| ext != "toml")
+            || file.file_name()?.to_str()?.starts_with('.')
+        {
+            continue;
+        }
+        if !file.symlink_metadata().ok()?.is_file() {
+            return None;
+        }
+        let session = gwt_agent::Session::load(&file).ok()?;
+        if file.file_stem()?.to_str()? != session.id {
+            return None;
+        }
+        if session.linked_issue_number != Some(issue)
+            || session.review_dispatch
+            || crate::pm_registry::is_canonical_pm_worktree(&session.worktree_path)
+            || !session_belongs_to_project(root, &session)
+        {
+            continue;
+        }
+        excluded.insert(snapshot.resolve_session(&session).ok()??);
+    }
+    if excluded.is_empty()
+        || before
+            .members
+            .iter()
+            .any(|m| m.last_issue_number == Some(issue) && !excluded.contains(&m.agent_member_id))
+    {
+        return None;
+    }
+    let host = crate::process::current_hostname();
+    let tool = canonical_tool(tool).ok()?;
+    let (_, member) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        let roster = prefs
+            .agent_roster
+            .as_ref()
+            .filter(|r| **r == before)
+            .ok_or_else(|| io::Error::other("Review roster changed"))?;
+        let index = roster
+            .members
+            .iter()
+            .position(|m| {
+                let id = &m.agent_member_id;
+                m.assignment.is_none()
+                    && m.implementation_eligible()
+                    && !excluded.contains(id)
+                    && ensure_available_initial(&m.name, active).is_ok()
+                    && prefs.member_environment_allows_tool(id, &tool)
+                    && (m.agent_id.as_ref() == Some(&tool)
+                        || prefs.environment_lists_tool(&tool)
+                        || prefs.member_environment_overrides_tool(id, &tool))
+                    && !prefs
+                        .agent_issue_schedule
+                        .reservations
+                        .iter()
+                        .any(|r| &r.agent_member_id == id)
+                    && !prefs
+                        .pending_launch_deliveries
+                        .iter()
+                        .any(|p| p.agent_member_id.as_ref() == Some(id))
+                    && prefs
+                        .agent_switch_admission_exclusion_except(None, id, false, &host, None)
+                        .is_none()
+            })
+            .ok_or_else(|| io::Error::other("No independent idle reviewer"))?;
+        let roster = prefs.agent_roster.as_mut().expect("checked roster");
+        roster.revision = roster
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("Agent roster revision exhausted"))?;
+        let member = &mut roster.members[index];
+        member.assignment = Some(AgentMemberAssignment {
+            role: AgentAssignmentRole::Review,
+            pm_profile_revision: None,
+            project_key: Some(gwt_core::paths::project_scope_hash(root).to_string()),
+            reservation_id: reservation.to_owned(),
+            session_id: None,
+            issue_number: Some(issue),
+            spec_number: None,
+            delivery_id: None,
+            host_id: host,
+            host_pid: std::process::id(),
+            host_started_at: crate::process::host_process_start_time(std::process::id()),
+        });
+        Ok(member.clone())
+    })
+    .ok()?;
+    Some(member)
+}
+
 fn session_belongs_to_project(root: &Path, session: &gwt_agent::Session) -> bool {
     let expected = gwt_core::paths::project_scope_hash(root);
     session
@@ -1747,7 +1883,9 @@ fn reserve_project_member_inner(
     let path = crate::issue_monitor_prefs_path_for_repo_path(root);
     let host = crate::process::current_hostname();
     let seed = initial_project_members(root, &path, sessions_dir)?;
-    let historical_member = if inherited_member_id.is_none() {
+    // The scheduled choice falls back to the selected ID, so neither an
+    // inherited nor an explicitly selected member can use the history fallback.
+    let historical_member = if inherited_member_id.is_none() && selected_member_id.is_none() {
         spec_number.and_then(|spec| previous_spec_member(root, sessions_dir, spec))
     } else {
         None
@@ -1945,6 +2083,10 @@ fn reserve_project_member_inner(
                         && historical_member.as_deref() == Some(member.agent_member_id.as_str())
                 })
                 .or_else(|| {
+                    // Only fall back to member records when Session history has no owner.
+                    if historical_member.is_some() {
+                        return None;
+                    }
                     roster.members.iter().position(|member| {
                         matches_tool(member)
                             && member.assignment.is_none()
@@ -2330,7 +2472,7 @@ pub(crate) fn release_reaped_project_member(
                 .map_err(|error| error.to_string())?
                 .into_iter()
                 .filter(|assignment| {
-                    assignment.role == AgentAssignmentRole::Implementation
+                    assignment.role != AgentAssignmentRole::Pm
                         && assignment.reservation_id == reservation_id
                         && assignment.session_id.as_deref() == Some(captured.id.as_str())
                         && assignment.host_id == crate::process::current_hostname()
@@ -3729,6 +3871,71 @@ mod tests {
     }
 
     #[test]
+    fn selected_member_skips_unrelated_spec_history() {
+        use crate::issue_monitor_worker::SPEC_OWNER_PROBES;
+        use gwt_core::test_support::{fixture_git_command, ScopedGwtHome};
+
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            &["init"][..],
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/fixture/roster.git",
+            ],
+        ] {
+            assert!(fixture_git_command(&root)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success());
+        }
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let roster = read_project_roster(&root, &sessions).unwrap();
+        let member = &roster.members[0].agent_member_id;
+        let mut old = gwt_agent::Session::new(&root, "work/old", gwt_agent::AgentId::Codex);
+        old.project_state_root = Some(root.clone());
+        old.agent_member_id = Some(member.clone());
+        old.linked_issue_number = Some(901);
+        old.update_status(gwt_agent::AgentStatus::Stopped);
+        old.save(&sessions).unwrap();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+            prefs.execution_environments =
+                vec![crate::issue_monitor::ProjectExecutionEnvironment {
+                    environment_id: "codex".into(),
+                    tool: "codex".into(),
+                }];
+            Ok(())
+        })
+        .unwrap();
+
+        // Verify the fixture reaches the history lookup without a selection.
+        SPEC_OWNER_PROBES.take();
+        previous_spec_member(&root, &sessions, 42);
+        assert_eq!(SPEC_OWNER_PROBES.take(), vec![901]);
+        let reserved = reserve_project_member_for_agent(
+            &root,
+            &sessions,
+            "selected",
+            Some(42),
+            Some(42),
+            None,
+            None,
+            "codex",
+            Some(member),
+        )
+        .unwrap();
+        assert_eq!(&reserved.agent_member_id, member);
+        assert_eq!(SPEC_OWNER_PROBES.take(), Vec::<u64>::new());
+    }
+
+    #[test]
     fn delivery_reservation_rechecks_environment_switch_on_replay() {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
@@ -3790,6 +3997,117 @@ mod tests {
         );
         assert_eq!(reserve("codex").unwrap(), first);
         assert_eq!(pending().environment_switch, None);
+    }
+
+    #[test]
+    fn review_reservation_excludes_every_implementer_and_requires_readable_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&sessions).unwrap();
+        let roster = mutate_project_roster(
+            &root,
+            &sessions,
+            AgentRosterAction::Resize { size: 3 },
+            None,
+        )
+        .unwrap();
+        let reserve =
+            |token| reserve_review_member(&root, &sessions, token, 42, "codex", &HashSet::new());
+        assert!(reserve("empty").is_none());
+        for (index, issue, review) in [
+            (0, 42, false),
+            (1, 42, false),
+            (2, 43, false),
+            (2, 42, true),
+        ] {
+            let mut session =
+                gwt_agent::Session::new(&root, "work/test", gwt_agent::AgentId::Codex);
+            session.project_state_root = Some(root.clone());
+            session.linked_issue_number = Some(issue);
+            session.review_dispatch = review;
+            session.agent_member_id = Some(roster.members[index].agent_member_id.clone());
+            session.update_status(gwt_agent::AgentStatus::Stopped);
+            session.save(&sessions).unwrap();
+        }
+        let other = temp.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let mut foreign = gwt_agent::Session::new(&other, "work/test", gwt_agent::AgentId::Codex);
+        foreign.project_state_root = Some(other);
+        foreign.linked_issue_number = Some(42);
+        foreign.agent_member_id = Some(roster.members[2].agent_member_id.clone());
+        foreign.save(&sessions).unwrap();
+        let reviewer = reserve("first").unwrap();
+        assert_eq!(reviewer.agent_member_id, roster.members[2].agent_member_id);
+        assert_eq!(
+            reviewer.assignment.unwrap().role,
+            AgentAssignmentRole::Review
+        );
+        assert!(reserve("concurrent").is_none());
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let prefs = crate::load_issue_monitor_prefs(&path).unwrap();
+        let profile = serde_json::from_value(serde_json::json!({
+            "agent_id":"codex", "agent_member_id": reviewer.agent_member_id,
+        }))
+        .unwrap();
+        validate_registered_profiles(&prefs, &[profile]).unwrap();
+        let occupied = prefs.agent_roster.as_ref().unwrap();
+        assert_eq!(
+            occupied.implementation_enabled_count(),
+            3,
+            "a busy review uses one slot without shrinking the shared cap"
+        );
+        assert!(!occupied.members[2].implementation_eligible());
+        release_project_member(&root, &sessions, &reviewer.agent_member_id, "first").unwrap();
+        std::fs::write(sessions.join("unreadable.toml"), "invalid = [").unwrap();
+        assert!(reserve("partial").is_none());
+    }
+
+    #[test]
+    fn direct_reservation_skips_older_spec_owner_when_latest_is_busy() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let roster = mutate_project_roster(
+            &root,
+            &sessions,
+            AgentRosterAction::Resize { size: 3 },
+            None,
+        )
+        .unwrap();
+        let older = &roster.members[2].agent_member_id;
+        reserve_project_member(
+            &root,
+            &sessions,
+            "older",
+            Some(42),
+            Some(42),
+            None,
+            Some(older),
+        )
+        .unwrap();
+        release_project_member(&root, &sessions, older, "older").unwrap();
+
+        let mut latest = gwt_agent::Session::new(&root, "work/x", gwt_agent::AgentId::Codex);
+        latest.project_state_root = Some(root.clone());
+        latest.agent_member_id = Some(roster.members[0].agent_member_id.clone());
+        latest.linked_issue_number = Some(42);
+        latest.update_status(gwt_agent::AgentStatus::Stopped);
+        latest.save(&sessions).unwrap();
+        let busy =
+            reserve_project_member(&root, &sessions, "busy", Some(7), Some(7), None, None).unwrap();
+        assert_eq!(
+            previous_spec_member(&root, &sessions, 42),
+            Some(busy.agent_member_id)
+        );
+
+        let next = reserve_project_member(&root, &sessions, "next", Some(42), Some(42), None, None)
+            .unwrap();
+        assert_eq!(next.agent_member_id, roster.members[1].agent_member_id);
     }
 
     #[test]

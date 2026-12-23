@@ -1,4 +1,5 @@
 import { chromium, defineConfig, devices } from "@playwright/test";
+import { desktop } from "./launch-options.cjs";
 
 const chromiumChannel = process.env.GWT_PLAYWRIGHT_CHROMIUM_CHANNEL;
 const ciHeadedEvidence = process.env.GWT_CI_HEADED_EVIDENCE === "1";
@@ -17,15 +18,21 @@ if (process.platform === "darwin") {
   chromium.launch = async options => {
     const browser = await launch(options);
     if (options?.headless !== false) return browser;
-    const session = await browser.newBrowserCDPSession();
-    session.on("Target.targetCreated", ({ targetInfo }) => {
-      if (targetInfo.type !== "page") return;
-      // A page closed before it is moved, or a headless shell, has no window.
-      session.send("Browser.getWindowForTarget", { targetId: targetInfo.targetId })
-        .then(({ windowId }) => session.send("Browser.setWindowBounds", { windowId, bounds: { left: 32000, top: 32000 } }))
-        .catch(() => {});
-    });
-    await session.send("Target.setDiscoverTargets", { discover: true });
+    try {
+      const session = await browser.newBrowserCDPSession();
+      session.on("Target.targetCreated", ({ targetInfo }) => {
+        if (targetInfo.type !== "page") return;
+        // A page closed before it is moved, or a headless shell, has no window.
+        session.send("Browser.getWindowForTarget", { targetId: targetInfo.targetId })
+          .then(({ windowId }) => session.send("Browser.setWindowBounds", { windowId, bounds: { left: 32000, top: 32000 } }))
+          .catch(() => {});
+      });
+      await session.send("Target.setDiscoverTargets", { discover: true });
+    } catch (error) {
+      // The worker fixture cannot close a browser it never received.
+      await browser.close();
+      throw error;
+    }
     return browser;
   };
 }
@@ -40,6 +47,8 @@ export default defineConfig({
   workers: process.env.CI ? 1 : undefined,
   reporter: process.env.CI ? "github" : "list",
   use: {
+    // Live suites inherit this too. The Playwright CLI can opt into headed CI.
+    headless: true,
     baseURL: process.env.GWT_PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:0/",
     // Retain failures for the full suite; native terminal tests also retain
     // passing traces for the agent's headed review.
@@ -51,7 +60,7 @@ export default defineConfig({
     // For explicit headed runs, open the window off screen where supported.
     // Do not start it
     // minimized: a minimized page reports visibilityState "hidden".
-    launchOptions: { args: ["--window-position=-32000,-32000"] },
+    launchOptions: desktop,
   },
   projects: [
     {

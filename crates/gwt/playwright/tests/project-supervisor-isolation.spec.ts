@@ -25,7 +25,7 @@ type Pane = { id: string; gui_id: string; incarnation: number; session_id: strin
 type Fixture = { a: Project; b: Project; pa: Pane; pb: Pane; pages: Page[]; errors: string[]; theme: string };
 
 test.skip(!BASE || !HOME, "requires a browser-check checkout and fresh HOME");
-test.use({ headless: false, viewport: { width: 1440, height: 960 } });
+test.use({ viewport: { width: 1440, height: 960 } });
 test.setTimeout(240_000);
 
 let managedSource: Awaited<ReturnType<typeof startManagedBrowserSource>> | undefined;

@@ -1,3 +1,4 @@
+import { backpressure } from "../launch-options.cjs";
 import { expect, test, type CDPSession, type Page, type TestInfo } from "@playwright/test";
 import type { WebSocket } from "ws";
 import type { IncomingMessage } from "node:http";
@@ -12,10 +13,7 @@ const durationMs = Number(process.env.GWT_SOCKET_LOAD_DURATION_MS ?? THIRTY_MINU
 const label = process.env.GWT_SOCKET_LOAD_LABEL ?? "after";
 const paneIds = Array.from({ length: 8 }, (_, index) => `socket-load-agent-${index + 1}`);
 
-test.use({ viewport: { width: 1680, height: 1000 }, launchOptions: {
-  // Exercise Chromium's native background policy, which automation disables.
-  ignoreDefaultArgs: ["--disable-background-timer-throttling", "--disable-renderer-backgrounding"],
-} });
+test.use({ viewport: { width: 1680, height: 1000 }, launchOptions: backpressure });
 
 test.describe("background receive backpressure (Issue #5531)", () => {
   test.skip(!process.env.GWT_PLAYWRIGHT_BASE_URL || !process.env.GWT_PLAYWRIGHT_CHECK_HOME,

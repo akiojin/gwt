@@ -28,91 +28,33 @@ pub struct PmReportsVersion {
     pub revision: u64,
 }
 
-/// Render-only HTML is derived from durable report Markdown on the host.
-#[derive(Debug, Clone, Serialize)]
-pub struct PmReportView {
-    #[serde(flatten)]
-    pub report: gwt_core::pm_report::PmReport,
-    pub body_html: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub details_html: Option<String>,
-}
-
-impl From<gwt_core::pm_report::PmReport> for PmReportView {
-    fn from(report: gwt_core::pm_report::PmReport) -> Self {
-        let body_html = if report.structured.is_some() {
-            String::new()
-        } else {
-            crate::board_remote::markdown::markdown_to_html(&report.body)
-        };
-        let details_html = report.structured.as_ref().map(|structured| {
-            let mut html = crate::board_remote::markdown::markdown_to_html(&structured.details);
-            if !structured.refs.is_empty() {
-                html.push_str(&crate::board_remote::markdown::markdown_to_html(
-                    &structured
-                        .refs
-                        .iter()
-                        .map(|reference| {
-                            let web_url = reqwest::Url::parse(reference).is_ok_and(|url| {
-                                matches!(url.scheme(), "http" | "https") && url.has_host()
-                            }) && !reference
-                                .chars()
-                                .any(|ch| ch.is_whitespace() || matches!(ch, '<' | '>'));
-                            if web_url {
-                                format!("- <{reference}>")
-                            } else {
-                                let literal =
-                                    reference.chars().fold(String::new(), |mut text, ch| {
-                                        if ch.is_ascii_punctuation() {
-                                            text.push('\\');
-                                        }
-                                        text.push(ch);
-                                        text
-                                    });
-                                format!("- {literal}")
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                ));
-            }
-            html
-        });
-        Self {
-            report,
-            body_html,
-            details_html,
-        }
-    }
-}
-
-/// PM replies are Markdown; their render-only HTML comes from the same host
-/// sanitizer as Reports. User text stays plain so the client never parses it.
-fn serialize_pm_conversation_snapshot<S: serde::Serializer>(
-    snapshot: &crate::pm_conversation::PmConversationSnapshot,
+fn serialize_board_entries<S: serde::Serializer>(
+    entries: &[BoardEntry],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    use crate::pm_conversation::PmConversationRole;
-    let mut rendered = serde_json::to_value(snapshot).map_err(serde::ser::Error::custom)?;
-    for (message, value) in snapshot
-        .messages
+    // SPEC #5016 AC-019 (T-HTML-3): Board bodies travel as a typed node tree;
+    // host-built HTML never reaches the wire.
+    use crate::board_remote::markdown_tree::memoized_tree_value;
+    let mut rendered = serde_json::to_value(entries).map_err(serde::ser::Error::custom)?;
+    for (entry, value) in entries
         .iter()
-        .zip(rendered["messages"].as_array_mut().into_iter().flatten())
+        .zip(rendered.as_array_mut().into_iter().flatten())
     {
-        if message.role == PmConversationRole::Assistant {
-            value["text_html"] = serde_json::Value::String(
-                crate::board_remote::markdown::markdown_to_html(&message.text),
-            );
+        if let Some(object) = value.as_object_mut() {
+            object.remove("body_html");
+            object.insert("body_tree".to_string(), memoized_tree_value(&entry.body));
         }
     }
-    rendered.serialize(serializer)
+    serde::Serialize::serialize(&rendered, serializer)
 }
 
 fn serialize_release_notes_entries<S: serde::Serializer>(
     entries: &[gwt_core::release_notes::ReleaseEntry],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    use crate::board_remote::markdown::{render_markdown_html, MarkdownHtmlProfile};
+    // SPEC #5016 AC-019 (T-HTML-3): send a typed node tree; the client maps
+    // it to elements, so no HTML is assembled for the view.
+    use crate::board_remote::markdown_tree::markdown_to_tree;
     let mut rendered = serde_json::to_value(entries).map_err(serde::ser::Error::custom)?;
     for (entry, value) in entries
         .iter()
@@ -128,10 +70,8 @@ fn serialize_release_notes_entries<S: serde::Serializer>(
                 .iter()
                 .map(|item| format!("- {item}\n"))
                 .collect::<String>();
-            value["body_html"] = serde_json::Value::String(render_markdown_html(
-                &markdown,
-                MarkdownHtmlProfile::ReleaseNotes,
-            ));
+            value["body_tree"] = serde_json::to_value(markdown_to_tree(&markdown))
+                .map_err(serde::ser::Error::custom)?;
         }
     }
     rendered.serialize(serializer)
@@ -148,6 +88,7 @@ use crate::{
         AgentKanbanLane, PersistedWindowState, ProjectKind, WindowProcessStatus, WindowSurfaceOwner,
     },
     preset::WindowPreset,
+    project_notifications::NotificationCategory,
 };
 
 #[derive(Deserialize)]
@@ -834,6 +775,10 @@ pub enum FrontendEvent {
     LoadThemes {
         request_id: u64,
     },
+    /// Read the current project's bounded landed-PR observation.
+    LoadLandedMetric {
+        request_id: String,
+    },
     /// Issue #7643: delete one theme. The host closes the GitHub Issue as not
     /// planned, only when the number names a current theme; the screen
     /// confirms first.
@@ -876,6 +821,8 @@ pub enum FrontendEvent {
     UpdatePmRequestTask {
         id: String,
         request_id: u64,
+        #[serde(default)]
+        task_key: Option<String>,
         request: PmRequestTaskUpdateRequest,
     },
     CompletePmRequestTask {
@@ -2441,6 +2388,11 @@ pub struct LocalAgentActivityAgentView {
     pub is_pm: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_task: Option<String>,
+    /// Present only with a fresh PM report. Without a trigger, action is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_trigger: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_action: Option<String>,
     /// Issue #7035 AC-1: an independent review window holds an Issues slot
     /// without a roster member, so the Agents surface lists it separately.
     #[serde(default)]
@@ -2451,6 +2403,9 @@ pub struct LocalAgentActivityAgentView {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActiveWorkProjectionView {
+    /// Verified Work successor links, independent of the bounded Board references.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub board_predecessors: std::collections::BTreeMap<String, String>,
     pub id: String,
     pub title: String,
     pub status_category: String,
@@ -2878,6 +2833,8 @@ pub struct PmExecutionEnvironmentsView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExecutionEnvironmentsView {
+    pub model_choices:
+        std::collections::BTreeMap<String, Vec<crate::launch_wizard::LaunchWizardOptionView>>,
     pub accounts: Vec<ExecutionAccountView>,
     pub pool_providers: Vec<PoolAccountProviderView>,
     pub active_sessions: Vec<PoolAccountSessionView>,
@@ -3012,6 +2969,12 @@ pub enum BackendEvent {
         #[serde(default)]
         providers: Vec<gwt_core::usage::UsageSourceDescriptor>,
     },
+    LandedMetric {
+        project_key: String,
+        request_id: String,
+        count: Option<usize>,
+        valid_for_ms: u64,
+    },
     RuntimeHealth {
         snapshot: RuntimeHealthSnapshotView,
     },
@@ -3031,7 +2994,6 @@ pub enum BackendEvent {
     PmConversation {
         id: String,
         session_id: Option<String>,
-        #[serde(serialize_with = "serialize_pm_conversation_snapshot")]
         snapshot: crate::pm_conversation::PmConversationSnapshot,
     },
     /// Issue #7639: client-scoped reply to [`FrontendEvent::LoadHomeConversation`].
@@ -3053,7 +3015,7 @@ pub enum BackendEvent {
         request_id: u64,
         version: Option<PmReportsVersion>,
         snapshot: bool,
-        reports: Vec<PmReportView>,
+        reports: Vec<gwt_core::pm_report::PmReport>,
         #[serde(skip_serializing_if = "Option::is_none")]
         current: Option<Box<crate::pm_current::PmCurrentSnapshot>>,
         error: Option<String>,
@@ -3198,6 +3160,10 @@ pub enum BackendEvent {
         profile_revision: Option<String>,
         profile: Option<crate::pm_registry::PmLaunchProfile>,
     },
+    PmRestartRejected {
+        project_key: String,
+        message: String,
+    },
     PmRepair {
         project_key: String,
         #[serde(flatten)]
@@ -3237,6 +3203,8 @@ pub enum BackendEvent {
         running_model: Option<String>,
         running_reasoning: Option<String>,
         is_running: bool,
+        /// A current PM preparation or pane launch, never just a saved registration.
+        is_starting: bool,
         agent_options: Vec<PmAgentOption>,
         /// #4486 AC-7: why the PM is not running, when the reason is one a
         /// Restart cannot clear. `None` means Restart is worth offering —
@@ -3331,17 +3299,16 @@ pub enum BackendEvent {
         issue_number: u64,
         message: String,
     },
+    /// Serialized with the `notice_category`, so no producer can omit it.
+    #[serde(serialize_with = "serialize_issue_monitor_toast")]
     IssueMonitorToast {
-        #[serde(skip_serializing_if = "Option::is_none")]
         notification_transition_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         notification_transition: Option<MonitorNotificationTransition>,
         level: String,
         message: String,
         issue_number: Option<u64>,
         /// Issue #3922: true only for host-wide notices that reach every page;
         /// project pages label every other toast with their own project name.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         host_notice: bool,
     },
     AttachmentProgress {
@@ -3380,12 +3347,14 @@ pub enum BackendEvent {
     },
     BoardEntries {
         id: String,
+        #[serde(serialize_with = "serialize_board_entries")]
         entries: Vec<BoardEntry>,
         #[serde(default)]
         has_more_before: bool,
     },
     BoardHistoryPage {
         id: String,
+        #[serde(serialize_with = "serialize_board_entries")]
         entries: Vec<BoardEntry>,
         has_more_before: bool,
     },
@@ -3406,6 +3375,10 @@ pub enum BackendEvent {
     LogEntryAppended {
         entry: LogEvent,
     },
+    /// Issue #5016 AC-14: this client's queue dropped one or more
+    /// `log_entry_appended` under pressure. The live Logs slice now has a hole,
+    /// so the receiver re-reads it. Produced only by the client queue.
+    LogStreamGap {},
     KnowledgeRevision {
         id: String,
         knowledge_kind: KnowledgeKind,
@@ -3951,6 +3924,41 @@ pub enum BackendEvent {
     },
 }
 
+/// Issue #8522: the wire form of `BackendEvent::IssueMonitorToast`.
+fn serialize_issue_monitor_toast<S: serde::Serializer>(
+    notification_transition_id: &Option<String>,
+    notification_transition: &Option<MonitorNotificationTransition>,
+    level: &str,
+    message: &str,
+    issue_number: &Option<u64>,
+    host_notice: &bool,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Wire<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notification_transition_id: &'a Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notification_transition: &'a Option<MonitorNotificationTransition>,
+        notice_category: NotificationCategory,
+        level: &'a str,
+        message: &'a str,
+        issue_number: &'a Option<u64>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        host_notice: bool,
+    }
+    Wire {
+        notification_transition_id,
+        notification_transition,
+        notice_category: NotificationCategory::for_monitor_notice(level, *notification_transition),
+        level,
+        message,
+        issue_number,
+        host_notice: *host_notice,
+    }
+    .serialize(serializer)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendEventDeliveryClass {
     Streamed,
@@ -4061,10 +4069,12 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Issue #5016 AC-14: ends the pending Close Project intent; dropping it
+    // left the dialog waiting until the next reconnect.
     BackendEventPolicy::new(
         "project_closed",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::PreserveOrder,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "project_view_challenge",
@@ -4096,10 +4106,12 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::EphemeralStatus,
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
+    // Issue #5016 AC-14: the only reply to a refresh/reap request; when the
+    // worker cannot start, dropping it leaves Retry disabled.
     BackendEventPolicy::new(
         "orphan_daemon_result",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::PreserveOrder,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "hub_state",
@@ -4172,6 +4184,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::LatestWins,
     ),
     BackendEventPolicy::new(
+        "landed_metric",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
         "runtime_health",
         BackendEventDeliveryClass::IdempotentLatest,
         BackendEventBackpressurePolicy::LatestWins,
@@ -4198,8 +4215,8 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     BackendEventPolicy::new(
         "terminal_status",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
         "pane_name_result",
@@ -4259,6 +4276,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::LatestWins,
     ),
     BackendEventPolicy::new(
+        "pm_restart_rejected",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "pm_repair",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -4315,8 +4337,8 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     BackendEventPolicy::new(
         "window_state",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
         "branch_entries",
@@ -4348,6 +4370,13 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Streamed,
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
+    // Issue #5016 AC-14: one pending gap notice per client is enough; it only
+    // asks the receiver to re-read the Logs slice.
+    BackendEventPolicy::new(
+        "log_stream_gap",
+        BackendEventDeliveryClass::IdempotentLatest,
+        BackendEventBackpressurePolicy::LatestWins,
+    ),
     BackendEventPolicy::new(
         "knowledge_entries",
         BackendEventDeliveryClass::Snapshot,
@@ -4378,10 +4407,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "branch_cleanup_result",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "branch_cleanup_progress",
@@ -4418,15 +4448,17 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "clone_project_parent_selected",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "github_repository_search_results",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "github_repository_search_error",
@@ -4438,10 +4470,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Streamed,
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "clone_project_done",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "clone_project_error",
@@ -4542,15 +4575,17 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "custom_agent_saved",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "custom_agent_deleted",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "backend_connection_result",
@@ -4574,18 +4609,20 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     BackendEventPolicy::new(
         "supported_agent_maintenance",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "agent_backend_saved",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "agent_backend_deleted",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "agent_backend_error",
@@ -4602,10 +4639,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Streamed,
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "migration_done",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "migration_error",
@@ -4617,20 +4655,22 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "hook_doctor",
-        BackendEventDeliveryClass::Streamed,
-        BackendEventBackpressurePolicy::PreserveOrder,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "system_settings",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "system_settings_updated",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "system_settings_error",
@@ -4647,10 +4687,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
         "ui_trace_saved",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "ui_trace_error",
@@ -4705,6 +4746,7 @@ impl BackendEvent {
             BackendEvent::AgentSwitch { .. } => "agent_switch",
             BackendEvent::AgentSwitchError { .. } => "agent_switch_error",
             BackendEvent::ProviderUsage { .. } => "provider_usage",
+            BackendEvent::LandedMetric { .. } => "landed_metric",
             BackendEvent::RuntimeHealth { .. } => "runtime_health",
             BackendEvent::TerminalOutput { .. } => "terminal_output",
             BackendEvent::TerminalPreview { .. } => "terminal_preview",
@@ -4730,6 +4772,7 @@ impl BackendEvent {
             BackendEvent::FleetPaneCloseResult { .. } => "fleet_pane_close_result",
             BackendEvent::WorkCloseResult { .. } => "work_close_result",
             BackendEvent::PmStatus { .. } => "pm_status",
+            BackendEvent::PmRestartRejected { .. } => "pm_restart_rejected",
             BackendEvent::PmRepair { .. } => "pm_repair",
             BackendEvent::PmLaunchProfileResult { .. } => "pm_launch_profile_result",
             BackendEvent::IssueMonitorStatus { .. } => "issue_monitor_status",
@@ -4764,6 +4807,7 @@ impl BackendEvent {
             BackendEvent::ProjectEnvironmentSet { .. } => "project_environment_set",
             BackendEvent::LogEntries { .. } => "log_entries",
             BackendEvent::LogEntryAppended { .. } => "log_entry_appended",
+            BackendEvent::LogStreamGap {} => "log_stream_gap",
             BackendEvent::KnowledgeEntries { .. } => "knowledge_entries",
             BackendEvent::KnowledgeRevision { .. } => "knowledge_revision",
             BackendEvent::KnowledgeSearchResults { .. } => "knowledge_search_results",
@@ -4986,7 +5030,7 @@ mod tests {
     }
 
     #[test]
-    fn pm_reports_wire_uses_safe_shared_markdown_and_client_scoped_snapshot() {
+    fn pm_reports_wire_sends_durable_reports_without_host_html_and_client_scoped_snapshot() {
         let request: FrontendEvent = serde_json::from_value(serde_json::json!({
             "kind": "load_pm_reports", "id": "pm"
         }))
@@ -5010,72 +5054,56 @@ mod tests {
             decisions: None,
             request_id: 7, version: Some(version.clone()), snapshot: false,
             current: None,
-            reports: vec![super::PmReportView::from(gwt_core::pm_report::PmReport {
+            reports: vec![gwt_core::pm_report::PmReport {
                 structured: None,
                 id: "one".into(), kind: gwt_core::pm_report::PmReportKind::Progress, question: None,
                 body: "# Report\n\n**Ready** and `code`\n\n- Item\n\n```sh\ncargo test\n```\n<script>bad()</script>".into(),
                 created_at: gwt_core::timestamp::UtcTimestamp::now(),
-            }), super::PmReportView::from(serde_json::from_value::<gwt_core::pm_report::PmReport>(serde_json::json!({
+            }, serde_json::from_value::<gwt_core::pm_report::PmReport>(serde_json::json!({
                 "id": "qa", "kind": "qa", "question": "Can we ship?",
                 "body": "**Yes.** Checks passed.", "created_at": "2026-10-13T00:00:00Z"
-            })).unwrap()), super::PmReportView::from(serde_json::from_value::<gwt_core::pm_report::PmReport>(serde_json::json!({
+            })).unwrap(), serde_json::from_value::<gwt_core::pm_report::PmReport>(serde_json::json!({
                 "id": "structured", "kind": "progress", "body": "Ready",
                 "created_at": "2026-10-13T00:00:00Z",
                 "structured": {"summary": {"result": "Ready"}, "details": "**Details** <script>bad()</script>",
                     "refs": ["https://example.com/issues/3431?a=1&b=2", "http://example.com/evidence",
                         "Issue #3431", "<b>literal</b>", "[label](https://example.com/not-a-url-ref)", "javascript:alert(1)"]}
-            })).unwrap())],
+            })).unwrap()],
         };
         let value = serde_json::to_value(&event).unwrap();
         assert_eq!(value["request_id"], 7);
         assert_eq!(value["version"], serde_json::to_value(version).unwrap());
         assert_eq!(value["snapshot"], false);
-        let html = value["reports"][0]["body_html"].as_str().unwrap();
-        for expected in [
-            "<h1>Report</h1>",
-            "<strong>Ready</strong>",
-            "<code>code</code>",
-            "<li>Item</li>",
-            "<pre><code",
-        ] {
-            assert!(html.contains(expected), "missing {expected}: {html}");
+        // SPEC #5016 AC-019: the host sends the durable report, never
+        // render-only HTML assembled for a view.
+        for (index, report) in value["reports"].as_array().unwrap().iter().enumerate() {
+            let keys = report
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>();
+            assert!(
+                keys.iter().all(|key| !key.ends_with("_html")),
+                "report {index} carries host-rendered HTML: {keys:?}"
+            );
         }
-        assert!(!html.contains("<script>"));
+        assert_eq!(
+            value["reports"][0]["body"],
+            "# Report\n\n**Ready** and `code`\n\n- Item\n\n```sh\ncargo test\n```\n<script>bad()</script>"
+        );
         assert_eq!(value["reports"][0]["kind"], "progress");
         assert_eq!(value["reports"][1]["kind"], "qa");
         assert_eq!(value["reports"][1]["question"], "Can we ship?");
-        assert!(value["reports"][1]["body_html"]
-            .as_str()
-            .unwrap()
-            .contains("<strong>Yes.</strong>"));
-        let details = value["reports"][2]["details_html"].as_str().unwrap();
-        assert!(details.contains("href=\"https://example.com/issues/3431?a=1&amp;b=2\""));
-        assert!(details.contains("href=\"http://example.com/evidence\""));
-        assert_eq!(details.matches("<a ").count(), 2);
-        assert!(details.contains("Issue #3431"));
-        assert!(details.contains("&lt;b&gt;literal&lt;/b&gt;"));
-        assert!(details.contains("[label](https://example.com/not-a-url-ref)"));
-        assert!(!details.contains("<script>"));
-        assert!(!details.contains("href=\"javascript:"));
+        assert_eq!(value["reports"][1]["body"], "**Yes.** Checks passed.");
+        assert_eq!(
+            value["reports"][2]["structured"]["details"],
+            "**Details** <script>bad()</script>"
+        );
         assert_eq!(
             value["reports"][2]["structured"]["refs"][0],
             "https://example.com/issues/3431?a=1&b=2"
         );
-        let BackendEvent::PmReports { reports, .. } = &event else {
-            unreachable!()
-        };
-        for incomplete_details in [
-            "```\nunclosed code block",
-            "Visible evidence\n\n<!-- hidden",
-        ] {
-            let mut report = reports[2].report.clone();
-            report.structured.as_mut().unwrap().details = incomplete_details.into();
-            let projected = super::PmReportView::from(report);
-            let html = projected.details_html.unwrap();
-            assert_eq!(html.matches("<a ").count(), 2, "{incomplete_details}");
-            assert!(html.contains("href=\"https://example.com/issues/3431?a=1&amp;b=2\""));
-            assert!(html.contains("href=\"http://example.com/evidence\""));
-        }
         assert_eq!(
             event.delivery_policy().delivery,
             BackendEventDeliveryClass::Snapshot
@@ -5152,7 +5180,7 @@ mod tests {
     }
 
     #[test]
-    fn release_notes_wire_uses_shared_markdown_preserving_literal_html() {
+    fn release_notes_wire_sends_a_typed_markdown_tree_preserving_literal_html() {
         let event = BackendEvent::ReleaseNotesPayload {
             id: "notes".into(),
             focus_version: None,
@@ -5169,13 +5197,16 @@ mod tests {
         let value = serde_json::to_value(event).unwrap();
         let section = &value["entries"][0]["sections"][0];
         assert_eq!(section["heading"], "Fixed");
-        let html = section["body_html"]
-            .as_str()
-            .expect("derived Markdown HTML");
-        assert!(html.contains("<strong>Ready</strong>"));
-        assert!(html.contains("<code>code</code>"));
-        assert!(html.contains("&lt;script&gt;literal&lt;/script&gt;"));
-        assert!(!html.contains("<script>"));
+        // SPEC #5016 AC-019 (T-HTML-3): a typed node tree, never HTML.
+        assert!(section.get("body_html").is_none(), "{section}");
+        let item = &section["body_tree"][0]["items"][0]["children"][0]["children"];
+        assert_eq!(section["body_tree"][0]["type"], "list");
+        assert_eq!(item[0]["type"], "strong");
+        assert_eq!(item[0]["children"][0]["text"], "Ready");
+        assert_eq!(item[2]["type"], "code");
+        assert_eq!(item[2]["text"], "code");
+        assert_eq!(item[3]["text"], " <script>literal</script>");
+        assert!(!value.to_string().contains("_html"), "{value}");
     }
 
     #[test]
@@ -5432,6 +5463,7 @@ mod tests {
             running_model: None,
             running_reasoning: None,
             is_running: false,
+            is_starting: false,
             agent_options: Vec::new(),
             start_block: None,
         };
@@ -6174,6 +6206,19 @@ mod tests {
         };
         assert_eq!(event.delivery_policy().kind, "terminal_output");
 
+        let refusal = BackendEvent::PmRestartRejected {
+            project_key: "project".into(),
+            message: "Restart request declined.".into(),
+        };
+        assert_eq!(
+            refusal.delivery_policy().backpressure,
+            BackendEventBackpressurePolicy::ClientScopedSnapshot
+        );
+        assert_eq!(
+            serde_json::to_value(refusal).unwrap()["kind"],
+            "pm_restart_rejected"
+        );
+
         let repair = BackendEvent::PmRepair {
             project_key: "project".into(),
             state: Default::default(),
@@ -6332,7 +6377,7 @@ mod tests {
     }
 
     #[test]
-    fn pm_conversation_renders_only_assistant_markdown_on_the_host() {
+    fn pm_conversation_sends_durable_text_without_host_html() {
         use crate::pm_conversation::{
             PmConversationAvailability, PmConversationMessage, PmConversationRole,
             PmConversationSnapshot,
@@ -6351,7 +6396,7 @@ mod tests {
                 PmConversationMessage {
                     id: "a1".to_owned(),
                     role: PmConversationRole::Assistant,
-                    text: "# Plan\n\n- one\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```sh\ncargo test\n```\n\n<script>alert(1)</script>".to_owned(),
+                    text: "# Plan\n\n- **one** `code`\n\n1. ordered\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```sh\ncargo test\n```\n\n<script>alert(1)</script>".to_owned(),
                     timestamp: None,
                     source_key: None,
                 },
@@ -6370,11 +6415,32 @@ mod tests {
         assert!(messages[0].get("text_html").is_none());
         assert_eq!(messages[1]["text"], snapshot.messages[1].text);
         assert!(messages[1].get("source_key").is_none());
-        let html = messages[1]["text_html"].as_str().unwrap();
-        for tag in ["<h1>", "<li>", "<table>", "<pre>"] {
-            assert!(html.contains(tag), "{tag} missing from {html}");
+        // SPEC #5016 AC-019: the host sends durable text and typed nodes, never
+        // render-only HTML assembled for a view.
+        assert!(messages[1].get("text_html").is_none());
+        assert_eq!(value["snapshot"], serde_json::to_value(&snapshot).unwrap());
+        let page = crate::pm_conversation::HomeConversationPage {
+            latest: snapshot.clone(),
+            older_messages: snapshot.messages.clone(),
+            has_older: false,
+        };
+        let home = serde_json::to_value(page).unwrap();
+        for rows in [
+            &value["snapshot"]["messages"],
+            &home["messages"],
+            &home["older_messages"],
+        ] {
+            assert!(rows[0].get("text_tree").is_none());
+            let tree = &rows[1]["text_tree"];
+            assert_eq!(tree[0]["type"], "heading");
+            let list = &tree[1]["items"][0]["children"][0]["children"];
+            assert_eq!(list[0]["type"], "strong");
+            assert_eq!(list[2]["type"], "code");
+            assert_eq!(tree[2]["ordered"], true);
+            assert_eq!(tree[3]["type"], "table");
+            assert_eq!(tree[4]["type"], "code_block");
+            assert_eq!(tree[5]["children"][0]["type"], "text");
         }
-        assert!(!html.contains("<script"), "{html}");
         assert_eq!(value["snapshot"]["availability"], "ready");
     }
 
@@ -6440,6 +6506,7 @@ mod tests {
     fn active_work_projection_uses_distinct_wire_event_from_canvas_workspace_state() {
         let event = BackendEvent::ActiveWorkProjection {
             projection: Box::new(super::ActiveWorkProjectionView {
+                board_predecessors: Default::default(),
                 id: "work-1".to_string(),
                 title: "Implement Start Work".to_string(),
                 status_category: "active".to_string(),
@@ -7502,6 +7569,44 @@ mod tests {
             Value::String("coordination".to_string()),
             "expected board snapshot payload to keep related topics on the wire",
         );
+    }
+
+    #[test]
+    fn board_entries_wire_sends_a_typed_markdown_tree_without_host_html() {
+        // SPEC #5016 AC-019 (T-HTML-3): Board bodies travel as a typed tree.
+        let mut entry = BoardEntry::new(
+            AuthorKind::Agent,
+            "codex",
+            BoardEntryKind::Status,
+            "**Done** <script>x</script> [bad](javascript:alert(1))",
+            None,
+            None,
+            vec![],
+            vec![],
+        );
+        entry.body_html = Some("<p>stale host html</p>".to_string());
+        for event in [
+            BackendEvent::BoardEntries {
+                id: "board-1".to_string(),
+                entries: vec![entry.clone()],
+                has_more_before: false,
+            },
+            BackendEvent::BoardHistoryPage {
+                id: "board-1".to_string(),
+                entries: vec![entry.clone()],
+                has_more_before: false,
+            },
+        ] {
+            let value = serde_json::to_value(&event).expect("serialize board entries");
+            let text = value.to_string();
+            assert!(!text.contains("_html"), "{text}");
+            let tree = &value["entries"][0]["body_tree"];
+            assert_eq!(tree[0]["type"], "paragraph", "{text}");
+            assert_eq!(tree[0]["children"][0]["type"], "strong", "{text}");
+            assert!(text.contains("<script>x</script>"), "{text}");
+            assert!(!text.contains("\"type\":\"link\""), "{text}");
+            assert_eq!(value["entries"][0]["body"], entry.body, "{text}");
+        }
     }
 
     #[test]

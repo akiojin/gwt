@@ -32,7 +32,7 @@ Issues, SPECs, search, and Board context rather than from branch management.
   project search, and agent-pane management.
 - **Home and project pages** — the start page (**Home**) is your conversation
   with the Project Manager; every project opens in its own browser tab. A
-  common header leads to the PM, Notifications, Projects, Agents, and
+  common header leads to the PM, Notifications, Projects, Agent roster, and
   Environments, with Settings in its **Menu**. On a project page, the rail
   opens Themes, Issues, Agents, Board, Settings, and diagnostics. See
   [Screens](#screens) and the [Glossary](#glossary).
@@ -212,8 +212,17 @@ is unavailable, Agents shows a notice and **Retry model catalog** rereads it
 without changing saved values or an unfinished edit. Once every seven
 days, gwt checks for catalog and saved-profile differences and adds each new
 difference to PM Reports once.
-The selected member's ID stays visible while names change. The project's **Agents**
-surface shows recorded sessions under **Agent history**.
+The selected member's ID stays visible while names change. The project's
+**Agent history** shows recorded sessions.
+
+In **Works**, the PM row shows what triggers the next step under **Next** and any request for you under **User action**. **None** means the PM reported no request. **—** means no current report is available.
+
+Select the PM’s name in the **Works** list or full-screen terminal to go to the PM row in **Agents**. Select the PM’s name there to return to the same live terminal in **Works**. **Open PM terminal** opens the dedicated PM view.
+
+An independent review appears on the assigned reviewer’s row. If gwt cannot
+identify an available member who was not involved in implementation, look under
+**Review windows** for the target Issue and any known implementers. Select the
+review task to open its terminal in **Works**.
 
 **Settings > Supported Agents** shows the complete catalog, installation status,
 and installed versions. Install missing CLIs there; update actions appear when
@@ -262,7 +271,7 @@ design of #7007 (`docs/design/issue-7007/README.md`).
 | **Issue** (課題) | One unit of work, kept as a GitHub Issue. Issues are the work agents execute; the older word "Work" for this is retired. |
 | **Sub-issue** (サブ Issue / 子課題) | An issue under a theme or under another issue (GitHub sub-issues). Completion of children rolls up into the parent's progress. |
 | **SPEC** | A design-required issue labelled `gwt-spec`, whose spec, plan, and tasks sections are the source of truth for its design. |
-| **Agent** (エージェント) | A named member that takes issues, with an avatar and traits. Agents are listed in the shared ledger (**Agents**). |
+| **Agent** (エージェント) | A named member that takes issues, with an avatar and traits. The shared **Agent roster** lists these members. |
 | **Project Manager / PM** | The agent chosen to run a project: it talks with you on Home, records themes, and orders issues. Any idle agent can be selected as PM. |
 | **Tool** (ツール) | The agent program installed on this machine, such as Claude Code or Codex. Install and update it in **Tool management**. |
 | **Account** (アカウント) | A signed-in provider account a tool uses, with its usage, reset times, and limit state, listed in **Accounts**. |
@@ -339,9 +348,9 @@ Every page has the same header and footer. The header entries, in order:
 | Header entry | Opens |
 | --- | --- |
 | **PM** | The decisions waiting on Home, the conversation with the Project Manager. Shows the PM's name and avatar and the number of decisions waiting. |
-| **Notifications** | The notification drawer, with an unread badge. Available on a project page. |
+| **Notifications** | The notification drawer. The number counts unread decisions, `!` marks unread errors, and a dot marks other unread notices. Available on a project page. |
 | **Projects** | The project list (`/?view=projects`). |
-| **Agents** | The agent ledger (**Agents**: **Team** / **Past**). On Home it opens on the first open project, or shows **Projects** when none is open. |
+| **Agent roster** | The shared agent ledger for this device. On Home it opens on the first open project, or shows **Projects** when none is open. |
 | **Environments** | **Execution environments**: what agents run on, with **Accounts** and **Tool management** under **Manage**. |
 | **Menu ▾** | **Settings**. Available on a project page. |
 
@@ -355,12 +364,12 @@ unknown).
   **Open**, **Recent**, and **Projects awaiting shutdown** lists. A project
   opens in a new browser tab.
 - **Project page** (`/p/<project-hash>`) — the rail selects **Themes**,
-  **Issues**, **Agents**, **Board**, and **Settings**; **Logs**, **Index**, and
-  **Env vars** sit below them. The rail's PM button opens the agent ledger, and
-  the gear beside it opens Project Manager settings. **Themes** lists themes
+  **Issues**, **Agent history**, **Board**, and **Settings**; **Logs**, **Index**, and
+  **Env vars** sit below them. Open **Agent roster** in the header to manage
+  members and the Project Manager. **Themes** lists themes
   and the issues under each.
   **Issues** is the issue board with each issue's detail and agent output.
-  **Agents** here shows **Agent history & plans** for this project. **Board**
+  **Agent history** shows assignments and plans for this project. **Board**
   is the record of what agents, the PM, and you posted, including PM reports. **Split view** shows two of
   these side by side, including **Works**, the list of live agent terminals.
 - **Execution environments** — the environments a project's sessions start on.
@@ -415,12 +424,53 @@ server.
 ### Mobile access (in development)
 
 Safe access from iOS Safari and Android Chrome is being developed in
-[SPEC #6476](https://github.com/akiojin/gwt/issues/6476). Device authorization
-and device-record persistence are implemented as internal foundations, but are
-not connected to the running server. Mobile pairing, encrypted remote transport,
+[SPEC #6476](https://github.com/akiojin/gwt/issues/6476). The running GUI can restore and revoke saved devices locally.
+Mobile pairing, encrypted remote transport,
 automatic Direct/Relay selection, and validation on physical phones are not available yet.
 `--bind` changes the listening address; it does not enable these protections.
 Keep the existing browser server on loopback or a trusted network.
+
+To disable mobile access in the running GUI, run this on the same PC.
+The command requires a loopback HTTP address and reports success only after
+the GUI confirms shutdown. Saved device records are preserved.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.disable","params":{}}' | gwtd
+```
+
+To restore an existing private device store on the same PC, replace the
+example Host ID, coordinator origin and project key with independently
+verified values. They must match the Host configuration described below.
+The GUI keeps access disabled and does not contact the coordinator.
+A live registration or a store already in use prevents replacement.
+Windows private storage is unsupported.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.restore_disabled","params":{"binding":{"host_id":"11111111-1111-4111-8111-111111111111","coordinator_origin":"https://coordinator.example"},"project":"0123456789abcdef"}}' | gwtd
+```
+
+To check whether mobile access is enabled, run this on the same PC. The running GUI returns only the `enabled` flag. It does not confirm connectivity or permission for a particular device.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.status","params":{}}' | gwtd
+```
+
+To find the device ID on the same PC, list the devices restored by the
+running GUI. Each entry includes the ID, name, project, expiry and revocation
+status. If the store has not been restored, the command returns an error.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.list_devices","params":{}}' | gwtd
+```
+
+To revoke one device, replace the example UUID with its device ID and run
+this on the same PC. The GUI must have restored its device store. The command
+reports success only after the GUI saves the revocation. Startup restoration
+is still in development.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.revoke","params":{"device_id":"ab107a86-2d73-4247-b341-26786cd70623"}}' | gwtd
+```
 
 The planned self-hosted connection has these prerequisites:
 
@@ -1145,7 +1195,7 @@ It contains **Launch control** (Autonomous, Monitoring), **Refill**
 (Auto-refill and its limit), and **Target** (Allowed labels), followed by candidate
 profiles. Issues and Settings have independent views and can appear side by side
 in Split view, preserving Issue search/selection and unfinished settings edits.
-Auto-apply updates is in **System**. Register members in **Agents**.
+Auto-apply updates is in **System**. Register members in **Agent roster**.
 Project settings does not edit member counts or machine capacity.
 Machine safety limits still govern new launches, and changing registration does
 not stop existing agents. Auto-refill is
@@ -1542,8 +1592,20 @@ blocked from reading the item.
 
 Once a work branch merges into `develop`, the monitor settles the delivered
 Issue itself (`Closes #N` only fires on the default branch). When every
-acceptance criterion is checked, it posts a comment carrying the PR number and
-merge SHA and closes the Issue. Unchecked criteria leave the Issue open. With
+acceptance criterion is checked and the Project Manager has certified it, it
+posts a comment carrying the PR number and merge SHA and closes the Issue. A
+merge alone completes nothing: each Issue is settled on its own, so of several
+Issues delivered by one PR only the certified ones close. A checked but
+uncertified Issue stays open in **Awaiting verification**, outside the queue,
+until the Project Manager certifies it with `issue.settle`:
+
+```json
+{"schema_version":1,"operation":"issue.settle","params":{"number":42,"criteria":[{"id":"AC-1","met":true,"evidence":"PR #7, required CI and review"}]}}
+```
+
+A `met:false` judgment on a closed Issue reopens it. `issue.close` needs no
+certification for `not_planned`, `duplicate`, or an Issue without acceptance
+criteria. Unchecked criteria leave the Issue open. With
 Autonomous on, the comment explains that remaining implementation work returns
 to the queue with a fresh session. If every remaining criterion is
 explicitly tagged `(measurement)` or `[measurement]`, the Issue stays in Backlog
@@ -1656,8 +1718,7 @@ as `expected_revision`. A revision conflict requires restarting without `after`;
 an unreadable store is an error, while an uninitialized store reports `absent`.
 Use `source`, `task`, or `receipt` selectors with the corresponding `id` or
 `operation_id` to read one detail. These operations require the current project's
-registered PM and grant no Issue, Monitor, CI or approval authority. Automatic
-intake and the Tasks UI are not connected by this read API.
+registered PM and grant no Issue, Monitor, CI or approval authority.
 
 The generated PM skill reconciles saved requests at startup, on each new human
 turn and in every resident cycle. It pins both ID lists to the summary revision,
@@ -1666,9 +1727,40 @@ tracking changes with fresh conditions, review generation and revision checks.
 Uninitialized, unreadable or partially read tracking retains a degraded state;
 it does not establish that no requests remain. Temporary recovery and an empty
 Monitor queue do not complete the original request. This guidance covers saved
-tracking and selected native intake; automatic intake, legacy import, other user
-mutations and the Tasks UI remain separate work. Tracking itself does not launch
-Issues or change delivery gates.
+tracking and selected native intake. It does not automatically capture every
+request, launch Issues or change delivery gates.
+
+After a temporary recovery, return to the unfinished task. Check the original
+goal against the latest progress on linked Issues. If the next step or status
+has changed, use the `progress` action of `pm.request_tasks.apply` with the
+original `task_id`, current `status` and a concrete `next_action`. For example,
+if service is back but the underlying fix awaits a test, set `status` to
+`waiting`, name the pending test in `wait_reason` and describe what to check
+when it finishes. A progress update leaves any required reassessment pending.
+
+To find a past request, the registered PM can run `search` with
+`scopes: ["memory"]` and a query about its purpose. If `stale_scopes` includes
+`memory`, wait for the refresh and search again. Search results cover only
+matches. Leave missing or unreadable requests unresolved. For each match,
+review the original purpose in `target.user_instruction` and check the linked
+Issues for evidence of completion. Use the record’s `id` to check for an existing source with
+`pm.request_tasks.read` and `selector: {kind: "source", id: "<id>"}`.
+
+The registered PM can import one historical request with the `import_history`
+action of `pm.request_tasks.apply`. Supply a `root` task draft with the original
+purpose, goal IDs and Issue numbers, and a `source` containing the original `id`,
+`project_key`, `original` (preserve redactions, use null for missing text),
+`status` (`incomplete`, `unknown`, or `completed`) and a `completion_evidence`
+list. Only completed requests with nonblank evidence are skipped. Other requests
+start pending. The source selector reports `unverified_history` and
+`body_missing`. Historical text never grants approval or execution authority.
+
+If the import response is lost, use `pm.request_tasks.read` with
+`selector: {kind: "receipt", operation_id: "<original operation ID>"}` and
+check the source again. A missing receipt alone does not prove failure.
+If a retry is needed, keep the same source ID and contents and use the latest
+revision and a new operation ID. An identical source keeps its existing task.
+Changing the source under the same ID is rejected.
 
 The project-scoped browser protocol supports `load_pm_request_task` for one
 saved `task_id` and an optional `receipt_operation_id`, and
@@ -1706,8 +1798,27 @@ The current task and the receipt's historical task state retain their own
 revisions. Missing or unreadable data returns a diagnostic and recovery read.
 Reading a receipt observes its recorded outcome; it does not acknowledge a new
 durable write.
-The Tasks detail supports cancellation and reopening completed tasks. Task
-editing and completion checkbox controls are still pending.
+
+On Home, open **Tasks** and choose a **Project**. The checkbox on each task
+shows its completion status. **Standing instructions** appear separately,
+without checkboxes. Completing a task leaves those instructions in effect.
+
+Select **View task details** and enter a **Reason** before making a change.
+
+- When the full draft is available, edit the title, purpose or completion
+  criteria and choose **Save correction**.
+- To finish a task, add **Evidence** and choose **Mark complete**.
+  If the task requires PM reassessment, wait for the PM to review it and
+  choose **Reload details** before trying again.
+- **Reopen task** returns a completed task to the PM for reassessment.
+  The PM checks the current criteria and records the next action.
+  To complete the task again, include at least one reference to fresh evidence
+  that was absent from all earlier review generations of this task.
+  Adding spaces around an old reference doesn't count. If you see
+  `stale_review`, reload the details and check the current criteria.
+  Leave the task open until you can verify the outcome.
+- **Cancel task** cancels tracking without stopping agents or changing Issues
+  or pull requests.
 
 For selected native intake, the registered PM reads
 `selector:{kind:"native_turns"}` through `pm.request_tasks.read`. The result gives
@@ -1735,6 +1846,14 @@ digest causes no capture and remains degraded. Capture does not reset an
 unreadable Task store, create a Task or grant instruction or execution authority.
 The PM reads pending sources before using existing `decompose` or
 `classify_non_task`; questions are not execution Tasks.
+
+For example, “Always reply in Japanese and translate this guide” contains
+two requests. The PM uses `decompose` to track the translation as a
+Task, even if the source is marked `standing`. The language
+preference applies to future replies and follows the standing instruction
+rules. The PM records this distinction in the `reason` for `pm.request_tasks.apply`.
+Use `classify_non_task` only if the source contains no task. Completing the
+translation leaves the language preference in effect.
 
 Incoming prompts in the registered PM are preserved before the latest Q&A receipt
 is replaced, including repeated text and questions. These are unverified input
@@ -2613,6 +2732,13 @@ header. An answer from either location resolves the same decision. Find project
 PM reports on **Board**. To inspect PM session output, open the terminal from
 the issue detail or the project’s Agents surface.
 
+Use **Tasks** on Home to choose an open project and inspect its saved request
+tasks. Open a task's details to review its original request and completion
+criteria. You can correct the task when its complete editable values are
+available. Completing it requires a reason and fresh evidence; cancelling or
+reopening it changes tracking and does not stop an agent or modify an Issue.
+Active standing instructions appear separately from tasks.
+
 A registered PM publishes non-Q&A updates through `pm.report.post` with a versioned
 `submission`: a `request_id`, project-local event/episode identities, expected
 revisions, typed material state, `summary`, full `details`, and `refs`.
@@ -2655,20 +2781,18 @@ an entry removes its copied policy on the next refresh.
 
 ## Surface Navigation
 
-- On a project page, select **Themes**, **Issues**, **Agents**, **Board**, or **Settings** from the rail. The header's **PM**, **Projects**, **Agents**, **Environments**, and **Menu ▾ → Settings** stay the same on every page (see [Screens](#screens)).
+- On a project page, select **Themes**, **Issues**, **Agent history**, **Board**, or **Settings** from the rail. The header's **PM**, **Projects**, **Agent roster**, **Environments**, and **Menu ▾ → Settings** stay the same on every page (see [Screens](#screens)).
 - **Themes** lists the themes of the project: GitHub Issues that have sub-issues, and the themes the PM records from your conversation on Home. When you ask for something or decide something, the PM records it as a theme (a GitHub Issue labelled `gwt-theme`) or adds it to an existing one, with no extra step from you; tell the PM when something should not become a theme. A recorded theme shows **Source of this theme**, and **Show in conversation** opens the PM on that message. Each row shows how many issues are under the theme and how many are completed, as GitHub reports them. Select a theme to see its issues, and select an issue to open it in Issues. **Issues completed today** counts the closes gwt took in today. **Delete theme** asks for confirmation, then closes the theme's GitHub Issue as not planned. The issues under it are kept, and reopening the Issue on GitHub brings the theme back.
 - Open **Logs**, **Index**, and **Env vars** directly from their sidebar entries. Scroll the sidebar vertically when its items do not fit. Individual agent stop/restart remain available through the existing controls.
-- The project footer shows the assigned Project Manager. The PM button in the
-  project rail opens the agent ledger. Use the gear beside it to open Project
-  Manager settings.
-- **Works**, the list of agent terminals, opens in **Split view**; it is not a rail entry. It lists each local live agent once, with its latest terminal output. Choose 3–10 lines (default 3) in **Settings → System → Works output lines**; the saved value applies immediately to Works and its read-only list and survives reloads and app restarts. Select or scroll the output without opening a terminal. Click elsewhere in a row, or use Enter or Space, to use the same native terminal. **Back to Works** returns to the list; the arrows switch between current agents. Esc and other terminal keys go to the agent.
-- Use **Team** in the agent ledger to register members and edit their display names and traits. Use **Agents** in the project rail for its assignment plans and session history.
+- The project footer shows the assigned Project Manager. In the header, open **PM** for decisions or **Agent roster** for PM settings and the PM terminal.
+- **Works**, the list of agent terminals, opens in **Split view**; it is not a rail entry. It lists each local live agent once, with its latest terminal output. Choose 3–10 lines (default 3) in **Settings → System → Works output lines**; the saved value applies immediately to Works and its read-only list and survives reloads and app restarts. Select or scroll the output without opening a terminal. When the session identifies a single Work, select **Board** to see its posts, earlier handoffs and General messages. Use **Load earlier entries** for older posts or **All** for the whole project. Click the row background, or use Enter or Space, to use the same native terminal. **Back to Works** returns to the list; the arrows switch between current agents. Esc and other terminal keys go to the agent.
+- Use **Agent roster** to register members and edit their display names and traits. Use **Agent history** in the project rail for its assignment plans and session history.
 - **Switch to next issue** waits for current activity to finish, then asks the agent to save and push a coherent checkpoint before the same member starts the selected issue. The current task stays open when activity or saved state cannot be confirmed. Use **Cancel switch** before stopping begins; after a launch failure, **Continue saved work** uses the saved task's normal continuation flow. A Host restart discards an unexecuted switch request.
 - **Register** adds one member to the shared roster. Machine safety limits can lower the effective allocation.
-- **Agents** in the header opens the agent ledger. On each **Team** row, **▲** / **▼** change the member's position; an idle member nearer the top is assigned first. **Delete** removes a member from this machine for every project after confirmation. The current Project Manager, a member with assigned work, and a launch candidate cannot be deleted until that role or work is moved. **Settings → System → Open agent ledger** leads to the same ledger. On Home, **Agents** opens the ledger on the first open project; with no project open it shows **Projects**.
+- **Agent roster** in the header opens the agent ledger. On each member row, **▲** / **▼** change the member's position; an idle member nearer the top is assigned first. **Delete** removes a member from this machine for every project after confirmation. The current Project Manager, a member with assigned work, and a launch candidate cannot be deleted until that role or work is moved. **Settings → System → Open agent ledger** leads to the same ledger. On Home, **Agent roster** opens the ledger on the first open project; with no project open it shows **Projects**.
 - Any idle member can be made the Project Manager: select the member and click **Select as Project Manager**. The project page's footer names the chosen member at once, and the project's Project Manager settings show it as **Project Manager for this project**. The ledger order is not used to pick the Project Manager.
 - Each member's **Traits** in the ledger are fixed for that agent on every tool. **Reasoning level** (Low / Standard / High / Max) and **Speed** (Normal / Fast / Fastest) are steps common to all tools: a session that Issues starts for the agent takes the nearest step its tool has at or below the chosen one, and **Tool default** leaves the tool's own setting in place. Speed applies to Claude Code and Codex. They apply to the agent serving as Project Manager too, over the reasoning and speed of its launch profile, from its next new conversation. **Personality** is instructions of up to 4,000 characters that the agent reads when a session starts on Claude Code, Codex or Grok. **Save traits** stores them; a launch can override a value for that session, and never changes the saved traits.
-- **Agents** in the sidebar opens the project's **Agent history & plans**: the same members with this project's work. **Agent history** lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it. The ledger shows neither.
+- **Agent history** in the sidebar lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it. The ledger shows neither.
 - A registered PM can send the `pm.agent.add` JSON operation with `name` and `agent_id` to add one member and receive its ID. Projects that use saved member profiles can select that ID with `issue.monitor.profiles.set`.
 - Use **Split view** to choose each pane independently; **Close split** keeps the active surface in one pane. Shells remain auxiliary terminals and do not count as members or live agents.
 
@@ -2697,8 +2821,10 @@ each session's in-progress minute. A missing session, missing or unmeasured buck
 (`null`), or unavailable usage makes the affected point a gap and shows **—** when it is
 the latest point. A fully measured window with no tokens shows **0**.
 Today and Fleet explain whether measurements are missing, partial, unavailable, or complete;
-unknown totals stay **—**, while measured zero stays **0**. Cost and Landed PRs are omitted
-because their data sources are not connected.
+unknown totals stay **—**, while measured zero stays **0**. Landed PRs counts PRs merged
+into the implementation base branch during the host's local day when a fresh, complete
+observation is available; otherwise it shows **—**. Cost is omitted until its data source
+is connected.
 
 Issues shows host-wide **Verification slots** as running, capacity, and available counts.
 `issue.monitor.status` exposes the same observation as `verification_capacity`.
@@ -2762,7 +2888,7 @@ falls back to system colors so accessibility is preserved.
 | `⌘?` | Toggle the Hotkey Overlay (cheat sheet) |
 | `Esc` | Close any open overlay / drawer / dropdown |
 
-The project rail lists **Themes**, **Issues**, **Agents**, **Board**, **Settings**,
+The project rail lists **Themes**, **Issues**, **Agent history**, **Board**, **Settings**,
 **Logs**, **Index**, and **Env vars**. The selected surface fills a fixed pane.
 **Split view** adds an optional second pane. The status strip remains below the
 content area. Reach other actions through the rail or their hotkeys.
@@ -3076,9 +3202,10 @@ callback per store using the latest snapshot. A 100 ms timer keeps rendering
 when animation frames stop; unsubscribe or dispose cancels pending work. Usage
 uses this path for its status summary, popover, settings, and Workspace view.
 The shared
-`ui-content.js` renderer selects plaintext or backend-sanitized Markdown from
-the content type. Assign `{ type: 'markdown', body, body_html }` to a record's
-`content` when accepting it into the model. Views pass that committed content
+`ui-content.js` renderer selects plaintext or the backend's typed Markdown
+tree from the content type. Assign `{ type: 'markdown_tree', nodes, body }`
+(the host's `body_tree`) to a record's `content` when accepting it into the
+model; the renderer maps nodes to elements and never parses HTML. Views pass that committed content
 to `renderUiContent`; they do not choose Markdown or accept an injected renderer.
 See [SPEC-5016](https://github.com/akiojin/gwt/issues/5016) for
 the migration inventory and acceptance criteria.

@@ -98,10 +98,10 @@ test.describe("AC-11 real backend surface ownership", () => {
     await expect.poll(async () => (await catalog(page)).filter(data => data.session_id).length).toBe(3);
 
     const main = page.getByRole("region", { name: "Main pane", exact: true });
-    const pmLauncher = page.getByRole("button", { name: "Project Manager", exact: true });
-    const gear = page.getByRole("button", { name: "Project Manager settings", exact: true });
+    const roster = page.locator(".app-head [data-destination=agents]");
     const openPm = async () => {
-      await pmLauncher.click();
+      await roster.click();
+      await page.getByRole("button", { name: "Open PM terminal", exact: true }).click();
       await expect(main).toHaveAttribute("data-surface", "pm");
       const pm = (await catalog(page)).find(data => data.is_pm)!;
       await expect(main.locator(".workspace-window")).toHaveCount(1);
@@ -132,25 +132,25 @@ test.describe("AC-11 real backend surface ownership", () => {
     expect(initial.providers.map((provider: any) => provider.role).sort()).toEqual(["PM", "WORKER_A", "WORKER_B"]);
     for (const provider of initial.providers) expect(provider.args).toContain(provider.handle);
 
-    await gear.click();
-    await expect(main).toHaveAttribute("data-surface", "pm");
-    const settings = main.locator(".workspace-window[data-preset='settings']");
-    await expect(settings).toBeVisible();
-    const settingsId = await settings.getAttribute("data-id");
-    await expect.poll(async () => (await catalog(page)).find(data => data.id === settingsId)?.surface_owner).toBe("pm");
+    const settings = main.locator('.agents-surface[data-view="ledger"] [data-role="pm-project-operations"]');
+    const openPmSettings = async () => {
+      await roster.click();
+      await expect(main).toHaveAttribute("data-surface", "agents");
+      await expect(settings).toBeVisible();
+      await expect(main.locator(".workspace-window[data-preset='settings']")).toHaveCount(0);
+    };
+    await openPmSettings();
+    await settings.evaluate(node => { (window as any).__ac11PmSettings = node; });
     await expect(settings.getByRole("button", { name: "Close window", exact: true })).toHaveCount(0);
     await expect(page.getByRole("dialog", { name: "Close window", exact: true })).toHaveCount(0);
     await openPm();
     expect(await pm.locator(".xterm").evaluate(node => node === (window as any).__ac11PmTerminal)).toBe(true);
-    await gear.click();
-    expect(await settings.getAttribute("data-id")).toBe(settingsId);
+    await openPmSettings();
+    expect(await settings.evaluate(node => node === (window as any).__ac11PmSettings)).toBe(true);
     await openPm();
     await expect(pm).toBeVisible();
     expect(await pm.locator(".xterm").evaluate(node => node === (window as any).__ac11PmTerminal)).toBe(true);
-    await gear.click();
-    await expect(settings).toBeVisible();
-    const reopenedSettingsId = await settings.getAttribute("data-id");
-    await expect.poll(async () => (await control("/state")).workspace.windows.find((data: any) => data.id === reopenedSettingsId?.split("::").at(-1))?.surface_owner).toBe("pm");
+    await openPmSettings();
 
     await openWorks(page);
     if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
@@ -194,9 +194,7 @@ test.describe("AC-11 real backend surface ownership", () => {
 
     await page.reload();
     await expect.poll(async () => (await catalog(page)).filter(data => data.is_pm).length).toBe(1);
-    await gear.click();
-    await expect(main).toHaveAttribute("data-surface", "pm");
-    await expect(main.locator(".workspace-window[data-preset='settings']")).toHaveAttribute("data-id", reopenedSettingsId!);
+    await openPmSettings();
     const reloadedPm = await openPm();
     await expectLive(reloadedPm, "PM");
     await typeInto(reloadedPm, "pm-after-reload");
@@ -225,8 +223,7 @@ test.describe("AC-11 real backend surface ownership", () => {
       expect(launches[1].pid).not.toBe(launches[0].pid);
     }
     expect((await catalog(page)).some(data => data.preset === "shell")).toBe(false);
-    await gear.click();
-    await expect(main.locator(".workspace-window[data-preset='settings']")).toHaveAttribute("data-id", reopenedSettingsId!);
+    await openPmSettings();
     await page.locator(".op-rail__surface[data-surface='settings']").click();
     await expect(main).toHaveAttribute("data-surface", "settings");
     await expect(main.locator(".workspace-window[data-preset='settings']")).toHaveAttribute("data-id", "ownership-live::settings-normal");

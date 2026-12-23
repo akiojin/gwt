@@ -112,6 +112,35 @@ test.describe("Render degradation isolation and recovery", () => {
     viewport: { width: 1440, height: 900 },
   });
 
+  test("React degradation banner counts, dismisses, reappears and reloads", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    if (!degradationBase) await installEmbeddedRoutes(page);
+    await installDegradationBackend(page);
+    await page.goto(degradationAppUrl);
+    await page.evaluate(async () => {
+      const module = await import("/render-degradation-banner.js");
+      (window as any).__degradationReloads = 0;
+      (window as any).__degradation = module.createRenderDegradationBanner({
+        document,
+        reload: () => { (window as any).__degradationReloads++; },
+      });
+      (window as any).__degradation.report();
+      (window as any).__degradation.report();
+    });
+    const banner = page.locator(".render-degradation-banner");
+    await expect(banner).toContainText("2 updates failed to render");
+    await expect(banner.locator("xpath=..")).toHaveClass(/react-island/);
+    await banner.getByRole("button", { name: "Dismiss" }).click();
+    await expect(banner).toHaveCount(0);
+    await page.evaluate(() => (window as any).__degradation.report());
+    await expect(banner).toContainText("3 updates failed to render");
+    await banner.getByRole("button", { name: "Reload" }).click();
+    expect(await page.evaluate(() => (window as any).__degradationReloads)).toBe(1);
+    expect(errors).toEqual([]);
+  });
+
   test("legacy missing geometry is ignored and later workspace state still renders", async ({
     page,
   }) => {

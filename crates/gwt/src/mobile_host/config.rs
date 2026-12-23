@@ -1,11 +1,13 @@
 //! Read-only PC configuration. Nothing here connects, registers or enables.
 
 use super::credential::{decode_host_credential, CredentialLoadError, LoadedHostCredential};
+use super::MobileHost;
 use crate::{
-    mobile_connection::HostBinding,
+    mobile_connection::{HostBinding, MobileAuthorization},
     mobile_coordinator::{
         storage::{
-            has_repository_marker, open_directory, read_private_credential, same_file, StoreError,
+            has_repository_marker, open_directory, open_private_file, read_private_credential,
+            same_file, LockedDirectory, StoreError,
         },
         CredentialIdentity,
     },
@@ -47,6 +49,28 @@ struct StoredConfig {
 /// Deliberately not Debug, Clone or Serialize because it holds the bearer.
 pub struct MobileHostConfig {
     credential: LoadedHostCredential,
+    directory: std::path::PathBuf,
+    directory_handle: std::fs::File,
+}
+
+impl MobileHost {
+    /// Restore a validated PC selection without registering or enabling access.
+    /// Never replace a live registration or discard a pending revocation.
+    pub fn restore_disabled(&mut self, config: MobileHostConfig) -> Result<(), StoreError> {
+        let (restored, _) = self.prepare_restore(config)?;
+        *self = restored;
+        Ok(())
+    }
+
+    pub(crate) fn prepare_restore(
+        &self,
+        config: MobileHostConfig,
+    ) -> Result<(Self, LoadedHostCredential), StoreError> {
+        if self.has_registration() || self.device_store.is_some() {
+            return Err(StoreError::Busy);
+        }
+        config.into_reconnect_host()
+    }
 }
 
 impl MobileHostConfig {
@@ -106,7 +130,40 @@ impl MobileHostConfig {
                 return Err(StoreError::UnsafeStorage.into());
             }
         }
-        Ok(Self { credential })
+        Ok(Self {
+            credential,
+            directory,
+            directory_handle: guards
+                .into_iter()
+                .next_back()
+                .ok_or(StoreError::UnsafeStorage)?,
+        })
+    }
+
+    /// Consume the selected credential and restore the same Host's approved
+    /// devices, still disabled. Only explicit registration can enable access.
+    /// Unlike first-time pairing, reconnect requires an existing snapshot.
+    pub fn into_reconnect_host(self) -> Result<(MobileHost, LoadedHostCredential), StoreError> {
+        if has_repository_marker(&self.directory)? {
+            return Err(StoreError::UnsafeStorage);
+        }
+        let guard = LockedDirectory::lock_directory(&self.directory, self.directory_handle)?;
+        let file = open_private_file(&self.directory.join("devices.json"), false)?;
+        let mut authority =
+            MobileAuthorization::restore_bound_file(file, self.credential.binding())?;
+        // Require a lease even before the registration task starts. The task
+        // prepares its own fresh epoch when it takes ownership.
+        authority
+            .prepare_registration(&self.credential)
+            .map_err(std::io::Error::other)?;
+        guard.check()?;
+        let host = MobileHost {
+            registration: Default::default(),
+            unsaved_revocation: false,
+            authorization: std::sync::Arc::new(std::sync::RwLock::new(authority)),
+            device_store: Some(guard),
+        };
+        Ok((host, self.credential))
     }
 
     pub fn credential(&self) -> &LoadedHostCredential {

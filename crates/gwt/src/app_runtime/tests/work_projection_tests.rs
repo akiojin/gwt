@@ -1,5 +1,46 @@
 use super::*;
 
+#[test]
+fn landed_request_uses_project_scoped_background_reply() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let key = runtime.test_context().project_key.clone();
+    let scope = ClientScope::Project(key.clone());
+    let request: FrontendEvent = serde_json::from_value(serde_json::json!({
+        "kind": "load_landed_metric", "request_id": "3b8889da-4478-4689-9d66-33a68407a0f0"
+    }))
+    .unwrap();
+    assert!(runtime
+        .handle_frontend_event_in_scope("client".into(), request, &scope)
+        .is_empty());
+    let task = tasks.lock().unwrap().remove(0);
+    task();
+    let events = std::mem::take(&mut *recorded.lock().unwrap());
+    let replies: Vec<_> = events
+        .into_iter()
+        .filter_map(|event| match event {
+            UserEvent::ProjectCompletion { event, .. } => match *event {
+                UserEvent::Dispatch(events) => Some(events),
+                _ => None,
+            },
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].target, DispatchTarget::Project(key));
+    let value = serde_json::to_value(&replies[0].event).unwrap();
+    assert_eq!(value["kind"], "landed_metric");
+    assert_eq!(value["request_id"], "3b8889da-4478-4689-9d66-33a68407a0f0");
+    assert!(value["count"].is_null());
+}
+
 fn attachment_target(runtime: &AppRuntime, id: &str) -> serde_json::Value {
     let installed = &runtime.runtimes[id];
     serde_json::json!({ "project_key": runtime.test_context().project_key.to_string(),
@@ -142,6 +183,8 @@ fn local_agent_activity_cache_removes_retired_members_without_redating_proof() {
             issue_number: Some(4777),
             is_pm: false,
             current_task: None,
+            next_trigger: None,
+            user_action: None,
             review_dispatch: false,
             agent_name: None,
         });
@@ -2192,4 +2235,27 @@ fn attachment_missing_contract_and_stale_runtime_refuse_before_upload_take() {
         panic!("queued fixture")
     };
     assert!(tasks.lock().unwrap().is_empty());
+}
+
+#[test]
+fn board_lineage_only_follows_verified_successor_edges() {
+    use gwt_core::workspace_projection::{
+        successor_work_id, WorkEvent, WorkEventKind, WorkItemsProjection,
+    };
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    let mut items = WorkItemsProjection::empty(now);
+    let first = successor_work_id("initial");
+    let current = successor_work_id(&first);
+    for (id, parent) in [(&first, "initial"), (&current, first.as_str())] {
+        let mut event = WorkEvent::new(WorkEventKind::Start, id.clone(), now);
+        event.related_work_item_id = Some(parent.to_owned());
+        items.apply_event(event);
+    }
+    let mut unrelated = WorkEvent::new(WorkEventKind::Start, "unrelated", now);
+    unrelated.related_work_item_id = Some("initial".to_string());
+    items.apply_event(unrelated);
+    let links = super::super::workspace_views::board_predecessors(&items.work_items);
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[&current], first);
+    assert_eq!(links[&first], "initial");
 }
