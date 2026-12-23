@@ -387,7 +387,7 @@ fn request_task_summary(store: gwt_core::pm_request_tasks::TaskStore) -> String 
             let review = state
                 .tasks
                 .values()
-                .filter(|task| task.review_required)
+                .filter(|task| task.review_required && task.status != TaskStatus::Cancelled)
                 .count();
             format!("Request tasks: revision {}, unfinished {unfinished}, review required {review}, pending intake {}. Reconcile original goals with fresh owner progress, wait reasons and next actions. Temporary recovery is not completion.", state.revision, state.pending.len())
         }
@@ -765,6 +765,43 @@ mod tests {
         )
         .unwrap();
         worktree
+    }
+
+    #[test]
+    fn cancelled_only_store_has_no_unfinished_or_reviewable_tasks() {
+        use gwt_core::pm_request_tasks::{Actor, ActorKind, TaskStore};
+        use serde_json::json;
+
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let pm = fixture(home.path());
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let store = TaskStore::for_repo(&pm);
+        let key = gwt_core::pm_peer::project_dir(&pm);
+        let actor = Actor {
+            kind: ActorKind::Pm,
+            id: "pm-session".into(),
+        };
+        let import = json!({"kind":"import_history",
+            "source":{"id":"legacy","project_key":key.file_name().unwrap().to_str().unwrap(),
+                "original":null,"status":"incomplete","completion_evidence":[]},
+            "root":{"id":"old","title":"Old work","purpose":"Track original goal",
+                "completion_conditions":["Verified"],"issue_numbers":[],"goal_ids":[],"assignee":null}});
+        for (revision, action) in [import, json!({"kind":"cancel","task_id":"old"})]
+            .into_iter()
+            .enumerate()
+        {
+            let request = json!({"operation_id":format!("op-{revision}"),"expected_revision":revision,
+                "reason":"Retire old work","action":action});
+            store
+                .apply(&actor, &serde_json::from_value(request).unwrap())
+                .unwrap();
+        }
+        let summary = request_task_context(&pm).unwrap();
+        assert!(
+            summary.contains("unfinished 0, review required 0"),
+            "{summary}"
+        );
     }
 
     fn native_human_fixture(home: &Path, worktree: &Path, original: &str) -> ScopedEnvOverride {
