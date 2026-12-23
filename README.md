@@ -45,8 +45,9 @@ Issues, SPECs, search, and Board context rather than from branch management.
   An environment is an account plus the tool agents reach it through. A tool
   that signs in to its own account (Claude Code, Codex, …) gets its environment
   automatically; add one for an account reached through Hermes Agent, OpenClaw,
-  or OpenCode. Edit an environment to set its model, Skip permissions, and Fast
-  mode — changes apply from the next session. Tools that read their own
+  or OpenCode. Edit an environment to set its model — changes apply from the
+  next session. Skip permissions and Fast mode are set on each agent, with
+  Permissions and Speed on the Agents screen. Tools that read their own
   settings file show those values read-only. In Settings → Issues execution
   settings, and on the Environments screen of an open project,
   **Available execution environments** lists the ones a project

@@ -441,20 +441,34 @@ test("a saved Claude version stays editable without becoming a family suggestion
   assert.deepEqual(calls.updated, []);
 });
 
-test("runtime options of an account's own environment are edited and saved as they change", async () => {
+// Issue #4777, agent-registry AC-027: Skip permissions and Fast mode are set on
+// the agent. A value saved here earlier is named and can only be cleared.
+test("an environment offers no agent setting and only clears one saved earlier", async () => {
+  const edit = async runtime => mount({ accounts: [claude()] }, {
+    definitions: definitionsOf(definition("claude", { runtime })), view: { name: "edit", key: "claude" },
+  });
+  const clearButton = document => [...document.querySelectorAll("button")].find(item => item.textContent === "Clear saved options");
+  const plain = await edit({ model: "opus", skip_permissions: false, fast_mode: false });
+  assert.equal(plain.document.querySelectorAll("input[type=checkbox]").length, 0);
+  assert.match(plain.document.body.textContent, /set on each agent/);
+  assert.equal(clearButton(plain.document), undefined);
+
+  const { document, click, calls } = await edit({ model: "opus", skip_permissions: true, fast_mode: true });
+  assert.equal(document.querySelectorAll("input[type=checkbox]").length, 0);
+  assert.match(document.body.textContent, /Saved here earlier: Skip permissions, Fast mode\./);
+  await click(clearButton(document));
+  assert.deepEqual(calls.updated, [
+    ["claude", { runtime: { model: "opus", skip_permissions: false, fast_mode: false } }],
+  ]);
+});
+
+test("an account's own environment edits its model and cannot be deleted here", async () => {
   const saved = definition("claude", { runtime: { model: "opus", skip_permissions: false, fast_mode: false } });
-  const { document, click, calls } = await mount({ accounts: [claude()] }, {
+  const { document } = await mount({ accounts: [claude()] }, {
     definitions: definitionsOf(saved), view: { name: "edit", key: "claude" },
   });
   assert.equal(document.querySelector("h1").textContent, "Edit Claude Code 1");
   assert.match(document.body.textContent, /take effect from the next session/);
-  const [skip, fast] = [...document.querySelectorAll("input[type=checkbox]")];
-  await click(fast);
-  await click(skip);
-  assert.deepEqual(calls.updated, [
-    ["claude", { runtime: { model: "opus", skip_permissions: false, fast_mode: true } }],
-    ["claude", { runtime: { model: "opus", skip_permissions: true, fast_mode: false } }],
-  ]);
   const model = document.querySelector('input[placeholder="Tool default"]');
   assert.equal(model.value, "opus");
   const remove = [...document.querySelectorAll("button")].find(item => item.textContent === "Delete");

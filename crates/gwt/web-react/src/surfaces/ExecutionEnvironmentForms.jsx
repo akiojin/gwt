@@ -5,8 +5,6 @@ import { DeletionImpact } from "./AccountPool.jsx";
 // execution environment. Every row comes from the backend's definitions; an
 // action that is not available stays visible, disabled, with its reason.
 
-const FAST_MODE_TOOLS = new Set(["claude", "codex"]);
-
 function Back({ onNavigate, to = "environments", label = "Execution environments" }) {
   return (
     <button type="button" className="exec-env__back" onClick={() => onNavigate(to)}>
@@ -201,7 +199,8 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
     if (next !== (runtime.model || "")) saveRuntime({ model: next || null });
   };
   const onEnter = save => event => { if (event.key === "Enter") save(); };
-  const fastMode = FAST_MODE_TOOLS.has(environment.viaTool);
+  // Issue #4777: these moved to the agent. One saved here earlier can be cleared.
+  const savedEarlier = [runtime.skip_permissions && "Skip permissions", runtime.fast_mode && "Fast mode"].filter(Boolean);
   return (
     <>
       <div className="exec-env__header">
@@ -245,25 +244,19 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
             {environment.viaTool === "codex" && "Choose a specific model version. "}
             Leave empty to use the tool&apos;s default model. Automatic tiers choose their own model.
           </p>
-          <label className="settings-toggle">
-            <input type="checkbox" checked={Boolean(runtime.skip_permissions)} onChange={() => saveRuntime({ skip_permissions: !runtime.skip_permissions })} />
-            <span>Skip permissions — do not ask before each risky operation</span>
-          </label>
-          <label className="settings-toggle">
-            <input
-              type="checkbox"
-              checked={fastMode && Boolean(runtime.fast_mode)}
-              disabled={!fastMode}
-              aria-describedby={fastMode ? undefined : "exec-env-fast-reason"}
-              onChange={() => saveRuntime({ fast_mode: !runtime.fast_mode })}
-            />
-            <span>Fast mode</span>
-          </label>
-          {fastMode ? null : <p className="exec-env__reason" id="exec-env-fast-reason">{`${environment.via} has no Fast mode.`}</p>}
           <p className="exec-env__hint">
-            An option turned on here applies to every project that uses this environment. Turning it off does not turn
-            it off for a launch candidate that sets it itself.
+            Skip permissions and Fast mode are set on each agent. Open Agents and choose Permissions and Speed.
           </p>
+          {savedEarlier.length > 0 && (
+            <>
+              <p className="exec-env__hint">
+                {`Saved here earlier: ${savedEarlier.join(", ")}. Agents without a Permissions or Speed choice of their own still start with it.`}
+              </p>
+              <button type="button" disabled={model.saving} onClick={() => saveRuntime({ skip_permissions: false, fast_mode: false })}>
+                Clear saved options
+              </button>
+            </>
+          )}
         </section>
       )}
       <p className="exec-env__status" role="status">{model.saving ? "Saving…" : model.saved ? "Saved" : ""}</p>
