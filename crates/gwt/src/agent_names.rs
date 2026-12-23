@@ -218,7 +218,7 @@ impl AgentTraits {
 /// Start a registered agent's candidate with that agent's fixed traits.
 ///
 /// Call it before the execution environment's runtime options and before any
-/// value chosen for one launch, so both win over the traits (item 189). A
+/// value chosen for one launch, which wins over the traits (item 189). A
 /// candidate that names no registered agent is left as it is.
 pub fn apply_member_traits(
     prefs: &crate::IssueMonitorPrefs,

@@ -373,17 +373,16 @@ test.describe("Execution environment definitions", () => {
     await expect(surface(page).getByRole("heading", { level: 1, name: "Edit Claude Code 1" })).toBeFocused();
     await expect(surface(page)).toContainText("take effect from the next session");
 
-    const fast = surface(page).getByRole("checkbox", { name: "Fast mode" });
-    await fast.click();
-    await expect(surface(page).getByRole("status")).toHaveText("Saved");
-    await expect(fast).toBeChecked();
+    // Issue #4777: Skip permissions and Fast mode are set on the agent.
+    await expect(surface(page).getByRole("checkbox")).toHaveCount(0);
+    await expect(surface(page)).toContainText("Skip permissions and Fast mode are set on each agent.");
+    await expect(surface(page).getByRole("button", { name: "Clear saved options" })).toHaveCount(0);
     const model = surface(page).getByLabel("Model");
     await model.fill("sonnet");
     await model.press("Enter");
     await expect(surface(page).getByRole("status")).toHaveText("Saved");
     expect(await sent(page, "update_execution_environment")).toEqual([
-      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: null, skip_permissions: false, fast_mode: true } },
-      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: "sonnet", skip_permissions: false, fast_mode: true } },
+      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: "sonnet", skip_permissions: false, fast_mode: false } },
     ]);
     await expect(surface(page).getByRole("button", { name: "Delete", exact: true })).toBeDisabled();
     await page.screenshot({ path: info.outputPath("environment-edit.png"), fullPage: true });
@@ -392,7 +391,26 @@ test.describe("Execution environment definitions", () => {
     await surface(page).getByRole("button", { name: "← Execution environments" }).click();
     await surface(page).getByRole("button", { name: "Edit Claude Code 1" }).click();
     await expect(surface(page).getByLabel("Model")).toHaveValue("sonnet");
-    await expect(surface(page).getByRole("checkbox", { name: "Fast mode" })).toBeChecked();
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
+  test("#4777 agent settings saved on an environment earlier are named and can be cleared", async ({ page }, info) => {
+    test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
+    const errors = captureUsageErrors(page);
+    await open(page);
+    await page.evaluate(() => (window as any).__setEnvironmentRuntime("claude", { model: "opus", skip_permissions: true, fast_mode: true }));
+    await page.locator('.app-head [data-destination="environments"]').click();
+    await surface(page).getByRole("button", { name: "Edit Claude Code 1" }).click();
+    await expect(surface(page).getByRole("checkbox")).toHaveCount(0);
+    await expect(surface(page)).toContainText("Saved here earlier: Skip permissions, Fast mode.");
+    await page.screenshot({ path: info.outputPath("environment-saved-earlier.png"), fullPage: true });
+    await surface(page).getByRole("button", { name: "Clear saved options" }).click();
+    await expect(surface(page).getByRole("status")).toHaveText("Saved");
+    await expect(surface(page)).not.toContainText("Saved here earlier");
+    await expect(surface(page).getByLabel("Model")).toHaveValue("opus");
+    expect(await sent(page, "update_execution_environment")).toEqual([
+      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: "opus", skip_permissions: false, fast_mode: false } },
+    ]);
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
@@ -826,6 +844,9 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
       environmentState.list = ids;
       environmentState.saved = true;
       socketRef?.emit(environmentsView());
+    };
+    (window as any).__setEnvironmentRuntime = (id: string, runtime: unknown) => {
+      environmentState.environments.find(item => item.id === id)!.runtime = runtime;
     };
     (window as any).__emitWorkspaceStateNotice = (notice: unknown) => {
       socketRef?.emit({ kind: "workspace_state_notice", notice });

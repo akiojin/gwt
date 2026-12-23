@@ -9509,8 +9509,7 @@ mod execution_environment_choice_tests {
         environments::mutate(|store| {
             let runtime = RuntimeOptions {
                 model: Some("sonnet".into()),
-                skip_permissions: false,
-                fast_mode: true,
+                ..RuntimeOptions::default()
             };
             store.update_environment("claude", None, Some(runtime))?;
             Ok(())
@@ -9520,7 +9519,6 @@ mod execution_environment_choice_tests {
         let next = profile(&project);
         assert_eq!(next.agent_id, "claude");
         assert_eq!(next.model.as_deref(), Some("sonnet"));
-        assert!(next.fast_mode);
     }
 }
 
