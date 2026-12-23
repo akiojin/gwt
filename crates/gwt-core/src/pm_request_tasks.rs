@@ -810,6 +810,29 @@ impl Receipt {
     }
 }
 
+// Keep the earliest review for each reference. Repeating a reference in
+// the same review is valid, but cannot make it fresh for a later review.
+#[derive(Default)]
+struct EvidenceHistory<'a>(BTreeMap<&'a str, u64>);
+
+impl<'a> EvidenceHistory<'a> {
+    fn record(&mut self, completion: &'a Completion) {
+        for reference in &completion.evidence {
+            self.0
+                .entry(reference.trim())
+                .or_insert(completion.review_generation);
+        }
+    }
+
+    fn has_fresh(&self, generation: u64, evidence: &[String]) -> bool {
+        evidence.iter().any(|reference| {
+            self.0
+                .get(reference.trim())
+                .is_none_or(|first| *first >= generation)
+        })
+    }
+}
+
 impl Snapshot {
     fn empty(project_key: &str) -> Self {
         Self {
@@ -832,6 +855,7 @@ impl Snapshot {
         let mut decomposed = BTreeSet::new();
         let mut pending_by_source = BTreeMap::new();
         let mut previous = BTreeMap::new();
+        let mut histories = BTreeMap::<&str, EvidenceHistory>::new();
         for receipt in &self.receipts {
             use ReceiptKind::*;
             let Some(kind) = ReceiptKind::parse(&receipt.action) else {
@@ -927,6 +951,15 @@ impl Snapshot {
                 }
             }
             for task in &receipt.tasks {
+                // Transition replay only sees this receipt's changed tasks.
+                // Check evidence across reviews before recording this one.
+                if let Some(completion) = &task.completion {
+                    let history = histories.entry(&task.draft.id).or_default();
+                    if !history.has_fresh(completion.review_generation, &completion.evidence) {
+                        return false;
+                    }
+                    history.record(completion);
+                }
                 previous.insert(task.draft.id.as_str(), task);
             }
         }
@@ -1177,20 +1210,17 @@ impl Snapshot {
                 }
                 // Reassessment advances the review, but cannot make old evidence fresh.
                 if *review_generation > 1 {
-                    let prior: BTreeSet<_> = self
+                    let mut history = EvidenceHistory::default();
+                    for completion in self
                         .receipts
                         .iter()
                         .flat_map(|receipt| &receipt.tasks)
                         .filter(|past| past.draft.id == *task_id)
                         .filter_map(|past| past.completion.as_ref())
-                        .filter(|completion| completion.review_generation < *review_generation)
-                        .flat_map(|completion| &completion.evidence)
-                        .map(|reference| reference.trim())
-                        .collect();
-                    if evidence
-                        .iter()
-                        .all(|reference| prior.contains(reference.trim()))
                     {
+                        history.record(completion);
+                    }
+                    if !history.has_fresh(*review_generation, evidence) {
                         return Err(TaskError::StaleReview);
                     }
                 }
@@ -2174,6 +2204,54 @@ mod tests {
         assert_eq!(state.tasks["parent"].status, TaskStatus::Pending);
         assert!(state.tasks["parent"].review_required);
         assert_eq!(state.receipts[3].tasks[0].status, TaskStatus::Completed);
+    }
+
+    #[test]
+    fn restarted_store_rejects_reused_evidence_after_user_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        apply(&db, "done", 2, complete("child", 1, 1)).unwrap();
+        let reopen = Request {
+            operation_id: "uncheck".into(),
+            expected_revision: 3,
+            reason: "Original outcome still missing".into(),
+            action: Action::Reopen {
+                task_id: "child".into(),
+            },
+        };
+        db.apply(&actor(ActorKind::User), &reopen).unwrap();
+        apply(
+            &db,
+            "review",
+            4,
+            json!({"kind":"reassess","task_id":"child",
+            "condition_revision":1,"review_generation":2,"next_action":"Verify again"}),
+        )
+        .unwrap();
+        let mut fresh = complete("child", 1, 2);
+        fresh["evidence"] = json!(["verified:after-review"]);
+        apply(&db, "finish", 5, fresh).unwrap();
+
+        // Replace the first completion with a valid receipt from a different
+        // history. Each receipt still matches its own request in isolation.
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = store(&other_dir);
+        seed(&other);
+        let mut earlier = complete("child", 1, 1);
+        earlier["evidence"] = json!([" verified:after-review "]);
+        let mut state = db.read().unwrap().unwrap();
+        state.receipts[2] = apply(&other, "done", 2, earlier).unwrap();
+        let bytes = serde_json::to_vec(&state).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        let restarted = store(&dir);
+        assert!(matches!(restarted.read(), Err(TaskError::Unreadable(_))));
+        assert!(matches!(
+            restarted.apply(&actor(ActorKind::User), &reopen),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
     }
 
     #[test]

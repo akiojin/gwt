@@ -402,6 +402,15 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &["issue.linked-prs"],
     },
     Operation {
+        name: "issue.monitor.assignment.read",
+        aliases: &[],
+    },
+    // Only the registered PM writes areas and shared items.
+    Operation {
+        name: "issue.monitor.assignment.set_scope",
+        aliases: &[],
+    },
+    Operation {
         name: "issue.monitor.config.set",
         aliases: &["issue.monitor.config-set"],
     },
