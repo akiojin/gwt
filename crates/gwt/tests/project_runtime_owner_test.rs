@@ -335,6 +335,87 @@ fn gui_connection_holds_presence_through_its_operation() {
     });
 }
 
+/// Issue #8479: a shutdown whose authority revocation missed its budget leaves
+/// a fence naming the exited daemon. Sessions restored while the next daemon
+/// already holds the lease, but has not replaced that fence yet, must wait for
+/// it instead of ending as `launch_not_started`.
+#[test]
+fn restored_sessions_wait_for_a_daemon_that_is_replacing_an_exited_owners_fence() {
+    use gwt::project_runtime::{client::ProjectRuntimeClient, events::OwnerCommand};
+    const SESSIONS: usize = 5;
+    let fixture = RealOwnerFixture::start(None);
+    let prefs_path = fixture
+        .home
+        .join(".gwt/projects")
+        .join(&fixture.scope.repo_hash)
+        .join("project-state/issue-monitor.json");
+    let own_fence = loop {
+        if let Ok(gwt::IssueMonitorAuthorityFenceState::Active(fence)) =
+            gwt::load_issue_monitor_authority_fence(&prefs_path)
+        {
+            break fence;
+        }
+        assert!(
+            // test-hygiene: allow-wall-clock-deadline Bounds observable authority publication; the fence file decides.
+            Instant::now() < fixture.deadline,
+            "daemon did not publish its project authority: {:?}",
+            fs::read_to_string(fixture.home.join("daemon.stderr"))
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let mut exited = own_fence.clone();
+    exited.pid = i32::MAX as u32;
+    exited.instance_id = "exited-owner".into();
+    gwt::persist_issue_monitor_authority_fence(&prefs_path, &exited).unwrap();
+
+    let home = fixture.home.clone();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .on_thread_start(move || {
+            std::mem::forget(gwt_core::test_support::ScopedGwtHome::set(&home));
+        })
+        .build()
+        .unwrap();
+    // Never starts a process, so asking for a second daemon fails the restore.
+    let supervisor = std::sync::Arc::new(gwt::daemon_supervisor::DaemonSupervisor::disabled());
+    let results = runtime.block_on(async {
+        let restores = (0..SESSIONS)
+            .map(|index| {
+                let (root, supervisor) = (fixture.repo.clone(), supervisor.clone());
+                let id = format!("{}::restored-{index}", fixture.scope.repo_hash);
+                tokio::spawn(async move {
+                    let (client, _presence) =
+                        ProjectRuntimeClient::connect_for_gui(root, supervisor).await?;
+                    client
+                        .command(OwnerCommand::LaunchShell {
+                            id,
+                            command: "/bin/sh".into(),
+                            args: vec!["-c".into(), "read line".into()],
+                            cols: 80,
+                            rows: 24,
+                        })
+                        .await
+                })
+            })
+            .collect::<Vec<_>>();
+        // Every Session has met the exited owner's fence before it is replaced.
+        while supervisor.ensure_attempts() < SESSIONS {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        gwt::persist_issue_monitor_authority_fence(&prefs_path, &own_fence).unwrap();
+        let mut results = Vec::new();
+        for restore in restores {
+            results.push(restore.await.unwrap());
+        }
+        results
+    });
+    assert!(
+        results.iter().all(Result::is_ok),
+        "every restored Session must start: {results:?}"
+    );
+}
+
 #[test]
 fn gui_presence_drains_last_detach_and_explicit_standalone_promotion_survives() {
     use gwt::project_runtime::{client::ProjectRuntimeClient, events::OwnerCommand};
