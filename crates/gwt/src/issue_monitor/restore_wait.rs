@@ -48,6 +48,10 @@ pub struct IssueMonitorRestoreWait {
     /// Why the wait ended. Kept with its launch so it cannot start again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released: Option<String>,
+    /// When the canvas showed the restored window, if that ended the wait. An
+    /// automatic restore keeps its ACK, so a host started later may wait again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_at: Option<String>,
 }
 
 impl IssueMonitorRestoreWait {
@@ -56,6 +60,20 @@ impl IssueMonitorRestoreWait {
             && parse_rfc3339_utc(now)
                 .zip(parse_rfc3339_utc(&self.expires_at))
                 .is_some_and(|(now, expires)| now < expires)
+    }
+
+    /// Whether this wait ended in a restore before the host whose own waits
+    /// expire at `expires_at` started.
+    fn restored_before_host_of(&self, expires_at: &str) -> bool {
+        self.restored_at
+            .as_deref()
+            .and_then(parse_rfc3339_utc)
+            .zip(parse_rfc3339_utc(expires_at))
+            .is_some_and(|(restored, expires)| {
+                restored
+                    .checked_add(time::Duration::seconds(RESTORE_WAIT_SECS))
+                    .is_some_and(|earliest| earliest < expires)
+            })
     }
 }
 
@@ -238,20 +256,39 @@ impl IssueMonitorState {
     }
 
     /// The wait recorded for the launch that is bound now, ended or not.
-    fn restore_wait(&self, issue_number: u64) -> Option<&IssueMonitorRestoreWait> {
+    fn recorded_restore_wait(&self, issue_number: u64) -> Option<&IssueMonitorRestoreWait> {
         let ack = self.acknowledged_launch(issue_number)?;
         self.restore_waits
             .get(&issue_number)
             .filter(|wait| wait.candidate.is_for(ack))
     }
 
+    /// [`Self::recorded_restore_wait`] as far as it binds the current host: a
+    /// restore that succeeded under an earlier host decides nothing here.
+    fn restore_wait(&self, issue_number: u64) -> Option<&IssueMonitorRestoreWait> {
+        self.recorded_restore_wait(issue_number).filter(|wait| {
+            wait.restored_at.is_none()
+                || self
+                    .host_restore_deadline()
+                    .is_none_or(|expires_at| !wait.restored_before_host_of(&expires_at))
+        })
+    }
+
+    /// When the waits that start under the current host end.
+    fn host_restore_deadline(&self) -> Option<String> {
+        self.canvas_host_started_at()?
+            .checked_add(time::Duration::seconds(RESTORE_WAIT_SECS))
+            .map(|expires| expires.to_rfc3339())
+    }
+
     /// When a wait that starts now would end: only for a launch acknowledged
     /// before the current host started, and only while that host is young.
     fn new_restore_wait_deadline(&self, issue_number: u64, now: &str) -> Option<String> {
         let confirmed = parse_rfc3339_utc(&self.acknowledged_launch(issue_number)?.confirmed_at)?;
-        let started = self.canvas_host_started_at()?;
-        let expires = started.checked_add(time::Duration::seconds(RESTORE_WAIT_SECS))?;
-        (confirmed < started && parse_rfc3339_utc(now)? < expires).then(|| expires.to_rfc3339())
+        let expires_at = self.host_restore_deadline()?;
+        (confirmed < self.canvas_host_started_at()?
+            && parse_rfc3339_utc(now)? < parse_rfc3339_utc(&expires_at)?)
+        .then_some(expires_at)
     }
 
     /// Match the seats that could be waiting for a restore against their saved
@@ -334,6 +371,7 @@ impl IssueMonitorState {
                         candidate,
                         expires_at,
                         released: None,
+                        restored_at: None,
                     },
                 );
                 true
@@ -352,6 +390,28 @@ impl IssueMonitorState {
         if let Some(wait) = self.restore_waits.get_mut(&issue_number) {
             tracing::info!(issue_number, reason, "Issues ended a restore wait");
             wait.released = Some(reason.to_string());
+        }
+    }
+
+    /// End the wait once the current canvas shows the restored window. A
+    /// starting window is still ahead of the second match, so it ends nothing.
+    pub(super) fn release_restored_wait(&mut self, issue_number: u64, now: &str) {
+        let row = self.runtime_consistency_at(issue_number, now);
+        if row.consistency != Some(IssueMonitorRuntimeConsistency::Consistent)
+            || row.pane_state == Some(WindowState::Starting)
+            || self
+                .restore_wait(issue_number)
+                .is_none_or(|wait| wait.released.is_some())
+        {
+            return;
+        }
+        let observed_at = self
+            .window_snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.observed_at.clone());
+        self.release_restore_wait(issue_number, "restored");
+        if let Some(wait) = self.restore_waits.get_mut(&issue_number) {
+            wait.restored_at = observed_at;
         }
     }
 
@@ -377,17 +437,27 @@ impl IssueMonitorState {
     pub(super) fn persisted_restore_waits(&self) -> BTreeMap<u64, IssueMonitorRestoreWait> {
         self.restore_waits
             .iter()
-            .filter(|(issue, _)| self.restore_wait(**issue).is_some())
+            .filter(|(issue, _)| self.recorded_restore_wait(**issue).is_some())
             .map(|(issue, wait)| (*issue, wait.clone()))
             .collect()
     }
 
     /// Join another process's waits: a deadline and an ending, once written,
-    /// survive a writer that has not seen them.
+    /// survive a writer that has not seen them. A wait of a later host replaces
+    /// the one that ended in a restore before that host started.
     pub(super) fn merge_restore_waits(&mut self, disk: &IssueMonitorPrefs) {
         for (&issue_number, incoming) in &disk.restore_waits {
-            let local = self.restore_wait(issue_number).cloned();
+            let local = self.recorded_restore_wait(issue_number).cloned();
             match local {
+                Some(local)
+                    if local.candidate.is_for_same_launch(&incoming.candidate)
+                        && incoming.restored_before_host_of(&local.expires_at) => {}
+                Some(local)
+                    if local.candidate.is_for_same_launch(&incoming.candidate)
+                        && local.restored_before_host_of(&incoming.expires_at) =>
+                {
+                    self.restore_waits.insert(issue_number, incoming.clone());
+                }
                 Some(local) if local.candidate.is_for_same_launch(&incoming.candidate) => {
                     let wait = self
                         .restore_waits
@@ -400,6 +470,7 @@ impl IssueMonitorState {
                     }
                     if wait.released.is_none() {
                         wait.released.clone_from(&incoming.released);
+                        wait.restored_at.clone_from(&incoming.restored_at);
                     }
                 }
                 Some(_) => {}
@@ -622,6 +693,20 @@ mod tests {
                 HOST_TICKS,
                 start as u64 - HOST_TICKS / 100,
             )
+        }
+
+        /// The restored window as the new host's canvas shows it.
+        fn pane(&self, status: WindowState) -> IssueMonitorWindowObservation {
+            IssueMonitorWindowObservation {
+                monitor_owned: true,
+                window_id: self.window(),
+                issue_number: Some(ISSUE),
+                status,
+                review_dispatch: false,
+                hold_reason: None,
+                last_output_at: None,
+                session_id: Some(SESSION.into()),
+            }
         }
 
         fn window(&self) -> String {
@@ -992,20 +1077,53 @@ mod tests {
     fn issue_8938_a_restored_window_ends_the_wait() {
         let mut fixture = Fixture::new();
         assert!(fixture.tick(80).is_empty());
-        let restored = IssueMonitorWindowObservation {
-            monitor_owned: true,
-            window_id: fixture.window(),
-            issue_number: Some(ISSUE),
-            status: WindowState::Running,
-            review_dispatch: false,
-            hold_reason: None,
-            last_output_at: None,
-            session_id: Some(SESSION.into()),
-        };
+        let restored = fixture.pane(WindowState::Running);
         assert!(fixture.tick_with(100, vec![restored]).is_empty());
         assert!(fixture.monitor.restore_waits[&ISSUE].released.is_some());
         // Lost again: the ordinary acknowledged-window deadline applies.
         assert_eq!(fixture.tick(120), vec![ISSUE]);
+    }
+
+    /// An automatic restore keeps the window and its old ACK, so the next
+    /// restart has to protect the same launch again.
+    #[test]
+    fn issue_8938_a_restored_seat_waits_again_after_the_next_restart() {
+        let mut fixture = Fixture::new();
+        assert!(fixture.tick(80).is_empty());
+        let restored = fixture.pane(WindowState::Running);
+        assert!(fixture.tick_with(200, vec![restored]).is_empty());
+        fixture.save_monitor();
+
+        let prefs =
+            load_issue_monitor_prefs(&issue_monitor_prefs_path_for_repo_path(&fixture.root))
+                .unwrap();
+        let mut stale = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs.clone());
+        fixture.monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs);
+        fixture.restart_host(1000);
+        assert!(fixture.tick(1080).is_empty(), "the second restart waits");
+        // The earlier restore, still on disk, does not end the new wait.
+        let disk = load_issue_monitor_prefs(&issue_monitor_prefs_path_for_repo_path(&fixture.root))
+            .unwrap();
+        fixture.monitor.rebase_daemon_driver_prefs(&disk);
+        assert!(fixture.tick(1299).is_empty());
+        // A writer that only knew the earlier restore adopts the new wait.
+        stale.rebase_daemon_driver_prefs(&fixture.monitor.prefs());
+        assert_eq!(stale.restore_waits, fixture.monitor.restore_waits);
+        assert_eq!(stale.restore_waits[&ISSUE].released, None);
+        assert_eq!(fixture.tick(1300), vec![ISSUE]);
+    }
+
+    /// The window shows as starting before the restore is matched again.
+    #[test]
+    fn issue_8938_a_starting_window_does_not_skip_the_second_match() {
+        let mut fixture = Fixture::new();
+        assert!(fixture.tick(80).is_empty());
+        let starting = fixture.pane(WindowState::Starting);
+        assert!(fixture.tick_with(100, vec![starting]).is_empty());
+        fixture.free_reservation(1);
+        assert!(!fixture
+            .monitor
+            .restore_wait_admits(&fixture.root, ISSUE, &fixture.at(101)));
     }
 
     #[test]

@@ -15822,10 +15822,8 @@ impl IssueMonitorState {
                     self.release_confirmed_claim_for_issue(issue_number);
                     self.requeue_released_launch(issue_number, &reason, now);
                     expired.push(issue_number);
-                } else if self.runtime_consistency_at(issue_number, now).consistency
-                    == Some(IssueMonitorRuntimeConsistency::Consistent)
-                {
-                    self.release_restore_wait(issue_number, "restored");
+                } else {
+                    self.release_restored_wait(issue_number, now);
                 }
                 continue;
             }
