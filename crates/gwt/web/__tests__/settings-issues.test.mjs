@@ -879,6 +879,9 @@ test("implementation execution controls preserve inheritance and offer only supp
   assert.equal(tool.tagName, 'SELECT'); assert.equal(tool.disabled, false);
   assert.deepEqual([...tool.options].map(option => option.value), candidateChoices.agents.map(agent => agent.id));
   assert.equal(runtime.value, ''); assert.equal(permissions.value, '');
+  // #4777: with a tool that can skip prompts, work on an Issue never waits at one.
+  assert.equal(panel.querySelector('[data-permissions-support]').textContent,
+    'Work on an Issue starts without permission prompts, whatever Permissions says.');
   selectValue(runtime, 'Docker'); runtime.dispatchEvent(new Event('change'));
   selectValue(permissions, 'false'); permissions.dispatchEvent(new Event('change'));
   selectValue(tool, 'claude'); tool.dispatchEvent(new Event('change'));
@@ -888,9 +891,12 @@ test("implementation execution controls preserve inheritance and offer only supp
   assert.equal([...permissions.options].find(option => option.value === 'true').disabled, true);
   assert.equal(permissions.disabled, false, 'inherit and require remain available to clear unsupported skipping');
   assert.match(panel.querySelector('[data-permissions-support]').textContent, /does not support/i);
-  // #4777: work on an Issue never waits at a permission prompt.
-  assert.match(panel.textContent, /Work on an Issue always starts without permission prompts, whatever Permissions says/);
-  assert.doesNotMatch(panel.textContent, /with this member's Permissions/);
+  // #4777: a tool that cannot skip prompts is refused for work on an Issue, so
+  // the guidance must not offer another Permissions choice as a way around it.
+  const support = panel.querySelector('[data-permissions-support]');
+  assert.match(support.textContent, /cannot be used for work on an Issue/);
+  assert.doesNotMatch(support.textContent, /Use inherited settings|require prompts/);
+  assert.doesNotMatch(panel.textContent, /Work on an Issue always starts/);
   selectValue(permissions, 'true'); permissions.dispatchEvent(new Event('change'));
   assert.equal(edits.length, 3, 'unsupported synthetic selection is refused');
   selectValue(permissions, ''); permissions.dispatchEvent(new Event('change'));
