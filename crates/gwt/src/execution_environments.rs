@@ -904,7 +904,17 @@ pub fn apply_runtime(
         }
     }
     profile.skip_permissions |= runtime.skip_permissions;
-    profile.fast_mode |= runtime.fast_mode;
+    if runtime.fast_mode {
+        // Codex starts from its own speed setting and ignores `fast_mode`
+        // (Issue #4777 AC-046). An explicit Ultrafast is already faster.
+        if tool_command(&profile.agent_id).as_deref() == Some("codex") {
+            if profile.codex_speed == gwt_agent::CodexSpeed::Off {
+                profile.codex_speed = gwt_agent::CodexSpeed::Fast;
+            }
+        } else {
+            profile.fast_mode = true;
+        }
+    }
 }
 
 /// A launch candidate as its session starts: the agent's fixed traits first
@@ -1574,6 +1584,48 @@ mod tests {
         apply_runtime(&mut tiered, &runtime, true);
         assert_eq!(tiered.model.as_deref(), Some("opus"), "the tier chose it");
         assert!(tiered.skip_permissions && tiered.fast_mode);
+    }
+
+    /// Issue #4777 AC-046 (2026-11-09): Fast mode saved on an environment has to
+    /// reach the arguments of the tool that runs there, and only that tool's.
+    #[test]
+    fn environment_fast_mode_reaches_each_tools_launch_arguments() {
+        let started = |agent_id: &str, speed: &str| {
+            let mut profile: crate::issue_monitor::IssueMonitorLaunchProfile =
+                serde_json::from_value(
+                    serde_json::json!({"agent_id": agent_id, "codex_speed": speed}),
+                )
+                .unwrap();
+            let runtime = RuntimeOptions {
+                fast_mode: true,
+                ..RuntimeOptions::default()
+            };
+            apply_runtime(&mut profile, &runtime, false);
+            gwt_agent::AgentLaunchBuilder::new(gwt_agent::resolve_agent_id(agent_id).unwrap())
+                .fast_mode(profile.fast_mode)
+                .codex_speed(profile.codex_speed)
+                .build()
+        };
+
+        let codex = started("codex", "off");
+        assert!(
+            codex.args.iter().any(|arg| arg == "service_tier=fast"),
+            "Codex must start with the saved Fast mode: {:?}",
+            codex.args
+        );
+        let ultrafast = started("codex", "ultrafast");
+        assert!(ultrafast
+            .args
+            .iter()
+            .any(|arg| arg == "service_tier=ultrafast"));
+
+        let claude = started("claude", "off");
+        assert!(claude.fast_mode);
+        assert_eq!(claude.codex_speed, gwt_agent::CodexSpeed::Off);
+        assert!(!claude
+            .args
+            .iter()
+            .any(|arg| arg.starts_with("service_tier=")));
     }
 
     #[test]

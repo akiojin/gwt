@@ -1260,6 +1260,7 @@ fn app_runtime_add_settings_set_preserves_unused_same_tool_member_core() {
     b.reasoning = Some("high".into());
     b.version = Some("distinct-version".into());
     b.fast_mode = true;
+    b.codex_speed = gwt_agent::CodexSpeed::Ultrafast;
     gwt::try_mutate_issue_monitor_prefs(&path, |prefs| {
         let mut pool = prefs.launch_profile_pool();
         pool.push(b.clone());
@@ -1299,6 +1300,7 @@ fn app_runtime_add_settings_set_preserves_unused_same_tool_member_core() {
     let view = agent_settings_view(&events);
     assert_eq!(view.selected_agent_member_id.as_deref(), Some(id.as_str()));
     assert!(!view.skip_permissions);
+    assert_eq!(view.codex_speed, gwt_agent::CodexSpeed::Ultrafast);
     let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(Instant::now());
     save_agent_settings_sets(&mut runtime, &recorded);
     let prefs = gwt::load_issue_monitor_prefs(&path).unwrap();
@@ -1307,8 +1309,60 @@ fn app_runtime_add_settings_set_preserves_unused_same_tool_member_core() {
         (saved.model, saved.reasoning, saved.version, saved.fast_mode),
         (b.model, b.reasoning, b.version, b.fast_mode)
     );
+    assert_eq!(saved.codex_speed, gwt_agent::CodexSpeed::Ultrafast);
     assert_eq!(saved.runtime_target, gwt_agent::LaunchRuntimeTarget::Docker);
     assert!(!saved.skip_permissions);
+}
+
+#[test]
+fn app_runtime_switching_the_agent_of_a_set_uses_that_agents_own_codex_speed() {
+    // Issue #4777 AC-046 (2026-11-09): a speed never moves to another agent.
+    let _lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let mut codex = pool_profile("codex");
+    codex.codex_speed = gwt_agent::CodexSpeed::Ultrafast;
+    let (mut runtime, _, events) =
+        open_agent_settings_sets(temp.path(), &repo, vec![codex, pool_profile("claude")]);
+    let view = agent_settings_view(&events);
+    assert_eq!(view.codex_speed, gwt_agent::CodexSpeed::Ultrafast);
+    let other = gwt::agent_names::mutate_project_roster(
+        &repo,
+        &temp.path().join("sessions"),
+        gwt::agent_names::AgentRosterAction::Add {
+            model: None,
+            reasoning: None,
+            pm_eligible: false,
+            name: None,
+            agent_id: Some("codex".into()),
+        },
+        None,
+    )
+    .unwrap()
+    .members
+    .last()
+    .unwrap()
+    .agent_member_id
+    .clone();
+
+    let events = runtime.handle_launch_wizard_action(
+        &runtime.test_context(),
+        LaunchWizardAction::SetAgentMember {
+            agent_member_id: other.clone(),
+        },
+    );
+
+    let view = agent_settings_view(&events);
+    assert_eq!(
+        view.selected_agent_member_id.as_deref(),
+        Some(other.as_str())
+    );
+    assert_eq!(view.codex_speed, gwt_agent::CodexSpeed::Off);
 }
 
 #[test]

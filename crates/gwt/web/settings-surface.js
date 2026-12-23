@@ -799,6 +799,15 @@ export function renderAgentsSettingsPanel(panel, options) {
     if (next.runtime_inherit) next.runtime_target = profile.runtime_target || "Host";
     const member = availableMembers?.find(member => (member.member_id || member.agent_member_id) === next.agent_member_id);
     if (member) next.agent_id = member.agent_id;
+    // Issue #4777 AC-046: Codex launches from codex_speed, the other tools from
+    // fast_mode. Another member starts from its own saved speed, so none is sent.
+    const fast = row.querySelector('[data-profile-field="fast_mode"]'), fastChosen = Boolean(fast.dataset.profileEdited);
+    if (next.agent_member_id !== profile.agent_member_id && !fastChosen) {
+      delete next.codex_speed; delete next.fast_mode;
+    } else if (provider(next.agent_id) === "codex") {
+      if (fastChosen) next.codex_speed = fast.checked ? "fast" : "off";
+      next.fast_mode = false;
+    } else if (next.codex_speed) next.codex_speed = "off";
     if (repair && staleTool) {
       // Sparse writes otherwise inherit these settings from the old tool by member ID.
       Object.assign(next, { model: null, reasoning: null, version: null, session_mode: "Normal", fast_mode: false, codex_speed: "off" });
@@ -889,7 +898,8 @@ export function renderAgentsSettingsPanel(panel, options) {
     runtimeNote.setAttribute("role", "status"); row.append(runtimeNote);
     const shell = field(row, "Windows shell", "windows_shell", profile.windows_shell || "", "text", ["", "command_prompt", "windows_power_shell", "power_shell_7"]);
     const skip = field(row, "Skip permissions", "skip_permissions", profile.skip_permissions, "checkbox");
-    const fast = field(row, "Fast mode", "fast_mode", profile.fast_mode, "checkbox");
+    const fast = field(row, "Fast mode", "fast_mode", provider(profile.agent_id) === "codex"
+      ? ["fast", "ultrafast"].includes(profile.codex_speed) : profile.fast_mode, "checkbox");
     const tuning = document.createElement("section"); row.append(tuning);
     const syncTuning = () => {
       const memberId = agent.value, role = "implementation";
@@ -925,10 +935,10 @@ export function renderAgentsSettingsPanel(panel, options) {
         ? "Selected member is unavailable. Choose a registered member; no substitute will be launched."
         : !implementationEligible(member) ? "This member holds a Project Manager role and is unavailable for implementation launches." : "";
       memberStatus.hidden = !memberStatus.textContent;
+      if (changed === "agent_member_id") { fast.checked = false; delete fast.dataset.profileEdited; }
       if (!changed || agentChanged) {
         setChoices(mode, entry?.session_modes || ["Normal"], agentChanged ? "Normal" : mode.value);
         mode.disabled = !entry || entry.session_modes.length <= 1;
-        if (agentChanged) fast.checked = false;
         if (agentChanged && !entry?.supports_skip_permissions) skip.checked = false;
       }
       syncTuning();

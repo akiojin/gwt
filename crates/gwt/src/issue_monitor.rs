@@ -2719,7 +2719,7 @@ impl IssueMonitorProfilesSetRequest {
             else {
                 continue;
             };
-            for field in ["model", "reasoning", "version", "fast_mode"] {
+            for field in ["model", "reasoning", "version", "fast_mode", "codex_speed"] {
                 if patch.provided.contains(field) {
                     continue;
                 }
@@ -2728,6 +2728,7 @@ impl IssueMonitorProfilesSetRequest {
                     "reasoning" => profile.reasoning.clone_from(&core.reasoning),
                     "version" => profile.version.clone_from(&core.version),
                     "fast_mode" => profile.fast_mode = core.fast_mode,
+                    "codex_speed" => profile.codex_speed = core.codex_speed,
                     _ => unreachable!(),
                 }
                 let value =

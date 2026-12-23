@@ -615,6 +615,37 @@ test("Use registered profiles repairs stale fixed tools without changing the poo
   assert.equal(panel.querySelector('[data-action="repair-candidates"]'), null);
 });
 
+test("Issue #4777 a candidate's Fast mode is saved as the speed its own tool launches with", () => {
+  const { document, Event } = parseHTML("<section></section>");
+  const panel = document.querySelector("section"), sent = [];
+  const render = load("renderAgentsSettingsPanel");
+  const show = profile => render(panel, { profiles: [profile], choices: candidateChoices, send: message => sent.push(message) });
+  const input = key => panel.querySelector(`[data-profile-field="${key}"]`);
+  const change = target => target.dispatchEvent(new Event("change", { bubbles: true }));
+  const saved = () => { const { codex_speed, fast_mode } = sent.at(-1).profiles[0]; return { codex_speed, fast_mode }; };
+
+  show({ agent_member_id: "m-codex", agent_id: "codex", codex_speed: "off", fast_mode: false });
+  input("fast_mode").checked = true; change(input("fast_mode"));
+  assert.deepEqual(saved(), { codex_speed: "fast", fast_mode: false }, "Codex launches from codex_speed");
+
+  show({ agent_member_id: "m-codex", agent_id: "codex", codex_speed: "ultrafast", fast_mode: false });
+  assert.equal(input("fast_mode").checked, true, "a faster saved speed is not shown as off");
+  change(input("prefer_for"));
+  assert.deepEqual(saved(), { codex_speed: "ultrafast", fast_mode: false }, "another edit keeps Ultrafast");
+
+  selectValue(input("agent_member_id"), "m-claude"); change(input("agent_member_id"));
+  assert.equal(sent.at(-1).profiles[0].agent_id, "claude");
+  const switched = sent.at(-1).profiles[0];
+  assert.deepEqual([Object.hasOwn(switched, "codex_speed"), Object.hasOwn(switched, "fast_mode")], [false, false],
+    "another member starts from its own saved speed, not the previous one");
+  input("fast_mode").checked = true; change(input("fast_mode"));
+  assert.deepEqual(saved(), { codex_speed: "off", fast_mode: true }, "a choice made for the new member is saved");
+
+  show({ agent_member_id: "m-claude", agent_id: "claude", codex_speed: "off", fast_mode: false });
+  input("fast_mode").checked = true; change(input("fast_mode"));
+  assert.deepEqual(saved(), { codex_speed: "off", fast_mode: true });
+});
+
 test("a rejected candidate save shows its reason inline and preserves the draft", () => {
   const { document } = parseHTML('<div id="settings"><section data-settings-candidates data-saving="true" data-dirty="true" data-pending-request="1"><input value="draft model"><p data-candidate-status></p></section></div>');
   const body = document.getElementById("settings");
@@ -731,7 +762,7 @@ test("Agents Settings binds registered members and keeps tool choices fixed", ()
   assert.equal(panel.querySelector('[aria-label="Move up Birch"]').textContent, "Move up Birch");
   assert.ok(panel.querySelector('[aria-label="Remove Birch"]'));
 
-  assert.deepEqual(sent.at(-1).profiles[0], { agent_member_id: "b", agent_id: "codex", docker_service: null, docker_lifecycle_intent: "Connect", prefer_for: [], session_mode: "Normal", runtime_target: "Host", runtime_inherit: false, windows_shell: null, skip_permissions: false, fast_mode: false });
+  assert.deepEqual(sent.at(-1).profiles[0], { agent_member_id: "b", agent_id: "codex", docker_service: null, docker_lifecycle_intent: "Connect", prefer_for: [], session_mode: "Normal", runtime_target: "Host", runtime_inherit: false, windows_shell: null, skip_permissions: false });
   selectValue(member, "c"); member.dispatchEvent(new Event("change", { bubbles: true }));
   assert.equal(sent.at(-1).profiles[0].agent_id, "claude");
   assert.equal(Object.hasOwn(sent.at(-1).profiles[0], "model"), false);
