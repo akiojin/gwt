@@ -87,7 +87,25 @@ Issue, name the member with `issue.monitor.schedule.reassign` instead:
 JSON
 ```
 
-The response reports `scan_delivery`: `immediate` when a daemon accepted the
+When two or more members implement in one worktree, the PM gives each area one
+primary member and each shared file, generated file and dependency lock one
+owner. Every member can read them; only the registered PM writes them. The two
+lists replace the saved ones, so repeat what stays, and clear an item from its
+current owner before giving it to another:
+
+```bash
+"$GWT_BIN" <<'JSON'
+{"schema_version":1,"operation":"issue.monitor.assignment.read","params":{}}
+JSON
+"$GWT_BIN" <<'JSON'
+{"schema_version":1,"operation":"issue.monitor.assignment.set_scope","params":{"reservation_id":"<reservation-id>","areas":["GUI"],"shared":[{"kind":"generated","path":"web/dist/app.js"},{"kind":"dependency_lock","path":"Cargo.lock"},{"kind":"file","path":"src/lib.rs"}]}}
+JSON
+```
+
+A refused write leaves the record as it was and stops nobody. A restarted member
+gets a new assignment without a scope, so the PM writes it again.
+
+The response of `launch_now` reports `scan_delivery`: `immediate` when a daemon accepted the
 scan request, `next-scheduled-scan` when none was reachable (the new order is
 already durable either way).
 

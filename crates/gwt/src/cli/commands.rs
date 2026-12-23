@@ -230,6 +230,11 @@ pub enum IssueCommand {
         project_root: Option<std::path::PathBuf>,
         action: crate::issue_monitor::AgentScheduleAction,
     },
+    /// Issue #8951: areas and shared items of the members in one worktree.
+    MonitorAssignment {
+        project_root: Option<std::path::PathBuf>,
+        action: crate::assignment_scope::AssignmentScopeAction,
+    },
     MonitorSwitch {
         project_root: Option<std::path::PathBuf>,
         action: crate::issue_monitor::AgentSwitchAction,
