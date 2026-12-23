@@ -1,6 +1,7 @@
 import { memo } from "react";
 import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { MemberEnvironments } from "./MemberEnvironments.jsx";
 import { MemberPlans } from "./MemberPlans.jsx";
 
 // Issue #7649 (SPEC #7007 T-031, design items 25 and 169): the project's
@@ -318,6 +319,7 @@ export function AgentHistoryPlans({ store, pmIdentity, projectAssignments = [], 
       {pmIdentity && createPortal(<PmIdentity {...pmIdentity} />, pmIdentity.host)}
       {projectAssignments.map(({ host, memberId, ...props }) =>
         createPortal(<ProjectAssignments {...props} />, host, `assignments:${memberId}`))}
+      {assignment?.environmentHost && createPortal(<MemberEnvironments {...assignment.environments} />, assignment.environmentHost)}
       {assignment && createPortal(<MemberPlans {...assignment.plans} />, assignment.plansHost, assignment.plans.resetKey)}
       {assignment && createPortal(
         <>
