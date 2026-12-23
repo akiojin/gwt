@@ -337,13 +337,45 @@ fn registered_pm_session(worktree: &Path, session: Option<&str>) -> Option<Strin
 /// Only project aggregate counts enter the hook. The PM must read fresh
 /// details through the authorized adapter before deciding on a tracking change.
 pub(crate) fn request_task_context(worktree: &Path) -> Option<String> {
-    use gwt_core::pm_request_tasks::{TaskStatus, TaskStore};
+    use gwt_core::operation_deadline::{current, now};
 
     let session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
     if !super::is_resident_pm_session(worktree, Some(&session)) {
         return None;
     }
-    let summary = match TaskStore::for_repo(worktree).read() {
+    // Full receipt replay can outlive the prompt. Bound startup too, and
+    // never send a late result into another turn.
+    let limit = now() + super::event_dispatcher::USER_PROMPT_SUBMIT_HOOK_DEADLINE;
+    let deadline = current().map_or(limit, |outer| outer.min(limit));
+    let summary = (|| {
+        if now() >= deadline {
+            return None;
+        }
+        let store = gwt_core::pm_request_tasks::TaskStore::for_repo(worktree);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .spawn(move || {
+                let _ = tx.send(request_task_summary(store));
+            })
+            .ok()?;
+        rx.recv_timeout(deadline.saturating_duration_since(now()))
+            .ok()
+    })()
+    .unwrap_or_else(|| {
+        "Request tasks degraded (deadline). Keep unresolved and retry the read.".into()
+    });
+    super::is_resident_pm_session(worktree, Some(&session)).then(|| {
+        format!(
+            "{summary} {}",
+            crate::pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE
+        )
+    })
+}
+
+fn request_task_summary(store: gwt_core::pm_request_tasks::TaskStore) -> String {
+    use gwt_core::pm_request_tasks::TaskStatus;
+
+    match store.read() {
         Ok(Some(state)) => {
             let unfinished = state
                 .tasks
@@ -365,13 +397,7 @@ pub(crate) fn request_task_context(worktree: &Path) -> Option<String> {
         Err(_) => {
             "Request tasks degraded (unreadable). Keep unresolved and recover the store.".into()
         }
-    };
-    super::is_resident_pm_session(worktree, Some(&session)).then(|| {
-        format!(
-            "{summary} {}",
-            crate::pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE
-        )
-    })
+    }
 }
 
 /// Every observed PM prompt gets a new local turn identity; native/client turn

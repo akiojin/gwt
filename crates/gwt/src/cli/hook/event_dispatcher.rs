@@ -2645,6 +2645,17 @@ mod tests {
         let project = gwt_core::pm_peer::project_dir(&repo);
         let prefs = project.join("project-state/agents.json");
         let before = std::fs::read(&prefs).unwrap();
+        {
+            let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "second");
+            let _deadline =
+                gwt_core::operation_deadline::ScopedOperationDeadline::enter(Instant::now());
+            let context = super::super::pm_reporting::request_task_context(&pm).unwrap();
+            assert!(
+                context.contains("Request tasks degraded (deadline)"),
+                "{context}"
+            );
+            assert!(!context.contains("unfinished 0"));
+        }
         let start = hook("second", "SessionStart", "");
         let turn = hook(
             "second",
