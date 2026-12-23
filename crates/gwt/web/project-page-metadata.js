@@ -70,6 +70,9 @@ export function projectOperationStatus(pm, paused, monitor, execution) {
     patrol = "Autonomous loop stopped with the project";
   } else if (monitor?.enabled === false || monitor?.state === "disabled") {
     patrol = "Issues monitoring stopped";
+  } else if (pm.kind === "starting") {
+    state = "pm_starting";
+    label = "PM starting";
   } else if (pm.kind === "stopped" || pm.kind === "blocked") {
     state = `pm_${pm.kind}`;
     label = pm.kind === "blocked" ? "PM blocked" : "PM stopped";

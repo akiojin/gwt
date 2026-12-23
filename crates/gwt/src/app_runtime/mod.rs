@@ -8092,7 +8092,8 @@ impl AppRuntime {
         });
         let owner = project_root.and_then(|root| self.project_context_for_root(root));
         if !window_id_reused && pm_completion_is_current {
-            if let (Some(pm_status), Some(context)) = (pm_status, owner.as_ref()) {
+            if let (Some(mut pm_status), Some(context)) = (pm_status, owner.as_ref()) {
+                self.project_pm_starting(context, &mut pm_status);
                 events.push(OutboundEvent::project(
                     context.project_key.clone(),
                     pm_status,
@@ -17480,21 +17481,18 @@ impl AppRuntime {
         }
         // Issue #7542: a failed PM launch leaves the project without a PM.
         // Say so as a PM failure instead of leaving it among Agent errors.
-        let pm_failure = self
-            .project_state(&context)
-            .filter(|state| {
-                state.pending_pm_launches.get(&window_id) == Some(&context.project_root)
-            })
-            .and(match &result {
-                Ok(RemoteOwnerLaunchOutcome::RetainedManualFailure(failure)) => {
-                    Some(&failure.detail)
-                }
-                Ok(RemoteOwnerLaunchOutcome::MonitorFailureClosed { detail }) => Some(detail),
-                Ok(RemoteOwnerLaunchOutcome::CompensatedFailure(failure)) => Some(&failure.error),
-                Ok(RemoteOwnerLaunchOutcome::Failed { failure, .. }) => Some(&failure.detail),
-                Err(error) => Some(error),
-                _ => None,
-            });
+        let pm_launch = self.project_state(&context).is_some_and(|state| {
+            state.pending_pm_launches.get(&window_id) == Some(&context.project_root)
+        });
+        let pm_failure = match &result {
+            _ if !pm_launch => None,
+            Ok(RemoteOwnerLaunchOutcome::RetainedManualFailure(failure)) => Some(&failure.detail),
+            Ok(RemoteOwnerLaunchOutcome::MonitorFailureClosed { detail }) => Some(detail),
+            Ok(RemoteOwnerLaunchOutcome::CompensatedFailure(failure)) => Some(&failure.error),
+            Ok(RemoteOwnerLaunchOutcome::Failed { failure, .. }) => Some(&failure.detail),
+            Err(error) => Some(error),
+            _ => None,
+        };
         let mut pm_restart_retry = None;
         let mut pm_restore_retry = None;
         if let Some(detail) = pm_failure {
@@ -17525,7 +17523,6 @@ impl AppRuntime {
                 self.record_pm_launch_failure(&context, &window_id, detail);
             }
         }
-        let pm_launch_failed = pm_failure.is_some();
         let owner_events = (|| {
             match result {
                 Ok(RemoteOwnerLaunchOutcome::RetainedManualFailure(failure)) => self
@@ -17961,7 +17958,9 @@ impl AppRuntime {
             ));
         } else if let Some(trigger) = pm_restore_retry {
             wizard_events.extend(self.ensure_pm_agent_for_tab(&context.tab_id, trigger));
-        } else if pm_launch_failed {
+        } else if pm_launch {
+            // Publish the final state after pane installation as well as on
+            // failure. A pending status reply must not outlive this launch.
             wizard_events.extend(self.pm_status_broadcast_events(&context));
         }
         wizard_events

@@ -1556,7 +1556,8 @@ test.describe("Works and Agents approved baseline", () => {
       .toEqual([{ kind: "restart_pm_agent", new_conversation: true }]);
   });
 
-  test("#8521 strip and Agent roster follow PM and project changes without another Monitor event", async ({ page }) => {
+  test("#8521 strip and Agent roster follow PM and project changes without another Monitor event", async ({ page }, info) => {
+    await page.setViewportSize({ width: 1278, height: 800 });
     await page.locator(".app-head [data-destination=agents]").click();
     const strip = page.locator("#op-strip-issue-monitor");
     const value = page.locator("#op-strip-issue-monitor-value");
@@ -1570,6 +1571,16 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(patrol).toBeVisible();
     await expect(patrol).toHaveText("Autonomous loop active");
     await expect(strip).toHaveAttribute("title", /Autonomous loop active/);
+    const panel = roster(page).locator('[data-role="pm-project-operations"]');
+    await page.evaluate(() => (window as any).__worksAgentsFixture.pmStarting());
+    const line = panel.locator('[data-role="pm-running-as"]');
+    await expect(line).not.toContainText("Running as:");
+    await page.screenshot({ path: info.outputPath("pm-starting-1278.png") });
+    await expect(line).toHaveText("Starting");
+    await expect(panel.locator('[data-role="pm-autonomy-status"]')).toBeHidden();
+    await expect(panel.locator('[data-role="pm-restart"]')).toBeInViewport();
+    await expect(value).toHaveText("PM starting · 0 queued · 1 of 3 active");
+    await expect(page.locator("#app-foot-pm")).toHaveAttribute("data-pm-state", "starting");
     await page.evaluate(() => (window as any).__worksAgentsFixture.pmRestoreFailure());
     await expect(patrol).toBeHidden();
     await expect(value).toHaveText("PM stopped · 0 queued · 1 of 3 active");
@@ -2161,6 +2172,10 @@ async function installWorksAgentsBackend(page: Page) {
         revision++;
         socket.emit(rosterSnapshot());
         socket.emit(pmStatus());
+      },
+      pmStarting() {
+        socket.emit({ ...pmStatus(), is_running: false, is_starting: true,
+          running_agent_id: null, running_model: null, running_reasoning: null });
       },
       pmRestoreFailure() {
         socket.emit({ ...pmStatus(), is_running: false, start_block: {
