@@ -1,5 +1,18 @@
 use super::*;
 
+/// Shared by the launch wizard and the editable runtime settings (#8925).
+pub fn model_choices_for_tool(tool: &str) -> Vec<LaunchWizardOptionView> {
+    model_display_options(tool)
+        .into_iter()
+        .map(|option| LaunchWizardOptionView {
+            value: option.stored_value,
+            label: option.label,
+            description: Some(option.description),
+            color: None,
+        })
+        .collect()
+}
+
 fn start_method_group(
     kind: LaunchWizardStartMethodKind,
     enabled: bool,
@@ -500,15 +513,7 @@ impl LaunchWizardState {
     }
 
     fn model_options_view(&self) -> Vec<LaunchWizardOptionView> {
-        model_display_options(self.effective_agent_id())
-            .iter()
-            .map(|option| LaunchWizardOptionView {
-                value: option.stored_value.to_string(),
-                label: option.label.to_string(),
-                description: Some(option.description.to_string()),
-                color: None,
-            })
-            .collect()
+        model_choices_for_tool(self.effective_agent_id())
     }
 
     fn reasoning_options_view(&self) -> Vec<LaunchWizardOptionView> {

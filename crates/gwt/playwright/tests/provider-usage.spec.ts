@@ -345,6 +345,25 @@ test.describe("Execution environment definitions", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
+  test("#8925 suggests Claude families and keeps Codex versions separate", async ({ page }) => {
+    test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
+    await open(page);
+    await page.locator('.app-head [data-destination="environments"]').click();
+    const editor = surface(page);
+    for (const [name, expected] of [
+      ["Claude Code 1", ["opus", "fable", "sonnet", "haiku"]],
+      ["Codex 1", ["gpt-6.3-astra", "gpt-6.2-astra"]],
+    ] as const) {
+      await editor.getByRole("button", { name: `Edit ${name}` }).click();
+      const input = editor.getByLabel("Model", { exact: true });
+      await expect(input).toBeVisible();
+      expect(await input.evaluate((node: HTMLInputElement) =>
+        Array.from(node.list?.options ?? [], option => option.value))).toEqual(expected);
+      await editor.getByRole("button", { name: "← Execution environments" }).click();
+    }
+    expect(await sent(page, "update_execution_environment")).toEqual([]);
+  });
+
   test("runtime options of an account's own environment are saved as they change (AC-3)", async ({ page }, info) => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
@@ -661,6 +680,10 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
       return {
         kind: "execution_environments",
         view: {
+          model_choices: {
+            claude: ["", "opus", "fable", "sonnet", "haiku"].map(value => ({ value, label: value || "Default" })),
+            codex: ["gpt-6.3-astra", "gpt-6.2-astra"].map(value => ({ value, label: value })),
+          },
           accounts: environmentState.accounts,
           environments,
           via_options: environmentState.accounts.flatMap(account => ["hermes", "openclaw", "opencode"].map(tool => {
