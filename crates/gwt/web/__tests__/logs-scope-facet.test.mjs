@@ -687,3 +687,16 @@ test("a gap re-read after a project migration reads the alerts of the new projec
   assert.equal(state.entries.length, 1);
   assert.equal(state.unreadAlerts, 0);
 });
+
+test("a gap while the window context is missing keeps the alerts unread", async () => {
+  const { receive, alert, state, setWindowProjectScope } = await logsGapFixture();
+  receive("log_entries", { entries: [] });
+  receive("log_entry_appended", { entry: alert(1) });
+  setWindowProjectScope("");
+  receive("log_stream_gap");
+  receive("log_entries", { entries: [alert(1)] });
+  setWindowProjectScope("project-alpha");
+  receive("log_stream_gap");
+  receive("log_entries", { entries: [alert(1)] });
+  assert.equal(state.unreadAlerts, 1);
+});

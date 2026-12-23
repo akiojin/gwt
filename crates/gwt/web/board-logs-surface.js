@@ -692,12 +692,17 @@ export function createBoardLogsSurface({
       }
 
 
+      // A window that is in no tab right now has not moved to another project.
+      function currentLogProjectScope(windowId, state) {
+        return projectWindowContextById(windowId)?.tab.project_scope || state.projectScope;
+      }
+
       function requestLogs(windowId, recoversGap = false) {
         const state = ensureLogState(windowId);
         // Also applies to a read already in flight: it answers this request.
         if (!recoversGap) state.readsAlerts = true;
         if (state.scope === "project") {
-          const projectScope = projectWindowContextById(windowId)?.tab.project_scope || "";
+          const projectScope = currentLogProjectScope(windowId, state);
           if (projectScope !== state.projectScope) resetLogSlice(state);
           state.projectScope = projectScope;
         }
@@ -722,7 +727,7 @@ export function createBoardLogsSurface({
         state.pendingScope = null;
         // Scope changes coalesce behind the one in-flight request. Resolve
         // the owner again because another project can now be the active tab.
-        const projectScope = projectWindowContextById(windowId)?.tab.project_scope || "";
+        const projectScope = currentLogProjectScope(windowId, state);
         if (pending && (pending.scope !== state.scope ||
           (state.scope === "project" && pending.projectScope !== projectScope))) {
           requestLogs(windowId);
