@@ -33,6 +33,7 @@ fn load_log_entries_from_dir_counts_skipped_lines() {
 #[test]
 fn load_log_entries_from_dir_is_bounded_to_the_latest_entries() {
     let dir = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(dir.path());
     let lines: String = (0..1005)
         .map(|index| {
             format!(
