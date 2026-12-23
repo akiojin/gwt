@@ -3318,6 +3318,7 @@ pub(crate) fn prepare_owner_agent_admission(
             .flatten()
         });
     let OwnerLaunchMetadata {
+        launch_reservation_id,
         selected_agent_member_id,
         inherited_agent_name,
         workspace_resume_context,
@@ -4010,7 +4011,8 @@ pub(crate) fn prepare_owner_agent_admission(
                 roster_spec_number,
                 launch_feedback_context
                     .as_ref()
-                    .and_then(|feedback| feedback.issue_monitor_delivery_id.as_deref()),
+                    .and_then(|feedback| feedback.issue_monitor_delivery_id.as_deref())
+                    .or(launch_reservation_id.as_deref()),
                 config
                     .env_vars
                     .get("GWT_AGENT_MEMBER_ID")

@@ -2548,9 +2548,8 @@ test('typed model content selects the renderer across surfaces', async ({ page }
     // No renderer is injected, and no natural backend traffic or load is claimed.
     const evidence = await page.evaluate(async () => {
       const load = (path: string) => import(new URL(path, location.href).href);
-      const [pmModule, boardModule, knowledgeModule, releaseModule] = await Promise.all([
-        load('/pm-chat.js'), load('/board-logs-surface.js'),
-        load('/knowledge-kanban-surface.js'), load('/release-notes-window.js'),
+      const [boardModule, knowledgeModule, releaseModule] = await Promise.all([
+        load('/board-logs-surface.js'), load('/knowledge-kanban-surface.js'), load('/release-notes-window.js'),
       ]);
       const host = document.createElement('main');
       host.id = 'typed-content-host';
@@ -2573,28 +2572,10 @@ test('typed model content selects the renderer across surfaces', async ({ page }
         return root;
       };
       const literal = '<script>window.__typedContentExecuted = true</script>';
-      const markdown = { body: '**Shared Markdown**', body_html: '<p><strong>Shared Markdown</strong></p>' };
+      const markdown = { body: '**Shared Markdown**', body_html: '<p>Host HTML is never rendered</p>',
+        body_tree: [{ type: 'paragraph', children: [{ type: 'strong', children: [{ type: 'text', text: 'Shared Markdown' }] }] }] };
       const fallback = { body: literal };
       const noop = () => {};
-
-      const reportsRoot = mount('reports', 'Reports');
-      const copied: string[] = [];
-      const pm = pmModule.createPmWindowModel();
-      const reports = pmModule.createPmChat({ document, root: reportsRoot, sessionId: 'typed-session',
-        onLogVisibility: noop, copyText: async (text: string) => { copied.push(text); } });
-      reports.showReports();
-      cleanup.push(() => reports.dispose(), () => pm.removePmWindowState('typed-pm'));
-      pm.bindPmWindowState('typed-pm', 'typed-session');
-      cleanup.push(pm.subscribePmWindowState((state: any) => state.windows['typed-pm'], (state: any) => reports.update(state)));
-      const reportRows = [markdown, fallback].map((body, index) => ({ ...body, id: `typed-report-${index}`,
-        kind: 'progress', created_at: '2026-10-21T00:00:00Z' }));
-      const request = pm.requestPmReports('typed-pm');
-      pm.applyPmWindowReceiveEvent({ kind: 'pm_reports', id: 'typed-pm', session_id: 'typed-session', reports: reportRows,
-        request_id: request.request_id, version: { epoch: 'typed', revision: 1 }, snapshot: true });
-      const pmState = pm.readPmWindowState().windows['typed-pm'];
-      pm.applyPmWindowReceiveEvent({ kind: 'pm_reports', id: 'typed-pm', session_id: 'stale-session', reports: [] });
-      (reportsRoot.querySelector('[aria-label="Copy report"]') as HTMLButtonElement).click();
-      await Promise.resolve();
 
       const boardRoot = mount('board', 'Board');
       const boardBody = createNode('div', 'window-body');
@@ -2644,18 +2625,15 @@ test('typed model content selects the renderer across surfaces', async ({ page }
         { ...markdown, heading: 'Markdown' }, { heading: 'Legacy items', items: [literal] },
       ] }] });
       releaseRoot.append(release._state.root);
-      return { literal, copied, sessionFenced: pm.readPmWindowState().windows['typed-pm'] === pmState,
-        types: [pmState.reports.map((row: any) => row.content.type),
-          board.boardStateMap.get(boardWindow.id).entries.map((row: any) => row.content.type),
+      return { literal,
+        types: [board.boardStateMap.get(boardWindow.id).entries.map((row: any) => row.content.type),
           knowledge.knowledgeBridgeStateMap.get(knowledgeWindow.id).detail.sections.map((section: any) => section.content.type)] };
     });
-    expect(evidence.types).toEqual([['markdown', 'markdown'], Array(4).fill('markdown'), ['markdown', 'markdown']]);
-    expect(evidence.sessionFenced).toBe(true);
-    expect(evidence.copied).toEqual(['**Shared Markdown**']);
+    expect(evidence.types).toEqual([Array(4).fill('markdown_tree'), Array(2).fill('markdown_tree')]);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     const host = page.locator('#typed-content-host');
     await host.locator('[data-surface="knowledge"] .knowledge-section').last().locator('summary').click();
-    for (const surface of ['reports', 'board', 'knowledge', 'release']) {
+    for (const surface of ['board', 'knowledge', 'release']) {
       const panel = host.locator(`:scope > [data-surface="${surface}"]`);
       await expect(panel.locator('.knowledge-markdown-body strong')).toHaveCount(surface === 'board' ? 2 : 1);
       await expect(panel.locator('.knowledge-markdown-body strong').first()).toBeVisible();
@@ -2664,6 +2642,7 @@ test('typed model content selects the renderer across surfaces', async ({ page }
       for (const body of await plaintext.all()) await expect(body).toHaveText(evidence.literal);
       await expect(plaintext.first()).toBeVisible();
       await expect(panel.locator('script')).toHaveCount(0);
+      await expect(panel).not.toContainText('Host HTML is never rendered');
     }
     expect(await page.evaluate(() => (window as any).__typedContentExecuted)).toBeUndefined();
     const screenshot = info.outputPath(`typed-content-surfaces-${theme}.png`);
@@ -2805,7 +2784,7 @@ test('T-051 PM chat keeps a failed draft across themes and reports', async ({ pa
   await page.addInitScript(value => localStorage.setItem('gwt:ui:theme', value), theme);
   await gotoLiveGwt(page, BASE, { suppressProjectSurfaces: true });
   await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-  await page.evaluate(async () => {
+  const heldFields = await page.evaluate(async () => {
     const { createPmChat, createPmWindowModel } = await import(new URL('/pm-chat.js', location.href).href);
     const root = document.createElement('main');
     root.id = 'pm-chat-fixture';
@@ -2823,7 +2802,8 @@ test('T-051 PM chat keeps a failed draft across themes and reports', async ({ pa
     const request = model.requestPmReports('pm');
     model.applyPmWindowReceiveEvent({ kind: 'pm_reports', id: 'pm', session_id: 'session',
       request_id: request.request_id, version: { epoch: 'fixture', revision: 1 }, snapshot: true,
-      reports: [{ id: 'one', kind: 'progress', created_at: '2026-12-21T00:00:00Z', body: 'Review scheduled' }],
+      // An older host still sends the ledger; the window neither keeps nor shows it.
+      reports: [{ id: 'one', kind: 'progress', created_at: '2026-12-21T00:00:00Z', body: 'Ledger entry' }],
       current: { request_tasks: { state: 'ready', revision: 1, total: 1, tasks: [
         { key: 'review', title: 'Review changes', status: 'pending', source_key: 'source' },
       ] } } });
@@ -2834,10 +2814,13 @@ test('T-051 PM chat keeps a failed draft across themes and reports', async ({ pa
         { id: 'finish', role: 'assistant', text: 'Review scheduled' },
       ] } });
     root.addEventListener('cleanup', () => { unsubscribe(); view.dispose(); root.remove(); }, { once: true });
+    return Object.keys(model.readPmWindowState().windows.pm);
   });
   const root = page.locator('#pm-chat-fixture');
   const click = (name: string) => root.getByRole('button', { name, exact: true }).click();
   try {
+    expect(heldFields).toContain('current');
+    expect(heldFields).not.toContain('reports');
     await click('Themes');
     await click('Show in conversation');
     const original = root.locator('[data-message-id="request"]');
@@ -2853,7 +2836,9 @@ test('T-051 PM chat keeps a failed draft across themes and reports', async ({ pa
     await expect(root).toHaveAttribute('data-sent', 'Review\nagain\r');
     await expect(root.locator('.pm-chat__composer-status')).toContainText('Your message is kept.');
     await click('Reports');
-    await expect(root.getByRole('log', { name: 'PM reports' })).toHaveText(/Review scheduled/);
+    await expect(root.locator('.pm-chat__body:visible .pm-chat__current')).toBeVisible();
+    await expect(root.getByRole('log', { name: 'PM reports' })).toHaveCount(0);
+    await expect(root).not.toContainText('Ledger entry');
     await click('Chat');
     await expect(draft).toHaveValue('Review\nagain');
     await expect(root.getByText('Checking changes')).toBeVisible();

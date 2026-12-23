@@ -6694,6 +6694,18 @@ fn explicit_launch_now_adds_one_session_without_rebinding_the_running_issue() {
     assert!(requests[0].delivery_id.is_none());
     assert!(scan(&mut monitor, serde_json::json!({"scan_now": {}})).is_empty());
     assert_eq!(monitor.launched_window_issue("tab-1::agent-live"), Some(42));
+    // Issue #8950: a repeated control offers the same reservation, and once
+    // its launch is claimed there is nothing left to offer.
+    let replay = serde_json::json!({"launch_now": {"issue_number": 42}});
+    assert_eq!(scan(&mut monitor, replay.clone()).len(), 1);
+    let mut prefs = monitor.prefs();
+    assert_eq!(prefs.launch_reservations.len(), 1);
+    prefs.launch_reservations[0].session_id = Some("opened".into());
+    let mut monitor = crate::IssueMonitorState::with_prefs(Default::default(), prefs);
+    monitor.set_source_repository(Some(("example", "project")));
+    monitor.set_gui_connected(true);
+    assert!(scan(&mut monitor, replay).is_empty());
+    assert_eq!(monitor.prefs().launch_reservations.len(), 1);
 }
 
 #[cfg(test)]

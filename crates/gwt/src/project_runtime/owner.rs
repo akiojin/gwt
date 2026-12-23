@@ -6892,6 +6892,7 @@ impl OwnerState {
                     };
                     preparation.map_err(AgentLaunchError::from)?;
                     let phase = super::launch::LaunchPhaseTimer::start("owner_admission");
+                    let reservation = metadata.launch_reservation_id.clone();
                     let mut admitted = super::installation::prepare_owner_agent_admission(
                         super::installation::OwnerAgentAdmissionInput {
                             project_root: &root,
@@ -6910,6 +6911,15 @@ impl OwnerState {
                         },
                         &mut config,
                     )
+                    .inspect_err(|error| {
+                        // The PM reads this refusal back with its instruction.
+                        let recorded = reservation.as_deref().map_or(Ok(()), |id| {
+                            crate::issue_monitor::fail_launch_reservation(&root, id, error)
+                        });
+                        if let Err(cause) = recorded {
+                            tracing::warn!(%cause, "launch refusal was not recorded");
+                        }
+                    })
                     .map_err(AgentLaunchError::from)?;
                     phase.finish();
                     input.workspace_resume_context = admitted.workspace_resume_context.take();

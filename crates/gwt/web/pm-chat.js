@@ -1,27 +1,6 @@
 import { createUiStateStore } from './ui-state-store.js';
 import { mountIsland, createPmChatHost } from './react/islands.js';
 
-function reportDetailsMarkdown(structured) {
-  return [structured.details, (structured.refs || []).map(ref => `- ${ref}`).join('\n')]
-    .filter(Boolean).join('\n\n');
-}
-
-// Stored summary text participates in journal replay validation. Format the
-// choices for display without rewriting that durable body or its receipt.
-function reportDisplayText(report) {
-  const summary = report.structured?.summary;
-  const decision = report.kind === 'decision' && summary?.decision;
-  if (!decision) return report.body || '';
-  const lines = [summary.result];
-  for (const [label, key] of [['Impact', 'impact'], ['Owner', 'owner'], ['Next', 'next_action']]) {
-    if (summary[key]) lines.push(`${label}: ${summary[key]}`);
-  }
-  lines.push(`Decision: ${decision.question}`, `Recommended: ${decision.recommendation} (${decision.reason})`,
-    ...decision.options.map((option, index) => `${index + 1}. ${option}`),
-    'Reply with the option number, or Other: your own answer.');
-  return lines.join('\n');
-}
-
 // Only adapt diagnostics from the request-task protocol. Titles, history,
 // user input and transport keys are passed through unchanged.
 function themeError(message) {
@@ -64,7 +43,8 @@ export function decisionMessageLines(item) {
   ].filter(Boolean);
 }
 
-// Explicit PM reports and raw terminal packets share one immutable window version.
+// PM status, themes, decisions and raw terminal packets share one immutable window
+// version. The report ledger never expires, so it is not held (SPEC #5016 AC-016).
 // The terminal runtime retains responsibility for buffering and snapshot ordering.
 export function createPmWindowModel() {
   const model = createUiStateStore({ windows: {}, changedWindowId: null, resyncRequest: null });
@@ -101,7 +81,7 @@ export function createPmWindowModel() {
   }
   function emptyWindow(windowId, sessionId = null) {
     return { windowId, sessionId, revision: 0, terminal: null,
-      reportsVersion: null, reports: [], current: null, error: null, loaded: false,
+      reportsVersion: null, current: null, error: null, loaded: false,
       requestTasks: null, requestTasksError: null, taskDetail: null, taskMutation: null, conversation: null, chatSend: null, paneResult: null,
       decisions: null, decisionRequest: null };
   }
@@ -126,12 +106,8 @@ export function createPmWindowModel() {
         if (!request || !Number.isSafeInteger(event.request_id) || event.request_id <= request.applied
           || event.request_id > request.issued || !validVersion(event.version)) return state;
         const version = previous.reportsVersion;
-        // Issue #8121: a delta leaves `reports` out while the list this window
-        // holds is current, so only a snapshot must carry it.
-        const reportsSent = Array.isArray(event.reports);
         if (request.force !== null) {
           if (event.request_id !== request.force || event.snapshot !== true) return state;
-          if (!reportsSent && !event.error) return state;
           if (version?.epoch === event.version.epoch && event.version.revision < version.revision) return state;
         } else {
           if (event.snapshot !== false) return state;
@@ -156,7 +132,7 @@ export function createPmWindowModel() {
           || taskOverview.revision < (previous.requestTasks?.revision ?? 0))) {
           taskError = 'The theme list is older than expected or has an invalid revision. Reload themes to try again.';
         }
-        // A Current-card failure fences only that card; saved reports still apply (#6950).
+        // A Current-card failure fences only that card; decisions still apply (#6950).
         const currentFailed = Boolean(event.error || event.current_error);
         next = { ...next, reportsVersion: event.version, error: event.error || event.current_error || null, loaded: true,
           requestTasks: taskError ? previous.requestTasks : (taskOverview || null),
@@ -166,12 +142,7 @@ export function createPmWindowModel() {
           current: currentFailed ? previous.current : (event.current || null),
           // The gwtd decision queue (Issue #7742). An unreadable queue sends
           // none: the last applied queue stays.
-          ...decisionSnapshot(previous, event.decisions),
-          reports: event.error || !reportsSent ? previous.reports : event.reports.map(report => ({ ...report,
-            content: report.structured ? { type: 'text', body: reportDisplayText(report) }
-              : { type: 'markdown', body: report.body || '' },
-            // SPEC #5016 AC-019: only durable Markdown is kept; host HTML is not.
-            detailsContent: report.structured ? { type: 'markdown', body: reportDetailsMarkdown(report.structured) } : null })) };
+          ...decisionSnapshot(previous, event.decisions) };
         if (next.taskDetail?.data && (taskError || (taskOverview?.revision > next.taskDetail.revision))) {
           next.taskDetail = { ...next.taskDetail, stale: true };
         }
@@ -402,8 +373,7 @@ export function createPmWindowModel() {
 }
 
 export function createPmChat({ document, root, sessionId, onLogVisibility, onChatVisible = () => {}, onTaskDetail = () => {}, onTaskCancel = () => {}, onTaskReopen = () => {}, onSend = () => {}, onAnswerDecision = () => {}, onDeferDecision = () => {}, onOpenTerminal = () => false,
-  onDecisionsWaiting = () => {}, onReviewAttention = () => {},
-  copyText = text => document.defaultView.navigator.clipboard.writeText(text) }) {
+  onDecisionsWaiting = () => {}, onReviewAttention = () => {} }) {
   let session = sessionId;
   let disposed = false;
   let includeCompleted = false;
@@ -435,11 +405,9 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   }
   function showView(value) {
     if (disposed) return;
-    if (activeView === 'reports') host.remember();
     activeView = value;
     publish();
     onLogVisibility(value === 'log');
-    if (value === 'reports') host.restore();
     if (value === 'chat') {
       host.end();
       onChatVisible();
@@ -718,7 +686,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     latestDecisions = { items: [], answered: {}, waiting: null };
     host.reset();
     draftSend = chatSend = null;
-    latestState = { sessionId: session, revision: 0, reports: [], loaded: false };
+    latestState = { sessionId: session, revision: 0, loaded: false };
     showHome();
   }
   function dispose() {
@@ -731,13 +699,13 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     toggleCompleted() { includeCompleted = !includeCompleted; publish(); },
     showView, showMessage, openTerminal, onTaskDetail, onTaskCancel, onTaskReopen,
     answerDecision, replyToDecision, deferDecision, clearReplyTarget, submitDraft, draftKeydown,
-    decisionMessageLines, copyText,
+    decisionMessageLines,
     draftChanged() {
       if (Boolean(host.draft()?.trim()) !== store.read().hasDraft) publish();
     },
     createTask: () => { showChat(); host.focusDraft(); } };
   const island = mountIsland('pm-chat', root, { store, home, progress, decide, actions, host });
-  update({ sessionId, revision: 0, reports: [], loaded: false });
+  update({ sessionId, revision: 0, loaded: false });
   showHome();
   return { update, setSession, showHome, showDecisions, showProgress, showChat, showMessage, showTasks, showReports, receiveHumanAttention, dispose,
     isChatVisible: () => !disposed && activeView === 'chat' };

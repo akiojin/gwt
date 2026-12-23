@@ -13,7 +13,6 @@ test('views render model-typed content without selecting Markdown or injecting a
   }
   for (const [view, model, renderer] of [
     ['PmChat', 'message', 'PmContent'],
-    ['PmReports', 'report', 'PmContent'],
     ['BoardTimeline', 'entry', 'MessageBody'],
   ]) {
     const source = readFileSync(new URL('../../web-react/src/surfaces/' + view + '.jsx', import.meta.url), 'utf8');
