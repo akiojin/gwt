@@ -267,6 +267,18 @@ pub(crate) fn finish_owner_restore_failure(
     restore: &mut OwnerSavedSessionRestore,
     detail: &str,
 ) -> Result<(), String> {
+    if restore.origin == gwt_agent::SessionLaunchOrigin::AutomaticRestore {
+        let code = restore
+            .refusal
+            .as_ref()
+            .map_or("restore_launch_failed", |refusal| refusal.code.as_str());
+        // The wait's own deadline still ends it when this write fails.
+        if let Err(error) =
+            crate::issue_monitor::release_refused_restore_wait(root, &restore.source.id, code)
+        {
+            tracing::warn!(%error, session_id = %restore.source.id, "restore wait not released");
+        }
+    }
     if let Some((member, reservation)) = restore.member_reservation.as_ref() {
         if crate::pm_registry::is_canonical_pm_worktree(&restore.source.worktree_path) {
             crate::agent_registry::cancel_unspawned_pm_member(
@@ -452,23 +464,28 @@ fn reserve_member_after_census<T>(
     .map_err(|error| error.to_string())
 }
 
-/// Whether a Monitor row binds one of the restore's windows to its Session.
-/// A restore with no placeholder window, or unreadable prefs, counts as
-/// bound: this check refuses only on a row it could read and did not find.
-fn restore_has_monitor_row(root: &Path, restore: &OwnerSavedSessionRestore) -> bool {
+/// Why the Monitor row of the restore's window forbids it: no row binds one of
+/// its windows to its Session, or the row's startup restore wait no longer
+/// matches or ran out (Issue #8938). A restore with no placeholder window, or
+/// unreadable prefs, is not refused: this judges only rows it could read.
+fn monitor_row_refusal(root: &Path, restore: &OwnerSavedSessionRestore) -> Option<&'static str> {
     if restore.placeholders.is_empty() {
-        return true;
+        return None;
     }
     let Ok(prefs) =
         crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))
     else {
-        return true;
+        return None;
     };
     let monitor = crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
-    restore.placeholders.iter().any(|row| {
+    let Some(issue_number) = restore.placeholders.iter().find_map(|row| {
         let id = format!("{}::{}", gwt_core::paths::project_scope_hash(root), row.id);
-        super::monitor::restored_issue_number(&monitor, &restore.source, &id, row).is_some()
-    })
+        super::monitor::restored_issue_number(&monitor, &restore.source, &id, row)
+    }) else {
+        return Some("no_monitor_row");
+    };
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+    (!monitor.restore_wait_admits(root, issue_number, &now)).then_some("restore_wait_ended")
 }
 
 pub(crate) fn prepare_owner_saved_session_restore(
@@ -627,22 +644,19 @@ pub(crate) fn prepare_owner_saved_session_restore(
                 false,
             ));
         }
-        if !is_pm
+        let row_refusal = (!is_pm
             && !session.review_dispatch
-            && session.launch_route == gwt_agent::LaunchRoute::Autonomous
-            && !restore_has_monitor_row(root, restore)
-        {
+            && session.launch_route == gwt_agent::LaunchRoute::Autonomous)
+            .then(|| monitor_row_refusal(root, restore))
+            .flatten();
+        if let Some(code) = row_refusal {
             // Issue #7630 AC-5: Issues launched this Session, but no Monitor
             // row binds its window any more, so a restored pane would run
             // unlinked with nobody to look after it. Keep the placeholder (a
             // reversible hold; the user can still resume it by hand) and stop
             // retrying the source on every startup.
             mark_restore_source_completed_exact(sessions_dir, &restore.source)?;
-            return Err(restore.refuse(
-                "no_monitor_row",
-                "Automatic restore refused: no_monitor_row",
-                false,
-            ));
+            return Err(restore.refuse(code, format!("Automatic restore refused: {code}"), false));
         }
         if session.exact_resume_session_id().is_none() {
             return Err(restore.refuse(

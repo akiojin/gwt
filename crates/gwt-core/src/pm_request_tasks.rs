@@ -389,6 +389,7 @@ impl TaskStore {
             })
             || snapshot.unverified_history.iter().any(|(id, source)| {
                 id != &source.id
+                    || require_text(&source.id).is_err()
                     || source.project_key != self.project_key
                     || snapshot.sources.contains_key(id)
             })
@@ -1459,6 +1460,44 @@ mod tests {
             Err(TaskError::Unreadable(_))
         ));
         assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn imported_history_requires_a_nonblank_source_id_on_read_and_retry() {
+        for id in ["", " \t"] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = store(&dir);
+            let mut history = json!({"kind":"import_history","source":{
+                "id":"old","project_key":"project-a","original":null,
+                "status":"unknown","completion_evidence":[]},"root":draft("root")});
+            apply(&db, "import", 0, history.clone()).unwrap();
+            let mut saved = db.read().unwrap().unwrap();
+            history["source"]["id"] = json!(id);
+            let mut source = saved.unverified_history.remove("old").unwrap();
+            source.id = id.into();
+            saved.unverified_history.insert(id.into(), source);
+            saved.tasks.get_mut("root").unwrap().source_id = id.into();
+            let receipt = &mut saved.receipts[0];
+            receipt.source_id = Some(id.into());
+            receipt.tasks[0].source_id = id.into();
+            receipt.request_digest = Request {
+                operation_id: "import".into(),
+                expected_revision: 0,
+                reason: "verified request".into(),
+                action: serde_json::from_value(history.clone()).unwrap(),
+            }
+            .digest(&actor(ActorKind::Pm))
+            .unwrap();
+            let bytes = serde_json::to_vec(&saved).unwrap();
+            std::fs::write(&db.path, &bytes).unwrap();
+
+            assert!(matches!(db.read(), Err(TaskError::Unreadable(_))));
+            assert!(matches!(
+                apply(&db, "import", 0, history),
+                Err(TaskError::Unreadable(_))
+            ));
+            assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+        }
     }
 
     #[test]

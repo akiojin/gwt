@@ -1689,6 +1689,7 @@ pub(crate) fn refresh_issue_monitor_execution_observations_with_panes(
         panes,
     );
     apply_process_holds(monitor, &settlements);
+    monitor.observe_restore_candidates(project_root);
     settlements
 }
 
