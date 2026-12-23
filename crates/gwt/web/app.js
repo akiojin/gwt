@@ -2663,7 +2663,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           const pmState = projectStatus?.kind === "loading" ? null : projectStatus;
           const running = pmState ? pmState.kind === "running"
             : pmWindow && pmWindow.status !== "stopped" && pmWindow.status !== "error";
-          const state = running ? "running" : pmWindow ? "stopped" : "absent";
+          const state = pmState?.kind === "starting" ? "starting"
+            : running ? "running" : pmWindow ? "stopped" : "absent";
           footer.dataset.pmState = state;
           footer.dataset.pmPaused = String(paused);
           footer.title = [pmState?.text || `Project Manager (${state})`, pmState?.patrol,

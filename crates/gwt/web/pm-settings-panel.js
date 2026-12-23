@@ -61,6 +61,7 @@ function emptyStatus() {
     runningModel: "",
     runningReasoning: "",
     isRunning: false,
+    isStarting: false,
     agentOptions: [],
   };
 }
@@ -85,6 +86,7 @@ function normalizeStatus(status) {
     runningModel: String(status?.running_model ?? ""),
     runningReasoning: String(status?.running_reasoning ?? ""),
     isRunning: Boolean(status?.is_running),
+    isStarting: status?.is_starting === true,
     // #4486 AC-7: a start refusal a Restart cannot clear. Absent means the
     // button is worth offering.
     startBlock: status?.start_block
@@ -126,6 +128,7 @@ function pmStateOf(state) {
       + `Restarting will not clear this. ${block.requiredOperation}` };
   }
   if (block) return { kind: "stopped", text: `The Project Manager is not running: ${block.reason}. ${block.requiredOperation}` };
+  if (state.isStarting) return { kind: "starting", text: "Starting" };
   return { kind: "stopped", text: "Not running" };
 }
 

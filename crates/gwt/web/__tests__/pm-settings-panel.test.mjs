@@ -874,6 +874,7 @@ test("Agents shows exactly one PM state line, and the patrol line only while the
   const patrol = () => required(view, '[data-role="pm-autonomy-status"]');
   const block = { kind: "launch_failed", restart_clears_it: true, reason: "the launch was refused", required_operation: "Press Restart Project Manager.", observed_at: "2026-12-11T00:00:00Z" };
   const cases = [
+    [{ ...RUNNING_STATUS, is_running: false, is_starting: true, running_agent_id: null }, "starting", /^Starting$/, null],
     [RUNNING_STATUS, "running", /^Running as: Claude Code$/, "Autonomous loop active"],
     [{ ...RUNNING_STATUS, paused: true }, "running", /^Running as/, "Autonomous loop stopped with the project"],
     [{ ...RUNNING_STATUS, is_running: false, running_agent_id: null }, "stopped", /^Not running$/, null],

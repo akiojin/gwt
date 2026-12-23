@@ -897,6 +897,45 @@ impl AppRuntime {
         }
     }
 
+    // The same evidence that protects an accepted restart from a duplicate.
+    fn pm_start_in_flight(&self, context: &super::ProjectContext) -> bool {
+        self.project_state(context).is_some_and(|state| {
+            state
+                .pending_pm_worktree_preparations
+                .contains(&context.project_root)
+                || state.pending_pm_launches.iter().any(|(window_id, root)| {
+                    root == &context.project_root
+                        && self
+                            .pending_launch_completions
+                            .get(window_id)
+                            .is_some_and(|launch| {
+                                launch.launch_in_flight && launch.current.load(Ordering::Acquire)
+                            })
+                })
+        })
+    }
+
+    /// Apply the GUI's current launch state at publication, including delayed
+    /// roster and hydration replies. Never promote a stale registration.
+    pub(super) fn project_pm_starting(
+        &self,
+        context: &super::ProjectContext,
+        event: &mut BackendEvent,
+    ) {
+        if let BackendEvent::PmStatus {
+            project_key,
+            available: true,
+            is_running: false,
+            start_block: None,
+            is_starting,
+            ..
+        } = event
+        {
+            *is_starting =
+                project_key == context.project_key.as_str() && self.pm_start_in_flight(context);
+        }
+    }
+
     /// Capture only the current project's proven live registration before an async Read.
     pub(super) fn pm_status_read_capture(
         &self,
@@ -1029,6 +1068,7 @@ impl AppRuntime {
                 running_model: None,
                 running_reasoning: None,
                 is_running: false,
+                is_starting: false,
                 // No project in scope, so there is no store to have blocked.
                 start_block: None,
             };
@@ -1042,7 +1082,10 @@ impl AppRuntime {
             self.live_pm_for_tab(&context.tab_id, &registration.session_id)
                 .is_some()
         });
-        pm_status_from_launch_prefs(&self.sessions_dir, &project_root, &prefs, running)
+        let mut status =
+            pm_status_from_launch_prefs(&self.sessions_dir, &project_root, &prefs, running);
+        self.project_pm_starting(context, &mut status);
+        status
     }
 
     /// The PM settings snapshot as a broadcast, for the call sites that change
@@ -1330,21 +1373,7 @@ impl AppRuntime {
         }
         // Restart clears registration before preparing the worktree. A second
         // click cannot change the queued choice or the owner's accepted draft.
-        let starting = self.project_state(context).is_some_and(|state| {
-            state
-                .pending_pm_worktree_preparations
-                .contains(&project_root)
-                || state.pending_pm_launches.iter().any(|(window_id, root)| {
-                    root == &project_root
-                        && self
-                            .pending_launch_completions
-                            .get(window_id)
-                            .is_some_and(|launch| {
-                                launch.launch_in_flight && launch.current.load(Ordering::Acquire)
-                            })
-                })
-        });
-        if starting {
+        if self.pm_start_in_flight(context) {
             return refuse("The Project Manager is already starting. Wait for startup to finish and try again.");
         }
         if let Err(reason) = self.project_execution_admission(context, &["pm".into()]) {
@@ -3023,15 +3052,14 @@ impl AppRuntime {
             return Vec::new();
         }
         self.sync_pm_session_cache(&context.project_root, outcome.prefs.registration.as_ref());
-        let mut events = vec![OutboundEvent::project(
-            context.project_key.clone(),
-            pm_status_from_launch_prefs(
-                &self.sessions_dir,
-                &context.project_root,
-                &outcome.prefs,
-                None,
-            ),
-        )];
+        let mut status = pm_status_from_launch_prefs(
+            &self.sessions_dir,
+            &context.project_root,
+            &outcome.prefs,
+            None,
+        );
+        self.project_pm_starting(context, &mut status);
+        let mut events = vec![OutboundEvent::project(context.project_key.clone(), status)];
         if outcome.respawn {
             events.extend(self.ensure_pm_agent_for_tab(&context.tab_id, PmEnsureTrigger::Explicit));
         }

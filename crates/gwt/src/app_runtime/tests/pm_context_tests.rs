@@ -1986,6 +1986,7 @@ fn pm_close_completion_stays_with_owner_and_is_dropped_after_owner_closes() {
         running_model: None,
         running_reasoning: None,
         is_running: false,
+        is_starting: false,
         agent_options: Vec::new(),
         start_block: None,
     };
@@ -4005,6 +4006,13 @@ fn check_pm_restart(
         serde_json::from_value(request).unwrap(),
     );
     let check_duplicate = |runtime: &mut AppRuntime| {
+        let status =
+            serde_json::to_value(runtime.pm_status_event(&runtime.test_context())).unwrap();
+        assert_eq!(
+            status["is_starting"], true,
+            "preparation and accepted pane launch are both starting"
+        );
+        assert_eq!(status["is_running"], false);
         if native_handle && !new_conversation {
             let rejected = runtime.handle_frontend_event(
                 "client-1".into(),
@@ -4071,12 +4079,16 @@ fn check_pm_restart(
             )),
         "the pane on the canvas must be the restart's new spawn"
     );
-    // FR-026: the panel is told the PM came back.
     assert!(
-        events
-            .iter()
-            .any(|outbound| matches!(outbound.event, BackendEvent::PmStatus { .. })),
-        "the restart must broadcast pm_status"
+        events.iter().any(|outbound| matches!(
+            outbound.event,
+            BackendEvent::PmStatus {
+                is_starting: true,
+                is_running: false,
+                ..
+            }
+        )),
+        "the accepted launch must publish Starting"
     );
     let id = crate::runtime_support::combined_window_id("tab-1", &windows[0].id);
     let pending = &runtime.pending_launch_completions[&id];
@@ -4130,6 +4142,7 @@ fn check_pm_restart(
             assert!(events.iter().any(|event| matches!(
                 &event.event,
                 BackendEvent::PmStatus {
+                    is_starting: false,
                     start_block: Some(_),
                     ..
                 }
@@ -4154,6 +4167,19 @@ fn check_pm_restart(
             .read()
             .unwrap();
         assert_eq!(recovered.as_ref(), Some(&before));
+    } else if !saved {
+        let closed = runtime.close_window_events(&id);
+        assert!(
+            closed.iter().any(|event| matches!(
+                event.event,
+                BackendEvent::PmStatus {
+                    is_starting: false,
+                    is_running: false,
+                    ..
+                }
+            )),
+            "closing an unfinished PM must clear Starting"
+        );
     }
 }
 
@@ -5066,6 +5092,7 @@ fn issue_8530_foreign_live_window_is_not_this_projects_pm() {
         runtime.pm_status_event(&context),
         BackendEvent::PmStatus {
             is_running: false,
+            is_starting: false,
             ..
         }
     ));

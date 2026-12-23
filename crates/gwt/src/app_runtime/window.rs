@@ -599,9 +599,15 @@ impl AppRuntime {
         // and the capability token because it needs their values. Everything
         // else keyed by this window id is released here, after the finalizer
         // has captured what it owns.
+        let cancelled_pm = self
+            .project_state(&context)
+            .is_some_and(|state| state.pending_pm_launches.get(id) == Some(&context.project_root));
         self.forget_window_scoped_state(id);
         let _ = self.persist();
         let mut events = vec![self.workspace_state_broadcast(&context)];
+        if cancelled_pm {
+            events.extend(self.pm_status_broadcast_events(&context));
+        }
         if let Some(event) = self.cached_active_work_projection_broadcast_for_tab(&context.tab_id) {
             events.push(event);
         }

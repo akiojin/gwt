@@ -5276,6 +5276,9 @@ impl AppRuntime {
             // settings. The roster receipt remains valid independently.
             events.retain(|event| !matches!(event.event, BackendEvent::PmStatus { .. }));
         }
+        for event in &mut events {
+            self.project_pm_starting(context, &mut event.event);
+        }
         self.note_agent_roster_response(context, &events);
         events
     }
