@@ -861,11 +861,23 @@ test("app forwards WebSocket connection state to the launch wizard surface", () 
 test("Codex speed choices dispatch typed speed and explain Ultrafast availability", () => {
   const harness = createWizardHarness();
   try {
-    harness.surface.applyLaunchWizardStateEvent({ wizard: holderWizard({
+    const render = overrides => harness.surface.applyLaunchWizardStateEvent({ wizard: holderWizard({
       show_manual_setup: true, show_agent_settings: true,
       selected_agent_id: "codex", show_codex_speed: true,
-      codex_speed: "fast", show_fast_mode: true,
+      codex_speed: "fast", show_fast_mode: true, ...overrides,
     }) });
+    const labels = () => [...harness.document.querySelectorAll('[role="radiogroup"][aria-label="Speed"] button')]
+      .map(button => button.textContent);
+    const reason = "Codex does not offer Ultrafast for this model on this account.";
+    render({ codex_ultrafast_unavailable_reason: reason });
+    assert.deepEqual(labels(), ["Off", "Fast"]);
+    assert.match(harness.document.querySelector("#wizard-body").textContent, /does not offer Ultrafast/);
+    render({});
+    assert.deepEqual(labels(), ["Off", "Fast"], "unreported availability never offers Ultrafast");
+    assert.match(harness.document.querySelector("#wizard-body").textContent, /Ultrafast availability is unknown/);
+    render({ codex_speed: "ultrafast", codex_ultrafast_unavailable_reason: reason });
+    assert.deepEqual(labels(), ["Off", "Fast", "Ultrafast"], "a saved speed stays visible");
+    render({ codex_ultrafast_unavailable_reason: null });
     const group = harness.document.querySelector('[role="radiogroup"][aria-label="Speed"]');
     assert.ok(group, "Codex exposes the shared segmented Speed control");
     const buttons = [...group.querySelectorAll("button")];
@@ -873,7 +885,7 @@ test("Codex speed choices dispatch typed speed and explain Ultrafast availabilit
     assert.equal(buttons[1].getAttribute("aria-checked"), "true");
     buttons[2].dispatchEvent(new harness.document.defaultView.Event("click", { bubbles: true }));
     assert.deepEqual(harness.sent.at(-1), { kind: "set_codex_speed", speed: "ultrafast" });
-    assert.match(harness.document.querySelector("#wizard-body").textContent, /Pro \$500/);
+    assert.doesNotMatch(harness.document.querySelector("#wizard-body").textContent, /Pro \$500|Ultrafast availability/);
     assert.equal(harness.document.querySelector('input[aria-label="Use Claude Code Fast mode"]'), null);
   } finally { harness.restore(); }
 });

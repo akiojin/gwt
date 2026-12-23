@@ -1,4 +1,6 @@
 /** Issue #7030: explicit speed selection with real backend state, without starting paid inference. */
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
   acquireLiveGwtBackendLock, clearLiveLaunchWizard, gotoLiveGwt,
@@ -6,13 +8,43 @@ import {
 } from "./_helpers/live-gwt";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
+const CHECK_HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? "";
+// Issue #4777 AC-045: Codex's catalog decides which models offer Ultrafast.
+const CODEX_CATALOG = JSON.stringify({ models: [
+  { slug: "gpt-6-astra", tiers: ["priority", "ultrafast"] },
+  { slug: "gpt-6-sol", tiers: ["priority"] },
+].map(({ slug, tiers }, priority) => ({ slug, display_name: slug, visibility: "list", priority,
+  default_reasoning_level: "high", supported_reasoning_levels: [{ effort: "high" }],
+  service_tiers: tiers.map(id => ({ id })) })) });
 
 test.describe.serial("Codex and Claude speed settings (live backend)", () => {
-  test.skip(!BASE, "requires an isolated checkout backend");
+  test.skip(!BASE || !CHECK_HOME, "requires browser-check isolated checkout and HOME");
   test.setTimeout(180_000);
   let release: (() => Promise<void>) | undefined;
   let errors: string[];
   let pmEditorRequests: any[] = [];
+  let previousCatalog: string | null = null;
+  const catalogPath = join(CHECK_HOME, ".codex/models_cache.json");
+
+  let ownsCatalog = false;
+
+  test.beforeAll(async () => {
+    await mkdir(join(CHECK_HOME, ".codex"), { recursive: true });
+    // browser-check may link .codex to the user's real one, which must not be written.
+    expect(await realpath(join(CHECK_HOME, ".codex")), "CHECK_HOME needs its own .codex directory")
+      .toBe(join(await realpath(CHECK_HOME), ".codex"));
+    previousCatalog = await readFile(catalogPath, "utf8").catch(error => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    ownsCatalog = true;
+    await writeFile(catalogPath, CODEX_CATALOG);
+  });
+  test.afterAll(async () => {
+    if (!ownsCatalog) return;
+    if (previousCatalog === null) await rm(catalogPath, { force: true });
+    else await writeFile(catalogPath, previousCatalog);
+  });
 
   test.beforeEach(async ({ page }, testInfo) => {
     errors = [];
@@ -61,8 +93,10 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
       await expect.poll(() => latestWizardView(page)).toMatchObject({ codex_speed: value });
       await expect(speed.locator(`[data-value="${value}"]`)).toHaveAttribute("aria-checked", "true");
     }
-    await expect(modal).toContainText("Pro $500");
-    await expect(modal).toContainText("Codex warns and omits unsupported tiers");
+    await speed.locator('[data-value="off"]').click();
+    await modal.getByRole("combobox", { name: "Model", exact: true }).selectOption("gpt-6-sol");
+    await expect(speed.getByRole("radio")).toHaveText(["Off", "Fast"]);
+    await expect(modal).toContainText("Codex does not offer Ultrafast for gpt-6-sol");
     await expect(modal.getByLabel("Use Claude Code Fast mode", { exact: true })).toHaveCount(0);
     await selectWizardAgent(page, "claude");
     await expect(speed).toHaveCount(0);
@@ -145,7 +179,7 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
       if ((before[`configured_${wireField}`] ?? null) === expected) {
         await expect(input).toHaveValue(value);
         await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
-        await expect(detail.locator('[data-member-tuning-revision]')).toHaveText(`Revision: ${profileRevision}`);
+        await expect(detail.locator('[data-member-tuning-revision]')).toHaveAttribute("title", profileRevision);
         expect(pmEditorRequests.slice(start).filter(request => request.kind === "set_pm_launch_profile"), "an unchanged saved field needs no write").toEqual([]);
         return;
       }
@@ -166,7 +200,7 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
           value: status?.[`configured_${wireField}`] ?? null, running: status?.is_running };
       }).toEqual({ project: projectKey, member: memberId, revision: profileRevision, value: expected, running: false });
       await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
-      await expect(detail.locator('[data-member-tuning-revision]')).toHaveText(`Revision: ${profileRevision}`);
+      await expect(detail.locator('[data-member-tuning-revision]')).toHaveAttribute("title", profileRevision);
     };
     for (const [field, value] of [["agent_id", "codex"], ["model", "gpt-6-astra"]]) await saveProfile(field, value);
     const speed = detail.locator('[data-member-tuning-field="speed"]');

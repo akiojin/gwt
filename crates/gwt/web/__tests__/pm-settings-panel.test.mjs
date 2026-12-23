@@ -404,12 +404,25 @@ test("PM status preserves unlisted saved profile facts without mounting another 
 test("Issue #7030: shared PM editor restores Codex speed and keeps Claude speed separate", () => {
   const { document, sent, panel, tuningController, flush } = fixture();
   const host = document.createElement("aside"); document.body.append(host);
+  let reason;
   const render = () => renderMemberTuningControls(host, {
     target: tuningController.model.read().targets["pm:pm-member"],
+    choices: { agents: [{ id: "codex", name: "Codex", default_model: "listed", models: [
+      { value: "listed", label: "Listed", reasoning_options: [], ultrafast_unavailable_reason: reason },
+    ] }] },
     onEdit: patch => tuningController.editTuning("pm", "pm-member", patch),
   });
-  panel.applyStatus({ ...RUNNING_STATUS, configured_agent_id: "codex", configured_codex_speed: "ultrafast" }); render();
+  panel.applyStatus({ ...RUNNING_STATUS, configured_agent_id: "codex", configured_model: null, configured_codex_speed: "ultrafast" }); render();
   const speed = required(host, '[data-member-tuning-field="speed"]');
+  const support = required(host, "[data-ultrafast-support]");
+  const saved = speed.querySelector('option[value="ultrafast"]');
+  assert.equal(speed.value, "ultrafast", "unknown availability keeps the saved speed");
+  assert.equal(saved.textContent, "Ultrafast (unavailable)"); assert.equal(saved.disabled, true);
+  assert.match(support.textContent, /availability is unknown/); assert.equal(sent.length, 0);
+  reason = "Codex does not offer Ultrafast for listed on this account."; render();
+  assert.equal(support.textContent, reason); assert.equal(support.hidden, false);
+  reason = null; render(); assert.equal(support.hidden, true);
+  assert.equal(speed.querySelector('option[value="ultrafast"]').disabled, false);
   assert.equal(speed.value, "ultrafast");
   assert.deepEqual([...speed.querySelectorAll("option")].map(option => option.value), ["", "off", "fast", "ultrafast"]);
   speed.querySelector('option[value="fast"]').selected = true; speed.dispatchEvent(changeEvent(document));

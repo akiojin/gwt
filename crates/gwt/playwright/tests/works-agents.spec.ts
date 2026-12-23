@@ -1913,6 +1913,32 @@ test.describe("Works and Agents approved baseline", () => {
     await page.screenshot({ path: info.outputPath("agents-shared-pm-tuning-400.png") });
   });
 
+  test("Issue #4777 the PM editor offers Ultrafast only when Codex reports it", async ({ page }, info) => {
+    await page.setViewportSize({ width: 400, height: 1000 });
+    await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-idle"));
+    await openRail(page, "agents");
+    await page.locator(".app-head [data-destination=agents]").click();
+    await roster(page).locator('.roster-row[data-member-id="m-idle"]').click();
+    const detail = roster(page).locator('.roster-detail');
+    const speed = detail.locator('[data-member-tuning-field="speed"]');
+    const support = detail.locator("[data-ultrafast-support]");
+    const reason = "Codex does not offer Ultrafast for tiered on this account.";
+    await page.evaluate(reason => (window as any).__worksAgentsFixture.setCodexPm(reason), reason);
+    await expect(speed.locator("option")).toHaveText(["Agent Settings default", "Off", "Fast"]);
+    await expect(support).toHaveText(reason);
+    await support.scrollIntoViewIfNeeded();
+    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
+    await page.screenshot({ path: info.outputPath("agents-ultrafast-unavailable-400.png") });
+    await page.evaluate(() => (window as any).__worksAgentsFixture.setCodexPm(null));
+    await expect(support).toBeHidden();
+    await speed.selectOption("ultrafast");
+    await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
+    expect((await sent(page)).filter(message => message.kind === "set_pm_launch_profile").at(-1)).toMatchObject({ agent_id: "codex", codex_speed: "ultrafast" });
+    await page.evaluate(reason => (window as any).__worksAgentsFixture.setCodexTiers(reason), reason);
+    await expect(speed).toHaveValue("ultrafast");
+    await expect(speed.locator('option[value="ultrafast"]')).toHaveText("Ultrafast (unavailable)");
+  });
+
 });
 
 async function installWorksAgentsBackend(page: Page) {
@@ -1950,11 +1976,12 @@ async function installWorksAgentsBackend(page: Page) {
     const agentPriorities: Record<string, { environment_ids: string[]; downgrade_environment_ids?: string[]; reverted_to_project: boolean }> = {};
     const executionEnvironments = () => ({ kind: "execution_environments", view: { environments, agent_priorities: agentPriorities } });
     let pmMemberId: string | null = null, pmProfileRevision = 1;
-    let pmProfile = { agent_id: "claude", model: null as string | null, reasoning: null as string | null };
+    let pmProfile = { agent_id: "claude", model: null as string | null, reasoning: null as string | null, codex_speed: undefined as string | undefined };
+    let tuningChoices: any[] | undefined;
     const pmStatus = () => ({ kind: "pm_status", project_key: projectKey, configured_member_id: pmMemberId,
       configured_member_name: members.find(member => member.agent_member_id === pmMemberId)?.name,
       profile_revision: `pm-${pmProfileRevision}`, configured_agent_id: pmProfile.agent_id, configured_model: pmProfile.model,
-      configured_reasoning: pmProfile.reasoning, running_agent_id: "claude", running_model: "running-model", running_reasoning: "high", is_running: true, available: true, paused: false, auto_start: true, loop_interval_secs: 60,
+      configured_reasoning: pmProfile.reasoning, configured_codex_speed: pmProfile.codex_speed, running_agent_id: "claude", running_model: "running-model", running_reasoning: "high", is_running: true, available: true, paused: false, auto_start: true, loop_interval_secs: 60,
       agent_options: [{ id: "claude", name: "Claude Code" }, { id: "codex", name: "Codex" }] });
     // Fixture-only backing storage models backend persistence across page reload.
     let worksPreviewLines = Number(sessionStorage.getItem("fixture:works-preview-lines") || 3);
@@ -1977,7 +2004,7 @@ async function installWorksAgentsBackend(page: Page) {
     let socket: FixtureWebSocket, online = true, echoInput = false, resyncText: string | null = null;
     const sockets: FixtureWebSocket[] = [];
     const workspace = () => ({ kind: "workspace_state", workspace: { app_version: "playwright", active_tab_id: "tab-works", recent_projects: [], tabs: [{ id: "tab-works", title: "Works Agents Fixture", project_root: "/fixture", project_key: projectKey, kind: "git", workspace: { windows, viewport: { x: 0, y: 0, zoom: 1 } } }] } });
-    const rosterSnapshot = () => ({ kind: "agent_roster", roster: { project_key: projectKey, revision, revision_decimal: String(revision), members, capacity: members.length, recommended_capacity: 6, past_complete: true, past_contributors: [{ session_id: "s-earlier", name: "Earlier author", kind: "implementation", issue_numbers: [4000], first_posted_at: "2026-10-20T00:00:00Z", last_posted_at: "2026-10-20T02:00:00Z", post_count: 4 }], by_session: Object.fromEntries(agents.map(agent => [agent.session_id, { branch: `work/${agent.window_id}`, ahead_of_develop: 0, model: "Fixture model", provider: agent.is_pm || agent.session_id === "s-two" ? "Claude" : "Codex", last_action: "Fixture observation", elapsed_seconds: 120, warning_count: 0 }])), error: null } });
+    const rosterSnapshot = () => ({ kind: "agent_roster", roster: { project_key: projectKey, tuning_choices: tuningChoices, revision, revision_decimal: String(revision), members, capacity: members.length, recommended_capacity: 6, past_complete: true, past_contributors: [{ session_id: "s-earlier", name: "Earlier author", kind: "implementation", issue_numbers: [4000], first_posted_at: "2026-10-20T00:00:00Z", last_posted_at: "2026-10-20T02:00:00Z", post_count: 4 }], by_session: Object.fromEntries(agents.map(agent => [agent.session_id, { branch: `work/${agent.window_id}`, ahead_of_develop: 0, model: "Fixture model", provider: agent.is_pm || agent.session_id === "s-two" ? "Claude" : "Codex", last_action: "Fixture observation", elapsed_seconds: 120, warning_count: 0 }])), error: null } });
     const applyRename = (message: any) => {
       const member = members.find(member => member.agent_member_id === message.action.member_id);
       const name = message.action.name.trim();
@@ -2077,7 +2104,7 @@ async function installWorksAgentsBackend(page: Page) {
         if (message.kind === "repair_pm_registration") this.emit({ kind: "pm_repair", project_key: projectKey, saved: true });
         if (message.kind === "set_pm_launch_profile") {
           const success = message.project_key === projectKey && message.member_id === pmMemberId && message.expected_profile_revision === `pm-${pmProfileRevision}`;
-          if (success) { pmProfile = { agent_id: message.agent_id, model: message.model, reasoning: message.reasoning }; pmProfileRevision++; }
+          if (success) { pmProfile = { agent_id: message.agent_id, model: message.model, reasoning: message.reasoning, codex_speed: message.codex_speed }; pmProfileRevision++; }
           this.emit({ kind: "pm_launch_profile_result", project_key: projectKey, member_id: message.member_id, request_id: message.request_id, success, retryable: true,
             profile_revision: `pm-${pmProfileRevision}`, profile: pmProfile, message: success ? null : "Profile changed" }); this.emit(pmStatus());
         }
@@ -2161,6 +2188,15 @@ async function installWorksAgentsBackend(page: Page) {
           if (!connecting.length) throw new Error("transport has not created its reconnect socket");
           connecting.forEach(item => item.open());
         } else socket.emit(phase === "catalog" ? workspace() : activity());
+      },
+      setCodexTiers(reason: string | null) {
+        tuningChoices = [{ id: "claude", name: "Claude Code", models: [] }, { id: "codex", name: "Codex", default_model: "tiered",
+          models: [{ value: "tiered", label: "Tiered", reasoning_options: [], ultrafast_unavailable_reason: reason }] }];
+        socket.emit(rosterSnapshot());
+      },
+      setCodexPm(reason: string | null) {
+        pmProfile = { agent_id: "codex", model: null, reasoning: null, codex_speed: undefined }; pmProfileRevision++;
+        this.setCodexTiers(reason); socket.emit(pmStatus());
       },
       setDedicatedPm(id: string) {
         pmMemberId = id;

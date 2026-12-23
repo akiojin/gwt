@@ -150,8 +150,9 @@ Stop 契約が利用するため保持します。旧 agent identity reset は�
 Agent Settings でモデル・推論レベル・速度の既定値を保存できます。Codex は Off / Fast / Ultrafast、
 Claude Code は専用の Fast トグルを使い、Monitor と PM の起動プロファイルでも指定できます。
 Codex の旧 Fast bool 設定は実効 Off を維持し、明示的な速度選択でのみ Fast / Ultrafast が有効になります。
-Ultrafast には対応モデルと対象契約・workspace 権限が必要です。非対応の tier が省略される場合は
-Codex の警告が端末に表示されます。[Codex の速度要件](https://learn.chatgpt.com/docs/agent-configuration/speed)も参照してください。
+Ultrafast は、Codex のモデル一覧がお使いのアカウントと選択中のモデルで利用可能と示す場合だけ選択肢に出ます。
+利用できない場合や判定できない場合は理由を表示し、保存済みの Ultrafast 設定は変更しません。
+非対応の tier が省略される場合は Codex の警告が端末に表示されます。[Codex の速度要件](https://learn.chatgpt.com/docs/agent-configuration/speed)も参照してください。
 
 ## 前提
 
