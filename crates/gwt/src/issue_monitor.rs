@@ -15798,6 +15798,9 @@ impl IssueMonitorState {
         let launches = self.active_launches.clone();
         let mut expired = Vec::new();
         for issue_number in launches {
+            // The restored process holds its own seat, so record the restore
+            // before any hold skips the rest of this judgement.
+            self.release_restored_wait(issue_number, now);
             if self
                 .saved_switch_resume(issue_number)
                 .is_some_and(|intent| intent.stage == AgentSwitchStage::Resuming)
@@ -15822,8 +15825,6 @@ impl IssueMonitorState {
                     self.release_confirmed_claim_for_issue(issue_number);
                     self.requeue_released_launch(issue_number, &reason, now);
                     expired.push(issue_number);
-                } else {
-                    self.release_restored_wait(issue_number, now);
                 }
                 continue;
             }

@@ -1113,6 +1113,41 @@ mod tests {
         assert_eq!(fixture.tick(1300), vec![ISSUE]);
     }
 
+    /// The restored process holds its seat, which skips every deadline. The
+    /// restore still has to be recorded for the next restart to wait again.
+    #[test]
+    fn issue_8938_a_live_restored_process_records_its_restore() {
+        let mut fixture = Fixture::new();
+        assert!(fixture.tick(80).is_empty());
+        let starting = fixture.pane(WindowState::Starting);
+        let running = fixture.pane(WindowState::Running);
+        let mut held_tick = |offset_secs, windows| {
+            let now = fixture.at(offset_secs);
+            fixture.show_canvas(&now, windows);
+            fixture
+                .monitor
+                .set_process_holds(BTreeSet::from([ISSUE]), BTreeSet::new());
+            assert!(fixture
+                .monitor
+                .expire_stale_unbound_launches(&now)
+                .is_empty());
+            fixture.monitor.restore_waits[&ISSUE].released.clone()
+        };
+        // Neither a process nor a starting window alone is a restore.
+        assert_eq!(held_tick(90, Vec::new()), None);
+        assert_eq!(held_tick(100, vec![starting]), None);
+        assert!(held_tick(200, vec![running]).is_some());
+        fixture.save_monitor();
+
+        let prefs =
+            load_issue_monitor_prefs(&issue_monitor_prefs_path_for_repo_path(&fixture.root))
+                .unwrap();
+        fixture.monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs);
+        fixture.restart_host(1000);
+        assert!(fixture.tick(1080).is_empty(), "the second restart waits");
+        assert_eq!(fixture.tick(1300), vec![ISSUE]);
+    }
+
     /// The window shows as starting before the restore is matched again.
     #[test]
     fn issue_8938_a_starting_window_does_not_skip_the_second_match() {
