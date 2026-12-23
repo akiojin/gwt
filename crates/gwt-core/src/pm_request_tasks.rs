@@ -838,7 +838,9 @@ impl Snapshot {
                     let Some(id) = &receipt.source_id else {
                         return false;
                     };
+                    // A skipped import leaves the ID free for a later capture, not vice versa.
                     if id.trim().is_empty()
+                        || pending_by_source.contains_key(id)
                         || !receipt.tasks.is_empty()
                         || (kind == HistoryAlreadyImported) != imports.contains(id)
                     {
@@ -1383,6 +1385,41 @@ mod tests {
             "id":"past","project_key":"project-a","original":"prior request",
             "status":"unknown","completion_evidence":[]},"root":draft("root")});
         assert_initial_completion_rejected(&store(&dir), 0, action, "root");
+    }
+
+    #[test]
+    fn completed_history_skip_must_precede_capture_of_the_same_source() {
+        let history = json!({"kind":"import_history","source":{
+            "id":"turn-1","project_key":"project-a","original":null,
+            "status":"completed","completion_evidence":["PR 42 merged"]},"root":draft("old")});
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        apply(&db, "skip", 0, history.clone()).unwrap();
+        apply(&db, "capture", 1, source()).unwrap();
+        let mut saved = db.read().unwrap().unwrap();
+        assert!(saved.pending.contains("turn-1"));
+        assert!(matches!(
+            apply(&db, "retry", 2, history.clone()),
+            Err(TaskError::Invalid(_))
+        ));
+
+        // A real revision-3 skip is valid only while the ID is still free.
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = store(&other_dir);
+        apply(&other, "skip", 0, history.clone()).unwrap();
+        apply(&other, "again", 1, history.clone()).unwrap();
+        let receipt = apply(&other, "retry", 2, history.clone()).unwrap();
+        saved.revision = receipt.revision;
+        saved.receipts.push(receipt);
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        assert!(matches!(db.read(), Err(TaskError::Unreadable(_))));
+        assert!(matches!(
+            apply(&db, "retry", 2, history),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
     }
 
     #[test]
