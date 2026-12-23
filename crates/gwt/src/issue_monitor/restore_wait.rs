@@ -454,7 +454,7 @@ mod tests {
             let start = gwt_core::timestamp::UtcTimestamp::now().timestamp();
             let at = |offset_secs| plus(start, offset_secs);
             let temp = tempfile::tempdir().unwrap();
-            let home = gwt_core::test_support::ScopedGwtHome::set(&temp.path().join("home"));
+            let home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
             let root = temp.path().join("repo");
             std::fs::create_dir_all(&root).unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(&root);
