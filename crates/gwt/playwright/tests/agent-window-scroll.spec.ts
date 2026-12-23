@@ -292,9 +292,12 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
       expect(await page.locator(".workspace-tools").evaluate(element => element.scrollWidth - element.clientWidth),
         "the rail must not hide entries behind a sideways scroll").toBeLessThanOrEqual(0);
       const items = page.locator(".op-rail__item:visible");
-      // The notification bell moved to the shared header (Issue #7740);
-      // the palette (Issue #7879) and Works (Issue #7880) left the rail.
-      expect(await items.count()).toBeGreaterThanOrEqual(9);
+      // #8519 removed the PM entry. Check each remaining action, not just the count.
+      const actions = await items.evaluateAll(nodes => nodes.map(node =>
+        node.getAttribute("data-surface") ?? node.getAttribute("data-cmd")));
+      expect(actions.sort()).toEqual([
+        "agents", "board", "issues", "open-index", "open-logs", "open-profile", "settings", "themes",
+      ]);
       for (const item of await items.all()) {
         await expect(item).toBeInViewport({ ratio: 1 });
         const box = (await item.boundingBox())!;
