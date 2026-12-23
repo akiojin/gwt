@@ -135,16 +135,20 @@ impl LaunchReservationFacts {
             let Some(session_id) = &reservation.session_id else {
                 continue;
             };
-            let running = prefs
+            let assignment = prefs
                 .assignments()
-                .find(|(_, assignment)| assignment.session_id.as_ref() == Some(session_id))
-                .is_some_and(|(_, assignment)| {
-                    crate::agent_names::assignment_is_busy(root, assignment, sessions_dir)
-                });
-            let status = if running {
+                .map(|(_, assignment)| assignment)
+                .find(|assignment| assignment.session_id.as_ref() == Some(session_id));
+            let status = if assignment.is_some_and(|assignment| {
+                crate::agent_names::assignment_is_busy(root, assignment, sessions_dir)
+            }) {
                 LaunchReservationStatus::Running
-            } else if gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml")))
-                .is_ok_and(|session| session.restore_window_on_startup)
+            } else if assignment.is_some_and(|assignment| {
+                crate::agent_names::assignment_awaits_restore(assignment, sessions_dir)
+            }) || gwt_agent::Session::load(
+                &sessions_dir.join(format!("{session_id}.toml")),
+            )
+            .is_ok_and(|session| session.restore_window_on_startup)
             {
                 LaunchReservationStatus::Restorable
             } else {
@@ -156,6 +160,9 @@ impl LaunchReservationFacts {
             if (Some(member) == instruction.agent_member_id
                 || assignment.issue_number == Some(instruction.issue_number))
                 && !crate::agent_names::assignment_is_busy(root, assignment, sessions_dir)
+                // A seat that waits for its restore takes no other Issue.
+                && (assignment.issue_number == Some(instruction.issue_number)
+                    || !crate::agent_names::assignment_awaits_restore(assignment, sessions_dir))
             {
                 facts.idle_assignments.push(assignment.clone());
             }

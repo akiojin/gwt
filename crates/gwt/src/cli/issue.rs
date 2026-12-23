@@ -1861,7 +1861,7 @@ fn run_monitor_assignment<E: CliEnv>(
         && !super::pm::caller_is_registered_pm(&root)
     {
         return Err(SpecOpsError::Validation(
-            "Assignment scopes are written by the registered project PM".into(),
+            "Assignments are changed by the registered project PM".into(),
         ));
     }
     let snapshot = crate::assignment_scope::mutate_assignment_scope(
@@ -8997,6 +8997,8 @@ pub(crate) fn body_closes_issue(body: &str, issue_number: u64) -> bool {
 mod assignment_scope_tests;
 #[cfg(test)]
 mod launch_reservation_tests;
+#[cfg(test)]
+mod restored_assignment_tests;
 
 #[cfg(test)]
 mod tests {

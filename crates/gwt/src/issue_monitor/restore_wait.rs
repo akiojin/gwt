@@ -81,6 +81,26 @@ pub struct IssueMonitorRestoreWait {
     /// restore of that host changes the evidence itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admitted_at: Option<String>,
+    /// The exact process that passed it. No other host continues that restore.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admitted_by: Option<RestoreHost>,
+}
+
+/// One incarnation of a gwt host process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreHost {
+    pub pid: u32,
+    pub started_at: u64,
+}
+
+impl RestoreHost {
+    fn current() -> Option<Self> {
+        let pid = std::process::id();
+        Some(Self {
+            pid,
+            started_at: crate::process::host_process_start_time(pid)?,
+        })
+    }
 }
 
 impl IssueMonitorRestoreWait {
@@ -89,6 +109,17 @@ impl IssueMonitorRestoreWait {
             && parse_rfc3339_utc(now)
                 .zip(parse_rfc3339_utc(&self.expires_at))
                 .is_some_and(|(now, expires)| now < expires)
+    }
+
+    /// Whether this process, started at `started`, restored the seat. Start
+    /// times only have a resolution of seconds, so an admission by another
+    /// host rules it out; a restore by hand records no admission.
+    fn restored_by_this_host(&self, started: gwt_core::timestamp::UtcTimestamp) -> bool {
+        self.restored_at
+            .as_deref()
+            .and_then(parse_rfc3339_utc)
+            .is_some_and(|restored| restored >= started)
+            && (self.admitted_by.is_none() || self.admitted_by == RestoreHost::current())
     }
 
     /// Whether this wait ended in a restore before the host whose own waits
@@ -104,6 +135,12 @@ impl IssueMonitorRestoreWait {
                     .is_some_and(|earliest| earliest < expires)
             })
     }
+}
+
+/// Wall-clock start of this process.
+fn this_host_started_at() -> Option<gwt_core::timestamp::UtcTimestamp> {
+    let started = crate::process::host_process_start_epoch_secs(std::process::id())?;
+    gwt_core::timestamp::UtcTimestamp::from_unix_seconds(i64::try_from(started).ok()?)
 }
 
 /// Read the saved evidence of one acknowledged launch. Every fact is required:
@@ -326,6 +363,7 @@ pub fn refuse_issue_restores(root: &Path, refused: &[(String, String)]) -> io::R
                     released,
                     restored_at: None,
                     admitted_at: None,
+                    admitted_by: None,
                 },
             ))
         })
@@ -371,6 +409,15 @@ pub(crate) fn admit_issue_restore(
     let Some(ack) = monitor.acknowledged_launch(issue_number) else {
         return Ok(true);
     };
+    // Issue #8949: this host already restored the seat, so there is nothing to
+    // wait for. The reservation check decides about the request.
+    if monitor
+        .recorded_restore_wait(issue_number)
+        .zip(this_host_started_at())
+        .is_some_and(|(wait, started)| wait.restored_by_this_host(started))
+    {
+        return Ok(true);
+    }
     let open = monitor
         .restore_wait(issue_number)
         .filter(|wait| wait.released.is_none())
@@ -384,11 +431,7 @@ pub(crate) fn admit_issue_restore(
         {
             return None;
         }
-        let started = i64::try_from(crate::process::host_process_start_epoch_secs(
-            std::process::id(),
-        )?)
-        .ok()
-        .and_then(gwt_core::timestamp::UtcTimestamp::from_unix_seconds)?;
+        let started = this_host_started_at()?;
         let expires = started.checked_add(time::Duration::seconds(RESTORE_WAIT_SECS))?;
         if parse_rfc3339_utc(&ack.confirmed_at)? >= started || now >= expires {
             return None;
@@ -405,12 +448,14 @@ pub(crate) fn admit_issue_restore(
             released: None,
             restored_at: None,
             admitted_at: None,
+            admitted_by: None,
         })
     });
     let Some(mut admitted) = admitted else {
         return Ok(true);
     };
     admitted.admitted_at = Some(now_text.clone());
+    admitted.admitted_by = RestoreHost::current();
     try_mutate_issue_monitor_prefs(&issue_monitor_prefs_path_for_repo_path(root), |prefs| {
         match prefs.restore_waits.get_mut(&issue_number) {
             Some(wait)
@@ -422,6 +467,7 @@ pub(crate) fn admit_issue_restore(
                     return Ok(false);
                 }
                 wait.admitted_at = admitted.admitted_at;
+                wait.admitted_by = admitted.admitted_by;
             }
             _ => {
                 prefs.restore_waits.insert(issue_number, admitted);
@@ -584,6 +630,7 @@ impl IssueMonitorState {
                         released: None,
                         restored_at: None,
                         admitted_at: None,
+                        admitted_by: None,
                     },
                 );
                 true
@@ -592,8 +639,15 @@ impl IssueMonitorState {
     }
 
     /// Whether the current host's own restore of this seat passed its second
-    /// match. One an earlier host left unfinished has to match again.
+    /// match. One an earlier host left unfinished has to match again. Start
+    /// times only have a resolution of seconds, so the host itself must match.
     fn restore_is_under_way(&self, wait: &IssueMonitorRestoreWait) -> bool {
+        let host = self
+            .window_snapshot_host
+            .map(|(pid, started_at)| RestoreHost { pid, started_at });
+        if host.is_none() || wait.admitted_by != host {
+            return false;
+        }
         wait.admitted_at
             .as_deref()
             .and_then(parse_rfc3339_utc)
@@ -695,6 +749,7 @@ impl IssueMonitorState {
                     };
                     if admitted(incoming) > admitted(&local) {
                         wait.admitted_at.clone_from(&incoming.admitted_at);
+                        wait.admitted_by = incoming.admitted_by;
                     }
                     if wait.released.is_none() {
                         wait.released.clone_from(&incoming.released);
@@ -731,7 +786,8 @@ mod tests {
     /// The new host is this process: the project owner publishes the canvas
     /// and prepares the restores.
     struct Fixture {
-        host: crate::process::test_clock::ProcessClock,
+        host: Option<crate::process::test_clock::ProcessClock>,
+        host_pid: u32,
         _home: gwt_core::test_support::ScopedGwtHome,
         _temp: tempfile::TempDir,
         root: std::path::PathBuf,
@@ -891,7 +947,8 @@ mod tests {
                 Some(&at(-1567)),
             ));
             let fixture = Self {
-                host: Self::host_started_at(start),
+                host: Some(Self::host_started_at(std::process::id(), start)),
+                host_pid: std::process::id(),
                 _home: home,
                 _temp: temp,
                 root,
@@ -912,12 +969,25 @@ mod tests {
 
         fn restart_host(&self, offset_secs: i64) {
             self.host
+                .as_ref()
+                .unwrap()
                 .set_btime((self.start + offset_secs) as u64 - HOST_TICKS / 100);
         }
 
-        fn host_started_at(start: i64) -> crate::process::test_clock::ProcessClock {
+        /// Another process publishes the canvas from now on.
+        fn replace_host(&mut self, offset_secs: i64) {
+            self.host_pid = std::process::id() + 1;
+            // Dropping a clock restores the one before it, so drop it first.
+            self.host = None;
+            self.host = Some(Self::host_started_at(
+                self.host_pid,
+                self.start + offset_secs,
+            ));
+        }
+
+        fn host_started_at(pid: u32, start: i64) -> crate::process::test_clock::ProcessClock {
             crate::process::test_clock::ProcessClock::new(
-                std::process::id(),
+                pid,
                 HOST_TICKS,
                 start as u64 - HOST_TICKS / 100,
             )
@@ -975,7 +1045,7 @@ mod tests {
                     observed_at: now.into(),
                     windows,
                 },
-                std::process::id(),
+                self.host_pid,
                 HOST_TICKS,
                 BTreeSet::new(),
             );
@@ -1301,7 +1371,19 @@ mod tests {
     fn issue_8938_a_refused_restore_ends_the_wait() {
         let mut fixture = Fixture::new();
         assert!(fixture.tick(80).is_empty());
+        // Only a seat with an assignment shares its worktree (Issue #8949).
         fixture.save_monitor();
+        try_mutate_issue_monitor_prefs(
+            &issue_monitor_prefs_path_for_repo_path(&fixture.root),
+            |prefs| {
+                for member in &mut prefs.agent_roster.as_mut().unwrap().members {
+                    member.assignment = None;
+                    member.last_issue_number = Some(ISSUE);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
         assert_eq!(
             fixture.restore_into(true).as_deref(),
             Some("worktree_already_restoring")
@@ -1474,16 +1556,35 @@ mod tests {
         assert_eq!(fixture.tick(300), vec![ISSUE]);
     }
 
-    /// A preparation the previous host left behind proves nothing any more.
+    /// A preparation the previous host left behind proves nothing any more,
+    /// even when the next host started within the same second (Issue #8949).
     #[test]
     fn issue_8938_a_preparation_of_an_earlier_host_is_matched_again() {
-        let mut fixture = Fixture::new();
-        assert!(fixture.tick(80).is_empty());
-        fixture.save_monitor();
-        assert_eq!(fixture.restore(), None);
-        fixture.adopt_disk();
-        fixture.restart_host(100);
-        assert_eq!(fixture.tick(110), vec![ISSUE]);
+        for same_second in [false, true] {
+            let mut fixture = Fixture::new();
+            assert!(fixture.tick(80).is_empty());
+            fixture.save_monitor();
+            assert_eq!(fixture.restore(), None);
+            fixture.adopt_disk();
+            let wait = fixture.monitor.restore_waits[&ISSUE].clone();
+            assert_eq!(wait.expires_at, fixture.at(300));
+            let admitted = parse_rfc3339_utc(wait.admitted_at.as_deref().unwrap()).unwrap();
+            let started = if same_second {
+                admitted.timestamp() - fixture.start
+            } else {
+                100
+            };
+            fixture.replace_host(started);
+            assert_eq!(fixture.tick(110), vec![ISSUE], "same second: {same_second}");
+            assert_eq!(
+                fixture
+                    .monitor
+                    .canvas_host_started_at()
+                    .unwrap()
+                    .timestamp(),
+                fixture.start + started
+            );
+        }
     }
 
     /// A seat this host will not restore is not held, whether the refusal comes
@@ -1507,6 +1608,68 @@ mod tests {
         refuse_issue_restores(&late.root, &refused).unwrap();
         late.adopt_disk();
         assert_eq!(late.tick(100), vec![ISSUE]);
+    }
+
+    /// Issue #8949 AC-6: asking again for a seat this host already restored
+    /// reaches the reservation check and leaves the running Session alone.
+    #[test]
+    fn issue_8949_a_restored_seat_survives_another_restore_request() {
+        let mut fixture = Fixture::new();
+        assert!(fixture.tick(80).is_empty());
+        fixture.save_monitor();
+        assert_eq!(fixture.restore(), None);
+        fixture.adopt_disk();
+        let path = issue_monitor_prefs_path_for_repo_path(&fixture.root);
+        let member = fixture.session.agent_member_id.clone().unwrap();
+        let reservation = |fixture: &Fixture| {
+            let roster = fixture.monitor.agent_roster.as_ref().unwrap();
+            roster
+                .members
+                .iter()
+                .find(|candidate| candidate.agent_member_id == member)
+                .and_then(|member| member.assignment.clone())
+                .unwrap()
+        };
+        let opening = reservation(&fixture).reservation_id;
+        crate::agent_names::bind_project_member_session(&fixture.root, &member, &opening, SESSION)
+            .unwrap();
+        fixture.adopt_disk();
+        gwt_agent::update_session(&fixture.sessions, SESSION, |session| {
+            session.update_status(gwt_agent::AgentStatus::Running);
+            Ok(())
+        })
+        .unwrap();
+        let load = |fixture: &Fixture| {
+            gwt_agent::Session::load(&fixture.sessions.join(format!("{SESSION}.toml"))).unwrap()
+        };
+        let running = load(&fixture);
+        let bound = reservation(&fixture);
+
+        // The canvas may or may not have shown the restored window already.
+        for shown in [false, true] {
+            if shown {
+                let pane = fixture.pane(WindowState::Running);
+                assert!(fixture.tick_with(100, vec![pane]).is_empty());
+                assert!(fixture.monitor.restore_waits[&ISSUE].restored_at.is_some());
+                fixture.save_monitor();
+            }
+            let released = fixture.monitor.restore_waits[&ISSUE].released.clone();
+            assert_eq!(
+                fixture.restore_into(true).as_deref(),
+                Some("worktree_already_restoring"),
+                "shown: {shown}"
+            );
+            let after = load(&fixture);
+            assert_eq!(after.status, running.status, "shown: {shown}");
+            assert!(after.restore_window_on_startup, "shown: {shown}");
+            let disk = load_issue_monitor_prefs(&path).unwrap();
+            assert_eq!(disk.restore_waits.len(), 1);
+            let wait = &disk.restore_waits[&ISSUE];
+            assert_eq!(wait.released, released, "shown: {shown}");
+            assert_eq!(wait.restored_at.is_some(), shown);
+            fixture.adopt_disk();
+            assert_eq!(reservation(&fixture), bound);
+        }
     }
 
     /// The restored process holds its seat, which skips every deadline. The

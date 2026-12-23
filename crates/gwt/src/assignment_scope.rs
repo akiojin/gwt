@@ -48,6 +48,10 @@ pub enum AssignmentScopeAction {
         reservation_id: String,
         scope: AssignmentScope,
     },
+    /// Give up an assignment that waits for its restore (Issue #8949).
+    Release {
+        reservation_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -65,6 +69,9 @@ pub struct AssignmentScopeView {
     pub reservation_id: String,
     pub areas: Vec<String>,
     pub shared: Vec<SharedItem>,
+    /// Nothing runs: the member is kept until its conversation is restored or
+    /// the PM releases it.
+    pub waiting_for_restore: bool,
 }
 
 pub fn mutate_assignment_scope(
@@ -72,6 +79,9 @@ pub fn mutate_assignment_scope(
     sessions_dir: &Path,
     action: AssignmentScopeAction,
 ) -> Result<AssignmentScopeSnapshot, String> {
+    if let AssignmentScopeAction::Release { reservation_id } = &action {
+        crate::agent_names::release_waiting_seat(root, sessions_dir, reservation_id)?;
+    }
     // Reading reaps assignments whose Session ended, so a member who left
     // never keeps an area or a shared item from its successor.
     let roster = crate::agent_names::read_project_roster(root, sessions_dir)?;
@@ -265,6 +275,7 @@ fn snapshot(root: &Path, roster: &AgentRoster) -> AssignmentScopeSnapshot {
                 reservation_id: assignment.reservation_id.clone(),
                 areas: scope.areas,
                 shared: scope.shared,
+                waiting_for_restore: assignment.is_waiting_seat(),
             })
         })
         .collect();

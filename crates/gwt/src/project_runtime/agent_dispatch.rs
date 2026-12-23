@@ -3776,6 +3776,13 @@ impl StoppedWindowRetirement {
             // A later registry fsync retry must use the already-committed exact
             // stopped snapshot rather than replaying an obsolete pre-write CAS.
             expected.restore_window_on_startup = false;
+            // Closing the window gives up the conversation its member waited for.
+            crate::agent_names::settle_refused_seat(
+                &self.cleanup.root,
+                &self.sessions_dir,
+                &expected.id,
+                true,
+            )?;
         }
         self.cleanup.finish()
     }

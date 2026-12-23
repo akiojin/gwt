@@ -144,6 +144,8 @@ impl IssueMonitorPrefs {
                 .any(|member| {
                     member.assignment.as_ref().is_some_and(|assignment| {
                         assignment.issue_number == Some(number)
+                            // Nothing runs for a seat that waits for its restore.
+                            && !assignment.is_waiting_seat()
                             && assignment.project_key.as_deref().is_none_or(|key| {
                                 self.agent_registry_project_key.as_deref() == Some(key)
                             })

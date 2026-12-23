@@ -516,7 +516,7 @@ pub(super) struct StartupRestoreFacts {
     /// Another Session already claimed the same conversation handle.
     pub duplicate_resume_session: bool,
     /// Issue #4441 (AC-2): a newer window for the same owner Issue is already
-    /// admitted.
+    /// admitted, and this one holds no assignment of its own (Issue #8949).
     pub duplicate_owner_issue: bool,
     pub already_running: bool,
 }
@@ -965,10 +965,20 @@ impl AppRuntime {
     ) {
         self.pending_startup_auto_resume_sessions.clear();
         let mut sessions = self.load_recovery_sessions();
+        // Issue #8949: seats with an assignment share their Issue. They come
+        // first, so a window left over from an earlier launch, however recent,
+        // is collapsed into them and never restored because of them.
+        let assigned: HashSet<String> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.kind == gwt::ProjectKind::Git && !tab.migration_pending)
+            .flat_map(|tab| gwt::agent_names::assigned_restore_sessions(&tab.project_root))
+            .collect();
         sessions.sort_by(|left, right| {
-            right
-                .last_activity_at
-                .cmp(&left.last_activity_at)
+            assigned
+                .contains(&right.id)
+                .cmp(&assigned.contains(&left.id))
+                .then_with(|| right.last_activity_at.cmp(&left.last_activity_at))
                 .then_with(|| left.id.cmp(&right.id))
         });
 
@@ -1020,9 +1030,10 @@ impl AppRuntime {
                 duplicate_resume_session: native_session_id
                     .as_deref()
                     .is_some_and(|native| resumed_native_sessions.contains(native)),
-                duplicate_owner_issue: session
-                    .linked_issue_number
-                    .is_some_and(|issue| restored_owner_issues.contains(&issue)),
+                duplicate_owner_issue: !assigned.contains(&session.id)
+                    && session
+                        .linked_issue_number
+                        .is_some_and(|issue| restored_owner_issues.contains(&issue)),
                 already_running,
             });
             // A live pane already owns its conversation, so it claims the

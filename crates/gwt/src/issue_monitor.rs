@@ -76,7 +76,7 @@ pub use urgent::{
 mod restore_wait;
 pub(crate) use restore_wait::admit_issue_restore;
 pub use restore_wait::{
-    refuse_issue_restores, IssueMonitorRestoreCandidate, IssueMonitorRestoreWait,
+    refuse_issue_restores, IssueMonitorRestoreCandidate, IssueMonitorRestoreWait, RestoreHost,
 };
 mod retention;
 mod tiers;

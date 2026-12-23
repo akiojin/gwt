@@ -13126,6 +13126,9 @@ fn abandon_agent_launch(
             .or(success.cached_session.as_ref()),
         success.member_reservation.as_deref(),
     ) {
+        if crate::agent_names::return_unopened_seat(&success.project_root, reservation)? {
+            return Ok(());
+        }
         crate::agent_names::release_reaped_project_member(
             &success.project_root,
             sessions_dir,
@@ -13991,13 +13994,25 @@ fn close_runtime_inner(
         runtime.close_handoff = None;
     }
     if let Some((snapshot, reservation)) = runtime.member_cleanup.as_ref() {
-        crate::agent_names::release_reaped_project_member(
-            &runtime.project_root,
-            &gwt_core::paths::gwt_sessions_dir(),
-            snapshot,
-            reservation,
-            &runtime.pty,
-        )?;
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        // Only the host ends here; the conversation continues at the next start.
+        let kept = matches!(cause, CloseCause::GuiLifetime)
+            && runtime.project_root.exists()
+            && crate::agent_names::keep_seat_for_restore(
+                &runtime.project_root,
+                &sessions_dir,
+                &snapshot.id,
+                reservation,
+            )?;
+        if !kept {
+            crate::agent_names::release_reaped_project_member(
+                &runtime.project_root,
+                &sessions_dir,
+                snapshot,
+                reservation,
+                &runtime.pty,
+            )?;
+        }
         runtime.member_cleanup = None;
     } else if let Some(agent) = runtime
         .agent

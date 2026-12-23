@@ -405,7 +405,11 @@ pub const OPERATIONS: &[Operation] = &[
         name: "issue.monitor.assignment.read",
         aliases: &[],
     },
-    // Only the registered PM writes areas and shared items.
+    // Only the registered PM releases a member or writes areas.
+    Operation {
+        name: "issue.monitor.assignment.release",
+        aliases: &[],
+    },
     Operation {
         name: "issue.monitor.assignment.set_scope",
         aliases: &[],
