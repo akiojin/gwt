@@ -340,6 +340,16 @@ test("Load names available readings and distinguishes zero CPU from no sample", 
   assert.equal(value.textContent, "Normal · CPU 0%");
 });
 
+test("Load title starts with the full reading when the strip truncates it", async () => {
+  const { applyRuntimeHealth } = await importOperatorShell();
+  const { document } = parseHTML(html);
+  applyRuntimeHealth(document, { state: "ok", cpu_percent: 3, memory_bytes: 1.2 * 1024 ** 3 });
+  const reading = document.getElementById("op-strip-runtime-health-value").textContent;
+  const title = document.getElementById("op-strip-runtime-health").getAttribute("title");
+  assert.equal(reading, "Normal · CPU 3% · Memory 1.2 GiB");
+  assert.equal(title.split(" | ")[0], reading);
+});
+
 test("Runtime health renderer updates severity-first compact PERF values", async () => {
   const { applyRuntimeHealth } = await importOperatorShell();
   assert.equal(typeof applyRuntimeHealth, "function");
