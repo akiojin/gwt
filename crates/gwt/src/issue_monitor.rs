@@ -67,6 +67,9 @@ pub use urgent::{
     IssueMonitorUrgentGrant, IssueMonitorUrgentQueue, IssueMonitorUrgentQueueProjection,
 };
 
+mod restore_wait;
+pub(crate) use restore_wait::release_refused_restore_wait;
+pub use restore_wait::{IssueMonitorRestoreCandidate, IssueMonitorRestoreWait};
 mod retention;
 mod tiers;
 pub(crate) use tiers::record_work_done_tier_landing;
@@ -1228,6 +1231,10 @@ pub struct IssueMonitorPrefs {
     /// so fallback scans and restart can establish the second observation.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub missing_window_observations: BTreeMap<u64, (String, String)>,
+    /// Issue #8938: seats of a restarted host that wait for their exact
+    /// restore, with a deadline fixed at the first absence judgement.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub restore_waits: BTreeMap<u64, IssueMonitorRestoreWait>,
     /// Issue #4077: the claim identity each Issue's last confirmed claim used,
     /// kept past the end of the launch so a stop / requeue can release it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1494,6 +1501,7 @@ impl Default for IssueMonitorPrefs {
             claim_diagnostics: BTreeMap::new(),
             launch_confirmations: BTreeMap::new(),
             missing_window_observations: BTreeMap::new(),
+            restore_waits: BTreeMap::new(),
             launching_issues: Vec::new(),
             pending_launch_deliveries: Vec::new(),
             queued_launch_session_strategies: BTreeMap::new(),
@@ -6052,6 +6060,19 @@ pub struct IssueMonitorState {
     launch_confirmations: BTreeMap<u64, IssueMonitorLaunchConfirmation>,
     #[serde(default)]
     missing_window_observations: BTreeMap<u64, (String, String)>,
+    /// Issue #8938: startup restore waits, one per acknowledged launch.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    restore_waits: BTreeMap<u64, IssueMonitorRestoreWait>,
+    /// The evidence matched for each launch before the last judgement; `None`
+    /// means it was read and refused.
+    #[serde(skip)]
+    restore_candidates: BTreeMap<
+        u64,
+        (
+            IssueMonitorLaunchConfirmation,
+            Option<IssueMonitorRestoreCandidate>,
+        ),
+    >,
     /// Issue #4077: `(claim_id, owner)` of the last confirmed claim per Issue.
     /// Outlives the launch on purpose — see [`IssueMonitorClaimIdentity`].
     #[serde(default)]
@@ -9583,6 +9604,8 @@ impl IssueMonitorState {
             claim_diagnostics: BTreeMap::new(),
             launch_confirmations: BTreeMap::new(),
             missing_window_observations: BTreeMap::new(),
+            restore_waits: BTreeMap::new(),
+            restore_candidates: BTreeMap::new(),
             launched_branches: BTreeMap::new(),
             merged_issues: BTreeSet::new(),
             issue_completion_migration_version: ISSUE_COMPLETION_MIGRATION_VERSION,
@@ -9693,6 +9716,7 @@ impl IssueMonitorState {
         state.launched_claims = prefs.launched_claims;
         state.launch_confirmations = prefs.launch_confirmations;
         state.missing_window_observations = prefs.missing_window_observations;
+        state.restore_waits = prefs.restore_waits;
         state.claim_identities = prefs
             .claim_identities
             .into_iter()
@@ -9918,6 +9942,7 @@ impl IssueMonitorState {
                 .map(|(issue, confirmation)| (*issue, confirmation.clone()))
                 .collect(),
             missing_window_observations: self.missing_window_observations.clone(),
+            restore_waits: self.persisted_restore_waits(),
             claim_identities: self.claim_identities.values().cloned().collect(),
             claim_diagnostics: self.claim_diagnostics.clone(),
             launching_issues: self
@@ -15119,6 +15144,8 @@ impl IssueMonitorState {
         }
         self.apply_priority_order_to_queue();
         self.reconcile_terminal_queue();
+        // Last, so a wait joins the launch this rebase settled on.
+        self.merge_restore_waits(disk);
     }
 
     /// SPEC-3431 FR-033: converge on a stop committed elsewhere.
@@ -15771,6 +15798,9 @@ impl IssueMonitorState {
         let launches = self.active_launches.clone();
         let mut expired = Vec::new();
         for issue_number in launches {
+            // The restored process holds its own seat, so record the restore
+            // before any hold skips the rest of this judgement.
+            self.release_restored_wait(issue_number, now);
             if self
                 .saved_switch_resume(issue_number)
                 .is_some_and(|intent| intent.stage == AgentSwitchStage::Resuming)
@@ -15789,6 +15819,9 @@ impl IssueMonitorState {
             }
             if self.launched_windows.contains_key(&issue_number) {
                 if let Some(reason) = self.acknowledged_missing_pane_timeout_at(issue_number, now) {
+                    if self.missing_window_awaits_restore(issue_number, now) {
+                        continue;
+                    }
                     self.release_confirmed_claim_for_issue(issue_number);
                     self.requeue_released_launch(issue_number, &reason, now);
                     expired.push(issue_number);
@@ -29402,6 +29435,11 @@ impl IssueMonitorState {
                     })
                 {
                     let issue = idle.issue_number.expect("bound issue");
+                    if self.missing_window_awaits_restore(issue, now) {
+                        idle.idle_kind = IssueMonitorIdleKind::BindingPending;
+                        idle.requeue_on_release = false;
+                        continue;
+                    }
                     missing.insert(issue);
                     let first = self
                         .missing_window_observations

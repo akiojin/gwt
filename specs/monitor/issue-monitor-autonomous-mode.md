@@ -2,7 +2,7 @@
 id: issue-monitor-autonomous-mode
 title: Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 area: monitor
-version: 10
+version: 11
 revision: 1
 status: current
 depends_on: []
@@ -425,6 +425,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-165: #8640 による FR-015・FR-020・FR-024・FR-161 の補足。独立レビューは受け入れ条件の外でも失敗経路を探し、根拠を伴う指摘を文字列の配列 findings に返す。指摘なしは空配列とし、旧 v1 の欄省略も空配列として読む。指摘が残る判定は overall や外部検証の扱いによらず通さない。条件ごとの失敗と指摘一覧を対象 SHA に束縛して保存・表示する。
 - FR-166: #8640 の指摘だけが残り必須チェックが成功した場合、監視側は本人性と生存を確認した実装席に指摘を未信頼の資料として返す。修正後の新しい HEAD を別セッションで再レビューする。通常の条件不合格・CI 失敗・実装席不在では自動で実装を再起動しない。モデル数・ベンダー数は追加条件としない。Deliver の自動修正は同じ PR の間、再起動・HEAD 更新をまたいで deliver_fix_loop_cap 回まで（既定 5、0 なら自動修正なし）。さらに修正が必要なら PM 判断待ちとし、再レビューの起動失敗とは別に数える。
 - FR-167: #7697 による FR-012 の補足。独立レビューの起動時に渡す基準は、起動時に保存した受け入れ基準 snapshot の ID と文面とし、判定に使う基準と一致させる。外部検証の条件は必須の基準に含めない。レビューを起動する scan が対象 Issue の行を持たない場合は、その Issue を 1 件だけ読み直して種別と本文を得る。読み直せない間はレビューを起動せず、次の scan で再試行する。snapshot が無い記録では、読めた本文の基準を snapshot として保存してから渡す。SPEC の PR の範囲は slice-pr-review-scope に従う。
+- FR-168: #8938（#8121 の裁定86）。新しいホストの起動後、前のホストが確認済みにした窓が画面に無い場合、欠落の最初の判定より前と復元の直前の 2 回、対象リポジトリ・作業（Issue と claim）・実行世代・セッションと worktree の紐付け・担当席・旧窓を保存記録と照合する。すべてが完全に一致し、実行が未完了の席だけを復元待ちとして保持し、旧窓の回収と再キューを保留する。世代交代・担当変更・不一致・証拠不足は保持せず、照合情報が欠ける古い記録も救済しない。照合を読み取れていない間は保持せず、担当席の予約が外れていてよいのは、予約まで一致して記録済みの席を引き続き待つ場合に限る。期限は新しいホストの起動から固定 300 秒とし、席ごとに永続化する。同じ席の再走査や再起動では延長しない。復元の成功、復元の拒否または失敗、作業の完了、照合の不一致、期限到達のいずれかで解除し、解除した席は同じ起動の間は再び待たせない。起動中の表示はまだ復元の成功とみなさず、復元の直前の照合を省かない。復元に成功した席は確認済みの記録がそのまま残るため、その後に起動した別のホストでは、改めて照合し新しい起動からの期限で待たせる。成功以外で解除した席は、同じ確認済みの記録では再び待たせない。解除後と復元待ちでない席には、確認済みの窓の欠落に対する通常の 120 秒の判定をそのまま使う。復元待ちの席は予約を保つが、実働には数えない。
 
 ### 2026-12-10 のオーナー裁定（自律モードの既定値）
 
@@ -654,6 +655,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - AC-172: Acceptance — A fresh autonomous independent review uses the final Auto machine admission fence and exact live-process count. If another live process occupies the last slot, close the exact unspawned candidate and keep the original Issue, PR, reviewed SHA, and evidence authorization queued without a failed attempt or a change to the implementation binding. A later attempt may start when the measured capacity allows it. Apply the existing refusal for a stale dispatch. Review restore, answered handoff and pre-claim scheduling are separate FR-029 slices.（元は ID なし、転記時に付番。原典「T-188b — Fresh independent review admission」）
 - AC-173: #8640。条件をすべて満たしても指摘があれば通過しない。上限 1 の場合、最初の指摘を実装席に一度返し、再起動後に修正 SHA で指摘が再発しても二度目の修正を出さず PM 判断を求める。修正 SHA で指摘が解消したときは通常のゲート判定に戻る。
 - AC-174: #7697。受け入れ基準を持つ一般 Issue の行が scan に無い場合も、レビュー窓は本文の基準の ID と文面を受け取り、基準「(none)」では起動しない。Issue を読み直せない scan ではレビューを起動せず、記録の段階を変えない。
+- AC-175: #8938。前のホストで確認済みの窓を持つ未完了の席は、新しいホストの起動から 80 秒の判定で再キューされず、その後の自動復元が no_monitor_row で拒否されない。299 秒では保持し、300 秒で通常の回収に戻る。待機中に別のホストへ再起動しても期限は変わらない。世代交代・担当変更・記録の欠落・実行の決着・復元の拒否では期限を待たずに回収する。新しいホストの起動後に確認された窓は、従来どおり 120 秒で判定する。復元に成功した席は、次のホスト再起動でも同じ規則で保持する。待機中の窓が起動中と表示されても、復元の直前の照合で不一致なら拒否する。
 
 ## 非機能要件
 
@@ -695,3 +697,4 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - v8 r1（2026-12-15、#8630）裁定65・68・70 により、記録のない Issue PR には対象外の成功を送らず、FR-003 の無人着手許可をホストの起動キューへ移し、FR-018 のマージ制御を各リポジトリの CI に委ねた。
 - v9 r1（2026-12-19、#4777） #7775 / PR #7818 に合わせて FR-097 (2) と AC-103 の個別停止を廃止し、プロジェクト単位のドレイン停止に統一した（agent-windows-tabs-split AC-105）。
 - v10 r1（2026-12-23、#7697）意味変更。独立レビューの起動時に渡す基準の出所と、scan に Issue の行が無い場合の扱いを FR-167・AC-174 に追加した。
+- v11 r1（2026-12-23、#8938）意味変更。起動時に完全一致する未完了の席を固定 300 秒まで復元待ちとして保持する規則を FR-168・AC-175 に追加した。
