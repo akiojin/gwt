@@ -28,6 +28,12 @@ use crate::{
     knowledge_launch_target_branch_name, LaunchWizardPreviousProfile, LinkedIssueKind, WindowState,
 };
 
+mod launch_reservation;
+pub use launch_reservation::{
+    claim_alongside_launch, fail_launch_reservation, fail_waiting_alongside_launch,
+    LaunchReservation, LaunchReservationClaim, LaunchReservationStatus,
+};
+pub(crate) use launch_reservation::{LaunchDecision, LaunchInstruction, LaunchReservationFacts};
 mod schedule;
 pub(crate) use schedule::history::Reader as ScheduleHistoryReader;
 mod switch;
@@ -1079,6 +1085,9 @@ pub struct IssueMonitorPrefs {
     pub agent_issue_schedule: AgentIssueSchedule,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_switch_intents: BTreeMap<String, AgentSwitchIntent>,
+    /// Issue #8950: explicit launch instructions and the Session each opened.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launch_reservations: Vec<LaunchReservation>,
     /// Unversioned legacy preferences use the same known-compatible schema.
     #[serde(
         default = "current_issue_monitor_prefs_schema_version",
@@ -1455,6 +1464,7 @@ impl Default for IssueMonitorPrefs {
             agent_roster: None,
             agent_issue_schedule: AgentIssueSchedule::default(),
             agent_switch_intents: BTreeMap::new(),
+            launch_reservations: Vec::new(),
             schema_version: ISSUE_MONITOR_PREFS_SCHEMA_VERSION,
             enabled: false,
             max_active_agents: 1,
@@ -5891,6 +5901,11 @@ pub struct IssueMonitorState {
     agent_issue_schedule: AgentIssueSchedule,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     agent_switch_intents: BTreeMap<String, AgentSwitchIntent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    launch_reservations: Vec<LaunchReservation>,
+    /// Waiting launches this process already offered to the GUI.
+    #[serde(skip)]
+    offered_launch_reservations: BTreeSet<String>,
     // Automatic scan proposals are valid only against this exact source snapshot.
     #[serde(skip)]
     agent_history_source: Option<(std::path::PathBuf, u64)>,
@@ -9531,6 +9546,8 @@ impl IssueMonitorState {
             agent_roster: None,
             agent_issue_schedule: AgentIssueSchedule::default(),
             agent_switch_intents: BTreeMap::new(),
+            launch_reservations: Vec::new(),
+            offered_launch_reservations: BTreeSet::new(),
             agent_history_source: None,
             agent_schedule_source: None,
             agent_schedule_ineligible: BTreeMap::new(),
@@ -9668,6 +9685,7 @@ impl IssueMonitorState {
         state.agent_roster = prefs.agent_roster.clone();
         state.agent_issue_schedule = prefs.agent_issue_schedule.clone();
         state.agent_switch_intents = prefs.agent_switch_intents.clone();
+        state.launch_reservations = prefs.launch_reservations.clone();
         state.max_active_agents_mode = prefs.max_active_agents_mode;
         state.max_active_last_change = prefs.max_active_last_change.clone();
         state.apply_agent_capacity_limit();
@@ -9865,6 +9883,7 @@ impl IssueMonitorState {
             agent_roster: self.agent_roster.clone(),
             agent_issue_schedule: self.agent_issue_schedule.clone(),
             agent_switch_intents: self.agent_switch_intents.clone(),
+            launch_reservations: self.launch_reservations.clone(),
             schema_version: if self.agent_registry_revision.is_some() {
                 2
             } else {
@@ -13617,6 +13636,7 @@ impl IssueMonitorState {
         self.rebase_agent_issue_schedule(disk);
         // Switch intents are written only by explicit controls and Host transactions.
         self.agent_switch_intents = disk.agent_switch_intents.clone();
+        self.launch_reservations = disk.launch_reservations.clone();
         // SPEC #3914 FR-012: the pool has no daemon control of its own for
         // GUI saves, so disk owns it; a stale in-memory copy must not shrink it.
         self.launch_profiles = disk.launch_profile_pool();
@@ -19376,6 +19396,7 @@ impl IssueMonitorState {
             IssueMonitorEffectPayload::AcquireClaim { issue_number, heartbeat_at, .. }
                 if self.launch_admission_is_held_at(heartbeat_at)
                     || self.cancelled_claim_awaits_runtime(*issue_number)
+                    || self.nominated_launch_holds_issue(*issue_number)
                     || self.delivered_verification_launch_held(*issue_number)
                     || self.open_pr_launch_held(*issue_number)
                     || self.launch_source_exclusion(*issue_number).is_some()
@@ -22651,6 +22672,7 @@ impl IssueMonitorState {
         let pending_claims = self.pending_claim_issue_numbers();
         let position = self.queue.iter().position(|issue| {
             !self.has_monitor_pane_for_issue(*issue)
+                && !self.nominated_launch_holds_issue(*issue)
                 && !self.delivered_verification_launch_held(*issue)
                 && !self.spawn_admission_retry_held_at(*issue, now)
                 && (!(self.autonomous_mode && self.is_launch_window_timeout_retry(*issue))
@@ -22861,6 +22883,12 @@ impl IssueMonitorState {
         }
         if let Some(reason) = self.agent_schedule_launch_exclusion_in(prefs, issue_number) {
             reasons.push(reason);
+        }
+        if self.nominated_launch_holds_issue(issue_number) {
+            reasons.push(
+                "nominated_launch_active: the PM named the member who starts this Issue"
+                    .to_string(),
+            );
         }
         if let Some(reason) = self.launch_source_exclusion(issue_number) {
             reasons.push(reason);
@@ -23205,6 +23233,7 @@ impl IssueMonitorState {
                     && !self.delivered_verification_launch_held(*issue_number)
                     && !self.cancelled_claim_awaits_runtime(*issue_number)
                     && !self.has_monitor_pane_for_issue(*issue_number)
+                    && !self.nominated_launch_holds_issue(*issue_number)
                     && !self.open_pr_launch_held(*issue_number)
                     && self.launch_source_exclusion(*issue_number).is_none()
                     && self.scan_dependency_exclusion(*issue_number).is_none()
@@ -23320,39 +23349,8 @@ impl IssueMonitorState {
         launches
     }
 
-    /// A persisted priority is a queue ordering hint, never a repeatable
-    /// instruction to add a second agent. Only a launch_now control calls this.
-    pub(crate) fn request_explicit_issue_launch(&mut self, number: u64, now: &str) {
-        if !self.config.enabled
-            || !self.gui_connected
-            || !self.has_monitor_pane_for_issue(number)
-            || self.pending_launch_delivery_id(number).is_some()
-            || self
-                .pending_launches
-                .iter()
-                .any(|launch| launch.issue_number == number)
-            || self.launch_admission_is_held_at(now)
-            || self.launch_source_exclusion(number).is_some()
-            || self.launch_dependency_exclusion(number).is_some()
-            || self.launch_auth_required
-        {
-            return;
-        }
-        let kind = self
-            .inbox_item(number)
-            .map_or(LinkedIssueKind::Issue, |item| {
-                issue_monitor_linked_issue_kind(&item.issue)
-            });
-        self.pending_launches.push_back(IssueMonitorLaunchRequest {
-            issue_number: number,
-            branch_name: knowledge_launch_target_branch_name(kind, number),
-            linked_issue_kind: kind,
-            delivery_id: None,
-            launch_session_strategy: IssueMonitorLaunchSessionStrategy::ExplicitAlongside,
-        });
-    }
-
     pub fn take_pending_launch_requests(&mut self) -> Vec<IssueMonitorLaunchRequest> {
+        self.offer_launch_reservations(&gwt_core::timestamp::UtcTimestamp::now().to_rfc3339());
         let durable_issue_numbers = self
             .pending_launch_deliveries
             .iter()

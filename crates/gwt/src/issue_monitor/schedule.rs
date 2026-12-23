@@ -1024,7 +1024,8 @@ impl IssueMonitorState {
             && !self.pending_launch_deliveries.iter().any(|delivery| {
                 delivery.issue_number != number && delivery.agent_member_id.as_deref() == Some(id)
             })
-            && !self.agent_has_other_pending_claim(number, id);
+            && !self.agent_has_other_pending_claim(number, id)
+            && !self.member_nominated_for_other_issue(id, number);
         let current = member
             .map(|member| {
                 format!(

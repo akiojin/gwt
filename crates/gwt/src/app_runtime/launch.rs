@@ -114,6 +114,7 @@ pub(super) use gwt::project_runtime::installation::{
 #[derive(Debug, Clone, Default)]
 struct AgentWindowSpawnOptions {
     explicit_alongside: bool,
+    launch_reservation_id: Option<String>,
     selected_agent_member_id: Option<String>,
     inherited_agent_name: Option<String>,
     workspace_resume_context: Option<WorkspaceResumeContext>,
@@ -526,6 +527,26 @@ impl AppRuntime {
         )
     }
 
+    /// Open the additional Session of one claimed launch reservation.
+    pub(super) fn spawn_reserved_agent_window(
+        &mut self,
+        tab_id: &str,
+        config: gwt_agent::LaunchConfig,
+        selected_agent_member_id: Option<String>,
+        launch_reservation_id: String,
+    ) -> Result<Vec<OutboundEvent>, String> {
+        self.spawn_agent_window_with_options(
+            tab_id,
+            config,
+            AgentWindowSpawnOptions {
+                selected_agent_member_id,
+                explicit_alongside: true,
+                launch_reservation_id: Some(launch_reservation_id),
+                ..Default::default()
+            },
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn spawn_agent_window_with_monitor_intent(
         &mut self,
@@ -747,6 +768,7 @@ impl AppRuntime {
         }
         let AgentWindowSpawnOptions {
             explicit_alongside,
+            launch_reservation_id,
             selected_agent_member_id,
             inherited_agent_name,
             workspace_resume_context,
@@ -774,6 +796,7 @@ impl AppRuntime {
         };
         let metadata = OwnerLaunchMetadata {
             explicit_alongside,
+            launch_reservation_id,
             selected_agent_member_id,
             inherited_agent_name: inherited_agent_name.clone(),
             workspace_resume_context: resume_context.clone(),
