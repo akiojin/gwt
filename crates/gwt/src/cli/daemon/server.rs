@@ -6652,7 +6652,8 @@ fn decode_issue_monitor_control(payload: serde_json::Value) -> Option<IssueMonit
 #[cfg(test)]
 #[test]
 fn explicit_launch_now_adds_one_session_without_rebinding_the_running_issue() {
-    let now = "2026-12-12T00:00:00Z";
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+    let now = now.as_str();
     let mut monitor = crate::IssueMonitorState::with_prefs(
         Default::default(),
         crate::IssueMonitorPrefs {
@@ -26691,6 +26692,84 @@ exit 1
                 .expect("load replacement authority fence"),
             crate::IssueMonitorAuthorityFenceState::Active(_)
         ));
+    }
+
+    /// Issue #8479: a shutdown write slower than its budget leaves the fence
+    /// of the exited daemon behind. Startup must not treat that fence as the
+    /// identity of the replacement daemon that already holds the lease.
+    #[test]
+    fn issue_8479_expired_shutdown_revocation_does_not_refuse_the_next_startup() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = TempDir::new().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let project = TempDir::new().expect("project");
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
+        let seeded = crate::IssueMonitorPrefs {
+            effect_authority_epoch: 7,
+            ..crate::IssueMonitorPrefs::default()
+        };
+        crate::save_issue_monitor_prefs(&prefs_path, &seeded).expect("seed prefs");
+        let mut exited = crate::IssueMonitorAuthorityFence::current_process();
+        exited.pid = i32::MAX as u32;
+        crate::persist_issue_monitor_authority_fence(&prefs_path, &exited).expect("seed fence");
+        let mut monitor = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), seeded);
+        {
+            let _expired = super::ScopedIssueMonitorPrefsTimeout::set(Duration::ZERO);
+            assert_eq!(
+                super::settle_issue_monitor_effect_authority_for_shutdown(
+                    &prefs_path,
+                    Some(&mut monitor),
+                    &exited,
+                    None,
+                ),
+                super::IssueMonitorShutdownAuthoritySettlement::DeferredToDurableMarker
+            );
+        }
+
+        let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host).unwrap();
+        let bootstrap = || {
+            crate::daemon_publisher::resolve_project_daemon_bootstrap(
+                &gwt_core::paths::gwt_home(),
+                &scope,
+                None,
+                &crate::process::is_process_alive,
+            )
+        };
+        let lease = crate::issue_monitor::acquire_issue_monitor_daemon_lease(&prefs_path)
+            .expect("the replacement daemon takes the free lease");
+        assert!(
+            matches!(
+                bootstrap(),
+                Ok(gwt_core::daemon::DaemonBootstrapAction::Spawn { .. })
+            ),
+            "the replacement holds the lease: {:?}",
+            bootstrap().err()
+        );
+        let lock = issue_monitor_prefs_lock_for_test(&prefs_path);
+        assert!(
+            matches!(
+                bootstrap(),
+                Ok(gwt_core::daemon::DaemonBootstrapAction::Spawn { .. })
+            ),
+            "the replacement is saving its takeover: {:?}",
+            bootstrap().err()
+        );
+        FileExt::unlock(&lock).expect("release prefs lock");
+
+        let _budget = super::pin_prefs_hang_guard();
+        let replacement = super::load_issue_monitor_state_for_daemon_with_lease(
+            &prefs_path,
+            crate::IssueMonitorConfig::default(),
+            Some(Arc::new(lease)),
+        );
+        assert!(!replacement.recovery_blocked);
+        assert_eq!(
+            replacement.monitor.effect_authority_epoch(),
+            8,
+            "the replacement revokes the authority the shutdown could not"
+        );
     }
 
     #[test]

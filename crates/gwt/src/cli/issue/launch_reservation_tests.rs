@@ -187,8 +187,8 @@ impl Project {
 
     /// The GUI and the owner materialize one offered additional launch.
     fn materialize(&self, token: &str, member: usize) -> Option<String> {
-        let id =
-            claim_alongside_launch(&self.root, RUNNING, Some(&self.members[member])).unwrap()?;
+        let id = claim_alongside_launch(&self.root, RUNNING, None, Some(&self.members[member]))
+            .unwrap()?;
         Some(self.open(token, RUNNING, Some(&id), member))
     }
 
@@ -260,7 +260,7 @@ fn replay_of_an_additional_launch_opens_one_session() {
 
     let (_, replay) = project.launch_now(json!({"number": RUNNING}));
     assert_eq!(reservation_id(&replay), id);
-    let claimed = claim_alongside_launch(&project.root, RUNNING, Some(&project.members[0]));
+    let claimed = claim_alongside_launch(&project.root, RUNNING, None, Some(&project.members[0]));
     assert_eq!(claimed.unwrap().as_deref(), Some(id.as_str()));
     let (_, replay) = project.launch_now(json!({"number": RUNNING}));
     assert_eq!(replay["reservation"]["status"], "processing", "{replay}");
@@ -423,7 +423,7 @@ fn a_failed_nominated_launch_reports_its_reason_and_starts_nobody() {
         "number": RUNNING, "agent_member_id": project.members[0], "reservation_id": "r"
     });
     project.launch_now(params.clone());
-    claim_alongside_launch(&project.root, RUNNING, Some(&project.members[0])).unwrap();
+    claim_alongside_launch(&project.root, RUNNING, None, Some(&project.members[0])).unwrap();
     project.reserve("owner", RUNNING, Some("r"), 0);
     crate::agent_names::release_project_member(
         &project.root,
@@ -496,4 +496,109 @@ fn queue_refill_and_manual_launch_respect_a_nominated_launch() {
     assert_eq!(refill(&project), (true, None), "while its member works");
     project.end("named", 2, &session);
     assert!(!refill(&project).0, "the hold ends with the Session");
+}
+
+/// AC-6: a launch by hand answers no queue instruction, so the next one adds a
+/// member instead of waiting for a queue launch that will not come.
+#[test]
+fn a_queue_instruction_does_not_swallow_an_additional_one_after_a_manual_launch() {
+    let project = Project::new();
+    let (_, first) = project.launch_now(json!({"number": QUEUED}));
+    let old = reservation_id(&first);
+    project.open("manual", QUEUED, None, 0);
+    project.observe_running(&[RUNNING, QUEUED]);
+
+    let (_, added) = project.launch_now(json!({"number": QUEUED}));
+    assert_ne!(reservation_id(&added), old, "{added}");
+    assert_eq!(added["reservation"]["status"], "requested", "{added}");
+    assert_eq!(project.offers(), 1);
+    let (_, replay) = project.launch_now(json!({"number": QUEUED}));
+    assert_eq!(reservation_id(&replay), reservation_id(&added));
+    assert_eq!(project.offers(), 1, "a replay adds nobody");
+
+    let (code, late) = project.launch_now(json!({"number": QUEUED, "reservation_id": old}));
+    assert_eq!(code, 1, "{late}");
+    assert_eq!(late["reservation"]["status"], "failed", "{late}");
+    assert!(late["reservation"]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("another launch"));
+}
+
+/// The queue launch of the instruction is open while its delivery is, even
+/// when the runtime census already counts its process.
+#[test]
+fn a_queue_launch_in_progress_still_answers_its_instruction() {
+    let project = Project::new();
+    let (_, first) = project.launch_now(json!({"number": QUEUED}));
+    project.edit(|prefs| {
+        prefs.pending_launch_deliveries.push(
+            serde_json::from_value(json!({
+                "delivery_id": "launch:queued", "issue_number": QUEUED,
+                "branch_name": "work/issue-41", "linked_issue_kind": "issue",
+                "claim_id": "claim", "claim_owner": "host",
+                "created_at": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            }))
+            .unwrap(),
+        );
+    });
+    project.observe_running(&[RUNNING, QUEUED]);
+    let (_, replay) = project.launch_now(json!({"number": QUEUED}));
+    assert_eq!(reservation_id(&replay), reservation_id(&first), "{replay}");
+    assert_eq!(project.offers(), 0);
+}
+
+/// AC-4: two members named one after the other are both offered, each under
+/// its own reservation.
+#[test]
+fn members_named_in_succession_are_all_offered() {
+    let project = Project::new();
+    let ids = [1, 2].map(|member| {
+        let (_, answer) = project
+            .launch_now(json!({"number": RUNNING, "agent_member_id": project.members[member]}));
+        reservation_id(&answer)
+    });
+    assert_eq!(project.offers(), 2, "{ids:?}");
+}
+
+/// AC-5: a nominated launch nobody started gives its member back with a reason.
+#[test]
+fn an_unstarted_nominated_launch_ends_and_frees_its_member() {
+    let project = Project::new();
+    let named = json!({"number": RUNNING, "agent_member_id": project.members[2]});
+    let (_, first) = project.launch_now(named.clone());
+    let id = reservation_id(&first);
+    let steal = |token: &str| {
+        crate::agent_names::reserve_project_member_for_agent(
+            &project.root,
+            &project.sessions,
+            token,
+            Some(NEXT),
+            None,
+            None,
+            None,
+            "claude",
+            Some(&project.members[2]),
+        )
+    };
+    assert!(steal("early").is_err(), "the launch may still start");
+    project.edit(|prefs| {
+        prefs.launch_reservations[0].requested_at = "2026-12-02T00:00:00Z".into();
+    });
+
+    assert_eq!(project.offers(), 0);
+    assert_eq!(project.materialize("late", 2), None, "it starts nobody now");
+    let (code, ended) = project.launch_now(json!({"number": RUNNING, "reservation_id": id}));
+    assert_eq!(code, 1, "{ended}");
+    assert_eq!(ended["reservation"]["status"], "failed", "{ended}");
+    assert!(ended["reservation"]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("10 minutes"));
+    let (_, renewed) = project.launch_now(named);
+    assert_ne!(reservation_id(&renewed), id, "{renewed}");
+    project.edit(|prefs| {
+        prefs.launch_reservations.pop();
+    });
+    steal("later").unwrap();
 }

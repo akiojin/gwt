@@ -14,11 +14,14 @@ use super::*;
 use crate::agent_names::AgentMemberAssignment;
 use std::path::Path;
 
-/// Settled reservations kept to answer late replays. Open ones never expire.
+/// Settled reservations kept to answer late replays.
 const SETTLED_RETENTION: usize = 256;
 /// A claimed launch that never reached the roster within this window failed
 /// between the GUI and the project owner.
 const CLAIM_TTL_SECS: i64 = 600;
+/// An additional launch nobody took within this window ends, so it neither
+/// keeps its nominated member nor starts long after the PM asked for it.
+const START_TTL_SECS: i64 = 600;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchReservation {
@@ -195,7 +198,11 @@ impl IssueMonitorPrefs {
             return LaunchReservationStatus::Failed;
         }
         let Some(claim) = &reservation.claim else {
-            return LaunchReservationStatus::Requested;
+            return if reservation.has_lapsed(now) {
+                LaunchReservationStatus::Failed
+            } else {
+                LaunchReservationStatus::Requested
+            };
         };
         let reserved = self.assignments().any(|(_, assignment)| {
             assignment.delivery_id.as_ref() == Some(&reservation.reservation_id)
@@ -253,14 +260,7 @@ impl IssueMonitorPrefs {
             // while its launch is open, so it never adds another Session.
             return LaunchDecision::Existing(known.clone(), status);
         }
-        let running = observed_running
-            || self.assignments().any(|(_, assignment)| {
-                assignment.issue_number == Some(instruction.issue_number)
-                    && self.owns_assignment(assignment)
-                    && assignment.role == crate::agent_names::AgentAssignmentRole::Implementation
-                    && assignment.session_id.is_some()
-                    && !facts.idle_assignments.contains(assignment)
-            });
+        let running = self.issue_is_running(instruction.issue_number, observed_running, facts);
         if let Some(member) = instruction.agent_member_id {
             if !running {
                 return LaunchDecision::Refused {
@@ -280,6 +280,57 @@ impl IssueMonitorPrefs {
             }
         }
         LaunchDecision::New { alongside: running }
+    }
+
+    fn issue_is_running(
+        &self,
+        issue_number: u64,
+        observed_running: bool,
+        facts: &LaunchReservationFacts,
+    ) -> bool {
+        observed_running
+            || self.assignments().any(|(_, assignment)| {
+                assignment.issue_number == Some(issue_number)
+                    && self.owns_assignment(assignment)
+                    && assignment.role == crate::agent_names::AgentAssignmentRole::Implementation
+                    && assignment.session_id.is_some()
+                    && !facts.idle_assignments.contains(assignment)
+            })
+    }
+
+    /// End the queue instructions of a running Issue that no queue launch
+    /// answered. A launch by hand carries no delivery and binds none of them,
+    /// so they would answer every later instruction without adding anybody. An
+    /// open delivery is that queue launch and still binds its instruction.
+    pub(crate) fn end_overtaken_queue_launches(
+        &mut self,
+        issue_number: u64,
+        observed_running: bool,
+        facts: &LaunchReservationFacts,
+    ) {
+        if !self.issue_is_running(issue_number, observed_running, facts)
+            || self
+                .pending_launch_deliveries
+                .iter()
+                .any(|delivery| delivery.issue_number == issue_number)
+            || self.assignments().any(|(_, assignment)| {
+                assignment.issue_number == Some(issue_number)
+                    && assignment.session_id.is_none()
+                    && assignment.delivery_id.is_some()
+            })
+        {
+            return;
+        }
+        for reservation in self.launch_reservations.iter_mut().filter(|reservation| {
+            reservation.issue_number == issue_number
+                && !reservation.alongside
+                && reservation.is_unclaimed()
+        }) {
+            reservation.failure = Some(format!(
+                "another launch already started Issue #{issue_number}; \
+                 pass a new reservation_id to add a member"
+            ));
+        }
     }
 
     fn owns_assignment(&self, assignment: &AgentMemberAssignment) -> bool {
@@ -363,12 +414,16 @@ impl IssueMonitorPrefs {
 
     /// The member an explicit additional launch of this Issue must start:
     /// `Some(None)` leaves the choice open, `None` means nothing is waiting.
-    pub fn next_alongside_nominee(&self, issue_number: u64) -> Option<Option<&str>> {
+    /// `reservation_id` is absent in the request of a host that predates it.
+    pub fn next_alongside_nominee(
+        &self,
+        issue_number: u64,
+        reservation_id: Option<&str>,
+    ) -> Option<Option<&str>> {
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         self.launch_reservations
             .iter()
-            .find(|reservation| {
-                reservation.issue_number == issue_number && reservation.awaits_alongside_claim()
-            })
+            .find(|reservation| reservation.awaits(issue_number, reservation_id, &now))
             .map(|reservation| reservation.agent_member_id.as_deref())
     }
 
@@ -448,8 +503,34 @@ impl LaunchReservation {
         self.claim.is_none() && self.session_id.is_none() && self.failure.is_none()
     }
 
-    fn awaits_alongside_claim(&self) -> bool {
-        self.alongside && self.is_unclaimed()
+    fn awaits_alongside_claim(&self, now: &str) -> bool {
+        self.alongside && self.is_unclaimed() && !self.has_lapsed(now)
+    }
+
+    /// Whether this is the waiting additional launch a request names.
+    fn awaits(&self, issue_number: u64, reservation_id: Option<&str>, now: &str) -> bool {
+        self.issue_number == issue_number
+            && reservation_id.is_none_or(|id| self.reservation_id == id)
+            && self.awaits_alongside_claim(now)
+    }
+
+    /// Nobody took this additional launch in time. A queue instruction waits
+    /// with its queue entry instead and never lapses by itself.
+    fn has_lapsed(&self, now: &str) -> bool {
+        self.alongside
+            && self.is_unclaimed()
+            && parse_rfc3339_utc(&self.requested_at)
+                .zip(parse_rfc3339_utc(now))
+                .is_some_and(|(requested, now)| (now - requested).whole_seconds() >= START_TTL_SECS)
+    }
+
+    /// Why a reservation whose status is `Failed` opened no Session.
+    pub(crate) fn failure_reason(&self) -> &str {
+        match (&self.failure, &self.claim) {
+            (Some(failure), _) => failure,
+            (None, Some(_)) => "the launch host stopped before the Session opened",
+            (None, None) => "nothing started this launch within 10 minutes; send it again",
+        }
     }
 }
 
@@ -475,6 +556,7 @@ fn record_launch_reservation(
     };
     let is_settled = |entry: &LaunchReservation| {
         entry.failure.is_some()
+            || entry.has_lapsed(now)
             || entry
                 .session_id
                 .as_ref()
@@ -507,6 +589,7 @@ fn nominated_member_is_pending(
             && Some(reservation.reservation_id.as_str()) != except
             && reservation.session_id.is_none()
             && reservation.failure.is_none()
+            && !reservation.has_lapsed(&now)
             && reservation
                 .claim
                 .as_ref()
@@ -559,7 +642,7 @@ impl IssueMonitorState {
             .launch_reservations
             .iter()
             .filter(|reservation| {
-                reservation.awaits_alongside_claim()
+                reservation.awaits_alongside_claim(now)
                     && !self
                         .offered_launch_reservations
                         .contains(&reservation.reservation_id)
@@ -580,7 +663,7 @@ impl IssueMonitorState {
                 || self
                     .pending_launches
                     .iter()
-                    .any(|launch| launch.issue_number == number)
+                    .any(|launch| launch.issue_number == number && launch.reservation_id.is_none())
                 || self.launch_source_exclusion(number).is_some()
                 || self.launch_dependency_exclusion(number).is_some()
             {
@@ -597,6 +680,7 @@ impl IssueMonitorState {
                 linked_issue_kind: kind,
                 delivery_id: None,
                 launch_session_strategy: IssueMonitorLaunchSessionStrategy::ExplicitAlongside,
+                reservation_id: Some(id.clone()),
             });
             self.offered_launch_reservations.insert(id);
         }
@@ -633,19 +717,20 @@ impl IssueMonitorState {
     }
 }
 
-/// Take the right to open one waiting additional Session of this Issue with
+/// Take the right to open the waiting additional Session a request names with
 /// the selected member. `None` means every reservation was already taken, so
 /// the caller must not launch.
 pub fn claim_alongside_launch(
     root: &Path,
     issue_number: u64,
+    reservation_id: Option<&str>,
     selected_member_id: Option<&str>,
 ) -> Result<Option<String>, String> {
     let path = issue_monitor_prefs_path_for_repo_path(root);
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     try_mutate_issue_monitor_prefs(&path, |prefs| {
         let Some(reservation) = prefs.launch_reservations.iter_mut().find(|reservation| {
-            reservation.issue_number == issue_number
-                && reservation.awaits_alongside_claim()
+            reservation.awaits(issue_number, reservation_id, &now)
                 && (reservation.agent_member_id.is_none()
                     || reservation.agent_member_id.as_deref() == selected_member_id)
         }) else {
@@ -680,13 +765,17 @@ pub fn fail_launch_reservation(root: &Path, id: &str, reason: &str) -> Result<()
 pub fn fail_waiting_alongside_launch(
     root: &Path,
     issue_number: u64,
+    reservation_id: Option<&str>,
     reason: &str,
 ) -> Result<(), String> {
     let path = issue_monitor_prefs_path_for_repo_path(root);
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     try_mutate_issue_monitor_prefs(&path, |prefs| {
-        if let Some(reservation) = prefs.launch_reservations.iter_mut().find(|reservation| {
-            reservation.issue_number == issue_number && reservation.awaits_alongside_claim()
-        }) {
+        if let Some(reservation) = prefs
+            .launch_reservations
+            .iter_mut()
+            .find(|reservation| reservation.awaits(issue_number, reservation_id, &now))
+        {
             reservation.failure = Some(reason.to_string());
         }
         Ok(())

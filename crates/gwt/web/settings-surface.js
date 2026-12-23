@@ -29,6 +29,7 @@ import { renderCustomAgentEnvEditor } from "./custom-agent-env-editor.js";
 import { renderHookCenterPanel, hookRepairUnavailableReason } from "./hook-center-panel.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createRepositoryLabelChip } from "./ui-content.js";
+import { ultrafastUnavailableReason } from "./launch-controls.js";
 import { bindControlExplanations, setControlExplanation } from "./control-explanations.js";
 import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "./first-run-setup.js";
 
@@ -582,9 +583,11 @@ export function renderMemberTuningControls(host, options) {
       const caption = document.createElement("span"); caption.textContent = "Speed";
       const speed = document.createElement("select"); speed.className = "settings-select";
       speed.dataset.memberTuningField = "speed"; speed.setAttribute("aria-label", "Speed");
-      setControlExplanation(speed, "Ultrafast requires an eligible Codex account and supported model. Provider warnings explain unavailable service tiers. Changes apply after restart.", "pm-speed");
+      setControlExplanation(speed, "Codex reports which speeds this account can use with each model. Changes apply after restart.", "pm-speed");
       speed.addEventListener("change", () => { if (owns(speed) && !speed.disabled) host.memberTuningOptions.onEdit({ speed: speed.value }); });
       label.append(caption, speed); host.append(label);
+      const support = document.createElement("p"); support.className = "settings-help"; support.setAttribute("role", "status");
+      support.dataset.ultrafastSupport = ""; host.append(support);
     }
     const modelUnavailable = document.createElement("p");
     modelUnavailable.className = "settings-help";
@@ -658,12 +661,19 @@ export function renderMemberTuningControls(host, options) {
     speed.disabled = !target || !editable;
     const selected = agentId === "codex" ? target?.draft.codex_speed || ""
       : typeof target?.draft.fast_mode === "boolean" ? target.draft.fast_mode ? "fast" : "off" : "";
+    const launchModel = target?.draft.model || entry?.default_model;
+    const unavailable = agentId === "codex"
+      ? ultrafastUnavailableReason(entry?.models?.find(model => model.value === launchModel)?.ultrafast_unavailable_reason) : "";
     speed.replaceChildren();
-    for (const value of agentId === "codex" ? ["", "off", "fast", "ultrafast"] : ["", "off", "fast"]) {
+    // A saved Ultrafast stays visible when unavailable, but cannot be chosen.
+    for (const value of ["", "off", "fast", ...(agentId === "codex" && (!unavailable || selected === "ultrafast") ? ["ultrafast"] : [])]) {
       const option = document.createElement("option"); option.value = value;
-      option.textContent = value === "" ? "Agent Settings default" : value === "ultrafast" ? "Ultrafast" : value === "fast" ? "Fast" : "Off";
+      option.textContent = value === "" ? "Agent Settings default" : value === "ultrafast" ? unavailable ? "Ultrafast (unavailable)" : "Ultrafast" : value === "fast" ? "Fast" : "Off";
+      option.disabled = value === "ultrafast" && Boolean(unavailable);
       option.selected = value === selected; speed.append(option);
     }
+    const support = host.querySelector("[data-ultrafast-support]");
+    support.textContent = unavailable; support.hidden = !unavailable;
     speed.setAttribute("aria-invalid", String(!!target?.error && (!target.field || ["codex_speed", "fast_mode"].includes(target.field))));
   }
   const model = target?.draft.model;

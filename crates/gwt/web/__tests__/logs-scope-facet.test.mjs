@@ -425,8 +425,8 @@ test("a burst of live log entries renders the timeline once per frame", async ()
 
 // Issue #5016 AC-14: the transport drops live Logs appends under queue
 // pressure and then sends one `log_stream_gap`. The surface must re-read the
-// Logs slice for every open Logs window, including one whose load is still in
-// flight, and must not reload unrelated Board slices.
+// Logs slice for every open Logs window and must not reload unrelated Board
+// slices. A window whose load is still in flight re-reads once it settles.
 test("log_stream_gap re-reads every open Logs slice and leaves Board alone", async () => {
   const { createBoardLogsSurface } = await importBoardLogsSurface();
   const { body, sent, surface } = createFixture(createBoardLogsSurface);
@@ -439,21 +439,82 @@ test("log_stream_gap re-reads every open Logs slice and leaves Board alone", asy
   surface.ensureBoardState("board-1");
   sent.length = 0;
 
-  surface.applyBoardLogsReceiveEvent({ kind: "log_stream_gap" });
-
-  assert.deepEqual(
-    sent.map((message) => [message.kind, message.id, message.scope]).sort(),
-    [
-      ["load_logs", "logs-1", "project"],
-      ["load_logs", "logs-2", "global"],
-    ],
-  );
+  const requests = () => sent.map((message) => [message.kind, message.id, message.scope]);
+  for (let gap = 0; gap < 5; gap += 1) {
+    surface.applyBoardLogsReceiveEvent({ kind: "log_stream_gap" });
+  }
+  assert.deepEqual(requests(), [["load_logs", "logs-1", "project"]],
+    "repeated gaps never stack a second read on one that is in flight");
   assert.equal(surface.ensureLogState("logs-1").loading, true);
 
-  surface.applyBoardLogsReceiveEvent({
-    kind: "log_entries",
-    id: "logs-1",
-    entries: [{ id: "recovered", severity: "info", source: "gwt", message: "recovered" }],
+  const recovered = [{ id: "recovered", severity: "info", source: "gwt", message: "recovered" }];
+  for (const id of ["logs-1", "logs-2"]) {
+    surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id, entries: recovered });
+    assert.deepEqual(surface.ensureLogState(id).entries.map((entry) => entry.id), ["recovered"]);
+  }
+  assert.deepEqual(requests().slice(1), [
+    ["load_logs", "logs-1", "project"],
+    ["load_logs", "logs-2", "global"],
+  ], "gaps during a read cost one more read after it settles");
+  for (const id of ["logs-1", "logs-2"]) {
+    surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id, entries: recovered });
+    assert.equal(surface.ensureLogState(id).loading, false);
+  }
+  assert.equal(sent.length, 3, "recovery settles instead of looping");
+});
+
+test("log_stream_gap keeps unread alerts and counts the ones it recovers", async () => {
+  const { createBoardLogsSurface } = await importBoardLogsSurface();
+  const { body, surface } = createFixture(createBoardLogsSurface);
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  const state = surface.ensureLogState("logs-1");
+  const receive = (event) => surface.applyBoardLogsReceiveEvent(event);
+  const entry = (id, severity, second) => ({
+    id, severity, source: "gwt", message: `event ${second}`, project_scope: "project-alpha",
+    timestamp: `2026-12-23T00:00:${String(second).padStart(2, "0")}Z`,
   });
-  assert.deepEqual(surface.ensureLogState("logs-1").entries.map((entry) => entry.id), ["recovered"]);
+  const skippedLines = { ...entry(900, "warn", 50), message: "Skipped 1 malformed line" };
+  receive({ kind: "log_entries", id: "logs-1", entries: [entry(1, "error", 1), entry(2, "info", 2)] });
+  assert.equal(state.unreadAlerts, 0, "opening the window reads the existing alerts");
+  receive({ kind: "log_entry_appended", entry: entry(7, "error", 3) });
+  receive({ kind: "log_entry_appended", entry: skippedLines });
+  assert.equal(state.unreadAlerts, 2);
+
+  // The snapshot holds the alert at 3s under its on-disk id, and the dropped one at 4s.
+  const snapshot = [entry(1, "error", 1), entry(2, "info", 2), entry(3, "error", 3), entry(4, "warn", 4)];
+  for (let round = 0; round < 3; round += 1) {
+    receive({ kind: "log_stream_gap" });
+    receive({ kind: "log_entries", id: "logs-1", entries: snapshot });
+    receive({ kind: "log_entry_appended", entry: skippedLines });
+    assert.equal(state.unreadAlerts, 3, "one recovered alert joins the two unread ones, once");
+  }
+
+  receive({ kind: "log_stream_gap" });
+  receive({ kind: "log_entries", id: "logs-1", entries: [entry(9, "info", 40)] });
+  assert.ok(state.unreadAlerts >= 1, "a gap alone never marks alerts as read");
+
+  surface.requestLogs("logs-1");
+  receive({ kind: "log_entries", id: "logs-1", entries: snapshot });
+  assert.equal(state.unreadAlerts, 0, "a requested reload still reads the alerts");
+});
+
+test("log_stream_gap during a scope change still discards the old scope reply", async () => {
+  const { createBoardLogsSurface } = await importBoardLogsSurface();
+  const { body, sent, surface, window } = createFixture(createBoardLogsSurface);
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  const selector = body.querySelector(".logs-scope-select");
+  selector.value = "global";
+  selector.dispatchEvent(new window.Event("change", { bubbles: true }));
+  surface.applyBoardLogsReceiveEvent({ kind: "log_stream_gap" });
+
+  surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1",
+    entries: [{ id: 1, project_scope: "project-alpha", severity: "info", message: "old scope" }] });
+  const state = surface.ensureLogState("logs-1");
+  assert.deepEqual(state.entries, []);
+  assert.equal(state.loading, true);
+  assert.equal(sent.at(-1).scope, "global");
+  const requested = sent.length;
+  surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
+  assert.equal(sent.length, requested, "the new scope read already covers the gap");
+  assert.equal(state.loading, false);
 });

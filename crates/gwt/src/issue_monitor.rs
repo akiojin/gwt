@@ -4028,6 +4028,9 @@ pub struct IssueMonitorLaunchRequest {
     pub delivery_id: Option<String>,
     #[serde(default)]
     pub launch_session_strategy: IssueMonitorLaunchSessionStrategy,
+    /// The additional launch this request opens (Issue #8950).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reservation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22707,6 +22710,7 @@ impl IssueMonitorState {
             linked_issue_kind,
             delivery_id: None,
             launch_session_strategy: self.take_launch_session_strategy(issue_number),
+            reservation_id: None,
         })
     }
 
@@ -23306,6 +23310,7 @@ impl IssueMonitorState {
                                 linked_issue_kind: delivery.linked_issue_kind,
                                 delivery_id: Some(delivery.delivery_id.clone()),
                                 launch_session_strategy: delivery.launch_session_strategy,
+                                reservation_id: None,
                             })
                         {
                             launches.push(request);
@@ -23384,6 +23389,7 @@ impl IssueMonitorState {
                         linked_issue_kind: delivery.linked_issue_kind,
                         delivery_id: Some(delivery.delivery_id.clone()),
                         launch_session_strategy: delivery.launch_session_strategy,
+                        reservation_id: None,
                     })
                 }),
         );
@@ -32279,6 +32285,7 @@ mod tests {
                     linked_issue_kind: delivery.linked_issue_kind,
                     delivery_id: None,
                     launch_session_strategy: delivery.launch_session_strategy,
+                    reservation_id: None,
                 });
             assert!(
                 restored.take_pending_launch_requests().is_empty(),

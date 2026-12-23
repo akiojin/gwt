@@ -327,6 +327,23 @@ impl TaskStore {
     /// `None` means neither a snapshot nor initialization evidence exists.
     /// A partial store requires recovery, never automatic reinitialization.
     pub fn read(&self) -> Result<Option<Snapshot>, TaskError> {
+        let mut recovery = BTreeSet::new();
+        let Some(mut snapshot) = self.read_with_recovery(&mut recovery)? else {
+            return Ok(None);
+        };
+        // Reserve the revisions of the Reopen operations that the next write
+        // will publish atomically. Reads never append to the persisted audit.
+        for id in recovery {
+            snapshot.invalidate(&id)?;
+            snapshot.revision = snapshot.next_revision()?;
+        }
+        Ok(Some(snapshot))
+    }
+
+    fn read_with_recovery(
+        &self,
+        recovery: &mut BTreeSet<String>,
+    ) -> Result<Option<Snapshot>, TaskError> {
         let initialized = match std::fs::read(self.path.with_extension("initialized")) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -380,7 +397,7 @@ impl TaskStore {
                         })
                 })
             || checked_tasks.len() != snapshot.tasks.len()
-            || !snapshot.intake_matches_receipts()
+            || !snapshot.intake_matches_receipts(recovery)
             || snapshot.sources.iter().any(|(id, source)| {
                 id != &source.id
                     || source.project_key != self.project_key
@@ -412,6 +429,10 @@ impl TaskStore {
             return Err(TaskError::Unreadable(
                 "invalid request task snapshot".into(),
             ));
+        }
+        for id in recovery.iter() {
+            tracing::warn!(task_id = %id, revision = snapshot.revision,
+                "Legacy completion reused earlier evidence; PM reassessment required");
         }
         Ok(Some(snapshot))
     }
@@ -473,7 +494,8 @@ impl TaskStore {
             "pm.request_tasks",
         )
         .map_err(|error| TaskError::PersistenceUnconfirmed(error.to_string()))?;
-        let existing = self.read()?;
+        let mut recovery = BTreeSet::new();
+        let existing = self.read_with_recovery(&mut recovery)?;
         let initialize = existing.is_none();
         let mut state = existing.unwrap_or_else(|| Snapshot::empty(&self.project_key));
         let digest = request.digest(actor)?;
@@ -484,6 +506,16 @@ impl TaskStore {
         {
             if previous.request_digest != digest {
                 return Err(TaskError::OperationConflict);
+            }
+            // A legacy completion may even have an empty (no change) receipt.
+            if let Action::Complete {
+                task_id,
+                review_generation,
+                evidence,
+                ..
+            } = &request.action
+            {
+                state.check_fresh_evidence(task_id, *review_generation, evidence)?;
             }
             // Skipped imports have no stored source to check until the request is replayed.
             if let Action::ImportHistory { source, .. } = &request.action {
@@ -519,56 +551,31 @@ impl TaskStore {
             }
             previous.clone()
         } else {
-            if state.revision != request.expected_revision {
-                return Err(TaskError::Conflict {
-                    current_revision: state.revision,
-                });
+            // Persist ordinary schema-v1 transitions before the caller's
+            // mutation. Older readers must be able to replay each receipt
+            // directly from the rows in the preceding revision.
+            for task_id in recovery {
+                let reopen = Request {
+                    operation_id: format!("legacy-reopen:{}:{digest}", state.revision),
+                    expected_revision: state.revision,
+                    reason: "Earlier completion reused evidence from a prior review".into(),
+                    action: Action::Reopen { task_id },
+                };
+                if reopen.operation_id == request.operation_id
+                    || state
+                        .receipts
+                        .iter()
+                        .any(|r| r.operation_id == reopen.operation_id)
+                {
+                    return Err(TaskError::OperationConflict);
+                }
+                let recovery_actor = Actor {
+                    kind: ActorKind::Pm,
+                    id: "gwt:legacy-evidence-recovery".into(),
+                };
+                state.append(&recovery_actor, &reopen, reopen.digest(&recovery_actor)?)?;
             }
-            let previous = state.tasks.clone();
-            let (action, source_id) = state.transition(&request.action)?;
-            state.revision = state
-                .revision
-                .checked_add(1)
-                .ok_or_else(|| TaskError::Invalid("revision exhausted".into()))?;
-            let receipt = Receipt {
-                operation_id: request.operation_id.clone(),
-                action: action.name().into(),
-                normalized_progress_digest: match &request.action {
-                    Action::Progress {
-                        status,
-                        wait_reason: Some(_),
-                        ..
-                    } if *status != TaskStatus::Waiting => {
-                        let mut normalized = request.clone();
-                        if let Action::Progress { wait_reason, .. } = &mut normalized.action {
-                            *wait_reason = None;
-                        }
-                        Some(normalized.digest(actor)?)
-                    }
-                    Action::Progress { .. } => Some(digest.clone()),
-                    _ => None,
-                },
-                request_digest: digest,
-                revision: state.revision,
-                actor: actor.clone(),
-                at: UtcTimestamp::now(),
-                reason: request.reason.clone(),
-                source_id,
-                child_count: match &request.action {
-                    Action::Decompose { children, .. } if children.len() > 1 => {
-                        Some(children.len())
-                    }
-                    _ => None,
-                },
-                tasks: state
-                    .tasks
-                    .iter()
-                    .filter(|(id, task)| previous.get(*id) != Some(*task))
-                    .map(|(_, task)| task.clone())
-                    .collect(),
-            };
-            state.receipts.push(receipt.clone());
-            receipt
+            state.append(actor, request, digest)?
         };
         // An earlier call may have renamed successfully but failed directory sync.
         // Re-publish even on exact replay, under the same stable lock, before ACK.
@@ -847,7 +854,9 @@ impl Snapshot {
         }
     }
 
-    fn intake_matches_receipts(&self) -> bool {
+    // Schema v1 writers initially allowed a later review to reuse all evidence.
+    // Validate the complete original audit before projecting any reopen.
+    fn intake_matches_receipts(&self, recovery: &mut BTreeSet<String>) -> bool {
         // Only the first capture makes a turn pending. Replaying it after
         // classification must not put the turn back in the inbox.
         let mut imports = BTreeSet::new();
@@ -856,6 +865,7 @@ impl Snapshot {
         let mut pending_by_source = BTreeMap::new();
         let mut previous = BTreeMap::new();
         let mut histories = BTreeMap::<&str, EvidenceHistory>::new();
+        let mut implicit = BTreeMap::<&str, Task>::new();
         for receipt in &self.receipts {
             use ReceiptKind::*;
             let Some(kind) = ReceiptKind::parse(&receipt.action) else {
@@ -872,7 +882,31 @@ impl Snapshot {
             match kind {
                 AddChild | Update | Reopen | Cancel | Progress | Complete | Reassess => {
                     if !receipt.matches_task_change(kind, &previous, &self.project_key) {
-                        return false;
+                        // #8963 persisted changes from a child-only projection
+                        // without first recording Reopen. Only retry from that
+                        // exact projection, with the same transition and digest checks.
+                        if implicit.is_empty() {
+                            return false;
+                        }
+                        let mut projected = previous.clone();
+                        projected.extend(implicit.iter().map(|(&id, task)| (id, task)));
+                        if !receipt.matches_task_change(kind, &projected, &self.project_key) {
+                            return false;
+                        }
+                        // The implicit reopen did not invalidate completed ancestors.
+                        for parent in receipt
+                            .tasks
+                            .iter()
+                            .filter(|task| implicit.contains_key(task.draft.id.as_str()))
+                            .filter_map(|task| task.parent_id.as_ref())
+                        {
+                            if previous
+                                .get(parent.as_str())
+                                .is_some_and(|p| p.status == TaskStatus::Completed)
+                            {
+                                recovery.insert(parent.clone());
+                            }
+                        }
                     }
                 }
                 HistoryAlreadyImported | HistorySkippedCompleted => {
@@ -951,24 +985,119 @@ impl Snapshot {
                 }
             }
             for task in &receipt.tasks {
+                implicit.remove(task.draft.id.as_str());
+                if task.status != TaskStatus::Completed {
+                    recovery.remove(&task.draft.id);
+                }
                 // Transition replay only sees this receipt's changed tasks.
                 // Check evidence across reviews before recording this one.
                 if let Some(completion) = &task.completion {
                     let history = histories.entry(&task.draft.id).or_default();
                     if !history.has_fresh(completion.review_generation, &completion.evidence) {
-                        return false;
+                        let mut pending = task.clone();
+                        pending.status = TaskStatus::Pending;
+                        pending.review_required = true;
+                        pending.review_generation = pending.review_generation.saturating_add(1);
+                        pending.completion = None;
+                        pending.next_action = None;
+                        implicit.insert(&task.draft.id, pending);
                     }
                     history.record(completion);
                 }
                 previous.insert(task.draft.id.as_str(), task);
             }
         }
+        recovery.extend(implicit.keys().map(|id| (*id).to_owned()));
         imports.len() == self.unverified_history.len()
             && pending_by_source.keys().copied().eq(self.sources.keys())
             && pending_by_source
                 .into_iter()
                 .filter_map(|(id, pending)| pending.then_some(id))
                 .eq(self.pending.iter())
+    }
+
+    fn check_fresh_evidence(
+        &self,
+        task_id: &str,
+        review_generation: u64,
+        evidence: &[String],
+    ) -> Result<(), TaskError> {
+        // Reassessment advances the review, but cannot make old evidence fresh.
+        if review_generation > 1 {
+            let mut history = EvidenceHistory::default();
+            for completion in self
+                .receipts
+                .iter()
+                .flat_map(|receipt| &receipt.tasks)
+                .filter(|past| past.draft.id == task_id)
+                .filter_map(|past| past.completion.as_ref())
+            {
+                history.record(completion);
+            }
+            if !history.has_fresh(review_generation, evidence) {
+                return Err(TaskError::StaleReview);
+            }
+        }
+        Ok(())
+    }
+
+    fn next_revision(&self) -> Result<u64, TaskError> {
+        self.revision
+            .checked_add(1)
+            .ok_or_else(|| TaskError::Invalid("revision exhausted".into()))
+    }
+
+    fn append(
+        &mut self,
+        actor: &Actor,
+        request: &Request,
+        digest: String,
+    ) -> Result<Receipt, TaskError> {
+        if self.revision != request.expected_revision {
+            return Err(TaskError::Conflict {
+                current_revision: self.revision,
+            });
+        }
+        let previous = self.tasks.clone();
+        let (action, source_id) = self.transition(&request.action)?;
+        self.revision = self.next_revision()?;
+        let receipt = Receipt {
+            operation_id: request.operation_id.clone(),
+            action: action.name().into(),
+            normalized_progress_digest: match &request.action {
+                Action::Progress {
+                    status,
+                    wait_reason: Some(_),
+                    ..
+                } if *status != TaskStatus::Waiting => {
+                    let mut normalized = request.clone();
+                    if let Action::Progress { wait_reason, .. } = &mut normalized.action {
+                        *wait_reason = None;
+                    }
+                    Some(normalized.digest(actor)?)
+                }
+                Action::Progress { .. } => Some(digest.clone()),
+                _ => None,
+            },
+            request_digest: digest,
+            revision: self.revision,
+            actor: actor.clone(),
+            at: UtcTimestamp::now(),
+            reason: request.reason.clone(),
+            source_id,
+            child_count: match &request.action {
+                Action::Decompose { children, .. } if children.len() > 1 => Some(children.len()),
+                _ => None,
+            },
+            tasks: self
+                .tasks
+                .iter()
+                .filter(|(id, task)| previous.get(*id) != Some(*task))
+                .map(|(_, task)| task.clone())
+                .collect(),
+        };
+        self.receipts.push(receipt.clone());
+        Ok(receipt)
     }
 
     fn task_mut(&mut self, id: &str) -> Result<&mut Task, TaskError> {
@@ -1208,22 +1337,7 @@ impl Snapshot {
                 for reference in evidence {
                     require_text(reference)?;
                 }
-                // Reassessment advances the review, but cannot make old evidence fresh.
-                if *review_generation > 1 {
-                    let mut history = EvidenceHistory::default();
-                    for completion in self
-                        .receipts
-                        .iter()
-                        .flat_map(|receipt| &receipt.tasks)
-                        .filter(|past| past.draft.id == *task_id)
-                        .filter_map(|past| past.completion.as_ref())
-                    {
-                        history.record(completion);
-                    }
-                    if !history.has_fresh(*review_generation, evidence) {
-                        return Err(TaskError::StaleReview);
-                    }
-                }
+                self.check_fresh_evidence(task_id, *review_generation, evidence)?;
                 if self.tasks.values().any(|child| {
                     child.parent_id.as_deref() == Some(task_id)
                         && child.status != TaskStatus::Completed
@@ -1778,7 +1892,7 @@ mod tests {
             },
         };
         receipt.request_digest = request.digest(&receipt.actor).unwrap();
-        assert!(snapshot.intake_matches_receipts());
+        assert!(snapshot.intake_matches_receipts(&mut BTreeSet::new()));
         let bytes = serde_json::to_vec(&snapshot).unwrap();
         std::fs::write(&store.path, &bytes).unwrap();
         let restarted = self::store(&dir);
@@ -1853,7 +1967,7 @@ mod tests {
         snapshot.receipts[1].action = "future_operation".into();
         // Keep the intake accounting consistent so only the unknown kind fails.
         snapshot.pending.insert("turn-1".into());
-        assert!(!snapshot.intake_matches_receipts());
+        assert!(!snapshot.intake_matches_receipts(&mut BTreeSet::new()));
     }
 
     fn assert_single_task_delta_required(action: Value) {
@@ -2206,10 +2320,8 @@ mod tests {
         assert_eq!(state.receipts[3].tasks[0].status, TaskStatus::Completed);
     }
 
-    #[test]
-    fn restarted_store_rejects_reused_evidence_after_user_reopen() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = store(&dir);
+    fn legacy_reused_store(dir: &tempfile::TempDir, finish_parent: bool) -> (Snapshot, Request) {
+        let db = store(dir);
         seed(&db);
         apply(&db, "done", 2, complete("child", 1, 1)).unwrap();
         let reopen = Request {
@@ -2233,6 +2345,17 @@ mod tests {
         fresh["evidence"] = json!(["verified:after-review"]);
         apply(&db, "finish", 5, fresh).unwrap();
 
+        if finish_parent {
+            apply(
+                &db,
+                "parent-review",
+                6,
+                json!({"kind":"reassess","task_id":"parent",
+                "condition_revision":1,"review_generation":2,"next_action":"Check parent"}),
+            )
+            .unwrap();
+            apply(&db, "parent-done", 7, complete("parent", 1, 2)).unwrap();
+        }
         // Replace the first completion with a valid receipt from a different
         // history. Each receipt still matches its own request in isolation.
         let other_dir = tempfile::tempdir().unwrap();
@@ -2245,13 +2368,141 @@ mod tests {
         let bytes = serde_json::to_vec(&state).unwrap();
         std::fs::write(&db.path, &bytes).unwrap();
 
+        (state, reopen)
+    }
+
+    #[test]
+    fn implicit_reopen_history_survives_reassessment_and_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, _) = legacy_reused_store(&dir, true);
+        let db = store(&dir);
+        // #8963 projected only the child and wrote the next change directly,
+        // without a Reopen receipt or a change to its parent's row.
+        let child = state.tasks.get_mut("child").unwrap();
+        child.status = TaskStatus::Pending;
+        child.completion = None;
+        child.review_required = true;
+        child.review_generation += 1;
+        let pm = actor(ActorKind::Pm);
+        for (id, action) in [
+            (
+                "legacy-review",
+                json!({"kind":"reassess","task_id":"child",
+                "condition_revision":1,"review_generation":3,"next_action":"Check the outcome"}),
+            ),
+            ("legacy-finish", complete("child", 1, 3)),
+        ] {
+            let request = Request {
+                operation_id: id.into(),
+                expected_revision: state.revision,
+                reason: "Verify the outcome".into(),
+                action: serde_json::from_value(action).unwrap(),
+            };
+            let receipt = state
+                .append(&pm, &request, request.digest(&pm).unwrap())
+                .unwrap();
+            let bytes = serde_json::to_vec(&state).unwrap();
+            std::fs::write(&db.path, &bytes).unwrap();
+            let read = db.read().unwrap().unwrap();
+            assert_eq!(read.receipts, state.receipts);
+            assert_eq!(read.tasks["child"], state.tasks["child"]);
+            assert_eq!(read.tasks["parent"].status, TaskStatus::Pending);
+            assert!(read.tasks["parent"].review_required);
+            assert_eq!(db.apply(&pm, &request).unwrap(), receipt);
+            assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+        }
+        let review = state
+            .receipts
+            .iter_mut()
+            .find(|r| r.operation_id == "legacy-review")
+            .unwrap();
+        review.request_digest.clear();
+        std::fs::write(&db.path, serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(matches!(db.read(), Err(TaskError::Unreadable(_))));
+    }
+
+    #[test]
+    fn legacy_reused_child_invalidates_completed_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let (before, _) = legacy_reused_store(&dir, true);
+        assert_eq!(before.tasks["parent"].status, TaskStatus::Completed);
+        let pending = store(&dir).read().unwrap().unwrap();
+        for id in ["child", "parent"] {
+            let task = &pending.tasks[id];
+            assert_eq!(task.status, TaskStatus::Pending);
+            assert!(task.review_required && task.completion.is_none());
+            assert_eq!(task.review_generation, 3);
+        }
+    }
+
+    #[test]
+    fn legacy_reused_evidence_requires_task_local_reassessment_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, reopen) = legacy_reused_store(&dir, false);
+        let db = store(&dir);
+        let bytes = std::fs::read(&db.path).unwrap();
         let restarted = store(&dir);
-        assert!(matches!(restarted.read(), Err(TaskError::Unreadable(_))));
-        assert!(matches!(
-            restarted.apply(&actor(ActorKind::User), &reopen),
-            Err(TaskError::Unreadable(_))
-        ));
+        let pending = restarted.read().unwrap().unwrap();
+        assert_eq!(pending.receipts, state.receipts);
+
+        let child = &pending.tasks["child"];
+        assert_eq!(child.status, TaskStatus::Pending);
+        assert!(child.review_required && child.completion.is_none());
+        assert_eq!(child.review_generation, 3);
         assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+
+        let mut reused = complete("child", 1, 2);
+        reused["evidence"] = json!(["verified:after-review"]);
+        assert!(matches!(
+            apply(&restarted, "finish", 5, reused.clone()),
+            Err(TaskError::StaleReview)
+        ));
+        restarted.apply(&actor(ActorKind::User), &reopen).unwrap();
+        assert_eq!(restarted.read().unwrap().unwrap(), pending);
+        apply(
+            &restarted,
+            "recover",
+            pending.revision,
+            json!({"kind":"reassess","task_id":"child",
+            "condition_revision":1,"review_generation":3,"next_action":"Verify again"}),
+        )
+        .unwrap();
+        // A schema-v1 reader only knows the previous persisted task rows.
+        let saved: Snapshot = serde_json::from_slice(&std::fs::read(&db.path).unwrap()).unwrap();
+        let mut previous: BTreeMap<_, _> = state
+            .tasks
+            .iter()
+            .map(|(id, task)| (id.as_str(), task))
+            .collect();
+        for receipt in &saved.receipts[state.receipts.len()..] {
+            let kind = ReceiptKind::parse(&receipt.action).unwrap();
+            assert!(
+                receipt.matches_task_change(kind, &previous, &saved.project_key),
+                "{}",
+                receipt.action
+            );
+            for task in &receipt.tasks {
+                previous.insert(task.draft.id.as_str(), task);
+            }
+        }
+        assert_eq!(saved.schema_version, 1);
+        assert_eq!(saved.receipts.last().unwrap().action, "reassess");
+        assert_eq!(saved.tasks["child"].status, TaskStatus::Pending);
+        reused["review_generation"] = json!(3);
+        assert!(matches!(
+            apply(&restarted, "retry-old", saved.revision, reused),
+            Err(TaskError::StaleReview)
+        ));
+        apply(
+            &restarted,
+            "recover-finish",
+            saved.revision,
+            complete("child", 1, 3),
+        )
+        .unwrap();
+        let recovered = db.read().unwrap().unwrap();
+        assert_eq!(recovered.tasks["child"].status, TaskStatus::Completed);
+        assert_eq!(recovered.receipts[..6], state.receipts);
     }
 
     #[test]
