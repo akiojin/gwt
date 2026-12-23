@@ -2715,8 +2715,7 @@ fn launch_reservation_view(
         "session_id": reservation.session_id,
         "requested_at": reservation.requested_at,
         "reason": match status {
-            Status::Failed => Some(reservation.failure.as_deref()
-                .unwrap_or("the launch host stopped before the Session opened")),
+            Status::Failed => Some(reservation.failure_reason()),
             _ => None,
         },
     })
@@ -2817,22 +2816,23 @@ fn run_monitor_launch_instruction<E: CliEnv>(
         agent_member_id: agent_member_id.as_deref(),
         ..instruction.clone()
     };
-    let decide = |prefs: &crate::IssueMonitorPrefs, facts: &LaunchReservationFacts| {
+    let decide = |prefs: &mut crate::IssueMonitorPrefs, facts: &LaunchReservationFacts| {
         let running = crate::IssueMonitorState::with_prefs(Default::default(), prefs.clone())
             .has_monitor_pane_for_issue(number);
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+        prefs.end_overtaken_queue_launches(number, running, facts);
         prefs.decide_launch(&instruction, running, facts, &now)
     };
     // Process and Session reads stay outside the prefs lock. A replay is
     // answered here, before any check that could refuse a new launch.
-    let observed = crate::load_issue_monitor_prefs(&prefs_path).map_err(io_as_api_error)?;
+    let mut observed = crate::load_issue_monitor_prefs(&prefs_path).map_err(io_as_api_error)?;
     let facts = LaunchReservationFacts::observe(
         &project_root,
         &gwt_core::paths::gwt_sessions_dir(),
         &observed,
         &instruction,
     );
-    if let Some((answer, code)) = launch_decision_answer(number, &decide(&observed, &facts)) {
+    if let Some((answer, code)) = launch_decision_answer(number, &decide(&mut observed, &facts)) {
         out.push_str(&answer.to_string());
         out.push('\n');
         return Ok(code);

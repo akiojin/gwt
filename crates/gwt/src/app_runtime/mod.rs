@@ -1777,6 +1777,8 @@ pub(crate) struct DeferredIssueMonitorLaunch {
     pub(crate) linked_issue_kind: gwt::LinkedIssueKind,
     pub(crate) delivery_id: Option<String>,
     pub(crate) launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy,
+    /// The additional launch this request opens (Issue #8950).
+    pub(crate) reservation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5962,13 +5964,7 @@ impl AppRuntime {
             .take()
             .unwrap_or_default()
         {
-            events.extend(self.auto_launch_issue_monitor_delivery_events_for_project(
-                &launch.project_root,
-                launch.issue_number,
-                launch.linked_issue_kind,
-                launch.delivery_id,
-                launch.launch_session_strategy,
-            ));
+            events.extend(self.issue_monitor_launch_request_events(launch));
         }
         events
     }
@@ -9419,13 +9415,16 @@ impl AppRuntime {
 
         let mut events = Vec::new();
         for request in monitor.take_pending_launch_requests() {
-            events.extend(self.auto_launch_issue_monitor_delivery_events_for_project(
-                project_root,
-                request.issue_number,
-                request.linked_issue_kind,
-                request.delivery_id.clone(),
-                request.launch_session_strategy,
-            ));
+            events.extend(
+                self.issue_monitor_launch_request_events(DeferredIssueMonitorLaunch {
+                    project_root: project_root.to_path_buf(),
+                    issue_number: request.issue_number,
+                    linked_issue_kind: request.linked_issue_kind,
+                    delivery_id: request.delivery_id,
+                    launch_session_strategy: request.launch_session_strategy,
+                    reservation_id: request.reservation_id,
+                }),
+            );
         }
         events
     }
@@ -10181,13 +10180,16 @@ impl AppRuntime {
             return events;
         };
         for request in monitor.take_pending_launch_requests() {
-            events.extend(self.auto_launch_issue_monitor_delivery_events_for_project(
-                &project_root,
-                request.issue_number,
-                request.linked_issue_kind,
-                request.delivery_id,
-                request.launch_session_strategy,
-            ));
+            events.extend(
+                self.issue_monitor_launch_request_events(DeferredIssueMonitorLaunch {
+                    project_root: project_root.to_path_buf(),
+                    issue_number: request.issue_number,
+                    linked_issue_kind: request.linked_issue_kind,
+                    delivery_id: request.delivery_id,
+                    launch_session_strategy: request.launch_session_strategy,
+                    reservation_id: request.reservation_id,
+                }),
+            );
         }
         // Issue #4084 AC-2/AC-3: the scan already committed the release, so the
         // pane is closed without publishing a second `window_closed` control.
