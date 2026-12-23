@@ -2571,8 +2571,13 @@ mod tests {
 
     #[test]
     fn pm_reconciles_reopened_request_across_start_turn_and_cycle() {
+        use super::super::pm_reporting::REQUEST_TASK_READ_BUDGET;
+        use gwt_core::deadline_budget::ScopedDeadlineBudget;
         use gwt_core::pm_request_tasks::{Actor, ActorKind, TaskStatus, TaskStore};
         use serde_json::json;
+        let _budget = ScopedDeadlineBudget::hang_guard(&REQUEST_TASK_READ_BUDGET);
+        let started = Instant::now();
+        let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(started);
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2647,8 +2652,19 @@ mod tests {
         let before = std::fs::read(&prefs).unwrap();
         {
             let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "second");
-            let _deadline =
-                gwt_core::operation_deadline::ScopedOperationDeadline::enter(Instant::now());
+            // Model returning from the receipt fsync after the prompt budget is spent.
+            let end = started + USER_PROMPT_SUBMIT_HOOK_DEADLINE;
+            let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(end);
+            let _after_receipt = gwt_core::operation_deadline::ScopedOperationClock::set(end);
+            let context = super::super::pm_reporting::request_task_context(&pm).unwrap();
+            assert!(
+                context.contains("revision 4, unfinished 1, review required 1"),
+                "{context}"
+            );
+        }
+        {
+            let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "second");
+            let _spent = ScopedDeadlineBudget::pin(&REQUEST_TASK_READ_BUDGET, Duration::ZERO);
             let context = super::super::pm_reporting::request_task_context(&pm).unwrap();
             assert!(
                 context.contains("Request tasks degraded (deadline)"),

@@ -334,10 +334,18 @@ fn registered_pm_session(worktree: &Path, session: Option<&str>) -> Option<Strin
     .then(|| session.to_owned())
 }
 
+// The preceding receipt fsync may have spent the entire prompt budget.
+// Only time spent reading the ledger should degrade its summary.
+pub(super) const REQUEST_TASK_READ_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
+    gwt_core::deadline_budget::DeadlineBudget::new(
+        "PM_REQUEST_TASK_READ",
+        std::time::Duration::from_millis(200),
+    );
+
 /// Only project aggregate counts enter the hook. The PM must read fresh
 /// details through the authorized adapter before deciding on a tracking change.
 pub(crate) fn request_task_context(worktree: &Path) -> Option<String> {
-    use gwt_core::operation_deadline::{current, now};
+    use gwt_core::operation_deadline::now;
 
     let session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
     if !super::is_resident_pm_session(worktree, Some(&session)) {
@@ -345,8 +353,7 @@ pub(crate) fn request_task_context(worktree: &Path) -> Option<String> {
     }
     // Full receipt replay can outlive the prompt. Bound startup too, and
     // never send a late result into another turn.
-    let limit = now() + super::event_dispatcher::USER_PROMPT_SUBMIT_HOOK_DEADLINE;
-    let deadline = current().map_or(limit, |outer| outer.min(limit));
+    let deadline = now() + REQUEST_TASK_READ_BUDGET.resolve();
     let summary = (|| {
         if now() >= deadline {
             return None;
@@ -772,6 +779,8 @@ mod tests {
         use gwt_core::pm_request_tasks::{Actor, ActorKind, TaskStore};
         use serde_json::json;
 
+        let _budget =
+            gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(&REQUEST_TASK_READ_BUDGET);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let pm = fixture(home.path());
