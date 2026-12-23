@@ -1431,6 +1431,8 @@ pub fn pm_status_from_launch_prefs(
             .as_ref()
             .and_then(|profile| profile.reasoning.clone()),
         is_running: running_profile.is_some(),
+        // Only the GUI owns the pending preparation and pane launch records.
+        is_starting: false,
         // #4486 AC-7: a live PM cannot be blocked, so the panel never has
         // to reconcile "running" with a stale block.
         start_block: running_profile

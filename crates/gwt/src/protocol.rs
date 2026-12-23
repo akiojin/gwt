@@ -3203,6 +3203,8 @@ pub enum BackendEvent {
         running_model: Option<String>,
         running_reasoning: Option<String>,
         is_running: bool,
+        /// A current PM preparation or pane launch, never just a saved registration.
+        is_starting: bool,
         agent_options: Vec<PmAgentOption>,
         /// #4486 AC-7: why the PM is not running, when the reason is one a
         /// Restart cannot clear. `None` means Restart is worth offering —
@@ -5461,6 +5463,7 @@ mod tests {
             running_model: None,
             running_reasoning: None,
             is_running: false,
+            is_starting: false,
             agent_options: Vec::new(),
             start_block: None,
         };

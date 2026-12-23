@@ -548,73 +548,39 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   removal.addEventListener("click", event => { if (event.target === removal) closeRemoval(); });
   const removalEscape = event => { if (removalId !== null && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeRemoval(); } };
   document.addEventListener("keydown", removalEscape);
-  function memberRow(member, index, count, projectAssignments) {
+  function memberRow(member, index, count, rowContents) {
     const current = liveWork(member), target = workTarget(current), key = JSON.stringify(target);
     let cached = memberRows.get(member.member_id);
     if (!cached || cached.key !== key) {
       cached?.row.remove();
       const row = document.createElement("article"); row.className = "roster-row"; row.dataset.memberId = member.member_id; row.setAttribute("role", "listitem"); row.tabIndex = 0;
-      const who = document.createElement("div"); who.className = "roster-who";
-      const name = document.createElement("h3"), purpose = document.createElement(current ? "button" : "span"); purpose.className = "roster-purpose";
-      const state = document.createElement(current ? "button" : "span"); state.className = `roster-state${current ? " roster-current" : ""}`;
-      if (current) {
-        for (const button of [purpose, state]) {
-          button.type = "button";
-          button.addEventListener("click", event => { event.stopPropagation(); openCurrent(member.member_id, target); });
-        }
-        state.title = "Open current work in Works";
-      }
-      const assignments = document.createElement("div"); assignments.className = "roster-assignments";
-      assignments.setAttribute("role", "group"); assignments.setAttribute("aria-label", "Project assignments");
-      // Issue #7646: the ledger order is the assignee priority.
-      const order = document.createElement("div"); order.className = "roster-order"; order.setAttribute("role", "group");
-      const position = document.createElement("span"); position.className = "roster-order-position"; order.append(position);
-      for (const [action, glyph] of [["move-up", "▲"], ["move-down", "▼"], ["remove", "Delete"]]) {
-        const button = document.createElement("button"); button.type = "button"; button.dataset.action = action; button.textContent = glyph;
-        button.addEventListener("click", () => {
-          const roster = rosterModel.read(), latest = roster.members.find(item => item.member_id === member.member_id);
-          if (disposed || !latest || !rosterReady(roster) || roster.pending_roster) return;
-          if (configuredPm(latest)) return;
-          if (action === "remove") openRemoval(latest.member_id, button);
-          else onMoveMember(latest.member_id, action === "move-up" ? "up" : "down");
-        });
-        order.append(button);
-      }
-      // The controls sit at the row's trailing edge, so the body of the row stays the selection target.
-      const traits = document.createElement("span"); traits.className = "roster-row-traits";
-      const priorityNotice = document.createElement("span"); priorityNotice.className = "settings-help"; priorityNotice.dataset.environmentPriorityNotice = ""; priorityNotice.hidden = true;
-      who.append(name, purpose, traits, priorityNotice, assignments); row.append(avatar(member), who, state, order);
       row.addEventListener("click", event => { if (!event.target.closest("button")) selectMember(member.member_id); });
       row.addEventListener("keydown", event => { if (event.target === row && ["Enter", " "].includes(event.key)) { event.preventDefault(); selectMember(member.member_id); } });
-      cached = { key, row, assignments }; memberRows.set(member.member_id, cached);
+      cached = { key, row }; memberRows.set(member.member_id, cached);
     }
     const { row } = cached, unavailable = member.assignment?.session_id && activityModel.read().count === null;
     row.setAttribute("aria-selected", String(member.member_id === selectedId));
-    renderAgentAvatar(row.querySelector(".roster-avatar"), member);
-    row.querySelector("h3").textContent = member.name;
-    const order = row.querySelector(".roster-order"), held = !rosterReady(rosterModel.read()) || !!rosterModel.read().pending_roster;
-    order.hidden = view !== "ledger" || configuredPm(member);
-    order.setAttribute("aria-label", `Order and deletion for ${member.name}`);
-    order.querySelector(".roster-order-position").textContent = String(index + 1);
-    order.querySelector(".roster-order-position").title = "Assignment priority";
-    for (const [action, label, edge] of [["move-up", `Move ${member.name} up`, index === 0 && `${member.name} is already first.`],
-      ["move-down", `Move ${member.name} down`, index === count - 1 && `${member.name} is already last.`], ["remove", `Delete ${member.name}`, removalBlocker(member)]]) {
-      const button = order.querySelector(`[data-action="${action}"]`);
-      button.setAttribute("aria-label", label); explainDisabled(button, label, held ? IN_PROGRESS : edge || (configuredPm(member) ? "The Project Manager is fixed." : null));
-    }
-    const purpose = row.querySelector(".roster-purpose");
+    const roster = rosterModel.read();
     const reason = current && windowCatalogModel.read().catalog.waitingDetails?.[current.window_id];
-    purpose.textContent = reason ? `Waiting for input · ${reason}` : holdsPmRole(member) ? `${configuredPm(member) ? "Project Manager" : "Project Manager assignment retained"}${member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key ? ` · ${member.pm_project_key}` : ""}` : current ? workTitle(current) : unavailable ? "Activity unavailable" : "Waiting for the next issue"; purpose.title = purpose.textContent;
-    const traits = row.querySelector(".roster-row-traits");
-    traits.textContent = traitsSummary(member); traits.title = traits.textContent; traits.hidden = view !== "ledger" || !traits.textContent;
-    const priorityNotice = row.querySelector("[data-environment-priority-notice]");
-    priorityNotice.hidden = view !== "ledger" || !memberPriority(member.member_id)?.reverted_to_project;
-    priorityNotice.textContent = priorityNotice.hidden ? "" : ENVIRONMENT_ORDER_RESTORED;
+    const purpose = reason ? `Waiting for input · ${reason}` : holdsPmRole(member) ? `${configuredPm(member) ? "Project Manager" : "Project Manager assignment retained"}${member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key ? ` · ${member.pm_project_key}` : ""}` : current ? workTitle(current) : unavailable ? "Activity unavailable" : "Waiting for the next issue";
     const summaries = (member.active_assignments || []).filter(summary =>
       view === "ledger" || summary.project_key === rosterModel.read().project_key);
-    cached.assignments.hidden = !summaries.length;
-    if (summaries.length) projectAssignments.push({
-      host: cached.assignments, memberId: member.member_id, summaries,
+    rowContents.push({
+      host: row, memberId: member.member_id, name: member.name, avatar: agentAvatar(member),
+      purpose, traits: traitsSummary(member), ledger: view === "ledger",
+      priorityNotice: view === "ledger" && memberPriority(member.member_id)?.reverted_to_project ? ENVIRONMENT_ORDER_RESTORED : "",
+      state: current ? `In Works${current.issue_number ? ` #${current.issue_number}` : ""}`
+        : holdsPmRole(member) ? "" : unavailable ? "Activity unavailable" : "Waiting",
+      onWork: current ? () => openCurrent(member.member_id, target) : null,
+      index, count, fixed: configuredPm(member), removalReason: removalBlocker(member),
+      pendingReason: !rosterReady(roster) || roster.pending_roster ? IN_PROGRESS : null,
+      onAction(action, button) {
+        const roster = rosterModel.read(), latest = roster.members.find(item => item.member_id === member.member_id);
+        if (disposed || !latest || !rosterReady(roster) || roster.pending_roster || configuredPm(latest)) return;
+        if (action === "remove") openRemoval(latest.member_id, button);
+        else onMoveMember(latest.member_id, action === "move-up" ? "up" : "down");
+      },
+      summaries,
       currentSession: current?.session_id, projectKey: rosterModel.read().project_key,
       onOpen(summary) {
         const roster = rosterModel.read();
@@ -625,10 +591,6 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
         else selectMember(member.member_id);
       },
     });
-    // PM status comes from pm_status. No Issue assignment does not imply an idle PM.
-    const state = row.querySelector(".roster-state");
-    state.hidden = !current && holdsPmRole(member);
-    state.textContent = state.hidden ? "" : current ? `In Works${current.issue_number ? ` #${current.issue_number}` : ""}` : unavailable ? "Activity unavailable" : "Waiting";
     return row;
   }
   function sync() {
@@ -658,7 +620,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     const detailKey = selected ? JSON.stringify([selected.member_id, target]) : null;
     const reviews = liveReviews();
     reviewHost.hidden = reviews.length === 0;
-    const projectAssignments = [];
+    const rowContents = [];
     const error = element.querySelector(".roster-error"); error.textContent = roster.error || ""; error.hidden = !roster.error;
     const fixed = element.querySelector(".roster-fixed-pm"), workers = element.querySelector(".roster-workers");
     const memberIds = new Set(members.map(member => member.member_id));
@@ -669,7 +631,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       list.hidden = !rows.length;
       let anchor = null;
       for (const [index, member] of [...rows.entries()].reverse()) {
-        const row = memberRow(member, index, rows.length, projectAssignments);
+        const row = memberRow(member, index, rows.length, rowContents);
         if (row.parentElement !== list || (row !== focusedRow && row.nextElementSibling !== anchor)) list.insertBefore(row, anchor);
         anchor = row;
       }
@@ -677,7 +639,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     // Commit before selectReview looks up the button and syncPreview clones it.
     const field = selected && memberNameField(selected);
     historyPlans.update({
-      store: historyPlansStore, projectAssignments, reviewHost, onOpenReview: openReview,
+      store: historyPlansStore, rowContents, reviewHost, onOpenReview: openReview,
       pmIdentity: pm && {
         host: identity, name: pm.agent_name || "Project Manager", reason: catalog.waitingDetails?.[pm.id],
         onOpenWork: pmTarget && (() => {

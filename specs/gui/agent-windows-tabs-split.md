@@ -2,7 +2,7 @@
 id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
-version: 14
+version: 15
 revision: 1
 status: current
 depends_on:
@@ -77,6 +77,7 @@ supersedes_issues:
 - **FR-T27-PM2**: Preserve configured/running and pending-change presentation. Saved values apply to the next NEW PM launch. Existing or restored PM Sessions retain their recorded profile; editing must neither stop/restart a PM nor hot-swap its model/reasoning. Keep conversation/status on the old PM surface and remove duplicate model/reasoning editors once the Agents editor is delivered.
 - **FR-T27-PM3**: Use actual provider catalogs/capabilities and the canonical writer path. The current backend validates the PM tool but does not validate model catalog membership; model is currently free text and reasoning is normalized. Do not claim unsupported-combination rejection is already covered. Resolve the capability contract before implementing refusal tests; do not hard-code a model catalog or silently replace saved values. Read/catalog failures need field diagnostics and retry. A missing catalog entry alone is not an unsupported combination. Preserve legitimate existing custom profiles; investigate and explicitly define the canonical capability-validation boundary before changing writer semantics. This is not authority for a blanket catalog-membership gate.
 - **FR-T27-PM4**: Moving an editor does not itself require a new persisted schema. Preserve existing project PM profiles, unset-profile defaults and unknown historical running values. Any legacy migration or conflict handling needed by the global roster must be idempotent, resumable and project/identity qualified; never merge by name, overwrite a conflicting profile silently, or rebind a live Session.
+- **FR-T27-PM5**: PM の状態通知はプロジェクトごとの起動準備と有効な起動処理を is_starting で示す。稼働確認済みの PM と起動拒否を優先し、保存済み登録や自動起動設定だけでは起動中にしない（#8511）。
 
 ### PA 有限範囲: 予定保存と起動受付の静的適合性（PM c405dc2b、2026-11-02 JST） ＞ Requirements / Edge Cases（原典）
 
@@ -310,6 +311,7 @@ supersedes_issues:
 - **AC-104**: PM の登録と保存 Session の帰属が矛盾した場合は、合わなかった項目と期待値を示す。Restart は他プロジェクトの窓を閉じず、未確認の登録を解除せず、拒否理由と次の操作を要求元の Agents に返す。PM 帰属修復では現在のプロジェクトの誤登録だけを解除し、元の Session と他のプロジェクトの登録を保持する。所属を確認できる候補を明示選択して登録するか、新規会話を開始できる。登録済みの正常な PM は上書きできない。入力待ちの場合は理由を表示し、停止期限を過ぎた場合は保持中の作業と強制停止の確認操作を表示する（裁定52）。
   - Register selected Session が無効なときは明示選択が必要なことを画面と読み上げの両方で伝える。修復候補には作成時刻を相対時刻とローカル時刻で示す。候補と確認文には同じ短縮 ID と候補番号を使い、同じ接頭辞の候補も区別できるようにする。選択後は ID 全文を展開して確認でき、登録では元の ID を送信する（#8920）。
 - **AC-105**: #7775 の受け入れ基準に従い、メンバー単位で選定を永続的に無効にする設定を持たない。実行中・エラー・レート制限などで一時的に選定対象から外れたメンバーは、原因が解消すると操作なしで選定対象に戻る。プロジェクトの停止時は新規割り当てを止め、稼働中の作業が終わってから停止する（#7728 / PR #7856）。
+- **AC-106**: Agents の PM 状態行は初回読み込みと Starting を区別する。起動中は停止・巡回中と併記せず、起動完了・失敗時は同じ行を更新する。ステータスストリップも同じ通知を使う（#8511）。
 
 ## 非機能要件
 
@@ -331,6 +333,7 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 
 ## 変更履歴
 
+- v15 r1（2026-12-23、#8511）FR-T27-PM5 と AC-106 に PM 起動中の表示条件を追加。
 - v14 r1（2026-12-22、#8530、#8533）AC-104 に PM の帰属不一致時の診断と再起動拒否の表示を追加。
 
 - v1 r1（2026-12-04）：初版。Issue #4777 から転記（#8148 第12弾）。
