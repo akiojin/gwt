@@ -957,7 +957,12 @@ fn append_pm_standing_context(
     let peer = crate::cli::pm::peer_context(worktree_root).unwrap_or_else(|_| {
         "Peer PM messages unavailable: the machine-local store could not be read. Do not assume there are no pending requests.".into()
     });
-    append_additional_context(output, event, (!peer.is_empty()).then_some(peer))
+    let output = append_additional_context(output, event, (!peer.is_empty()).then_some(peer));
+    append_additional_context(
+        output,
+        event,
+        super::pm_reporting::request_task_context(worktree_root),
+    )
 }
 
 fn append_additional_context(
@@ -2562,6 +2567,150 @@ mod tests {
             .expect("PreToolUse output");
 
         assert_eq!(output, HookOutput::Silent);
+    }
+
+    #[test]
+    fn pm_reconciles_reopened_request_across_start_turn_and_cycle() {
+        use gwt_core::pm_request_tasks::{Actor, ActorKind, TaskStatus, TaskStore};
+        use serde_json::json;
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _runtime = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
+        let _forward = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let pm = crate::pm_registry::pm_worktree_path_for_repo_path(&repo);
+        std::fs::create_dir_all(&pm).unwrap();
+        let hook = |session: &str, event: &str, prompt: &str| {
+            let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session);
+            let input = json!({"prompt":prompt}).to_string();
+            let output = handle_with_input(event, &input, &pm, Some(session)).unwrap();
+            let mut bytes = Vec::new();
+            output.serialize_to(&mut bytes).unwrap();
+            String::from_utf8(bytes).unwrap()
+        };
+        let invoke = |session: &str, op: &str, params: Value| {
+            let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session);
+            let command = crate::cli::json_envelope::parse_operation(op, &params).unwrap();
+            let mut env = crate::cli::env::TestEnv::new(pm.clone());
+            let (_, output) = crate::cli::run_collect(&mut env, command).unwrap();
+            serde_json::from_str::<Value>(&output).unwrap()
+        };
+        register_pm(&pm, "first");
+        let missing = hook("first", "SessionStart", "");
+        let store = TaskStore::for_repo(&repo);
+        let original = "Finish the MVVM migration";
+        let apply = |kind, id: &str, request: Value| {
+            store
+                .apply(
+                    &Actor {
+                        kind,
+                        id: id.into(),
+                    },
+                    &serde_json::from_value(request).unwrap(),
+                )
+                .unwrap()
+        };
+        apply(
+            ActorKind::Intake,
+            "first",
+            json!({"operation_id":"capture","expected_revision":0,"reason":"Accepted input",
+            "action":{"kind":"capture","source":{"id":"source","original":original,"project_key":gwt_core::paths::project_scope_hash(&repo).to_string(),
+            "authority":{"session_id":"first","turn_id":"native","prompt_sha256":gwt_core::pm_authorization::digest(original.as_bytes())}}}}),
+        );
+        let mutate = "pm.request_tasks.apply";
+        let created = invoke(
+            "first",
+            mutate,
+            json!({"operation_id":"split","expected_revision":1,"reason":"Track request",
+            "action":{"kind":"decompose","source_id":"source","root":{"id":"migration","title":"MVVM","purpose":original,
+            "completion_conditions":["All surfaces migrated"],"issue_numbers":[5016],"goal_ids":[],"assignee":null},"children":[]}}),
+        );
+        assert_eq!(created["ok"], true, "{created}");
+        let complete = json!({"operation_id":"check","expected_revision":2,"reason":"Initial review",
+            "action":{"kind":"complete","task_id":"migration","condition_revision":1,"review_generation":1,"evidence":["review-1"]}});
+        let ack = invoke("first", mutate, complete.clone());
+        assert_eq!(ack["ok"], true, "{ack}");
+        let reopen = apply(
+            ActorKind::User,
+            "owner",
+            json!({"operation_id":"uncheck","expected_revision":3,"reason":"Only temporarily restored",
+            "action":{"kind":"reopen","task_id":"migration"}}),
+        );
+        assert_eq!(invoke("first", mutate, complete.clone()), ack);
+        register_pm(&pm, "second");
+        let project = gwt_core::pm_peer::project_dir(&repo);
+        let prefs = project.join("project-state/agents.json");
+        let before = std::fs::read(&prefs).unwrap();
+        let start = hook("second", "SessionStart", "");
+        let turn = hook(
+            "second",
+            "UserPromptSubmit",
+            "Restore the service temporarily",
+        );
+        let mut stale = complete;
+        stale["expected_revision"] = json!(4);
+        stale["operation_id"] = json!("retry");
+        assert_eq!(
+            invoke("second", mutate, stale)["error"]["code"],
+            "stale_review"
+        );
+        let task = || {
+            invoke(
+                "second",
+                "pm.request_tasks.read",
+                json!({"selector":{"kind":"task","id":"migration"}}),
+            )
+        };
+        assert_eq!(task()["task"]["review_required"], true);
+        let fresh = invoke(
+            "second",
+            mutate,
+            json!({"operation_id":"review","expected_revision":4,"reason":"Owner work remains",
+            "action":{"kind":"reassess","task_id":"migration","condition_revision":1,"review_generation":2,"next_action":"Check remaining surfaces"}}),
+        );
+        assert_eq!(fresh["ok"], true, "{fresh}");
+        let cycle = hook(
+            "second",
+            "UserPromptSubmit",
+            crate::pm_registry::PM_PERIODIC_WAKE_INSTRUCTION,
+        );
+        let state = store.read().unwrap().unwrap();
+        assert_eq!(state.revision, 5);
+        assert_eq!(state.receipts[3], reopen);
+        assert_eq!(state.receipts[4].actor.id, "second");
+        assert_ne!(state.tasks["migration"].status, TaskStatus::Completed);
+        assert_eq!(task()["task"]["next_action"], "Check remaining surfaces");
+        assert_eq!(std::fs::read(prefs).unwrap(), before);
+        std::fs::write(
+            project.join("project-state/request-tasks/state.json"),
+            b"bad",
+        )
+        .unwrap();
+        let broken = hook("second", "UserPromptSubmit", "What remains?");
+        for text in [start, turn] {
+            assert!(
+                text.contains("revision 4, unfinished 1, review required 1"),
+                "{text}"
+            );
+            assert!(!text.contains(original));
+        }
+        assert!(
+            cycle.contains("revision 5, unfinished 1, review required 0"),
+            "{cycle}"
+        );
+        assert!(
+            missing.contains("Request tasks degraded (absent)"),
+            "{missing}"
+        );
+        assert!(
+            broken.contains("Request tasks degraded (unreadable)"),
+            "{broken}"
+        );
+        assert!(!hook("first", "UserPromptSubmit", "hello").contains("Request tasks degraded"));
     }
 
     #[test]

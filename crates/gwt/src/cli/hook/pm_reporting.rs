@@ -334,6 +334,46 @@ fn registered_pm_session(worktree: &Path, session: Option<&str>) -> Option<Strin
     .then(|| session.to_owned())
 }
 
+/// Only project aggregate counts enter the hook. The PM must read fresh
+/// details through the authorized adapter before deciding on a tracking change.
+pub(crate) fn request_task_context(worktree: &Path) -> Option<String> {
+    use gwt_core::pm_request_tasks::{TaskStatus, TaskStore};
+
+    let session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
+    if !super::is_resident_pm_session(worktree, Some(&session)) {
+        return None;
+    }
+    let summary = match TaskStore::for_repo(worktree).read() {
+        Ok(Some(state)) => {
+            let unfinished = state
+                .tasks
+                .values()
+                .filter(|task| {
+                    !matches!(task.status, TaskStatus::Completed | TaskStatus::Cancelled)
+                })
+                .count();
+            let review = state
+                .tasks
+                .values()
+                .filter(|task| task.review_required)
+                .count();
+            format!("Request tasks: revision {}, unfinished {unfinished}, review required {review}, pending intake {}. Reconcile original goals with fresh owner progress, wait reasons and next actions. Temporary recovery is not completion.", state.revision, state.pending.len())
+        }
+        Ok(None) => {
+            "Request tasks degraded (absent). Keep unresolved and recover the store.".into()
+        }
+        Err(_) => {
+            "Request tasks degraded (unreadable). Keep unresolved and recover the store.".into()
+        }
+    };
+    super::is_resident_pm_session(worktree, Some(&session)).then(|| {
+        format!(
+            "{summary} {}",
+            crate::pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE
+        )
+    })
+}
+
 /// Every observed PM prompt gets a new local turn identity; native/client turn
 /// hints never authorize completion of a different turn.
 pub(crate) fn handle_user_prompt_submit(worktree: &Path, input: &str) -> io::Result<()> {
