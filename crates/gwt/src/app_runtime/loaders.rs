@@ -18,7 +18,12 @@ use super::{
     OutboundEvent, WindowPreset,
 };
 
-/// Read the active canonical log file via the SPEC-1924 FR-035 reader.
+/// Entries a Logs window retains (`maxLogEntries` in `board-logs-surface.js`).
+/// Sending more only blocks the GUI event loop and is dropped on receipt.
+const LOG_SNAPSHOT_ENTRIES: usize = 1000;
+
+/// Read the latest entries of the active canonical log file via the SPEC-1924
+/// FR-035 reader.
 ///
 /// Returns the decoded snapshot together with `ReadDiagnostics` so the caller
 /// can surface a non-blocking warning when malformed lines were skipped
@@ -29,11 +34,11 @@ pub(super) fn load_log_entries_from_dir(
     log_dir: &Path,
 ) -> Result<gwt_core::logging::ReadOutcome, String> {
     let path = gwt_core::logging::current_log_file(log_dir);
-    gwt_core::logging::read_log_file(&path)
+    gwt_core::logging::read_log_file_tail(&path, LOG_SNAPSHOT_ENTRIES)
         .map_err(|error| format!("Failed to read log file {}: {error}", path.display()))
 }
 
-/// Build the synthetic warning event surfaced when `read_log_file` skipped
+/// Build the synthetic warning event surfaced when the reader skipped
 /// malformed lines. Keeps the message phrasing consistent with the Logs
 /// window expectation of a single notice per load (FR-036 / SC-010).
 pub(super) fn skipped_lines_warning(

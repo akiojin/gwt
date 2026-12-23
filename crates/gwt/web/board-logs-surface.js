@@ -72,27 +72,32 @@ export function createBoardLogsSurface({
         }
         if (response.kind === "log_stream_gap") {
           // Issue #5016 AC-14: live appends were dropped in transit. Re-read
-          // every open Logs slice; an in-flight read may predate the hole.
-          resyncLogs([...logStateMap.keys()]);
+          // every open Logs slice. An in-flight read may predate the hole, so
+          // it is followed by one more read instead of being replaced.
+          for (const windowId of logStateMap.keys()) recoverLogGap(windowId);
           return;
         }
-        if (!finishLogRequest(response.windowId)) return;
         const state = ensureLogState(response.windowId);
-        state.loading = false;
+        const recoversGap = Boolean(state.pendingScope?.recoversGap);
+        if (!finishLogRequest(response.windowId)) return;
         if (response.kind === "log_error") {
           state.error = response.message;
         } else {
           // Live appends still own a mutable local array; the receipt stays
           // immutable and detached from the caller's nested entry data.
-          state.entries = [...response.entries];
+          const entries = [...response.entries];
+          state.unreadAlerts = recoversGap ? unreadAlertsAfterGap(state, entries) : 0;
+          state.entries = entries;
           state.error = "";
-          state.unreadAlerts = 0;
+          // Snapshot ids differ from live ids; the jump falls back to the
+          // latest alert.
           state.unreadEntryId = null;
           if (!state.selectedEntryId || !state.entries.some((entry) => entry.id === state.selectedEntryId)) {
             state.selectedEntryId =
               state.entries.length > 0 ? state.entries[state.entries.length - 1].id : null;
           }
         }
+        if (state.gapPending) recoverLogGap(response.windowId);
         renderLogs(response.windowId);
       });
       let pendingBoardEntryFocusId = null;
@@ -170,6 +175,7 @@ export function createBoardLogsSurface({
             entries: [],
             loading: false,
             pendingScope: null,
+            gapPending: false,
             error: "",
             scope: "project",
             projectScope: projectWindowContextById(windowId)?.tab.project_scope || "",
@@ -578,6 +584,28 @@ export function createBoardLogsSurface({
         }
       }
 
+      function recoverLogGap(windowId) {
+        const state = ensureLogState(windowId);
+        if (state.loading) {
+          state.gapPending = true;
+          return;
+        }
+        requestLogs(windowId, true);
+      }
+
+      // Nobody asked for a gap re-read, so it must not mark alerts as read.
+      // Snapshot and live entries carry unrelated ids: compare the alert counts
+      // over the time range both sides hold to find the recovered ones.
+      function unreadAlertsAfterGap(state, entries) {
+        const time = (entry) => Date.parse(entry?.timestamp) || 0;
+        const since = Math.max(time(state.entries[0]), time(entries[0]));
+        const alerts = (list) => list.filter((entry) =>
+          logMatchesScope(entry, state) && time(entry) >= since &&
+          logSeverityRank(entry.severity) >= logSeverityRank("warn")).length;
+        const unread = state.unreadAlerts + alerts(entries) - alerts(state.entries);
+        return Math.max(unread, Math.min(state.unreadAlerts, 1));
+      }
+
       function resyncBoardLogs(windowIds) {
         for (const windowId of windowIds) {
           const board = boardStateMap.get(windowId);
@@ -619,7 +647,7 @@ export function createBoardLogsSurface({
       }
 
 
-      function requestLogs(windowId) {
+      function requestLogs(windowId, recoversGap = false) {
         const state = ensureLogState(windowId);
         if (state.scope === "project") {
           state.projectScope = projectWindowContextById(windowId)?.tab.project_scope || "";
@@ -628,7 +656,8 @@ export function createBoardLogsSurface({
           return;
         }
         state.loading = true;
-        state.pendingScope = { scope: state.scope, projectScope: state.projectScope };
+        state.gapPending = false;
+        state.pendingScope = { scope: state.scope, projectScope: state.projectScope, recoversGap };
         state.error = "";
         send({
           kind: "load_logs",
