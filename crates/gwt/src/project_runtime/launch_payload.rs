@@ -13,6 +13,9 @@ pub struct OwnerLaunchMetadata {
     /// pane reuse and never authorizes replacing an execution holder.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub explicit_alongside: bool,
+    /// Issue #8950: the explicit launch instruction this Session answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_reservation_id: Option<String>,
     #[serde(default)]
     pub selected_agent_member_id: Option<String>,
     pub inherited_agent_name: Option<String>,

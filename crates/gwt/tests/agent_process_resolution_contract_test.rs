@@ -320,6 +320,7 @@ fn every_reachable_app_route_enters_the_shared_agent_launch_transaction() {
         "spawn_agent_window",
         "spawn_agent_window_with_feedback",
         "spawn_agent_window_with_monitor_intent",
+        "spawn_reserved_agent_window",
         "spawn_agent_window_in_agent_kanban",
         "spawn_agent_window_with_identity",
     ] {
