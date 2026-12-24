@@ -8,7 +8,8 @@
 //! ~1 second per event ("the × button does not close the window", user
 //! report 2026-06-11). This cache re-parses only files whose (mtime, size)
 //! changed and drops entries whose files disappeared, turning the steady
-//! state into a readdir + stat sweep.
+//! state into a readdir + stat sweep. While the directory itself is unchanged,
+//! even that sweep is skipped (Issue #8121).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,9 +25,32 @@ struct CachedSession {
 #[derive(Default)]
 pub struct SessionLedgerCache {
     entries: HashMap<PathBuf, CachedSession>,
+    settled: Option<SettledDirectory>,
     /// Number of Session parse attempts, including malformed/missing-field
     /// failures. Valid non-Session TOML type checks are not counted.
     pub parse_count: u64,
+}
+
+/// A complete sweep of a directory that had stopped changing before it began.
+/// Every Session writer renames a finished file into place, which updates the
+/// directory's modification time, so an unchanged time means unchanged files.
+#[derive(Clone, Copy)]
+struct SettledDirectory {
+    modified: SystemTime,
+    swept_at: Instant,
+}
+
+/// Longer than one tick of any supported filesystem clock. A change in the
+/// same tick as `modified` would otherwise be invisible.
+const DIRECTORY_SETTLE: Duration = Duration::from_secs(2);
+/// Stat every file again after this long, for an editor that writes in place.
+const FULL_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The directory's modification time, where the platform updates it at once.
+fn directory_modified(sessions_dir: &Path) -> Option<SystemTime> {
+    cfg!(unix)
+        .then(|| std::fs::metadata(sessions_dir).ok()?.modified().ok())
+        .flatten()
 }
 
 type SharedLedger = Arc<Mutex<SessionLedgerCache>>;
@@ -131,6 +155,8 @@ impl SessionLedgerCache {
     ) -> Option<Arc<crate::Session>> {
         let (result, candidate, attempts) = parsed;
         self.parse_count += attempts;
+        // Only the sweep that made this commit may settle the directory.
+        self.settled = None;
         let session = match result {
             Ok(session) => session.map(Arc::new),
             Err(error) => {
@@ -460,17 +486,49 @@ fn sweep_shared(
     let started = Instant::now();
     let mut seen = HashSet::new();
     let (ledger, mut hold, mut wait) = directory_cache(sessions_dir);
+    // Read before the listing: a change during the sweep leaves a newer time.
+    let modified = directory_modified(sessions_dir);
+    if let Some(modified) = modified {
+        let reused = with_ledger(&ledger, |cache| {
+            let settled = cache.settled?;
+            if settled.modified != modified || settled.swept_at.elapsed() >= FULL_SWEEP_INTERVAL {
+                return None;
+            }
+            Some(
+                cache
+                    .entries
+                    .iter()
+                    .filter_map(|(path, entry)| {
+                        observe(Some((path, entry.mtime, entry.size)));
+                        entry.session.clone()
+                    })
+                    .collect(),
+            )
+        })
+        .0;
+        if let Some(sessions) = reused {
+            return Ok(sessions);
+        }
+    }
+    let settles = modified.is_some_and(|modified| {
+        SystemTime::now()
+            .duration_since(modified)
+            .is_ok_and(|age| age >= DIRECTORY_SETTLE)
+    });
+    let mut complete = true;
     let mut parse_attempts = 0;
     let result = std::fs::read_dir(sessions_dir).map(|dir| {
         let mut sessions = Vec::new();
         for entry in dir {
             let Ok(entry) = entry else {
+                complete = false;
                 observe(None);
                 continue;
             };
             let path = entry.path();
             let Some((mtime, size)) = candidate_metadata(Some(&entry), &path) else {
                 if is_candidate_path(&path) {
+                    complete = false;
                     observe(None);
                 }
                 continue;
@@ -501,6 +559,12 @@ fn sweep_shared(
     });
     let (_, held, waited, _) = with_ledger(&ledger, |cache| {
         cache.entries.retain(|path, _| seen.contains(path));
+        cache.settled = modified
+            .filter(|_| settles && complete && result.is_ok())
+            .map(|modified| SettledDirectory {
+                modified,
+                swept_at: started,
+            });
     });
     hold += held;
     wait += waited;
@@ -523,6 +587,74 @@ mod tests {
         let session = crate::Session::new(Path::new("/tmp/repo"), branch, crate::AgentId::Codex);
         session.save(dir).expect("save session");
         session
+    }
+
+    #[cfg(unix)]
+    fn age_directory(dir: &Path, seconds: u64) {
+        std::fs::File::open(dir)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(seconds))
+            .unwrap();
+    }
+
+    /// Issue #8121: a settled directory is one stat, not one stat per file.
+    #[cfg(unix)]
+    #[test]
+    fn a_settled_directory_is_not_swept_again_until_it_changes() {
+        let tmp = tempdir().unwrap();
+        let mut kept = write_session(tmp.path(), "kept");
+        let removed = write_session(tmp.path(), "removed");
+        let path = tmp.path().join(format!("{}.toml", kept.id));
+        let settled = || with_shared_cache(tmp.path(), |cache| cache.settled.is_some()).0;
+
+        // A directory that changed a moment ago can change again unnoticed.
+        assert_eq!(load_sessions_shared(tmp.path()).unwrap().len(), 2);
+        assert!(!settled());
+
+        age_directory(tmp.path(), 10);
+        assert_eq!(load_sessions_shared(tmp.path()).unwrap().len(), 2);
+        assert!(settled());
+
+        // Writing in place does not touch the directory, so this proves that
+        // the files were not looked at.
+        let before = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, "not a session").unwrap();
+        let read = SessionLedgerRead::load(tmp.path()).unwrap();
+        assert_eq!(read.sessions().len(), 2);
+        std::fs::write(&path, before).unwrap();
+
+        // A normal save and a removal both change the directory.
+        kept.model = Some("changed".into());
+        kept.save(tmp.path()).unwrap();
+        std::fs::remove_file(tmp.path().join(format!("{}.toml", removed.id))).unwrap();
+        let current = load_sessions_shared(tmp.path()).unwrap();
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].model.as_deref(), Some("changed"));
+        assert!(!settled());
+    }
+
+    /// The time limit finds a file that an editor changed in place.
+    #[cfg(unix)]
+    #[test]
+    fn a_settled_directory_is_swept_again_after_the_time_limit() {
+        let tmp = tempdir().unwrap();
+        let mut session = write_session(tmp.path(), "edited");
+        age_directory(tmp.path(), 10);
+        load_sessions_shared(tmp.path()).unwrap();
+        session.model = Some("edited-in-place".into());
+        std::fs::write(
+            tmp.path().join(format!("{}.toml", session.id)),
+            toml::to_string(&session).unwrap(),
+        )
+        .unwrap();
+        assert!(load_sessions_shared(tmp.path()).unwrap()[0].model.is_none());
+
+        with_shared_cache(tmp.path(), |cache| {
+            let settled = cache.settled.as_mut().unwrap();
+            settled.swept_at = settled.swept_at.checked_sub(FULL_SWEEP_INTERVAL).unwrap();
+        });
+        let current = load_sessions_shared(tmp.path()).unwrap();
+        assert_eq!(current[0].model.as_deref(), Some("edited-in-place"));
     }
 
     #[test]
