@@ -2,12 +2,18 @@ name: Report post-merge CI failure
 
 on:
   workflow_call:
+    inputs:
+      # `github.workflow` is the calling run's name: Release for the three
+      # workflows release.yml calls.
+      check:
+        required: true
+        type: string
 
 # Called from the failed push's own tree, including before develop is released
 # to the default branch (main). Serialize retries of one pushed tree without
 # replacing a different commit's pending failure notification.
 concurrency:
-  group: post-merge-ci-${{ github.workflow }}-${{ github.sha }}
+  group: post-merge-ci-${{ inputs.check }}-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -22,7 +28,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          CI_WORKFLOW: ${{ github.workflow }}
+          CI_WORKFLOW: ${{ inputs.check }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           HEAD_SHA: ${{ github.sha }}
         run: |

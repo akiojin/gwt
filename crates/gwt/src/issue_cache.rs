@@ -1445,6 +1445,10 @@ pub struct MonitorWorkingSet {
     pub queue: Vec<u64>,
     #[serde(default)]
     pub rows: BTreeMap<u64, MonitorWorkingSetRow>,
+    /// Numbers GitHub answered do not exist here (deleted or transferred
+    /// Issues). Known absence, unlike a number nobody has read yet.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub absent: BTreeSet<u64>,
 }
 
 impl MonitorWorkingSet {
@@ -1457,8 +1461,17 @@ impl MonitorWorkingSet {
             cursor: None,
             queue: Vec::new(),
             rows: BTreeMap::new(),
+            absent: BTreeSet::new(),
         }
     }
+}
+
+/// Whether a failed read says that the Issue does not exist. A plain 404 is
+/// not enough: GitHub also answers it when the credentials lost access.
+fn issue_read_found_none(error: &str) -> bool {
+    error
+        .to_ascii_lowercase()
+        .contains("could not resolve to an issue")
 }
 
 /// What the reader must hold this pass, in fill priority order (FR-8651-6).
@@ -1815,6 +1828,7 @@ pub(crate) fn refresh_monitor_working_set_with(
                     number,
                     MonitorWorkingSetRow::from_snapshot(&snapshot, &fetched_at, scope),
                 );
+                set.absent.remove(&number);
                 pass.filled.push(number);
                 pass.rows_changed = true;
                 publish_pass(cache_root, &mut set, now, &mut pass, on_publish)?;
@@ -1823,7 +1837,15 @@ pub(crate) fn refresh_monitor_working_set_with(
                     clear_monitor_working_set_request(cache_root, number);
                 }
             }
-            Err(error) => pass.failures.push(format!("fill #{number}: {error}")),
+            Err(error) => {
+                if issue_read_found_none(&error) {
+                    dirty |= set.absent.insert(number);
+                    if requests.contains(&number) {
+                        clear_monitor_working_set_request(cache_root, number);
+                    }
+                }
+                pass.failures.push(format!("fill #{number}: {error}"));
+            }
         }
     }
     // Evidence: linked pull requests for head and active rows whose evidence
@@ -2495,6 +2517,47 @@ mod tests {
                 "the first cursor is the pass start"
             );
             assert!(pending_monitor_working_set_requests(cache_root).is_empty());
+        }
+
+        #[test]
+        fn a_deleted_issue_is_known_absent_and_not_asked_for_again() {
+            let cache = tempfile::TempDir::new().unwrap();
+            let cache_root = cache.path();
+            let targets = MonitorWorkingSetTargets::default();
+            let pass = |answer: Result<IssueSnapshot, String>| {
+                request_monitor_working_set_issue(cache_root, 12).unwrap();
+                run_pass(
+                    cache_root,
+                    &targets,
+                    at("2026-12-16T10:10:00Z"),
+                    &mut |_| Ok("HTTP/2.0 200 OK\r\n\r\n[]".into()),
+                    &mut |_| answer.clone(),
+                    &mut |_| {},
+                )
+                .unwrap();
+                (
+                    load_monitor_working_set(cache_root, REPO).unwrap().absent,
+                    pending_monitor_working_set_requests(cache_root),
+                )
+            };
+            assert_eq!(
+                pass(Err("gh issue view #12: HTTP 404: Not Found".into())),
+                (BTreeSet::new(), vec![12]),
+                "lost access is not proof of absence"
+            );
+            assert_eq!(
+                pass(Err(
+                    "gh issue view #12: GraphQL: Could not resolve to an issue or pull request \
+                     with the number of 12. (repository.issue)"
+                        .into()
+                )),
+                (BTreeSet::from([12]), vec![])
+            );
+            assert_eq!(
+                pass(Ok(snapshot(12, T0, &[]))),
+                (BTreeSet::new(), vec![]),
+                "a later successful read wins"
+            );
         }
 
         fn linked_pr(number: u64, state: &str) -> crate::cli::LinkedPrSummary {

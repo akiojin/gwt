@@ -9,8 +9,10 @@
 //! - `Authorization: <anything>` headers (case-insensitive)
 //! - URL userinfo (`scheme://user:password@host`)
 //! - `token=<value>` URL parameters
-//! - GitHub classic token prefixes (`ghp_` / `gho_` / `ghs_` / `ghu_`) followed by 16+ alphanumerics
-//! - GitHub fine-grained tokens (`github_pat_`) and OpenAI project keys (`sk-proj-`)
+//! - GitHub classic token prefixes (`ghp_` / `gho_` / `ghs_` / `ghu_` / `ghr_`) followed by 16+ alphanumerics
+//! - GitHub fine-grained tokens (`github_pat_`)
+//! - provider keys that carry a published prefix (see `API_TOKEN_SHAPES`)
+//! - JSON Web Tokens and single-line PEM private keys
 //!
 //! Replacement is `***redacted***`. The function returns the raw line
 //! unchanged when it does not match any pattern, so callers can compare
@@ -22,6 +24,36 @@ use regex::Regex;
 
 /// Replacement string used for every redacted pattern.
 pub const REDACTED: &str = "***redacted***";
+
+/// Credential shapes recognizable from the value alone. Every entry starts
+/// with a prefix its issuer publishes, so ordinary text stays readable.
+const API_TOKEN_SHAPES: &[&str] = &[
+    r"gh[pousr]_[A-Za-z0-9]{16,}",
+    r"github_pat_[A-Za-z0-9_]{16,}",
+    // OpenAI, Anthropic, OpenRouter and compatible services share `sk-`.
+    r"\bsk-[A-Za-z0-9_-]{16,}",
+    // Stripe
+    r"\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}",
+    // xAI, Groq, Hugging Face, npm, GitLab
+    r"\bxai-[A-Za-z0-9_-]{20,}",
+    r"\bgsk_[A-Za-z0-9]{20,}",
+    r"\bhf_[A-Za-z0-9]{20,}",
+    r"\bnpm_[A-Za-z0-9]{30,}",
+    r"\bglpat-[A-Za-z0-9_-]{16,}",
+    // Google
+    r"\bAIza[A-Za-z0-9_-]{30,}",
+    r"\bya29\.[A-Za-z0-9_-]{16,}",
+    r"\bGOCSPX-[A-Za-z0-9_-]{16,}",
+    // AWS access key IDs
+    r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
+    // Slack
+    r"\bxox[abeoprs]-[A-Za-z0-9-]{10,}",
+    r"\bxapp-[A-Za-z0-9-]{10,}",
+    // JSON Web Tokens
+    r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?",
+    // PEM private keys; the body may already be flattened to one line.
+    r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)",
+];
 
 /// Apply every redaction pattern to `line`.
 ///
@@ -58,12 +90,7 @@ fn url_token_re() -> &'static Regex {
 
 fn api_token_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r"gh[pous]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-proj-[A-Za-z0-9_-]{16,}",
-        )
-        .expect("API token regex")
-    })
+    RE.get_or_init(|| Regex::new(&API_TOKEN_SHAPES.join("|")).expect("API token regex"))
 }
 
 #[cfg(test)]
@@ -123,6 +150,63 @@ mod tests {
                 "{prefix} should be redacted, got: {out}"
             );
             assert!(!out.contains(&token));
+        }
+    }
+
+    #[test]
+    fn redacts_provider_keys_that_appear_without_a_name() {
+        // Assembled at runtime so no credential-shaped literal is committed.
+        let body = "0aB1".repeat(10);
+        for prefix in [
+            "ghr_",
+            "sk-",
+            "sk-ant-api03-",
+            "sk-svcacct-",
+            "sk-or-v1-",
+            "sk_live_",
+            "rk_live_",
+            "xai-",
+            "gsk_",
+            "hf_",
+            "npm_",
+            "glpat-",
+            "AIza",
+            "ya29.",
+            "GOCSPX-",
+            "xoxb-",
+            "xapp-",
+        ] {
+            let key = format!("{prefix}{body}");
+            let out = redact_line(&format!("request failed with {key}, retry"));
+            assert_eq!(
+                out,
+                format!("request failed with {REDACTED}, retry"),
+                "{prefix} should be redacted"
+            );
+        }
+        let aws = format!("AKIA{}", "A1B2".repeat(4));
+        assert_eq!(redact_line(&aws), REDACTED);
+        let jwt = format!("eyJ{body}.{body}.{body}");
+        assert_eq!(redact_line(&jwt), REDACTED);
+        let pem = format!(
+            "-----BEGIN {0}-----\n{body}\n-----END {0}-----",
+            "PRIVATE KEY"
+        );
+        assert_eq!(
+            redact_line(&format!("a {pem} b")),
+            format!("a {REDACTED} b")
+        );
+    }
+
+    #[test]
+    fn keeps_ordinary_words_that_resemble_key_prefixes() {
+        for line in [
+            "task-scheduler-control-commit-retry stopped",
+            "disk-usage-report-for-the-project-root",
+            "npm_config_registry and npm_lifecycle_event",
+            "sk-learn failed to import",
+        ] {
+            assert_eq!(redact_line(line), line);
         }
     }
 
