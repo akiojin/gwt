@@ -7555,11 +7555,213 @@ body.route-body--chat {
   cursor: pointer;
 }
 
+/* The three places of Home: tabs above the chat, a column beside it when wide. */
+.gwt-places {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.gwt-places__nav {
+  display: grid;
+  flex-shrink: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.gwt-places__nav button {
+  min-height: 44px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.gwt-places__nav button[aria-current="page"] {
+  border-color: var(--color-accent);
+  color: var(--color-text-strong);
+}
+
+.gwt-places__nav button:focus-visible,
+.gwt-home__row:focus-visible,
+.gwt-home__route-target:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+
+.gwt-home__head > a.text-button {
+  text-decoration: none;
+}
+
+.gwt-home__list {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-3) 0 var(--space-4);
+  overflow-y: auto;
+}
+
+.gwt-home__list ul {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  list-style: none;
+}
+
+.gwt-home__list li + li {
+  border-top: 1px solid var(--color-border);
+}
+
+.gwt-home__row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: var(--space-3);
+  border: 0;
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.gwt-home__row:hover {
+  background: var(--color-neutral-soft);
+}
+
+.gwt-home__row-main {
+  display: grid;
+  flex: 1;
+  gap: var(--space-0-5);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gwt-home__row-main b {
+  color: var(--color-text-strong);
+  font-weight: 600;
+}
+
+.gwt-home__row-text {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: var(--type-sm);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.gwt-home__row-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+
+.gwt-home__route {
+  display: grid;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+
+.gwt-home__route-label {
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+
+.gwt-home__route-target {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  min-height: 36px;
+  align-items: center;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: var(--type-xs);
+  text-align: start;
+  cursor: pointer;
+}
+
+.gwt-home__route-target b {
+  color: var(--color-text-strong);
+  font-weight: 600;
+}
+
+.gwt-home__route-target[data-state="unavailable"] {
+  border-color: var(--color-state-blocked);
+}
+
+.gwt-home__route-change {
+  margin-top: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+
+@media (min-width: 1024px) {
+  .gwt-places {
+    flex-direction: row;
+  }
+
+  .gwt-places__nav {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    box-sizing: border-box;
+    width: 208px;
+    padding: var(--space-3) var(--space-2);
+    border-right: 1px solid var(--color-border);
+    border-bottom: 0;
+  }
+
+  .gwt-places__nav button {
+    border-bottom: 0;
+    border-radius: var(--radius-md);
+    text-align: start;
+  }
+
+  .gwt-places__nav button[aria-current="page"] {
+    background: var(--color-neutral-soft);
+  }
+
+  .gwt-places .gwt-home {
+    width: auto;
+    max-width: 760px;
+    padding: 0 var(--space-4);
+  }
+}
+
 /* Narrow screens: the name stays on one line and the subject takes its own
    line (design item 247). */
 @media (max-width: 480px) {
   .gwt-home__msg {
     max-width: 100%;
+  }
+
+  .gwt-places .gwt-home__head {
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-3);
+  }
+
+  .gwt-places .gwt-home__who {
+    flex: 1 1 60%;
   }
 }
 

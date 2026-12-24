@@ -2041,6 +2041,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       let initialSurfaceTabId = null;
       let initialSurfaceSelected = false;
+      let requestedSession = null;
       // Issue #4777: fixed surfaces share the rail and optional split host.
       function openSurface(surface) {
         windowCatalogModel.update(state => state.pendingSurface ? { ...state, pendingSurface: null } : state);
@@ -6497,6 +6498,19 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           else openSurface("settings");
         }
       }
+      // A session opened from Home names its window and its Issue: the window
+      // when it is here, else the Issue. Both leave the address once used.
+      {
+        const url = new URL(window.location.href);
+        const windowId = url.searchParams.get("window");
+        const issue = Number(url.searchParams.get("issue"));
+        if (windowId || issue > 0) {
+          requestedSession = { windowId, issue };
+          url.searchParams.delete("window");
+          url.searchParams.delete("issue");
+          window.history?.replaceState?.(null, "", `${url.pathname}${url.search}${url.hash}`);
+        }
+      }
       windowCatalogModel.subscribe(model => model.catalog, catalog => {
         const tabId = catalog.appState.active_tab_id;
         if (tabId !== initialSurfaceTabId) {
@@ -6518,6 +6532,18 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
         if (!tabId || initialSurfaceSelected) return;
         const windows = catalogActiveWindows(catalog);
+        if (requestedSession) {
+          const { windowId, issue } = requestedSession;
+          const target = windows.find(data => data.id === windowId);
+          if (target && !windowMap.has(target.id)) return;
+          requestedSession = null;
+          if (target || issue > 0) {
+            initialSurfaceSelected = true;
+            if (target) frameWindow(target.id, { notifyFocus: false });
+            else runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue });
+            return;
+          }
+        }
         const latest = windows.reduce((latest, data) => !latest || data.z_index > latest.z_index ? data : latest, null);
         // Inline content restores its owning surface; explicit navigation still wins.
         const ownerId = latest?.placement?.issue_window_id || latest?.placement?.board_id;

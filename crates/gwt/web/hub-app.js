@@ -638,6 +638,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       return "sent";
     }
     if (["confirm_close_project", "cancel_close_project", "preview_close_project", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision",
+      "load_home_sessions", "home_message_move", "home_message_cancel",
       "get_first_run_setup", "save_first_run_setup"].includes(message.kind)) return "unavailable";
     queued.push(message);
     return "queued";
@@ -692,7 +693,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       }
       picker.connectionLost();
       queued = queued.filter(({ kind }) =>
-        !["open_project_dialog", "select_clone_project_parent", "clone_project_start", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision"].includes(kind));
+        !["open_project_dialog", "select_clone_project_parent", "clone_project_start", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision", "load_home_sessions", "home_message_move", "home_message_cancel"].includes(kind));
       reconnectTimer = win.setTimeout(connect, 1000);
     });
   }
