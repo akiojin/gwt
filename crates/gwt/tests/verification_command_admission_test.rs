@@ -35,7 +35,7 @@ fn main() {
         .open(&lock).expect("Heavy commands overlapped"));
     fs::write(marker.with_extension("pid"), std::process::id().to_string()).unwrap();
     fs::rename(marker.with_extension("pid"), marker.with_extension("ready")).unwrap();
-    if matches!(command.as_str(), "fmt" | "clippy") {
+    if matches!(command.as_str(), "clippy" | "markdownlint-cli2") {
         let deadline = Instant::now() + Duration::from_secs(60);
         while !marker.with_extension("release").exists() && !root.join("release-all").exists() {
             assert!(Instant::now() < deadline, "fixture was not released");
@@ -92,11 +92,13 @@ impl Arena {
             .output()
             .unwrap();
         assert!(output.status.success(), "compile Cargo fixture: {output:?}");
-        std::fs::copy(
-            bin.join(format!("cargo{}", std::env::consts::EXE_SUFFIX)),
-            bin.join(format!("rustc{}", std::env::consts::EXE_SUFFIX)),
-        )
-        .unwrap();
+        for tool in ["rustc", "bunx"] {
+            std::fs::copy(
+                bin.join(format!("cargo{}", std::env::consts::EXE_SUFFIX)),
+                bin.join(format!("{tool}{}", std::env::consts::EXE_SUFFIX)),
+            )
+            .unwrap();
+        }
 
         git(&first, &["init", "-q", "-b", "fixture-first"]);
         git(&first, &["config", "user.email", "test@example.com"]);
@@ -128,6 +130,7 @@ impl Arena {
         );
         for worktree in [&first, &second] {
             std::fs::write(worktree.join("src/lib.rs"), "pub fn changed() {}\n").unwrap();
+            std::fs::write(worktree.join("README.md"), "# Changed\n").unwrap();
         }
         Self {
             root,
@@ -271,8 +274,10 @@ fn derived_matrices_overlap_light_commands_and_serialize_heavy_commands() {
     let first_commands = arena.plan(&arena.first, "a");
     let second_commands = arena.plan(&arena.second, "b");
     assert_eq!(first_commands, second_commands);
-    assert_eq!(first_commands.len(), 5, "{first_commands:?}");
+    // One Light command before the Heavy ones and one after them.
+    assert_eq!(first_commands.len(), 4, "{first_commands:?}");
     assert_eq!(first_commands[0], "rustc --version");
+    assert_eq!(first_commands[3], r#"bunx markdownlint-cli2 "README.md""#);
     let mut first = Run {
         arena: &arena,
         child: Some(arena.spawn(
@@ -284,8 +289,7 @@ fn derived_matrices_overlap_light_commands_and_serialize_heavy_commands() {
             }),
         )),
     };
-    first.wait_ready("a", "fmt");
-    let started = Instant::now();
+    first.wait_ready("a", "clippy");
     let mut second = Run {
         arena: &arena,
         child: Some(arena.spawn(
@@ -297,26 +301,8 @@ fn derived_matrices_overlap_light_commands_and_serialize_heavy_commands() {
             }),
         )),
     };
-    second.wait_ready("b", "fmt");
-    eprintln!(
-        "second Light command wait: {:?}; first Light still active",
-        started.elapsed()
-    );
-    assert!(!arena.marker("a", "fmt", "done").exists());
-    #[cfg(windows)]
-    for worker in ["a", "b"] {
-        let pid = std::fs::read_to_string(arena.marker(worker, "fmt", "ready"))
-            .unwrap()
-            .parse()
-            .unwrap();
-        assert_eq!(
-            gwt_core::process_tree::process_priority_class(pid).unwrap(),
-            gwt_core::process_tree::ProcessPriorityClass::Normal
-        );
-    }
-    arena.release("a", "fmt");
-    first.wait_ready("a", "clippy");
-    arena.release("b", "fmt");
+    // Reaching the queue means the second matrix ran its leading Light command
+    // while the first one's Heavy command was active.
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let status = collect(arena.spawn(&arena.second, "b", "verify.lease.status", json!({})));
@@ -335,6 +321,23 @@ fn derived_matrices_overlap_light_commands_and_serialize_heavy_commands() {
     second.wait_ready("b", "clippy");
     assert!(arena.marker("a", "clippy", "done").exists());
     arena.release("b", "clippy");
+    // Both trailing Light commands are parked at once: neither holds the slot.
+    first.wait_ready("a", "markdownlint-cli2");
+    second.wait_ready("b", "markdownlint-cli2");
+    assert!(!arena.marker("a", "markdownlint-cli2", "done").exists());
+    #[cfg(windows)]
+    for worker in ["a", "b"] {
+        let pid = std::fs::read_to_string(arena.marker(worker, "markdownlint-cli2", "ready"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            gwt_core::process_tree::process_priority_class(pid).unwrap(),
+            gwt_core::process_tree::ProcessPriorityClass::Normal
+        );
+    }
+    arena.release("a", "markdownlint-cli2");
+    arena.release("b", "markdownlint-cli2");
     first.finish();
     second.finish();
     for worktree in [&arena.first, &arena.second] {
@@ -350,8 +353,8 @@ fn derived_matrices_overlap_light_commands_and_serialize_heavy_commands() {
 }
 
 /// Run once against the saved baseline and once against the new binary. The
-/// contender either queues behind the first matrix's parked fmt (old behavior)
-/// or reaches its own Heavy command while that fmt is still active (new behavior).
+/// contender either queues behind the first matrix's parked Light command (old
+/// behavior) or reaches its own Heavy command while that one is active (new).
 /// Report measured reservation-to-admission time, never assert a speed threshold.
 #[test]
 #[ignore = "developer-host before/after telemetry; optionally set GWT_ADMISSION_TEST_BINARY"]
@@ -370,8 +373,10 @@ fn dev_host_reservation_to_admission_probe() {
             }),
         )),
     };
-    first.wait_ready("a", "fmt");
-    let mut second = Run {
+    first.wait_ready("a", "clippy");
+    arena.release("a", "clippy");
+    first.wait_ready("a", "markdownlint-cli2");
+    let second = Run {
         arena: &arena,
         child: Some(arena.spawn(
             &arena.second,
@@ -398,9 +403,7 @@ fn dev_host_reservation_to_admission_probe() {
                 field("queued_at_ms=").parse::<u64>().unwrap(),
             ));
         }
-        if arena.marker("b", "fmt", "ready").exists() {
-            arena.release("b", "fmt");
-            second.wait_ready("b", "clippy");
+        if arena.marker("b", "clippy", "ready").exists() {
             break None;
         }
         assert!(
@@ -443,7 +446,7 @@ fn dev_host_reservation_to_admission_probe() {
         let wait = heavy["admission"]["queue_wait_ms"]
             .as_u64()
             .expect("Heavy admission telemetry");
-        eprintln!("per-command admission: contender_pid={contender_pid} queue_wait_ms={wait}; clippy admitted while first matrix fmt remained active");
+        eprintln!("per-command admission: contender_pid={contender_pid} queue_wait_ms={wait}; clippy admitted while the first matrix's Light command remained active");
     }
 }
 
