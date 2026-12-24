@@ -139,12 +139,9 @@ mod tests {
     fn it_takes_the_place_of_the_project_contract() {
         let dir = tempfile::tempdir().unwrap();
         crate::pm_guidance::generate_pm_guidance(dir.path()).unwrap();
-        for (provider, root) in [
-            (ManagedAssetTarget::ClaudeCode, ".claude/skills"),
-            (ManagedAssetTarget::Codex, ".codex/skills"),
-        ] {
+        for provider in ManagedAssetTarget::ALL {
             generate_overall_pm_guidance(dir.path(), provider).unwrap();
-            let path = crate::pm_guidance::skill_path(&dir.path().join(root));
+            let path = crate::pm_guidance::skill_path(&dir.path().join(provider.skills_root()));
             assert_eq!(
                 std::fs::read_to_string(path).unwrap(),
                 render_skill_md(provider)

@@ -32,11 +32,11 @@ use crate::client::{
     graphql_author_login, ApiError, CollectionGeneration, CommentId, CommentOrigin,
     CommentSnapshot, CommitComparison, CommitComparisonStatus, CompleteCollection,
     CreateRepositoryIssue, FetchResult, IssueClient, IssueCloseReason, IssueFieldsPatch,
-    IssueNumber, IssueSnapshot, IssueState, LabelAssignment, MergedPullRequest, OwnerMutationError,
-    OwnerMutationResult, OwnerRepositoryClient, RepositoryActorType, RepositoryAuthorAssociation,
-    RepositoryComment, RepositoryIdentity, RepositoryIssue, RepositoryIssueKind, RepositoryRelease,
-    ResolutionDeadline, SpecListFilter, SpecSummary, ThemeIssue, ThemeListing, ThemeSubIssue,
-    UpdatedAt,
+    IssueNumber, IssueParent, IssuePlacement, IssueSnapshot, IssueState, LabelAssignment,
+    MergedPullRequest, OwnerMutationError, OwnerMutationResult, OwnerRepositoryClient,
+    RepositoryActorType, RepositoryAuthorAssociation, RepositoryComment, RepositoryIdentity,
+    RepositoryIssue, RepositoryIssueKind, RepositoryRelease, ResolutionDeadline, SpecListFilter,
+    SpecSummary, ThemeIssue, ThemeListing, ThemeSubIssue, UpdatedAt,
 };
 
 /// HTTP method.
@@ -2151,8 +2151,8 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         Ok(after)
     }
 
-    fn resolve_duplicate_issue_id(&self, number: IssueNumber) -> Result<u64, ApiError> {
-        let operation = "resolve duplicate issue ID";
+    /// The id GitHub's REST writes name an Issue by, which is not its number.
+    fn resolve_issue_id(&self, number: IssueNumber, operation: &str) -> Result<u64, ApiError> {
         self.admit(&REST_BUDGET_ARGS)?;
         self.settle(
             &REST_BUDGET_ARGS,
@@ -2181,7 +2181,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                 if id == 0 || issue["number"].as_u64() != Some(number.0) {
                     return Err(ApiError::Parse {
                         operation: operation.into(),
-                        message: format!("invalid identity for duplicate target {number}"),
+                        message: format!("invalid identity for {number}"),
                     });
                 }
                 Ok(id)
@@ -2268,19 +2268,39 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         Ok(resp)
     }
 
-    fn rest_delete(&self, path: &str) -> Result<HttpResponse, ApiError> {
+    fn rest_get(&self, path: &str) -> Result<HttpResponse, ApiError> {
         self.admit(&REST_BUDGET_ARGS)?;
-        self.settle(&REST_BUDGET_ARGS, self.rest_delete_unbudgeted(path))
+        self.settle(
+            &REST_BUDGET_ARGS,
+            self.rest_unbudgeted(HttpMethod::Get, path, None),
+        )
     }
 
-    fn rest_delete_unbudgeted(&self, path: &str) -> Result<HttpResponse, ApiError> {
+    fn rest_delete(&self, path: &str, body: Option<Value>) -> Result<HttpResponse, ApiError> {
+        self.admit(&REST_BUDGET_ARGS)?;
+        self.settle(
+            &REST_BUDGET_ARGS,
+            self.rest_unbudgeted(HttpMethod::Delete, path, body),
+        )
+    }
+
+    fn rest_unbudgeted(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<HttpResponse, ApiError> {
+        let mut headers = self.auth_headers();
+        if body.is_some() {
+            headers.push(("Content-Type".to_string(), "application/json".to_string()));
+        }
         let resp = self
             .transport
             .execute(HttpRequest {
-                method: HttpMethod::Delete,
+                method,
                 url: format!("{}{}", self.rest_base, path),
-                headers: self.auth_headers(),
-                body: None,
+                headers,
+                body: body.map(|body| body.to_string()),
             })
             .map_err(|e| ApiError::Network(e.to_string()))?;
         check_status(&resp)?;
@@ -2327,15 +2347,16 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             // These numbered reads use the shared Issue/PR namespace. Only
             // a NOT_FOUND at that exact resource path proves absence;
             // permission, rate-limit and other GraphQL failures stay intact.
-            if matches!(query, FETCH_ISSUE_QUERY | FETCH_ISSUE_UPDATED_AT_QUERY)
-                && errs.as_array().is_some_and(|errors| {
-                    !errors.is_empty()
-                        && errors.iter().all(|error| {
-                            error["type"] == "NOT_FOUND"
-                                && error["path"] == json!(["repository", "issue"])
-                        })
-                })
-            {
+            if matches!(
+                query,
+                FETCH_ISSUE_QUERY | FETCH_ISSUE_UPDATED_AT_QUERY | FETCH_ISSUE_PLACEMENT_QUERY
+            ) && errs.as_array().is_some_and(|errors| {
+                !errors.is_empty()
+                    && errors.iter().all(|error| {
+                        error["type"] == "NOT_FOUND"
+                            && error["path"] == json!(["repository", "issue"])
+                    })
+            }) {
                 if let Some(number) = variables["number"].as_u64() {
                     return Err(ApiError::NotFound(IssueNumber(number)));
                 }
@@ -3120,17 +3141,20 @@ mod transport_tests {
     }
 }
 
+fn has_theme_label(node: &Value) -> bool {
+    node["labels"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|label| label["name"].as_str() == Some(super::THEME_LABEL))
+}
+
 /// A theme is an Issue that has sub-issues or carries the theme label; any
 /// other node yields `None`.
 fn parse_theme_issue(node: &Value, repository: &str) -> Option<ThemeIssue> {
     let text = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_string();
     let total = node["subIssuesSummary"]["total"].as_u64().unwrap_or(0);
-    let recorded = node["labels"]["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|label| label["name"].as_str() == Some(super::THEME_LABEL));
-    if total == 0 && !recorded {
+    if total == 0 && !has_theme_label(node) {
         return None;
     }
     let sub_issues = node["subIssues"]["nodes"]
@@ -3654,6 +3678,20 @@ query($owner:String!,$repo:String!,$number:Int!){
 }
 "#;
 
+const FETCH_ISSUE_PLACEMENT_QUERY: &str = r#"
+query($owner:String!,$repo:String!,$number:Int!){
+  rateLimit{cost remaining resetAt nodeCount}
+  repository(owner:$owner, name:$repo){
+    issue(number:$number){
+      number state
+      labels(first:100){ nodes{ name } }
+      subIssuesSummary{ total }
+      parent{ number repository{ nameWithOwner } }
+    }
+  }
+}
+"#;
+
 /// How many pages of open Issues one theme listing reads (100 per page).
 const THEME_LISTING_MAX_PAGES: usize = 10;
 
@@ -4045,7 +4083,7 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         );
         // GitHub answers 204 No Content on success; 404 maps through
         // check_status like every other comment operation.
-        let _resp = self.rest_delete(&path)?;
+        let _resp = self.rest_delete(&path, None)?;
         Ok(())
     }
 
@@ -4130,7 +4168,8 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
             if let Some(reason) = reason {
                 payload["state_reason"] = json!(reason.as_str());
                 if let IssueCloseReason::Duplicate(target) = reason {
-                    payload["duplicate_issue_id"] = json!(self.resolve_duplicate_issue_id(target)?);
+                    payload["duplicate_issue_id"] =
+                        json!(self.resolve_issue_id(target, "resolve duplicate issue ID")?);
                 }
             }
         }
@@ -4160,6 +4199,78 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         }
         listing.truncated = true;
         Ok(listing)
+    }
+
+    fn fetch_issue_placement(&self, number: IssueNumber) -> Result<IssuePlacement, ApiError> {
+        let value = self.graphql(
+            FETCH_ISSUE_PLACEMENT_QUERY,
+            json!({ "owner": self.owner, "repo": self.repo, "number": number.0 }),
+        )?;
+        let node = &value["data"]["repository"]["issue"];
+        if node["number"].as_u64() != Some(number.0) {
+            return Err(ApiError::NotFound(number));
+        }
+        let repository = format!("{}/{}", self.owner, self.repo);
+        let parent = node["parent"]["number"].as_u64().map(|parent| {
+            let name = node["parent"]["repository"]["nameWithOwner"]
+                .as_str()
+                .unwrap_or_default();
+            IssueParent {
+                number: IssueNumber(parent),
+                repository: name.to_string(),
+                in_repository: name.eq_ignore_ascii_case(&repository),
+            }
+        });
+        Ok(IssuePlacement {
+            number,
+            state: parse_issue_state(node["state"].as_str().unwrap_or_default()),
+            theme_label: has_theme_label(node),
+            sub_issues_total: node["subIssuesSummary"]["total"].as_u64().unwrap_or(0),
+            parent,
+        })
+    }
+
+    fn add_sub_issue(
+        &self,
+        parent: IssueNumber,
+        issue: IssueNumber,
+        replace_parent: bool,
+    ) -> Result<(), ApiError> {
+        let id = self.resolve_issue_id(issue, "resolve sub-issue ID")?;
+        self.rest_post(
+            &format!(
+                "/repos/{}/{}/issues/{}/sub_issues",
+                self.owner, self.repo, parent.0
+            ),
+            json!({ "sub_issue_id": id, "replace_parent": replace_parent }),
+        )?;
+        Ok(())
+    }
+
+    fn remove_sub_issue(&self, parent: IssueNumber, issue: IssueNumber) -> Result<(), ApiError> {
+        let id = self.resolve_issue_id(issue, "resolve sub-issue ID")?;
+        self.rest_delete(
+            &format!(
+                "/repos/{}/{}/issues/{}/sub_issue",
+                self.owner, self.repo, parent.0
+            ),
+            Some(json!({ "sub_issue_id": id })),
+        )?;
+        Ok(())
+    }
+
+    fn list_recent_open_issues(&self) -> Result<Vec<IssueSnapshot>, ApiError> {
+        let response = self.rest_get(&format!(
+            "/repos/{}/{}/issues?state=open&sort=created&direction=desc&per_page=100",
+            self.owner, self.repo
+        ))?;
+        let rows: Vec<Value> = serde_json::from_str(&response.body)
+            .map_err(|e| ApiError::Unexpected(format!("recent issues json: {e}")))?;
+        rows.iter()
+            // GitHub lists pull requests as Issues here.
+            .filter(|row| row["pull_request"].is_null())
+            .map(parse_rest_issue)
+            .collect()
     }
 
     fn list_spec_issues(&self, filter: &SpecListFilter) -> Result<Vec<SpecSummary>, ApiError> {

@@ -176,9 +176,10 @@ test.describe("Execution environments", () => {
     const providers = surface(page).locator("details.exec-env__providers");
     await providers.getByText("Usage of every tool").click();
     const listed = providers.locator("[data-provider]");
-    await expect(listed).toHaveCount(8);
+    await expect(listed).toHaveCount(11);
     await expect(listed.locator(".exec-env__provider-name")).toHaveText([
       "Claude Code", "Codex", "Grok Build", "Antigravity CLI", "OpenCode", "OpenClaw", "Hermes Agent", "GitHub Copilot",
+      "Muse Code", "Qwen Code", "ZCode",
     ]);
     await expect(surface(page).locator('.exec-env__provider[data-provider="codex"]')).toContainText("CX");
     await expect(surface(page).locator('.exec-env__provider[data-provider="codex"]')).toContainText("29% used");
@@ -609,6 +610,9 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
       ["openclaw", "OpenClaw", "OW", "none", "openclaw"],
       ["hermes", "Hermes Agent", "HA", "none", "hermes"],
       ["copilot", "GitHub Copilot", "GH", "none", "gh"],
+      ["muse_code", "Muse Code", "MC", "none", "muse"],
+      ["qwen_code", "Qwen Code", "QC", "none", "qwen"],
+      ["zcode", "ZCode", "ZC", "none", "zcode"],
     ].map(([provider, display_name, short_label, acquisition, default_account_id]) =>
       ({ provider, display_name, short_label, acquisition, default_account_id }));
     const usageSnapshot = {

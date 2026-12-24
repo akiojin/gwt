@@ -222,6 +222,9 @@ pub fn canonical_launch_args(agent: &AgentId) -> Vec<String> {
         | AgentId::OpenClaw
         | AgentId::Hermes
         | AgentId::Copilot
+        | AgentId::MuseCode
+        | AgentId::QwenCode
+        | AgentId::ZCode
         | AgentId::Custom(_) => Vec::new(),
     }
 }
@@ -646,6 +649,8 @@ fn initial_prompt_transport(
             Vec::new(),
             Some((HERMES_INITIAL_PROMPT_ENV.to_string(), prompt)),
         ),
+        // A bare positional prompt makes Qwen Code answer once and exit.
+        AgentId::QwenCode => (vec!["--prompt-interactive".to_string(), prompt], None),
         _ => (vec![prompt], None),
     }
 }
@@ -1042,7 +1047,10 @@ impl AgentLaunchBuilder {
 
     /// Build the final `LaunchConfig`.
     pub fn build(mut self) -> LaunchConfig {
-        if self.agent_id == AgentId::GrokBuild {
+        if matches!(
+            self.agent_id,
+            AgentId::GrokBuild | AgentId::MuseCode | AgentId::QwenCode
+        ) {
             let normalize = |value: Option<String>| {
                 value.and_then(|value| {
                     let trimmed = value.trim();
@@ -1181,6 +1189,15 @@ impl AgentLaunchBuilder {
             }
             AgentId::Copilot => {
                 self.build_copilot_args(&mut args);
+            }
+            AgentId::MuseCode => {
+                self.build_muse_code_args(&mut args);
+            }
+            AgentId::QwenCode => {
+                self.build_qwen_code_args(&mut args);
+            }
+            AgentId::ZCode => {
+                self.build_zcode_args(&mut args);
             }
             AgentId::Custom(_) => {
                 // No special args for custom agents
@@ -1693,6 +1710,77 @@ impl AgentLaunchBuilder {
         args.insert(0, "copilot".to_string());
         if self.skip_permissions {
             args.push("--yolo".to_string());
+        }
+    }
+
+    /// Issue #9054 / SPEC muse-code-agent-alignment.
+    ///
+    /// `skip_permissions` is never forwarded: Muse Code's `--yolo` also turns
+    /// off the sandbox and trusts the workspace, and gwt has no hooks there to
+    /// stand in for them. [`crate::permission_mode`] reports it as unsupported.
+    fn build_muse_code_args(&self, args: &mut Vec<String>) {
+        match self.session_mode {
+            // `muse resume` opens the session picker. The CLI documents no
+            // "latest session" argument, so Continue also asks which one.
+            // Whether `resume` takes the model flags is undocumented; the
+            // resumed session keeps its own.
+            SessionMode::Continue | SessionMode::Resume => {
+                args.push("resume".to_string());
+                if self.session_mode == SessionMode::Resume {
+                    args.extend(self.resume_session_id.clone());
+                }
+            }
+            SessionMode::Normal => {
+                if let Some(model) = self.model.as_deref() {
+                    args.push("--model".to_string());
+                    args.push(model.to_string());
+                }
+                if let Some(effort) = self.reasoning_level.as_deref() {
+                    args.push("--reasoning-effort".to_string());
+                    args.push(effort.to_string());
+                }
+            }
+        }
+    }
+
+    /// Issue #9072 / SPEC qwen-code-and-zcode-alignment.
+    ///
+    /// `skip_permissions` is never forwarded: on the command line `--yolo`
+    /// also approves the project's own hooks, and gwt has no hooks there.
+    fn build_qwen_code_args(&self, args: &mut Vec<String>) {
+        match self.session_mode {
+            SessionMode::Continue => args.push("--continue".to_string()),
+            // Without an ID, `--resume` opens the session picker.
+            SessionMode::Resume => {
+                args.push("--resume".to_string());
+                args.extend(self.resume_session_id.clone());
+            }
+            // Qwen Code has no launch argument for reasoning effort.
+            SessionMode::Normal => {
+                if let Some(model) = self.model.as_deref() {
+                    args.push("--model".to_string());
+                    args.push(model.to_string());
+                }
+            }
+        }
+    }
+
+    /// Issue #9072 / SPEC qwen-code-and-zcode-alignment.
+    ///
+    /// ZCode takes neither a model nor an effort at launch. `--mode` and
+    /// `--prompt` are never passed: the first can turn approvals off, and the
+    /// second runs headless in yolo mode by default.
+    fn build_zcode_args(&self, args: &mut Vec<String>) {
+        match (self.session_mode, self.resume_session_id.as_ref()) {
+            (SessionMode::Normal, _) => {}
+            (SessionMode::Resume, Some(id)) => {
+                args.push("--resume".to_string());
+                args.push(id.clone());
+            }
+            // `--resume` needs an ID, so there is only the latest session.
+            (SessionMode::Continue | SessionMode::Resume, _) => {
+                args.push("--continue".to_string());
+            }
         }
     }
 }
@@ -2436,6 +2524,129 @@ mod tests {
             .args
             .windows(2)
             .any(|pair| pair[0] == "resume" && pair[1] == "--last"));
+    }
+
+    /// Issue #9054 AC-2.
+    #[test]
+    fn build_muse_code_passes_only_documented_arguments() {
+        let normal = AgentLaunchBuilder::new(AgentId::MuseCode)
+            .model(" muse-wonder-1.0 ")
+            .reasoning_level("xhigh")
+            .build();
+        assert_eq!(normal.command, "muse");
+        assert_eq!(
+            normal.args,
+            ["--model", "muse-wonder-1.0", "--reasoning-effort", "xhigh"]
+        );
+
+        let defaults = AgentLaunchBuilder::new(AgentId::MuseCode)
+            .model("  ")
+            .reasoning_level("auto")
+            .build();
+        assert!(defaults.args.is_empty(), "{:?}", defaults.args);
+
+        let resume = AgentLaunchBuilder::new(AgentId::MuseCode)
+            .model("muse-wonder-1.0")
+            .reasoning_level("high")
+            .session_mode(SessionMode::Resume)
+            .resume_session_id("b0c1")
+            .build();
+        assert_eq!(resume.args, ["resume", "b0c1"]);
+        for mode in [SessionMode::Continue, SessionMode::Resume] {
+            let picker = AgentLaunchBuilder::new(AgentId::MuseCode)
+                .session_mode(mode)
+                .build();
+            assert_eq!(picker.args, ["resume"], "{mode:?}");
+        }
+    }
+
+    /// Issue #9054 AC-3: no stored preference turns Muse Code's approvals or
+    /// sandbox off while gwt's hooks cannot stand in for them.
+    #[test]
+    fn build_muse_code_never_weakens_its_approvals_or_sandbox() {
+        for mode in [SessionMode::Normal, SessionMode::Resume] {
+            let config = AgentLaunchBuilder::new(AgentId::MuseCode)
+                .skip_permissions(true)
+                .linked_issue_number(9054)
+                .session_mode(mode)
+                .build();
+            for flag in [
+                "--yolo",
+                "--disable-approval",
+                "--disable-sandbox",
+                "--trust-workspace",
+            ] {
+                assert!(!config.args.iter().any(|arg| arg == flag), "{flag}");
+            }
+            assert!(!config.permission_decision.effective_skip_permissions);
+        }
+    }
+
+    /// Issue #9072.
+    #[test]
+    fn build_qwen_code_and_zcode_pass_only_documented_arguments() {
+        let build = |agent: &AgentId, mode, id: Option<&str>| {
+            let mut builder = AgentLaunchBuilder::new(agent.clone())
+                .model(" qwen3-coder-plus ")
+                .reasoning_level("high")
+                .session_mode(mode);
+            if let Some(id) = id {
+                builder = builder.resume_session_id(id);
+            }
+            builder.build()
+        };
+        let qwen = AgentId::QwenCode;
+        let normal = build(&qwen, SessionMode::Normal, None);
+        assert_eq!(normal.command, "qwen");
+        assert_eq!(normal.args, ["--model", "qwen3-coder-plus"]);
+        assert!(AgentLaunchBuilder::new(AgentId::QwenCode)
+            .model("  ")
+            .build()
+            .args
+            .is_empty());
+        assert_eq!(
+            build(&qwen, SessionMode::Continue, None).args,
+            ["--continue"]
+        );
+        assert_eq!(build(&qwen, SessionMode::Resume, None).args, ["--resume"]);
+        assert_eq!(
+            build(&qwen, SessionMode::Resume, Some("a1")).args,
+            ["--resume", "a1"]
+        );
+
+        let zcode = AgentId::ZCode;
+        let normal = build(&zcode, SessionMode::Normal, None);
+        assert_eq!(normal.command, "zcode");
+        assert!(normal.args.is_empty(), "{:?}", normal.args);
+        for mode in [SessionMode::Continue, SessionMode::Resume] {
+            assert_eq!(build(&zcode, mode, None).args, ["--continue"], "{mode:?}");
+        }
+        assert_eq!(
+            build(&zcode, SessionMode::Resume, Some("sess_1")).args,
+            ["--resume", "sess_1"]
+        );
+    }
+
+    /// Issue #9072: a stored skip preference never turns their approvals off.
+    #[test]
+    fn build_qwen_code_and_zcode_never_weaken_their_approvals() {
+        for agent in [AgentId::QwenCode, AgentId::ZCode] {
+            for mode in [
+                SessionMode::Normal,
+                SessionMode::Continue,
+                SessionMode::Resume,
+            ] {
+                let config = AgentLaunchBuilder::new(agent.clone())
+                    .skip_permissions(true)
+                    .linked_issue_number(9072)
+                    .session_mode(mode)
+                    .build();
+                for flag in ["--yolo", "--approval-mode", "--mode", "--prompt"] {
+                    assert!(!config.args.iter().any(|arg| arg == flag), "{flag}");
+                }
+                assert!(!config.permission_decision.effective_skip_permissions);
+            }
+        }
     }
 
     #[test]

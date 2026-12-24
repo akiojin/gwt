@@ -960,6 +960,91 @@ mod tests {
         assert_eq!(decisions[1]["source"]["message_id"], "native-qa-turn");
     }
 
+    /// issue-completion-settlement AC-010: the PM alone never completes a
+    /// criterion about how the product looks, and a quote the owner did not
+    /// write is not an approval.
+    #[test]
+    fn only_the_owners_own_message_completes_a_visual_criterion() {
+        use crate::cli::{CriterionJudgment, IssueCommand};
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let worktree = fixture(home.path());
+        let approval = "この見た目でよい";
+        let _native = native_human_fixture(home.path(), &worktree, approval);
+        let mut env = crate::cli::TestEnv::new(home.path().join("repo"));
+        env.client.seed(gwt_github::IssueSnapshot {
+            author_login: None,
+            number: gwt_github::IssueNumber(7),
+            title: "Issue 7".into(),
+            body: "## Acceptance Criteria\n- [x] AC-1: the row is blue (visual)\n".into(),
+            labels: Vec::new(),
+            state: gwt_github::IssueState::Open,
+            updated_at: gwt_github::client::UpdatedAt::new("2026-12-24T00:00:00Z"),
+            comments: Vec::new(),
+        });
+        handle_user_prompt_submit(
+            &worktree,
+            &serde_json::json!({"prompt":approval}).to_string(),
+        )
+        .unwrap();
+        let settle = |env: &mut crate::cli::TestEnv, owner_approval: Option<&str>| {
+            let mut out = String::new();
+            let code = crate::cli::issue::run(
+                env,
+                IssueCommand::Settle {
+                    number: 7,
+                    criteria: vec![CriterionJudgment {
+                        id: "AC-1".into(),
+                        met: true,
+                        evidence: "screenshot".into(),
+                        owner_approval: owner_approval.map(Into::into),
+                    }],
+                    confirm_delivered: true,
+                },
+                &mut out,
+            )
+            .unwrap();
+            (code, out)
+        };
+        let state = |env: &crate::cli::TestEnv| {
+            let gwt_github::FetchResult::Updated(issue) =
+                gwt_github::IssueClient::fetch(&env.client, gwt_github::IssueNumber(7), None)
+                    .unwrap()
+            else {
+                unreachable!()
+            };
+            issue
+        };
+
+        let (code, out) = settle(&mut env, None);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("only the project's owner judges it"), "{out}");
+        let (code, out) = settle(&mut env, Some("よい"));
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("exactly match the owner's latest message"),
+            "{out}"
+        );
+        assert!(state(&env).comments.is_empty(), "nothing was written");
+
+        let (code, out) = settle(&mut env, Some(approval));
+        assert_eq!(code, 0, "{out}");
+        let issue = state(&env);
+        assert_eq!(issue.state, gwt_github::IssueState::Closed);
+        assert!(issue.comments[0].body.contains("認定者: オーナー"));
+        assert!(
+            !issue.comments[0].body.contains(approval),
+            "the owner's words stay on this machine"
+        );
+    }
+
     #[test]
     fn theme_records_need_the_registered_pm_and_a_human_turn() {
         let _env = gwt_core::test_support::env_lock()

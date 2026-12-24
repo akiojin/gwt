@@ -37,6 +37,9 @@ pub(super) fn usage_provider(agent: &AgentId) -> Option<UsageProvider> {
         AgentId::OpenClaw => UsageProvider::OpenClaw,
         AgentId::Hermes => UsageProvider::Hermes,
         AgentId::Copilot => UsageProvider::Copilot,
+        AgentId::MuseCode => UsageProvider::MuseCode,
+        AgentId::QwenCode => UsageProvider::QwenCode,
+        AgentId::ZCode => UsageProvider::ZCode,
         AgentId::Custom(_) => return None,
     })
 }
@@ -52,6 +55,9 @@ fn short_label(provider: UsageProvider) -> &'static str {
         UsageProvider::OpenClaw => "OW",
         UsageProvider::Hermes => "HA",
         UsageProvider::Copilot => "GH",
+        UsageProvider::MuseCode => "MC",
+        UsageProvider::QwenCode => "QC",
+        UsageProvider::ZCode => "ZC",
     }
 }
 
@@ -174,6 +180,9 @@ mod tests {
             UsageProvider::OpenClaw,
             UsageProvider::Hermes,
             UsageProvider::Copilot,
+            UsageProvider::MuseCode,
+            UsageProvider::QwenCode,
+            UsageProvider::ZCode,
         ] {
             assert_eq!(
                 acquisition(provider),

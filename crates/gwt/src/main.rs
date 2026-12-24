@@ -1167,7 +1167,7 @@ fn admit_prepared_update(
         );
     }
     if client_id == app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID
-        && gwt_core::update::load_update_apply_result().is_some_and(|result| {
+        && gwt_core::update::load_own_update_apply_result().is_some_and(|result| {
             result.outcome == gwt_core::update::UpdateApplyOutcome::Failure
                 && result.to_version == manifest.version
         })
@@ -5858,6 +5858,7 @@ mod tests {
             decision_answers_sent: Default::default(),
             decision_answers_in_flight: Default::default(),
             overall_pm: Default::default(),
+            known_themes: Default::default(),
             decision_answer_sequence: 0,
             terminal_close_candidates: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
@@ -6334,6 +6335,7 @@ mod tests {
             recorded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             message: Some("previous helper failed".into()),
             notify_on_gui_startup: false,
+            target_exe: None,
         })
         .unwrap();
         assert!(admission.begin_resolution());
@@ -10388,7 +10390,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_launch_worktree_recreates_remote_develop_when_start_work_ref_is_stale() {
+    fn resolve_launch_worktree_starts_from_the_default_branch_when_remote_develop_is_gone() {
         // Issue #5782: Git readers must serialize with process-wide PATH fixtures.
         let _env_lock = crate::env_test_lock()
             .lock()
@@ -10445,24 +10447,20 @@ mod tests {
             &mut working_dir,
             &mut env_vars,
         )
-        .expect("stale Start Work base should recreate origin/develop after fetch");
+        .expect("a Start Work base that left the remote falls back to the default branch");
 
         let worktree = working_dir.expect("materialized worktree");
-        assert_eq!(base_branch.as_deref(), Some("origin/develop"));
+        assert_eq!(base_branch.as_deref(), Some("origin/main"));
         assert!(worktree.exists());
-        let restored_develop = gwt_core::process::hidden_command("git")
-            .args([
-                "show-ref",
-                "--verify",
-                "--quiet",
-                "refs/remotes/origin/develop",
-            ])
-            .current_dir(&repo)
+        // workspace-initialization FR-061: a launch writes nothing to the remote.
+        let remote_develop = gwt_core::process::hidden_command("git")
+            .args(["show-ref", "--verify", "--quiet", "refs/heads/develop"])
+            .current_dir(&origin)
             .status()
-            .expect("check restored origin/develop");
+            .expect("check the remote's develop");
         assert!(
-            restored_develop.success(),
-            "origin/develop tracking ref must be restored"
+            !remote_develop.success(),
+            "develop must not come back on the remote"
         );
         assert!(env_vars
             .get("GWT_PROJECT_ROOT")
@@ -13051,6 +13049,7 @@ fn main() -> std::io::Result<()> {
                     projects: app.update_resume_projects(),
                     attempt: 1,
                     helper_pid: None,
+                    target_exe: gwt_core::update::update_resume_target(),
                 };
                 let roots = app.tabs.iter()
                     .filter(|tab| tab.kind == gwt::ProjectKind::Git)
@@ -13124,7 +13123,7 @@ fn main() -> std::io::Result<()> {
                             OutboundEvent::reply(client_id, failure)
                         };
                         let mut events = Vec::new();
-                        if gwt_core::update::load_update_apply_result().is_some_and(|result| {
+                        if gwt_core::update::load_own_update_apply_result().is_some_and(|result| {
                             result.outcome == gwt_core::update::UpdateApplyOutcome::Failure
                                 && result.to_version == version
                                 && result.message.as_deref() == Some(message.as_str())

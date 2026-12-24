@@ -231,6 +231,15 @@ impl std::fmt::Debug for PmWakeDelivery {
     }
 }
 
+/// Issue #8526: a row that waits for its member is the PM's own decision. When
+/// the work fails, the row leaves this state while it runs and returns to it,
+/// so each new wait is a new signal.
+fn waits_for_assignment(item: &gwt::IssueMonitorInboxItem) -> bool {
+    item.exclusion_reason
+        .as_deref()
+        .is_some_and(|reason| reason.starts_with(gwt::issue_monitor::ASSIGNMENT_REQUIRED))
+}
+
 /// What one monitor inbox snapshot contributes to the wake decision: every
 /// issue the monitor is holding, plus an extra marker for the rows a human
 /// must look at. A signal string appearing for the first time is "new
@@ -247,6 +256,9 @@ fn pm_wake_signals(inbox: &[gwt::IssueMonitorInboxItem]) -> std::collections::BT
             gwt::MonitorInboxState::LaunchFailed | gwt::MonitorInboxState::AgentFailed
         ) {
             signals.insert(format!("failed:{}", item.issue.number));
+        }
+        if waits_for_assignment(item) {
+            signals.insert(format!("assign:{}", item.issue.number));
         }
     }
     signals
@@ -1580,9 +1592,7 @@ impl AppRuntime {
         }
         self.provider_api_error_holds
             .get(window_id)
-            .filter(|error| {
-                error.transient && error.summary.starts_with("Selected model is at capacity")
-            })
+            .filter(|error| error.is_codex_at_capacity() || error.is_codex_interrupted())
             .map(|error| error.summary.as_str())
     }
 

@@ -13,7 +13,7 @@ use gwt::overall_pm::{
 };
 
 use super::{
-    home_conversation::{home_send_refusal, store_home_attachments},
+    home_conversation::{home_send_refusal, stage_home_attachments, store_home_attachments},
     *,
 };
 use crate::app_runtime::pm::PmEnsureTrigger;
@@ -234,7 +234,7 @@ impl AppRuntime {
                 .waiting_since
                 .entry(delivery.id.clone())
                 .or_insert_with(Instant::now);
-            let overdue = delivery.owner_message().is_some() && since.elapsed() >= OWNER_WAIT;
+            let overdue = delivery.is_from_owner() && since.elapsed() >= OWNER_WAIT;
             if !self.pm_takes_input(&window_id, overdue) {
                 continue;
             }
@@ -270,10 +270,7 @@ impl AppRuntime {
         };
         // The PM may have started something else, or a person started typing.
         let busy = self.window_status(&claimed.window_id) == Some(WindowProcessStatus::Running);
-        if !self.pm_takes_input(
-            &claimed.window_id,
-            busy && delivery.owner_message().is_some(),
-        ) {
+        if !self.pm_takes_input(&claimed.window_id, busy && delivery.is_from_owner()) {
             self.overall_pm.handing_out.remove(&claimed.to);
             self.put_back(delivery.id, false);
             return Vec::new();
@@ -372,6 +369,14 @@ impl AppRuntime {
         });
     }
 
+    /// The quota wait of one PM window, as its execution owner reports it.
+    pub(super) fn window_quota_wait(&self, window: &str) -> Option<gwt::pm_limit::PmLimit> {
+        if self.window_status(window) != Some(WindowProcessStatus::Waiting) {
+            return None;
+        }
+        gwt::pm_limit::from_status_detail(self.window_details.get(window)?)
+    }
+
     /// What the Home reply needs from the event loop, or nothing while the
     /// overall PM is off.
     pub(super) fn overall_home_request(&self, before: Option<String>) -> Option<HomeRequest> {
@@ -411,9 +416,57 @@ impl AppRuntime {
                 _ if starting => PmState::Starting,
                 _ => PmState::Stopped,
             },
+            pm_limit: window.as_deref().and_then(|id| self.window_quota_wait(id)),
             replying: status == Some(WindowProcessStatus::Running),
             before,
         })
+    }
+
+    /// Keep what the owner said in a project's channel while its PM waits for
+    /// its quota. It is typed in, in order, when the PM is back.
+    pub(super) fn hold_channel_message(
+        &self,
+        client_id: ClientId,
+        key: String,
+        worktree: PathBuf,
+        text: String,
+        request_id: u64,
+        attachments: Vec<gwt::FileAttachment>,
+    ) -> Vec<OutboundEvent> {
+        let uploads = self.attachment_uploads.clone();
+        let proxy = self.proxy.clone();
+        let reply_to = client_id.clone();
+        let spawned = self.blocking_tasks.try_spawn(move || {
+            let words = if attachments.is_empty() {
+                Ok(text)
+            } else {
+                stage_home_attachments(&worktree, &uploads, &text, &attachments)
+            };
+            let held = words
+                .and_then(|text| delivery::hold(&key, &text).map_err(|error| error.to_string()));
+            proxy.send(UserEvent::Dispatch(match held {
+                Ok(held) => vec![OutboundEvent::reply(
+                    &reply_to,
+                    BackendEvent::PaneSendResult {
+                        ok: true,
+                        window_id: None,
+                        error: None,
+                        request_id: Some(request_id),
+                        message_id: Some(held.id),
+                    },
+                )],
+                Err(error) => home_send_refusal(&reply_to, request_id, &error),
+            }));
+            look_again(&proxy);
+        });
+        match spawned {
+            Ok(()) => Vec::new(),
+            Err(error) => home_send_refusal(&client_id, request_id, &error),
+        }
+    }
+
+    pub(super) fn overall_pm_is_on(&self) -> bool {
+        self.overall_pm.enabled == Some(true)
     }
 
     /// Record what the owner said to the overall PM, then hand it out. The
@@ -516,82 +569,39 @@ impl AppRuntime {
             )],
         }
     }
-
-    /// Every open project's Issue sessions, the newest first. PMs are not
-    /// among them. Nothing here reads a file.
-    pub(super) fn home_sessions(&self, request_id: u64) -> BackendEvent {
-        let mut sessions: Vec<(u64, gwt::HomeSessionView)> = Vec::new();
-        for tab in self.listed_tabs() {
-            let Some(key) = self.project_key_for_tab(&tab.id) else {
-                continue;
-            };
-            for window in &tab.workspace.persisted().windows {
-                if window.is_pm
-                    || window.linked_issue_number.is_none()
-                    || !crate::runtime_support::window_is_agent_pane(window)
-                {
-                    continue;
-                }
-                let id = combined_window_id(&tab.id, &window.id);
-                let started = window.runtime_started_at_ms.unwrap_or_default();
-                sessions.push((
-                    started,
-                    gwt::HomeSessionView {
-                        project_key: key.to_string(),
-                        project_name: tab.title.clone(),
-                        issue_number: window.linked_issue_number,
-                        title: window
-                            .purpose_title
-                            .clone()
-                            .unwrap_or_else(|| window.title.clone()),
-                        theme: None,
-                        agent: gwt::protocol::HomePmView {
-                            name: window
-                                .agent_name
-                                .clone()
-                                .or_else(|| window.agent_id.clone())
-                                .unwrap_or_default(),
-                            avatar: Default::default(),
-                        },
-                        state: self.window_status(&id).unwrap_or(window.status),
-                        window_id: Some(id),
-                        updated_at: (started > 0)
-                            .then(|| {
-                                gwt_core::timestamp::UtcTimestamp::from_unix_seconds(
-                                    (started / 1000) as i64,
-                                )
-                            })
-                            .flatten()
-                            .map(|at| at.to_rfc3339()),
-                    },
-                ));
-            }
-        }
-        sessions.sort_by_key(|(started, _)| std::cmp::Reverse(*started));
-        BackendEvent::HomeSessions {
-            request_id,
-            sessions: sessions.into_iter().map(|(_, session)| session).collect(),
-            unreadable: Vec::new(),
-        }
-    }
 }
 
 /// What a worker reads for the overall PM's chat on Home.
 pub(super) struct HomeRequest {
     projects: Vec<home::Project>,
     pm_state: PmState,
+    pm_limit: Option<gwt::pm_limit::PmLimit>,
     replying: bool,
     before: Option<String>,
 }
 
 impl HomeRequest {
-    pub(super) fn read(self) -> home::HomeOverallView {
-        home::read(
+    pub(super) fn read(
+        self,
+        projects: &mut [gwt::HomeProjectConversationView],
+    ) -> home::HomeOverallView {
+        let mut view = home::read(
             &self.projects,
             self.pm_state,
             self.replying,
             self.before.as_deref(),
-        )
+        );
+        view.pm_limit = self.pm_limit;
+        for project in projects {
+            project.held = delivery::held(&project.project_key).unwrap_or_else(|error| {
+                tracing::warn!(%error, "the messages that wait for a PM could not be read");
+                Vec::new()
+            });
+            if let Some(page) = &mut project.conversation {
+                view.tie_to_channel(&project.project_key, page);
+            }
+        }
+        view
     }
 }
 
@@ -612,7 +622,7 @@ fn overall_attachments(
     worktree: Option<&Path>,
     uploads: &crate::attachment_upload::AttachmentUploadStore,
     files: &[gwt::FileAttachment],
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, Vec<String>)>, String> {
     if files.is_empty() {
         return Ok(None);
     }
@@ -623,9 +633,15 @@ fn overall_attachments(
         .into_iter()
         .map(|(path, name)| path.map_or(name, |path| path.display().to_string()))
         .collect();
-    Ok(Some(super::attachments::format_file_attachment_prompt(
-        &paths,
-    )))
+    let names = files
+        .iter()
+        .filter_map(|file| match file {
+            gwt::FileAttachment::Uploaded { filename, .. } => Some(filename.clone()),
+            _ => None,
+        })
+        .collect();
+    let line = super::attachments::format_file_attachment_prompt(&paths);
+    Ok(Some((line, names)))
 }
 
 #[cfg(test)]

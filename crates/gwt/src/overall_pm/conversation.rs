@@ -139,6 +139,7 @@ fn new_message(author: Author, text: &str) -> Message {
         text: text.to_owned(),
         typed: false,
         attachments: None,
+        files: Vec::new(),
         sent_to: Vec::new(),
         sent_by_owner: false,
         candidates: Vec::new(),
@@ -149,10 +150,13 @@ fn new_message(author: Author, text: &str) -> Message {
 }
 
 /// Record what the owner said on Home and queue it for the overall PM.
-/// `attachments` is the line that names the files that came with it.
-pub fn say(text: &str, attachments: Option<String>) -> io::Result<Message> {
+/// `attached` is the line that tells a PM where the files are, and their names.
+pub fn say(text: &str, attached: Option<(String, Vec<String>)>) -> io::Result<Message> {
     let mut message = new_message(Author::Owner, &normalized(text));
-    message.attachments = attachments;
+    if let Some((line, files)) = attached {
+        message.attachments = Some(line);
+        message.files = files;
+    }
     if message.delivered().is_empty() {
         return Err(invalid("the message is empty"));
     }
@@ -359,6 +363,9 @@ pub fn move_message(id: &str, projects: Vec<String>) -> io::Result<()> {
 /// Take back an owner message. The original stays in the record.
 pub fn cancel(id: &str) -> io::Result<()> {
     with_lock(|| {
+        if delivery::drop_held(id)? {
+            return Ok(());
+        }
         let message = owner_message(&*record::conversation()?, id)?;
         if message.cancelled {
             return Ok(());
@@ -590,7 +597,7 @@ fn note_taken(key: &str, role: &Role, ids: &[String]) -> io::Result<()> {
 /// return what the PM needs to know beside the prompt.
 pub fn begin_turn(role: &Role, session_id: &str, prompt: &str) -> io::Result<Option<String>> {
     let gwts_own = crate::pm_conversation::internal_prompt(prompt)
-        || normalized(prompt) == crate::pm_registry::PM_BOOTSTRAP_PROMPT;
+        || crate::pm_registry::is_pm_bootstrap_prompt(&normalized(prompt));
     let key = key_of(role)?;
     // Each hook is a new process and reads the whole record once. Under the
     // lock only what was added since is left to read.
@@ -695,7 +702,7 @@ pub fn end_turn(
                 delivery::Content::Owner { message_id, text } => {
                     took_up(&text, at).then_some(message_id)
                 }
-                delivery::Content::Notice { .. } => None,
+                delivery::Content::Channel { .. } | delivery::Content::Notice { .. } => None,
             }
         })
         .collect();

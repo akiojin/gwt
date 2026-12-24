@@ -409,6 +409,38 @@ pub trait IssueClient: Send + Sync {
     fn list_themes(&self) -> Result<ThemeListing, ApiError> {
         Err(ApiError::Unexpected("list themes unsupported".into()))
     }
+
+    /// Read where one Issue sits between a theme and the issues under it.
+    fn fetch_issue_placement(&self, _number: IssueNumber) -> Result<IssuePlacement, ApiError> {
+        Err(ApiError::Unexpected(
+            "read issue placement unsupported".into(),
+        ))
+    }
+
+    /// Put `issue` under `parent` as a sub-issue. An Issue has one parent, so
+    /// moving it from another one needs `replace_parent`. Never automatically
+    /// retried.
+    fn add_sub_issue(
+        &self,
+        _parent: IssueNumber,
+        _issue: IssueNumber,
+        _replace_parent: bool,
+    ) -> Result<(), ApiError> {
+        Err(ApiError::Unexpected("add sub-issue unsupported".into()))
+    }
+
+    /// Take `issue` out from under `parent`. The Issue itself stays as it is.
+    fn remove_sub_issue(&self, _parent: IssueNumber, _issue: IssueNumber) -> Result<(), ApiError> {
+        Err(ApiError::Unexpected("remove sub-issue unsupported".into()))
+    }
+
+    /// The most recently created open Issues, newest first, one page. Comments
+    /// are not read.
+    fn list_recent_open_issues(&self) -> Result<Vec<IssueSnapshot>, ApiError> {
+        Err(ApiError::Unexpected(
+            "list recent issues unsupported".into(),
+        ))
+    }
 }
 
 /// The label of a theme the PM recorded from the conversation (Issue #7644).
@@ -438,6 +470,34 @@ pub struct ThemeSubIssue {
     pub url: String,
     /// Whether the sub-issue lives in the theme's own repository. A sub-issue
     /// of another repository shares no number space with this one.
+    pub in_repository: bool,
+}
+
+/// Where an Issue sits: its parent, and whether it is a theme itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuePlacement {
+    pub number: IssueNumber,
+    pub state: IssueState,
+    /// It carries [`THEME_LABEL`].
+    pub theme_label: bool,
+    pub sub_issues_total: u64,
+    pub parent: Option<IssueParent>,
+}
+
+impl IssuePlacement {
+    /// The same rule as [`IssueClient::list_themes`].
+    pub fn is_theme(&self) -> bool {
+        self.theme_label || self.sub_issues_total > 0
+    }
+}
+
+/// The Issue another one is a sub-issue of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueParent {
+    pub number: IssueNumber,
+    /// `owner/name`.
+    pub repository: String,
+    /// Whether the parent lives in the repository that was asked.
     pub in_repository: bool,
 }
 

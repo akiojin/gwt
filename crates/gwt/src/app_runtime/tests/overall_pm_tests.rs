@@ -292,6 +292,7 @@ fn home_shows_decisions_in_the_chat_and_tells_the_overall_pm_the_answer() {
             question: Some("Which storage?".into()),
             materials: Some("Both work.".into()),
             options: vec!["Keep".into(), "Change".into()],
+            option_effects: Vec::new(),
             recommendation: Some("Keep".into()),
             reason: None,
             session_id: Some("gone".into()),
@@ -341,4 +342,127 @@ fn home_lists_the_issue_sessions_of_every_project_without_the_pms() {
     let listed = sessions(&mut runtime);
     assert_eq!(listed[0]["issue_number"], 42);
     assert_eq!(listed[0]["state"], "idle");
+}
+
+#[test]
+fn home_lists_what_stopped_and_what_is_next_with_their_themes() {
+    use gwt::MonitorInboxState::{Merged, NeedsHuman, Queued};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    let repo = runtime.tabs[0].project_root.clone();
+    let mut inbox: Vec<_> = [(40, NeedsHuman), (41, Merged)]
+        .into_iter()
+        .chain([42, 43, 44, 45, 46].map(|number| (number, Queued)))
+        .map(|(number, state)| pm_wake_inbox_item(number, state))
+        .collect();
+    inbox[0].error_message = Some("The checks kept failing.".into());
+    runtime.replace_knowledge_monitor_snapshot(&repo, &inbox);
+    // The order is the queue's own, and #42 waits outside of it.
+    let queue: Vec<gwt::issue_monitor::IssueMonitorTerminalQueueEntry> = [45, 44, 43, 46]
+        .map(|number| {
+            serde_json::from_value(serde_json::json!({"number": number, "queued_at": ""})).unwrap()
+        })
+        .into();
+    runtime.replace_knowledge_terminal_queue(&repo, &queue);
+    runtime.known_themes.lock().unwrap().insert(
+        repo,
+        crate::app_runtime::home_sessions::ProjectThemes::known(HashMap::from([(
+            45,
+            "Faster start".to_string(),
+        )])),
+    );
+
+    let shown = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "load_home_sessions", "request_id": 3}),
+    )
+    .remove(0);
+    let numbers = |list: &serde_json::Value| -> Vec<u64> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|issue| issue["issue_number"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(numbers(&shown["stopped"]), [40]);
+    assert_eq!(shown["stopped"][0]["reason"], "The checks kept failing.");
+    assert_eq!(numbers(&shown["next"]), [45, 44, 43]);
+    assert_eq!(shown["next"][0]["position"], 1);
+    assert_eq!(shown["next"][0]["theme"], "Faster start");
+    assert_eq!(shown["next"][1]["theme"], serde_json::Value::Null);
+}
+
+#[test]
+fn a_pm_that_waits_for_its_quota_says_when_it_goes_on() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, window) = owner_browser_input_fixture(temp.path());
+    let context = runtime.test_context();
+    let session = probe.session.as_ref().unwrap().id.clone();
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .pm_sessions
+        .insert(context.project_root.clone(), session);
+    turn_on();
+    look(&mut runtime);
+    runtime.window_details.insert(
+        window.clone(),
+        "Claude usage limit reached \u{2014} resumes after 2026-12-24T15:00:00Z".into(),
+    );
+    // A detail left behind while the PM works again says nothing.
+    assert_eq!(runtime.window_quota_wait(&window), None);
+    runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Waiting;
+    assert!(runtime.window_quota_wait(&window).is_some());
+
+    let key = context.project_key.to_string();
+    let send = |runtime: &mut AppRuntime, text: &str| {
+        hub(
+            runtime,
+            serde_json::json!({"kind": "home_pm_send", "project_key": key,
+                "text": text, "request_id": 5}),
+        )
+        .remove(0)
+    };
+    let channel = |runtime: &mut AppRuntime| {
+        hub(
+            runtime,
+            serde_json::json!({"kind": "load_home_conversation", "request_id": 1}),
+        )
+        .remove(0)["projects"][0]
+            .clone()
+    };
+    let words = |shown: &serde_json::Value| -> Vec<String> {
+        shown["held"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|held| held["text"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    for text in ["First\r", "Second", "Third"] {
+        let sent = send(&mut runtime, text);
+        assert_eq!(sent["ok"], true, "{sent}");
+    }
+    let shown = channel(&mut runtime);
+    assert_eq!(shown["pm_window_id"], window.as_str());
+    assert_eq!(shown["pm_limit"]["returns_at"], "2026-12-24T15:00:00Z");
+    assert_eq!(words(&shown), ["First", "Second", "Third"]);
+    let cancelled = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "home_message_cancel",
+            "message_id": shown["held"][1]["id"], "request_id": 9}),
+    );
+    assert_eq!(cancelled[0]["ok"], true);
+    assert_eq!(words(&channel(&mut runtime)), ["First", "Third"]);
+
+    // The PM is back: one at a time, in the order they were said.
+    runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Idle;
+    look(&mut runtime);
+    let shown = channel(&mut runtime);
+    assert_eq!(words(&shown), ["Third"]);
+    assert!(shown.get("pm_limit").is_none());
+    look(&mut runtime);
+    assert!(words(&channel(&mut runtime)).is_empty());
 }

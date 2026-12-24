@@ -35,7 +35,7 @@ pub const PM_BOOTSTRAP_PROMPT: &str = "$gwt-pm";
 
 /// The same for tools that do not open a skill by `$name`.
 const PM_BOOTSTRAP_REQUEST: &str =
-    "[gwt] Load the `gwt-pm` skill, read what it tells you to read first, and start as this project's PM.";
+    "[gwt] Load the `gwt-pm` skill, read what it tells you to read first, and start as the PM it describes.";
 
 pub fn pm_bootstrap_prompt(agent_id: &gwt_agent::AgentId) -> &'static str {
     use gwt_agent::AgentId;
@@ -89,6 +89,12 @@ pub const PM_PERIODIC_WAKE_INSTRUCTION: &str =
 /// Keep saved request reconciliation visible in wakes and forced PM cycles.
 pub const PM_REQUEST_TASK_WAKE_CLAUSE: &str =
     "Read `pm.request_tasks.read`; absent or unreadable is unresolved.";
+
+/// Issue #8526: the scheduler never chooses a member, so an unassigned Issue
+/// waits until the PM decides. The Stop-gate continuation carries this; the PTY
+/// wake prompts have no room for it and name the Issue as `assign:N` instead.
+pub const PM_ASSIGNMENT_WAKE_CLAUSE: &str =
+    "Each `assignment_waits` Issue waits for you: read `issue.monitor.schedule.read`, then decide its member with `issue.monitor.schedule.assign`.";
 
 /// Issue #3776 / SPEC-3431 FR-148 and Issue #3825: compact execution budget
 /// and subscribe-ordering reminder for the Stop-gate continuation. The

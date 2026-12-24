@@ -74,7 +74,7 @@ fn remove_branch(
     let worktrees = manager
         .list()
         .map_err(|error| kept(format!("git worktree list failed: {error}")))?;
-    // The base a worktree must have landed in, as launch and delivery read it.
+    // workspace-initialization FR-060: the branch a worktree must have landed in.
     let base = gwt_git::known_integration_base_branch(&git_root)
         .ok_or_else(|| kept("no base branch on origin to compare with".to_string()))?;
     let base = base.as_str();

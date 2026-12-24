@@ -185,6 +185,9 @@ pub fn carries_own_account(tool: &str) -> bool {
                 | gwt_agent::AgentId::GrokBuild
                 | gwt_agent::AgentId::Antigravity
                 | gwt_agent::AgentId::Copilot
+                | gwt_agent::AgentId::MuseCode
+                | gwt_agent::AgentId::QwenCode
+                | gwt_agent::AgentId::ZCode
         )
     )
 }
@@ -1304,7 +1307,7 @@ mod tests {
     fn refused_pool_tools_leave_the_store_unchanged() {
         let mut store = store_with(&["agy"]);
         let before = store.clone();
-        for tool in ["agy", "qwen", "hermes"] {
+        for tool in ["agy", "qwen", "hermes", "muse", "zcode"] {
             assert!(Store::pool_add_refusal(tool).is_some());
             assert!(store.add_pool_account(tool).is_err());
         }

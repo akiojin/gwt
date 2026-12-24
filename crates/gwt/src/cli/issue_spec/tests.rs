@@ -696,6 +696,7 @@ fn issue_8630_spec_creation_ignores_legacy_label() {
             title: "SPEC: Demo".to_string(),
             body: "# SPEC: Demo\n\n## 成功基準\n\n- [ ] AC-1: misplaced\n".to_string(),
             labels: vec!["auto-merge".to_string()],
+            theme_check: None,
         },
         &mut out,
     )
@@ -708,6 +709,7 @@ fn issue_8630_spec_creation_ignores_legacy_label() {
             title: "SPEC: Demo".to_string(),
             body: "# SPEC: Demo\n\n## 受け入れ基準\n\n- [ ] AC-1: readable\n".to_string(),
             labels: vec!["auto-merge".to_string()],
+            theme_check: None,
         },
         &mut out,
     )
@@ -1100,6 +1102,7 @@ fn spec_create_plain_body_is_stored_as_spec_section_with_receipt() {
             title: "SPEC: Plain".to_string(),
             body: body.to_string(),
             labels: Vec::new(),
+            theme_check: None,
         },
         &mut out,
     )

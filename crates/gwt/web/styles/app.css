@@ -7652,6 +7652,10 @@ a.gwt-hub__project:hover,
   .issue-bridge-root .issue-list-filters button { padding-inline: var(--space-1); }
   .issue-bulk-bar button { min-height: 44px; }
   .issue-bridge-root .issue-queue-select { min-width: 44px; }
+  /* The controls above leave a phone too little height for the list: keep it
+     tall enough for a few rows and let the window scroll. */
+  .issue-bridge-root { overflow-y: auto; }
+  .issue-bridge-root > .issue-list-shell { flex: 1 0 26rem; }
   .issue-queue-column .knowledge-row { grid-template-columns: 44px minmax(0, 1fr) auto; padding-inline: 0 var(--space-2); }
   /* The buttons of a row leave no room for its title beside them. */
   .issue-queue-column .knowledge-row > .knowledge-row-select { grid-column: 2 / -1; }
@@ -7711,7 +7715,8 @@ a.gwt-hub__project:hover,
 .issue-monitor-limit input { width: 6ch; min-height: 30px; padding: var(--space-1); border: 1px solid var(--color-border); background: var(--color-surface); color: var(--color-text); font-family: var(--font-mono); }
 .issue-monitor-limit input:disabled { color: var(--color-text-muted); }
 .issue-bridge-root .settings-issues-options:not([open]) { display: none; }
-.issue-list-filters { justify-self: start; }
+.issue-list-filters { flex-wrap: wrap; justify-self: start; }
+.issue-list-filters button { white-space: nowrap; }
 .issue-bridge-root .issue-list-filters[hidden] { display: none; }
 .issue-queue-rule { padding: var(--space-1) var(--space-3); color: var(--color-text-muted); font-size: var(--type-xs); }
 .issue-queue-column[data-queue-column="needs"] .issue-queue-heading { color: var(--color-state-needs-input); }

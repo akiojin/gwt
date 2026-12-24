@@ -1258,3 +1258,23 @@ test("Issue menu disclosure survives row replacement without retaining removed r
   refresh(entries);
   assert.equal(menu(41).hasAttribute("open"), false, "a returning row has no stale disclosure state");
 });
+
+test("scheduler FR-072: a queued Issue says why it has not started", async () => {
+  const { issueRowStateModel } = await importSurfaceModule();
+  const entry = {
+    number: 42, title: "Issue 42", state: "open", labels: [], monitor_state: "queued",
+    exclusion_reason: "assignment_required: no member is assigned",
+    start_waits: [
+      { code: "unassigned", message: "Waiting for the PM to assign an agent." },
+      { code: "usage_limit", message: "Every usable tool is at its usage limit.", until: "2026-12-25T03:00:00Z" },
+    ],
+  };
+  const reason = (candidate) =>
+    issueRowStateModel({ entry: candidate }).secondary.find((item) => item.key === "reason");
+  assert.equal(reason(entry).label, "Waiting for the PM to assign an agent.");
+  assert.match(reason(entry).title, /usage limit\. Next try: /);
+  const limited = reason({ ...entry, start_waits: [entry.start_waits[1]] });
+  assert.match(limited.label, /^Every usable tool is at its usage limit\. Next try: /);
+  assert.equal(limited.title, undefined);
+  assert.equal(reason({ ...entry, start_waits: [] }).label, entry.exclusion_reason);
+});

@@ -64,6 +64,14 @@ test("A work asked for before its live activity arrives opens once it does, unle
     assert.equal(full.hidden, leave);
     if (!leave) assert.match(full.querySelector(".works-full-name").textContent, /One/);
   }
+  // The surface may still be hidden when the activity arrives.
+  const hidden = await fixture(null, catalog(windows), undefined, false, empty);
+  hidden.surface.element.hidden = true;
+  hidden.surface.openWork("one", { wait: true });
+  hidden.activityModel.update(() => ({ agents: live, count: 2 })); hidden.flush();
+  assert.equal(hidden.surface.element.querySelector(".works-full").hidden, true);
+  hidden.surface.element.hidden = false; hidden.surface.sync();
+  assert.equal(hidden.surface.element.querySelector(".works-full").hidden, false);
   const plain = await fixture(null, catalog(windows), undefined, false, empty);
   plain.surface.openWork("one");
   plain.activityModel.update(() => ({ agents: live, count: 2 })); plain.flush();

@@ -30,6 +30,9 @@ const HANDOUTS: u8 = 2;
 pub enum Content {
     /// The owner's own words, exactly as recorded.
     Owner { message_id: String, text: String },
+    /// What the owner said in a project's own channel while its PM could not
+    /// take it, because its provider's quota was used up.
+    Channel { text: String },
     /// gwt tells the PM that something waits for it. What it is comes with the
     /// turn the notice starts.
     Notice {
@@ -63,14 +66,19 @@ impl Delivery {
     pub fn owner_message(&self) -> Option<&str> {
         match &self.content {
             Content::Owner { message_id, .. } => Some(message_id),
-            Content::Notice { .. } => None,
+            Content::Channel { .. } | Content::Notice { .. } => None,
         }
+    }
+
+    /// The owner's own words go before what gwt has to say.
+    pub fn is_from_owner(&self) -> bool {
+        !matches!(self.content, Content::Notice { .. })
     }
 
     /// What is typed into the pane.
     pub fn prompt(&self) -> io::Result<String> {
         match &self.content {
-            Content::Owner { text, .. } => Ok(format!("{text}\r")),
+            Content::Owner { text, .. } | Content::Channel { text } => Ok(format!("{text}\r")),
             Content::Notice { text, .. } => {
                 crate::pm_registry::protected_pm_delivery_prompt(&self.id, text)
             }
@@ -202,7 +210,7 @@ pub fn waiting() -> io::Result<Vec<Delivery>> {
 
 fn in_order(mut queue: Vec<Delivery>) -> Vec<Delivery> {
     queue.retain(|delivery| delivery.handed_at.is_none());
-    queue.sort_by_key(|delivery| delivery.owner_message().is_none());
+    queue.sort_by_key(|delivery| !delivery.is_from_owner());
     queue
 }
 
@@ -237,7 +245,67 @@ pub fn owner_waits_for(key: &str) -> bool {
     waiting().is_ok_and(|waiting| {
         waiting
             .iter()
-            .any(|delivery| delivery.to == key && delivery.owner_message().is_some())
+            .any(|delivery| delivery.to == key && delivery.is_from_owner())
+    })
+}
+
+/// Words said in a project's channel that its PM has not been given yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Held {
+    pub id: String,
+    pub at: String,
+    pub text: String,
+}
+
+/// Keep what the owner said to one project's PM until that PM can take it.
+pub fn hold(key: &str, text: &str) -> io::Result<Held> {
+    let text = text.trim_end_matches('\r');
+    if text.trim().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the message is empty",
+        ));
+    }
+    with_lock(|| {
+        change(|queue| {
+            let delivery = new(key, Content::Channel { text: text.into() });
+            let held = Held {
+                id: delivery.id.clone(),
+                at: delivery.at.clone(),
+                text: text.into(),
+            };
+            queue.push(delivery);
+            held
+        })
+    })
+}
+
+pub fn held(key: &str) -> io::Result<Vec<Held>> {
+    Ok(read()?
+        .into_iter()
+        .filter(|delivery| delivery.to == key && delivery.handed_at.is_none())
+        .filter_map(|delivery| match delivery.content {
+            Content::Channel { text } => Some(Held {
+                id: delivery.id,
+                at: delivery.at,
+                text,
+            }),
+            _ => None,
+        })
+        .collect())
+}
+
+/// Take back held words that were not handed out. The caller holds the
+/// conversation lock.
+pub(super) fn drop_held(id: &str) -> io::Result<bool> {
+    change(|queue| {
+        let before = queue.len();
+        queue.retain(|delivery| {
+            delivery.id != id
+                || delivery.handed_at.is_some()
+                || !matches!(delivery.content, Content::Channel { .. })
+        });
+        queue.len() != before
     })
 }
 
@@ -311,7 +379,7 @@ pub(super) fn begun_by(key: &str, prompt: &str) -> io::Result<(Vec<String>, Stri
     handed.sort_by(|left, right| left.handed_at.cmp(&right.handed_at));
     let words = |entry: &Delivery| match &entry.content {
         Content::Owner { text, .. } => conversation::normalized(text),
-        Content::Notice { .. } => String::new(),
+        Content::Channel { .. } | Content::Notice { .. } => String::new(),
     };
     let id = |entry: &Delivery| entry.owner_message().unwrap_or_default().to_owned();
     let mut rest = conversation::normalized(prompt);

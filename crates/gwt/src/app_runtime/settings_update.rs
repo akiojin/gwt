@@ -748,7 +748,7 @@ impl AppRuntime {
                 let result = gwt_core::update::UpdateManager::new()
                     .check_manual_for_executable(current_exe.as_deref());
                 let previous_failure =
-                    gwt_core::update::load_update_apply_result().filter(|result| {
+                    gwt_core::update::load_own_update_apply_result().filter(|result| {
                         result.outcome == gwt_core::update::UpdateApplyOutcome::Failure
                     });
                 proxy.send(UserEvent::ManualUpdateChecked {
@@ -957,12 +957,13 @@ impl AppRuntime {
                     auto_apply_updates: configured,
                     auto_apply_updates_effective: configured.unwrap_or(false),
                     update_drain: None,
-                    last_apply_result: gwt_core::update::load_update_apply_result(),
+                    last_apply_result: gwt_core::update::load_own_update_apply_result(),
                 })
             }
         };
         match status {
             Ok(mut status) => {
+                status.last_apply_result = gwt_core::update::load_own_update_apply_result();
                 if let Some(drain) = status.update_drain.as_mut() {
                     if drain.blocking.is_empty() {
                         if let Some(cached) = project_root

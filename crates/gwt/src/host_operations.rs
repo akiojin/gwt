@@ -403,8 +403,8 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("ClosePoolAccountLogin", SIGN_IN),
     ("DeletePoolAccount", SIGN_IN),
     ("GetPmRepair", CHOOSE_PM),
-    ("HomeMessageCancel", HOME),
-    ("HomeMessageMove", HOME),
+    ("HomeMessageCancel", HOME_MESSAGE),
+    ("HomeMessageMove", HOME_MESSAGE),
     ("PoolAccountLoginInput", SIGN_IN),
     ("RenamePoolAccount", SIGN_IN_NAME),
     ("RepairPmRegistration", CHOOSE_PM),
@@ -434,8 +434,8 @@ const ENTER_KEY: &str =
     "Enter the connection and its key in gwt's settings. Keys never go through the PM.";
 const CHOOSE_PM: &str = "Choose who the PM is in gwt's PM settings.";
 const AGENTS: &str = "Change the agents and the PM on gwt's Agents page.";
-const HOME: &str = "Move or cancel your own message in the chat on Home.";
 const SIGN_IN_NAME: &str = "Rename the sign-in on gwt's Environments screen.";
+const HOME_MESSAGE: &str = "Correct or cancel what you sent on Home, on the message itself.";
 const BOARD: &str = "Change the Slack or Teams connection in gwt's settings.";
 
 pub fn find(name: &str) -> Option<&'static HostOperation> {

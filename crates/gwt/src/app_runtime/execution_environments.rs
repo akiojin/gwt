@@ -527,7 +527,10 @@ impl AppRuntime {
                     &|account| {
                         let signed_in = sign_ins[account.id.as_str()].is_some();
                         match gwt_agent::resolve_agent_id(&account.tool)? {
-                            gwt_agent::AgentId::Antigravity => None,
+                            gwt_agent::AgentId::Antigravity
+                            | gwt_agent::AgentId::MuseCode
+                            | gwt_agent::AgentId::QwenCode
+                            | gwt_agent::AgentId::ZCode => None,
                             _ => Some(signed_in),
                         }
                     },
