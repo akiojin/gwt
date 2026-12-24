@@ -1204,10 +1204,16 @@ pub struct ClientHubHealthStats {
 #[cfg(test)]
 type ClientHubDispatchHook = Arc<dyn Fn() + Send + Sync>;
 
+/// The terminal size a browser of the Project gave each pane last. A mobile
+/// client cannot size a terminal, so it draws at this one.
+type PaneGrids = HashMap<(gwt_core::repo_hash::ProjectKey, String), (u16, u16)>;
+const MAX_PANE_GRIDS: usize = 1024;
+
 #[derive(Clone, Default)]
 pub struct ClientHub {
     clients: Arc<Mutex<HashMap<String, ClientRegistration>>>,
     browser_generation: Arc<AtomicU64>,
+    pane_grids: Arc<Mutex<PaneGrids>>,
     #[cfg(test)]
     before_dispatch_enqueue: Arc<Mutex<Option<ClientHubDispatchHook>>>,
 }
@@ -1326,6 +1332,34 @@ impl ClientHub {
 
     pub fn register_scoped(&self, client_id: String, scope: ClientScope) -> Arc<ClientQueue> {
         self.register_with_broadcasts(client_id, true, scope)
+    }
+
+    /// Remember the size a Project browser sent for one of its panes.
+    pub fn record_pane_grid(&self, client_id: &str, pane: &str, cols: u16, rows: u16) {
+        let Some(ClientScope::Project(project)) = self.scope(client_id) else {
+            return;
+        };
+        let mut grids = self
+            .pane_grids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // Closed panes leave entries behind; a lost one only means the default.
+        if grids.len() >= MAX_PANE_GRIDS {
+            grids.clear();
+        }
+        grids.insert((project, pane.to_owned()), (cols, rows));
+    }
+
+    pub fn pane_grid(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        pane: &str,
+    ) -> Option<(u16, u16)> {
+        self.pane_grids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&(project.clone(), pane.to_owned()))
+            .copied()
     }
 
     pub fn scope(&self, client_id: &str) -> Option<ClientScope> {

@@ -555,3 +555,22 @@ enum Step {
 fn text(challenge: AuthenticationChallenge) -> Result<String, HandshakeError> {
     String::from_utf8(challenge.signing_payload).map_err(|_| AuthorizationError::Unavailable.into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{check_code, without_named_candidates};
+
+    #[test]
+    fn both_screens_derive_the_same_number() {
+        // The same vector as `web-mobile/__tests__/link.test.mjs`.
+        assert_eq!(check_code(br#"["gwt-mobile-pair-v1","example"]"#), "033817");
+    }
+
+    #[test]
+    fn only_candidates_hidden_behind_a_name_are_left_out() {
+        let sdp = "v=0\r\n            a=candidate:1 1 udp 2113937151 0b1a2c3d.local 54400 typ host\r\n            a=candidate:2 1 udp 1677729535 203.0.113.7 54400 typ srflx raddr 0.0.0.0 rport 0\r\n            a=candidate:3 1 udp 2113937151 2001:db8::7 54401 typ host\r\n";
+        let kept = without_named_candidates(sdp);
+        assert!(!kept.contains(".local"));
+        assert_eq!(kept.lines().count(), 3);
+    }
+}

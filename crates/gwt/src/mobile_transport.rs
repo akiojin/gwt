@@ -172,6 +172,15 @@ struct SnapshotChunk<'a> {
     data_base64: String,
 }
 
+#[derive(Serialize)]
+struct PaneGrid<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    id: &'a str,
+    cols: u16,
+    rows: u16,
+}
+
 #[derive(Default)]
 struct SnapshotBytes(Vec<u8>);
 
@@ -507,6 +516,10 @@ pub struct MobileReadPump {
     pending: Option<(MobileReadDelivery, usize)>,
     /// The newest Project projection, sent before anything queued.
     projection: Option<MobileReadDelivery>,
+    /// Pane sizes, sent before the output drawn at them.
+    grids: Vec<MobileReadDelivery>,
+    /// The panes of the newest projection and the size last sent for each.
+    sized: HashMap<String, Option<(u16, u16)>>,
     next_snapshot: u64,
     repair_panes: Vec<String>,
 }
@@ -518,6 +531,8 @@ impl MobileReadPump {
             project,
             pending: None,
             projection: None,
+            grids: Vec::new(),
+            sized: HashMap::new(),
             next_snapshot: 0,
             repair_panes: Vec::new(),
         }
@@ -561,8 +576,8 @@ impl MobileReadPump {
                 }
                 continue;
             }
-            if let Some(projection) = self.projection.take() {
-                self.pending = Some((projection, 0));
+            if let Some(first) = self.projection.take().or_else(|| self.grids.pop()) {
+                self.pending = Some((first, 0));
                 continue;
             }
             let (payload, source_project, repair_panes) = match queue.try_next() {
@@ -607,7 +622,35 @@ impl MobileReadPump {
             &self.project,
             allows_pane,
         ) {
+            for pane in &delivery.pane_ids {
+                self.sized.entry(pane.clone()).or_default();
+            }
+            self.sized
+                .retain(|pane, _| delivery.pane_ids.contains(pane));
             self.projection = Some(delivery);
+        }
+    }
+
+    /// Queue the size of every projected pane whose size changed.
+    fn push_grids(&mut self, grid: impl Fn(&str) -> Option<(u16, u16)>) {
+        for (pane, sent) in &mut self.sized {
+            let Some((cols, rows)) = grid(pane).filter(|grid| *sent != Some(*grid)) else {
+                continue;
+            };
+            let frame = PaneGrid {
+                kind: "pane_grid",
+                id: pane,
+                cols,
+                rows,
+            };
+            if let Ok(frame) = encode_text_frame(&frame) {
+                *sent = Some((cols, rows));
+                self.grids.push(MobileReadDelivery {
+                    project: self.project.clone(),
+                    pane_ids: vec![pane.clone()],
+                    frames: vec![frame],
+                });
+            }
         }
     }
 
@@ -859,6 +902,7 @@ pub async fn drive_peer(
                 &mut peer,
                 &socket,
                 &connection,
+                &hub,
                 &queue,
                 &client,
                 &client_id,
@@ -1349,6 +1393,7 @@ async fn run_session(
     peer: &mut HostWebRtcPeer,
     socket: &HostSockets,
     connection: &Arc<MobileConnection>,
+    hub: &ClientHub,
     queue: &ClientQueue,
     client: &ClientProjectBinding,
     client_id: &str,
@@ -1392,6 +1437,7 @@ async fn run_session(
         if let Ok(tab) = projected.try_recv() {
             pump.push_projection(&tab, &allows_pane);
         }
+        pump.push_grids(|pane| hub.pane_grid(project, pane));
         resync |= !pump.take_repair_panes().is_empty();
         // A phone or a slow link must not make the runtime project endlessly.
         if resync && resynced_at.is_none_or(|at: Instant| at.elapsed() >= RESYNC_INTERVAL) {

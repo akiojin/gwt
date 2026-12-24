@@ -13,6 +13,7 @@ const GATHER_MS = 4_000;
 const ANSWER_MS = 75_000;
 const DIRECT_MS = 25_000;
 const REPLY_MS = 20_000;
+const SILENCE_MS = 5_000;
 const MAX_FRAME = 16 * 1024;
 const MAX_SNAPSHOT = 4 * 1024 * 1024;
 const INPUT_CHARS = 2_000;
@@ -412,31 +413,34 @@ export async function connect(computer, options = {}) {
     const device = deviceId
       ? { deviceId, expiresAt: computer.expiresAt }
       : await pair({ frames, send, computer, known, onStage });
-    const challenge = await frames.next("auth_challenge", REPLY_MS);
-    expectFields(challenge.signing_payload, [
-      "gwt-mobile-auth-v2",
-      "pc-host",
-      "mobile-client",
-      known.host,
-      isEpoch,
-      device.deviceId,
-      known.key,
-      project,
-      connectionId,
-      known.hostPeer,
-      known.ownPeer,
-      isNonce,
-      challenge.challenge_id,
-      isTime,
-      isTime,
-    ]);
-    send({
-      type: "auth_proof",
-      challenge_id: challenge.challenge_id,
-      signature: await signWith(key.privateKey, bytesOf(challenge.signing_payload)),
-    });
+    // Once now, and again every few minutes for as long as the PC asks.
+    const prove = async challenge => {
+      expectFields(challenge.signing_payload, [
+        "gwt-mobile-auth-v2",
+        "pc-host",
+        "mobile-client",
+        known.host,
+        isEpoch,
+        device.deviceId,
+        known.key,
+        project,
+        connectionId,
+        known.hostPeer,
+        known.ownPeer,
+        isNonce,
+        challenge.challenge_id,
+        isTime,
+        isTime,
+      ]);
+      send({
+        type: "auth_proof",
+        challenge_id: challenge.challenge_id,
+        signature: await signWith(key.privateKey, bytesOf(challenge.signing_payload)),
+      });
+    };
+    await prove(await frames.next("auth_challenge", REPLY_MS));
     signal?.removeEventListener("abort", abort);
-    return { ...device, connection: new Connection(peer, channel, frames) };
+    return { ...device, connection: new Connection(peer, channel, frames, prove) };
   } catch (error) {
     peer.close();
     throw error;
@@ -517,16 +521,23 @@ async function pair({ frames, send, computer, known, onStage }) {
 
 /// An authenticated connection. Set `onEvent` and `onEnd`, then call `start`.
 export class Connection {
-  constructor(peer, channel, frames) {
+  constructor(peer, channel, frames, prove) {
     this.peer = peer;
     this.channel = channel;
     this.frames = frames;
+    this.prove = prove;
     this.sequence = 0n;
     this.partial = null;
     this.onEvent = () => {};
     this.onEnd = () => {};
+    let silence;
     peer.addEventListener("connectionstatechange", () => {
+      clearTimeout(silence);
       if (["failed", "closed"].includes(peer.connectionState)) this.close();
+      // A PC that ended this phone's access goes silent without a word.
+      if (peer.connectionState === "disconnected") {
+        silence = setTimeout(() => this.close(), SILENCE_MS);
+      }
     });
   }
 
@@ -542,7 +553,8 @@ export class Connection {
     } catch {
       return this.close();
     }
-    if (event) this.onEvent(event);
+    if (event?.type === "auth_challenge") this.prove(event).catch(() => this.close());
+    else if (event) this.onEvent(event);
   }
 
   /// Chunks of one snapshot arrive in order and are never mixed.

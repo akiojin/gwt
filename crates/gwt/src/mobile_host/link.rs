@@ -185,6 +185,8 @@ pub enum Pairing {
 /// PC-only view; no part of it authorizes anything.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkStatus {
+    /// `owner/name` of the connection repository, once there is one.
+    pub repository: Option<String>,
     /// Why the last look at GitHub failed, in words.
     pub github_problem: Option<String>,
     /// Phones whose key GitHub has not confirmed revoked yet.
@@ -418,7 +420,13 @@ impl Link {
 
     pub fn status(&self) -> LinkStatus {
         let mut status = locked(&self.status).clone();
-        status.revocations_left = locked(&self.stored).withdrawn.len();
+        let stored = locked(&self.stored);
+        status.revocations_left = stored.withdrawn.len();
+        status.repository = stored
+            .repository
+            .as_ref()
+            .map(|repository| repository.full_name.clone());
+        drop(stored);
         status
     }
 

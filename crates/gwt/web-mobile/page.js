@@ -1,0 +1,359 @@
+// The phone's page (Issue #6476): pair once by the computer's code, then
+// connect by itself whenever it is opened.
+
+import { LinkFailure, connect, createDeviceKey, readPairingCode } from "./link.js";
+import { forgetComputer, loadComputer, saveComputer } from "./store.js";
+import { scan } from "./camera.js";
+
+const root = document.getElementById("page");
+/// Tries in a row before the person is asked, and the pause before each.
+const RETRY_MS = [0, 2_000, 5_000];
+
+let attempt = null;
+let session = null;
+
+function element(name, properties = {}, ...children) {
+  const node = Object.assign(document.createElement(name), properties);
+  node.append(...children);
+  return node;
+}
+
+/// One message with what to do about it. `actions` are [label, act, quiet].
+function screen({ tone = "", mark, title, text = [], checks = [], tips = [], steps = [], actions = [] }) {
+  const lines = [].concat(text).map(line => element("p", {}, line));
+  const body = [
+    element("span", { className: `mark ${tone}`, ariaHidden: "true" }, mark),
+    element("h1", { tabIndex: -1 }, title),
+    ...lines,
+  ];
+  if (checks.length) {
+    const rows = checks.map(([state, name, detail]) =>
+      element(
+        "li",
+        { className: state },
+        element("i", { ariaHidden: "true" }),
+        element("b", {}, name),
+        element("span", {}, detail),
+      ),
+    );
+    body.push(element("ul", { className: "checks" }, ...rows));
+  }
+  if (steps.length) {
+    body.push(element("ol", { className: "steps" }, ...steps.map(step => element("li", {}, step))));
+  }
+  if (tips.length) {
+    body.push(element("h2", {}, "What to try"));
+    body.push(element("ul", { className: "tips" }, ...tips.map(tip => element("li", {}, tip))));
+  }
+  const buttons = actions.map(([label, act, quiet]) => {
+    const button = element("button", { type: "button", className: quiet ? "quiet" : "primary" }, label);
+    button.onclick = act;
+    return button;
+  });
+  root.replaceChildren(
+    element("header", { className: "brand" }, "gwt"),
+    element("main", { className: "message" }, ...body),
+    element("footer", { className: "actions" }, ...buttons),
+  );
+  root.querySelector("h1").focus({ preventScroll: true });
+}
+
+function stop() {
+  attempt?.abort();
+  attempt = null;
+  if (session) {
+    session.connection.onEnd = () => {};
+    session.connection.close();
+    session.view?.dispose();
+    session = null;
+  }
+}
+
+const isApple = () =>
+  /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const isInstalled = () =>
+  navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+
+async function phoneName() {
+  if (/iPad/.test(navigator.userAgent)) return "iPad";
+  if (isApple()) return navigator.maxTouchPoints > 1 && !/iPhone/.test(navigator.userAgent) ? "iPad" : "iPhone";
+  const { model } =
+    (await navigator.userAgentData?.getHighEntropyValues?.(["model"]).catch(() => null)) ?? {};
+  return model?.trim() || (/Android/.test(navigator.userAgent) ? "Android phone" : "Phone");
+}
+
+function askToInstall() {
+  screen({
+    mark: "+",
+    title: "Add gwt to your Home Screen",
+    text: "On iPhone and iPad, gwt connects from its Home Screen icon. In a browser tab, the pairing is erased after 7 days without use.",
+    steps: ["Tap the Share button", "Choose “Add to Home Screen”", "Open gwt from your Home Screen"],
+  });
+}
+
+function askToScan() {
+  stop();
+  screen({
+    mark: "▦",
+    title: "Scan the code on your computer",
+    text: "In gwt on your computer, open Settings, find Phone connection and choose Show QR code.",
+    actions: [
+      ["Scan with the camera", openCamera],
+      ["Paste the code instead", openPaste, true],
+    ],
+  });
+}
+
+const isCode = text => String(text).trim().startsWith("gwt1:");
+
+async function openCamera() {
+  stop();
+  const control = (attempt = new AbortController());
+  const video = element("video", { playsInline: true, muted: true });
+  const cancel = element("button", { type: "button", className: "quiet" }, "Cancel");
+  cancel.onclick = askToScan;
+  root.replaceChildren(
+    element("main", { className: "camera" }, video, element("p", {}, "Point the camera at the code")),
+    element("footer", { className: "actions" }, cancel),
+  );
+  try {
+    const text = await scan(video, isCode, control.signal);
+    await pairWith(text);
+  } catch (error) {
+    if (control.signal.aborted) return;
+    screen({
+      tone: "warn",
+      mark: "!",
+      title: "The camera is not available",
+      text: "gwt could not use the camera on this phone.",
+      tips: ["Allow the camera for gwt in your phone’s settings", "Then come back and scan again"],
+      actions: [
+        ["Try again", openCamera],
+        ["Paste the code instead", openPaste, true],
+      ],
+    });
+  }
+}
+
+function openPaste() {
+  stop();
+  const field = element("textarea", {
+    rows: 5,
+    ariaLabel: "Code from your computer",
+    placeholder: "gwt1:…",
+    autocapitalize: "off",
+    autocomplete: "off",
+    spellcheck: false,
+  });
+  screen({
+    mark: "▤",
+    title: "Paste the code",
+    text: "On your computer, choose Copy code under the QR code and send it to this phone. It works once, for a few minutes, so do not share it with anyone.",
+    actions: [
+      ["Connect", () => field.value.trim() && pairWith(field.value)],
+      ["Back", askToScan, true],
+    ],
+  });
+  root.querySelector("main").append(field);
+}
+
+async function pairWith(text) {
+  stop();
+  const control = (attempt = new AbortController());
+  let computer;
+  try {
+    computer = { ...readPairingCode(text), key: await createDeviceKey(), name: await phoneName() };
+    const progress = (step, code) => {
+      if (control.signal.aborted) return;
+      const waiting = step === "approve";
+      screen({
+        tone: "run",
+        mark: "…",
+        title: waiting ? "Allow this phone on your computer" : "Connecting to your computer",
+        text: waiting
+          ? "gwt on your computer now shows this phone. Allow it only if both show the same number."
+          : "Keep this page open.",
+        checks: [
+          ["done", "Code", "Read"],
+          [step === "finding" ? "now" : "done", "Your computer", step === "finding" ? "Waiting for it to answer" : "Answered"],
+          ...(waiting ? [["now", "Number on both screens", `${code.slice(0, 3)} ${code.slice(3)}`]] : []),
+        ],
+        actions: [["Cancel", askToScan, true]],
+      });
+    };
+    progress("finding");
+    const { connection, deviceId, expiresAt } = await connect(computer, {
+      signal: control.signal,
+      onStage: progress,
+    });
+    const paired = { ...computer, deviceId, expiresAt };
+    await saveComputer(paired);
+    await enter(paired, connection);
+  } catch (error) {
+    if (!control.signal.aborted) explain(error, true);
+  }
+}
+
+/// Connect to the remembered computer.
+async function resume(tries = RETRY_MS) {
+  stop();
+  const control = (attempt = new AbortController());
+  const computer = await loadComputer().catch(() => null);
+  if (control.signal.aborted) return;
+  if (!computer) return isApple() && !isInstalled() ? askToInstall() : askToScan();
+  if (Date.now() >= computer.expiresAt * 1000) return explain(new LinkFailure("ended"));
+  const progress = step =>
+    screen({
+      tone: "run",
+      mark: "…",
+      title: `Connecting to ${computer.title ?? "your computer"}`,
+      text: "No code needed. This takes a few seconds.",
+      checks: [
+        [step === "finding" ? "now" : "done", "Your computer", step === "finding" ? "Waiting for it to answer" : "Answered"],
+        [step === "finding" ? "next" : "now", "Direct connection", step === "finding" ? "Starts after the answer" : "Connecting"],
+      ],
+      actions: [["Cancel", rest, true]],
+    });
+  progress("finding");
+  let failure;
+  for (const wait of tries) {
+    try {
+      if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+      control.signal.throwIfAborted();
+      const { connection } = await connect(computer, { signal: control.signal, onStage: progress });
+      return await enter(computer, connection);
+    } catch (error) {
+      if (control.signal.aborted) return;
+      failure = error;
+      // Trying again cannot change these.
+      if (["ended", "computer", "invalid"].includes(error.kind)) break;
+    }
+  }
+  explain(failure);
+}
+
+function rest() {
+  stop();
+  screen({
+    mark: "▯",
+    title: "Not connected",
+    text: "Connect again whenever you like. No code is needed.",
+    actions: [
+      ["Connect", () => resume()],
+      ["Pair with another computer", askToScan, true],
+    ],
+  });
+}
+
+async function enter(computer, connection) {
+  const { TerminalScreen } = await import("./terminal.js");
+  const view = new TerminalScreen(root, connection, element);
+  session = { connection, view };
+  connection.onEvent = event => {
+    view.receive(event);
+    const title = event.kind === "workspace_state" && event.workspace.tabs[0]?.title;
+    if (title && title !== computer.title) {
+      computer.title = title;
+      saveComputer(computer).catch(() => {});
+    }
+  };
+  connection.onEnd = () => {
+    view.dispose();
+    session = null;
+    // A phone in a pocket reconnects when it is looked at again.
+    if (document.visibilityState === "visible") resume();
+    else rest();
+  };
+  connection.start();
+}
+
+const FAILURES = {
+  offline: {
+    title: "This phone is offline",
+    text: "Connect to Wi-Fi or mobile data, then try again.",
+  },
+  github: {
+    title: "GitHub cannot be reached",
+    text: "This phone and your computer find each other through GitHub. A connection that is already open keeps working.",
+    tips: ["Check that this phone can open github.com", "Try again in a few minutes"],
+  },
+  computer: {
+    title: "Your computer did not answer",
+    text: "GitHub is reachable, but gwt on your computer did not reply.",
+    checks: [
+      ["done", "This phone", "Online"],
+      ["failed", "Your computer", "No answer"],
+    ],
+    tips: [
+      "Check that your computer is on and not asleep",
+      "Check that gwt is running and Phone connection is on",
+      "Check that the date and time are set automatically on both",
+    ],
+  },
+  direct: {
+    title: "These networks do not allow a direct connection",
+    text: "Your computer answered, but the two could not reach each other. gwt never sends your screen through another place, so it cannot connect on these networks.",
+    checks: [
+      ["done", "Your computer", "Answered"],
+      ["failed", "Direct connection", "Blocked"],
+    ],
+    tips: ["Switch between Wi-Fi and mobile data", "Use the same Wi-Fi as your computer"],
+  },
+  expired: {
+    title: "This code has expired",
+    text: "On your computer, choose New code, then scan it.",
+    scan: true,
+  },
+  declined: {
+    title: "Not allowed on your computer",
+    text: "The phone was declined or the time ran out. To connect, show a new code on your computer and scan it.",
+    scan: true,
+  },
+  invalid: {
+    title: "gwt could not trust the answer",
+    text: "What arrived did not match the computer you paired, so nothing was sent to it.",
+    tips: ["Show a new code on your computer and scan it", "Update gwt on your computer"],
+    scan: true,
+  },
+  ended: {
+    title: "This phone’s access has ended",
+    text: "It was turned off on your computer, or 90 days have passed. To use it again, scan a new code.",
+    scan: true,
+  },
+};
+
+function explain(error, pairing = false) {
+  stop();
+  const known = FAILURES[error?.kind] ?? FAILURES.invalid;
+  // GitHub refusing a code just read means that the code is no longer good.
+  const failure = pairing && error?.kind === "ended" ? FAILURES.expired : known;
+  if (failure === FAILURES.ended) forgetComputer().catch(() => {});
+  const { scan: rescan, ...shown } = failure;
+  screen({
+    tone: "warn",
+    mark: "!",
+    ...shown,
+    actions:
+      rescan || pairing
+        ? [["Scan a code", askToScan]]
+        : [
+            ["Try again", () => resume()],
+            ["Pair with another computer", askToScan, true],
+          ],
+  });
+}
+
+const theme = matchMedia("(prefers-color-scheme: dark)");
+const applyTheme = () => {
+  document.documentElement.dataset.theme = theme.matches ? "dark" : "light";
+};
+theme.addEventListener("change", applyTheme);
+applyTheme();
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && !session && !attempt) {
+    loadComputer().then(computer => computer && resume(), () => {});
+  }
+});
+resume();

@@ -22,7 +22,7 @@ use gwt::{
     },
     mobile_transport::MobileSessionLauncher,
     persistence::{default_workspace_state, ProjectKind},
-    project_transport::{ClientHub, OutboundEvent, TransportEvent, TransportState},
+    project_transport::{ClientHub, ClientScope, OutboundEvent, TransportEvent, TransportState},
     protocol::{BackendEvent, ProjectTabView, WorkspaceView},
 };
 use gwt_core::repo_hash::ProjectKey;
@@ -392,6 +392,10 @@ impl Pc {
             "test".into(),
             Arc::new(move |event| runtime_event(event, &events, now)),
         );
+        // A browser on the PC already shows the terminal at this size.
+        let project = ProjectKey::parse(PROJECT).unwrap();
+        hub.register_scoped("browser".into(), ClientScope::Project(project));
+        hub.record_pane_grid("browser", PANE, 100, 30);
         let (stop, stopped) = tokio::sync::watch::channel(false);
         Self {
             host: Arc::default(),

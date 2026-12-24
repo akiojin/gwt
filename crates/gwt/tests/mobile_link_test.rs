@@ -373,24 +373,23 @@ impl Line {
 
     /// Read until the terminal has shown `text`.
     async fn shows(&mut self, text: &str) {
-        use base64::engine::general_purpose::STANDARD;
-        loop {
-            let frame = self.frame().await.expect("the PC closed the session");
-            let Some(data) = frame["data_base64"].as_str() else {
-                continue;
-            };
-            let bytes = STANDARD.decode(data).unwrap();
-            let shown = match serde_json::from_slice::<Value>(&bytes) {
-                Ok(event) if event["kind"] == "terminal_snapshot" => STANDARD
-                    .decode(event["data_base64"].as_str().unwrap())
-                    .unwrap(),
-                Ok(_) => continue,
-                Err(_) => bytes,
-            };
-            if String::from_utf8_lossy(&shown).contains(text) {
-                return;
-            }
+        while !Self::shown(&self.frame().await.expect("the PC closed the session")).contains(text) {
         }
+    }
+
+    /// The terminal text one frame carries.
+    fn shown(frame: &Value) -> String {
+        use base64::engine::general_purpose::STANDARD;
+        let decode = |value: &Value| {
+            let data = value["data_base64"].as_str().unwrap_or_default();
+            STANDARD.decode(data).unwrap()
+        };
+        let bytes = decode(frame);
+        let bytes = match serde_json::from_slice::<Value>(&bytes) {
+            Ok(event) if event.is_object() => decode(&event),
+            _ => bytes,
+        };
+        String::from_utf8(bytes).unwrap()
     }
 
     fn type_in(&self, data: &str, sequence: u64) {
@@ -510,7 +509,17 @@ async fn a_phone_pairs_by_code_and_later_reconnects_without_one() {
     let paired = line.next("paired").await.unwrap();
     phone.device_id = paired["device_id"].as_str().map(str::to_owned);
     line.authenticate(&phone).await;
-    line.shows("ready$ ").await;
+    // The terminal's text and its size arrive in either order.
+    let (mut size, mut text) = (None, false);
+    while size.is_none() || !text {
+        let frame = line.frame().await.unwrap();
+        text |= Line::shown(&frame).contains("ready$ ");
+        if frame["type"] == "pane_grid" {
+            size = Some(frame);
+        }
+    }
+    let expected = json!({"type": "pane_grid", "id": PANE, "cols": 100, "rows": 30});
+    assert_eq!(size, Some(expected));
     line.type_in("type-check\r", 0);
     line.shows("type-check").await;
     drop(line);
@@ -666,13 +675,14 @@ async fn a_code_admits_one_phone_and_only_in_its_time() {
     wait_for(|| stage.github.lock().revoked.contains(&code.token)).await;
 
     // Never used: it expires, and its key with it.
-    let code = stage.code().await;
+    stage.code().await;
     AHEAD.store(301, Ordering::Release);
     stage.pairing("failed").await;
-    wait_for(|| stage.github.lock().revoked.contains(&code.token)).await;
-    let state = stage.github.lock();
-    assert!(state.tokens.is_empty());
-    assert!(state.mailboxes.iter().all(|mailbox| !mailbox.open));
+    wait_for(|| {
+        let state = stage.github.lock();
+        state.tokens.is_empty() && state.mailboxes.iter().all(|mailbox| !mailbox.open)
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

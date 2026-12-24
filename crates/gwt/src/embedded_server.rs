@@ -1276,6 +1276,11 @@ fn handle_frontend_message(
             return;
         }
         other => {
+            if let FrontendEvent::UpdateTerminalGrid { id, cols, rows } = &other {
+                state
+                    .clients
+                    .record_pane_grid(client_id, id, (*cols).max(20), (*rows).max(6));
+            }
             state.proxy.send(UserEvent::Frontend {
                 client_id: client_id.to_string(),
                 client_scope: state.clients.scope(client_id),
@@ -5804,6 +5809,74 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(100));
             }
         })
+    }
+
+    #[test]
+    fn phone_controls_answer_only_the_screen_on_this_pc() {
+        let runtime = Runtime::new().unwrap();
+        let (inner, events) = AppEventProxy::stub();
+        let (sent, received) = std::sync::mpsc::channel();
+        let proxy = AppEventProxy::Notifying {
+            inner: Box::new(inner),
+            sent,
+        };
+        let server = EmbeddedServer::start_with_control_token(
+            &runtime,
+            proxy,
+            "pc-token",
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let endpoint = format!("{}internal/mobile/panel", server.url());
+        let own = server.url().trim_end_matches('/').to_owned();
+        let status = serde_json::json!({"action":"status"});
+        let request = || client.post(&endpoint).json(&status);
+        for (request, expected) in [
+            // An agent's process on this PC sends no Origin.
+            (request(), StatusCode::FORBIDDEN),
+            (request().bearer_auth("pc-token"), StatusCode::FORBIDDEN),
+            (request().header(ORIGIN, "null"), StatusCode::FORBIDDEN),
+            (
+                request().header(ORIGIN, "https://example.com"),
+                StatusCode::FORBIDDEN,
+            ),
+            // A public name that resolves to this PC.
+            (
+                request()
+                    .header(HOST, "example.com")
+                    .header(ORIGIN, "http://example.com"),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                client
+                    .post(&endpoint)
+                    .header(ORIGIN, &own)
+                    .json(&serde_json::json!({"action":"status","extra":true})),
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            assert_eq!(request.send().unwrap().status(), expected);
+        }
+        assert!(events.lock().unwrap().is_empty());
+
+        let answered = request().header(ORIGIN, &own);
+        let response = std::thread::spawn(move || answered.send().unwrap());
+        received.recv_timeout(Duration::from_secs(10)).unwrap();
+        let Some(UserEvent::MobilePanel(_, reply)) = events.lock().unwrap().pop() else {
+            panic!("expected the phone panel");
+        };
+        reply.try_send(Err("In words.".into())).unwrap();
+        let response = response.join().unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert_eq!(
+            response.json::<serde_json::Value>().unwrap(),
+            serde_json::json!({"error":"In words."})
+        );
     }
 
     #[test]

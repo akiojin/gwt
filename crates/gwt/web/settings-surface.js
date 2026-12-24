@@ -1065,6 +1065,7 @@ export function createSettingsSurface({
   // Issue #7728: the PM half of the project stop/start state.
   projectAutonomyPmModel = createUiStateStore({ paused: null }),
   createProjectAutonomyControl = null,
+  phoneConnection = null,
   scheduleFrame,
 }) {
       // Issue #2698 PR 4 — same guard applied to the System Settings
@@ -1754,6 +1755,8 @@ export function createSettingsSurface({
         body.settingsExplanations?.dispose();
         body.toolNavigation?.unmount();
         body.toolNavigation = null;
+        body.releasePhoneConnection?.();
+        body.releasePhoneConnection = null;
         body.projectAutonomyControl?.unmount?.();
         body.projectAutonomyControl = null;
         for (const panel of body.querySelectorAll("[data-settings-candidates]")) {
@@ -1822,6 +1825,7 @@ export function createSettingsSurface({
         tabs.appendChild(
           buildSettingsTab("usage", "Usage & Limits", false, windowData.id),
         );
+        if (phoneConnection) tabs.appendChild(buildSettingsTab("phone", "Phone connection", false, windowData.id));
         tabs.appendChild(createNode("span", "settings-label", `Project settings · ${body.dataset.settingsProjectName}`));
         tabs.appendChild(buildSettingsTab("issues", "Issues execution settings", false, windowData.id));
         tabs.appendChild(buildSettingsTab("hooks", "Hook Center", false, windowData.id));
@@ -1960,6 +1964,16 @@ export function createSettingsSurface({
         bodyEl.appendChild(panelAgents);
         bodyEl.appendChild(panelBackends);
         bodyEl.appendChild(panelUsage);
+        const panelPhone = document.createElement("section");
+        panelPhone.className = "settings-panel hidden";
+        panelPhone.setAttribute("role", "tabpanel");
+        panelPhone.dataset.settingsPanel = "phone";
+        linkSettingsPanel(panelPhone, windowData.id, "phone");
+        panelPhone.appendChild(createNode("h3", "settings-section-heading", "Phone connection"));
+        const phoneContent = createDiv();
+        phoneContent.dataset.settingsPhone = "";
+        panelPhone.appendChild(phoneContent);
+        bodyEl.appendChild(panelPhone);
         const panelIssues = document.createElement("section");
         panelIssues.className = "settings-panel settings-issues-panel hidden";
         panelIssues.setAttribute("role", "tabpanel");
@@ -2030,6 +2044,10 @@ export function createSettingsSurface({
         });
         settingsWindowBodies.add(body);
         body.addEventListener("settings:section-changed", event => {
+          // Issue #6476: read only while shown; an open pairing ends with it.
+          body.releasePhoneConnection?.();
+          body.releasePhoneConnection = event.detail.section === "phone"
+            ? phoneConnection?.mount(body.querySelector("[data-settings-phone]")) : null;
           if (event.detail.section === "hooks") requestHookDoctor(body.dataset.settingsProjectRoot);
           if (event.detail.section === "issues" && body.dataset.settingsProjectRoot) {
             send({ kind: "get_project_environment_set" });
