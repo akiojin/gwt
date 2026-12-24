@@ -455,8 +455,20 @@ pub struct RefreshBroker {
     /// Records as last listed, by file stem. A record is only ever published
     /// by renaming a new file over it, so an unchanged stamp means unchanged
     /// bytes and the idle drain does not parse the whole queue every poll.
-    listed: Mutex<HashMap<String, (RecordStamp, TargetRecord)>>,
+    listed: Mutex<ListedRecords>,
 }
+
+#[derive(Default)]
+struct ListedRecords {
+    records: HashMap<String, (RecordStamp, TargetRecord)>,
+    /// The targets directory these are all the records of. Every publish and
+    /// removal renames or unlinks an entry there, which moves its times.
+    directory: Option<RecordStamp>,
+}
+
+/// A directory changed this recently can change again under the same stamp.
+#[cfg(unix)]
+const LISTED_DIRECTORY_SETTLE: Duration = Duration::from_secs(2);
 
 /// Identity of one published record file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -508,7 +520,7 @@ impl RefreshBroker {
             root,
             quiet_period,
             clock,
-            listed: Mutex::new(HashMap::new()),
+            listed: Mutex::new(ListedRecords::default()),
         })
     }
 
@@ -851,6 +863,16 @@ impl RefreshBroker {
 
     fn list_records(&self) -> BrokerResult<Vec<(String, TargetRecord)>> {
         let targets_dir = self.targets_dir();
+        let directory = settled_directory_stamp(&targets_dir);
+        if directory.is_some() {
+            let listed = self
+                .listed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if listed.directory == directory {
+                return Ok(sorted_records(&listed.records));
+            }
+        }
         let entries = match fs::read_dir(&targets_dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -861,7 +883,8 @@ impl RefreshBroker {
                 .listed
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        )
+        .records;
         let mut listed = HashMap::new();
         for entry in entries {
             let entry = entry?;
@@ -892,16 +915,47 @@ impl RefreshBroker {
             };
             listed.insert(stem.to_string(), (stamp, record));
         }
-        let mut records: Vec<(String, TargetRecord)> = listed
-            .iter()
-            .map(|(stem, (_, record))| (stem.clone(), record.clone()))
-            .collect();
+        let records = sorted_records(&listed);
         *self
             .listed
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = listed;
-        records.sort_by(|(left, _), (right, _)| left.cmp(right));
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ListedRecords {
+            records: listed,
+            directory,
+        };
         Ok(records)
+    }
+}
+
+fn sorted_records(
+    listed: &HashMap<String, (RecordStamp, TargetRecord)>,
+) -> Vec<(String, TargetRecord)> {
+    let mut records: Vec<_> = listed
+        .iter()
+        .map(|(stem, (_, record))| (stem.clone(), record.clone()))
+        .collect();
+    records.sort_by(|(left, _), (right, _)| left.cmp(right));
+    records
+}
+
+/// The stamp under which a listing of `directory` stands until an entry
+/// changes: read before the listing, and only once its time is old enough to
+/// tell a later change apart. Windows may update a directory's time late.
+fn settled_directory_stamp(directory: &Path) -> Option<RecordStamp> {
+    #[cfg(unix)]
+    {
+        let metadata = fs::metadata(directory).ok()?;
+        metadata
+            .modified()
+            .ok()?
+            .elapsed()
+            .is_ok_and(|age| age >= LISTED_DIRECTORY_SETTLE)
+            .then(|| RecordStamp::of(&metadata))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = directory;
+        None
     }
 }
 
@@ -1242,6 +1296,47 @@ mod tests {
             reason: RefreshReason::DirtyEvent,
             resource_class: RefreshResourceClass::Embedding,
         }
+    }
+
+    /// Issue #8121: the idle drain lists every five seconds, and the records
+    /// of every worktree the host ever had stay in the directory.
+    #[cfg(unix)]
+    #[test]
+    fn an_unchanged_targets_directory_is_not_listed_again() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let clock = Arc::new(AtomicU64::new(10_000));
+        let broker =
+            RefreshBroker::open_with_clock(tmp.path().join("broker"), Duration::ZERO, clock)
+                .expect("open");
+        let target = RefreshTarget::base("kept", [RefreshScope::Files]);
+        broker
+            .submit(intent(target.clone(), 1, JobPriority::Background))
+            .expect("submit");
+        let directory = broker.targets_dir();
+        let settle = || {
+            File::open(&directory)
+                .and_then(|directory| {
+                    directory.set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+                })
+                .expect("age the directory");
+        };
+        settle();
+        let first = broker.list_records().expect("list");
+        assert_eq!(first.len(), 1);
+        let record = directory.join(format!("{}.json", first[0].0));
+        let moved = tmp.path().join("moved.json");
+
+        // Overwriting in place, which the broker never does, leaves the
+        // directory as it was: the listing is not repeated.
+        let bytes = fs::read(&record).expect("record");
+        fs::write(&record, b"{").expect("overwrite");
+        assert_eq!(broker.list_records().expect("list").len(), 1);
+        fs::write(&record, bytes).expect("restore");
+
+        fs::rename(&record, &moved).expect("take the record away");
+        assert!(broker.list_records().expect("list").is_empty());
+        fs::rename(&moved, &record).expect("publish by rename");
+        assert_eq!(broker.list_records().expect("list").len(), 1);
     }
 
     #[test]

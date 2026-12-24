@@ -1275,6 +1275,14 @@ fn ensure_project_index_runtime_for_rebuild() -> Result<(), String> {
 /// a few-second poll keeps admission latency small without busy-waiting.
 const REFRESH_BROKER_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
+/// How long to wait before looking for changed index sources again. Looking
+/// lists and stats every file of every open project, so a host with more files
+/// looks less often and the share of a core it costs stays below 0.3%
+/// (Issue #8121).
+fn source_poll_wait(last_poll: Duration) -> Duration {
+    (last_poll * 400).clamp(Duration::from_secs(30), Duration::from_secs(300))
+}
+
 /// Request a fresh snapshot without carrying state from a completed worker.
 pub(crate) fn request_project_index_refresh(proxy: &AppEventProxy, project_root: PathBuf) {
     let project_key = gwt_core::paths::resolve_project_scope(&project_root).hash;
@@ -1314,13 +1322,16 @@ fn refresh_broker_drain_loop(proxy: AppEventProxy) {
         }
     };
     let mut source_poll = Instant::now();
+    let mut wait = source_poll_wait(Duration::ZERO);
     loop {
         thread::sleep(REFRESH_BROKER_POLL_INTERVAL);
-        if source_poll.elapsed() >= Duration::from_secs(30) {
-            source_poll = Instant::now();
+        if source_poll.elapsed() >= wait {
+            let started = Instant::now();
             if let Err(error) = gwt::index_worker::poll_registered_project_index_sources(&broker) {
                 tracing::warn!(target: "gwt::index", %error, "project index source poll failed");
             }
+            source_poll = Instant::now();
+            wait = source_poll_wait(started.elapsed());
         }
         let claim = match gwt::index_worker::claim_registered_project_index_refresh(&broker) {
             Ok(Some(claim)) => claim,
@@ -1408,6 +1419,15 @@ mod tests {
             );
             std::thread::sleep(POLL);
         }
+    }
+
+    #[test]
+    fn a_slow_source_poll_waits_longer_before_the_next_one() {
+        let wait = |millis| super::source_poll_wait(Duration::from_millis(millis)).as_secs();
+        assert_eq!(wait(0), 30);
+        assert_eq!(wait(75), 30);
+        assert_eq!(wait(250), 100);
+        assert_eq!(wait(5_000), 300);
     }
 
     #[test]
