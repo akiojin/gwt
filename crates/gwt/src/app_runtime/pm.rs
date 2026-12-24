@@ -47,8 +47,6 @@ use super::{
     AppRuntime, BackendEvent, FrontendEvent, OutboundEvent, WindowPreset, WorkspaceResumeContext,
 };
 
-pub(super) use gwt::pm_registry::PM_BOOTSTRAP_PROMPT;
-
 /// SPEC-3431 T-093 (FR-012): a wake the monitor-event path decided on — which
 /// pane receives the prompt and what it says. The window id is only ever the
 /// registered PM session's live pane, resolved inside the decision; no caller
@@ -233,6 +231,15 @@ impl std::fmt::Debug for PmWakeDelivery {
     }
 }
 
+/// Issue #8526: a row that waits for its member is the PM's own decision. When
+/// the work fails, the row leaves this state while it runs and returns to it,
+/// so each new wait is a new signal.
+fn waits_for_assignment(item: &gwt::IssueMonitorInboxItem) -> bool {
+    item.exclusion_reason
+        .as_deref()
+        .is_some_and(|reason| reason.starts_with(gwt::issue_monitor::ASSIGNMENT_REQUIRED))
+}
+
 /// What one monitor inbox snapshot contributes to the wake decision: every
 /// issue the monitor is holding, plus an extra marker for the rows a human
 /// must look at. A signal string appearing for the first time is "new
@@ -249,6 +256,9 @@ fn pm_wake_signals(inbox: &[gwt::IssueMonitorInboxItem]) -> std::collections::BT
             gwt::MonitorInboxState::LaunchFailed | gwt::MonitorInboxState::AgentFailed
         ) {
             signals.insert(format!("failed:{}", item.issue.number));
+        }
+        if waits_for_assignment(item) {
+            signals.insert(format!("assign:{}", item.issue.number));
         }
     }
     signals
@@ -3502,13 +3512,14 @@ impl AppRuntime {
                     .map(|handle| (source, handle))
             })
             .transpose();
+        let bootstrap = pm_registry::pm_bootstrap_prompt(&agent_id);
         let mut builder = gwt_agent::AgentLaunchBuilder::new(agent_id)
             .working_dir(worktree.to_path_buf())
             .skip_permissions(true)
             .codex_speed(profile.codex_speed.unwrap_or_default())
             .fast_mode(profile.fast_mode.unwrap_or(false));
         if pm_registry::pm_autonomous_bootstrap_allowed(worktree) {
-            builder = builder.extra_arg(PM_BOOTSTRAP_PROMPT);
+            builder = builder.initial_prompt(bootstrap);
         }
         if let Some(model) = profile.model.as_deref() {
             builder = builder.model(model);

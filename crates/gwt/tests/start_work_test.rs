@@ -188,7 +188,7 @@ fn start_work_launch_confirmation_materializes_reserved_work_branch_and_worktree
 }
 
 #[test]
-fn start_work_launch_confirmation_recreates_remote_develop_when_tracking_ref_is_stale() {
+fn start_work_launch_confirmation_falls_back_to_default_branch_when_develop_was_deleted() {
     let temp = tempdir().expect("tempdir");
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -205,39 +205,36 @@ fn start_work_launch_confirmation_recreates_remote_develop_when_tracking_ref_is_
     gwt_agent::resolve_launch_worktree(&repo, &mut config).expect("materialize launch worktree");
 
     let worktree = config.working_dir.expect("materialized worktree");
-    assert_eq!(base_branch, "origin/develop");
+    assert_eq!(base_branch, "origin/main");
     assert_eq!(
         git_output(&worktree, &["branch", "--show-current"]),
         reserved_branch
     );
     assert!(
         worktree.join("main-only.txt").is_file(),
-        "stale origin/develop should be recreated from the remote default branch"
+        "a deleted develop must fall back to the remote default branch"
     );
     assert!(
         !worktree.join("develop-only.txt").exists(),
         "deleted upstream develop must not be used as the Start Work base"
     );
     assert!(
-        !git_output(
-            &repo,
-            &["show-ref", "--verify", "refs/remotes/origin/develop"]
-        )
-        .is_empty(),
-        "origin/develop tracking ref must be restored"
+        !git_ref_exists(&repo, "refs/remotes/origin/develop"),
+        "a develop deleted on the remote must not be created again"
     );
 }
 
 #[test]
-fn start_work_resolves_main_only_bare_workspace_home_by_creating_remote_develop() {
+fn start_work_resolves_main_only_bare_workspace_home_without_creating_develop() {
     let temp = tempdir().expect("tempdir");
     let workspace_home = temp.path().join("sample");
     let (bare_repo, origin) = init_main_only_bare_workspace_home(&workspace_home);
+    install_reject_develop_hook(&origin);
 
     let base_branch = gwt::start_work::resolve_start_work_base_branch(&workspace_home)
         .expect("start work base branch");
 
-    assert_eq!(base_branch, "origin/develop");
+    assert_eq!(base_branch, "origin/main");
     assert!(
         !workspace_home.join("main").exists(),
         "Start Work base resolution must not create a local main worktree"
@@ -246,23 +243,7 @@ fn start_work_resolves_main_only_bare_workspace_home_by_creating_remote_develop(
         !workspace_home.join("develop").exists(),
         "Start Work base resolution must not create a local develop worktree"
     );
-    assert_eq!(
-        git_output(&origin, &["show-ref", "--verify", "refs/heads/develop"])
-            .split_whitespace()
-            .last(),
-        Some("refs/heads/develop"),
-        "remote develop must be created from the remote default branch"
-    );
-    assert_eq!(
-        git_output(
-            &bare_repo,
-            &["show-ref", "--verify", "refs/remotes/origin/develop"]
-        )
-        .split_whitespace()
-        .last(),
-        Some("refs/remotes/origin/develop"),
-        "local origin/develop tracking ref must be fetched"
-    );
+    assert_eq!(gwt_git::integration_base_branch(&workspace_home), "main");
 
     let reserved_branch = "work/main-only";
     let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
@@ -280,7 +261,7 @@ fn start_work_resolves_main_only_bare_workspace_home_by_creating_remote_develop(
     );
     assert!(
         worktree.join("main-only.txt").is_file(),
-        "Start Work branch should be created from the newly-created origin/develop"
+        "Start Work branch should be created from the default branch"
     );
     assert_eq!(
         git_output(
@@ -290,7 +271,12 @@ fn start_work_resolves_main_only_bare_workspace_home_by_creating_remote_develop(
         .split_whitespace()
         .last(),
         Some("refs/heads/work/main-only"),
-        "remote work branch must be pushed from origin/develop"
+        "remote work branch must be pushed from origin/main"
+    );
+    assert!(
+        !git_ref_exists(&origin, "refs/heads/develop")
+            && !git_ref_exists(&bare_repo, "refs/remotes/origin/develop"),
+        "starting work must not create develop on the remote"
     );
 }
 
@@ -331,41 +317,39 @@ fn start_work_reserves_branch_name_from_workspace_home_with_child_bare_repo() {
 }
 
 #[test]
-fn start_work_launch_fails_without_work_branch_when_remote_develop_creation_fails() {
+fn start_work_launch_fails_without_work_branch_when_the_base_is_unknown() {
     let temp = tempdir().expect("tempdir");
     let workspace_home = temp.path().join("sample");
     let (bare_repo, origin) = init_main_only_bare_workspace_home(&workspace_home);
-    install_reject_develop_hook(&origin);
-    let reserved_branch = "work/rejected-develop";
+    // The remote lost its only branch, so there is no base to start from.
+    run_git(&origin, &["update-ref", "-d", "refs/heads/main"]);
+    let reserved_branch = "work/unknown-base";
     let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
         .branch(reserved_branch)
         .base_branch("origin/develop")
         .build();
 
     let error = gwt_agent::resolve_launch_worktree(&workspace_home, &mut config)
-        .expect_err("remote develop creation must fail");
+        .expect_err("an unknown base must stop the launch");
 
     assert!(
-        error.contains("origin/develop") || error.contains("develop rejected by test hook"),
-        "error should explain the failed develop preparation: {error}"
+        error.contains("default branch"),
+        "error should name what could not be found: {error}"
     );
     assert!(
         config.working_dir.is_none(),
         "failed launch materialization must not assign a worktree"
     );
     assert!(
-        !workspace_home
-            .join("work")
-            .join("rejected-develop")
-            .exists(),
+        !workspace_home.join("work").join("unknown-base").exists(),
         "failed launch materialization must not leave a local worktree"
     );
     assert!(
-        !git_ref_exists(&origin, "refs/heads/work/rejected-develop"),
-        "failed develop preparation must not create a remote work branch"
+        !git_ref_exists(&origin, "refs/heads/work/unknown-base"),
+        "a failed base lookup must not create a remote work branch"
     );
     assert!(
-        !git_ref_exists(&bare_repo, "refs/remotes/origin/work/rejected-develop"),
-        "failed develop preparation must not fetch a remote work tracking ref"
+        !git_ref_exists(&bare_repo, "refs/remotes/origin/work/unknown-base"),
+        "a failed base lookup must not fetch a remote work tracking ref"
     );
 }

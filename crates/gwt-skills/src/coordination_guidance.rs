@@ -1194,40 +1194,21 @@ pub(crate) const GUIDANCE: Guidance<'static> = Guidance {
     codex_section: "",
 };
 
-/// Materialize the gwt-coordination SKILL.md under both `.claude/skills/`
-/// and `.codex/skills/` of the target worktree. Convenience wrapper used by
-/// standalone callers and tests; the orchestrator prefers the
-/// target-specific functions so it can honor per-agent target filters.
+/// Materialize the gwt-coordination SKILL.md where `target` looks for skills.
 ///
-/// - Atomic write per file (durable rename, same pattern as
-///   `generate_settings_local`).
-/// - Idempotent: subsequent calls produce byte-identical files.
-/// - User-edited content is overwritten by design — this is a gwt-managed
-///   asset.
+/// Atomic and idempotent. User-edited content is overwritten by design: this
+/// is a gwt-managed asset.
+pub fn generate_coordination_guidance_for(
+    worktree: &Path,
+    target: ManagedAssetTarget,
+) -> io::Result<()> {
+    write_skill_md(&worktree.join(target.skills_root()), target)
+}
+
+/// The Claude Code and Codex copies together, for standalone callers and tests.
 pub fn generate_coordination_guidance(worktree: &Path) -> io::Result<()> {
-    generate_coordination_guidance_for_claude(worktree)?;
-    generate_coordination_guidance_for_codex(worktree)?;
-    Ok(())
-}
-
-/// Materialize the gwt-coordination SKILL.md under `.claude/skills/` only.
-/// Used by the orchestrator when the target set includes `ClaudeCode` but
-/// may exclude `Codex`.
-pub fn generate_coordination_guidance_for_claude(worktree: &Path) -> io::Result<()> {
-    write_skill_md(
-        &worktree.join(".claude").join("skills"),
-        ManagedAssetTarget::ClaudeCode,
-    )
-}
-
-/// Materialize the gwt-coordination SKILL.md under `.codex/skills/` only.
-/// Used by the orchestrator when the target set includes `Codex` but may
-/// exclude `ClaudeCode`.
-pub fn generate_coordination_guidance_for_codex(worktree: &Path) -> io::Result<()> {
-    write_skill_md(
-        &worktree.join(".codex").join("skills"),
-        ManagedAssetTarget::Codex,
-    )
+    generate_coordination_guidance_for(worktree, ManagedAssetTarget::ClaudeCode)?;
+    generate_coordination_guidance_for(worktree, ManagedAssetTarget::Codex)
 }
 
 /// Path of the generated guidance within a provider's skills root.
@@ -1894,7 +1875,7 @@ mod tests {
     #[test]
     fn generate_for_claude_only_does_not_touch_codex_path() {
         let tmp = TempDir::new().unwrap();
-        generate_coordination_guidance_for_claude(tmp.path()).unwrap();
+        generate_coordination_guidance_for(tmp.path(), ManagedAssetTarget::ClaudeCode).unwrap();
 
         assert!(
             tmp.path()
@@ -1917,7 +1898,7 @@ mod tests {
     #[test]
     fn generate_for_codex_only_does_not_touch_claude_path() {
         let tmp = TempDir::new().unwrap();
-        generate_coordination_guidance_for_codex(tmp.path()).unwrap();
+        generate_coordination_guidance_for(tmp.path(), ManagedAssetTarget::Codex).unwrap();
 
         assert!(
             tmp.path()
