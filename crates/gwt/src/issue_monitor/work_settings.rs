@@ -49,6 +49,19 @@ pub struct IssueWorkSettings {
     pub reasoning_decided: bool,
 }
 
+/// The first level of a kind. Work starts low and the Project Manager raises it
+/// when the work is returned; only design starts at the top (the agent-presets
+/// specification, FR-031). Small and clear work gets Level 1 from the Project
+/// Manager, never from here.
+pub fn first_level(kind: Option<PresetKind>) -> Proficiency {
+    match kind {
+        Some(PresetKind::Design) => Proficiency::Level3,
+        Some(PresetKind::Implementation | PresetKind::BugFix | PresetKind::Verification) | None => {
+            Proficiency::Level2
+        }
+    }
+}
+
 /// The first reasoning of a kind: thinking work starts high, writing work
 /// starts at the standard step.
 pub fn first_reasoning(kind: Option<PresetKind>) -> TraitReasoningLevel {
@@ -96,7 +109,7 @@ impl IssueMonitorPrefs {
         let reasoning = record.and_then(|record| record.reasoning);
         IssueWorkSettings {
             kind,
-            level: level.unwrap_or(Proficiency::Level3),
+            level: level.unwrap_or_else(|| first_level(kind)),
             reasoning: reasoning.unwrap_or_else(|| first_reasoning(kind)),
             level_decided: level.is_some(),
             reasoning_decided: reasoning.is_some(),
@@ -112,7 +125,7 @@ mod tests {
     fn an_undecided_value_starts_from_the_kind_and_an_omitted_one_is_kept() {
         let mut prefs = IssueMonitorPrefs::default();
         let first = prefs.issue_work_settings(42);
-        assert_eq!(first.level, Proficiency::Level3);
+        assert_eq!(first.level, Proficiency::Level2);
         assert_eq!(first.reasoning, TraitReasoningLevel::Standard);
         assert!(!first.level_decided && !first.reasoning_decided);
 
@@ -126,14 +139,15 @@ mod tests {
                 .unwrap();
             prefs.issue_work_settings(42)
         };
-        for (kind, reasoning) in [
-            ("implementation", TraitReasoningLevel::Standard),
-            ("bug_fix", TraitReasoningLevel::High),
-            ("design", TraitReasoningLevel::High),
-            ("verification", TraitReasoningLevel::High),
+        for (kind, level, reasoning) in [
+            ("implementation", 2, TraitReasoningLevel::Standard),
+            ("bug_fix", 2, TraitReasoningLevel::High),
+            ("design", 3, TraitReasoningLevel::High),
+            ("verification", 2, TraitReasoningLevel::High),
         ] {
             let settings = decide(&mut prefs, serde_json::json!({ "kind": kind }));
             assert_eq!(settings.reasoning, reasoning, "{kind}");
+            assert_eq!(settings.level as usize + 1, level, "{kind}");
         }
         decide(
             &mut prefs,

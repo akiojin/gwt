@@ -1679,6 +1679,10 @@ impl IssueMonitorPrefs {
         let pool = self.launch_profile_pool();
         let host = crate::process::current_hostname();
         let saved = self.saved_switch_resume(issue_number);
+        // Saved work resumes its own conversation on the tool it ran on.
+        let work = saved
+            .is_none()
+            .then(|| self.issue_work_settings(issue_number));
         let allowed = |tool: &str| {
             usable(tool)
                 && saved.is_none_or(|intent| intent.source_agent_id.as_deref() == Some(tool))
@@ -1715,8 +1719,8 @@ impl IssueMonitorPrefs {
                         self.registered_member_can_take(member, scheduled, issue_number)
                     })
                     .filter_map(|member| {
-                        let candidate =
-                            self.member_candidate_with_store(&store, &pool, member, &allowed)?;
+                        let candidate = self
+                            .member_candidate_with_store(&store, &pool, member, work, &allowed)?;
                         (project_order
                             || scheduled.is_some()
                             || store.agent_priority_ids(&member.agent_member_id).is_some()
@@ -1735,7 +1739,7 @@ impl IssueMonitorPrefs {
                 .iter()
                 .flat_map(|roster| &roster.members)
                 .filter(|member| self.registered_member_can_take(member, scheduled, issue_number))
-                .filter_map(|member| self.legacy_member_candidate(&pool, member))
+                .filter_map(|member| self.legacy_member_candidate(&pool, member, work))
                 .filter(|profile| {
                     intent.source_agent_id.as_deref() == Some(profile.agent_id.as_str())
                         && allowed(&profile.agent_id)
@@ -1755,7 +1759,7 @@ impl IssueMonitorPrefs {
             .iter()
             .flat_map(|roster| &roster.members)
             .filter(|member| self.registered_member_can_take(member, scheduled, issue_number))
-            .filter_map(|member| self.legacy_member_candidate(&pool, member))
+            .filter_map(|member| self.legacy_member_candidate(&pool, member, work))
             .filter(|profile| {
                 scheduled.is_some()
                     || normalize_issue_monitor_provider(&profile.agent_id) == primary_tool

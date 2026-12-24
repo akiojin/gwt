@@ -54,8 +54,6 @@ const PLAN = {
       selected: false,
       available: false,
       status: "Working on #7007 now. It can be chosen once that work ends.",
-      reasoning: "Standard",
-      speed: "Fast",
       personality: "Screens and experience first.",
     },
     {
@@ -64,8 +62,6 @@ const PLAN = {
       selected: true,
       available: true,
       status: "Assigned to this launch",
-      reasoning: "Max",
-      speed: "Fastest",
       personality: "Implementation first.",
     },
     {
@@ -74,8 +70,6 @@ const PLAN = {
       selected: false,
       available: true,
       status: "Can take this launch",
-      reasoning: "Standard",
-      speed: "Tool default",
       personality: null,
     },
   ],
@@ -84,7 +78,7 @@ const PLAN = {
   permissions: "Skips permission prompts",
 };
 
-test("stage one shows the Issue and every registered agent with its traits", () => {
+test("stage one shows the Issue and every registered agent with its personality", () => {
   const assigned = [];
   const parent = render("appendIssuePlanAssignees", PLAN, (id) => assigned.push(id));
   assert.equal(parent.querySelector(".issue-plan-issue").textContent, "#5561");
@@ -97,13 +91,9 @@ test("stage one shows the Issue and every registered agent with its traits", () 
   );
   const traits = (option) =>
     [...option.querySelectorAll(".assignee-trait")].map((chip) => chip.textContent);
-  assert.deepEqual(traits(options[1]), [
-    "Reasoning Max",
-    "Speed Fastest",
-    "Personality Implementation first.",
-  ]);
-  // An unset trait says so, and a missing personality leaves no chip.
-  assert.deepEqual(traits(options[2]), ["Reasoning Standard", "Speed Tool default"]);
+  assert.deepEqual(traits(options[1]), ["Personality Implementation first."]);
+  // Nothing about a model is shown, and a missing personality leaves no chip.
+  assert.deepEqual(traits(options[2]), []);
 
   // The chosen agent is marked; an agent that cannot take the launch says why.
   assert.equal(options[1].getAttribute("aria-pressed"), "true");
@@ -127,7 +117,7 @@ test("stage two names the assignee and offers to change it", () => {
   assert.match(row.textContent, /Oda Yohei/);
   assert.deepEqual(
     [...row.querySelectorAll(".assignee-trait")].map((chip) => chip.textContent),
-    ["Reasoning Max", "Speed Fastest", "Personality Implementation first."],
+    ["Personality Implementation first."],
   );
   parent.querySelector(".issue-plan-change-assignee").click();
   assert.equal(changes, 1);

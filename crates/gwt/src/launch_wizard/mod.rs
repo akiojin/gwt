@@ -21,7 +21,9 @@ mod view_model;
 use options::*;
 
 pub use memory_cache::LaunchWizardMemoryCache;
-pub(crate) use options::{apply_agent_traits, default_launch_tuning};
+pub(crate) use options::{
+    apply_agent_speed, apply_agent_traits, apply_reasoning, default_launch_tuning,
+};
 
 pub use options::{
     agent_setup_affordance, build_agent_options, build_builtin_agent_options, load_agent_options,
@@ -443,8 +445,6 @@ pub struct LaunchWizardAssigneeView {
     pub selected: bool,
     pub available: bool,
     pub status: String,
-    pub reasoning: String,
-    pub speed: String,
     pub personality: Option<String>,
 }
 

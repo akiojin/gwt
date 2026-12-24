@@ -8344,21 +8344,19 @@ mod tests {
         assert_eq!(of(&saved), expected);
         assert_eq!(of(&read()), expected, "traits survive a reload");
 
-        // A session started for this agent runs with its traits.
+        // A session started for this agent runs at its speed.
         let prefs =
             crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
                 .unwrap();
         let mut candidate = member_profile(&prefs, &birch).unwrap();
         assert_eq!(candidate.agent_id, "codex");
-        candidate.model = Some("unlisted-model".into());
-        crate::agent_names::apply_member_traits(&prefs, &mut candidate);
-        assert_eq!(candidate.reasoning.as_deref(), Some("xhigh"));
+        crate::agent_names::apply_member_speed(&prefs, &mut candidate);
         assert_eq!(candidate.codex_speed, gwt_agent::CodexSpeed::Fast);
         let mut unregistered = candidate.clone();
         unregistered.agent_member_id = None;
-        unregistered.reasoning = Some("low".into());
+        unregistered.codex_speed = Default::default();
         let before = unregistered.clone();
-        crate::agent_names::apply_member_traits(&prefs, &mut unregistered);
+        crate::agent_names::apply_member_speed(&prefs, &mut unregistered);
         assert_eq!(unregistered, before, "only a registered agent has traits");
 
         let stale = crate::agent_names::mutate_project_roster(

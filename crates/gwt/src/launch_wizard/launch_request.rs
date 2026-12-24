@@ -1028,8 +1028,9 @@ mod tests {
                     "docker_service": "app", "docker_lifecycle_intent": "Restart",
                 }))
                 .unwrap();
-                let started =
-                    crate::execution_environments::candidate_as_started(&prefs, candidate, in_auto);
+                let started = crate::execution_environments::candidate_as_started(
+                    &prefs, candidate, None, in_auto,
+                );
                 let previous = LaunchWizardPreviousProfiles::from_profile(Some(started.into()));
                 let mut state = LaunchWizardState::open_with_previous_profiles(
                     context(branch("feature/gui"), "feature/gui"),

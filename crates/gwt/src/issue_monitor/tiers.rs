@@ -289,7 +289,7 @@ impl IssueMonitorPrefs {
             .is_some_and(|profile| profile.agent_member_id.is_some())
         {
             // Registered agents' tiers are those of the tool they start with.
-            let candidates = self.agent_candidates_on_environment(pool, |_| true);
+            let candidates = self.agent_candidates_on_environment(pool, None, |_| true);
             if candidates.is_empty() {
                 return vec![Vec::new(); self.launch_tiers_for_pool(&[]).len()];
             }

@@ -2188,9 +2188,10 @@ impl AppRuntime {
         );
         Self::apply_agent_configuration_state(&mut wizard);
         wizard.mark_runtime_context_unresolved();
-        if linked_issue_number.is_some() && workspace_resume_context.is_none() {
+        if let Some(number) = linked_issue_number.filter(|_| workspace_resume_context.is_none()) {
             wizard.enable_issue_plan(issue_plan_assignee_candidates(
                 project_root,
+                number,
                 &self.installed_tools(),
             ));
         }
@@ -4000,6 +4001,7 @@ impl AppRuntime {
             &self.launch_wizard_cache,
             &self.provider_usage_accounts,
             project_root,
+            None,
             avoid_provider,
         )
     }
@@ -6968,8 +6970,11 @@ impl AppRuntime {
                     linked_issue_kind,
                 ) {
                     Ok(()) => {
-                        let candidates =
-                            issue_plan_assignee_candidates(&project_root, &self.installed_tools());
+                        let candidates = issue_plan_assignee_candidates(
+                            &project_root,
+                            issue_number,
+                            &self.installed_tools(),
+                        );
                         if let Some(session) = self.launch_wizard_for_mut(&context) {
                             session.wizard.enable_issue_plan(candidates);
                         }
@@ -8368,13 +8373,14 @@ impl AppRuntime {
 }
 
 /// Issue #7771: the registered agents a launch on an Issue can be assigned
-/// to, in roster order, each as its sessions start here: its traits on the
-/// project's execution environment (Issue #7647). An agent that cannot take
+/// to, in roster order, each as its session on this Issue starts: the Issue's
+/// level and reasoning on the project's first usable tool (Issue #9052). An agent that cannot take
 /// the launch stays on the list with the reason. A roster or settings that
 /// cannot be read offers nobody, which leaves the launch on the settings
 /// form.
 fn issue_plan_assignee_candidates(
     project_root: &Path,
+    issue_number: u64,
     installed: &[String],
 ) -> Vec<gwt::LaunchWizardAssigneeCandidate> {
     let Ok(prefs) =
@@ -8397,9 +8403,13 @@ fn issue_plan_assignee_candidates(
         .iter()
         .map(|member| {
             let profile = prefs
-                .member_launch_candidate_with_tool_filter(&member.agent_member_id, is_installed)
+                .member_launch_candidate_with_tool_filter(
+                    &member.agent_member_id,
+                    Some(issue_number),
+                    is_installed,
+                )
                 .map(|candidate| {
-                    gwt::execution_environments::candidate_as_started(&prefs, candidate, false)
+                    with_environment_runtime(&prefs, candidate, Some(issue_number), false)
                 });
             let unavailable_reason = if !member.implementation_eligible() {
                 Some("Reserved as Project Manager.".to_string())
@@ -9685,7 +9695,7 @@ fn issue_monitor_owner_launch_profile_choice(
         // A nominated launch runs that member's own profile or nobody's.
         let pool = match nominee.as_deref() {
             Some(member) => vec![prefs
-                .member_launch_candidate_with_tool_filter(member, usable)
+                .member_launch_candidate_with_tool_filter(member, Some(issue_number), usable)
                 .ok_or_else(|| {
                     format!("nominated_member_unavailable: {member} is not idle or has no usable launch profile")
                 })?],
@@ -9698,9 +9708,9 @@ fn issue_monitor_owner_launch_profile_choice(
             && pool.is_empty()
         {
             let mut waiting = "Waiting for the selected Agent: its fixed tool, enabled slot or exact member is unavailable".to_string();
-            let models = prefs.unavailable_models_reason();
-            if !models.is_empty() {
-                waiting.push_str(&format!(". {models}"));
+            let tools = prefs.unavailable_models_reason(issue_number, None);
+            if !tools.is_empty() {
+                waiting.push_str(&format!(". {tools}"));
             }
             return Err(waiting);
         }
@@ -9725,6 +9735,7 @@ fn issue_monitor_owner_launch_profile_choice(
             let profile = with_environment_runtime(
                 &prefs,
                 with_inherited_runtime(cache, project_root, pool[index].clone()),
+                Some(issue_number),
                 false,
             );
             return Ok(IssueMonitorLaunchProfileChoice {
@@ -9740,8 +9751,13 @@ fn issue_monitor_owner_launch_profile_choice(
         if !prefs.execution_environments.is_empty() {
             return Err("No eligible execution environment is available for this project.".into());
         }
-        let choice =
-            issue_monitor_launch_profile_choice(cache, provider_usage_accounts, project_root, None);
+        let choice = issue_monitor_launch_profile_choice(
+            cache,
+            provider_usage_accounts,
+            project_root,
+            Some(issue_number),
+            None,
+        );
         if let Some(error) = codex_config_error.filter(|_| {
             choice.profiles.preferred_profile().is_some_and(|profile| {
                 profile.agent_id.eq_ignore_ascii_case("codex")
@@ -9788,6 +9804,7 @@ fn issue_monitor_owner_launch_profile_choice(
     let profile = with_environment_runtime(
         &prefs,
         with_inherited_runtime(cache, project_root, selection.profile),
+        Some(issue_number),
         true,
     );
     Ok(IssueMonitorLaunchProfileChoice {
@@ -9816,9 +9833,15 @@ fn with_inherited_runtime(
 fn with_environment_runtime(
     prefs: &gwt::IssueMonitorPrefs,
     profile: gwt::IssueMonitorLaunchProfile,
+    issue_number: Option<u64>,
     model_chosen_by_tier: bool,
 ) -> gwt::IssueMonitorLaunchProfile {
-    gwt::execution_environments::candidate_as_started(prefs, profile, model_chosen_by_tier)
+    gwt::execution_environments::candidate_as_started(
+        prefs,
+        profile,
+        issue_number,
+        model_chosen_by_tier,
+    )
 }
 
 /// Shared current-candidate selector. Preview callers use cached availability
@@ -9874,11 +9897,12 @@ fn issue_monitor_launch_profile_choice(
     cache: &LaunchWizardMemoryCache,
     _provider_usage_accounts: &[gwt_core::usage::ProviderUsage],
     project_root: &Path,
+    issue_number: Option<u64>,
     avoid_provider: Option<&str>,
 ) -> IssueMonitorLaunchProfileChoice {
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
     if let Ok(prefs) = gwt::load_issue_monitor_prefs(&prefs_path) {
-        let pool = prefs.preview_launch_profile_pool();
+        let pool = prefs.preview_launch_profile_pool(issue_number);
         if !pool.is_empty() {
             let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
             let selection = gwt::select_launch_profile(
@@ -9902,6 +9926,7 @@ fn issue_monitor_launch_profile_choice(
             let profile = with_environment_runtime(
                 &prefs,
                 with_inherited_runtime(cache, project_root, pool[index].clone()),
+                issue_number,
                 false,
             );
             return IssueMonitorLaunchProfileChoice {
