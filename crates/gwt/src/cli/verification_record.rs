@@ -1293,6 +1293,18 @@ pub(crate) fn inherits_delivered_receipt(
         .is_ok_and(|(commits, _)| commits.is_empty())
 }
 
+#[cfg(unix)]
+fn git_path(path: &[u8]) -> std::path::PathBuf {
+    use std::os::unix::ffi::OsStrExt as _;
+    std::ffi::OsStr::from_bytes(path).into()
+}
+
+/// Git reports UTF-8 paths on Windows.
+#[cfg(not(unix))]
+fn git_path(path: &[u8]) -> std::path::PathBuf {
+    String::from_utf8_lossy(path).into_owned().into()
+}
+
 pub(crate) fn worktree_fingerprint_excluding(
     worktree: &Path,
     generated_outputs: &[String],
@@ -1335,6 +1347,7 @@ pub(crate) fn worktree_fingerprint_excluding(
     let mut status_args = vec![
         "status".to_string(),
         "--porcelain".to_string(),
+        "-z".to_string(),
         "-uall".to_string(),
         "--".to_string(),
         ".".to_string(),
@@ -1350,16 +1363,29 @@ pub(crate) fn worktree_fingerprint_excluding(
         .current_dir(worktree)
         .output()?;
     if untracked.status.success() {
-        let listing = String::from_utf8_lossy(&untracked.stdout);
-        for line in listing.lines() {
-            let Some(path) = line.strip_prefix("?? ") else {
+        // NUL-separated, so git writes each path as it is. Its line format
+        // quotes and escapes names outside plain ASCII, and a name read back
+        // from that form opens no file.
+        let mut entries = untracked.stdout.split(|byte| *byte == 0);
+        while let Some(entry) = entries.next() {
+            if entry.iter().take(2).any(|code| matches!(code, b'R' | b'C')) {
+                // A rename carries its source path as a second entry.
+                entries.next();
+            }
+            let Some(path) = entry.strip_prefix(b"?? ") else {
                 continue;
             };
-            let path = path.trim().trim_matches('"');
-            hasher.update(path.as_bytes());
+            hasher.update(path);
             hasher.update(b"\n");
-            if let Ok(bytes) = fs::read(worktree.join(path)) {
-                hasher.update(&bytes);
+            let path = worktree.join(git_path(path));
+            match fs::read(&path) {
+                Ok(bytes) => hasher.update(&bytes),
+                Err(_) => {
+                    hasher.update(b"\0unreadable");
+                    if let Ok(target) = fs::read_link(&path) {
+                        hasher.update(target.as_os_str().as_encoded_bytes());
+                    }
+                }
             }
             hasher.update(b"\n");
         }
@@ -12319,6 +12345,28 @@ fn default_integration_test_builds_a_guarded_binary() {
             EvidenceStatus::StaleFingerprint,
             "new files inside untracked directories must invalidate evidence"
         );
+
+        // Names git quotes in its line format, and content that cannot be read.
+        for (name, before, after) in [
+            ("メモ.txt", "a", "b"),
+            ("two  spaces.txt", "a", "b"),
+            (" leading.txt", "a", "b"),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, before).unwrap();
+            plan_and_run(dir.path(), "sess-1", &["git --version".to_string()]);
+            assert_eq!(
+                evaluate_evidence(dir.path(), "sess-1", None),
+                EvidenceStatus::Fresh,
+                "{name}"
+            );
+            std::fs::write(&path, after).unwrap();
+            assert_eq!(
+                evaluate_evidence(dir.path(), "sess-1", None),
+                EvidenceStatus::StaleFingerprint,
+                "{name}"
+            );
+        }
     }
 
     #[test]
