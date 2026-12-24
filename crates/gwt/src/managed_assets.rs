@@ -11,6 +11,7 @@ use std::{
 use crate::cli::gwtd_resolver::default_installed_candidates;
 use crate::native_app::{GUI_FRONT_DOOR_BINARY_NAME, INTERNAL_DAEMON_BINARY_NAME};
 use gwt_agent::AgentId;
+use gwt_skills::overall_pm_guidance::generate_overall_pm_guidance;
 use gwt_skills::pm_guidance::generate_pm_guidance_for;
 use gwt_skills::{
     generate_codex_hooks_for_mode, generate_coordination_guidance_for, generate_hermes_hooks,
@@ -1739,6 +1740,7 @@ fn materialize_managed_gwt_assets_for_targets(
     // handed the PM contract by an ambient value.
     let is_pm = crate::pm_registry::is_canonical_pm_worktree(worktree)
         || crate::pm_registry::pm_worktree_for_runtime_dir(worktree).is_some();
+    let is_overall_pm = is_pm && crate::overall_pm::is_home_worktree(worktree);
     let hook_bin =
         regenerate_managed_hook_configs_for_targets(worktree, targets, codex_hook_discovery_mode)?;
     for &target in targets {
@@ -1748,7 +1750,12 @@ fn materialize_managed_gwt_assets_for_targets(
             ))
         })?;
         if is_pm {
-            generate_pm_guidance_for(worktree, target).map_err(|error| {
+            if is_overall_pm {
+                generate_overall_pm_guidance(worktree, target)
+            } else {
+                generate_pm_guidance_for(worktree, target)
+            }
+            .map_err(|error| {
                 io::Error::other(format!("failed to generate {target:?} PM skill: {error}"))
             })?;
         }
