@@ -12264,6 +12264,7 @@ impl AppRuntime {
             | FrontendEvent::RequestWorkAdvisory { id, .. }
             | FrontendEvent::SelectKnowledgeBridgeEntry { id, .. }
             | FrontendEvent::EditIssueSubtask { id, .. }
+            | FrontendEvent::EditIssue { id, .. }
             | FrontendEvent::RunBranchCleanup { id, .. }
             | FrontendEvent::SyncBranchCleanup { id, .. }
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
@@ -12732,6 +12733,7 @@ impl AppRuntime {
             | FrontendEvent::RequestWorkAdvisory { id, .. }
             | FrontendEvent::SelectKnowledgeBridgeEntry { id, .. }
             | FrontendEvent::EditIssueSubtask { id, .. }
+            | FrontendEvent::EditIssue { id, .. }
             | FrontendEvent::RunBranchCleanup { id, .. }
             | FrontendEvent::SyncBranchCleanup { id, .. }
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
@@ -13442,6 +13444,12 @@ impl AppRuntime {
                 number,
                 change,
             } => self.issue_subtask_events(&client_id, &id, request_id, number, change),
+            FrontendEvent::EditIssue {
+                id,
+                request_id,
+                number,
+                change,
+            } => self.issue_edit_events(&client_id, &id, request_id, number, change),
             FrontendEvent::RunBranchCleanup {
                 id,
                 branches,

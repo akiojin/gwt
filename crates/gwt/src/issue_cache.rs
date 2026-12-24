@@ -1231,6 +1231,7 @@ fn parse_issue_snapshot(json: &str, number: IssueNumber) -> Result<IssueSnapshot
                         id: CommentId(id),
                         body,
                         updated_at: UpdatedAt::new(updated_at),
+                        origin: gwt_github::client::CommentOrigin::from_json(comment),
                     })
                 })
                 .collect::<Vec<_>>()

@@ -26,6 +26,7 @@
 //! half-written file. Directories are created on demand.
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -41,7 +42,10 @@ use uuid::Uuid;
 
 use crate::{
     body::{ParseError, SpecBody, SpecMeta},
-    client::{CommentId, CommentSnapshot, IssueNumber, IssueSnapshot, IssueState, UpdatedAt},
+    client::{
+        CommentId, CommentOrigin, CommentSnapshot, IssueNumber, IssueSnapshot, IssueState,
+        UpdatedAt,
+    },
     sections::SectionName,
 };
 
@@ -88,6 +92,10 @@ pub struct CacheMeta {
     pub state: String,
     pub updated_at: String,
     pub comment_ids: Vec<u64>,
+    /// Author and creation time by comment id. A comment cached before gwt
+    /// kept them has no entry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub comment_origins: BTreeMap<u64, CommentOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<String>,
 }
@@ -105,6 +113,11 @@ impl CacheMeta {
             },
             updated_at: snapshot.updated_at.0.clone(),
             comment_ids: snapshot.comments.iter().map(|c| c.id.0).collect(),
+            comment_origins: snapshot
+                .comments
+                .iter()
+                .filter_map(|c| Some((c.id.0, c.origin.clone()?)))
+                .collect(),
             generation: Some(generation),
         }
     }
@@ -907,6 +920,7 @@ impl Cache {
                         // issue-level updated_at is the authoritative cache key
                         // for conditional fetches.
                         updated_at: UpdatedAt::new(meta.updated_at.clone()),
+                        origin: meta.comment_origins.get(cid).cloned(),
                     });
                 }
             }
@@ -1376,9 +1390,29 @@ mod snapshot_payload_tests {
                     id: CommentId(id),
                     body: body.into(),
                     updated_at: UpdatedAt::new("t1"),
+                    origin: None,
                 })
                 .collect(),
         }
+    }
+
+    /// Issue #7007: who wrote a comment and when survives the cache, and a
+    /// comment cached without them stays readable.
+    #[test]
+    fn a_comment_keeps_its_author_and_time() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::new(root.path().to_path_buf());
+        let mut written = snapshot("second comment");
+        written.comments[1].origin = CommentOrigin::from_json(&serde_json::json!({
+            "createdAt": "2026-12-24T00:00:00Z",
+            "author": { "login": "helper", "__typename": "Bot" },
+        }));
+        cache.write_snapshot(&written).unwrap();
+        let comments = cache.load_entry(IssueNumber(7)).unwrap().snapshot.comments;
+        assert_eq!(comments[0].origin, None);
+        let origin = comments[1].origin.as_ref().unwrap();
+        assert_eq!(origin.author_login.as_deref(), Some("helper[bot]"));
+        assert_eq!(origin.created_at, "2026-12-24T00:00:00Z");
     }
 
     /// Issue #8121: refreshing an Issue again rewrites only what changed.
@@ -1427,6 +1461,7 @@ mod summary_tests {
                 state: "open".to_owned(),
                 updated_at: "2026-10-14T00:00:00Z".to_owned(),
                 comment_ids: vec![1],
+                comment_origins: BTreeMap::new(),
                 generation: Some("fixture".to_owned()),
             })
             .unwrap(),

@@ -6885,12 +6885,12 @@ pub(crate) mod tests {
             CommentSnapshot {
                 id: CommentId(701),
                 body: "<!-- artifact:tasks BEGIN part=1/2 -->\n- [x] T-001\n<!-- artifact:tasks END part=1/2 -->".into(),
-                updated_at: UpdatedAt::new(updated_at),
+                updated_at: UpdatedAt::new(updated_at), origin: None,
             },
             CommentSnapshot {
                 id: CommentId(702),
                 body: "<!-- artifact:tasks BEGIN part=2/2 -->\n- [ ] T-002\n<!-- artifact:tasks END part=2/2 -->".into(),
-                updated_at: UpdatedAt::new(updated_at),
+                updated_at: UpdatedAt::new(updated_at), origin: None,
             },
         ];
         snapshot
@@ -7471,7 +7471,7 @@ pub(crate) mod tests {
                             id: CommentId(700),
                             body: "<!-- artifact:plan BEGIN -->\nPlan body\n<!-- artifact:plan END -->"
                                 .to_string(),
-                            updated_at: UpdatedAt::new("2026-08-05T10:00:00Z"),
+                            updated_at: UpdatedAt::new("2026-08-05T10:00:00Z"), origin: None,
                         }],
                     })
                     .map_err(|error| error.to_string())
@@ -9605,6 +9605,7 @@ pub(crate) mod tests {
                     id: CommentId(comment_id),
                     body: wrapped,
                     updated_at: UpdatedAt::new("t1"),
+                    origin: None,
                 }],
             )
         } else {
@@ -9786,6 +9787,7 @@ pub(crate) mod tests {
                            <!-- artifact:plan END -->"
                         .to_string(),
                     updated_at: UpdatedAt::new("t1"),
+                    origin: None,
                 },
                 CommentSnapshot {
                     id: CommentId(spec_comment),
@@ -9794,6 +9796,7 @@ pub(crate) mod tests {
                          <!-- artifact:spec END -->"
                     ),
                     updated_at: UpdatedAt::new("t1"),
+                    origin: None,
                 },
             ],
         };
@@ -10281,6 +10284,7 @@ pub(crate) mod tests {
             id: gwt_github::client::CommentId(1),
             body: "Keep the existing discussion".into(),
             updated_at: source.updated_at.clone(),
+            origin: None,
         }];
         assert!(cache
             .write_snapshot_with_receipt(&source)

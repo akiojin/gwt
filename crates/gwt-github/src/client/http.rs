@@ -29,13 +29,14 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::client::{
-    ApiError, CollectionGeneration, CommentId, CommentSnapshot, CommitComparison,
-    CommitComparisonStatus, CompleteCollection, CreateRepositoryIssue, FetchResult, IssueClient,
-    IssueCloseReason, IssueFieldsPatch, IssueNumber, IssueSnapshot, IssueState, LabelAssignment,
-    MergedPullRequest, OwnerMutationError, OwnerMutationResult, OwnerRepositoryClient,
-    RepositoryActorType, RepositoryAuthorAssociation, RepositoryComment, RepositoryIdentity,
-    RepositoryIssue, RepositoryIssueKind, RepositoryRelease, ResolutionDeadline, SpecListFilter,
-    SpecSummary, ThemeIssue, ThemeListing, ThemeSubIssue, UpdatedAt,
+    graphql_author_login, ApiError, CollectionGeneration, CommentId, CommentOrigin,
+    CommentSnapshot, CommitComparison, CommitComparisonStatus, CompleteCollection,
+    CreateRepositoryIssue, FetchResult, IssueClient, IssueCloseReason, IssueFieldsPatch,
+    IssueNumber, IssueSnapshot, IssueState, LabelAssignment, MergedPullRequest, OwnerMutationError,
+    OwnerMutationResult, OwnerRepositoryClient, RepositoryActorType, RepositoryAuthorAssociation,
+    RepositoryComment, RepositoryIdentity, RepositoryIssue, RepositoryIssueKind, RepositoryRelease,
+    ResolutionDeadline, SpecListFilter, SpecSummary, ThemeIssue, ThemeListing, ThemeSubIssue,
+    UpdatedAt,
 };
 
 /// HTTP method.
@@ -3223,6 +3224,7 @@ fn parse_graphql_issue(issue: &Value) -> Result<IssueSnapshot, ApiError> {
                         id: CommentId(id),
                         body,
                         updated_at: UpdatedAt(updated),
+                        origin: CommentOrigin::from_json(v),
                     })
                 })
                 .collect()
@@ -3230,21 +3232,7 @@ fn parse_graphql_issue(issue: &Value) -> Result<IssueSnapshot, ApiError> {
         .unwrap_or_default();
     Ok(IssueSnapshot {
         number: IssueNumber(number),
-        // GraphQL names a bot without the `[bot]` suffix REST gives the same
-        // account. Author trust compares one spelling, so store the REST one.
-        author_login: issue
-            .pointer("/author/login")
-            .and_then(Value::as_str)
-            .filter(|login| !login.is_empty())
-            .map(|login| {
-                let bot =
-                    issue.pointer("/author/__typename").and_then(Value::as_str) == Some("Bot");
-                if bot && !login.ends_with("[bot]") {
-                    format!("{login}[bot]")
-                } else {
-                    login.to_string()
-                }
-            }),
+        author_login: graphql_author_login(issue),
         title,
         body,
         labels,
@@ -3323,6 +3311,7 @@ fn parse_rest_comment(json: &Value) -> Result<CommentSnapshot, ApiError> {
         id: CommentId(id),
         body,
         updated_at: UpdatedAt(updated_at),
+        origin: CommentOrigin::from_json(json),
     })
 }
 
@@ -3647,7 +3636,7 @@ query($owner:String!,$repo:String!,$number:Int!,$after:String){
         number title body state updatedAt author{login __typename}
         labels(first:50){nodes{name}}
         comments(first:100, after:$after){
-          nodes{databaseId body updatedAt}
+          nodes{databaseId body createdAt updatedAt author{login __typename}}
           pageInfo{ hasNextPage endCursor }
         }
       }

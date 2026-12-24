@@ -955,6 +955,8 @@ export function createKnowledgeKanbanSurface({
   openTheme = () => {},
   // The label of the agent in a window: its name and how its avatar is drawn.
   agentForWindow = () => null,
+  // (iso) => { text, title }: a time as the other screens write it.
+  formatTime = value => ({ text: value, title: value }),
 }) {
       const knowledgeBridgeStateMap = new Map();
       let knowledgeTransportOnline = false;
@@ -2983,7 +2985,7 @@ export function createKnowledgeKanbanSurface({
         windowId,
         knowledgeKind,
         number,
-        { explicit = false, subtaskChange = null } = {},
+        { explicit = false, subtaskChange = null, issueChange = null } = {},
       ) {
         const state = ensureKnowledgeBridgeState(windowId, knowledgeKind);
         const previousNumber = state.selectedNumber;
@@ -3021,6 +3023,7 @@ export function createKnowledgeKanbanSurface({
         state.detailLoading = true;
         const requestId = nextKnowledgeLoadRequestId++;
         state.detailRequestId = requestId;
+        if (issueChange) state.issueEdit = { ...state.issueEdit, requestId };
         state.detailRequestSelectionGeneration = state.selectionGeneration;
         state.detailRequestNumber = number;
         const effectiveKind = knowledgeKind || state.kind;
@@ -3029,23 +3032,25 @@ export function createKnowledgeKanbanSurface({
         } else {
           renderKnowledgeDetailOnly(windowId, state);
         }
-        const message = subtaskChange == null ? {
+        const change = subtaskChange ?? issueChange;
+        const message = change == null ? {
           kind: "select_knowledge_bridge_entry",
           id: windowId,
           knowledge_kind: effectiveKind,
           request_id: requestId,
           number,
         } : {
-          kind: "edit_issue_subtask",
+          kind: issueChange ? "edit_issue" : "edit_issue_subtask",
           id: windowId,
           request_id: requestId,
           number,
-          change: subtaskChange,
+          change,
         };
         if (subtaskChange?.kind === "add") state.subtaskDraftRequest = requestId;
-        if (send(message) === "unavailable" && subtaskChange != null) {
+        if (send(message) === "unavailable" && change != null) {
           state.detailLoading = false;
-          state.error = "Could not edit the subtask. Reconnect and try again.";
+          if (issueChange) failIssueEdit(state, "gwt is not connected. Try again when it is.");
+          else state.error = "Could not edit the subtask. Reconnect and try again.";
           renderKnowledgeStatusOnly(windowId, state);
           renderKnowledgeDetailOnly(windowId, state);
           return false;
@@ -4506,7 +4511,210 @@ export function createKnowledgeKanbanSurface({
 
       // FR-050: an answer is given on Home, and a question about an issue
       // starts there with the issue quoted. Nothing is sent from here.
-      function renderIssueDetailHomeLinks(entry) {
+      // One change a person makes to an Issue on GitHub: its title, a comment
+      // or a close. `state.issueEdit` holds the change on its way and the
+      // refusal of the last one; the drafts stay until GitHub took them.
+      function issueDraft(state, field, number) {
+        return state.issueDrafts?.get(`${field}:${number}`);
+      }
+
+      function setIssueDraft(state, field, number, value) {
+        state.issueDrafts ??= new Map();
+        if (value === undefined) state.issueDrafts.delete(`${field}:${number}`);
+        else state.issueDrafts.set(`${field}:${number}`, value);
+      }
+
+      function submitIssueEdit(windowId, state, number, field, change, stopWindows = []) {
+        state.issueEdit = { number, field, change, stopWindows, error: "" };
+        dispatchKnowledgeDetailRequest(windowId, "issue", number, { issueChange: change });
+      }
+
+      function failIssueEdit(state, message) {
+        state.issueEdit = { ...state.issueEdit, requestId: null, error: message };
+      }
+
+      // GitHub took the change: drop its draft and carry the new title and
+      // state to the list rows, which are only read again on the next refresh.
+      function settleIssueEdit(state, detail) {
+        const { number, field, stopWindows } = state.issueEdit;
+        state.issueEdit = null;
+        setIssueDraft(state, field, number, undefined);
+        const updated = rows => Array.isArray(rows) ? rows.map(row =>
+          row?.number === number ? { ...row, title: detail.title, state: detail.state } : row) : rows;
+        state.entries = updated(state.entries);
+        state.baseEntries = updated(state.baseEntries);
+        return stopWindows;
+      }
+
+      function issueEditPending(state, number, field = null) {
+        const edit = state.issueEdit;
+        return Boolean(edit?.requestId) && edit.number === number && (!field || edit.field === field);
+      }
+
+      function renderIssueEditError(state, number, field) {
+        const edit = state.issueEdit;
+        if (!edit?.error || edit.number !== number || edit.field !== field) return null;
+        const error = createNode("p", "issue-edit-error", edit.error);
+        error.setAttribute("role", "alert");
+        return error;
+      }
+
+      function issueEditButton(label, action, onClick, { primary = false, type = "button" } = {}) {
+        const button = createNode("button", `wizard-button is-compact${primary ? " primary" : ""}`, label);
+        button.type = type;
+        button.dataset.action = action;
+        if (onClick) button.addEventListener("click", onClick);
+        return button;
+      }
+
+      function renderIssueDetailTitle(windowId, state, detail, editable) {
+        const number = Number(detail.number ?? state.selectedNumber);
+        const draft = issueDraft(state, "title", number);
+        if (!editable || draft === undefined) {
+          const row = createNode("div", "issue-detail-title-row");
+          row.appendChild(createNode("h3", "knowledge-detail-title issue-detail-title", detail.title));
+          if (editable) {
+            const rename = issueEditButton("Rename", "rename-issue", () => {
+              setIssueDraft(state, "title", number, detail.title);
+              renderKnowledgeDetailOnly(windowId, state);
+              document.querySelector?.(`[data-issue-draft="title:${number}"]`)?.focus();
+            });
+            rename.setAttribute("aria-label", `Rename Issue #${number}`);
+            row.appendChild(rename);
+          }
+          return row;
+        }
+        const form = createNode("form", "issue-title-form");
+        const input = createNode("input");
+        input.type = "text";
+        input.required = true;
+        input.maxLength = 256;
+        input.value = draft;
+        input.dataset.issueDraft = `title:${number}`;
+        input.setAttribute("aria-label", `Title of Issue #${number}`);
+        input.addEventListener("input", () => setIssueDraft(state, "title", number, input.value));
+        const cancelRename = () => {
+          setIssueDraft(state, "title", number, undefined);
+          if (state.issueEdit?.field === "title") state.issueEdit = null;
+          renderKnowledgeDetailOnly(windowId, state);
+        };
+        input.addEventListener("keydown", event => {
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+          event.stopPropagation();
+          cancelRename();
+        });
+        const pending = issueEditPending(state, number);
+        const save = issueEditButton(pending ? "Saving…" : "Save", "save-issue-title", null, { primary: true, type: "submit" });
+        const cancel = issueEditButton("Cancel", "cancel-issue-title", cancelRename);
+        input.disabled = save.disabled = cancel.disabled = pending;
+        form.append(input, save, cancel);
+        form.addEventListener("submit", event => {
+          event.preventDefault();
+          const title = input.value.trim();
+          if (!title || pending) return;
+          if (title === detail.title) return cancelRename();
+          submitIssueEdit(windowId, state, number, "title", { kind: "rename", title, previous: detail.title });
+        });
+        const error = renderIssueEditError(state, number, "title");
+        if (error) form.appendChild(error);
+        return form;
+      }
+
+      function renderIssueComments(windowId, state, detail, editable) {
+        const number = Number(detail.number ?? state.selectedNumber);
+        const comments = (detail.sections || []).filter(section => section.comment);
+        const block = createNode("section", "knowledge-section issue-comments");
+        block.setAttribute("aria-label", `Comments on Issue #${number}`);
+        const heading = createNode("div", "knowledge-section-title", "Comments");
+        heading.appendChild(createNode("span", "issue-comments-count", String(comments.length)));
+        block.appendChild(heading);
+        if (comments.length === 0) block.appendChild(createNode("p", "issue-comments-empty", "No comments yet."));
+        for (const section of comments) {
+          const { author, created_at: createdAt } = section.comment;
+          const item = createNode("details", "issue-comment");
+          // A long report stays folded, so the conversation stays readable.
+          item.open = String(section.body || "").length <= 600;
+          const summary = createNode("summary");
+          summary.appendChild(createNode("b", null, author || section.title));
+          if (createdAt) {
+            const time = formatTime(createdAt);
+            const at = createNode("time", null, time.text);
+            at.dateTime = createdAt;
+            at.title = time.title;
+            summary.appendChild(at);
+          }
+          item.appendChild(summary);
+          item.appendChild(renderUiContent(document, section.content, "knowledge-section-body"));
+          block.appendChild(item);
+        }
+        if (!editable) return block;
+        const form = createNode("form", "issue-comment-form");
+        const input = createNode("textarea");
+        input.rows = 2;
+        input.value = issueDraft(state, "comment", number) || "";
+        input.placeholder = "Write a comment. It is posted on the GitHub issue.";
+        input.dataset.issueDraft = `comment:${number}`;
+        input.setAttribute("aria-label", `Comment on Issue #${number}`);
+        const pending = issueEditPending(state, number);
+        const post = issueEditButton(issueEditPending(state, number, "comment") ? "Posting…" : "Comment",
+          "post-issue-comment", null, { primary: true, type: "submit" });
+        input.disabled = pending;
+        post.disabled = pending || !input.value.trim();
+        input.addEventListener("input", () => {
+          setIssueDraft(state, "comment", number, input.value);
+          post.disabled = !input.value.trim();
+        });
+        form.append(input, post);
+        form.addEventListener("submit", event => {
+          event.preventDefault();
+          const body = input.value.trim();
+          if (body && !pending) submitIssueEdit(windowId, state, number, "comment", { kind: "comment", body });
+        });
+        const error = renderIssueEditError(state, number, "comment");
+        if (error) form.appendChild(error);
+        block.appendChild(form);
+        return block;
+      }
+
+      function renderIssueCloseConfirm(windowId, state, entry) {
+        const number = entry.number;
+        const agents = issueCurrentAgentWindows(issueProjectWindows(windowId), entry);
+        const box = createNode("section", "issue-close-confirm");
+        box.setAttribute("role", "group");
+        box.setAttribute("aria-label", `Close Issue #${number}`);
+        box.appendChild(createNode("b", null, `Close #${number}?`));
+        const effects = createNode("ul");
+        if (agents.length > 0) {
+          effects.appendChild(createNode("li", null, `${agents.map(target => agentForWindow(target)?.name
+            || windowDisplayTitle?.(target) || target.title || "The agent").join(", ")} stops working on it.`));
+        }
+        effects.appendChild(createNode("li", null, "The GitHub issue is closed too."));
+        effects.appendChild(createNode("li", null, "It leaves the open list and stays under Done."));
+        box.appendChild(effects);
+        const pending = issueEditPending(state, number);
+        const close = reason => () => submitIssueEdit(windowId, state, number, "close",
+          { kind: "close", reason }, agents.map(target => target.id));
+        const row = createNode("div", "issue-detail-home");
+        const buttons = [
+          issueEditButton("Close as done", "close-issue-done", close("completed"), { primary: true }),
+          issueEditButton("Close as not needed", "close-issue-not-needed", close("not_needed")),
+          issueEditButton("Cancel", "cancel-close-issue", () => {
+            setIssueDraft(state, "close", number, undefined);
+            if (state.issueEdit?.field === "close") state.issueEdit = null;
+            renderKnowledgeDetailOnly(windowId, state);
+          }),
+        ];
+        for (const button of buttons) button.disabled = pending;
+        row.append(...buttons);
+        box.appendChild(row);
+        if (pending) box.appendChild(createNode("p", "issue-comments-empty", "Closing…"));
+        const error = renderIssueEditError(state, number, "close");
+        if (error) box.appendChild(error);
+        return box;
+      }
+
+      function renderIssueDetailHomeLinks(entry, askClose = null) {
         const row = createNode("div", "issue-detail-home");
         if (entry.monitor_state === "needs_human" && issueStopReason(entry) === null) {
           const answer = createNode("button", "wizard-button is-compact primary", "Answer on Home");
@@ -4520,6 +4728,7 @@ export function createKnowledgeKanbanSurface({
         ask.dataset.action = "ask-pm";
         ask.addEventListener("click", () => askProjectManager({ number: entry.number, title: entry.title }));
         row.appendChild(ask);
+        if (askClose) row.appendChild(issueEditButton("Close issue", "close-issue", askClose));
         return row;
       }
 
@@ -4664,7 +4873,8 @@ export function createKnowledgeKanbanSurface({
             ])));
         const key = JSON.stringify([
           state.detail, state.detailLoading, state.selectedNumber, state.previewHidden,
-          state.issueDetailView, agentPreview, state.error, entry, work, attention,
+          state.issueDetailView, agentPreview, state.error, entry, work, attention, state.issueEdit,
+          issueDraft(state, "title", Number(number)) !== undefined, issueDraft(state, "close", Number(number)),
           relatedActions, parent && [parent.number, parent.title, parent.url, parent.total, parent.completed],
           agentPreview && state.issueDetailView === "output" && Boolean(isAgentsSurfaceMounted()),
           queue.findIndex(item => item.number === entry?.number), queue.length,
@@ -4699,9 +4909,21 @@ export function createKnowledgeKanbanSurface({
         }
         const activeInput = document.activeElement;
         const restoreSubtaskFocus = activeInput?.dataset.subtaskTitle === String(number) && detailPane.contains(activeInput);
+        const restoreDraft = activeInput?.dataset.issueDraft?.endsWith(`:${number}`) && detailPane.contains(activeInput)
+          ? activeInput.dataset.issueDraft : null;
+        // The same Issue drawn again keeps the place the person was reading.
+        const scrolled = detailPane.dataset.detailFor === String(number)
+          ? detailPane.querySelector(".issue-detail-body")?.scrollTop : 0;
         renderIssueDetailPaneContents(windowId, state, detailPane, { agentPreview });
+        detailPane.dataset.detailFor = String(number);
+        const body = scrolled ? detailPane.querySelector(".issue-detail-body") : null;
+        if (body) body.scrollTop = scrolled;
         if (restoreSubtaskFocus) {
           const input = detailPane.querySelector("[data-subtask-title]");
+          input?.focus();
+          input?.setSelectionRange(activeInput.selectionStart, activeInput.selectionEnd);
+        } else if (restoreDraft) {
+          const input = detailPane.querySelector(`[data-issue-draft="${restoreDraft}"]`);
           input?.focus();
           input?.setSelectionRange(activeInput.selectionStart, activeInput.selectionEnd);
         }
@@ -4823,7 +5045,8 @@ export function createKnowledgeKanbanSurface({
           id.appendChild(createNode("span", "issue-detail-branch", work.branch));
         }
         header.appendChild(id);
-        header.appendChild(createNode("h3", "knowledge-detail-title issue-detail-title", detail.title));
+        const open = !entry.is_spec && detail.state?.toLowerCase() === "open";
+        header.appendChild(renderIssueDetailTitle(windowId, state, detail, open));
 
         const status = createNode("div", "issue-detail-status");
         const pill = createNode("span", "knowledge-row-badge", row.primary.label);
@@ -4866,7 +5089,13 @@ export function createKnowledgeKanbanSurface({
           header.appendChild(createNode("div", "issue-detail-priority-assignment", `Priority assigned by: ${entry.assigned_by || "Unknown"} · Assigned at: ${entry.assigned_at || "Not observed"}`));
         }
         header.appendChild(renderIssueDetailActions(context));
-        header.appendChild(renderIssueDetailHomeLinks(entry));
+        const closing = open && issueDraft(state, "close", number) !== undefined;
+        header.appendChild(renderIssueDetailHomeLinks(entry, open && !closing ? () => {
+          setIssueDraft(state, "close", number, true);
+          renderKnowledgeDetailOnly(windowId, state);
+          // Focus brings the question into view, on the answer that changes nothing.
+          document.querySelector?.('[data-action="cancel-close-issue"]')?.focus();
+        } : null));
         detailPane.appendChild(header);
         const failure = renderIssueDetailFailure(entry, work, context.localLive);
         if (failure) detailPane.appendChild(failure);
@@ -4932,13 +5161,17 @@ export function createKnowledgeKanbanSurface({
           });
           scroll.appendChild(form);
         }
-        (detail.sections || []).forEach((section, index) => {
+        (detail.sections || []).filter(section => !section.comment).forEach((section, index) => {
           const card = createNode("details", "knowledge-section");
           card.open = index === 0;
           card.appendChild(createNode("summary", "knowledge-section-title", section.title));
           card.appendChild(renderUiContent(document, section.content, "knowledge-section-body"));
           scroll.appendChild(card);
         });
+        // A preview made from the list row has not read the comments yet.
+        if (!entry.is_spec && (detail.sections || []).length > 0) {
+          scroll.appendChild(renderIssueComments(windowId, state, detail, open));
+        }
         const relatedWorks = renderKnowledgeRelatedWorks(detail);
         if (relatedWorks) {
           scroll.appendChild(relatedWorks);
@@ -4951,6 +5184,7 @@ export function createKnowledgeKanbanSurface({
         scroll.insertBefore(renderIssueDetailOperations(context, detail), scroll.firstChild);
         const agents = renderIssueDetailAgents(windowId, entry);
         if (agents) scroll.insertBefore(agents, scroll.firstChild);
+        if (closing) scroll.insertBefore(renderIssueCloseConfirm(windowId, state, entry), scroll.firstChild);
         detailPane.appendChild(scroll);
       }
 
@@ -6259,6 +6493,14 @@ export function createKnowledgeKanbanSurface({
           renderCompletion();
           return;
         }
+        const editRequest = state.issueEdit?.requestId;
+        const editReceipt = [errorReceipt, detailReceipt].find(event => event && editRequest && event.request_id === editRequest);
+        if (editReceipt && editReceipt === errorReceipt) {
+          failIssueEdit(state, errorReceipt.message);
+          state.detailLoading = false;
+          renderKnowledgeDetailOnly(windowId, state);
+          return;
+        }
         if (errorReceipt) {
           const event = errorReceipt;
           const isSearchError =
@@ -6341,7 +6583,15 @@ export function createKnowledgeKanbanSurface({
         if (detailReceipt) {
           const event = detailReceipt;
           if (normalizeKnowledgeKind(event.knowledge_kind) !== normalizeKnowledgeKind(state.kind) ||
-              !knowledgeDetailRequestMatches(state, event)) return;
+              !(editReceipt || knowledgeDetailRequestMatches(state, event))) return;
+          if (editReceipt) {
+            for (const id of settleIssueEdit(state, event.detail)) send({ kind: "stop_window", id });
+            // The person may have opened another Issue meanwhile.
+            if (event.detail.number !== state.selectedNumber) {
+              renderKnowledgeBridge(windowId);
+              return;
+            }
+          }
           previousNumber = state.selectedNumber;
           const matchesLoadRequest =
             !event.request_id || event.request_id === state.loadRequestId;
@@ -6407,6 +6657,8 @@ export function createKnowledgeKanbanSurface({
           }
         }
         if (detailReceipt) {
+          // A new title or a closed Issue changes its row as well.
+          if (editReceipt) renderKnowledgeBridge(windowId);
           renderKnowledgeSelection(windowId, state, previousNumber);
           // SPEC-2017 US-9 — refresh the Drawer body when the detail
           // is for the entry the Drawer is currently showing. This

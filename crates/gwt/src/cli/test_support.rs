@@ -522,6 +522,7 @@ pub fn sample_issue_snapshot() -> IssueSnapshot {
             id: CommentId(7),
             body: "Need more tests.".to_string(),
             updated_at: UpdatedAt::new("2026-04-20T01:00:00Z"),
+            origin: None,
         }],
     }
 }

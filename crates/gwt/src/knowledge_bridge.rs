@@ -200,6 +200,19 @@ pub struct KnowledgeDetailSection {
     /// so the frontend never receives host-built HTML.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub body_tree: Vec<MarkdownBlock>,
+    /// Set when the section is an Issue comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<KnowledgeCommentView>,
+}
+
+/// Who wrote an Issue comment and when. Both are absent for a comment cached
+/// before gwt kept them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnowledgeCommentView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1062,6 +1075,7 @@ fn knowledge_detail_section(
         title: title.into(),
         body_tree: markdown_to_tree(&body),
         body,
+        comment: None,
     }
 }
 
@@ -1165,10 +1179,14 @@ fn issue_detail_view(
         if comment_body.is_empty() {
             continue;
         }
-        sections.push(knowledge_detail_section(
-            format!("Comment {}", index + 1),
-            comment_body,
-        ));
+        let origin = comment.origin.as_ref();
+        sections.push(KnowledgeDetailSection {
+            comment: Some(KnowledgeCommentView {
+                author: origin.and_then(|origin| origin.author_login.clone()),
+                created_at: origin.map(|origin| origin.created_at.clone()),
+            }),
+            ..knowledge_detail_section(format!("Comment {}", index + 1), comment_body)
+        });
     }
     if let Some(branches) = linked_branches.filter(|branches| !branches.is_empty()) {
         sections.push(knowledge_detail_section(
@@ -1593,6 +1611,7 @@ exit 1\n",
                 id: CommentId(41),
                 body: "Follow-up detail".to_string(),
                 updated_at: UpdatedAt::new("2026-04-20T12:35:00Z"),
+                origin: None,
             }],
         }
     }

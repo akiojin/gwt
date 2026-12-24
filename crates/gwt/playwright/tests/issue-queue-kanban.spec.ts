@@ -1806,6 +1806,52 @@ test("the list groups issues by what they wait for and fits every width", async 
   }
 });
 
+// SPEC issue-window-sole-work-surface FR-051 / FR-052.
+test("an issue is renamed, commented on and closed from its detail at every width", async ({ page }, info) => {
+  const now = Date.now();
+  await page.evaluate(now => {
+    (window as any).__queueComments = [
+      ["mona", new Date(now - 26 * 3_600_000).toISOString(), "The accounting team opens these files in a spreadsheet."],
+      ["builder[bot]", new Date(now - 2 * 3_600_000).toISOString(), "Checked the current export. ".repeat(40)],
+    ];
+  }, now);
+  await page.mouse.move(1590, 1090);
+  const detail = page.locator(".knowledge-detail-pane");
+  await row(page, 3).locator(".knowledge-row-select").click();
+  await detail.getByRole("button", { name: "Rename Issue #3" }).click();
+  await detail.getByLabel("Title of Issue #3").fill("Export the report as CSV");
+  await detail.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(detail.locator(".issue-detail-title")).toHaveText("Export the report as CSV");
+  await expect(row(page, 3)).toContainText("Export the report as CSV");
+
+  const comments = detail.locator(".issue-comment");
+  await expect(comments).toHaveCount(2);
+  await expect(comments.nth(0)).toContainText("mona");
+  await expect(comments.nth(1)).not.toHaveAttribute("open", "");
+  await detail.getByLabel("Comment on Issue #3").fill("CSV is fine.");
+  await detail.getByRole("button", { name: "Comment", exact: true }).click();
+  await expect(comments).toHaveCount(3);
+  await expect(detail.getByLabel("Comment on Issue #3")).toHaveValue("");
+
+  await detail.getByRole("button", { name: "Close issue", exact: true }).click();
+  await expect(detail.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
+  await detail.getByRole("button", { name: "Close as done" }).click();
+  await expect(detail.getByRole("alert")).toContainText("acceptance criteria are not all confirmed");
+  for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
+    await page.setViewportSize({ width, height });
+    for (const [name, target] of [["close", ".issue-close-confirm"], ["comments", ".issue-comment-form"]]) {
+      await detail.locator(target).scrollIntoViewIfNeeded();
+      expect(await detail.evaluate(node => node.scrollWidth <= node.clientWidth), `${name} fits ${width}px`).toBe(true);
+      const shot = info.outputPath(`issue-${name}-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`issue-${name}-${width}`, { path: shot, contentType: "image/png" });
+    }
+  }
+  await detail.getByRole("button", { name: "Close as not needed" }).click();
+  await expect(detail.locator(".issue-close-confirm")).toHaveCount(0);
+  await expect(detail.getByRole("button", { name: "Close issue", exact: true })).toHaveCount(0);
+});
+
 test("selected issues are moved from the bar without dragging", async ({ page }) => {
   await row(page, 1).getByRole("checkbox").check();
   await row(page, 2).getByRole("checkbox").check();
@@ -2325,7 +2371,13 @@ async function installBackend(page: Page, { includeAgent = false, observeSkipped
           if (includeTheme) fixture.__queueShowTheme = () => this.emit(reply);
           else this.emit(reply);
         }
-        else if(message.kind==="select_knowledge_bridge_entry" || message.kind==="edit_issue_subtask") {
+        else if(message.kind==="select_knowledge_bridge_entry" || message.kind==="edit_issue_subtask" || message.kind==="edit_issue") {
+          const edit=message.kind==="edit_issue" ? message.change : null;
+          if (edit?.kind==="close" && edit.reason==="completed") {
+            this.emit({kind:"knowledge_error",id:message.id,knowledge_kind:"issue",request_id:message.request_id,
+              message:"This issue cannot be closed as done: its acceptance criteria are not all confirmed. Ask the PM to check them, or close it as not needed."});
+            return;
+          }
           fixture.__queueLastDetail={kind:"knowledge_detail",id:message.id,knowledge_kind:"issue",request_id:message.request_id,detail:{number:message.number,title:entries.find(e=>e.number===message.number)?.title,state:message.number===6?"closed":"open",labels:[],sections:[{title:"Description",body:`Description for #${message.number}`,body_html:`<p>Description for #${message.number}</p>`},{title:"Acceptance criteria",body:`AC-${message.number}: expected behavior`,body_html:`<p>AC-${message.number}: expected behavior</p>`}],related_works:[]}};
           if (includeTheme && message.number === 3) {
             const detail = fixture.__queueLastDetail.detail;
@@ -2337,6 +2389,16 @@ async function installBackend(page: Page, { includeAgent = false, observeSkipped
                 item.remove_at !== message.change.start || item.text !== message.change.text);
             }
             detail.subtasks = fixture.__queueSubtasks;
+          }
+          if (fixture.__queueComments) {
+            if (edit?.kind==="rename") fixture.__queueTitle=edit.title;
+            if (edit?.kind==="comment") fixture.__queueComments.push(["octocat",new Date().toISOString(),edit.body]);
+            const detail=fixture.__queueLastDetail.detail;
+            if (fixture.__queueTitle) detail.title=fixture.__queueTitle;
+            if (edit?.kind==="close") detail.state="closed";
+            detail.sections=[{title:"Description",body:"Body",body_tree:[{type:"paragraph",children:[{type:"text",text:"Export the monthly report as a file."}]}]},
+              ...fixture.__queueComments.map(([author,created_at,body]: string[],index: number)=>({title:`Comment ${index+1}`,body,
+                body_tree:[{type:"paragraph",children:[{type:"text",text:body}]}],comment:{author,created_at}}))];
           }
           this.emit(fixture.__queueLastDetail);
         }

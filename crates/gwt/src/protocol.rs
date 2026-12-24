@@ -994,6 +994,14 @@ pub enum FrontendEvent {
         number: u64,
         change: crate::knowledge_bridge::IssueSubtaskChange,
     },
+    /// Issue #7007: change the title of an Issue, comment on it or close it.
+    /// Answered with the detail read back, or a knowledge error.
+    EditIssue {
+        id: String,
+        request_id: u64,
+        number: u64,
+        change: crate::issue_edit::IssueEdit,
+    },
     RunBranchCleanup {
         id: String,
         branches: Vec<String>,

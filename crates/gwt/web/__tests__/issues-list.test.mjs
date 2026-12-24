@@ -187,3 +187,81 @@ test("AC-043: a quoted issue reaches Home once", () => {
   assert.deepEqual(takeHomeQuote(win), { project: "0123456789abcdef", text: "About issue #12 “Export fails”:\n" });
   assert.equal(takeHomeQuote(win), null);
 });
+
+const markdown = body => ({ title: "Comment 1", body, body_tree: [{ kind: "paragraph", children: [{ kind: "text", text: body }] }] });
+const typeInto = (input, value) => {
+  input.value = value;
+  input.dispatchEvent(new globalThis.window.Event("input", { bubbles: true }));
+};
+const submit = form => form.dispatchEvent(new globalThis.window.Event("submit", { bubbles: true, cancelable: true }));
+async function edited(t, options) {
+  const page = await mount(options);
+  t.after(page.close);
+  const entry = issue(6);
+  page.show([entry]);
+  const detail = { title: "Issue 6", state: "open", sections: [{ title: "Description", body: "Body", content: { type: "markdown_tree", nodes: [], body: "Body" } }] };
+  const pane = page.openDetail(entry, detail);
+  const request = () => page.sent.filter(message => message.kind === "edit_issue").at(-1);
+  const answer = extra => page.surface.applyKnowledgeReceiveEvent({ kind: "knowledge_detail", id: "win-1", knowledge_kind: "issue",
+    request_id: request().request_id, detail: { number: 6, labels: [], related_works: [], ...detail, ...extra } });
+  const refuse = message => page.surface.applyKnowledgeReceiveEvent({ kind: "knowledge_error", id: "win-1", knowledge_kind: "issue",
+    request_id: request().request_id, message });
+  return { ...page, pane, request, answer, refuse };
+}
+
+test("AC-044: a new title is sent with the one on screen and shows once GitHub took it", async t => {
+  const page = await edited(t);
+  page.action("rename-issue").click();
+  typeInto(page.body.querySelector('[data-issue-draft="title:6"]'), "Clearer title");
+  submit(page.body.querySelector(".issue-title-form"));
+  assert.deepEqual(page.request().change, { kind: "rename", title: "Clearer title", previous: "Issue 6" });
+  assert.equal(page.action("save-issue-title").disabled, true);
+
+  page.refuse('The title was changed to "Other" meanwhile. Check it and try again.');
+  assert.match(page.body.querySelector(".issue-title-form [role=alert]").textContent, /"Other" meanwhile/);
+  assert.equal(page.body.querySelector('[data-issue-draft="title:6"]').value, "Clearer title");
+
+  submit(page.body.querySelector(".issue-title-form"));
+  page.answer({ title: "Clearer title" });
+  assert.equal(page.body.querySelector(".issue-detail-title").textContent, "Clearer title");
+  assert.match(page.body.querySelector('.knowledge-row[data-issue-number="6"]').textContent, /Clearer title/);
+});
+
+test("AC-045: a comment is posted once, keeps its draft when refused, and shows who wrote it and when", async t => {
+  const page = await edited(t, { surface: { formatTime: value => ({ text: `at ${value}`, title: value }) } });
+  assert.match(page.body.querySelector(".issue-comments").textContent, /No comments yet/);
+  typeInto(page.body.querySelector('[data-issue-draft="comment:6"]'), "Please use CSV");
+  submit(page.body.querySelector(".issue-comment-form"));
+  submit(page.body.querySelector(".issue-comment-form"));
+  assert.equal(page.sent.filter(message => message.kind === "edit_issue").length, 1);
+  page.refuse("GitHub did not post the comment.");
+  assert.equal(page.body.querySelector('[data-issue-draft="comment:6"]').value, "Please use CSV");
+  assert.match(page.body.querySelector(".issue-comment-form [role=alert]").textContent, /did not post/);
+
+  submit(page.body.querySelector(".issue-comment-form"));
+  page.answer({ sections: [{ ...markdown("Please use CSV"), comment: { author: "octocat", created_at: "2026-12-24T01:00:00Z" } },
+    { ...markdown("x".repeat(900)), title: "Comment 2", comment: {} }] });
+  const comments = [...page.body.querySelectorAll(".issue-comment")];
+  assert.deepEqual(comments.map(node => [node.querySelector("summary").textContent, node.open]),
+    [["octocatat 2026-12-24T01:00:00Z", true], ["Comment 2", false]]);
+  assert.equal(page.body.querySelector('[data-issue-draft="comment:6"]').value, "");
+});
+
+test("AC-046: closing says what happens first and stops the agents only after GitHub closed the issue", async t => {
+  const page = await edited(t, { windows: [agent("run", 6)] });
+  page.action("close-issue").click();
+  assert.match(page.body.querySelector(".issue-close-confirm").textContent, /run stops working on it\.The GitHub issue is closed too\./);
+  page.action("close-issue-done").click();
+  assert.deepEqual(page.request().change, { kind: "close", reason: "completed" });
+  page.refuse("This issue cannot be closed as done.");
+  const stops = () => page.sent.filter(message => message.kind === "stop_window").map(message => message.id);
+  assert.deepEqual(stops(), []);
+  assert.match(page.body.querySelector(".issue-close-confirm [role=alert]").textContent, /cannot be closed as done/);
+
+  page.action("close-issue-not-needed").click();
+  page.answer({ state: "closed" });
+  assert.deepEqual(stops(), ["run"]);
+  assert.equal(page.body.querySelector(".issue-close-confirm"), null);
+  assert.equal(page.action("close-issue"), null);
+  assert.equal(page.action("rename-issue"), null);
+});

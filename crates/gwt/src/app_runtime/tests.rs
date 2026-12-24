@@ -322,6 +322,7 @@ fn sample_issue_snapshot(
             id: CommentId(number * 10),
             body: format!("Comment for #{number}"),
             updated_at: UpdatedAt::new(updated_at),
+            origin: None,
         }],
     }
 }
