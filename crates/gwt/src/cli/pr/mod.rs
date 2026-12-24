@@ -1336,7 +1336,8 @@ pub(super) fn record_mutated_workspace_pr_metadata<E: CliEnv>(
     };
     let result = (|| {
         let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
-        // Issue #8949: a restored Session took over the assignment and its row.
+        // Issue #8949 / #8986: a restored Session or another member took over
+        // the assignment and its row.
         if let Some((session, successor)) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
             .ok()
             .and_then(|session| {
@@ -1346,7 +1347,7 @@ pub(super) fn record_mutated_workspace_pr_metadata<E: CliEnv>(
             })
         {
             return Err(std::io::Error::other(format!(
-                "Session {} no longer holds its assignment; Session {} continues it after a restore",
+                "Session {} no longer holds its assignment; Session {} took it over",
                 session.trim(),
                 successor?,
             )));

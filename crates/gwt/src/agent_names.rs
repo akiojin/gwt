@@ -262,7 +262,8 @@ pub struct AgentMemberAssignment {
     /// restored. It stays `Opening` while the restored Session runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<SeatRestore>,
-    /// Sessions the current one succeeded by a restore, oldest first.
+    /// Sessions the current one succeeded, oldest first: by a restore, or by
+    /// taking over the Issue whose seats waited for one (Issue #8986).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub succeeded_sessions: Vec<String>,
 }
@@ -2410,17 +2411,20 @@ pub fn bind_project_member_session(
         )
         .map_err(|error| error.to_string());
     }
+    let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    let session = gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml"))).ok();
+    let resumed = session
+        .as_ref()
+        .is_some_and(|session| session.session_mode != gwt_agent::SessionMode::Normal);
     // Startup restore opens a new Session for the same explicit launch.
-    let restored_from = gwt_agent::Session::load(
-        &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
-    )
-    .ok()
-    .and_then(|session| session.restore_source_session_id);
+    let restored_from = session.and_then(|session| session.restore_source_session_id);
     update_member_assignment(
         root,
+        &sessions_dir,
         member_id,
         reservation_id,
         restored_from.as_deref(),
+        resumed,
         |assignment| {
             if let Some(seat) = assignment
                 .restore
@@ -2434,7 +2438,8 @@ pub fn bind_project_member_session(
     )
 }
 
-/// The Session that took over the assignment `session_id` held (Issue #8949).
+/// The Session that took over the assignment `session_id` held, by restoring
+/// its conversation (Issue #8949) or by a launch of its Issue (Issue #8986).
 /// The replaced one has no authority to record results for it any more.
 pub(crate) fn session_successor(root: &Path, session_id: &str) -> io::Result<Option<String>> {
     let prefs =
@@ -2812,17 +2817,83 @@ pub fn adopt_project_member_session(
     Ok(Some(member_id))
 }
 
+/// Whether the Session just bound to `new` replaces the seats of its Issue that
+/// wait for a restore (Issue #8986). A restored seat continues its own work, a
+/// reviewer implements nothing, and an additional launch joins a running seat.
+/// The queue marks the latter; a launch by hand has only the seats to go by.
+fn takes_over_waiting_seats(
+    root: &Path,
+    prefs: &crate::IssueMonitorPrefs,
+    new: &AgentMemberAssignment,
+    resumed: bool,
+    is_idle: impl Fn(&AgentMemberAssignment) -> bool,
+) -> bool {
+    if new.role != AgentAssignmentRole::Implementation
+        || new.issue_number.is_none()
+        || new.restore.is_some()
+    {
+        return false;
+    }
+    match new.delivery_id.as_deref() {
+        Some(delivery) => !prefs.is_alongside_reservation(delivery),
+        None => {
+            !resumed
+                && !cohabiting_seats(root, prefs, new)
+                    .any(|seat| seat.session_id.is_some() && !is_idle(seat))
+        }
+    }
+}
+
+/// The other implementation assignments of the Issue `new` works on.
+fn cohabiting_seats<'a>(
+    root: &'a Path,
+    prefs: &'a crate::IssueMonitorPrefs,
+    new: &'a AgentMemberAssignment,
+) -> impl Iterator<Item = &'a AgentMemberAssignment> {
+    prefs
+        .agent_roster
+        .iter()
+        .flat_map(|roster| &roster.members)
+        .filter_map(|member| member.assignment.as_ref())
+        .filter(move |seat| {
+            seat.role == AgentAssignmentRole::Implementation
+                && seat.issue_number == new.issue_number
+                && assignment_belongs_to(root, seat)
+                && seat.reservation_id != new.reservation_id
+        })
+}
+
 fn update_member_assignment(
     root: &Path,
+    sessions_dir: &Path,
     member_id: &str,
     reservation_id: &str,
     restored_from: Option<&str>,
+    resumed: bool,
     update: impl FnOnce(&mut AgentMemberAssignment),
 ) -> Result<(), String> {
     let path = crate::issue_monitor_prefs_path_for_repo_path(root);
     let member_id = crate::agent_registry::resolve_member_id(root, member_id)
         .map_err(|error| error.to_string())?;
+    // Processes are observed before the writer lock, and only for an Issue that
+    // has a seat to give up.
+    let prefs = crate::load_issue_monitor_prefs(&path).map_err(|error| error.to_string())?;
+    let observed = prefs
+        .agent_roster
+        .iter()
+        .flat_map(|roster| &roster.members)
+        .filter_map(|member| member.assignment.as_ref())
+        .find(|assignment| assignment.reservation_id == reservation_id)
+        .is_some_and(|new| {
+            cohabiting_seats(root, &prefs, new).any(AgentMemberAssignment::is_left_for_restore)
+        })
+        .then(|| dead_project_assignments(root, &path, sessions_dir))
+        .transpose()?;
     crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        let (dead, waiting) = observed
+            .as_ref()
+            .map(|observed| settle_dead_assignments(prefs, observed))
+            .unwrap_or_default();
         let roster = prefs
             .agent_roster
             .as_mut()
@@ -2841,12 +2912,46 @@ fn update_member_assignment(
             )));
         }
         update(assignment);
-        let assignment = assignment.clone();
+        let mut assignment = assignment.clone();
         roster.revision = roster
             .revision
             .checked_add(1)
             .ok_or_else(|| std::io::Error::other("Agent roster revision exhausted"))?;
         prefs.bind_launch_reservation(&member_id, &assignment, restored_from);
+        // A reader may have noted the wait since the observation; a restore
+        // that started since then has a live host and is left alone.
+        let waits = |seat: &AgentMemberAssignment| {
+            seat.is_left_for_restore() && waiting.iter().any(|seen| seen.is_same_reservation(seat))
+        };
+        if !takes_over_waiting_seats(root, prefs, &assignment, resumed, |seat| {
+            waits(seat) || dead.contains(seat)
+        }) {
+            return Ok(());
+        }
+        let given_up: Vec<_> = cohabiting_seats(root, prefs, &assignment)
+            .filter(|seat| waits(seat))
+            .cloned()
+            .collect();
+        for seat in &given_up {
+            assignment
+                .succeeded_sessions
+                .extend(seat.succeeded_sessions.iter().cloned());
+            assignment
+                .succeeded_sessions
+                .extend(seat.seat_session().map(str::to_string));
+            prefs.end_overtaken_launch_reservation(seat);
+        }
+        for member in &mut prefs.agent_roster.as_mut().expect("bound roster").members {
+            if member.agent_member_id == member_id {
+                member.assignment = Some(assignment.clone());
+            } else if member
+                .assignment
+                .as_ref()
+                .is_some_and(|seat| given_up.contains(seat))
+            {
+                member.assignment = None;
+            }
+        }
         Ok(())
     })
     .map_err(|error| error.to_string())?;

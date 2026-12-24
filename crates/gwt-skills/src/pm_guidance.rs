@@ -1308,8 +1308,9 @@ body cannot hold `plan` / `tasks` sections.
   member and each shared file, generated file and dependency lock one owner
   with `issue.monitor.assignment.set_scope`. Members read them with
   `issue.monitor.assignment.read`. A gwt restart keeps them with the member's
-  reservation. A member shown as `waiting_for_restore` takes no other Issue;
-  give it up with `issue.monitor.assignment.release`.
+  reservation. A member shown as `waiting_for_restore` takes no other Issue.
+  Another member launched for the same Issue takes over and frees it; without
+  one, give it up with `issue.monitor.assignment.release`.
 - `issue.monitor.config.set`: the registered PM for this repository may turn
   `enabled` / `autonomous_mode` ON or OFF. Other JSON callers may only turn
   them OFF; enabling either requires the GUI. `max_active` changes are allowed
