@@ -7,7 +7,7 @@ use std::{
 use gwt_core::operation_deadline::NamedFileLock;
 
 use crate::docker_launch::{
-    docker_binary_for_launch, docker_compose_exec_env_args, ensure_docker_launch_service_ready,
+    docker_binary_for_launch, docker_compose_exec_env_args, ensure_docker_shell_service_ready,
     resolve_docker_launch_plan, resolve_docker_shell_command, DOCKER_GWTD_BIN_PATH,
 };
 use crate::launch_stage::LaunchStage;
@@ -910,22 +910,28 @@ pub fn build_shell_process_launch_with_stages(
     let runtime =
         gwt_docker::detect::ResolvedContainerRuntime::resolve(&docker_binary_for_launch())?;
     ensure_docker_launch_runtime_ready_for_runtime(&runtime)?;
-    crate::docker_launch::ensure_docker_gwt_binary_setup_for_runtime(&launch, runtime.kind())?;
-    ensure_docker_launch_service_ready(&launch, config.docker_lifecycle_intent, on_stage)?;
+    ensure_docker_shell_service_ready(
+        &launch,
+        runtime.kind(),
+        config.docker_lifecycle_intent,
+        on_stage,
+    )?;
     let shell_command = resolve_docker_shell_command(&launch)?;
     env.insert("GWT_PROJECT_ROOT".to_string(), launch.container_cwd.clone());
     install_launch_gwt_bin_env(&mut env, gwt_agent::LaunchRuntimeTarget::Docker)?;
     config.docker_service = Some(launch.service.clone());
     config.env_vars = env.clone();
 
-    let mut args = vec![
-        "compose".to_string(),
-        "-f".to_string(),
-        launch.compose_file.display().to_string(),
+    let mut args = vec!["compose".to_string()];
+    for compose_file in launch.compose_files_for_runtime() {
+        args.push("-f".to_string());
+        args.push(compose_file.display().to_string());
+    }
+    args.extend([
         "exec".to_string(),
         "-w".to_string(),
         launch.container_cwd.clone(),
-    ];
+    ]);
     args.extend(docker_compose_exec_env_args(&env));
     args.push(launch.service);
     args.push(shell_command);
@@ -3167,29 +3173,37 @@ $path = $Prompt.Split('`')[1]
         );
     }
 
+    /// A Compose project behind a fake Docker CLI that logs its calls and
+    /// reports the service state a test sets.
     #[cfg(unix)]
-    #[test]
-    fn docker_shell_launch_pins_one_stateful_runtime_resolution() {
-        use std::os::unix::fs::PermissionsExt;
+    struct DockerShellFixture {
+        project: PathBuf,
+        wrapper: PathBuf,
+        _docker_bin: gwt_core::test_support::ScopedEnvOverride,
+        _home: gwt_core::test_support::ScopedGwtHome,
+        _temp: tempfile::TempDir,
+    }
 
-        let _env_lock = gwt_core::test_support::env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let temp = tempdir().expect("tempdir");
-        let project = temp.path().join("project");
-        let home = temp.path().join("home");
-        fs::create_dir_all(&project).expect("project dir");
-        fs::create_dir_all(&home).expect("home dir");
-        fs::write(
-            project.join("docker-compose.yml"),
-            "services:\n  app:\n    image: alpine:3.19\n    working_dir: /workspace/app\n",
-        )
-        .expect("write compose");
+    #[cfg(unix)]
+    impl DockerShellFixture {
+        fn new(state: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
 
-        let wrapper = temp.path().join("stateful-container-wrapper");
-        fs::write(
-            &wrapper,
-            r#"#!/bin/sh
+            let temp = tempdir().expect("tempdir");
+            let project = temp.path().join("project");
+            let home = temp.path().join("home");
+            fs::create_dir_all(&project).expect("project dir");
+            fs::create_dir_all(&home).expect("home dir");
+            fs::write(
+                project.join("docker-compose.yml"),
+                "services:\n  app:\n    image: alpine:3.19\n    working_dir: /workspace/app\n",
+            )
+            .expect("write compose");
+
+            let wrapper = temp.path().join("stateful-container-wrapper");
+            fs::write(
+                &wrapper,
+                r#"#!/bin/sh
 printf '%s\n' "$*" >> "${0}.calls"
 if [ "$1" = "--version" ]; then
   count=0
@@ -3207,50 +3221,88 @@ if [ "$1" = "--version" ]; then
 fi
 for arg in "$@"; do
   if [ "$arg" = "ps" ]; then
-    printf 'app\trunning\n'
+    read state < "${0}.state"
+    printf 'app\t%s\n' "$state"
     exit 0
   fi
 done
 exit 0
 "#,
-        )
-        .expect("write stateful wrapper");
-        let mut permissions = fs::metadata(&wrapper)
-            .expect("wrapper metadata")
-            .permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&wrapper, permissions).expect("chmod stateful wrapper");
+            )
+            .expect("write stateful wrapper");
+            let mut permissions = fs::metadata(&wrapper)
+                .expect("wrapper metadata")
+                .permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&wrapper, permissions).expect("chmod stateful wrapper");
+            fs::write(wrapper.with_extension("state"), format!("{state}\n"))
+                .expect("write service state");
 
-        let _docker_bin =
-            gwt_core::test_support::ScopedEnvOverride::set("GWT_DOCKER_BIN", wrapper.as_os_str());
-        let _home = gwt_core::test_support::ScopedGwtHome::set(&home);
-        // The launch downloads the Linux binaries only when they are missing.
-        let bundle_dir = crate::docker_launch::resolve_user_home_dir()
-            .unwrap()
-            .join(".gwt/bin");
-        fs::create_dir_all(&bundle_dir).unwrap();
-        for name in ["gwt-linux", "gwtd-linux"] {
-            fs::write(bundle_dir.join(name), "elf").unwrap();
+            let docker_bin = gwt_core::test_support::ScopedEnvOverride::set(
+                "GWT_DOCKER_BIN",
+                wrapper.as_os_str(),
+            );
+            let gwt_home = gwt_core::test_support::ScopedGwtHome::set(&home);
+            // The launch downloads the Linux binaries only when they are missing.
+            let bundle_dir = crate::docker_launch::resolve_user_home_dir()
+                .unwrap()
+                .join(".gwt/bin");
+            fs::create_dir_all(&bundle_dir).unwrap();
+            for name in ["gwt-linux", "gwtd-linux"] {
+                fs::write(bundle_dir.join(name), "elf").unwrap();
+            }
+            Self {
+                project,
+                wrapper,
+                _docker_bin: docker_bin,
+                _home: gwt_home,
+                _temp: temp,
+            }
         }
-        let mut config = ShellLaunchConfig {
-            working_dir: Some(project.clone()),
-            branch: None,
-            base_branch: None,
-            display_name: "Docker shell".to_string(),
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Docker,
-            docker_service: Some("app".to_string()),
-            docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
-            windows_shell: None,
-            env_vars: HashMap::new(),
-            remove_env: Vec::new(),
-            command_override: None,
-            command_args_override: None,
-        };
 
-        let launch =
-            build_shell_process_launch(&project, &mut config).expect("Docker shell launch");
+        fn open_shell(&self) -> ProcessLaunch {
+            let mut config = ShellLaunchConfig {
+                working_dir: Some(self.project.clone()),
+                branch: None,
+                base_branch: None,
+                display_name: "Docker shell".to_string(),
+                runtime_target: gwt_agent::LaunchRuntimeTarget::Docker,
+                docker_service: Some("app".to_string()),
+                docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
+                windows_shell: None,
+                env_vars: HashMap::new(),
+                remove_env: Vec::new(),
+                command_override: None,
+                command_args_override: None,
+            };
+            build_shell_process_launch(&self.project, &mut config).expect("Docker shell launch")
+        }
 
-        assert_eq!(launch.command, wrapper.display().to_string());
+        fn override_file(&self) -> PathBuf {
+            self.project.join("docker-compose.gwt.override.yml")
+        }
+
+        /// The logged calls that contain `needle`.
+        fn calls_with(&self, needle: &str) -> usize {
+            fs::read_to_string(self.wrapper.with_extension("calls"))
+                .expect("read runtime wrapper calls")
+                .lines()
+                .filter(|call| call.contains(needle))
+                .count()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_shell_launch_pins_one_stateful_runtime_resolution() {
+        let _env_lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fixture = DockerShellFixture::new("exited");
+
+        let launch = fixture.open_shell();
+
+        assert_eq!(launch.command, fixture.wrapper.display().to_string());
         assert!(
             launch
                 .args
@@ -3258,18 +3310,76 @@ exit 0
             "unexpected Docker shell argv: {:?}",
             launch.args
         );
-        let calls = fs::read_to_string(wrapper.with_extension("calls"))
-            .expect("read runtime wrapper calls");
         assert_eq!(
-            calls.lines().filter(|call| *call == "--version").count(),
+            fixture.calls_with("--version"),
             1,
             "the shell launch must resolve its stateful runtime exactly once"
         );
-        let managed_override = fs::read_to_string(project.join("docker-compose.gwt.override.yml"))
-            .expect("read managed override");
+        let managed_override =
+            fs::read_to_string(fixture.override_file()).expect("read managed override");
         assert!(
             managed_override.contains(gwt_docker::DOCKER_HOST_GATEWAY_EXTRA_HOST),
             "the first resolved Docker kind must stay pinned through setup"
+        );
+        assert_eq!(
+            fixture.calls_with(" up -d "),
+            1,
+            "the stopped service starts"
+        );
+        assert_eq!(
+            launch.args[..5],
+            [
+                "compose".to_string(),
+                "-f".to_string(),
+                fixture
+                    .project
+                    .join("docker-compose.yml")
+                    .display()
+                    .to_string(),
+                "-f".to_string(),
+                fixture.override_file().display().to_string(),
+            ],
+            "the shell must see the services of every Compose file"
+        );
+    }
+
+    /// Opening a shell first must neither stop the work in a running container
+    /// nor hide from the next agent launch that the container lacks gwtd.
+    #[cfg(unix)]
+    #[test]
+    fn docker_shell_leaves_the_override_of_a_running_container_to_the_agent_launch() {
+        let _env_lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fixture = DockerShellFixture::new("running");
+
+        fixture.open_shell();
+        assert!(!fixture.override_file().exists());
+        assert_eq!(fixture.calls_with(" up "), 0);
+
+        let mut agent = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+            .working_dir(&fixture.project)
+            .build();
+        agent.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+        agent.docker_service = Some("app".to_string());
+        agent.docker_lifecycle_intent = gwt_agent::DockerLifecycleIntent::Connect;
+        crate::docker_launch::prepare_docker_runtime_for_launch(
+            &fixture.project,
+            &mut agent,
+            &mut |_| {},
+        )
+        .expect("agent launch");
+        assert!(fixture.override_file().exists());
+        assert_eq!(fixture.calls_with("--force-recreate"), 1);
+
+        let launch = fixture.open_shell();
+        assert!(launch
+            .args
+            .contains(&fixture.override_file().display().to_string()));
+        assert_eq!(
+            fixture.calls_with(" up "),
+            1,
+            "a later shell connects to the recreated container"
         );
     }
 
