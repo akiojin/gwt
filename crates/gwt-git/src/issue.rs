@@ -165,12 +165,30 @@ fn fetch_issue_page_with_cache(
 }
 
 fn fetch_issue_page_uncached(path: &str) -> std::result::Result<String, String> {
+    // SPEC #4093 FR-003: a list page that did not change costs nothing.
+    let reply = gwt_core::github_conditional::read_if_changed(
+        &gwt_core::github_conditional::store_dir(),
+        "",
+        path,
+        |args| run_issue_page(path, args),
+    )?;
+    if reply.success {
+        Ok(reply.stdout)
+    } else {
+        Err(reply.stderr.trim().to_string())
+    }
+}
+
+fn run_issue_page(
+    path: &str,
+    args: &[&str],
+) -> std::result::Result<gwt_core::github_conditional::GhReply, String> {
     let hub = gwt_core::process_console::global();
     let output = gwt_core::process_console::spawn_logged_blocking(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
         "gh",
-        &["api", path, "--include"],
+        args,
         gwt_core::process_console::SpawnOptions::new("gh api issues").github_caller(
             if path.contains("labels=gwt-queued") {
                 "issue-monitor.queued-issues"
@@ -180,11 +198,11 @@ fn fetch_issue_page_uncached(path: &str) -> std::result::Result<String, String> 
         ),
     )
     .map_err(|e| e.to_string())?;
-    if output.success() {
-        Ok(output.stdout)
-    } else {
-        Err(output.stderr.trim().to_string())
-    }
+    Ok(gwt_core::github_conditional::GhReply {
+        success: output.success(),
+        stdout: output.stdout,
+        stderr: output.stderr,
+    })
 }
 
 /// Injectable core of [`fetch_issues`]: `fetch` runs one `gh api <path> --include`.

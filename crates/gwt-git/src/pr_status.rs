@@ -3541,7 +3541,7 @@ pub(crate) fn run_cached_list_command_with_observed_at(
         UtcTimestamp::now(),
         crate::gh_rest::monitor_list_cache_ttl_secs(),
         || {
-            let output = run_gh_command(repo_path, args).map_err(|error| error.to_string())?;
+            let output = run_list_command(repo_path, args).map_err(|error| error.to_string())?;
             if output.success {
                 Ok(output.stdout)
             } else {
@@ -3558,6 +3558,31 @@ pub(crate) fn run_cached_list_command_with_observed_at(
             stderr: String::new(),
         },
     ))
+}
+
+/// Read one list. A REST page that did not change since the last read is
+/// answered without a charge (SPEC #4093 FR-003).
+pub(crate) fn run_list_command(repo_path: &Path, args: &[&str]) -> Result<GhCliOutput> {
+    let ["api", path] = args else {
+        return run_gh_command(repo_path, args);
+    };
+    let reply = gwt_core::github_conditional::read_if_changed(
+        &gwt_core::github_conditional::store_dir(),
+        &repo_path.to_string_lossy(),
+        path,
+        |args| {
+            run_gh_command(repo_path, args).map(|output| gwt_core::github_conditional::GhReply {
+                success: output.success,
+                stdout: output.stdout,
+                stderr: output.stderr,
+            })
+        },
+    )?;
+    Ok(GhCliOutput {
+        success: reply.success,
+        stdout: gwt_core::github_conditional::response_body(&reply.stdout).to_string(),
+        stderr: reply.stderr,
+    })
 }
 
 fn run_gh_command_with<F>(repo_path: &Path, args: &[&str], mut spawn_gh: F) -> Result<GhCliOutput>

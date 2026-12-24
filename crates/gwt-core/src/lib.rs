@@ -21,6 +21,7 @@ pub mod error_ledger;
 pub mod fd_limit;
 pub mod feedback;
 pub mod github_budget;
+pub mod github_conditional;
 pub mod github_quota;
 pub mod index;
 pub mod index_coordinator;
