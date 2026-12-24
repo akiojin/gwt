@@ -46,6 +46,7 @@ import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfac
 import { HomePlaces } from "../surfaces/HomePlaces.jsx";
 import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
+import { RepositoryScreen } from "../surfaces/RepositoryScreen.jsx";
 import { MemberRemoval } from "../surfaces/MemberRemoval.jsx";
 import { AgentHistoryPlans } from "../surfaces/AgentHistoryPlans.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
@@ -97,6 +98,7 @@ const islands = Object.freeze({
   "home-conversation": HomePlaces,
   "project-specs": ProjectSpecs,
   "project-themes": ProjectThemes,
+  "repository-screen": RepositoryScreen,
   "member-removal": MemberRemoval,
   "agent-history-plans": AgentHistoryPlans,
   "first-run-setup": FirstRunSetup,

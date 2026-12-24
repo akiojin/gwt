@@ -2,8 +2,8 @@
 id: file-tree-browser
 title: ファイルツリーブラウザ — リポジトリファイルツリードメイン
 area: workspace
-version: 1
-revision: 2
+version: 2
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -131,6 +131,13 @@ supersedes_issues:
 - **FR-021**: 書込み API は read-only file を検出して `ReadOnly` error を返さなければならない (chmod は触らない)。
 - **FR-022**: error variant は少なくとも `Denied`, `Conflict`, `ReadOnly`, `IoError`, `OutOfRange`, `TooLarge`, `EncodingFallback` を区別できなければならない。
 
+### ブランチの画面が使う範囲（2026-12-25）
+
+- **FR-023**: 現行の製品での利用者は、ブランチの画面の「Files」（specs/gui/repository-browser-window.md FR-085・FR-086）だけであり、読み取りの FR-001〜FR-010・FR-013・FR-014・FR-016 を使う。根になるのは、そのプロジェクトの Git に登録されたワークツリーだけとし、頼まれるたびに登録を確かめる。書き込み（FR-017〜FR-022）と 16 進の読み取り（FR-012）は、使う画面が無いので作らない。
+- **FR-024**: 秘密を置く慣習のあるファイル（`.env` と `.env.*`。ひな形の `.env.example`・`.env.sample`・`.env.template` を除く）は、Git が追跡していても tree deny rule に含める。
+- **FR-025**: 文字として出すのは、UTF-8 と、BOM のある UTF-16 とする。ほかの文字コード（FR-011 の Shift-JIS・EUC-JP）は、判定に使う部品を加えるまで、文字ではないファイルとして理由を出す。誤った文字に化けさせない。
+- **FR-026**: 1 階層の一覧は 2,000 件までとし、超えた分があることを示す。
+
 ## 受け入れ基準
 
 - **AC-001**: File Tree GUI が本 domain のみで root load / expand / error 表示を実装できる（原典 SC-001）。
@@ -164,3 +171,4 @@ supersedes_issues:
 
 - v1（2026-12-04、#8148）：Issue #2006 から転記。原典はコメント格納型で、本体＋2026-05-16／2026-05-18 の両 Amendment を含む。
 - v1 r2（2026-12-08、#8149）：原典（Issue #2006 のコメント 4475891612）と箇条単位で照合した。機能要件・受け入れ基準・非機能要件の差し替え 0 件、追加 0 件。対象外に、2026-05-16 Amendment の Phase 2 backlog のうち落ちていた 2 項目（syntax highlighting、in-file 検索）を追記した。
+- v2 r1（2026-12-25、#7007）：意味変更。ブランチの画面で使う範囲を FR-023〜FR-026 として加えた。`.env` を隠す規則は起草時に加えた。AC-005（Shift-JIS・EUC-JP の表示）は、文字コードの部品を加えていないので未達のまま残る。

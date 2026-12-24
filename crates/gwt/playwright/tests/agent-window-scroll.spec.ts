@@ -299,7 +299,7 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
       const actions = await items.evaluateAll(nodes => nodes.map(node =>
         node.getAttribute("data-surface") ?? node.getAttribute("data-cmd")));
       expect(actions.sort()).toEqual([
-        "agents", "board", "issues", "open-index", "open-logs", "open-profile", "settings", "themes", "works",
+        "agents", "board", "branches", "issues", "open-index", "open-logs", "open-profile", "settings", "themes", "works",
       ]);
       expect(await sheet.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
       for (const item of await items.all()) {

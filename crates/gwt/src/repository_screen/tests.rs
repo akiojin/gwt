@@ -1,0 +1,423 @@
+use super::*;
+
+struct Fixture {
+    tmp: tempfile::TempDir,
+    _home: gwt_core::test_support::ScopedGwtHome,
+    repo: PathBuf,
+}
+
+fn git(cwd: &Path, args: &[&str]) {
+    let output = gwt_core::process::hidden_command("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn write(path: PathBuf, content: impl AsRef<[u8]>) {
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+    std::fs::write(path, content).expect("write");
+}
+
+impl Fixture {
+    /// A checkout on `develop` whose commit is also `origin/develop`.
+    fn new() -> Self {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let home = gwt_core::test_support::ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo");
+        git(&repo, &["init", "-q", "-b", "develop"]);
+        for (key, value) in [
+            ("maintenance.auto", "false"),
+            ("gc.auto", "0"),
+            ("user.email", "t@example.com"),
+            ("user.name", "t"),
+            ("remote.origin.url", "https://github.com/owner/project.git"),
+            ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
+        ] {
+            git(&repo, &["config", key, value]);
+        }
+        write(
+            repo.join(".gitignore"),
+            "*.log\n/local/\n.env.example.bak\n",
+        );
+        write(repo.join("README.md"), "# Project\nSecond line\n");
+        write(repo.join("src/main.rs"), "fn main() {}\n");
+        write(repo.join("src/Lib/mod.rs"), "");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+        git(
+            &repo,
+            &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+        );
+        Self {
+            tmp,
+            _home: home,
+            repo,
+        }
+    }
+
+    fn worktree(&self, branch: &str) -> PathBuf {
+        let path = self.tmp.path().join("work").join(branch.replace('/', "-"));
+        let shown = path.to_str().expect("utf8");
+        git(
+            &self.repo,
+            &["worktree", "add", "-q", "--no-track", "-b", branch, shown],
+        );
+        path
+    }
+
+    fn view(&self, running: &[RunningAgent]) -> RepositoryView {
+        load(&self.repo, running).expect("view")
+    }
+
+    fn listed(&self, path: &Path) -> String {
+        let path = canonical(path);
+        self.view(&[])
+            .worktrees
+            .into_iter()
+            .find(|worktree| canonical(Path::new(&worktree.path)) == path)
+            .expect("listed worktree")
+            .path
+    }
+}
+
+fn kept<'a>(view: &'a RepositoryView, branch: &str) -> Option<&'a str> {
+    view.worktrees
+        .iter()
+        .find(|worktree| worktree.branch.as_deref() == Some(branch))
+        .unwrap_or_else(|| panic!("no worktree of {branch}"))
+        .kept
+        .as_deref()
+}
+
+/// AC-038: what one listing tells about branches and worktrees.
+#[test]
+fn a_view_names_the_branches_and_why_a_worktree_stays() {
+    let fixture = Fixture::new();
+    fixture.worktree("work/issue-12-export");
+    let ahead = fixture.worktree("work/issue-13");
+    write(ahead.join("new.txt"), "work\n");
+    git(&ahead, &["add", "."]);
+    git(&ahead, &["commit", "-q", "-m", "not merged"]);
+    fixture.worktree("topic/other");
+    let busy = fixture.worktree("work/issue-14");
+    git(
+        &fixture.repo,
+        &["branch", "-q", "--track", "work/issue-15", "origin/develop"],
+    );
+    let running = RunningAgent {
+        branch: "work/issue-14".to_string(),
+        worktree: busy,
+        agent: BranchAgent {
+            window_id: "tab-1::agent-1".to_string(),
+            name: "Hana".to_string(),
+        },
+    };
+
+    let view = fixture.view(std::slice::from_ref(&running));
+
+    assert_eq!(view.base.as_deref(), Some("develop"));
+    assert_eq!(view.branches[0].name, "develop");
+    assert!(view.branches[0].shared);
+    let branch = |name: &str| {
+        view.branches
+            .iter()
+            .find(|branch| branch.name == name)
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+    assert_eq!(branch("work/issue-12-export").issue, Some(12));
+    assert_eq!(branch("topic/other").issue, None);
+    assert!(branch("work/issue-12-export").worktree.is_some());
+    assert_eq!(
+        branch("work/issue-15").upstream.as_deref(),
+        Some("origin/develop")
+    );
+    assert!(branch("work/issue-15").worktree.is_none());
+    // A merged branch nobody holds can be cleaned up by itself.
+    assert_eq!(branch("work/issue-15").kept, None);
+    assert!(branch("work/issue-12-export").kept.is_some());
+    assert!(branch("work/issue-15").updated.is_some());
+    assert_eq!(branch("work/issue-14").agents, vec![running.agent.clone()]);
+
+    assert_eq!(kept(&view, "develop"), Some("The repository's main folder"));
+    // Merged, but nobody looked inside: no reason, and no promise either.
+    assert_eq!(kept(&view, "work/issue-12-export"), None);
+    assert_eq!(
+        kept(&view, "work/issue-13"),
+        Some("Not merged into origin/develop")
+    );
+    assert_eq!(kept(&view, "topic/other"), Some("Not a gwt work/ branch"));
+    assert_eq!(kept(&view, "work/issue-14"), Some("In use by Hana"));
+}
+
+#[test]
+fn a_view_shows_a_missing_folder_and_a_gone_upstream() {
+    let fixture = Fixture::new();
+    let gone = fixture.worktree("work/issue-1");
+    std::fs::remove_dir_all(&gone).expect("folder disappears");
+    git(
+        &fixture.repo,
+        &["update-ref", "refs/remotes/origin/topic", "HEAD"],
+    );
+    git(
+        &fixture.repo,
+        &["branch", "-q", "--track", "topic", "origin/topic"],
+    );
+    git(
+        &fixture.repo,
+        &["update-ref", "-d", "refs/remotes/origin/topic"],
+    );
+
+    let view = fixture.view(&[]);
+
+    assert_eq!(kept(&view, "work/issue-1"), Some("Its folder is missing"));
+    let topic = view.branches.iter().find(|branch| branch.name == "topic");
+    assert!(topic.expect("topic").upstream_gone);
+    let missing = view.branches.iter().find(|b| b.name == "work/issue-1");
+    assert!(missing.expect("branch").worktree.is_none(), "not readable");
+}
+
+/// The bare repository in the middle of a gwt project folder is no worktree,
+/// and the folders beside it are named by their place in it.
+#[test]
+fn a_bare_project_lists_its_worktrees_by_their_place() {
+    let fixture = Fixture::new();
+    let folder = fixture.tmp.path().join("project");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let bare = folder.join("project.git");
+    let bare_shown = bare.to_str().expect("utf8");
+    git(
+        &folder,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            fixture.repo.to_str().unwrap(),
+            bare_shown,
+        ],
+    );
+    git(
+        &bare,
+        &["update-ref", "refs/remotes/origin/develop", "develop"],
+    );
+    let develop = folder.join("develop");
+    git(
+        &bare,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            develop.to_str().unwrap(),
+            "develop",
+        ],
+    );
+    let work = folder.join("work/issue-3");
+    git(
+        &bare,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "work/issue-3",
+            work.to_str().unwrap(),
+        ],
+    );
+
+    let view = load(&develop, &[]).expect("view");
+
+    let places: Vec<&str> = view
+        .worktrees
+        .iter()
+        .map(|row| row.place.as_str())
+        .collect();
+    assert_eq!(places, ["develop", "work/issue-3"]);
+    assert_eq!(kept(&view, "develop"), Some("gwt works from this folder"));
+    assert_eq!(kept(&view, "work/issue-3"), None);
+}
+
+/// AC-043: one level at a time, folders first, without what is hidden.
+#[test]
+fn files_are_listed_one_level_at_a_time_without_hidden_ones() {
+    let fixture = Fixture::new();
+    for (path, content) in [
+        (".env", "KEY=value"),
+        (".env.local", "KEY=value"),
+        (".env.example", "KEY="),
+        ("debug.log", "noise"),
+        ("local/notes.txt", "noise"),
+        ("tasks/todo.md", "record"),
+        ("src/node_modules/x/index.js", "noise"),
+        ("new file.txt", "not committed yet"),
+        ("--odd.txt", "odd"),
+        (":(glob)*.txt", "odd"),
+    ] {
+        write(fixture.repo.join(path), content);
+    }
+    let root = fixture.listed(&fixture.repo);
+    let names = |directory: &str| {
+        let (entries, truncated) = list_files(&fixture.repo, &root, directory).expect("list");
+        assert!(!truncated);
+        entries
+            .into_iter()
+            .map(|entry| (entry.path, entry.directory))
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        names(""),
+        [
+            ("src", true),
+            ("--odd.txt", false),
+            (".env.example", false),
+            (".gitignore", false),
+            (":(glob)*.txt", false),
+            ("new file.txt", false),
+            ("README.md", false),
+        ]
+        .map(|(path, directory)| (path.to_string(), directory))
+    );
+    assert_eq!(
+        names("src"),
+        [
+            ("src/Lib".to_string(), true),
+            ("src/main.rs".to_string(), false)
+        ]
+    );
+    for hidden in [
+        ".git",
+        "local",
+        "tasks",
+        "src/node_modules",
+        "..",
+        "/",
+        "src/../..",
+    ] {
+        assert!(
+            list_files(&fixture.repo, &root, hidden).is_err(),
+            "{hidden} is listed"
+        );
+    }
+}
+
+/// AC-043: a file that is not listed is not read either.
+#[test]
+fn a_hidden_file_or_a_foreign_folder_is_refused() {
+    let fixture = Fixture::new();
+    let outside = fixture.tmp.path().join("outside");
+    write(outside.join("secret.txt"), "secret");
+    write(fixture.repo.join(".env"), "KEY=value");
+    write(fixture.repo.join("debug.log"), "noise");
+    git(&fixture.repo, &["add", "-f", ".env"]);
+    let root = fixture.listed(&fixture.repo);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, fixture.repo.join("way-out")).expect("link");
+        std::os::unix::fs::symlink(".env", fixture.repo.join("alias.txt")).expect("link");
+        std::os::unix::fs::symlink("debug.log", fixture.repo.join("noise.txt")).expect("link");
+        let (entries, _) = list_files(&fixture.repo, &root, "").expect("list");
+        assert!(!entries
+            .iter()
+            .any(|entry| entry.name == "way-out" || entry.name == "alias.txt"));
+        for link in ["way-out/secret.txt", "alias.txt", "noise.txt"] {
+            assert_eq!(
+                read_file(&fixture.repo, &root, link).expect("answer"),
+                FileContent::Denied,
+                "{link}"
+            );
+        }
+    }
+    for path in [
+        ".env",
+        ".ENV",
+        ".git/config",
+        ".GIT/config",
+        "debug.log",
+        "../outside/secret.txt",
+        "",
+    ] {
+        assert_eq!(
+            read_file(&fixture.repo, &root, path).expect("answer"),
+            FileContent::Denied,
+            "{path}"
+        );
+    }
+    let foreign = outside.to_str().expect("utf8");
+    assert!(read_file(&fixture.repo, foreign, "secret.txt").is_err());
+    assert!(list_files(&fixture.repo, foreign, "").is_err());
+}
+
+#[test]
+fn a_file_is_read_as_text_or_says_why_not() {
+    let fixture = Fixture::new();
+    let repo = &fixture.repo;
+    write(repo.join("bom.txt"), b"\xEF\xBB\xBFwith a mark");
+    write(repo.join("wide.txt"), b"\xFF\xFEH\0i\0");
+    write(repo.join("image.bin"), b"\x89PNG\0\0");
+    // "日本" in Shift-JIS: not shown as wrong characters.
+    write(repo.join("sjis.txt"), b"\x93\xFA\x96\x7B");
+    let large = std::fs::File::create(repo.join("large.txt")).expect("large");
+    large.set_len(TEXT_MAX_BYTES + 1).expect("size");
+    let root = fixture.listed(repo);
+    let read = |path: &str| read_file(repo, &root, path).expect("answer");
+    let text = |text: &str| FileContent::Text {
+        text: text.to_string(),
+    };
+
+    assert_eq!(read("README.md"), text("# Project\nSecond line\n"));
+    assert_eq!(read("src/Lib/mod.rs"), text(""));
+    assert_eq!(read("bom.txt"), text("with a mark"));
+    assert_eq!(read("wide.txt"), text("Hi"));
+    assert_eq!(read("image.bin"), FileContent::Binary);
+    assert_eq!(read("sjis.txt"), FileContent::Binary);
+    assert_eq!(
+        read("large.txt"),
+        FileContent::TooLarge {
+            bytes: TEXT_MAX_BYTES + 1
+        }
+    );
+    assert_eq!(read("src"), FileContent::NotAFile);
+    assert_eq!(read("absent.txt"), FileContent::Missing);
+}
+
+/// The automatic cleanup stays off until somebody chooses, and a choice for
+/// one project leaves the computer's setting and the other projects alone.
+#[test]
+fn the_automatic_cleanup_is_chosen_per_project() {
+    use gwt_config::WorktreeCleanupMode as Mode;
+
+    let fixture = Fixture::new();
+    let config = gwt_core::paths::gwt_config_path();
+    write(
+        config.clone(),
+        "debug = true\n[worktree_cleanup]\nmode = \"off\"\n[worktree_cleanup.projects]\n\"Owner/Project\" = \"off\"\n\"other/one\" = \"propose\"\n",
+    );
+    let shown = fixture.view(&[]).auto_cleanup;
+    assert_eq!((shown.device, shown.project), (Mode::Off, Some(Mode::Off)));
+    assert!(shown.repository_known && shown.recent.is_empty());
+
+    let chosen = set_auto_cleanup(&fixture.repo, Some(Mode::Auto)).expect("saved");
+    assert_eq!(
+        (chosen.device, chosen.project),
+        (Mode::Off, Some(Mode::Auto))
+    );
+    let saved = gwt_config::Settings::load_from_path(&config).expect("settings");
+    assert!(saved.debug);
+    assert_eq!(saved.worktree_cleanup.projects.len(), 2);
+    assert_eq!(
+        saved.worktree_cleanup.mode_for(Some("other/one")),
+        Mode::Propose
+    );
+
+    let follows = set_auto_cleanup(&fixture.repo, None).expect("saved");
+    assert_eq!((follows.device, follows.project), (Mode::Off, None));
+
+    git(&fixture.repo, &["config", "--unset", "remote.origin.url"]);
+    assert!(set_auto_cleanup(&fixture.repo, Some(Mode::Auto)).is_err());
+}

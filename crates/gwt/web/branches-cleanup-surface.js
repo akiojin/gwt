@@ -83,11 +83,13 @@ export function createBranchesCleanupSurface({
           name: candidate.branch,
           cleanup_ready: true,
           cleanup: {
-            availability: "safe",
+            // Not "safe": the row comes from a background scan. The backend
+            // judges the worktree itself once the cleanup runs.
+            availability: "ready",
             upstream: candidate.remote_delete_available
               ? `origin/${candidate.branch}`
               : null,
-            merge_target: { kind: "workspace", reference: "Work complete" },
+            merge_target: { kind: "judged_on_run" },
             execution_branch: candidate.branch,
             risks: [],
           },
@@ -115,9 +117,33 @@ export function createBranchesCleanupSurface({
         state.entries = candidates.map((candidate) => workspaceCleanupEntry(candidate));
         state.cleanupSelected = new Set(candidates.map((candidate) => candidate.branch));
         state.notice = "";
+        state.cleanupKept = [];
         // Workspace cleanup is local-only even when the wire has default_delete_remote.
         state.cleanupOptions = { deleteRemote: false, forceFilesystemDelete: false };
         updateCleanupState(cleanupWindowId, { ...idleBranchCleanupModalState(), open: true });
+      }
+
+      // The Branches screen checks what a person picked before it asks: `ready`
+      // passed every check a moment ago, `kept` would stay and says why. Only
+      // `ready` is sent, and the backend judges each one again.
+      function openCheckedCleanup(ownerId, { base, ready, kept }) {
+        const state = ensureBranchListState(ownerId);
+        state.entries = ready.map(({ branch, pushed }) => ({
+          name: branch,
+          cleanup_ready: true,
+          cleanup: {
+            availability: "ready",
+            upstream: pushed ? `origin/${branch}` : null,
+            merge_target: { kind: "checked", reference: `origin/${base}` },
+            execution_branch: branch,
+            risks: [],
+          },
+        }));
+        state.cleanupSelected = new Set(ready.map(({ branch }) => branch));
+        state.cleanupKept = kept;
+        state.notice = "";
+        state.cleanupOptions = { deleteRemote: false, forceFilesystemDelete: false };
+        updateCleanupState(ownerId, { ...idleBranchCleanupModalState(), open: true });
       }
 
       function ensureBranchListState(windowId) {
@@ -138,6 +164,7 @@ export function createBranchesCleanupSurface({
             detailCheckStale: false,
             needsResync: false,
             cleanupOptions: { deleteRemote: false, forceFilesystemDelete: false },
+            cleanupKept: [],
           });
         }
         return branchListStateMap.get(windowId);
@@ -736,6 +763,12 @@ export function createBranchesCleanupSurface({
         if (target.kind === "gone") {
             return "upstream is gone";
         }
+        if (target.kind === "checked") {
+          return `Its work is in ${target.reference}, and nothing in it would be lost.`;
+        }
+        if (target.kind === "judged_on_run") {
+          return "Checked again before anything is deleted. It stays if its work is not in the base branch or if anything would be lost.";
+        }
         return target.reference ? `merged to ${target.reference}` : "";
       }
 
@@ -912,6 +945,7 @@ export function createBranchesCleanupSurface({
           ...local,
           cleanupModal: {
             ...readBranchCleanupState(windowId),
+            kept: local.cleanupKept,
             // These controls remain local and do not trigger lifecycle renders.
             get deleteRemote() { return local.cleanupOptions.deleteRemote; },
             set deleteRemote(value) { local.cleanupOptions.deleteRemote = value; },
@@ -1122,6 +1156,7 @@ export function createBranchesCleanupSurface({
         syncRunningBranchCleanups,
         failLoadingBranchesOnConnectionLoss,
         openWorkspaceCleanup,
+        openCheckedCleanup,
         mountBranchesWindow,
         clearBranchCleanupForWindow,
         applyBranchCleanupReceiveEvent,
