@@ -665,6 +665,50 @@ fn public_snapshot_masks_private_content_without_changing_the_local_report() {
 }
 
 #[test]
+fn public_snapshot_masks_bare_provider_keys_mail_addresses_and_named_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FeedbackStore::new(dir.path().join("feedback"));
+    // Assembled at runtime so no credential-shaped literal is committed.
+    let body = "0aB1".repeat(10);
+    let anthropic = format!("sk-ant-api03-{body}");
+    let google = format!("AIza{body}");
+    let mut report = input();
+    report.title = format!("login failed for someone.private@mail.example.com with {anthropic}");
+    report.operation = format!("workspace.update {google}");
+    report.refusal = format!(
+        "HTTP 401: invalid key {anthropic}\r\npassword: named-secret-1\r\n{{\"api_key\": \"named-secret-2\"}}\r\n-----BEGIN {0}-----\r\npem-body-line\r\n-----END {0}-----\r\nafter",
+        "PRIVATE KEY"
+    );
+    report.reproduction = "react@18.2.0 as first+tag@sub.example.co.jp".into();
+    let (record, _) = store
+        .submit(report.clone(), context(dir.path()), UtcTimestamp::now())
+        .unwrap();
+    let public = record.public_snapshot();
+    let rendered = format!("{}\n{}", public.input.title, public.render_issue());
+    for hidden in [
+        body.as_str(),
+        "someone.private",
+        "mail.example.com",
+        "first+tag",
+        "example.co.jp",
+        "named-secret-1",
+        "named-secret-2",
+        "pem-body-line",
+    ] {
+        assert!(!rendered.contains(hidden), "public report kept {hidden}");
+    }
+    assert!(public.input.refusal.starts_with("HTTP 401: invalid key "));
+    assert!(public.input.refusal.ends_with("\r\nafter"));
+    assert_eq!(
+        public.input.refusal.matches("\r\n").count(),
+        report.refusal.matches("\r\n").count()
+    );
+    assert!(rendered.contains("react@18.2.0"));
+    assert!(public.removed.contains(&"mail addresses"));
+    assert!(public.removed.contains(&"credentials"));
+}
+
+#[test]
 fn public_snapshot_keeps_safe_refusal_bytes_without_truncation() {
     let dir = tempfile::tempdir().unwrap();
     let store = FeedbackStore::new(dir.path().join("feedback"));

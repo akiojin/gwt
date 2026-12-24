@@ -45,7 +45,6 @@ require_code_not_contains() {
 }
 
 require_file "$PRE_PUSH"
-require_contains "$PRE_PUSH" "cargo fmt --all -- --check"
 require_contains "$PRE_PUSH" "bash scripts/validate-skill-frontmatter.sh"
 
 # SPEC #3576: `git push` must never start a heavy Cargo job. Those jobs compile
@@ -65,49 +64,11 @@ require_code_not_contains "$PRE_PUSH" "check-coverage-threshold.mjs"
 require_code_not_contains "$PRE_PUSH" "cargo test"
 require_code_not_contains "$PRE_PUSH" "cargo build"
 
-# Issue #8687: the pre-push hook must not scan untracked directories.
-# markdownlint-cli walks a directory argument before applying --ignore, so a
-# test HOME left in target/ whose .gwt/runtime links to the shared runtime
-# stalled `git push` for 45 minutes. Run the real hook against a throwaway
-# repository and compare the files it hands to the linter.
-verify_pre_push_lints_tracked_markdown_only() (
-  unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX \
-    GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
-    GIT_NAMESPACE GIT_COMMON_DIR
-  fixture="$(mktemp -d)"
-  trap 'rm -rf "$fixture"' EXIT
-  repo="$fixture/repo"
-  mkdir -p "$fixture/bin" "$fixture/shared-runtime" "$repo/docs" \
-    "$repo/scripts" "$repo/target/fresh-home/.gwt" "$repo/node_modules" "$repo/tasks"
-  printf '#!/bin/sh\n' > "$fixture/bin/cargo"
-  # shellcheck disable=SC2016 # expanded by the stub, not here
-  printf '#!/bin/sh\nprintf "%%s\\n" "$@" >> "$LINT_ARGS"\n' > "$fixture/bin/bunx"
-  chmod +x "$fixture/bin/cargo" "$fixture/bin/bunx"
-  printf '#!/bin/sh\n' > "$repo/scripts/validate-skill-frontmatter.sh"
-  for path in README.md "docs/with space.md" CHANGELOG.md \
-    target/scratch.md node_modules/package.md tasks/todo.md; do
-    printf '# Fixture\n' > "$repo/$path"
-  done
-  printf '# Fixture\n' > "$fixture/shared-runtime/package.md"
-  ln -s "$fixture/shared-runtime" "$repo/target/fresh-home/.gwt/runtime"
-  git -C "$repo" init -q
-  git -C "$repo" add README.md docs CHANGELOG.md
-
-  export LINT_ARGS="$fixture/lint-args"
-  : > "$LINT_ARGS"
-  (cd "$repo" && PATH="$fixture/bin:$PATH" sh "$PRE_PUSH" >/dev/null) \
-    || fail "$PRE_PUSH failed in the tracked-Markdown fixture"
-  expected="--bun
-markdownlint-cli
---config
-.markdownlint.json
-README.md
-docs/with space.md"
-  if [ "$(cat "$LINT_ARGS")" != "$expected" ]; then
-    fail "$PRE_PUSH must pass only tracked Markdown files to markdownlint, but passed: $(tr '\n' ' ' < "$LINT_ARGS")"
-  fi
-)
-verify_pre_push_lints_tracked_markdown_only
+# pr-ci-throughput FR-027: formatting and Markdown style stop nothing. A push
+# that checked them would fail on files other changes left unformatted. This
+# also keeps the hook from walking untracked directories (Issue #8687).
+require_code_not_contains "$PRE_PUSH" "cargo fmt"
+require_code_not_contains "$PRE_PUSH" "markdownlint"
 
 require_file "$COMMIT_MSG"
 require_contains "$COMMIT_MSG" 'bunx --package @commitlint/cli commitlint --edit "$1"'
