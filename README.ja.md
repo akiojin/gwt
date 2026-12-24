@@ -46,7 +46,8 @@ Agent workspace を materialize するために worktree を使いますが、�
   Launch Agent で Issue に担当を割り当てる起動だけで、実行中のセッションには影響しません。
   実行先（ホストまたは Docker）と Windows shell も実行環境で設定できます。この 2 つが効くのは、Issues が始める
   起動だけで、Launch Agent の選択は変わりません。担当の Runtime は実行環境の実行先より優先します。Docker の設定が
-  無いプロジェクトでは、ホストで動きます。
+  無いプロジェクトでは、ホストで動きます。Docker の設定があるプロジェクトでは、Available execution environments の
+  行ごとに Docker の service と lifecycle を選べます。効くのは、Issues がそのプロジェクトで始める Docker の起動だけです。
   Fast mode は、Agents 画面で各エージェントの Speed で設定します。未配送の Issue の作業を新しいセッションで
   始めるときは、権限確認なしで動きます。権限確認の省略に対応しない
   ツール（OpenClaw や、省略用の引数を設定していないカスタムエージェント）では、この起動を拒否します。

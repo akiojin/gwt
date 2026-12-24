@@ -586,6 +586,10 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             "set_project_execution_environments",
             "execution_environments",
         ),
+        FrontendEvent::SetProjectEnvironmentDocker { environment_id, .. } => {
+            FrontendUserActionLog::new("set_project_environment_docker", "execution_environments")
+                .target(environment_id.clone())
+        }
         FrontendEvent::SetPmExecutionEnvironments { .. } => {
             FrontendUserActionLog::new("set_pm_execution_environments", "execution_environments")
         }

@@ -101,7 +101,7 @@ function poolLabel(environment) {
   return `Using ${environment.accountName || "unknown"} · ${count} account${count === 1 ? "" : "s"} in pool`;
 }
 
-function Environments({ model, headingRef, onNavigate, onOpenToolManagement, onSetProjectEnvironments }) {
+function Environments({ model, headingRef, onNavigate, onOpenToolManagement, onSetProjectEnvironments, onSetProjectDocker }) {
   const environments = model.environments || [];
   return (
     <>
@@ -180,7 +180,7 @@ function Environments({ model, headingRef, onNavigate, onOpenToolManagement, onS
       {/* Issue #7648 AC-6: the open project's priority list. A page without a project (the Hub) has none. */}
       {model.definitions?.project ? (
         <section className="exec-env__priority" aria-label="This project's priority">
-          <ProjectPriorityList view={model.definitions} onSave={onSetProjectEnvironments} />
+          <ProjectPriorityList view={model.definitions} onSave={onSetProjectEnvironments} onSaveDocker={onSetProjectDocker} />
         </section>
       ) : null}
       <section className="exec-env__manage" aria-label="Manage">
@@ -375,6 +375,7 @@ export function ExecutionEnvironments({
   onUpdate = () => {},
   onDelete = () => {},
   onSetProjectEnvironments = () => {},
+  onSetProjectDocker = () => {},
   onAddPoolAccount = () => {},
   onSignInPoolAccount = () => {},
   onSaveCopilotAccount = () => {},
@@ -430,7 +431,7 @@ export function ExecutionEnvironments({
       ) : (
         <Environments
           model={model} headingRef={headingRef} onNavigate={onNavigate} onOpenToolManagement={onOpenToolManagement}
-          onSetProjectEnvironments={onSetProjectEnvironments}
+          onSetProjectEnvironments={onSetProjectEnvironments} onSetProjectDocker={onSetProjectDocker}
         />
       )}
     </section>

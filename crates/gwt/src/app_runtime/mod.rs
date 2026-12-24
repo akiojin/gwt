@@ -12527,6 +12527,7 @@ impl AppRuntime {
             | FrontendEvent::UpdateExecutionEnvironment { .. }
             | FrontendEvent::DeleteExecutionEnvironment { .. }
             | FrontendEvent::SetProjectExecutionEnvironments { .. }
+            | FrontendEvent::SetProjectEnvironmentDocker { .. }
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
                 self.execution_environment_events(&client_id, None, event)
@@ -13948,6 +13949,7 @@ impl AppRuntime {
             | FrontendEvent::UpdateExecutionEnvironment { .. }
             | FrontendEvent::DeleteExecutionEnvironment { .. }
             | FrontendEvent::SetProjectExecutionEnvironments { .. }
+            | FrontendEvent::SetProjectEnvironmentDocker { .. }
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
                 self.execution_environment_events(&client_id, Some(context), event)

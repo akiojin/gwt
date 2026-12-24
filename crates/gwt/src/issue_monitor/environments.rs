@@ -6,11 +6,18 @@ use crate::execution_environments::{self, Store};
 ///
 /// The tool is saved with the id because it never changes for an environment,
 /// so choosing a launch candidate needs no other file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectExecutionEnvironment {
     pub environment_id: String,
     /// Command id of the tool this environment starts sessions with.
     pub tool: String,
+    /// Issue #4777: the Docker service of this project its agents run in.
+    /// Unset keeps the launch candidate's own service and lifecycle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker_service: Option<String>,
+    /// How that service is made ready. It has no meaning without a service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker_lifecycle_intent: Option<gwt_agent::DockerLifecycleIntent>,
 }
 
 /// Keep the first entry per tool: a project's launch candidates are unique
@@ -24,10 +31,18 @@ pub fn normalize_project_execution_environments(
         .filter_map(|entry| {
             let tool = normalize_issue_monitor_provider(&entry.tool)?;
             let environment_id = entry.environment_id.trim().to_string();
+            let docker_service = entry
+                .docker_service
+                .map(|service| service.trim().to_string())
+                .filter(|service| !service.is_empty());
             (!environment_id.is_empty() && seen.insert(tool.clone())).then_some(
                 ProjectExecutionEnvironment {
                     environment_id,
                     tool,
+                    docker_lifecycle_intent: entry
+                        .docker_lifecycle_intent
+                        .filter(|_| docker_service.is_some()),
+                    docker_service,
                 },
             )
         })
@@ -453,6 +468,7 @@ mod tests {
             .map(|(environment_id, tool)| ProjectExecutionEnvironment {
                 environment_id: environment_id.to_string(),
                 tool: tool.to_string(),
+                ..Default::default()
             })
             .collect()
     }

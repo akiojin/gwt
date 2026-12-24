@@ -464,6 +464,44 @@ test.describe("Execution environment definitions", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
+  // Issue #4777 AC-DK1: the same Docker fields on both screens.
+  test("a project sets the Docker service and lifecycle of an environment (Issue #4777)", async ({ page }, info) => {
+    test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
+    const errors = captureUsageErrors(page);
+    await open(page, true);
+    await page.locator('[data-settings-tab="issues"]').click();
+    const settings = page.locator("[data-settings-environments]");
+    const service = settings.getByLabel("Docker service for Codex 1");
+    const lifecycle = settings.getByLabel("Docker lifecycle for Codex 1");
+    await expect(lifecycle).toBeDisabled();
+    await service.selectOption("db");
+    await expect(lifecycle).toBeEnabled();
+    await lifecycle.selectOption("Recreate");
+    await expect(lifecycle).toHaveValue("Recreate");
+    await settings.getByRole("button", { name: "Move down Codex 1" }).click();
+    await expect(settings.locator(".project-environments__name")).toHaveText(["1. Claude Code 1", "2. Codex 1"]);
+    await expect(service).toHaveValue("db");
+    await service.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("project-docker-settings.png"), fullPage: true });
+
+    await settings.getByRole("button", { name: "Manage execution environments" }).click();
+    const list = surface(page).locator('[data-environment-list="project"]');
+    await expect(list.getByLabel("Docker service for Codex 1")).toHaveValue("db");
+    await list.getByLabel("Docker service for Codex 1").selectOption("");
+    await expect(list.getByLabel("Docker lifecycle for Codex 1")).toBeDisabled();
+    await list.getByLabel("Docker service for Claude Code 1").selectOption("app");
+    await expect(list.getByLabel("Docker lifecycle for Claude Code 1")).toBeEnabled();
+    expect(await sent(page, "set_project_environment_docker")).toEqual([
+      { kind: "set_project_environment_docker", environment_id: "codex", docker_service: "db", docker_lifecycle_intent: null },
+      { kind: "set_project_environment_docker", environment_id: "codex", docker_service: "db", docker_lifecycle_intent: "Recreate" },
+      { kind: "set_project_environment_docker", environment_id: "codex", docker_service: null, docker_lifecycle_intent: null },
+      { kind: "set_project_environment_docker", environment_id: "claude", docker_service: "app", docker_lifecycle_intent: null },
+    ]);
+    await list.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("project-docker-environments.png"), fullPage: true });
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
   // Issue #7648 AC-6: the open project's priority list is edited on the
   // Execution environments screen itself.
   test("the screen edits the open project's priority list (Issue #7648 AC-6)", async ({ page }, info) => {
@@ -687,6 +725,7 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
       ],
       saved: false,
       list: ["codex", "claude"],
+      docker: {} as Record<string, any>,
       pmSaved: false,
       pmList: ["claude", "codex"],
     };
@@ -733,10 +772,11 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
             }),
           },
           project: {
-            project_root: "/fixture", saved: environmentState.saved,
+            project_root: "/fixture", saved: environmentState.saved, docker_services: ["app", "db"],
             entries: environmentState.list.map(id => {
               const environment = environmentState.environments.find(item => item.id === id)!;
-              return { environment_id: id, tool: environment.via_tool, tool_name: TOOL_NAMES[environment.via_tool], name: environment.name };
+              return { environment_id: id, tool: environment.via_tool, tool_name: TOOL_NAMES[environment.via_tool], name: environment.name,
+                ...environmentState.docker[id] };
             }),
           },
         },
@@ -778,6 +818,13 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
           break;
         case "set_project_execution_environments":
           environmentState.list = message.environment_ids;
+          environmentState.saved = true;
+          break;
+        case "set_project_environment_docker":
+          environmentState.docker[message.environment_id] = {
+            docker_service: message.docker_service ?? undefined,
+            docker_lifecycle_intent: message.docker_lifecycle_intent ?? undefined,
+          };
           environmentState.saved = true;
           break;
         default:

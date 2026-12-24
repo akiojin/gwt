@@ -274,6 +274,7 @@ fn an_environments_saved_options_reach_an_assigned_issue_launch_only() {
                 assert_eq!(view.selected_agent_id, "codex");
                 assert_eq!(view.issue_plan.is_some(), issue.is_some());
                 assert_eq!(view.selected_runtime_target, "host");
+                assert_eq!(view.selected_docker_service, None);
                 (
                     view.selected_model == "gpt-5.5",
                     view.skip_permissions,
