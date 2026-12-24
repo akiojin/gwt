@@ -23,6 +23,8 @@ use crate::{
 
 const SCHEMA_VERSION: u32 = 1;
 const MAX_TEXT_BYTES: usize = 16 * 1024;
+/// How many taken back cards a snapshot carries. `list` has them all.
+const SHOWN_WITHDRAWN: usize = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,8 +63,62 @@ pub enum DecisionStatus {
     Answered,
     /// Bundled into another decision; its waiters resume with that answer.
     Merged,
-    /// The PM report behind a bridged decision was resolved or superseded.
+    /// What it asked about is gone; see [`Withdrawal`].
     Withdrawn,
+}
+
+/// What a decision rested on and that no longer is. Only that takes a card
+/// back; a question that still stands is the user's to answer (FR-025).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GonePremise {
+    PrMerged,
+    PrClosed,
+    IssueClosed,
+    /// Another decision or report asks it now.
+    Replaced,
+    /// The time it was about has passed.
+    Expired,
+    /// The PM report behind a bridged decision was resolved or superseded.
+    /// Only gwt records this one.
+    ReportClosed,
+}
+
+impl GonePremise {
+    pub const NAMES: &'static str = "pr_merged, pr_closed, issue_closed, replaced or expired";
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "pr_merged" => Some(Self::PrMerged),
+            "pr_closed" => Some(Self::PrClosed),
+            "issue_closed" => Some(Self::IssueClosed),
+            "replaced" => Some(Self::Replaced),
+            "expired" => Some(Self::Expired),
+            _ => None,
+        }
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            Self::PrMerged => "the pull request was merged",
+            Self::PrClosed => "the pull request was closed",
+            Self::IssueClosed => "the Issue was closed",
+            Self::Replaced => "a newer decision replaced it",
+            Self::Expired => "its time has passed",
+            Self::ReportClosed => "the PM report it came from is closed",
+        }
+    }
+}
+
+/// Neither an answer nor "decide later": the record of a card taken back. The
+/// card itself stays as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Withdrawal {
+    pub gone: GonePremise,
+    /// The PR, Issue, decision or date that is gone.
+    pub subject: String,
+    pub reason: String,
+    pub withdrawn_at: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +169,9 @@ pub struct DecisionItem {
     pub materials: String,
     #[serde(default)]
     pub options: Vec<String>,
+    /// What choosing each option changes, in the order of `options`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub option_effects: Vec<String>,
     #[serde(default)]
     pub recommendation: Option<String>,
     #[serde(default)]
@@ -130,6 +189,8 @@ pub struct DecisionItem {
     pub status: DecisionStatus,
     #[serde(default)]
     pub answer: Option<DecisionAnswer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawal: Option<Withdrawal>,
     #[serde(default)]
     pub merged_into: Option<String>,
     /// Set by "decide later": deferred decisions keep waiting at the tail.
@@ -141,6 +202,29 @@ pub struct DecisionItem {
 }
 
 impl DecisionItem {
+    fn withdraw(&mut self, gone: GonePremise, subject: String, reason: String) {
+        self.status = DecisionStatus::Withdrawn;
+        self.withdrawal = Some(Withdrawal {
+            gone,
+            subject,
+            reason,
+            withdrawn_at: UtcTimestamp::now(),
+        });
+    }
+
+    /// Everything that waits gets how it ended.
+    fn tell_waiters(&mut self) {
+        self.deliveries = self
+            .waiters
+            .iter()
+            .cloned()
+            .map(|waiter| Delivery {
+                waiter,
+                delivered_at: None,
+            })
+            .collect();
+    }
+
     fn waits_for_user(&self) -> bool {
         self.status == DecisionStatus::Open && self.kind.reaches_user()
     }
@@ -155,6 +239,7 @@ pub struct Registration {
     pub question: Option<String>,
     pub materials: Option<String>,
     pub options: Vec<String>,
+    pub option_effects: Vec<String>,
     pub recommendation: Option<String>,
     pub reason: Option<String>,
     pub session_id: Option<String>,
@@ -174,6 +259,10 @@ pub struct RegisterOutcome {
 pub struct QueueSnapshot {
     pub waiting_count: usize,
     pub items: Vec<DecisionItem>,
+    /// The latest cards that were taken back, the newest first, so that the
+    /// user can see when and why one is gone. They are not waiting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawn: Vec<DecisionItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -300,6 +389,7 @@ fn new_item(
         question,
         materials,
         options: Vec::new(),
+        option_effects: Vec::new(),
         recommendation: None,
         reason: None,
         impact: None,
@@ -309,6 +399,7 @@ fn new_item(
         waiters: Vec::new(),
         status: DecisionStatus::Open,
         answer: None,
+        withdrawal: None,
         merged_into: None,
         deferred_seq: None,
         created_at: UtcTimestamp::now(),
@@ -351,6 +442,15 @@ pub fn register(repo_path: &Path, input: &Registration) -> Result<RegisterOutcom
             options.push(option);
         }
     }
+    let mut option_effects = Vec::new();
+    for effect in &input.option_effects {
+        option_effects.extend(optional_text("option effect", Some(effect))?);
+    }
+    if !option_effects.is_empty() && option_effects.len() != options.len() {
+        return invalid(
+            "decision option_effects must say what each option changes, one line per option",
+        );
+    }
     if kind.is_some_and(DecisionKind::reaches_user) {
         // The user decides from the card alone, so it must carry the choices.
         if options.len() < 2 {
@@ -388,6 +488,7 @@ pub fn register(repo_path: &Path, input: &Registration) -> Result<RegisterOutcom
         let mut item = new_item(kind, target, question, materials);
         item.issue = Some(issue);
         item.options = options;
+        item.option_effects = option_effects;
         item.recommendation = recommendation;
         item.reason = reason;
         item.waiters.push(waiter);
@@ -623,15 +724,43 @@ pub fn answer(repo_path: &Path, id: &str, text: &str, by: AnsweredBy) -> Result<
             by,
             answered_at: UtcTimestamp::now(),
         });
-        item.deliveries = item
-            .waiters
-            .iter()
-            .cloned()
-            .map(|waiter| Delivery {
-                waiter,
-                delivered_at: None,
+        item.tell_waiters();
+        Ok((item.clone(), true))
+    })
+}
+
+/// Take back a card whose premise is gone (FR-020 to FR-024). What waits for
+/// it is told, so that it does not wait on.
+pub fn withdraw(
+    repo_path: &Path,
+    id: &str,
+    gone: GonePremise,
+    subject: &str,
+    reason: &str,
+) -> Result<DecisionItem> {
+    let mut missing = Vec::new();
+    let subject = required_text("subject", Some(subject), &mut missing)?;
+    let reason = required_text("reason", Some(reason), &mut missing)?;
+    if !missing.is_empty() {
+        return invalid(format!(
+            "decision withdrawal is missing required fields: {}",
+            missing.join(", ")
+        ));
+    }
+    update(repo_path, |queue| {
+        let index = open_index(queue, id)?;
+        if gone == GonePremise::Replaced
+            && !queue.items.iter().any(|item| {
+                item.id == subject && item.id != id && item.status != DecisionStatus::Withdrawn
             })
-            .collect();
+        {
+            return invalid(format!(
+                "`{subject}` is not a decision that stands in for {id}; name the id of the one that does"
+            ));
+        }
+        let item = &mut queue.items[index];
+        item.withdraw(gone, subject, reason);
+        item.tell_waiters();
         Ok((item.clone(), true))
     })
 }
@@ -647,6 +776,21 @@ pub fn defer(repo_path: &Path, id: &str) -> Result<DecisionItem> {
 }
 
 pub fn delivery_message(item: &DecisionItem, waiter: &Waiter) -> String {
+    if let Some(withdrawal) = &item.withdrawal {
+        return format!(
+            "[gwt decision queue] The decision you were waiting for was withdrawn, not answered: {} ({}).\n\
+             Decision {} ({}).\n\
+             Question: {}\n\
+             Why: {}\n\
+             Do not wait for it. If you still need an answer, register the decision that is open now.",
+            withdrawal.gone.text(),
+            withdrawal.subject,
+            item.id,
+            item.target,
+            item.question,
+            withdrawal.reason,
+        );
+    }
     let answer = item.answer.as_ref();
     let text = answer
         .map(|answer| answer.text.as_str())
@@ -673,13 +817,18 @@ pub fn delivery_message(item: &DecisionItem, waiter: &Waiter) -> String {
     )
 }
 
-/// Answers that have not reached their waiter yet.
+/// Answers and withdrawals that have not reached their waiter yet.
 pub fn pending_deliveries(repo_path: &Path) -> Result<Vec<PendingDelivery>> {
     let queue = read_queue(&queue_path(repo_path))?;
     Ok(queue
         .items
         .iter()
-        .filter(|item| item.status == DecisionStatus::Answered)
+        .filter(|item| {
+            matches!(
+                item.status,
+                DecisionStatus::Answered | DecisionStatus::Withdrawn
+            )
+        })
         .flat_map(|item| {
             item.deliveries
                 .iter()
@@ -726,9 +875,21 @@ fn snapshot_of(queue: &QueueFile) -> QueueSnapshot {
         )
     });
     let items: Vec<DecisionItem> = fresh.into_iter().map(|(_, item)| item.clone()).collect();
+    let mut withdrawn: Vec<(UtcTimestamp, &DecisionItem)> = queue
+        .items
+        .iter()
+        .filter(|item| item.kind.reaches_user())
+        .filter_map(|item| Some((item.withdrawal.as_ref()?.withdrawn_at, item)))
+        .collect();
+    withdrawn.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     QueueSnapshot {
         waiting_count: items.len(),
         items,
+        withdrawn: withdrawn
+            .into_iter()
+            .take(SHOWN_WITHDRAWN)
+            .map(|(_, item)| item.clone())
+            .collect(),
     }
 }
 
@@ -814,7 +975,12 @@ pub fn sync_pm_report_decisions(repo_path: &Path) -> Result<()> {
                     .as_deref()
                     .is_some_and(|id| retired.contains(&id))
         }) {
-            item.status = DecisionStatus::Withdrawn;
+            let report = item.source_report_id.clone().unwrap_or_default();
+            item.withdraw(
+                GonePremise::ReportClosed,
+                report,
+                "The PM resolved the report it came from, or replaced it with a newer one.".into(),
+            );
             changed = true;
         }
         for report in waiting {
@@ -881,6 +1047,7 @@ mod tests {
             question: Some("Which storage should the queue use?".into()),
             materials: Some("Both options pass the existing tests.".into()),
             options: vec!["Keep JSON".into(), "Move to SQLite".into()],
+            option_effects: Vec::new(),
             recommendation: Some("Keep JSON".into()),
             reason: Some("Smallest change".into()),
             session_id: Some(session.into()),
@@ -1078,6 +1245,90 @@ mod tests {
         assert!(defer(&repo, "missing").is_err());
     }
 
+    /// specs/pm/decision-queue.md FR-020 to FR-025, AC-011 to AC-015.
+    #[test]
+    fn a_decision_whose_premise_is_gone_is_withdrawn_and_its_waiters_are_told() {
+        let (_home, _guard, repo) = scoped();
+        let register = |target: &str, session: &str| {
+            let input = registration(7742, "product", target, session);
+            register(&repo, &input).unwrap().item.id
+        };
+        let kept = register("storage", "one");
+        let gone = register("format", "two");
+        attach(&repo, &gone, "three").unwrap();
+
+        for (subject, reason) in [("", "Merged"), ("PR #1", " ")] {
+            assert!(withdraw(&repo, &gone, GonePremise::PrMerged, subject, reason).is_err());
+        }
+        // Only a decision that still stands replaces another one.
+        for replacement in ["decision-unknown", gone.as_str()] {
+            let refused = withdraw(
+                &repo,
+                &gone,
+                GonePremise::Replaced,
+                replacement,
+                "Asked anew",
+            );
+            assert!(refused.is_err());
+        }
+        assert_eq!(snapshot(&repo).unwrap().waiting_count, 2);
+
+        let taken_back = withdraw(
+            &repo,
+            &gone,
+            GonePremise::PrMerged,
+            "PR #9",
+            "Merged as it was",
+        )
+        .unwrap();
+        assert_eq!(taken_back.status, DecisionStatus::Withdrawn);
+        assert!(taken_back.answer.is_none() && taken_back.deferred_seq.is_none());
+        let queue = snapshot(&repo).unwrap();
+        assert_eq!(queue.waiting_count, 1);
+        assert_eq!(queue.items[0].id, kept);
+        // When, why, what is gone and what the card said stay readable.
+        let [record] = queue.withdrawn.as_slice() else {
+            panic!("one withdrawn card: {:?}", queue.withdrawn);
+        };
+        let withdrawal = record.withdrawal.as_ref().unwrap();
+        assert_eq!(withdrawal.gone, GonePremise::PrMerged);
+        assert_eq!(withdrawal.subject, "PR #9");
+        assert_eq!(withdrawal.reason, "Merged as it was");
+        assert!(withdrawal.withdrawn_at >= record.created_at);
+        assert_eq!(record.question, "Which storage should the queue use?");
+        assert_eq!(record.options.len(), 2);
+
+        // Both sessions stop waiting, and neither takes it for an answer.
+        let pending = pending_deliveries(&repo).unwrap();
+        assert_eq!(pending.len(), 2);
+        for delivery in &pending {
+            assert!(delivery.message.contains("was withdrawn, not answered"));
+            assert!(delivery.message.contains("PR #9"));
+            assert!(delivery.message.contains("Merged as it was"));
+            mark_delivered(&repo, &delivery.decision_id, &delivery.waiter).unwrap();
+        }
+        assert!(pending_deliveries(&repo).unwrap().is_empty());
+        // It is closed: neither an answer nor a second withdrawal follows.
+        assert!(answer(&repo, &gone, "Keep JSON", AnsweredBy::User).is_err());
+        assert!(withdraw(&repo, &gone, GonePremise::Expired, "Dec 24", "Late").is_err());
+        // The same topic can be asked again.
+        assert_ne!(register("format", "two"), gone);
+    }
+
+    #[test]
+    fn an_option_says_in_one_line_what_it_changes() {
+        let (_home, _guard, repo) = scoped();
+        let mut input = registration(7742, "product", "storage", "one");
+        input.option_effects = vec!["Nothing moves".into()];
+        assert!(super::register(&repo, &input).is_err());
+        input.option_effects.push("Saved data is converted".into());
+        let item = super::register(&repo, &input).unwrap().item;
+        assert_eq!(
+            item.option_effects,
+            ["Nothing moves", "Saved data is converted"]
+        );
+    }
+
     #[test]
     fn unanswered_pm_report_decisions_are_bridged_once_and_stay_answerable() {
         let (_home, _guard, repo) = scoped();
@@ -1170,10 +1421,14 @@ mod tests {
         post_submission(&repo, &submission("r2", 1, ReportStatus::Resolved)).unwrap();
         sync_pm_report_decisions(&repo).unwrap();
         assert_eq!(snapshot(&repo).unwrap().waiting_count, 0);
+        let closed = &list(&repo, None, true).unwrap()[0];
+        assert_eq!(closed.status, DecisionStatus::Withdrawn);
         assert_eq!(
-            list(&repo, None, true).unwrap()[0].status,
-            DecisionStatus::Withdrawn
+            closed.withdrawal.as_ref().map(|record| record.gone),
+            Some(GonePremise::ReportClosed)
         );
+        // The PM closed its own report; it needs no message about that.
+        assert!(pending_deliveries(&repo).unwrap().is_empty());
     }
 
     #[test]

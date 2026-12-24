@@ -267,6 +267,7 @@ fn home_shows_decisions_in_the_chat_and_tells_the_overall_pm_the_answer() {
             question: Some("Which storage?".into()),
             materials: Some("Both work.".into()),
             options: vec!["Keep".into(), "Change".into()],
+            option_effects: Vec::new(),
             recommendation: Some("Keep".into()),
             reason: None,
             session_id: Some("gone".into()),
