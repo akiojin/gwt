@@ -98,6 +98,9 @@ pub struct CodexHookTrustReport {
     /// Diagnostic only: recognized gwt transports that differ from generation,
     /// including exact identities a user has already reviewed in Codex.
     pub modified_gwt_hooks: Vec<String>,
+    /// Diagnostic only: gwt hooks that the user switched off in Codex. They
+    /// stay off and are no fault.
+    pub disabled_gwt_hooks: Vec<String>,
 }
 
 impl CodexHookTrustReport {
@@ -715,8 +718,14 @@ fn hook_trust_report(
         hash_diagnostics: Vec::new(),
         missing_managed_events: scan.missing_managed_events,
         modified_gwt_hooks: Vec::new(),
+        disabled_gwt_hooks: Vec::new(),
     };
     for hook in scan.hooks {
+        if hook_state(root, &hook.entry.key).and_then(|state| state.get("enabled")?.as_bool())
+            == Some(false)
+        {
+            report.disabled_gwt_hooks.push(hook.entry.key.clone());
+        }
         if !hook.generated {
             report.modified_gwt_hooks.push(hook.entry.key.clone());
         }
@@ -745,12 +754,12 @@ fn hook_trust_report(
     report
 }
 
+fn hook_state<'a>(root: &'a toml::Value, key: &str) -> Option<&'a toml::Value> {
+    root.get("hooks")?.get("state")?.get(key)
+}
+
 fn stored_hook_hash<'a>(root: &'a toml::Value, key: &str) -> Option<&'a str> {
-    root.get("hooks")?
-        .get("state")?
-        .get(key)?
-        .get("trusted_hash")?
-        .as_str()
+    hook_state(root, key)?.get("trusted_hash")?.as_str()
 }
 
 fn hook_hash_diagnostics(root: &toml::Value, entries: &[CodexHookTrustEntry]) -> Vec<String> {
@@ -4250,6 +4259,7 @@ enabled = false
         assert_eq!(report.hooks_need_review_reason(), None, "{report:?}");
         assert_eq!(report.trusted_entries.len(), 5);
         assert_eq!(report.modified_gwt_hooks, vec![key.clone()]);
+        assert_eq!(report.disabled_gwt_hooks, vec![key.clone()]);
         assert_eq!(
             report.missing_managed_events,
             vec![format!(
