@@ -3733,6 +3733,8 @@ query($owner:String!,$repo:String!,$number:Int!){
 
 /// How many pages of open Issues one theme listing reads (100 per page).
 const THEME_LISTING_MAX_PAGES: usize = 10;
+/// GitHub serves an Issue's newest 40,000 or so events at 100 a page.
+const MAX_EVENT_PAGES: usize = 500;
 
 const LIST_THEMES_QUERY: &str = r#"
 query($owner:String!,$repo:String!,$after:String){
@@ -3894,23 +3896,25 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         label: &str,
     ) -> Result<Option<LabelAssignment>, ApiError> {
         let operation = "fetch issue label assignment";
-        let endpoint = format!(
-            "{}/repos/{}/{}/issues/{}/events?",
-            self.rest_base, self.owner, self.repo, number.0
-        );
-        let mut url = format!("{endpoint}per_page=100&page=1");
-        let mut seen_urls = HashSet::new();
         let mut completed_pages = 0;
         let mut latest = None;
         loop {
-            // Never forward authorization to a different endpoint, or accept a
-            // cycling Link header as a complete history.
-            if !url.starts_with(&endpoint) || !seen_urls.insert(url.clone()) {
+            // GitHub names the next page by repository id. Count the pages
+            // here instead, so authorization goes to this endpoint only.
+            if completed_pages == MAX_EVENT_PAGES {
                 return Err(ApiError::PartialPage {
                     operation: operation.to_string(),
                     completed_pages,
                 });
             }
+            let url = format!(
+                "{}/repos/{}/{}/issues/{}/events?per_page=100&page={}",
+                self.rest_base,
+                self.owner,
+                self.repo,
+                number.0,
+                completed_pages + 1
+            );
             self.admit(&REST_BUDGET_ARGS)?;
             let response = self.settle(
                 &REST_BUDGET_ARGS,
@@ -3919,7 +3923,7 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
                         .transport
                         .execute(HttpRequest {
                             method: HttpMethod::Get,
-                            url: url.clone(),
+                            url,
                             headers: self.auth_headers(),
                             body: None,
                         })
@@ -3976,26 +3980,16 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
                 latest = Some((key, assignment));
             }
             completed_pages += 1;
-            let next = response_header(&response, "link").and_then(|header| {
-                header.split(',').find_map(|part| {
-                    let mut fields = part.split(';');
-                    let target = fields.next()?.trim();
-                    fields
+            let has_next = response_header(&response, "link").is_some_and(|header| {
+                header.split(',').any(|part| {
+                    part.split(';')
+                        .skip(1)
                         .any(|field| field.trim() == "rel=\"next\"")
-                        .then_some(target)
                 })
             });
-            let Some(next) = next else {
+            if !has_next {
                 return Ok(latest.and_then(|(_, assignment)| assignment));
-            };
-            url = next
-                .strip_prefix('<')
-                .and_then(|value| value.strip_suffix('>'))
-                .ok_or_else(|| ApiError::PartialPage {
-                    operation: operation.to_string(),
-                    completed_pages,
-                })?
-                .to_string();
+            }
         }
     }
 
@@ -5407,7 +5401,7 @@ mod label_assignment_tests {
             status: 200,
             headers: if next {
                 vec![("Link".into(),
-                "<https://api.github.com/repos/o/r/issues/7/events?per_page=100&page=2>; rel=\"next\"".into())]
+                "<https://api.github.com/repositories/42/issues/7/events?per_page=100&page=2>; rel=\"next\"".into())]
             } else {
                 vec![]
             },
@@ -5466,6 +5460,20 @@ mod label_assignment_tests {
             .unwrap();
         assert_eq!(assignment.actor.as_deref(), Some("second"));
         assert_eq!(assignment.created_at, "2017-01-01T00:59:60.125+01:00");
+    }
+
+    #[test]
+    fn label_assignment_stops_at_a_history_that_never_ends() {
+        let transport = FakeTransport::new();
+        for _ in 0..=MAX_EVENT_PAGES {
+            transport.enqueue(response(vec![], true));
+        }
+        let client = HttpIssueClient::with_transport(transport, "token".into(), "o", "r");
+        let error = client
+            .fetch_label_assignment(IssueNumber(7), "urgent")
+            .unwrap_err();
+        assert!(matches!(error, ApiError::PartialPage { .. }), "{error}");
+        assert_eq!(client.transport().recorded().len(), MAX_EVENT_PAGES);
     }
 
     #[test]
