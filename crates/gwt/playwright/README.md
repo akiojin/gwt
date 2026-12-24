@@ -82,6 +82,7 @@ GWT_PLAYWRIGHT_TASK_EXPERIENCE=1 bash scripts/run-visual-tests.sh --headed --wor
   crates/gwt/playwright/tests/first-run-setup.spec.ts \
   crates/gwt/playwright/tests/agent-history-plans.spec.ts \
   crates/gwt/playwright/tests/project-themes.spec.ts \
+  crates/gwt/playwright/tests/project-specs.spec.ts \
   crates/gwt/playwright/tests/provider-usage.spec.ts
 ```
 

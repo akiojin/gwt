@@ -928,6 +928,7 @@ export function createKnowledgeKanbanSurface({
   send,
   parentThemeForIssue = () => undefined,
   loadIssueThemes = () => {},
+  specsForIssue = () => [],
   currentProjectRoot = () => undefined,
   // Semantic search must never use the reconnect queue. This dependency
   // performs one atomic OPEN check + socket.send and reports whether the
@@ -985,6 +986,7 @@ export function createKnowledgeKanbanSurface({
   openDecisions = () => {},
   askProjectManager = () => {},
   openTheme = () => {},
+  openSpec = () => {},
   // The label of the agent in a window: its name and how its avatar is drawn.
   agentForWindow = () => null,
   // (iso) => { text, title }: a time as the other screens write it.
@@ -5256,6 +5258,22 @@ export function createKnowledgeKanbanSurface({
             progress.prepend(links);
             scroll.appendChild(progress);
           }
+        }
+        // SPEC specs-screen FR-015: the specs that name this issue as their source.
+        const specs = specsForIssue(number);
+        if (specs.length) {
+          const section = createNode("section", "knowledge-section issue-detail-specs");
+          section.appendChild(createNode("div", "knowledge-section-title", "Specs"));
+          for (const spec of specs) {
+            const open = createNode("button", "issue-detail-spec");
+            open.type = "button";
+            open.dataset.openSpec = spec.id;
+            open.append(createNode("span", null, spec.title),
+              createNode("span", "issue-detail-spec-meta", `${spec.id} · v${spec.version}${spec.retired ? " · Retired" : ""}`));
+            open.addEventListener("click", () => openSpec(spec.id, number));
+            section.appendChild(open);
+          }
+          scroll.appendChild(section);
         }
         const items = detail.subtasks || [];
         const editable = !entry.is_spec && detail.state?.toLowerCase() !== "closed" && !state.detailLoading && !state.error;

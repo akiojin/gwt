@@ -823,6 +823,40 @@ pub fn tree_blob_entries_batch(
         .collect()
 }
 
+/// List the regular files below `path_in_tree` in one commit. A symlink or a
+/// submodule there is passed over: it has no content of its own to read.
+pub fn regular_tree_files(
+    repo_path: &Path,
+    commit: &str,
+    path_in_tree: &str,
+) -> Result<Vec<TreeBlobEntry>> {
+    let output = gwt_core::process::run_git_logged(
+        &[
+            "ls-tree",
+            "-r",
+            "-z",
+            "--full-tree",
+            commit,
+            "--",
+            path_in_tree,
+        ],
+        Some(repo_path),
+    )
+    .map_err(|error| GwtError::Git(format!("ls-tree {commit}: {error}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(GwtError::Git(format!("ls-tree {commit}: {stderr}")));
+    }
+    let regular: Vec<u8> = output
+        .stdout
+        .split_inclusive(|byte| *byte == b'\0')
+        .filter(|record| record.starts_with(b"100644 ") || record.starts_with(b"100755 "))
+        .flatten()
+        .copied()
+        .collect();
+    parse_tree_blob_entries(&regular)
+}
+
 fn parse_tree_blob_entries(output: &[u8]) -> Result<Vec<TreeBlobEntry>> {
     output
         .split(|byte| *byte == b'\0')
