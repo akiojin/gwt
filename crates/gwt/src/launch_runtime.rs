@@ -7,6 +7,7 @@ use crate::docker_launch::{
     docker_binary_for_launch, docker_compose_exec_env_args, ensure_docker_launch_service_ready,
     resolve_docker_launch_plan, resolve_docker_shell_command, DOCKER_GWTD_BIN_PATH,
 };
+use crate::launch_stage::LaunchStage;
 use crate::project_runtime::launch_payload::ProcessLaunch;
 use crate::worktree_form::{is_ephemeral_worktree_path, EPHEMERAL_WORKTREE_PREFIX};
 use crate::{detect_shell_program, ShellLaunchConfig};
@@ -696,7 +697,16 @@ pub fn resolve_shell_launch_worktree(
 
 pub fn build_shell_process_launch(
     repo_path: &Path,
+    config: &mut crate::launch_wizard::ShellLaunchConfig,
+) -> Result<ProcessLaunch, String> {
+    build_shell_process_launch_with_stages(repo_path, config, &mut |_| {})
+}
+
+/// The same launch, reporting the Docker steps that take time.
+pub fn build_shell_process_launch_with_stages(
+    repo_path: &Path,
     config: &mut ShellLaunchConfig,
+    on_stage: &mut dyn FnMut(LaunchStage),
 ) -> Result<ProcessLaunch, String> {
     let worktree = normalize_child_process_path(
         &config
@@ -758,12 +768,13 @@ pub fn build_shell_process_launch(
         });
     }
 
+    on_stage(LaunchStage::DockerCheck);
     let launch = resolve_docker_launch_plan(&worktree, config.docker_service.as_deref())?;
     let runtime =
         gwt_docker::detect::ResolvedContainerRuntime::resolve(&docker_binary_for_launch())?;
     ensure_docker_launch_runtime_ready_for_runtime(&runtime)?;
     crate::docker_launch::ensure_docker_gwt_binary_setup_for_runtime(&launch, runtime.kind())?;
-    ensure_docker_launch_service_ready(&launch, config.docker_lifecycle_intent)?;
+    ensure_docker_launch_service_ready(&launch, config.docker_lifecycle_intent, on_stage)?;
     let shell_command = resolve_docker_shell_command(&launch)?;
     env.insert("GWT_PROJECT_ROOT".to_string(), launch.container_cwd.clone());
     install_launch_gwt_bin_env(&mut env, gwt_agent::LaunchRuntimeTarget::Docker)?;
@@ -2998,6 +3009,14 @@ exit 0
         let _docker_bin =
             gwt_core::test_support::ScopedEnvOverride::set("GWT_DOCKER_BIN", wrapper.as_os_str());
         let _home = gwt_core::test_support::ScopedGwtHome::set(&home);
+        // The launch downloads the Linux binaries only when they are missing.
+        let bundle_dir = crate::docker_launch::resolve_user_home_dir()
+            .unwrap()
+            .join(".gwt/bin");
+        fs::create_dir_all(&bundle_dir).unwrap();
+        for name in ["gwt-linux", "gwtd-linux"] {
+            fs::write(bundle_dir.join(name), "elf").unwrap();
+        }
         let mut config = ShellLaunchConfig {
             working_dir: Some(project.clone()),
             branch: None,

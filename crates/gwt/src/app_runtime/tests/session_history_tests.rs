@@ -1,0 +1,243 @@
+//! SPEC #3340 FR-013, FR-035: a saved agent Session stays readable after its
+//! window is gone, and a person can write to go on from it.
+
+use super::*;
+
+struct Fixture {
+    runtime: AppRuntime,
+    recorded: Arc<Mutex<Vec<UserEvent>>>,
+    tasks: BlockingTestTaskQueue,
+    repo: PathBuf,
+}
+
+fn fixture(temp: &Path) -> Fixture {
+    let repo = temp.join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, recorded) = sample_runtime_with_events(temp, vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    Fixture {
+        runtime,
+        recorded,
+        tasks,
+        repo,
+    }
+}
+
+impl Fixture {
+    fn stopped_session(&self, id: &str, worktree: &Path) -> gwt_agent::Session {
+        let mut session =
+            gwt_agent::Session::new(worktree, "develop", gwt_agent::AgentId::ClaudeCode);
+        session.id = id.into();
+        session.agent_session_id = Some(format!("native-{id}"));
+        session.status = gwt_agent::AgentStatus::Stopped;
+        session.save(&self.runtime.sessions_dir).unwrap();
+        session
+    }
+
+    fn send(&mut self, event: serde_json::Value) -> Vec<serde_json::Value> {
+        self.runtime
+            .handle_frontend_event("client-1".into(), serde_json::from_value(event).unwrap())
+            .iter()
+            .map(|event| serde_json::to_value(&event.event).unwrap())
+            .collect()
+    }
+
+    /// Read one Session and return its only reply.
+    fn history(&mut self, request: serde_json::Value) -> serde_json::Value {
+        assert!(
+            self.send(request).is_empty(),
+            "the stores are read off the event loop"
+        );
+        let task = self.tasks.lock().unwrap().remove(0);
+        task();
+        let recorded = std::mem::take(&mut *self.recorded.lock().unwrap());
+        let mut replies = recorded
+            .iter()
+            .filter_map(|event| match recorded_project_payload(event) {
+                UserEvent::Dispatch(events) => Some(events),
+                _ => None,
+            })
+            .flatten()
+            .map(|event| serde_json::to_value(&event.event).unwrap())
+            .filter(|event| event["kind"] == "session_history")
+            .collect::<Vec<_>>();
+        assert_eq!(replies.len(), 1);
+        replies.remove(0)
+    }
+
+    fn write(&mut self, session: &str, text: &str) -> serde_json::Value {
+        let mut results = self
+            .send(serde_json::json!({
+                "kind": "continue_session",
+                "operation_id": "operation-1",
+                "session_id": session,
+                "text": text,
+            }))
+            .into_iter()
+            .filter(|event| event["kind"] == "session_continue_result")
+            .collect::<Vec<_>>();
+        assert_eq!(results.len(), 1, "one answer says where the words went");
+        assert!(
+            self.runtime.launch_first_message.borrow().is_none(),
+            "no later launch may read these words"
+        );
+        results.remove(0)
+    }
+}
+
+#[test]
+fn a_stopped_agents_conversation_and_output_are_read_without_its_window() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let native_home = temp.path().join("claude-home");
+    let _claude_home = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &native_home);
+    let mut fixture = fixture(temp.path());
+    let session = fixture.stopped_session("ended", &fixture.repo.clone());
+    let native = native_home.join("projects/project");
+    fs::create_dir_all(&native).unwrap();
+    fs::write(
+        native.join("native-ended.jsonl"),
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "type": "assistant", "uuid": "answer", "sessionId": "native-ended",
+                "cwd": fixture.repo,
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}
+            })
+        ),
+    )
+    .unwrap();
+    let output = fixture.runtime.sessions_dir.join("output");
+    fs::create_dir_all(&output).unwrap();
+    fs::write(output.join("ended.ansi"), b"$ cargo test").unwrap();
+
+    let reply = fixture.history(serde_json::json!({
+        "kind": "load_session_history", "request_id": 7,
+        "session_id": "ended", "include_output": true,
+    }));
+    assert_eq!(reply["request_id"], 7);
+    let history = &reply["history"];
+    assert_eq!(history["record"]["status"], "stopped");
+    assert_eq!(history["record"]["running"], false);
+    assert_eq!(
+        history["record"]["ended_at"],
+        session.updated_at.to_rfc3339()
+    );
+    assert_eq!(
+        history["record"]["continuation"],
+        serde_json::json!({"available": true, "keeps_conversation": true})
+    );
+    assert_eq!(history["conversation"]["messages"][0]["text"], "Done.");
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(history["output_base64"].as_str().unwrap())
+            .unwrap(),
+        b"$ cargo test"
+    );
+
+    // The output is large, so a page of the conversation leaves it out.
+    let page = fixture.history(serde_json::json!({
+        "kind": "load_session_history", "request_id": 8, "session_id": "ended",
+    }));
+    assert!(page["history"].get("output_base64").is_none());
+}
+
+#[test]
+fn only_this_projects_sessions_can_be_read_or_continued() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut fixture = fixture(temp.path());
+    let foreign = temp.path().join("foreign");
+    fs::create_dir_all(&foreign).unwrap();
+    init_repo(&foreign);
+    fixture.stopped_session("foreign", &foreign);
+
+    for id in ["foreign", "missing", "../foreign"] {
+        let reply = fixture.history(serde_json::json!({
+            "kind": "load_session_history", "request_id": 1, "session_id": id,
+        }));
+        assert!(reply.get("history").is_none(), "{id}");
+        assert!(!reply["error"].as_str().unwrap().is_empty(), "{id}");
+        assert_eq!(fixture.write(id, "Go on.")["outcome"], "refused", "{id}");
+    }
+}
+
+#[test]
+fn words_for_a_stopped_agent_start_it_again_or_say_why_not() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut fixture = fixture(temp.path());
+    let repo = fixture.repo.clone();
+    fixture.stopped_session("ended", &repo);
+
+    for text in ["", " \n", "a\0b"] {
+        assert_eq!(fixture.write("ended", text)["outcome"], "refused");
+    }
+    let long = "x".repeat(65 * 1024);
+    assert_eq!(fixture.write("ended", &long)["outcome"], "refused");
+
+    // Without a recorded conversation a tool would pick another one.
+    let mut silent = fixture.stopped_session("silent", &repo);
+    silent.agent_session_id = None;
+    silent.save(&fixture.runtime.sessions_dir).unwrap();
+    let refused = fixture.write("silent", "Go on.");
+    assert_eq!(refused["outcome"], "refused");
+    assert!(refused["message"]
+        .as_str()
+        .unwrap()
+        .contains("saved conversation"));
+
+    // The worktree and its branch are both gone.
+    let mut gone = fixture.stopped_session("gone", &temp.path().join("gone"));
+    gone.branch = "work/gone".into();
+    gone.repo_hash = Some(fixture.runtime.test_context().project_key.to_string());
+    gone.save(&fixture.runtime.sessions_dir).unwrap();
+    assert_eq!(fixture.write("gone", "Go on.")["outcome"], "refused");
+
+    let started = fixture.write("ended", "Go on.\r");
+    assert_eq!(started["outcome"], "started", "{started}");
+}
+
+#[test]
+fn a_stopped_window_takes_its_agent_back_and_a_running_one_refuses_the_restart() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut fixture = fixture(temp.path());
+    let repo = fixture.repo.clone();
+    fixture.stopped_session("ended", &repo);
+    let raw_id = {
+        let tab = fixture.runtime.tab_mut("tab-1").unwrap();
+        let id = tab
+            .workspace
+            .add_window_with_title(WindowPreset::Agent, "Claude Code", true)
+            .id;
+        tab.workspace.set_session_id(&id, Some("ended".into()));
+        id
+    };
+    fixture.runtime.register_window("tab-1", &raw_id);
+    let window_id = combined_window_id("tab-1", &raw_id);
+    fixture
+        .runtime
+        .set_window_status("tab-1", &raw_id, WindowProcessStatus::Stopped);
+
+    let started = fixture.write("ended", "Go on.");
+    assert_eq!(started["outcome"], "started", "{started}");
+    assert_eq!(started["window_id"], window_id);
+    // The same window is starting, so a second text has no agent to go to.
+    assert_eq!(fixture.write("ended", "And this.")["outcome"], "refused");
+
+    let mut active = sample_active_agent_session("tab-1", &window_id);
+    active.session_id = "ended".into();
+    fixture
+        .runtime
+        .active_agent_sessions
+        .insert(window_id, active);
+    fixture
+        .runtime
+        .set_window_status("tab-1", &raw_id, WindowProcessStatus::Running);
+    let refused = fixture.write("ended", "Go on.");
+    assert_eq!(refused["outcome"], "refused");
+    assert!(refused["message"].as_str().unwrap().contains("running"));
+}

@@ -27,12 +27,12 @@ pub(crate) fn prepare_owner_shell_launch(
     project_root: &Path,
     config: &mut crate::launch_wizard::ShellLaunchConfig,
     current: &AtomicBool,
-    mut progress: impl FnMut(&str),
+    mut progress: impl FnMut(crate::launch_stage::LaunchStage),
 ) -> Result<ProcessLaunch, String> {
     if !current.load(Ordering::Acquire) {
         return Err("shell launch cancelled before preparation".into());
     }
-    progress("Preparing worktree...");
+    progress(crate::launch_stage::LaunchStage::Worktree);
     crate::launch_runtime::resolve_shell_launch_worktree(project_root, config)?;
     let worktree_path = config
         .working_dir
@@ -58,10 +58,11 @@ pub(crate) fn prepare_owner_shell_launch(
     )?
     .with_project_root(&worktree_path)
     .apply_to_parts(&mut config.env_vars, &mut config.remove_env);
-    if config.runtime_target == gwt_agent::LaunchRuntimeTarget::Docker {
-        progress("Starting Docker service...");
-    }
-    let launch = crate::launch_runtime::build_shell_process_launch(project_root, config)?;
+    let launch = crate::launch_runtime::build_shell_process_launch_with_stages(
+        project_root,
+        config,
+        &mut progress,
+    )?;
     if !current.load(Ordering::Acquire) {
         return Err("shell launch cancelled before PTY spawn".into());
     }
@@ -93,6 +94,11 @@ pub(crate) struct OwnerRestoreRefusal {
     pub retryable: bool,
 }
 
+/// Shown on the paused window of a conversation that needs a person now.
+pub const INTERRUPTED_REPEATEDLY_DETAIL: &str =
+    "This agent was interrupted again after it had been resumed automatically, \
+     so it stays paused. Resume it when you want it to try again.";
+
 /// Known restore admission decisions that do not describe a failed launch.
 pub fn is_expected_restore_exclusion(code: &str) -> bool {
     matches!(
@@ -113,6 +119,7 @@ pub fn is_expected_restore_exclusion(code: &str) -> bool {
             | "launch_revoked"
             | "unregistered_pm"
             | "window_closed"
+            | "interrupted_repeatedly"
     )
 }
 
@@ -628,6 +635,13 @@ pub(crate) fn prepare_owner_saved_session_restore(
         ));
     }
     if restore.origin == gwt_agent::SessionLaunchOrigin::AutomaticRestore {
+        if !is_pm && session.interrupted_repeatedly() {
+            return Err(restore.refuse(
+                "interrupted_repeatedly",
+                INTERRUPTED_REPEATEDLY_DETAIL,
+                false,
+            ));
+        }
         if !session.restore_window_on_startup {
             // Issue #6991: an expected exclusion, not a launch failure. A
             // non-Stopped status still passes the GUI's legacy "window was
