@@ -249,7 +249,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const appChrome = createAppChrome({
         document,
         handlers: {
-          pm: () => openHomeDecisions(),
+          decisions: () => openHomeDecisions(),
+          pm: () => window.location.assign(HUB_URL_PATH),
           notifications: () => notificationCenter.toggle(),
           // Issue #7639: the project list is the Projects view of the page at `/`.
           projects: () => window.location.assign(HUB_PROJECTS_URL_PATH),
@@ -258,6 +259,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           settings: () => openSurface("settings"),
         },
       });
+      appChrome.mountContext(document.getElementById("app-head-context"));
       appChrome.mountNav(document.getElementById("app-head-nav"));
       appChrome.mountFooterPm(document.getElementById("app-foot-pm"));
 
@@ -484,7 +486,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // Issue #7654: the last decision-count read sent, and the counts of the
       // newest reply: every open project's total, and this project's own.
       let decisionCountsRequested = 0;
-      const decisionCountsModel = createUiStateStore({ applied: 0, total: null, own: null });
+      const decisionCountsModel = createUiStateStore({ applied: 0, total: null, atLeast: 0, own: null });
       // Decisions registered by other processes appear within this period, as on Home.
       const DECISION_COUNTS_REFRESH_MS = 5_000;
       const projectExecutionPolicy = createProjectExecutionPolicyModel(routeProjectKey);
@@ -1962,6 +1964,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         const execution = hub.projects?.find(project => project.project_key === routeProjectKey)?.execution;
         if (execution) projectExecutionPolicy.applyStatus(execution);
         hubCatalog = hub;
+        appChrome.setDevice(hub.device_name);
         renderAppState({ ...appState, app_version: hub.app_version });
       }
 
@@ -5160,6 +5163,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       pmSettingsPanel.subscribeProjectStatus(projectStatus => {
         projectPageMetadata.applyMonitor(issueMonitorModel.read(), projectStatus);
         pmLauncherModel.update(state => ({ ...state, paused: projectStatus.paused, projectStatus }));
+        syncAppChromeProject();
       });
       // Count and attention updates can leave the operation status unchanged.
       issueMonitorModel.subscribe(model => model, model => projectPageMetadata.applyMonitor(model));
@@ -5457,6 +5461,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         projectError = "";
         frontendUnits.projectWorkspaceShell.renderAppState(snapshot.workspace, true);
         projectPageMetadata.setProjectName(activeProjectTab()?.title);
+        syncAppChromeProject();
         // Keep launcher, pending navigation and startup ACKs in render order.
         updatePmLauncher(activeWorkspace());
         resolvePendingWindowFrames();
@@ -6174,10 +6179,21 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         const pmWindow = (pmLauncherModel.read().workspace?.windows || []).find(windowData => windowData?.is_pm);
         const roster = rosterModel.read();
         const { name, avatar } = projectPm(roster, pmWindow);
-        appChrome.setPm({ name, avatar, decisions: decisionCountsModel.read().total });
+        const { total, atLeast } = decisionCountsModel.read();
+        appChrome.setPm({ name, avatar, decisions: total, decisionsAtLeast: atLeast });
         // Issue #8639 AC-2: projectPm answers "" until the roster arrives.
         const known = roster?.revision != null;
         pmSettingsPanel.setPmMember({ name, avatar, known });
+      }
+
+      // Mock v4: the header names the project of this page and its state. The
+      // state is the one the settings and the footer already derive.
+      function syncAppChromeProject() {
+        const name = activeProjectTab()?.title;
+        if (!name) return;
+        const status = pmLauncherModel.read().projectStatus;
+        appChrome.setProject(status && status.kind !== "loading"
+          ? { name, state: status.state, label: status.label } : { name });
       }
 
       // A reply older than the newest one applied changes nothing.
@@ -6186,10 +6202,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         const projects = event.projects || [];
         const known = projects.filter(project => Number.isSafeInteger(project.waiting_count) && project.waiting_count >= 0);
         const own = known.find(project => project.project_key === routeProjectKey);
+        const atLeast = known.reduce((sum, project) => sum + project.waiting_count, 0);
         return {
           applied: event.request_id,
-          total: known.length && known.length === projects.length
-            ? known.reduce((sum, project) => sum + project.waiting_count, 0) : null,
+          total: known.length && known.length === projects.length ? atLeast : null,
+          atLeast,
           own: own ? own.waiting_count : null,
         };
       }
@@ -6202,7 +6219,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (document.visibilityState === "hidden") return;
         send({ kind: "load_decision_counts", request_id: ++decisionCountsRequested });
       }
-      decisionCountsModel.subscribe(state => state.total, syncAppChromePm);
+      decisionCountsModel.subscribe(state => `${state.total}|${state.atLeast}`, syncAppChromePm);
       decisionCountsModel.subscribe(state => state.own, own => {
         applyPmDecisions("decision-queue", own == null ? null : { waiting: own });
       });
@@ -6439,10 +6456,12 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // which it supersedes.
       {
         const url = new URL(window.location.href);
-        if (url.searchParams.get("view") === "agents") {
+        const target = url.searchParams.get("view");
+        if (target === "agents" || target === "settings") {
           url.searchParams.delete("view");
           window.history?.replaceState?.(null, "", `${url.pathname}${url.search}${url.hash}`);
-          openAgents("ledger");
+          if (target === "agents") openAgents("ledger");
+          else openSurface("settings");
         }
       }
       windowCatalogModel.subscribe(model => model.catalog, catalog => {

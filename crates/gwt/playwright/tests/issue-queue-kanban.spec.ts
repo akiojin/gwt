@@ -395,21 +395,21 @@ test("AC34 launch-failed and queued stale windows never advertise a live pane", 
   await expect(column(page, "active").locator(".knowledge-row")).toHaveCount(1);
   await expect(column(page, "active").locator('[data-issue-number="4777"]')).toHaveCount(1);
   for (const number of [4499, 5016]) {
-    await expect(row(page, number)).not.toContainText("Shown in Works");
+    await expect(row(page, number)).not.toContainText("Shown in Monitor");
     await expect(row(page, number).locator('[data-action="focus-surface-window"]')).toHaveCount(0);
     await expect(column(page, "active").locator(`[data-issue-number="${number}"]`)).toHaveCount(0);
     await row(page, number).locator(".knowledge-row-select").click();
-    await expect(page.locator(".knowledge-detail-pane")).not.toContainText("Shown in Works");
+    await expect(page.locator(".knowledge-detail-pane")).not.toContainText("Shown in Monitor");
     await expect(page.locator('.knowledge-detail-pane [data-action="open-window"]')).toHaveCount(0);
   }
-  await expect(row(page, 4777)).toContainText("Shown in Works");
+  await expect(row(page, 4777)).toContainText("Shown in Monitor");
   await expect(row(page, 4777).locator('[data-action="focus-surface-window"]')).toHaveCount(1);
   await page.evaluate(() => (window as any).__queueActivity([
     { window_id: "tab-queue::pm", session_id: "pm", runtime_incarnation: 1, is_pm: true },
   ]));
   await expect(page.locator('[data-metric="active"]')).toHaveText("Active 1 · 0 issues · PM 1");
   await expect(column(page, "active").locator(".knowledge-row")).toHaveCount(0);
-  await expect(row(page, 4777)).not.toContainText("Shown in Works");
+  await expect(row(page, 4777)).not.toContainText("Shown in Monitor");
   await expect(row(page, 4777).locator('[data-action="focus-surface-window"]')).toHaveCount(0);
 });
 

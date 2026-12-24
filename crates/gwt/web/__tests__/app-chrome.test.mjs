@@ -19,7 +19,7 @@ const click = async node => {
   await new Promise(resolve => setImmediate(resolve));
 };
 
-const DESTINATIONS = ["notifications", "projects", "environments", "menu", "pm", "agents"];
+const DESTINATIONS = ["decisions", "notifications", "projects", "environments", "menu", "pm", "agents"];
 
 // The project page ships the header skeleton in index.html and mounts the nav.
 function projectPage() {
@@ -27,9 +27,10 @@ function projectPage() {
   globalThis.document = document;
   globalThis.window = window;
   const calls = [];
-  const handlers = Object.fromEntries(["pm", "notifications", "projects", "agents", "environments", "settings"]
+  const handlers = Object.fromEntries(["decisions", "pm", "notifications", "projects", "agents", "environments", "settings"]
     .map(id => [id, () => calls.push(id)]));
   const chrome = createAppChrome({ document, handlers });
+  chrome.mountContext(document.getElementById("app-head-context"));
   chrome.mountNav(document.getElementById("app-head-nav"));
   chrome.mountFooterPm(document.getElementById("app-foot-pm"));
   const item = id => document.querySelector(`.app-head [data-destination="${id}"]`);
@@ -44,8 +45,8 @@ test("AC-1: the header lists its destinations in one fixed order and opens each 
     DESTINATIONS,
   );
   assert.equal(item("settings"), null, "Settings is not an entry of the tab row (design item 155)");
-  for (const id of ["pm", "notifications", "projects", "agents", "environments"]) item(id).click();
-  assert.deepEqual(calls, ["pm", "notifications", "projects", "agents", "environments"]);
+  for (const id of ["decisions", "pm", "notifications", "projects", "agents", "environments"]) item(id).click();
+  assert.deepEqual(calls, ["decisions", "pm", "notifications", "projects", "agents", "environments"]);
 
   const menu = item("menu");
   assert.equal(menu.getAttribute("aria-haspopup"), "menu");
@@ -103,7 +104,7 @@ test("AC-1/AC-2: pages without a project get the same header and footer and say 
     [...document.querySelectorAll(".app-head__nav > [data-destination]")].map(node => node.dataset.destination),
     DESTINATIONS,
   );
-  for (const id of ["pm", "notifications", "projects", "agents", "environments"]) {
+  for (const id of ["decisions", "pm", "notifications", "projects", "agents", "environments"]) {
     assert.equal(item(id).getAttribute("aria-disabled"), "true", id);
     assert.match(item(id).getAttribute("title"), /Open a project/, id);
   }
@@ -122,25 +123,48 @@ test("AC-1/AC-2: pages without a project get the same header and footer and say 
   assert.deepEqual([...info.children].map(node => node.textContent), ["v9.9.9", "PM: —"]);
 });
 
-test("the PM entry and the footer name the PM and count the waiting decisions", () => {
+test("the PM entry and the footer name the PM; Needs you counts the waiting decisions", () => {
   const { document, chrome, item } = projectPage();
-  assert.equal(item("pm").querySelector(".app-head__count").hidden, true);
+  const count = () => item("decisions").querySelector(".app-head__count");
+  assert.equal(item("pm").querySelector(".app-head__count"), null, "one entry carries the count");
+  assert.equal(count().textContent, "—", "a count that has not arrived is not zero");
   assert.equal(document.querySelector("#app-foot-pm .app-foot__pm").textContent, "PM: —");
   chrome.setPm({ name: "Hikari", decisions: 3 });
   const pm = item("pm");
   assert.equal(pm.querySelector(".app-head__avatar").textContent, "H");
   assert.equal(pm.querySelector(".app-head__label").textContent, "Hikari");
-  assert.equal(pm.querySelector(".app-head__count").textContent, "3");
-  assert.equal(pm.querySelector(".app-head__count").hidden, false);
+  assert.equal(count().textContent, "3");
+  assert.equal(count().hidden, false);
+  assert.equal(item("decisions").getAttribute("aria-label"), "Needs you: 3 decisions waiting");
   assert.equal(pm.getAttribute("aria-label"), "Project Manager Hikari: 3 decisions waiting");
   assert.equal(document.querySelector("#app-foot-pm .app-foot__pm").textContent, "PM: Hikari");
+  chrome.setPm({ name: "Hikari", decisions: null, decisionsAtLeast: 2 });
+  assert.equal(count().textContent, "2+", "the readable part is a minimum");
+  assert.equal(count().dataset.unknown, "true");
+  assert.match(item("decisions").getAttribute("aria-label"), /At least 2 decisions waiting; some projects could not be checked/);
   chrome.setPm({ name: "Hikari", decisions: null });
-  assert.equal(item("pm").querySelector(".app-head__count").hidden, true);
+  assert.equal(count().textContent, "—");
+  chrome.setPm({ name: "Hikari", decisions: 0 });
+  assert.equal(count().hidden, true);
 
   chrome.setActiveSurface("agents");
   assert.equal(item("agents").getAttribute("aria-current"), "page");
   chrome.setActiveSurface("issues");
   assert.equal(item("agents").hasAttribute("aria-current"), false);
+});
+
+// Mock v4: several machines can be open in one browser, and a project's state
+// is a word, not colour alone.
+test("the header names the machine and the project with its state", () => {
+  const { document, chrome } = projectPage();
+  assert.equal(document.querySelector(".app-head__device, .app-head__project"), null);
+  chrome.setDevice("studio");
+  chrome.setProject({ name: "gwt", state: "project_stopped", label: "Project stopped" });
+  assert.equal(document.querySelector(".app-head__device").textContent, "studio");
+  assert.equal(document.querySelector(".app-head__project-name").textContent, "gwt");
+  assert.equal(document.querySelector(".app-head__project-state").textContent, "Project stopped");
+  chrome.setProject({ name: "gwt" });
+  assert.equal(document.querySelector(".app-head__project-state"), null, "an unknown state is not guessed");
 });
 
 // SPEC #3206 FR-009: the bell mirrors the unread model. It moved from the rail.

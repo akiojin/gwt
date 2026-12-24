@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement, focusFirstEnabledButton } from "../hosts/focus.js";
+import { ThemeToggle } from "./ThemeToggle.jsx";
 
 // The header and footer every page shares (Issue #7740, SPEC #7007 F-1).
 // The store carries the entries the host derived from its one destination
@@ -37,7 +38,7 @@ function Entry({ entry, menuOpen, onActivate }) {
       ) : null}
       <span className="app-head__label">{entry.label}</span>
       {entry.count === undefined ? null : (
-        <span className="app-head__count" hidden={!entry.count}>{entry.count}</span>
+        <span className="app-head__count" data-unknown={entry.unknown} hidden={!entry.count}>{entry.count}</span>
       )}
       {entry.hasError === undefined ? null : (
         <span className="app-head__error" hidden={!entry.hasError} aria-hidden="true">!</span>
@@ -155,13 +156,39 @@ export function AppHeaderNav({ store, onChoose, teamHost }) {
   );
 }
 
+const selectBrand = state => state.brand;
+const selectDevice = state => state.device;
+const selectProject = state => state.project;
+
+// Which gwt this is: the machine it runs on and, on a project page, the
+// project with its state as a shape and a word, not colour alone.
+export function AppHeaderContext({ store }) {
+  const device = useStoreSelector(store, selectDevice);
+  const project = useStoreSelector(store, selectProject);
+  return (
+    <>
+      {device ? <span className="app-head__device" title="This machine">{device}</span> : null}
+      {project ? (
+        <span className="app-head__project">
+          <span className="app-head__project-name" title={project.name}>{project.name}</span>
+          {project.state ? (
+            <span className="app-head__project-state" data-state={project.state}>{project.label}</span>
+          ) : null}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
 // The whole header, for pages that do not ship its skeleton in their HTML.
-export function AppHeader({ store, onChoose }) {
-  const model = useStoreSelector(store, selectModel);
+export function AppHeader({ store, onChoose, theme }) {
+  const brand = useStoreSelector(store, selectBrand);
   return (
     <header className="app-head">
-      <span className="app-head__brand">{model.brand}</span>
+      <span className="app-head__brand">{brand}</span>
+      <AppHeaderContext store={store} />
       <AppHeaderNav store={store} onChoose={onChoose} />
+      {theme ? <ThemeToggle store={theme.store} onSelect={theme.onSelect} /> : null}
     </header>
   );
 }

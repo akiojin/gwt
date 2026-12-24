@@ -64,6 +64,7 @@ test("initial navigation honors pending choices and containment owners", () => {
     let hubCatalog = null;
     const routeProjectKey = "project-A";
     let pendingFrameWindowId = null, pendingPmFrame = false, reconcilingWindowCatalog = false;
+    const appChrome = { setDevice() {} };
     const dismissOperatorBriefing = () => {}, connectSocket = () => {}, applyStatus = () => {};
     const traceMeasure = (_event, _detail, render) => render();
     const UI_TRACE_EVENT = {}, versionState = {}, detailMap = new Map();

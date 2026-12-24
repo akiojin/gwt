@@ -14817,6 +14817,7 @@ impl AppRuntime {
         gwt::HubStateView {
             orphan_daemons: self.daemon_supervisor.orphan_views(),
             app_version: crate::runtime_support::current_app_version().to_string(),
+            device_name: gwt::process::current_hostname(),
             projects: self
                 .tabs
                 .iter()

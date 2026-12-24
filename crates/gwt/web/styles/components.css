@@ -132,11 +132,18 @@ body {
      and never overlays surface windows. Issue 4777 T-1 widens it to 64px so
      each surface entry carries a visible label under its icon. */
   grid-template-columns: 64px 1fr;
-  grid-template-rows: 44px 1fr auto;
+  grid-template-rows: 52px 1fr auto;
   grid-template-areas:
     "projectbar projectbar"
     "rail surface"
     "appfoot appfoot";
+}
+
+/* Mock v4: with room for it, the rail names each screen beside its icon. */
+@media (min-width: 1024px) {
+  #app {
+    grid-template-columns: 208px 1fr;
+  }
 }
 
 /* ============================================================
@@ -157,7 +164,7 @@ body {
   border-bottom: 1px solid var(--color-border);
   z-index: 10;
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-normal);
   font-size: var(--type-sm);
   color: var(--color-display-fg);
@@ -205,7 +212,7 @@ body {
   font-family: var(--font-body);
   font-size: var(--type-sm);
   letter-spacing: var(--tracking-normal);
-  color: var(--color-state-active);
+  color: var(--color-accent);
   cursor: pointer;
   pointer-events: auto;
   overflow: hidden;
@@ -213,7 +220,7 @@ body {
 }
 
 .update-cta:hover:not(.is-scheduled, :disabled) {
-  background: color-mix(in oklab, var(--color-state-active) 14%, var(--color-surface-elevated));
+  background: color-mix(in oklab, var(--color-accent) 14%, var(--color-surface-elevated));
 }
 
 .update-cta__dismiss {
@@ -252,8 +259,8 @@ body {
 }
 
 .update-cta.is-ready {
-  border-color: var(--color-state-active, var(--color-focus-ring));
-  color: var(--color-state-active, var(--color-text-primary));
+  border-color: var(--color-accent, var(--color-focus-ring));
+  color: var(--color-accent, var(--color-text-primary));
 }
 
 /* Issue #3906 AC-12: staged update waiting for the host to drain. */
@@ -315,7 +322,7 @@ body {
   color: var(--color-text-strong);
   font-family: var(--font-body);
   font-size: var(--type-lg);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0;
   line-height: 1.2;
 }
@@ -346,7 +353,7 @@ body {
 .update-modal__progress-fill {
   height: 100%;
   width: 0%;
-  background: var(--color-state-active, var(--color-focus-ring));
+  background: var(--color-accent, var(--color-focus-ring));
   transition: width 120ms linear;
 }
 
@@ -420,14 +427,14 @@ body {
 }
 
 .update-modal__btn--primary {
-  border-color: var(--color-state-active, var(--color-focus-ring));
-  background: color-mix(in oklab, var(--color-state-active) 88%, var(--color-surface-elevated));
+  border-color: var(--color-accent, var(--color-focus-ring));
+  background: color-mix(in oklab, var(--color-accent) 88%, var(--color-surface-elevated));
   color: var(--color-canvas);
 }
 
 .update-modal__btn--primary:hover {
-  border-color: var(--color-state-active, var(--color-focus-ring));
-  background: var(--color-state-active, var(--color-focus-ring));
+  border-color: var(--color-accent, var(--color-focus-ring));
+  background: var(--color-accent, var(--color-focus-ring));
 }
 
 .update-modal__btn--secondary {
@@ -494,7 +501,7 @@ body {
 .terminal-context-menu__item:hover,
 .terminal-context-menu__item:focus-visible {
   outline: none;
-  background: color-mix(in oklab, var(--color-state-active) 14%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 14%, transparent);
   color: var(--color-text-strong);
 }
 
@@ -539,7 +546,7 @@ body {
   background: var(--color-surface);
   color: var(--color-link);
   box-shadow: var(--shadow-1);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .op-theme-toggle__option:focus-visible {
@@ -549,7 +556,7 @@ body {
 
 .op-theme-toggle__indicator {
   font-size: 0.85em;
-  color: var(--color-state-active);
+  color: var(--color-accent);
 }
 
 .op-theme-toggle__option[aria-checked="true"] .op-theme-toggle__indicator {
@@ -674,6 +681,7 @@ body {
   color: var(--color-text-muted);
   font-size: var(--type-xs);
   font-weight: 600;
+  text-align: center;
 }
 
 .op-rail__spacer {
@@ -714,7 +722,7 @@ body {
 }
 
 .op-rail__item:active {
-  background: color-mix(in oklab, var(--color-state-active) 14%, var(--color-surface-elevated));
+  background: color-mix(in oklab, var(--color-accent) 14%, var(--color-surface-elevated));
   color: var(--color-text-strong);
 }
 
@@ -760,15 +768,57 @@ body {
 
 .op-rail__surface-label {
   font-family: var(--font-body);
-  font-size: 9.5px;
-  letter-spacing: 0.04em;
+  font-size: var(--type-xs);
+  font-weight: 500;
   line-height: 1.2;
 }
 
 .op-rail__surface[aria-pressed="true"] {
   color: var(--color-text-strong);
   background: var(--color-surface-elevated);
-  border-left-color: var(--color-state-active);
+  border-left-color: var(--color-accent);
+}
+
+/* Mock v4: one 32px row per screen, icon then name, once the rail is wide. */
+@media (min-width: 1024px) {
+  .workspace-tools {
+    align-items: stretch;
+    padding: var(--space-3) var(--space-2);
+  }
+
+  .op-rail__group--surfaces,
+  .app-tools {
+    align-items: stretch;
+  }
+
+  .app-tools__label {
+    padding: 0 var(--space-2) var(--space-1);
+    text-align: start;
+  }
+
+  .op-rail__surface {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: var(--space-2);
+    min-height: 32px;
+    padding: 0 var(--space-2);
+    border-radius: var(--radius-sm);
+  }
+
+  .op-rail__surface-icon {
+    flex: none;
+    width: var(--space-4);
+    height: var(--space-4);
+    line-height: 1;
+    text-align: center;
+  }
+
+  .op-rail__surface-label {
+    overflow: hidden;
+    font-size: var(--type-caption);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 /* Issue 4777 T-1 — at 860px and below the rail becomes a strip across the
@@ -776,7 +826,7 @@ body {
 @media (max-width: 860px) {
   #app {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: 44px auto minmax(0, 1fr) auto;
+    grid-template-rows: 52px auto minmax(0, 1fr) auto;
     grid-template-areas:
       "projectbar"
       "rail"
@@ -811,14 +861,19 @@ body {
     gap: 0;
   }
 
+  /* The strip has no room for the group's name; the group keeps it as its label. */
+  .app-tools__label {
+    display: none;
+  }
+
   .op-rail__surface {
-    width: 64px;
+    width: 72px;
     border-left: 0;
     border-bottom: 2px solid transparent;
   }
 
   .op-rail__surface[aria-pressed="true"] {
-    border-bottom-color: var(--color-state-active);
+    border-bottom-color: var(--color-accent);
   }
 }
 
@@ -837,17 +892,98 @@ body {
   align-items: center;
   gap: var(--space-3);
   min-width: 0;
-  min-height: 44px;
+  min-height: 52px;
   padding: 0 var(--space-4);
   background: var(--color-surface);
   border-bottom: 1px solid var(--color-border);
+}
+
+/* Which gwt this is: the machine, then the project and its state. */
+.app-head__device,
+.app-head__project {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--color-text-muted);
+  font-family: var(--font-body);
+  font-size: var(--type-caption);
+  font-weight: 500;
+}
+
+.app-head__device,
+.app-head__project-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-head__device {
+  max-width: 16ch;
+}
+
+.app-head__project {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.app-head__project-name {
+  max-width: 24ch;
+  color: var(--color-text-strong);
+  font-weight: 600;
+}
+
+.app-head__project-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--type-xs);
+  white-space: nowrap;
+}
+
+.app-head__project-state::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid currentColor;
+  border-radius: var(--radius-pill);
+}
+
+.app-head__project-state:is([data-state="active"], [data-state="launching"], [data-state="idle"]) {
+  color: var(--color-state-active);
+}
+
+.app-head__project-state:is([data-state="active"], [data-state="launching"])::before {
+  background: currentColor;
+}
+
+.app-head__project-state:is([data-state="error"], [data-state="pm_blocked"]) {
+  color: var(--color-state-blocked);
+}
+
+.app-head__project-state:is([data-state="auth_required"], [data-state="quota_hold"]) {
+  color: var(--color-state-needs-input);
+}
+
+/* The row of entries needs the width first; the rail and the page name the
+   project too. */
+@media (max-width: 1099px) {
+  .app-head__device,
+  .app-head__project-state {
+    display: none;
+  }
+}
+
+@media (max-width: 860px) {
+  .app-head__project {
+    display: none;
+  }
 }
 
 .app-head__brand {
   flex: none;
   color: var(--color-display-fg);
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   font-size: var(--type-sm);
   letter-spacing: var(--tracking-normal);
 }
@@ -898,7 +1034,7 @@ body {
   color: var(--color-text);
   font-family: var(--font-body);
   font-size: var(--type-caption);
-  font-weight: 700;
+  font-weight: 600;
   text-transform: none;
   white-space: nowrap;
   cursor: pointer;
@@ -938,9 +1074,9 @@ body {
   place-items: center;
   width: var(--space-5);
   height: var(--space-5);
-  border: 1px solid var(--color-state-active);
+  border: 1px solid var(--color-accent);
   border-radius: var(--radius-pill);
-  color: var(--color-state-active);
+  color: var(--color-accent);
   line-height: 1;
   overflow: hidden;
 }
@@ -959,15 +1095,20 @@ body {
   height: var(--space-4);
   padding: 0 var(--space-1);
   border-radius: var(--radius-pill);
-  background: var(--color-state-active);
+  background: var(--color-accent);
   color: var(--color-canvas);
-  font-weight: 700;
+  font-weight: 600;
   line-height: var(--space-4);
   text-align: center;
 }
 
-[data-destination="pm"] .app-head__count {
+[data-destination="decisions"] .app-head__count {
   background: var(--color-state-needs-input);
+}
+
+[data-destination="decisions"] .app-head__count[data-unknown="true"] {
+  background: transparent;
+  color: var(--color-text-muted);
 }
 
 /* Issue 8522: on the bell the number is decisions, "!" is unread errors, and a
@@ -982,7 +1123,7 @@ body {
   border-radius: var(--radius-sm);
   background: var(--color-state-blocked);
   color: var(--color-canvas);
-  font-weight: 700;
+  font-weight: 600;
   line-height: var(--space-4);
   text-align: center;
 }
@@ -994,7 +1135,7 @@ body {
   height: var(--space-2);
   margin-left: var(--space-1);
   border-radius: var(--radius-pill);
-  background: var(--color-state-active);
+  background: var(--color-accent);
 }
 
 .app-head-popover {
@@ -1048,6 +1189,23 @@ body {
 .app-foot {
   grid-area: appfoot;
   min-width: 0;
+}
+
+/* Mock v4: one line where both fit side by side. */
+@media (min-width: 1280px) {
+  .app-foot {
+    display: flex;
+    background: var(--color-surface);
+  }
+
+  .app-foot .op-status-strip {
+    flex: 1 1 auto;
+  }
+
+  .app-foot__info {
+    flex: 0 1 auto;
+    max-width: 40%;
+  }
 }
 
 .app-foot__info {
@@ -1523,7 +1681,7 @@ button.op-status-strip__cell {
   color: var(--color-text-muted);
   font: inherit;
   font-size: 0.68rem;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0;
   text-align: center;
 }
@@ -1833,7 +1991,7 @@ button.op-runtime-health-detail__process {
 
 .op-drawer__title {
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-normal);
   font-size: var(--type-md);
   margin: 0;
@@ -1911,7 +2069,7 @@ button.op-runtime-health-detail__process {
 .op-hotkey-card__title {
   grid-column: 1 / -1;
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-normal);
   font-size: var(--type-lg);
   margin: 0 0 var(--space-2) 0;
@@ -2043,12 +2201,12 @@ kbd.op-kbd {
   border-color: var(--color-border);
 }
 :root[data-theme] .project-tab:hover {
-  background: color-mix(in oklab, var(--color-state-active) 12%, var(--color-surface-elevated));
+  background: color-mix(in oklab, var(--color-accent) 12%, var(--color-surface-elevated));
 }
 :root[data-theme] .project-tab.active {
-  background: color-mix(in oklab, var(--color-state-active) 22%, var(--color-surface-elevated));
+  background: color-mix(in oklab, var(--color-accent) 22%, var(--color-surface-elevated));
   color: var(--color-text-strong);
-  border-color: var(--color-state-active);
+  border-color: var(--color-accent);
 }
 :root[data-theme] .project-tab-close {
   background: color-mix(in oklab, var(--color-text) 14%, transparent);
@@ -2170,13 +2328,13 @@ kbd.op-kbd {
   border: 1px solid color-mix(in oklab, var(--color-accent) 45%, transparent);
   border-radius: 999px;
   color: var(--color-accent);
-  font-size: 10px;
-  font-weight: 700;
+  font-size: var(--type-xs);
+  font-weight: 600;
   line-height: 1;
   padding: 2px 6px;
 }
 .release-notes-sidebar-date {
-  font-size: 11px;
+  font-size: var(--type-xs);
   color: var(--color-text-muted);
 }
 .release-notes-content {
@@ -2386,8 +2544,8 @@ kbd.op-kbd {
 .workspace-overview-section-label {
   margin: 0 0 8px;
   font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
+  font-size: var(--type-xs);
+  font-weight: 600;
   letter-spacing: 0.12em;
   color: var(--color-text-muted);
 }
@@ -2435,7 +2593,7 @@ kbd.op-kbd {
   background: transparent;
   color: var(--color-text-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--type-xs);
   font-weight: 650;
   line-height: 1;
 }
@@ -2492,7 +2650,7 @@ kbd.op-kbd {
 }
 
 .workspace-overview-row[aria-selected="true"] {
-  border-left-color: var(--color-state-active);
+  border-left-color: var(--color-accent);
   background: var(--color-surface-elevated);
 }
 
@@ -2582,7 +2740,7 @@ kbd.op-kbd {
 
 .workspace-branch-leaf {
   color: var(--color-text-strong);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 /* Relative updated time, right-aligned on the title row (FR-403 ordering made
@@ -2615,7 +2773,7 @@ kbd.op-kbd {
   border: 1px solid var(--color-border);
   color: var(--color-text-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--type-xs);
   font-weight: 650;
   letter-spacing: 0.06em;
   line-height: 1.5;
@@ -2822,7 +2980,7 @@ kbd.op-kbd {
   border-radius: var(--radius-sm);
   color: var(--color-state-remote);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--type-xs);
   font-weight: 650;
   letter-spacing: 0.06em;
   line-height: 1.5;
@@ -2839,7 +2997,7 @@ kbd.op-kbd {
   color: var(--color-state-done);
   background: color-mix(in oklab, var(--color-state-done) 10%, transparent);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--type-xs);
   font-weight: 650;
   letter-spacing: 0.06em;
   line-height: 1.5;
@@ -2852,7 +3010,7 @@ kbd.op-kbd {
   border-radius: var(--radius-sm);
   color: var(--color-text-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--type-xs);
   font-weight: 650;
   letter-spacing: 0.06em;
   line-height: 1.5;
@@ -2945,7 +3103,7 @@ kbd.op-kbd {
    code identifier — so it stays mono with the dim-prefix treatment. */
 .workspace-detail-heading.has-brackets::before,
 .workspace-detail-heading.has-brackets::after {
-  color: var(--color-state-active);
+  color: var(--color-accent);
 }
 
 .workspace-detail-title {
@@ -2985,8 +3143,8 @@ kbd.op-kbd {
   margin: 0 0 10px;
   color: var(--color-text-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
+  font-size: var(--type-xs);
+  font-weight: 600;
   letter-spacing: 0.12em;
 }
 
@@ -3060,7 +3218,7 @@ kbd.op-kbd {
   color: var(--workspace-execution-accent);
   font-family: var(--font-body);
   font-size: var(--type-2xs);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-wide);
 }
 
@@ -3239,12 +3397,12 @@ button.workspace-board-ref:focus-visible {
   color: var(--color-text-strong);
 }
 :root[data-theme] .wizard-button.primary {
-  background: var(--color-state-active);
-  color: var(--color-canvas);
-  border-color: var(--color-state-active);
+  background: var(--color-button-bg);
+  color: var(--color-button-fg);
+  border-color: var(--color-button-bg);
 }
 :root[data-theme] .wizard-button.primary:hover {
-  background: color-mix(in oklab, var(--color-state-active) 85%, var(--color-text-strong));
+  background: var(--color-button-bg-hover);
 }
 /* SPEC-2013 FR-012 / SPEC-3038: destructive variant — a red-tinted ghost on
    the WCAG-checked blocked token, used by Close anyway / Close window /
@@ -3268,13 +3426,13 @@ button.workspace-board-ref:focus-visible {
 :root[data-theme] .project-picker-title,
 :root[data-theme] .project-onboarding-title {
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-normal);
 }
 
 :root[data-theme] .title-text {
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-normal);
   font-size: var(--type-xs);
   color: var(--color-display-fg);
@@ -3317,7 +3475,7 @@ button.workspace-board-ref:focus-visible {
 :root[data-theme] .project-picker-title,
 :root[data-theme] .project-onboarding-title {
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-normal);
   color: var(--color-display-fg);
 }
@@ -3501,7 +3659,7 @@ button.workspace-board-ref:focus-visible {
    ============================================================ */
 
 :root[data-theme] ::selection {
-  background: color-mix(in oklab, var(--color-state-active) 36%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 36%, transparent);
   color: var(--color-text-strong);
 }
 
@@ -3681,8 +3839,8 @@ button.workspace-board-ref:focus-visible {
   background: linear-gradient(
     to right,
     transparent 0%,
-    var(--color-state-active) 25%,
-    var(--color-state-active) 75%,
+    var(--color-accent) 25%,
+    var(--color-accent) 75%,
     transparent 100%
   );
   border-radius: 2px;
@@ -3706,7 +3864,7 @@ button.workspace-board-ref:focus-visible {
   right: 25%;
   bottom: -1px;
   height: 1px;
-  background: color-mix(in oklab, var(--color-state-active) 50%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 50%, transparent);
   border-radius: 1px;
   pointer-events: none;
 }
@@ -3778,7 +3936,7 @@ button.workspace-board-ref:focus-visible {
 }
 
 .kanban-hide-done-toggle input {
-  accent-color: var(--color-state-active);
+  accent-color: var(--color-accent);
 }
 
 .kanban-board {
@@ -3824,7 +3982,7 @@ button.workspace-board-ref:focus-visible {
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface-elevated);
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   font-size: var(--type-xs);
   letter-spacing: var(--tracking-normal);
   color: var(--color-display-fg);
@@ -3852,9 +4010,9 @@ button.workspace-board-ref:focus-visible {
 }
 
 .kanban-column.is-drop-target {
-  outline: 2px dashed var(--color-state-active);
+  outline: 2px dashed var(--color-accent);
   outline-offset: -4px;
-  background: color-mix(in oklab, var(--color-state-active) 6%, var(--color-surface));
+  background: color-mix(in oklab, var(--color-accent) 6%, var(--color-surface));
 }
 
 .kanban-column-empty {
@@ -3881,12 +4039,12 @@ button.workspace-board-ref:focus-visible {
 }
 
 .kanban-card:hover {
-  background: color-mix(in oklab, var(--color-state-active) 8%, var(--color-surface-elevated));
+  background: color-mix(in oklab, var(--color-accent) 8%, var(--color-surface-elevated));
 }
 
 .kanban-card.is-selected {
-  border-color: var(--color-state-active);
-  box-shadow: 0 0 0 1px var(--color-state-active);
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 1px var(--color-accent);
 }
 
 .kanban-card[draggable="true"]:active {
@@ -3985,8 +4143,8 @@ button.workspace-board-ref:focus-visible {
 }
 
 .kanban-card-chip--phase-backlog {
-  background: color-mix(in oklab, var(--color-state-active) 18%, transparent);
-  color: var(--color-state-active);
+  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
+  color: var(--color-accent);
 }
 
 .kanban-card-chip--phase-done {
@@ -4060,8 +4218,8 @@ button.workspace-board-ref:focus-visible {
 }
 
 .workspace-card-link-chip--pr {
-  background: color-mix(in oklab, var(--color-state-active) 18%, transparent);
-  color: var(--color-state-active);
+  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
+  color: var(--color-accent);
 }
 
 .workspace-card-link-chip--tag {
@@ -4074,7 +4232,7 @@ button.workspace-board-ref:focus-visible {
   width: 0.75em;
   height: 0.75em;
   border-radius: 50%;
-  border: 2px solid var(--color-state-active);
+  border: 2px solid var(--color-accent);
   border-top-color: transparent;
   animation: kanban-card-spin 0.9s linear infinite;
 }
@@ -4086,7 +4244,7 @@ button.workspace-board-ref:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .kanban-card-pending {
     animation: none;
-    border-top-color: var(--color-state-active);
+    border-top-color: var(--color-accent);
   }
 }
 
@@ -4120,7 +4278,7 @@ button.workspace-board-ref:focus-visible {
 
 .kanban-drawer-section-title {
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   font-size: var(--type-xs);
   letter-spacing: var(--tracking-normal);
   color: var(--color-text-strong);
@@ -4184,7 +4342,7 @@ button.workspace-board-ref:focus-visible {
 }
 
 .knowledge-related-work-title {
-  font-weight: 700;
+  font-weight: 600;
   color: var(--color-text-strong);
 }
 
@@ -4260,7 +4418,7 @@ button.workspace-board-ref:focus-visible {
 .knowledge-markdown-body h4 {
   margin: var(--space-3) 0 var(--space-2);
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1.2;
   color: var(--color-text-strong);
   letter-spacing: 0;
@@ -4429,13 +4587,13 @@ button.workspace-board-ref:focus-visible {
 }
 
 :root[data-theme] .settings-tab:hover:not([aria-selected="true"]) {
-  background: color-mix(in oklab, var(--color-state-active) 12%, var(--color-surface-elevated));
+  background: color-mix(in oklab, var(--color-accent) 12%, var(--color-surface-elevated));
 }
 
 :root[data-theme] .settings-tab[aria-selected="true"] {
-  background: color-mix(in oklab, var(--color-state-active) 22%, var(--color-surface-elevated));
+  background: color-mix(in oklab, var(--color-accent) 22%, var(--color-surface-elevated));
   color: var(--color-text-strong);
-  border-color: var(--color-state-active);
+  border-color: var(--color-accent);
 }
 
 :root[data-theme] .settings-tab:focus-visible {
@@ -4546,13 +4704,13 @@ button.workspace-board-ref:focus-visible {
 }
 
 :root[data-theme] .settings-select:hover {
-  border-color: var(--color-state-active);
+  border-color: var(--color-accent);
 }
 
 :root[data-theme] .settings-select:focus-visible {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: 2px;
-  border-color: var(--color-state-active);
+  border-color: var(--color-accent);
 }
 
 /* SPEC-2963: remote Board provider config form (client id / channel / secret). */
@@ -4678,7 +4836,7 @@ button.workspace-board-ref:focus-visible {
 :root[data-theme] .settings-input:focus-visible {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: 2px;
-  border-color: var(--color-state-active);
+  border-color: var(--color-accent);
 }
 
 :root[data-theme] .board-auth-row {
@@ -4702,7 +4860,7 @@ button.workspace-board-ref:focus-visible {
 :root[data-theme] .settings-checkbox {
   width: 16px;
   height: 16px;
-  accent-color: var(--color-state-active);
+  accent-color: var(--color-accent);
 }
 
 :root[data-theme] .settings-checkbox:focus-visible {
@@ -4765,7 +4923,7 @@ button.workspace-board-ref:focus-visible {
   color: var(--color-text-strong);
   font-family: var(--font-body);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-wide);
 }
 
@@ -4798,7 +4956,7 @@ button.workspace-board-ref:focus-visible {
 :root[data-theme] .custom-agent-env-input:focus-visible {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: 2px;
-  border-color: var(--color-state-active);
+  border-color: var(--color-accent);
 }
 
 :root[data-theme] .custom-agent-env-actions {
@@ -4888,7 +5046,7 @@ button.workspace-board-ref:focus-visible {
 
 :root[data-theme] .workspace-resume-picker-row-tag.is-conversation {
   background: var(--color-accent-soft);
-  color: var(--color-state-active);
+  color: var(--color-accent);
 }
 
 :root[data-theme] .workspace-resume-picker-row-tag.is-fresh {
@@ -4997,7 +5155,7 @@ button.workspace-board-ref:focus-visible {
 }
 
 .op-usage-card__name {
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.01em;
 }
 
@@ -5014,7 +5172,7 @@ button.workspace-board-ref:focus-visible {
   margin-left: auto;
   color: var(--color-state-blocked);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .op-usage-card__account {
@@ -5176,7 +5334,7 @@ button.workspace-board-ref:focus-visible {
 
 .op-usage-bar__fill {
   height: 100%;
-  background: var(--color-state-active);
+  background: var(--color-accent);
 }
 
 .op-usage-bar__fill[data-severity="warning"] {
@@ -5211,7 +5369,7 @@ button.workspace-board-ref:focus-visible {
 }
 
 .op-usage-chart__col[data-today="true"] .op-usage-chart__bar {
-  background: var(--color-state-active);
+  background: var(--color-accent);
   opacity: 1;
 }
 
@@ -5375,14 +5533,14 @@ button.workspace-board-ref:focus-visible {
 /* Keep the identity readable when the PM is not the focused window. */
 .workspace-window[data-pm="true"] .title-text {
   color: var(--color-text-strong);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .workspace-window[data-pm="true"] .window-role-badge {
   border-color: var(--color-role-pm);
   background: var(--color-role-pm);
   color: var(--color-canvas);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .issue-preview-mode { grid-column: 1 / -1; color: var(--color-text-muted); font-size: var(--type-xs); }
@@ -5702,7 +5860,7 @@ button.workspace-board-ref:focus-visible {
 }
 
 :root[data-theme] .tool-navigation button[aria-current="page"] {
-  border-bottom-color: var(--color-state-active);
+  border-bottom-color: var(--color-accent);
   background: var(--color-surface-elevated);
   font-weight: 600;
 }

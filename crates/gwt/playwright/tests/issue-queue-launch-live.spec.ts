@@ -2308,7 +2308,7 @@ request.catch(() => {});
         await openMemberPlans(memberId);
         const main = current.getByRole("region", { name: "Main pane", exact: true });
         await expect(main.locator(".roster-capacity-note")).toContainText("Busy 1 / Team");
-        await expect(main.locator(`.roster-row[data-member-id="${memberId}"] .roster-current`)).toContainText("In Works");
+        await expect(main.locator(`.roster-row[data-member-id="${memberId}"] .roster-current`)).toContainText("Working");
         await openWorks(current);
         await expect(main).toHaveAttribute("data-surface", "works");
         if (await main.locator(".works-full:not([hidden])").isVisible())

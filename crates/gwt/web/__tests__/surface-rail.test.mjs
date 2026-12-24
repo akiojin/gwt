@@ -79,7 +79,7 @@ test("Issue #8708 separates project navigation from application tools", () => {
   const { document } = parseHTML(html);
   const surfacesGroup = document.getElementById("op-rail");
   assert.deepEqual(Array.from(surfacesGroup.querySelectorAll("button"), item =>
-    item.dataset.surface || item.dataset.cmd), ["themes", "issues", "agents", "board", "open-index"]);
+    item.dataset.surface || item.dataset.cmd), ["themes", "issues", "works", "agents", "board", "open-index"]);
   const tools = document.getElementById("app-tools");
   assert.deepEqual(Array.from(tools.querySelectorAll("button"), item =>
     item.dataset.surface || item.dataset.cmd || item.id),
@@ -88,11 +88,11 @@ test("Issue #8708 separates project navigation from application tools", () => {
   const items = Array.from(surfacesGroup.querySelectorAll("[data-surface]"));
   assert.deepEqual(
     items.map((item) => item.dataset.surface),
-    ["themes", "issues", "agents", "board"],
+    ["themes", "issues", "works", "agents", "board"],
   );
   assert.deepEqual(
     items.map((item) => item.querySelector(".op-rail__surface-label")?.textContent.trim()),
-    ["Themes", "Issues", "Agent history", "Board"],
+    ["Themes", "Issues", "Monitor", "Agent history", "Board"],
   );
   for (const item of items) {
     assert.equal(item.tagName, "BUTTON");
@@ -149,6 +149,6 @@ test("the rail is 64px wide and turns into a top strip at 860px and below", () =
 test("the selected surface is marked by a 2px accent edge, not only by color", () => {
   assert.match(
     componentsCss,
-    /\.op-rail__surface\[aria-pressed="true"\] \{[^}]*border-left-color: var\(--color-state-active\);/,
+    /\.op-rail__surface\[aria-pressed="true"\] \{[^}]*border-left-color: var\(--color-accent\);/,
   );
 });

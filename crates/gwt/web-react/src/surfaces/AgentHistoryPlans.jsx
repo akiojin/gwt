@@ -308,7 +308,7 @@ function MemberRowContent({ name, avatar, purpose, traits, ledger, priorityNotic
         </div>
       </div>
       <Work className={onWork ? "roster-state roster-current" : "roster-state"} hidden={!state}
-        title={onWork ? "Open current work in Works" : undefined} {...workProps}>{state}</Work>
+        title={onWork ? "Open current work in Monitor" : undefined} {...workProps}>{state}</Work>
       <div className="roster-order" role="group" aria-label={`Order and deletion for ${name}`} hidden={!ledger || fixed}>
         <span className="roster-order-position" title="Assignment priority">{index + 1}</span>
         {controls.map(([action, glyph, label, edge]) => {
@@ -328,7 +328,7 @@ function ProjectAssignments({ summaries, projectKey, currentSession, onOpen }) {
   return summaries.map(summary => {
     const project = summary.project_name || "Unknown project";
     const title = summary.project_key === projectKey
-      ? currentSession === summary.session_id ? "Open current work in Works" : "Select this member"
+      ? currentSession === summary.session_id ? "Open current work in Monitor" : "Select this member"
       : `Open project ${project}`;
     return (
       <button key={JSON.stringify([summary.project_key, summary.session_id])} type="button"
@@ -344,7 +344,7 @@ function PmIdentity({ name, reason, onOpenWork, onOpenTerminal }) {
   return (
     <>
       <button type="button" className="roster-pm-name" disabled={!onOpenWork}
-        aria-label={onOpenWork ? `View ${name} in Works` : undefined} onClick={onOpenWork}>{name}</button>
+        aria-label={onOpenWork ? `View ${name} in Monitor` : undefined} onClick={onOpenWork}>{name}</button>
       <span className="roster-pm-wait" hidden={!reason}>{reason ? `Waiting for input · ${reason}` : ""}</span>
       <span className="window-role-badge">PM</span>
       <button type="button" className="wizard-button" data-action="pm-terminal" onClick={onOpenTerminal}>Open PM terminal</button>
@@ -376,7 +376,7 @@ export function AgentHistoryPlans({ store, pmIdentity, rowContents = [], capacit
       {assignment && createPortal(<MemberStats {...assignment} />, assignment.statsHost)}
       {assignment?.current && createPortal(<CurrentWork {...assignment} />, assignment.currentHost, assignment.detailKey)}
       {assignment?.current && createPortal(
-        <button type="button" className="roster-open" onClick={assignment.onOpen}>Open terminal in Works</button>,
+        <button type="button" className="roster-open" onClick={assignment.onOpen}>Open terminal in Monitor</button>,
         assignment.actionsHost, `terminal:${assignment.detailKey}`)}
       {assignment?.activityUnavailable && createPortal(
         <p className="roster-description">Activity unavailable</p>, assignment.activityHost)}

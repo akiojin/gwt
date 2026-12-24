@@ -38,7 +38,7 @@ import { RenderDegradationBanner } from "../surfaces/RenderDegradationBanner.jsx
 import { HomeTasks } from "../surfaces/HomeTasks.jsx";
 import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
-import { AppFooter, AppFooterPm, AppHeader, AppHeaderNav } from "../surfaces/AppChrome.jsx";
+import { AppFooter, AppFooterPm, AppHeader, AppHeaderContext, AppHeaderNav } from "../surfaces/AppChrome.jsx";
 import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
 import { HomeConversation } from "../surfaces/HomeConversation.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
@@ -78,6 +78,7 @@ const islands = Object.freeze({
   "execution-environments": ExecutionEnvironments,
   "app-header": AppHeader,
   "app-header-nav": AppHeaderNav,
+  "app-header-context": AppHeaderContext,
   "app-footer": AppFooter,
   "app-footer-pm": AppFooterPm,
   "project-execution-environments": ProjectExecutionEnvironments,

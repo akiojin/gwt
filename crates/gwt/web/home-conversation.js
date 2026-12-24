@@ -275,6 +275,9 @@ function homeConversationView(state, route) {
   if (state.failure?.topicId && !topics.some(topic => topic.id === state.failure.topicId)) {
     notices.push(state.failure.message);
   }
+  // The readable part of an incomplete count, shown as a minimum.
+  const atLeast = state.projects.reduce((sum, project) => sum
+    + (!project.error && Number.isSafeInteger(project.waitingCount) && project.waitingCount > 0 ? project.waitingCount : 0), 0);
   const greeting = !state.catalogLoaded || !state.loaded ? COPY.loading
     : !state.hasProjects ? COPY.greeting.noProjects
       : !projects.length ? COPY.greeting.noneOpen
@@ -288,6 +291,7 @@ function homeConversationView(state, route) {
     guide: state.catalogLoaded && !state.hasProjects,
     noneOpen: state.catalogLoaded && state.loaded && state.hasProjects && !projects.length,
     waiting: count,
+    waitingAtLeast: atLeast,
     waitingLabel: !state.loaded ? "Loading decisions…" : count == null ? "Decision count unavailable"
       : count ? COPY.waiting(count) : COPY.noneWaiting,
     // The first decision down the timeline that has not been put off.
@@ -461,11 +465,13 @@ export function createHomeConversation({
 
   state.subscribe(current => current, current => {
     const view = homeConversationView(current, route);
-    const waitingChanged = view.waiting !== model.read().waiting;
+    const shown = model.read();
+    const waitingChanged = view.waiting !== shown.waiting || view.waitingAtLeast !== shown.waitingAtLeast;
     model.update(() => view);
     if (waitingChanged || current.pm !== lastPm) {
       lastPm = current.pm;
-      onPmChange({ name: current.pm?.name, avatar: current.pm?.avatar, decisions: view.waiting });
+      onPmChange({ name: current.pm?.name, avatar: current.pm?.avatar,
+        decisions: view.waiting, decisionsAtLeast: view.waitingAtLeast });
     }
   });
   // A message in flight is given a bounded time to be confirmed; once it is

@@ -181,7 +181,7 @@ test("Agents identifies the exact PM before the implementation pool without addi
   assert.equal(f.surface.selectPm({ ...target, session_id: "old" }), false);
   assert.equal(f.surface.selectPm(target), true);
   identity.querySelector('[data-action="pm-terminal"]').click();
-  assert.deepEqual(f.opened, [], "the dedicated PM terminal action must not route to Works");
+  assert.deepEqual(f.opened, [], "the dedicated PM terminal action must not route to Monitor");
   identity.querySelector("button.roster-pm-name").click();
   assert.deepEqual(f.opened, [target]);
   const reason = "Claude Code requires confirmation to continue a session from another account";
@@ -668,7 +668,7 @@ test("legacy roster entries are waiting once work ends and retain their identity
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="m1"]')?.getAttribute("aria-selected"), "true");
   assert.equal(f.surface.element.querySelector(".roster-count").textContent, "3");
   assert.equal(f.surface.element.querySelector(".roster-capacity-value").textContent, "1");
-  assert.match(f.surface.element.querySelector('.roster-row[data-member-id="m1"]').textContent, /In Works/);
+  assert.match(f.surface.element.querySelector('.roster-row[data-member-id="m1"]').textContent, /Working/);
   const rested = f.surface.element.querySelector('.roster-row[data-member-id="rested-idle"]');
   assert.ok(rested, "a legacy member remains registered without a live assignment");
   assert.equal(rested.querySelector(".roster-state").textContent, "Waiting");
@@ -893,8 +893,8 @@ test("Agents announces switch stages, cancels before stop, and offers saved Work
   assert.match(f.surface.element.querySelector(".roster-switch-status").textContent, /Launching next/);
   progress({ ...intent, stage: "failed", reason: "Launch failed; saved work is retained" });
   const recovery = f.surface.element.querySelector('[data-action="open-saved-work"]');
-  assert.equal(recovery?.textContent, "Open saved work in Works"); recovery.click();
-  assert.deepEqual(f.opened, [current], "a pre-stop failure focuses the exact still-live source in Works");
+  assert.equal(recovery?.textContent, "Open saved work in Monitor"); recovery.click();
+  assert.deepEqual(f.opened, [current], "a pre-stop failure focuses the exact still-live source in Monitor");
   assert.deepEqual(f.saved, []);
   f.activityModel.update(state => ({ ...state, snapshot: { host_id: "next" } }));
   recovery.click();

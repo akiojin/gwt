@@ -258,7 +258,7 @@ body {
   font-family: var(--font-body);
   font-size: var(--type-caption);
   letter-spacing: var(--tracking-normal);
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
 }
 
@@ -401,7 +401,7 @@ body {
   color: var(--color-text-strong);
   font-family: var(--font-mono);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1;
   letter-spacing: 0;
   white-space: nowrap;
@@ -417,8 +417,8 @@ body {
 }
 
 .window-worktree-badge[data-worktree-form="branch-backed"] {
-  border-color: var(--color-state-active);
-  background: color-mix(in oklab, var(--color-state-active) 14%, var(--color-surface-elevated));
+  border-color: var(--color-accent);
+  background: color-mix(in oklab, var(--color-accent) 14%, var(--color-surface-elevated));
 }
 
 .window-worktree-badge[data-worktree-form="unknown"] {
@@ -624,7 +624,7 @@ body {
   white-space: nowrap;
   font-family: var(--font-display);
   font-size: var(--type-sm);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0;
   color: var(--color-display-fg);
 }
@@ -673,7 +673,7 @@ body {
   white-space: nowrap;
   font-family: var(--font-display);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0;
   color: var(--color-text);
 }
@@ -705,7 +705,7 @@ body {
   border-radius: var(--radius-sm);
   font-family: var(--font-display);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0;
   line-height: 1;
   white-space: nowrap;
@@ -872,7 +872,7 @@ body {
   font-size: var(--type-xl);
   line-height: 1;
   display: inline-block;
-  color: var(--color-state-active);
+  color: var(--color-accent);
   animation: spin-text 0.8s steps(8) infinite;
 }
 
@@ -898,18 +898,18 @@ body {
   height: 26px;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-sm);
-  background: color-mix(in oklab, var(--color-state-active) 18%, var(--color-canvas-dark));
+  background: color-mix(in oklab, var(--color-accent) 18%, var(--color-canvas-dark));
   color: var(--color-text-strong);
   cursor: pointer;
   font-family: var(--font-mono);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-mono);
   user-select: none;
 }
 
 .overlay-copy-button:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--color-state-active) 28%, var(--color-canvas-dark));
+  background: color-mix(in oklab, var(--color-accent) 28%, var(--color-canvas-dark));
 }
 
 .overlay-copy-button:disabled {
@@ -1111,7 +1111,7 @@ body {
 
 .index-health-title {
   color: var(--color-text-strong);
-  font-weight: 700;
+  font-weight: 600;
   font-size: var(--type-md);
 }
 
@@ -1145,7 +1145,7 @@ body {
 }
 
 .index-match-mode-button[aria-pressed="true"] {
-  background: color-mix(in oklab, var(--color-state-active) 18%, var(--color-surface-elevated));
+  background: color-mix(in oklab, var(--color-accent) 18%, var(--color-surface-elevated));
   color: var(--color-text-strong);
 }
 
@@ -1160,21 +1160,21 @@ body {
 }
 
 .index-scope-button[aria-pressed="true"] {
-  border-color: var(--color-state-active);
+  border-color: var(--color-accent);
   color: var(--color-text-strong);
-  background: color-mix(in oklab, var(--color-state-active) 18%, var(--color-surface-elevated));
+  background: color-mix(in oklab, var(--color-accent) 18%, var(--color-surface-elevated));
 }
 
 .index-run-button {
   min-width: 88px;
   height: 32px;
   padding: 0 12px;
-  border: 1px solid var(--color-state-active);
+  border: 1px solid var(--color-accent);
   border-radius: var(--radius-sm);
-  background: color-mix(in oklab, var(--color-state-active) 22%, var(--color-surface));
+  background: color-mix(in oklab, var(--color-accent) 22%, var(--color-surface));
   color: var(--color-text-strong);
   font: inherit;
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
 }
 
@@ -1299,7 +1299,7 @@ body {
   gap: 10px;
   padding: 13px 12px;
   border-bottom: 1px solid var(--color-border);
-  background: color-mix(in oklab, var(--color-state-active) 12%, var(--color-surface));
+  background: color-mix(in oklab, var(--color-accent) 12%, var(--color-surface));
   color: var(--color-text-strong);
   font-size: var(--type-sm);
 }
@@ -1315,7 +1315,7 @@ body {
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: var(--color-state-active);
+  background: var(--color-accent);
   animation: index-search-loading 900ms ease-in-out infinite;
 }
 
@@ -1353,7 +1353,7 @@ body {
   background: var(--color-surface-elevated);
   color: var(--color-text-muted);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .index-result-row {
@@ -1372,7 +1372,7 @@ body {
 
 .index-result-row[aria-selected="true"],
 .index-result-row:hover {
-  background: color-mix(in oklab, var(--color-state-active) 12%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 12%, transparent);
 }
 
 .index-result-row.is-suggestion {
@@ -1535,8 +1535,8 @@ body {
 .board-destination-chip:hover,
 .board-destination-chip:focus-visible {
   outline: none;
-  border-color: var(--color-state-active);
-  background: color-mix(in oklab, var(--color-state-active) 10%, var(--color-surface));
+  border-color: var(--color-accent);
+  background: color-mix(in oklab, var(--color-accent) 10%, var(--color-surface));
 }
 
 .board-destination-dot {
@@ -1548,7 +1548,7 @@ body {
 }
 
 .board-destination-chip[data-provider="slack"] .board-destination-dot {
-  background: var(--color-state-active);
+  background: var(--color-accent);
 }
 .board-destination-chip[data-provider="teams"] .board-destination-dot {
   background: var(--color-state-remote);
@@ -1567,12 +1567,12 @@ body {
 
 .board-destination-gear {
   color: var(--color-text-muted);
-  font-size: 11px;
+  font-size: var(--type-xs);
   margin-left: 1px;
 }
 
 .board-destination-chip:hover .board-destination-gear {
-  color: var(--color-state-active);
+  color: var(--color-accent);
 }
 
 .board-destination-popover {
@@ -1600,7 +1600,7 @@ body {
 }
 
 .board-destination-popover-title {
-  font-weight: 700;
+  font-weight: 600;
   color: var(--color-text-strong);
 }
 
@@ -1624,7 +1624,7 @@ body {
 
 .board-destination-popover-close:hover {
   color: var(--color-text-strong);
-  background: color-mix(in oklab, var(--color-state-active) 14%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 14%, transparent);
 }
 
 .board-destination-field {
@@ -1638,7 +1638,7 @@ body {
   color: var(--color-text-muted);
   padding: 7px 9px;
   border-radius: var(--radius-sm, 4px);
-  background: color-mix(in oklab, var(--color-state-active) 8%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 8%, transparent);
   border: 1px solid var(--color-border);
 }
 
@@ -1765,7 +1765,7 @@ body {
   font-family: var(--font-display);
   font-size: var(--type-xs);
   letter-spacing: var(--tracking-normal);
-  font-weight: 700;
+  font-weight: 600;
   color: var(--color-display-fg);
   white-space: nowrap;
   overflow: hidden;
@@ -1806,8 +1806,8 @@ body {
 }
 
 .knowledge-status.info {
-  background: color-mix(in oklab, var(--color-state-active) 12%, transparent);
-  color: var(--color-state-active);
+  background: color-mix(in oklab, var(--color-accent) 12%, transparent);
+  color: var(--color-accent);
 }
 
 .knowledge-status.error {
@@ -1875,12 +1875,12 @@ body {
 .knowledge-state-filter button:hover,
 .knowledge-state-filter button:focus-visible {
   color: var(--color-text-strong);
-  background: color-mix(in oklab, var(--color-state-active) 8%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 8%, transparent);
 }
 
 .knowledge-state-filter button.is-active {
-  color: var(--color-state-active);
-  background: color-mix(in oklab, var(--color-state-active) 16%, transparent);
+  color: var(--color-accent);
+  background: color-mix(in oklab, var(--color-accent) 16%, transparent);
 }
 
 /* Issue #3561: the Autonomous control is a state switch (role="switch"), not an
@@ -1941,7 +1941,7 @@ body {
 }
 
 .knowledge-monitor-switch[aria-checked="true"] .knowledge-monitor-switch__track {
-  background: var(--color-state-active);
+  background: var(--color-accent);
 }
 
 .knowledge-monitor-switch[aria-checked="true"] .knowledge-monitor-switch__knob {
@@ -2377,7 +2377,7 @@ body {
 
 .knowledge-row-menu-item:hover,
 .knowledge-row-menu-item:focus-visible {
-  background: color-mix(in oklab, var(--color-state-active) 12%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 12%, transparent);
   color: var(--color-text-strong);
 }
 
@@ -2387,11 +2387,11 @@ body {
 }
 
 .knowledge-row:hover {
-  background: color-mix(in oklab, var(--color-state-active) 8%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 8%, transparent);
 }
 
 .knowledge-row.selected {
-  background: color-mix(in oklab, var(--color-state-active) 18%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
 }
 
 .knowledge-row:last-child {
@@ -2842,7 +2842,7 @@ body {
   margin: 0;
   font-family: var(--font-display);
   font-size: var(--type-md);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-normal);
   color: var(--color-display-fg);
 }
@@ -2882,7 +2882,7 @@ body {
 .knowledge-section-title {
   font-family: var(--font-display);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-normal);
   color: var(--color-text-strong);
 }
@@ -2929,7 +2929,7 @@ body {
 .knowledge-markdown-body h4 {
   margin: var(--space-3) 0 var(--space-2);
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1.2;
   color: var(--color-text-strong);
   letter-spacing: 0;
@@ -3069,7 +3069,7 @@ body {
 }
 
 .profile-status.info {
-  color: var(--color-state-active);
+  color: var(--color-accent);
 }
 
 .profile-status.error {
@@ -3090,11 +3090,11 @@ body {
 }
 
 .profile-row:hover {
-  background: color-mix(in oklab, var(--color-state-active) 8%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 8%, transparent);
 }
 
 .profile-row.selected {
-  background: color-mix(in oklab, var(--color-state-active) 18%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
 }
 
 .profile-row-header,
@@ -3144,8 +3144,8 @@ body {
 }
 
 .profile-chip.active {
-  background: color-mix(in oklab, var(--color-state-active) 18%, transparent);
-  color: var(--color-state-active);
+  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
+  color: var(--color-accent);
 }
 
 .profile-section {
@@ -3297,8 +3297,8 @@ body {
   padding: 10px 12px;
   border: 1px dashed var(--color-border-strong);
   border-radius: var(--radius-md);
-  background: color-mix(in oklab, var(--color-state-active) 6%, transparent);
-  color: var(--color-state-active);
+  background: color-mix(in oklab, var(--color-accent) 6%, transparent);
+  color: var(--color-accent);
   font-family: var(--font-mono);
   font-size: var(--type-xs);
   font-weight: 600;
@@ -3308,7 +3308,7 @@ body {
 }
 
 .profile-env-add-row:hover {
-  background: color-mix(in oklab, var(--color-state-active) 12%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 12%, transparent);
 }
 
 /* SPEC #6476 T-005pf: on a phone the Profile list squeezed the editor to about
@@ -3406,7 +3406,7 @@ body {
   border-radius: var(--radius-md);
   background: transparent;
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   font-size: var(--type-xs);
   letter-spacing: var(--tracking-normal);
   color: var(--color-text);
@@ -3444,9 +3444,9 @@ body {
   min-width: 18px;
   padding: 0 6px;
   border-radius: 999px;
-  background: var(--color-state-active);
+  background: var(--color-accent);
   color: var(--color-canvas);
-  font-size: var(--type-2xs, 10px);
+  font-size: var(--type-2xs);
   line-height: 18px;
   text-align: center;
 }
@@ -3499,7 +3499,7 @@ body {
 }
 
 .board-status.info {
-  color: var(--color-state-active);
+  color: var(--color-accent);
 }
 
 .board-status.error {
@@ -3524,7 +3524,7 @@ body {
 .board-message.user {
   align-self: flex-end;
   border-bottom-right-radius: var(--radius-sm);
-  background: color-mix(in oklab, var(--color-state-active) 14%, var(--color-surface-elevated));
+  background: color-mix(in oklab, var(--color-accent) 14%, var(--color-surface-elevated));
 }
 
 .board-message.agent {
@@ -3545,8 +3545,8 @@ body {
 }
 
 .board-message.for-you {
-  border-color: color-mix(in oklab, var(--color-state-active) 62%, var(--color-border));
-  box-shadow: 0 0 0 1px color-mix(in oklab, var(--color-state-active) 42%, transparent), var(--shadow-2);
+  border-color: color-mix(in oklab, var(--color-accent) 62%, var(--color-border));
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--color-accent) 42%, transparent), var(--shadow-2);
 }
 
 .board-message-meta {
@@ -3575,9 +3575,9 @@ body {
 }
 
 .board-audience-badge.for-you {
-  border-color: color-mix(in oklab, var(--color-state-active) 56%, var(--color-border));
+  border-color: color-mix(in oklab, var(--color-accent) 56%, var(--color-border));
   color: var(--color-text);
-  background: color-mix(in oklab, var(--color-state-active) 18%, var(--color-surface-elevated));
+  background: color-mix(in oklab, var(--color-accent) 18%, var(--color-surface-elevated));
 }
 
 .board-origin-badge {
@@ -3597,7 +3597,7 @@ body {
 .board-reply-quote {
   width: 100%;
   border: 1px solid var(--color-border);
-  border-left: 3px solid var(--color-state-active);
+  border-left: 3px solid var(--color-accent);
   border-radius: var(--radius-sm);
   padding: 7px 9px;
   text-align: left;
@@ -3676,7 +3676,7 @@ body {
   margin-bottom: 8px;
   padding: 8px 10px;
   border: 1px solid var(--color-border);
-  border-left: 3px solid var(--color-state-active);
+  border-left: 3px solid var(--color-accent);
   border-radius: var(--radius-md);
   background: var(--color-surface-elevated);
 }
@@ -3750,7 +3750,7 @@ body {
 .board-for-you-filter.active {
   border-color: var(--color-focus-ring);
   color: var(--color-text);
-  background: color-mix(in oklab, var(--color-state-active) 18%, var(--color-surface));
+  background: color-mix(in oklab, var(--color-accent) 18%, var(--color-surface));
 }
 
 /* SPEC-2041 Phase 23 / Issue #3291 — the single bottom-right layout owner for
@@ -3839,7 +3839,7 @@ body {
   pointer-events: none;
 }
 .toast-alerts__title {
-  font-weight: 700;
+  font-weight: 600;
   color: var(--color-text-strong);
 }
 .toast-alerts__message {
@@ -4003,7 +4003,7 @@ body {
   border: 1px solid transparent;
   font-family: var(--font-mono);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1;
   user-select: none;
 }
@@ -4034,7 +4034,7 @@ body {
 .notification-center__title {
   grid-area: headline;
   min-width: 0;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--color-text-strong);
   overflow-wrap: anywhere;
 }
@@ -4239,7 +4239,7 @@ body {
 }
 
 .logs-status.info {
-  color: var(--color-state-active);
+  color: var(--color-accent);
 }
 
 .logs-status.error {
@@ -4286,11 +4286,11 @@ body {
 }
 
 .logs-entry:hover {
-  background: color-mix(in oklab, var(--color-state-active) 8%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 8%, transparent);
 }
 
 .logs-entry.selected {
-  background: color-mix(in oklab, var(--color-state-active) 18%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
 }
 
 .logs-entry-header {
@@ -4305,7 +4305,7 @@ body {
   border-radius: var(--radius-pill);
   font-family: var(--font-body);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-normal);
 }
 
@@ -4315,8 +4315,8 @@ body {
 }
 
 .logs-severity-chip.info {
-  background: color-mix(in oklab, var(--color-state-active) 18%, transparent);
-  color: var(--color-state-active);
+  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
+  color: var(--color-accent);
 }
 
 .logs-severity-chip.warn {
@@ -4412,11 +4412,11 @@ body {
 }
 
 .branch-row:hover {
-  background: color-mix(in oklab, var(--color-state-active) 8%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 8%, transparent);
 }
 
 .branch-row.selected {
-  background: color-mix(in oklab, var(--color-state-active) 18%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
 }
 
 .branch-row.cleanup-selected {
@@ -4437,7 +4437,7 @@ body {
   color: var(--color-text-muted);
   font-family: var(--font-mono);
   font-size: var(--type-sm);
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
 }
 
@@ -4493,8 +4493,8 @@ body {
 .branch-head {
   padding: 2px 6px;
   border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--color-state-active) 18%, transparent);
-  color: var(--color-state-active);
+  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
+  color: var(--color-accent);
   font-family: var(--font-mono);
   font-size: var(--type-xs);
   letter-spacing: var(--tracking-mono);
@@ -4564,8 +4564,8 @@ body {
 }
 
 .branch-row-action.primary {
-  background: var(--color-state-active);
-  border-color: var(--color-state-active);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
   color: var(--color-canvas);
 }
 
@@ -4682,8 +4682,8 @@ body {
 }
 
 .branch-notice[data-branch-status="checking"] {
-  color: var(--color-state-active);
-  background: color-mix(in oklab, var(--color-state-active) 10%, transparent);
+  color: var(--color-accent);
+  background: color-mix(in oklab, var(--color-accent) 10%, transparent);
 }
 
 /* SPEC-2009 FR-066: the interrupted detail-check now self-heals on reconnect,
@@ -4702,7 +4702,7 @@ body {
   background: linear-gradient(
     100deg,
     transparent 0%,
-    color-mix(in oklab, var(--color-state-active) 24%, transparent) 48%,
+    color-mix(in oklab, var(--color-accent) 24%, transparent) 48%,
     transparent 72%
   );
   transform: translateX(-100%);
@@ -4717,7 +4717,7 @@ body {
 .branch-notice-title {
   font-family: var(--font-body);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-normal);
 }
 
@@ -4759,7 +4759,7 @@ body {
   }
 
   50% {
-    box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-state-active) 18%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-accent) 18%, transparent);
   }
 }
 
@@ -4950,7 +4950,7 @@ body {
     background: linear-gradient(
       100deg,
       transparent 0%,
-      color-mix(in oklab, var(--color-state-active) 14%, transparent) 48%,
+      color-mix(in oklab, var(--color-accent) 14%, transparent) 48%,
       transparent 72%
     );
     transform: translateX(-100%);
@@ -5018,7 +5018,7 @@ body {
 }
 .migration-modal-phase-label {
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-normal);
   margin: 8px 0 4px;
   color: var(--color-display-fg);
@@ -5053,7 +5053,7 @@ body {
   margin-bottom: 8px;
   font-family: var(--font-display);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-normal);
   color: var(--color-text-muted);
 }
@@ -5128,7 +5128,7 @@ body {
   margin: 0 0 10px;
   font-family: var(--font-display);
   font-size: var(--type-md);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-normal);
   color: var(--color-display-fg);
 }
@@ -5235,7 +5235,7 @@ body {
 .clone-project-field-label {
   font-family: var(--font-display);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
   color: var(--color-text-muted);
 }
 
@@ -5284,7 +5284,7 @@ body {
 .clone-project-result-title {
   font-family: var(--font-mono);
   font-size: var(--type-sm);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .clone-project-result-description,
@@ -5314,7 +5314,7 @@ body {
   margin: 0;
   font-family: var(--font-display);
   font-size: var(--type-lg);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-normal);
   color: var(--color-display-fg);
 }
@@ -5386,7 +5386,7 @@ body {
 
 .wizard-progress-step[data-state="active"] .wizard-progress-marker {
   border-color: var(--color-focus-ring);
-  background: var(--color-state-active);
+  background: var(--color-accent);
 }
 
 .wizard-progress-step[data-state="done"] .wizard-progress-marker {
@@ -5433,7 +5433,7 @@ body {
 .wizard-progress-label {
   font-family: var(--font-body);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-normal);
   color: var(--color-text-strong);
 }
@@ -5458,7 +5458,7 @@ body {
 .wizard-summary-label {
   font-family: var(--font-display);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-normal);
   color: var(--color-text-muted);
 }
@@ -5467,7 +5467,7 @@ body {
   min-width: 0;
   font-family: var(--font-mono);
   font-size: var(--type-sm);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-mono);
   color: var(--color-text-strong);
   overflow-wrap: anywhere;
@@ -5512,7 +5512,7 @@ body {
 .launch-section-title {
   font-family: var(--font-display);
   font-size: var(--type-sm);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: var(--tracking-normal);
   color: var(--color-display-fg);
 }
@@ -5594,7 +5594,7 @@ body {
 
 .launch-choice-button.selected {
   border-color: var(--color-focus-ring);
-  background: color-mix(in oklab, var(--color-state-active) 14%, var(--color-surface));
+  background: color-mix(in oklab, var(--color-accent) 14%, var(--color-surface));
 }
 
 .launch-choice-title {
@@ -5603,7 +5603,7 @@ body {
   font-family: var(--font-body);
   font-size: var(--type-xs);
   letter-spacing: var(--tracking-normal);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .agent-dot {
@@ -5647,7 +5647,7 @@ body {
   flex: 0 0 auto;
   font-family: var(--font-body);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
   color: var(--color-text-strong);
 }
 
@@ -5677,7 +5677,7 @@ body {
 
 .start-method-button--recommended {
   border-color: var(--color-focus-ring);
-  background: color-mix(in oklab, var(--color-state-active) 10%, var(--color-surface));
+  background: color-mix(in oklab, var(--color-accent) 10%, var(--color-surface));
   box-shadow: inset 3px 0 0 var(--color-focus-ring);
 }
 
@@ -5688,7 +5688,7 @@ body {
 
 .start-method-button.selected {
   border-color: var(--color-focus-ring);
-  background: color-mix(in oklab, var(--color-state-active) 14%, var(--color-surface));
+  background: color-mix(in oklab, var(--color-accent) 14%, var(--color-surface));
 }
 
 .start-method-button:disabled {
@@ -5704,7 +5704,7 @@ body {
 .start-method-button.is-pending {
   cursor: progress;
   border-color: var(--color-focus-ring);
-  background: color-mix(in oklab, var(--color-state-active) 10%, var(--color-surface));
+  background: color-mix(in oklab, var(--color-accent) 10%, var(--color-surface));
   opacity: 1;
 }
 
@@ -5720,7 +5720,7 @@ body {
   min-width: 0;
   font-family: var(--font-mono);
   font-size: var(--type-sm);
-  font-weight: 700;
+  font-weight: 600;
   color: var(--color-text-strong);
 }
 
@@ -5830,7 +5830,7 @@ body {
 }
 
 .assignee-trait b {
-  font-weight: 700;
+  font-weight: 600;
   color: var(--color-text-strong);
 }
 
@@ -6060,7 +6060,7 @@ body {
   font-family: var(--font-body);
   font-size: var(--type-xs);
   letter-spacing: var(--tracking-normal);
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
   transition: background var(--motion-fast) var(--motion-curve),
     color var(--motion-fast) var(--motion-curve);
@@ -6068,12 +6068,12 @@ body {
 
 .launch-segmented__option:hover {
   color: var(--color-text);
-  background: color-mix(in oklab, var(--color-state-active) 8%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 8%, transparent);
 }
 
 .launch-segmented__option[aria-checked="true"] {
   color: var(--color-text-strong);
-  background: color-mix(in oklab, var(--color-state-active) 16%, var(--color-surface));
+  background: color-mix(in oklab, var(--color-accent) 16%, var(--color-surface));
   border-color: var(--color-focus-ring);
 }
 
@@ -6140,7 +6140,7 @@ body {
 }
 
 .launch-toggle__input:checked + .launch-toggle__track {
-  background: var(--color-state-active);
+  background: var(--color-accent);
 }
 
 .launch-toggle__input:checked + .launch-toggle__track .launch-toggle__knob {
@@ -6179,7 +6179,7 @@ body {
 .launch-range__input {
   width: 100%;
   margin: 0;
-  accent-color: var(--color-state-active);
+  accent-color: var(--color-accent);
   cursor: pointer;
 }
 
@@ -6203,7 +6203,7 @@ body {
   flex: 1 1 0;
   text-align: center;
   font-family: var(--font-body);
-  font-size: 10px;
+  font-size: var(--type-xs);
   letter-spacing: var(--tracking-normal);
   color: var(--color-text-muted);
   white-space: nowrap;
@@ -6221,7 +6221,7 @@ body {
 
 .launch-range__tick[data-active="true"] {
   color: var(--color-text-strong);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .launch-range__description {
@@ -6273,9 +6273,9 @@ body {
 }
 
 .wizard-button.primary {
-  background: var(--color-state-active);
-  color: var(--color-canvas);
-  border-color: var(--color-state-active);
+  background: var(--color-button-bg);
+  color: var(--color-button-fg);
+  border-color: var(--color-button-bg);
 }
 
 @media (max-width: 720px) {
@@ -6330,7 +6330,7 @@ body {
 .project-onboarding-title {
   margin: 0 0 8px;
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   font-size: var(--type-xl);
   letter-spacing: var(--tracking-normal);
   color: var(--color-display-fg);
@@ -6359,7 +6359,7 @@ body {
 .picker-section-label {
   margin: 16px 0 8px;
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   font-size: var(--type-xs);
   letter-spacing: var(--tracking-normal);
   color: var(--color-text-muted);
@@ -6386,7 +6386,7 @@ body {
 }
 
 .recent-project-row:hover {
-  background: color-mix(in oklab, var(--color-state-active) 12%, var(--color-surface));
+  background: color-mix(in oklab, var(--color-accent) 12%, var(--color-surface));
 }
 
 .recent-project-title {
@@ -6501,7 +6501,7 @@ body.route-body {
   color: var(--color-text-muted);
   font-family: var(--font-body);
   font-size: var(--type-caption);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 /* Issue #8079: one bordered list, rows divided by a rule (mock v3). */
@@ -6553,7 +6553,7 @@ body.route-body {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-pill);
   font-family: var(--font-body);
-  font-weight: 700;
+  font-weight: 600;
   white-space: nowrap;
 }
 
@@ -6562,7 +6562,7 @@ body.route-body {
   display: block;
   padding: var(--space-1) 0;
   color: var(--color-text-strong);
-  font-weight: 700;
+  font-weight: 600;
   text-decoration: none;
   overflow-wrap: anywhere;
 }
@@ -6750,13 +6750,13 @@ a.gwt-hub__project:hover,
   overflow-wrap: anywhere;
 }
 .issue-queue-column[data-queue-column="queued"] .knowledge-row[data-queue-source="manual"] { border-left-color: var(--color-state-needs-input); }
-.issue-queue-column[data-queue-column="queued"] .knowledge-row[data-queue-source="auto"] { border-left-color: var(--color-state-active); }
+.issue-queue-column[data-queue-column="queued"] .knowledge-row[data-queue-source="auto"] { border-left-color: var(--color-accent); }
 .issue-queue-column[data-queue-column="active"] .knowledge-row { border-left-color: var(--color-state-success); }
 .issue-queue-column[data-queue-column="done"] .knowledge-row { border-left-color: var(--color-state-done); }
 .issue-card-labels { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1); }
 .issue-card-label, .issue-card-provenance { padding: 0 var(--space-1); border: 1px solid var(--color-border); color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--type-xs); }
 .knowledge-row[data-queue-source="manual"] .issue-card-provenance { color: var(--color-state-needs-input); }
-.knowledge-row[data-queue-source="auto"] .issue-card-provenance { color: var(--color-state-active); }
+.knowledge-row[data-queue-source="auto"] .issue-card-provenance { color: var(--color-accent); }
 .issue-card-updated { color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--type-xs); }
 .issue-backlog-more { width: 100%; }
 .issue-queue-column[data-queue-column="queued"] > .knowledge-empty { padding: var(--space-3); border: 1px dashed var(--color-border-strong); }
@@ -7002,7 +7002,7 @@ body.route-body--chat {
 }
 
 .gwt-setup__steps li[data-state="current"] {
-  border-color: var(--color-state-active);
+  border-color: var(--color-accent);
   color: var(--color-text-strong);
   font-weight: 600;
 }
@@ -7091,12 +7091,12 @@ body.route-body--chat {
 }
 
 .gwt-setup__choice[data-checked="true"] {
-  border-color: var(--color-state-active);
+  border-color: var(--color-accent);
   color: var(--color-text-strong);
 }
 
 .gwt-setup__choice input {
-  accent-color: var(--color-state-active);
+  accent-color: var(--color-accent);
 }
 
 .gwt-setup__name {
@@ -7182,7 +7182,7 @@ body.route-body--chat {
   color: var(--color-role-pm);
   font-family: var(--font-mono);
   font-size: var(--type-sm);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .gwt-home__meta .gwt-home__face {
@@ -7195,7 +7195,7 @@ body.route-body--chat {
   margin: 0;
   color: var(--color-text-strong);
   font-size: var(--type-md);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .gwt-home__sub {
@@ -7210,7 +7210,7 @@ body.route-body--chat {
   background: none;
   color: var(--color-state-needs-input);
   font: inherit;
-  font-weight: 700;
+  font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 3px;
   cursor: pointer;
@@ -7220,7 +7220,7 @@ body.route-body--chat {
   display: inline-block;
   margin-inline-start: var(--space-2);
   color: var(--color-state-needs-input);
-  font-weight: 700;
+  font-weight: 600;
   text-underline-offset: 3px;
 }
 
@@ -7297,7 +7297,7 @@ body.route-body--chat {
 
 .gwt-home__meta-name {
   color: var(--color-text-strong);
-  font-weight: 700;
+  font-weight: 600;
   white-space: nowrap;
 }
 
@@ -7309,7 +7309,7 @@ body.route-body--chat {
   padding: 0 var(--space-2);
   border-radius: var(--radius-pill);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
   white-space: nowrap;
 }
 
@@ -7349,7 +7349,7 @@ body.route-body--chat {
   max-width: 100%;
   padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-pill);
-  font: 700 var(--type-caption) var(--font-body);
+  font: 600 var(--type-caption) var(--font-body);
   letter-spacing: var(--tracking-normal);
   text-transform: none;
   white-space: normal;
@@ -7429,7 +7429,7 @@ body.route-body--chat {
 
 .gwt-home__settled-subject {
   color: var(--color-text-strong);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .gwt-home__settled-answer {

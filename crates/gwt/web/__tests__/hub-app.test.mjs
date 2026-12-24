@@ -659,9 +659,38 @@ test("the header's Agents opens the agent ledger from the Hub", async () => {
   assert.deepEqual(assigned, ["/p/0123456789abcdef?view=agents"]);
 });
 
-test("a project page opened with ?view=agents shows the agent ledger and drops the query", () => {
+test("a project page opened with ?view=agents or settings shows that screen and drops the query", () => {
   const appJs = readFileSync(new URL("../app.js", import.meta.url), "utf8");
-  assert.match(appJs, /searchParams\.get\("view"\) === "agents"[\s\S]{0,400}replaceState(?:\?\.)?\([\s\S]{0,200}openAgents\("ledger"\)/);
+  assert.match(appJs, /target === "agents" \|\| target === "settings"[\s\S]{0,400}replaceState(?:\?\.)?\([\s\S]{0,200}openAgents\("ledger"\)[\s\S]{0,80}openSurface\("settings"\)/);
+});
+
+// Mock v4: Home and the decisions list are one screen on two addresses, and
+// the header offers Settings and the theme on every page.
+const settled = async () => { for (let turn = 0; turn < 3; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+
+test("the Hub's header opens the decisions list, Settings and the theme, and names the machine", async () => {
+  const { app, document, sockets, assigned } = fixture();
+  const item = id => document.querySelector(`header.app-head [data-destination="${id}"]`);
+  sockets[0].open();
+  sockets[0].deliver({ kind: "hub_state", hub: { ...hubState([projectA]).hub, device_name: "studio" } });
+  await settled();
+  assert.equal(document.querySelector(".app-head__device").textContent, "studio");
+  assert.ok(document.querySelector("header.app-head #op-theme-toggle"), "the theme is chosen here too");
+  assert.equal(item("pm").getAttribute("aria-current"), "page");
+  item("decisions").click(); await settled();
+  assert.deepEqual(assigned, ["/?view=decisions"]);
+  app.openSettings();
+  assert.deepEqual(assigned.slice(1), [`/p/${projectA.project_key}?view=settings`]);
+});
+
+test("the decisions list marks Needs you, and the PM entry leads back to Home", async () => {
+  const { document, assigned } = fixture("?view=decisions");
+  const item = id => document.querySelector(`header.app-head [data-destination="${id}"]`);
+  await settled();
+  assert.equal(item("decisions").getAttribute("aria-current"), "page");
+  assert.equal(item("pm").hasAttribute("aria-current"), false);
+  item("pm").click(); await settled();
+  assert.deepEqual(assigned, ["/"]);
 });
 
 // Issue #7648 AC-7: the page at `/` opens the execution environments screen

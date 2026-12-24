@@ -105,7 +105,7 @@ test.describe("mobile project chrome", () => {
     })));
     await expect(notice).toHaveCount(0);
     await page.setViewportSize({ width: 1360, height: 900 });
-    await expect(page.locator(".project-bar")).toHaveCSS("height", "44px");
+    await expect(page.locator(".project-bar")).toHaveCSS("height", "52px");
     await expect(page.locator(".op-theme-toggle")).toHaveCSS("height", "22px");
     expect(pageErrors.get(page)).toEqual([]);
   });
@@ -177,7 +177,6 @@ test.describe("Operator chrome reduced-motion", () => {
   test("the rail renders identically under prefers-reduced-motion", async ({ page }) => {
     await expect(page.locator(".op-rail")).toBeVisible();
     await expect(page.locator('[data-surface="issues"]')).toBeVisible();
-    // Issue #7880 (design item 137): Works has no rail entry.
-    await expect(page.locator('[data-surface="works"]')).toHaveCount(0);
+    await expect(page.locator('[data-surface="works"]')).toBeVisible();
   });
 });

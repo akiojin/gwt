@@ -1479,11 +1479,11 @@ test("modal buttons follow the ghost / primary / destructive hierarchy (SPEC-303
     /:root\[data-theme\] \.wizard-button\s*\{[^}]*background:\s*transparent/,
     "base .wizard-button must be ghost (transparent background)",
   );
-  // Primary stays the single solid accent.
+  // Primary stays the single solid fill.
   assert.match(
     css,
-    /:root\[data-theme\] \.wizard-button\.primary\s*\{[^}]*var\(--color-state-active\)/,
-    ".wizard-button.primary keeps the solid accent treatment",
+    /:root\[data-theme\] \.wizard-button\.primary\s*\{[^}]*background:\s*var\(--color-button-bg\)/,
+    ".wizard-button.primary keeps the solid button treatment",
   );
   // Destructive becomes a red-tinted ghost on the WCAG-checked blocked token.
   assert.match(

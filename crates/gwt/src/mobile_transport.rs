@@ -1614,6 +1614,7 @@ mod tests {
                 hub: HubStateView {
                     orphan_daemons: Vec::new(),
                     app_version: "1.0.0".into(),
+                    device_name: "device".into(),
                     projects: Vec::new(),
                     recent_projects: Vec::new(),
                 },

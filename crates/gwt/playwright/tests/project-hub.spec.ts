@@ -607,7 +607,7 @@ test.describe("Project Hub and routes", () => {
  * shares, in a real browser against the deterministic route backend.
  */
 test.describe("shared header and footer", () => {
-  const destinations = ["notifications", "projects", "environments", "menu", "pm", "agents"];
+  const destinations = ["decisions", "notifications", "projects", "environments", "menu", "pm", "agents"];
 
   async function openRoute(page: Page, testInfo: { project: { name: string } }, path: string) {
     const errors = collectBrowserErrors(page);
@@ -784,7 +784,7 @@ test.describe("shared header and footer", () => {
     // Scrolling the row dismisses the popover, so let the reset above settle first.
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await page.setViewportSize({ width: 1360, height: 900 });
-    await expect(page.locator(".app-head")).toHaveCSS("height", "44px");
+    await expect(page.locator(".app-head")).toHaveCSS("height", "52px");
     // Issue #7639: Projects opens the project list, the Projects view of `/`.
     await entry(page, "projects").click();
     await expect(page).toHaveURL(/\/\?view=projects$/);

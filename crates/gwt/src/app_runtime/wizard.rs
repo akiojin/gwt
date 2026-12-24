@@ -2086,7 +2086,7 @@ impl AppRuntime {
             return launch_agent_open_error(
                 client_id,
                 format!(
-                    "{} is not a Work surface. Open Works to use this action.",
+                    "{} is not a Work surface. Open Monitor to use this action.",
                     window.preset.title()
                 ),
             );
@@ -2936,7 +2936,7 @@ impl AppRuntime {
                 "resume_branch_latest_agent rejected: wrong preset"
             );
             return branch_error(format!(
-                "{} is not a Work surface. Open Works to use this action.",
+                "{} is not a Work surface. Open Monitor to use this action.",
                 window.preset.title()
             ));
         }

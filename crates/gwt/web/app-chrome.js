@@ -23,11 +23,18 @@ const COPY = {
     waiting: count => `${count} decision${count === 1 ? "" : "s"} waiting`,
     none: "no decisions waiting",
   },
+  // Mock v4: people have one entry for everything that waits for them.
+  decisions: {
+    title: "Decisions waiting for you",
+    unknown: "Decision count unavailable",
+    partial: count => `At least ${count} decision${count === 1 ? "" : "s"} waiting; some projects could not be checked`,
+  },
   notifications: {
     // Issue #8516: these are error notifications, unlike the strip's agent errors.
     unread: (count, decisions, hasError) => `Notifications (${count} unread${decisions ? `, ${decisions} decision${decisions === 1 ? "" : "s"}` : ""}${hasError ? ", includes error notifications" : ""})`,
   },
   destinations: {
+    decisions: { label: "Needs you", title: "Decisions waiting for you" },
     pm: { label: "PM", title: "Project Manager" },
     notifications: { label: "Notifications", title: "Notifications" },
     projects: { label: "Projects", title: "Projects" },
@@ -45,9 +52,10 @@ const COPY = {
   } },
 };
 
-// The tab row, in display order. `surface` marks the entry while that
+// The entries, in display order. `surface` marks the entry while that
 // surface is showing.
 const HEADER_DESTINATIONS = Object.freeze([
+  { id: "decisions", kind: "decisions", surface: "decisions" },
   { id: "notifications", kind: "notifications" },
   { id: "projects", surface: "projects" },
   { id: "environments", surface: "environments" },
@@ -95,10 +103,21 @@ function chromeView(state, handlers) {
       const avatar = agentAvatar({ name: view.label, avatar: state.pmAvatar });
       view.avatar = avatar.glyph;
       if (avatar.imageUrl) view.avatarImage = avatar.imageUrl;
-      view.count = waiting;
       if (!view.reason) {
         view.title = `${COPY.pm.title}${pmName ? ` ${pmName}` : ""}: ${state.decisions == null ? "decision count unavailable" : waiting ? COPY.pm.waiting(waiting) : COPY.pm.none}`;
         view.ariaLabel = view.title;
+      }
+    } else if (destination.kind === "decisions") {
+      // Unknown is never drawn as zero (gui-full-refresh, edge cases): an
+      // unreadable project leaves a dash, or the readable part as a minimum.
+      const unknown = state.decisions == null;
+      const atLeast = unknown ? countOf(state.decisionsAtLeast) : countOf(state.decisions);
+      view.count = unknown ? (atLeast ? `${atLeast}+` : "—") : atLeast;
+      view.unknown = unknown || undefined;
+      if (!view.reason) {
+        view.title = unknown ? (atLeast ? COPY.decisions.partial(atLeast) : COPY.decisions.unknown)
+          : atLeast ? COPY.pm.waiting(atLeast) : "No decisions waiting";
+        view.ariaLabel = `${view.label}: ${view.title}`;
       }
     } else if (destination.kind === "notifications") {
       const unread = countOf(state.unread);
@@ -122,6 +141,8 @@ function chromeView(state, handlers) {
   });
   return {
     brand: COPY.brand,
+    device: state.device,
+    project: state.project,
     navLabel: COPY.navLabel,
     entries,
     footer: { connection: COPY.footer.connection[state.connection], version: state.version, pm: `${COPY.footer.pm}: ${pmName || COPY.footer.pmUnknown}` },
@@ -149,7 +170,7 @@ export function projectPm(roster, pmWindow) {
 export function createAppChrome({ document, handlers = {} }) {
   let state = {
     connection: "unavailable",
-    pmName: "", pmAvatar: null, decisions: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, surface: null, version: "",
+    pmName: "", pmAvatar: null, decisions: null, decisionsAtLeast: 0, device: "", project: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, surface: null, version: "",
   };
   const model = createUiStateStore(chromeView(state, handlers));
   const set = patch => {
@@ -164,13 +185,22 @@ export function createAppChrome({ document, handlers = {} }) {
     // A page that ships the header and footer skeleton in its HTML mounts
     // only the parts that change.
     mountNav: container => mount("app-header-nav", container, { teamHost: document.getElementById("app-head-team") }),
+    mountContext: container => mount("app-header-context", container),
     mountFooterPm: container => mount("app-footer-pm", container),
     // Any other page gets the whole header and footer to place around its content.
-    mountPage: () => ({
-      header: mount("app-header", createDetachedIslandContainer(document)),
+    // `theme` (a store and a setter) adds the theme switch to the header.
+    mountPage: ({ theme } = {}) => ({
+      header: mount("app-header", createDetachedIslandContainer(document), { theme }),
       footer: mount("app-footer", createDetachedIslandContainer(document)),
     }),
-    setPm: ({ name = "", decisions = null, avatar = null } = {}) => set({ pmName: name, decisions, pmAvatar: avatar }),
+    setPm: ({ name = "", decisions = null, decisionsAtLeast = 0, avatar = null } = {}) =>
+      set({ pmName: name, decisions, decisionsAtLeast, pmAvatar: avatar }),
+    // The machine this page is served from; several can be open in one browser.
+    setDevice: device => { if ((device || "") !== state.device) set({ device: device || "" }); },
+    // The project this page shows and its one-word state, or null on `/`.
+    setProject: project => {
+      if (JSON.stringify(project) !== JSON.stringify(state.project)) set({ project });
+    },
     setNotifications: ({ count = 0, decisions = 0, hasError = false, open = false } = {}) =>
       set({ unread: count, unreadDecisions: decisions, unreadHasError: hasError, notificationsOpen: open }),
     setActiveSurface: surface => set({ surface }),

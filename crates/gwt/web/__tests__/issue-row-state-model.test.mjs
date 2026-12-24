@@ -197,7 +197,7 @@ test("AC34 stale Issue windows cannot offer Focus or agent faces in row, detail 
     fixture.body.querySelector('[data-issue-detail-view="output"]').click();
     const detail = fixture.body.querySelector(".knowledge-detail-pane");
     assert.equal(detail.querySelector('[data-action="open-window"], [data-action="focus-surface-window"]'), null);
-    assert.doesNotMatch(detail.textContent, /Shown in Works|Read-only preview/);
+    assert.doesNotMatch(detail.textContent, /Shown in Monitor|Read-only preview/);
   }
   fixture.setLiveAgents([live, { ...stale[0], id: "absent-4499" },
     { ...stale[1], session_id: "successor-5016" }]);
@@ -785,7 +785,7 @@ test("Issue #4804 focuses its existing window across repeated actions and permit
 
   assert.ok(!fixture.body.querySelector('[data-action="windowize-issue-preview"]'),
     "Kanban and the output preview offer focus while this project already has a window");
-  assert.match(fixture.body.querySelector(".issue-preview-empty").textContent, /Shown in Works/);
+  assert.match(fixture.body.querySelector(".issue-preview-empty").textContent, /Shown in Monitor/);
   const focus = fixture.body.querySelector('[data-action="focus-surface-window"]');
   focus.click();
   focus.click();
@@ -1109,7 +1109,7 @@ test("after Windowize the row shows the agent as on the canvas and offers focus"
   assert.equal(face.dataset.windowId, "agent-1");
   assert.equal(face.querySelector(".terminal-root"), null, "no second input face for the PTY");
   assert.equal(fixture.calls.terminalMounts.length, 0, "nothing is mounted");
-  assert.match(face.textContent, /Shown in Works/);
+  assert.match(face.textContent, /Shown in Monitor/);
   assert.equal(face.querySelector('[data-action="windowize-issue-preview"]'), null);
   assert.equal(row.querySelector(".knowledge-row-badge").textContent, "Running");
   assert.deepEqual(visibleActions(row), ["focus-surface-window"]);

@@ -42,14 +42,14 @@ test.describe("Surface rail", () => {
     await page.goto(surfaceAppUrl);
     await expect(windowById(page, "board-window")).toBeVisible();
     const rail = page.locator("#op-rail");
-    await expect(rail.locator("button")).toHaveText(["Themes", "Issues", "Agent history", "Board", /Index/]);
+    await expect(rail.locator("button")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board", /Index/]);
     await page.locator('[data-destination="agents"]').click();
     await expect(page.locator('.agents-surface[data-view="ledger"]')).toBeVisible();
     await page.locator("#split-view-button").click();
     const selectors = page.locator(".split-pane__header select");
     await expect(selectors).toHaveCount(2);
     for (const picker of await selectors.all()) {
-      await expect(picker.locator("option:enabled")).toHaveText(["Themes", "Issues", "Works", "Agent history", "Board"]);
+      await expect(picker.locator("option:enabled")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board"]);
     }
     await expect(selectors.first().locator("option:checked")).toHaveText("Choose project screen");
     await selectors.first().selectOption("agents");
@@ -471,7 +471,7 @@ test.describe("Surface rail", () => {
     await expect(left).toHaveAttribute("data-surface", "settings");
     await expect(left.locator(".workspace-window[data-preset='settings']")).toBeVisible();
     await expect(right).toHaveAttribute("data-surface", "works");
-    await expect(left.getByRole("option", { name: "Works", exact: true })).toHaveJSProperty("disabled", false);
+    await expect(left.getByRole("option", { name: "Monitor", exact: true })).toHaveJSProperty("disabled", false);
     await page.setViewportSize({ width: 1000, height: 800 });
     await expect(right.locator(".work-row").first()).toBeVisible();
     await expect(left).toHaveAttribute("data-surface", "settings");
@@ -858,12 +858,10 @@ test.describe("Surface rail", () => {
     const entry = (surface: string) => rail.locator(`[data-surface='${surface}']`);
 
     await expect(windowById(page, "board-window")).toBeVisible({ timeout: 10_000 });
-    await expect(surfaces.locator(".op-rail__surface-label")).toHaveText(["Themes", "Issues", "Agent history", "Board"]);
+    await expect(surfaces.locator(".op-rail__surface-label")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board"]);
     await expect(page.locator("#app-tools .op-rail__surface-label")).toHaveText(["Settings", "Logs", "Env vars"]);
-    // Issue #7880 (design item 137): Works is folded into Issues.
-    await expect(entry("works")).toHaveCount(0);
     await expect(entry("pm")).toHaveCount(0);
-    for (const surface of ["themes", "issues", "agents", "board", "settings"]) {
+    for (const surface of ["themes", "issues", "works", "agents", "board", "settings"]) {
       await expect(entry(surface).locator("svg")).toBeVisible();
     }
 
@@ -871,7 +869,7 @@ test.describe("Surface rail", () => {
     await expect(windowById(page, "board-window")).toHaveClass(/focused/);
     await expect(pressedSurfaces(page)).resolves.toEqual(["board"]);
     const railWidth = await rail.evaluate((element) => element.getBoundingClientRect().width);
-    expect(railWidth).toBe(64);
+    expect(railWidth).toBe(208);
     await expect(page.locator(".app-head [data-destination=pm]")).toBeVisible();
     // The pressed entry carries a 2px accent edge, not only a color change.
     await expect(entry("board")).toHaveCSS("border-left-width", "2px");
@@ -884,10 +882,9 @@ test.describe("Surface rail", () => {
     expect(accent).not.toBe(idleEdge);
 
     // Works lists canonical local agents and the PM without canvas controls.
-    // It has no rail entry, so no rail entry is pressed while it shows.
     await clearMessages(page);
     await openWorks(page);
-    await expect.poll(() => pressedSurfaces(page)).toEqual([]);
+    await expect.poll(() => pressedSurfaces(page)).toEqual(["works"]);
     await expectSurfaceOnly(page);
     expect(
       (await sentMessages(page)).filter(

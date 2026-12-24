@@ -187,7 +187,7 @@ test.describe("Works and Agents approved baseline", () => {
       // project picker. Inspect the retained Works view during that gap.
       if (placement !== "empty") {
         await openRail(page, "works");
-        if (await full(page).isVisible()) await full(page).getByRole("button", { name: "Back to Works" }).click();
+        if (await full(page).isVisible()) await full(page).getByRole("button", { name: "Back to Monitor" }).click();
         await expect(works(page).locator(".work-row")).toHaveCount(1);
       }
     };
@@ -355,7 +355,7 @@ test.describe("Works and Agents approved baseline", () => {
     await current.click();
     await expect(full(page)).toBeVisible();
     expect(await full(page).locator(".xterm").evaluate(node => node === (window as any).__workspaceTerminal)).toBe(true);
-    await full(page).getByRole("button", { name: "Back to Works" }).click();
+    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
     await expect(workRow(page, "agent-one").locator(".work-purpose")).toHaveText("Shared workspace title");
   });
 
@@ -367,7 +367,7 @@ test.describe("Works and Agents approved baseline", () => {
     await page.evaluate(() => (window as any).__worksAgentsFixture.output("agent-one", "Waiting for background terminal\r\n"));
     await page.locator(".app-head [data-destination=agents]").click();
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 2 / Team 3");
-    await expect(roster(page).locator('.roster-row[data-member-id="m-one"] .roster-state')).toContainText("In Works");
+    await expect(roster(page).locator('.roster-row[data-member-id="m-one"] .roster-state')).toContainText("Working");
     await page.screenshot({ path: info.outputPath("issue-6362-background-busy.png") });
     await page.evaluate(() => (window as any).__worksAgentsFixture.census(null));
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy — / Team 3");
@@ -508,7 +508,7 @@ test.describe("Works and Agents approved baseline", () => {
       await source.getByRole("button", { name: "View Yuu in Agents" }).press("Enter");
       const pm = roster(page).getByRole("group", { name: "Project Manager", exact: true });
       await expect(pm.locator(".roster-pm-name")).toHaveText("Yuu");
-      const open = pm.getByRole("button", { name: "View Yuu in Works" });
+      const open = pm.getByRole("button", { name: "View Yuu in Monitor" });
       await expect(open).toBeFocused();
       await expectNoHorizontalOverflow(page, ".agents-surface:not(.agents-surface--preview)");
       await page.screenshot({ path: info.outputPath(`pm-navigation-${width}.png`) });
@@ -605,7 +605,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect.poll(async () => (await sent(page)).some(message => message.kind === "terminal_input" && message.id === "agent-one" && message.data === "q")).toBe(true);
     await expect(full(page)).toBeVisible();
     await expect(full(page).locator("input, form, [data-action='close'], [data-action='stop']")).toHaveCount(0);
-    await full(page).getByRole("button", { name: "Back to Works" }).click();
+    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
     await expect(workRow(page, "agent-one")).toBeFocused();
     expect(await works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm').evaluate(node => node === (window as any).__worksNativeTerminal)).toBe(true);
     await page.keyboard.press("Space"); await expect(full(page)).toBeVisible();
@@ -621,7 +621,7 @@ test.describe("Works and Agents approved baseline", () => {
     await roster(page).locator('.roster-row[data-member-id="m-one"] .roster-current').press("Enter");
     await expect(main(page)).toHaveAttribute("data-surface", "works");
     expect(await full(page).locator(".xterm").evaluate(node => node === (window as any).__worksNativeTerminal)).toBe(true);
-    await full(page).getByRole("button", { name: "Back to Works" }).click();
+    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
     await workRow(page, "agent-one").getByRole("button", { name: "View Aster in Agents" }).press("Enter");
     await expect(main(page)).toHaveAttribute("data-surface", "agents");
     const purpose = roster(page).locator('.roster-row[data-member-id="m-one"] .roster-purpose');
@@ -635,7 +635,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(main(page)).toHaveAttribute("data-surface", "works");
     await expect(full(page).locator(".works-full-name")).toHaveText("Aster");
 
-    await full(page).getByRole("button", { name: "Back to Works" }).click();
+    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
     await workRow(page, "agent-one").getByRole("button", { name: "View Aster in Agents" }).press("Enter");
     const now = roster(page).locator(".roster-now button");
     await now.focus();
@@ -649,9 +649,9 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(main(page)).toHaveAttribute("data-surface", "works");
     expect(await full(page).locator(".xterm").evaluate(node => node === (window as any).__worksNativeTerminal)).toBe(true);
 
-    await full(page).getByRole("button", { name: "Back to Works" }).click();
+    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
     await workRow(page, "agent-one").getByRole("button", { name: "View Aster in Agents" }).press("Enter");
-    const terminalAction = roster(page).getByRole("button", { name: "Open terminal in Works", exact: true });
+    const terminalAction = roster(page).getByRole("button", { name: "Open terminal in Monitor", exact: true });
     await terminalAction.focus();
     await page.keyboard.down("Space");
     await page.evaluate(() => (window as any).__worksAgentsFixture.workspaceTitle("Updated before opening terminal"));
@@ -661,7 +661,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(main(page)).toHaveAttribute("data-surface", "works");
     expect(await full(page).locator(".xterm").evaluate(node => node === (window as any).__worksNativeTerminal)).toBe(true);
 
-    await full(page).getByRole("button", { name: "Back to Works" }).click();
+    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
     await workRow(page, "agent-one").getByRole("button", { name: "View Aster in Agents" }).press("Enter");
     const memberOrder = () => roster(page).locator(".roster-row").evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.memberId));
     await page.evaluate(() => (window as any).__worksAgentsFixture.reorderMembers(["m-two", "m-one", "m-idle"]));
@@ -676,7 +676,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(main(page)).toHaveAttribute("data-surface", "works");
     await expect(full(page).locator(".works-full-name")).toHaveText("Aster");
     expect(await full(page).locator(".xterm").evaluate(node => node === (window as any).__worksNativeTerminal)).toBe(true);
-    await full(page).getByRole("button", { name: "Back to Works" }).click();
+    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
     for (const [state, label] of [["idle", "Idle"], ["error", "Error"], ["waiting", "Waiting"]]) {
       await page.evaluate(status => (window as any).__worksAgentsFixture.status("agent-two", status), state);
       await expect(workRow(page, "agent-two").locator(".work-state")).toHaveText(label);
@@ -805,7 +805,7 @@ test.describe("Works and Agents approved baseline", () => {
     await full(page).locator(".xterm-helper-textarea").press("k");
     await expect.poll(async () => (await sent(page)).some(message =>
       message.kind === "terminal_input" && message.id === "agent-one" && message.data === "k")).toBe(true);
-    await full(page).getByRole("button", { name: "Back to Works" }).click();
+    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
     await page.screenshot({ path: info.outputPath("works-telemetry-preserved.png") });
   });
 
@@ -835,7 +835,7 @@ test.describe("Works and Agents approved baseline", () => {
       (window as any).__worksLineTerminal = node;
     });
     await openRail(page, "settings");
-    const input = page.getByRole("spinbutton", { name: "Works output lines", exact: true });
+    const input = page.getByRole("spinbutton", { name: "Monitor output lines", exact: true });
     await expect(input).toHaveValue("3");
     for (const count of [5, 10]) {
       await input.fill(String(count)); await input.press("Tab");
@@ -885,7 +885,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(full(page).locator(".works-full-name .window-role-badge")).toHaveText("PM");
     await full(page).getByRole("button", { name: "Next work" }).click();
     await expect(full(page).locator(".works-full-name")).toHaveText("Aster");
-    await full(page).getByRole("button", { name: "Back to Works" }).click();
+    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
     await expectLines(10);
     await page.screenshot({ path: info.outputPath("works-output-lines-10.png") });
   });
@@ -1184,12 +1184,12 @@ test.describe("Works and Agents approved baseline", () => {
     // Select by the name: the row center can be its current-work link (Issue #8512 removed the row stats).
     await busy.locator("h3").click();
     const beforeWorkEnded = await sent(page);
-    await expect(busy.locator(".roster-state")).toHaveText("In Works #4777");
+    await expect(busy.locator(".roster-state")).toHaveText("Working on #4777");
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Registered 4 · Busy 2 / Team 4");
     await openRail(page, "agents");
     await roster(page).locator(".roster-now button").click();
     await expect(full(page).locator(".works-full-name")).toHaveText("Aster");
-    await full(page).getByRole("button", { name: "Back to Works" }).click();
+    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
     await expect(workRow(page, "agent-one")).toBeVisible();
     await page.evaluate(() => (window as any).__worksAgentsFixture.census(["agent-two", "pm-window"]));
     await expect(workRow(page, "agent-one")).toHaveCount(0);
@@ -2097,7 +2097,7 @@ async function installWorksAgentsBackend(page: Page) {
             worksPreviewLines = message.works_preview_lines;
             sessionStorage.setItem("fixture:works-preview-lines", String(worksPreviewLines));
             this.emit({ kind: "system_settings_updated", language: message.language, works_preview_lines: worksPreviewLines });
-          } else this.emit({ kind: "system_settings_error", message: "Invalid fixture Works output lines" });
+          } else this.emit({ kind: "system_settings_error", message: "Invalid fixture Monitor output lines" });
         }
         if (message.kind === "list_supported_agents" && !holdCatalogs) this.emit({ kind: "supported_agent_list", agents: [
           { id: "codex", name: "Codex", installed: true }, { id: "claude", name: "Claude Code", installed: true },

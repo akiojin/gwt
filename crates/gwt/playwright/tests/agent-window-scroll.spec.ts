@@ -296,7 +296,7 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
       const actions = await items.evaluateAll(nodes => nodes.map(node =>
         node.getAttribute("data-surface") ?? node.getAttribute("data-cmd")));
       expect(actions.sort()).toEqual([
-        "agents", "board", "issues", "open-index", "open-logs", "open-profile", "settings", "themes",
+        "agents", "board", "issues", "open-index", "open-logs", "open-profile", "settings", "themes", "works",
       ]);
       for (const item of await items.all()) {
         await expect(item).toBeInViewport({ ratio: 1 });

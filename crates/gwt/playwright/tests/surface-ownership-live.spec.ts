@@ -176,7 +176,7 @@ test.describe("AC-11 real backend surface ownership", () => {
       await expectLive(terminal, role);
       await typeInto(terminal, "worker-input-" + role);
       await expect(terminal.locator(".xterm-rows")).toContainText(`AC11 INPUT ${role} worker-input-${role}`);
-      await main.getByRole("button", { name: "← Back to Works", exact: true }).click();
+      await main.getByRole("button", { name: "← Back to Monitor", exact: true }).click();
     }
     const shellWindow = (await catalog(page)).find(data => data.preset === "shell")!;
     await showShell(page, shellWindow.id);
@@ -238,7 +238,7 @@ test.describe("AC-11 real backend surface ownership", () => {
     await expectLive(terminal, "WORKER_A");
     await typeInto(terminal, "worker-after-restart");
     await expect(terminal.locator(".xterm-rows")).toContainText("AC11 INPUT WORKER_A worker-after-restart");
-    await main.getByRole("button", { name: "← Back to Works", exact: true }).click();
+    await main.getByRole("button", { name: "← Back to Monitor", exact: true }).click();
     await expect(main.locator(".work-row:visible")).toHaveCount(3);
     await page.screenshot({ path: testInfo.outputPath("live-agents-after-gui-restart.png") });
     expect(errors).toEqual([]);

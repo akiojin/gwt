@@ -95,7 +95,7 @@ function drawFleet(document, svg, data) {
 export function createWorksSurface({ projectKey, document, windowCatalogModel, activityModel, rosterModel, windowDisplayTitle, systemSettingsModel,
   summaryModel, workProjectionModel, onOpenBoard, mountTerminal, mountPreview, onRevokeTerminal = () => {}, onReleaseTerminal = () => {}, onLayout = () => {}, onFocus = () => {}, onSelectMember = () => {}, onSelectReview = () => {}, onSelectPm = () => {}, getTelemetry = () => null }) {
   const element = document.createElement("section");
-  element.className = "works-surface"; element.setAttribute("aria-label", "Works");
+  element.className = "works-surface"; element.setAttribute("aria-label", "Monitor");
   element.innerHTML = `<div class="works-overview"><header class="works-heading"></header>
     <div class="works-today">Today · Tokens <b data-metric="today-total">—</b> · Input <b data-metric="today-input">—</b> · Cache <b data-metric="today-cache">—</b> · Output <b data-metric="today-output">—</b> · Landed PRs <b data-metric="today-landed">—</b>
       <small class="works-availability" data-availability="today"></small></div>
@@ -310,7 +310,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     setPreviewContent(null, null);
     if (!host || disposed) return;
     previewElement = document.createElement("section"); previewElement.className = "works-surface works-surface--preview";
-    previewElement.setAttribute("aria-label", "Works read-only preview"); host.append(previewElement); syncPreview();
+    previewElement.setAttribute("aria-label", "Monitor read-only preview"); host.append(previewElement); syncPreview();
   }
   function sameIdentity(left, right) {
     return left.assignment.window_id === right.assignment.window_id

@@ -1746,7 +1746,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await openWorks(page);
       await expect(surface).toHaveCSS("--works-preview-lines", "3");
       await page.locator('.op-rail__surface[data-surface="settings"]').click();
-      const setting = page.getByRole("spinbutton", { name: "Works output lines", exact: true });
+      const setting = page.getByRole("spinbutton", { name: "Monitor output lines", exact: true });
       await expect(setting).toHaveValue("3");
       await setting.fill("10"); await setting.press("Tab");
       await expect(page.locator('[data-role="system-settings-status"]')).toContainText("Saved system settings");

@@ -3976,7 +3976,7 @@ export function createKnowledgeKanbanSurface({
           createNode(
             "div",
             "issue-agent-status-meta",
-            inAgents ? `${meta} · Shown in Works` : meta,
+            inAgents ? `${meta} · Shown in Monitor` : meta,
           ),
         );
         row.appendChild(titleWrap);
@@ -3988,7 +3988,7 @@ export function createKnowledgeKanbanSurface({
             createNode(
               "div",
               "issue-agent-status-placeholder",
-              "Shown in Works. Input goes to the Works terminal.",
+              "Shown in Monitor. Input goes to the Monitor terminal.",
             ),
           );
           row.appendChild(issueRowActionButton("focus-surface-window", context));
@@ -4109,7 +4109,7 @@ export function createKnowledgeKanbanSurface({
             createNode(
               "div",
               "issue-split-placeholder",
-              "Shown in Works. Input goes to the Works terminal.",
+              "Shown in Monitor. Input goes to the Monitor terminal.",
             ),
           );
           return pair;
@@ -4453,7 +4453,7 @@ export function createKnowledgeKanbanSurface({
             const surfaceWindow = entry ? issueRowFaces(windowId, entry, work).surfaceWindow : null;
             if (surfaceWindow) {
               detailPane.appendChild(createNode("div", "knowledge-detail-empty issue-preview-empty",
-                "Shown in Works. Use Focus window to view the agent output."));
+                "Shown in Monitor. Use Focus window to view the agent output."));
               detailPane.appendChild(issueRowActionButton("focus-surface-window", {
                 windowId, state, entry, work, surfaceWindow, target: surfaceWindow,
               }));
@@ -4932,11 +4932,11 @@ export function createKnowledgeKanbanSurface({
         "launch-agent": Object.freeze({ label: "Launch agent", aria: "Launch an agent for" }),
         "windowize-issue-preview": Object.freeze({
           label: "Windowize",
-          aria: "Open the agent terminal in a Works terminal for",
+          aria: "Open the agent terminal in a Monitor terminal for",
         }),
         "focus-surface-window": Object.freeze({
           label: "Focus window",
-          aria: "Focus the Works terminal for",
+          aria: "Focus the Monitor terminal for",
         }),
         // SPEC #3885 FR-015: the only place an agent can be stopped from.
         "stop-agent": Object.freeze({

@@ -1997,6 +1997,9 @@ pub struct OrphanDaemonView {
 pub struct HubStateView {
     pub orphan_daemons: Vec<OrphanDaemonView>,
     pub app_version: String,
+    /// The machine this gwt runs on, so pages of several machines open in one
+    /// browser can be told apart.
+    pub device_name: String,
     pub projects: Vec<HubProjectView>,
     pub recent_projects: Vec<RecentProjectView>,
 }

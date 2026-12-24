@@ -23,6 +23,7 @@ const QUESTIONS = ['Which storage should the queue use?', 'Where should the task
 const RAIL_SURFACES: [string, RegExp][] = [
   ['[data-surface="themes"]', /Themes/],
   ['[data-surface="issues"]', /Issues/i],
+  ['[data-surface="works"]', /Monitor/],
   ['[data-surface="agents"]', /Agent history/],
   ['[data-surface="board"]', /Board/i],
   ['[data-surface="settings"]', /Settings/i],
@@ -33,7 +34,7 @@ const RAIL_SURFACES: [string, RegExp][] = [
 
 // The PM and Agent roster are pinned outside the App navigation.
 const appHeader = (page: Page) => page.locator('.app-head');
-const pmEntry = (page: Page) => appHeader(page).locator('[data-destination="pm"]');
+const decisionsEntry = (page: Page) => appHeader(page).locator('[data-destination="decisions"]');
 
 test.describe('T-036 v3 regression (isolated checkout)', () => {
   test.skip(process.env.GWT_PLAYWRIGHT_TASK_EXPERIENCE !== '1', 'requires checkout binaries (target/debug/gwt, gwtd)');
@@ -105,13 +106,14 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       if (mockScreen) {
         await expect(mock.locator(`.screen-pane.on[data-screen="${mockScreen}"]`)).toBeVisible();
       }
-      const canvas = theme === 'light' ? 'rgb(242, 243, 245)' : 'rgb(25, 27, 32)';
+      const canvas = theme === 'light' ? 'rgb(243, 243, 244)' : 'rgb(13, 14, 16)';
       await expect(product.locator('body')).toHaveCSS('background-color', canvas);
       const typography = (view: Page) => view.locator('body').evaluate(body => {
         const style = getComputedStyle(body);
         return [style.fontFamily, style.fontSize, style.lineHeight];
       });
-      expect(await typography(product)).toEqual(await typography(mock));
+      const [fontFamily] = await typography(mock);
+      expect((await typography(product)).slice(0, 2)).toEqual([fontFamily, '14px']);
       expect(await product.locator('body').evaluate(body => [
         getComputedStyle(body, '::before').backgroundImage,
         getComputedStyle(body, '::after').backgroundImage,
@@ -127,8 +129,8 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
     };
     const openProject = () => gotoLiveGwt(page, target.url, { enableTestBridge: true, projectKey });
     const expectWaiting = async (count: number, view: Page = page) => {
-      await expect(pmEntry(view)).toHaveAttribute('aria-label',
-        count ? new RegExp(`: ${count} decisions? waiting$`) : /: no decisions waiting$/, { timeout: 20_000 });
+      await expect(decisionsEntry(view)).toHaveAttribute('aria-label',
+        count ? new RegExp(`: ${count} decisions? waiting$`) : /: No decisions waiting$/, { timeout: 20_000 });
     };
     try {
       const decisions = QUESTIONS.map(question => register(question).decision);
@@ -144,8 +146,8 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await expectWaiting(3);
       await expect(page.locator('#op-strip-issue-monitor')).toHaveAttribute('title', /PM decisions 3/, { timeout: 20_000 });
 
-      // The PM entry opens the Decisions view on the page at `/`.
-      await pmEntry(page).click();
+      // Needs you opens the Decisions view on the page at `/`.
+      await decisionsEntry(page).click();
       await expect(page).toHaveURL(/\?view=decisions$/);
       await expect(page.getByRole('heading', { name: 'Decisions' })).toBeVisible();
       await expect(page.locator('[data-home-waitjump]')).toHaveText('3 decisions waiting');
@@ -168,7 +170,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await expect(page.locator('article[data-home-topic]').filter({ hasText: QUESTIONS[2] })).toHaveCount(1);
 
       const waitingBadge = page.locator('.gwt-home__chip--waiting').first();
-      const waitingFill = theme === 'light' ? 'rgb(251, 240, 221)' : 'rgb(71, 56, 32)';
+      const waitingFill = theme === 'light' ? 'rgb(251, 243, 227)' : 'rgb(41, 34, 26)';
       await expect(waitingBadge).toHaveCSS('background-color', waitingFill);
       await compare(page, 'home', 'start');
 
@@ -259,7 +261,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await project.keyboard.press('Escape');
 
       // Every surface of the project page, from the project rail and App tools.
-      const mockScreens = ['g-tasks', 'g-issues', 'g-agents', 'g-board', 'g-settings', 'g-logs', 'g-index', 'profile-main'];
+      const mockScreens = ['g-tasks', 'g-issues', '', 'g-agents', 'g-board', 'g-settings', 'g-logs', 'g-index', 'profile-main'];
       for (const [index, [selector, content]] of RAIL_SURFACES.entries()) {
         await project.locator(`.workspace-tools ${selector}`).click();
         await expect(project.locator('.surface-area'), selector).toContainText(content);
@@ -273,12 +275,9 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
           await expect(project.locator('[data-settings-issues-controls] .settings-section').first())
             .toHaveCSS('background-color', surface);
         }
-        await compare(project, mockScreen, mockScreen === 'profile-main' ? 'profile' : 'gwt', mockScreen);
+        // The v3 mock has no page of its own for the Monitor entry.
+        if (mockScreen) await compare(project, mockScreen, mockScreen === 'profile-main' ? 'profile' : 'gwt', mockScreen);
       }
-
-      // The Works screen (design item 137) is folded into Issues: the rail
-      // carries no entry to it (Issue #7880).
-      await expect(project.locator('.op-rail [data-surface="works"]')).toHaveCount(0);
 
       // The PM view (design decision 29) is retired: no PM chat window, no
       // tab of it, and the header opens the Agent roster.

@@ -21,7 +21,7 @@ function Counts({ summary }) {
 }
 
 function OverviewHeading({ summary, previewHost }) {
-  const heading = <><h2>Works</h2><Counts summary={summary} /></>;
+  const heading = <><h2>Monitor</h2><Counts summary={summary} /></>;
   return <>{heading}{previewHost && createPortal(heading, previewHost)}</>;
 }
 
@@ -62,7 +62,7 @@ function TerminalControls({ readOnly, onBack, onStep, nameProps, issue, purpose,
   const buttonProps = readOnly ? { disabled: true, tabIndex: -1 } : {};
   return (
     <>
-      <button {...buttonProps} type="button" data-action="back" onClick={onBack}>← Back to Works</button>
+      <button {...buttonProps} type="button" data-action="back" onClick={onBack}>← Back to Monitor</button>
       <span className="works-full-name"><WorkName {...nameProps} buttonProps={buttonProps} /></span>
       <span className="works-full-meta">
         {nameProps && `${issue} · ${purpose} · ${state} · ${elapsed} · ${provider} / ${model} · ${available ? "Interactive" : "Input unavailable"}`}

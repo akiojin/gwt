@@ -261,7 +261,7 @@ test.describe("Issue preview placement", () => {
     await expect(page.locator(".surface-knowledge .issue-preview")).toHaveCount(0);
     await page.locator('.op-rail__surface[data-surface="issues"]').click();
     const detail = page.locator(".knowledge-detail-pane");
-    await expect(detail.locator(".issue-preview-empty")).toHaveText("Shown in Works. Use Focus window to view the agent output.");
+    await expect(detail.locator(".issue-preview-empty")).toHaveText("Shown in Monitor. Use Focus window to view the agent output.");
     await detail.locator('[data-action="focus-surface-window"]').click();
     await expect(page.locator(".works-terminal[data-window-id='tab-issue::agent-preview'] .xterm")).toBeVisible();
     await expect.poll(() => page.evaluate(() => window.__knowledgeLoadMessages
@@ -285,7 +285,7 @@ test.describe("Issue preview placement", () => {
     const detail = page.locator(".knowledge-detail-pane");
     await expect(row.locator('[data-action="windowize-issue-preview"]')).toHaveCount(0);
     await expect(detail.locator('[data-action="windowize-issue-preview"]')).toHaveCount(0);
-    await expect(detail.locator(".issue-preview-empty")).toContainText("Shown in Works");
+    await expect(detail.locator(".issue-preview-empty")).toContainText("Shown in Monitor");
     await page.screenshot({ path: info.outputPath("issue-4804-existing-window.png") });
 
     for (let repeat = 0; repeat < 2; repeat += 1) {
@@ -533,7 +533,7 @@ test.describe("Issue preview placement", () => {
     );
     await expect(face).toHaveCount(1);
     await expect(face).toHaveClass(/is-in-agents/);
-    await expect(face).toContainText("Shown in Works");
+    await expect(face).toContainText("Shown in Monitor");
     await expect(face.locator(".terminal-root")).toHaveCount(0);
     await expect(face.locator("[data-action='windowize-issue-preview']")).toHaveCount(0);
     await expect(
@@ -745,7 +745,7 @@ test.describe("Issue preview placement", () => {
     await page.locator('.op-rail__surface[data-surface="issues"]').click();
     await expect(pair).toBeVisible();
     await expect(pair).toHaveClass(/is-in-agents/);
-    await expect(pair.locator(".issue-split-placeholder")).toContainText("Shown in Works");
+    await expect(pair.locator(".issue-split-placeholder")).toContainText("Shown in Monitor");
     await expect(pair.locator(".terminal-root")).toHaveCount(0);
     await expect(pair.locator("[data-action='focus-surface-window']")).toBeVisible();
     await expect(page.locator(".surface-knowledge .issue-split-pair")).toHaveCount(3);
