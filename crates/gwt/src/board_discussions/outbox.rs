@@ -2,7 +2,7 @@
 //!
 //! A post is filed by whichever process wrote it, while only the one syncing
 //! process sends. Separate files keep a slow or failed round from ever
-//! blocking a local post (specs/core/board-remote-discussion-sync.md FR-003).
+//! blocking a local post (board-remote-discussion-sync FR-003).
 
 use std::{
     fs::{File, OpenOptions},

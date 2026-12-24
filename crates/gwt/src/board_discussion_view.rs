@@ -19,7 +19,7 @@ pub struct DisagreementView {
     #[serde(flatten)]
     pub item: BoardDisagreement,
     /// Two round trips without new evidence: it belongs to the decision maker
-    /// now (specs/core/multi-agent-discussion-mode.md FR-027).
+    /// now (multi-agent-discussion-mode FR-027).
     pub stalled: bool,
 }
 

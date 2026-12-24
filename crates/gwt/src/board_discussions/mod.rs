@@ -1,5 +1,5 @@
 //! The canonical Board on the project's GitHub Discussions
-//! (specs/core/board-remote-discussion-sync.md).
+//! (board-remote-discussion-sync).
 //!
 //! The Board everyone reads stays local: posts are appended to the event log
 //! as before, copied to an [`outbox`], and confirmed on GitHub by one short

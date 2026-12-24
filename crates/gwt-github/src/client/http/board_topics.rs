@@ -1,5 +1,5 @@
 //! GraphQL calls behind the canonical Board
-//! (specs/core/board-remote-discussion-sync.md FR-019, FR-020).
+//! (board-remote-discussion-sync FR-019, FR-020).
 //!
 //! One probe per round answers "may we post here, did a topic appear, did one
 //! change"; bodies are read only past the caller's cursors. A Discussion's

@@ -187,7 +187,7 @@ fn default_oauth_redirect_port() -> u16 {
 ///
 /// Off by default while it is being rolled out. Which repository holds a
 /// Board is not configurable: it is the project's own
-/// (specs/gui/board-threading-and-providers.md FR-027).
+/// (board-threading-and-providers FR-027).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct BoardDiscussionsConfig {

@@ -2,7 +2,7 @@
 //!
 //! The Board stays append-only: a question is closed, and a disagreement is
 //! opened and settled, by a later post that names it
-//! (specs/core/multi-agent-discussion-mode.md FR-017, FR-024, FR-027, FR-044).
+//! (multi-agent-discussion-mode FR-017, FR-024, FR-027, FR-044).
 //! [`BoardDiscussionStore`] is a pure fold of those posts, so a lost index is
 //! rebuilt from the event log. Only posts written with an explicit
 //! [`BoardDiscussionAct`] take part: questions from before the act existed have
