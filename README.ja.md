@@ -1746,6 +1746,12 @@ Monitor は宣言がない場合に診断を省略し、解消済み・不明の
 Monitor の取得元・スキャン時刻・観測範囲の制約を併せて確認してください。
 この部分的な逆引きから影響なし・現在の阻害・重要度・推移的な遅延・critical path は
 判断できず、優先順位・起動可能性・起動の変更を許可しません。
+`policy.dependency_cycles` は Monitor が `cycle: true` と報告した Issue を示します。
+`policy.blocked_owners` は依存の詳細が欠けていても、状態が `blocked_by_dependency` の
+Issue を示します。各一覧には、該当する行が 1 件でもあれば Issue 番号を昇順で 1 回だけ
+載せます。同じ Issue が両方に載ることもあります。Monitor 不在は `null`、該当行なしは
+`[]` です。縮退時やスキャン中断時も観測結果を残します。どちらの一覧も起動可否の
+判定や起動許可には使えません。
 `policy.dependency_reachability` は、供給辺を併合して直接・間接の到達先を
 番号順・重複なしで示します。循環や自己参照でも停止し、根自身を除外します。
 cycle・bundle 宣言だけから辺は作りません。Goal・milestone・ロードマップの各診断も

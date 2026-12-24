@@ -1921,6 +1921,12 @@ supplied snapshots with no blocker edges yield []. Degraded or aborted snapshots
 these facts with the enclosing Monitor provenance and coverage limits. This partial inverse
 does not prove no impact, current blockage, importance, transitive delay or critical path,
 and does not authorize priority, readiness or launch changes.
+`policy.dependency_cycles` lists Issues with a reported `cycle: true` flag.
+`policy.blocked_owners` lists Issues with a reported `blocked_by_dependency` state,
+even when dependency details are missing. Each list includes an Issue number once
+in ascending order if any supplied row matches. An Issue can appear in both lists.
+An absent Monitor yields `null`. No matching rows yields `[]`. Degraded or aborted
+scans retain reported facts. Neither list establishes readiness or authorizes a launch.
 `policy.dependency_reachability` follows the union of those supplied edges to list distinct
 direct and indirect dependents in numeric order, excluding the root even in cycles or
 self-loops. Cycle and bundle declarations alone do not create edges. Goal, milestone and
