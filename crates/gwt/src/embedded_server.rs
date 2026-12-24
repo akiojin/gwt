@@ -6259,9 +6259,8 @@ mod tests {
                 request.send().unwrap().json::<serde_json::Value>().unwrap()
             });
             // Answer as the event loop would, on whichever connection asked.
-            let deadline = Instant::now() + Duration::from_secs(20);
+            // An unanswered call ends by itself: the route reports it.
             while !call.is_finished() {
-                assert!(Instant::now() < deadline, "{operation} was not answered");
                 let taken = std::mem::take(&mut *events.lock().unwrap());
                 for event in taken {
                     let UserEvent::Frontend {
