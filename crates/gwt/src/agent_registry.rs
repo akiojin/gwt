@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 
 mod dedicated_pm;
 mod final_storage;
+use crate::issue_monitor::closed_history;
 pub use dedicated_pm::{ensure_pm_for_launch, prepare_agent_storage};
 mod initial_setup;
 pub(crate) use initial_setup::initialize_setup_team;
@@ -4775,12 +4776,19 @@ fn project_decoded(
 ///
 /// `decoded` is `original` as [`decode`] reads it. A caller that already holds
 /// that decode passes it, so the committed bytes are not parsed a second time.
+///
+/// `history` says where the closed Issue history goes (Issue #7575).
 fn mirror_json(
     prefs: &IssueMonitorPrefs,
     original: Option<&str>,
     decoded: Option<&IssueMonitorPrefs>,
+    history: ClosedHistoryPlace<'_>,
 ) -> io::Result<String> {
     let mut mirror = prefs.clone();
+    let named_history = match history {
+        ClosedHistoryPlace::InRecord => None,
+        ClosedHistoryPlace::BesideRecord(key) => Some(mirror.take_closed_history().store(key)?),
+    };
     mirror.schema_version = 2;
     mirror.agent_roster = None;
     let mut profiles = mirror.launch_profile_pool();
@@ -4815,10 +4823,19 @@ fn mirror_json(
                 }
             })?;
         let mut known = fields_of(&IssueMonitorPrefs::default())?;
-        known.extend(match decoded {
-            Some(decoded) => fields_of(decoded)?,
-            None => fields_of(&decode(Some(original))?)?,
-        });
+        let mut decoded = match decoded {
+            Some(decoded) => decoded.clone(),
+            None => decode(Some(original))?,
+        };
+        // Only the names are wanted; these four are known by name.
+        drop(decoded.take_closed_history());
+        known.extend(fields_of(&decoded)?);
+        for field in closed_history::FIELDS
+            .into_iter()
+            .chain([closed_history::HISTORY_FIELD])
+        {
+            known.insert(field.into(), serde_json::Value::Null);
+        }
         for (field, value) in fields {
             if field != "agent_roster" && !known.contains_key(&field) {
                 object.insert(
@@ -4829,7 +4846,95 @@ fn mirror_json(
         }
     }
     object.extend(fields_of(&mirror)?);
+    if let Some(named) = named_history {
+        object.insert(closed_history::HISTORY_FIELD.into(), named);
+        object.insert(
+            "schema_version".into(),
+            closed_history::SPLIT_HISTORY_SCHEMA_VERSION.into(),
+        );
+    }
     serde_json::to_string_pretty(&serde_json::Value::Object(object)).map_err(io::Error::other)
+}
+
+/// A record as one file that needs no other, for a copy that is kept.
+fn whole_record(record: &str) -> io::Result<std::borrow::Cow<'_, str>> {
+    if !closed_history::is_split(record)? {
+        return Ok(record.into());
+    }
+    let prefs = decode(Some(record))?;
+    let place = ClosedHistoryPlace::InRecord;
+    mirror_json(&prefs, Some(record), Some(&prefs), place).map(Into::into)
+}
+
+/// Where a project's record keeps the history of its closed Issues.
+#[derive(Clone, Copy)]
+enum ClosedHistoryPlace<'a> {
+    InRecord,
+    /// In a file of this project, which the record names.
+    BesideRecord(&'a str),
+}
+
+impl<'a> ClosedHistoryPlace<'a> {
+    fn of(key: &'a str, record: Option<&str>) -> io::Result<Self> {
+        Ok(match record {
+            Some(record) if closed_history::is_split(record)? => Self::BesideRecord(key),
+            _ => Self::InRecord,
+        })
+    }
+}
+
+/// Move the closed history of every enrolled project out of its record
+/// (Issue #7575). Only the app and the daemon call this, once at startup: a
+/// gwt older than this refuses such a record instead of reading an empty
+/// history, so helper CLIs keep whichever form they find.
+///
+/// Each project is its own transaction. One that cannot be moved now keeps
+/// its record as it is and is tried again at the next start.
+pub fn move_closed_histories_out() -> io::Result<usize> {
+    let mut moved = 0;
+    for key in enrolled_projects()? {
+        match rewrite_closed_history(&key, true) {
+            Ok(true) => moved += 1,
+            Ok(false) => {}
+            Err(error) => tracing::warn!(
+                target: "gwt::storage",
+                project = key,
+                %error,
+                "the closed Issue history stays in the record until the next start"
+            ),
+        }
+    }
+    Ok(moved)
+}
+
+/// Put every closed history back in its record, for a gwt older than
+/// Issue #7575. Stop the app and the daemon first: their next start moves the
+/// histories out again.
+pub fn restore_closed_histories() -> io::Result<RegistryStatus> {
+    for key in enrolled_projects()? {
+        rewrite_closed_history(&key, false)?;
+    }
+    status(None)
+}
+
+fn enrolled_projects() -> io::Result<Vec<String>> {
+    Ok(load_proving(Mirrors::None)?
+        .filter(|registry| registry.phase == RegistryPhase::Active)
+        .map(|registry| {
+            registry
+                .sources
+                .into_keys()
+                .chain(registry.store.unloaded.into_keys())
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+fn rewrite_closed_history(key: &str, beside_record: bool) -> io::Result<bool> {
+    let path = prefs_path(key)?;
+    crate::issue_monitor::with_issue_monitor_prefs_lock(&path, |registry| {
+        registry.rewrite_closed_history(&path, beside_record)
+    })
 }
 
 fn source_from(
@@ -4839,7 +4944,8 @@ fn source_from(
     original: Option<&str>,
     aliases: BTreeMap<String, String>,
 ) -> io::Result<Source> {
-    let after = mirror_json(prefs, original, None)?;
+    let place = ClosedHistoryPlace::of(key, original)?;
+    let after = mirror_json(prefs, original, None, place)?;
     let floor = raw(&prefs_path(key)?.with_extension("committed.json"))?;
     Ok(Source {
         was_active: registry
@@ -5175,6 +5281,8 @@ pub(crate) struct RegistryWrite {
     committed: Option<IssueMonitorPrefs>,
     /// Both mirror files hold the committed generation, proven under these locks.
     mirrors_current: bool,
+    /// Where the next commit keeps the closed history. `None`: where it is.
+    closed_history_beside: Option<bool>,
 }
 
 impl RegistryWrite {
@@ -5188,6 +5296,7 @@ impl RegistryWrite {
                 before: None,
                 committed: None,
                 mirrors_current: false,
+                closed_history_beside: None,
             });
         };
         let core = core_lock()?;
@@ -5266,7 +5375,30 @@ impl RegistryWrite {
             key: Some(key),
             before: None,
             committed: decoded,
+            closed_history_beside: None,
         })
+    }
+
+    /// Rewrite the committed generation with its closed history beside the
+    /// record or in it. Returns whether that changed anything.
+    fn rewrite_closed_history(&mut self, path: &Path, beside: bool) -> io::Result<bool> {
+        let Some(prefs) = self.load(path)? else {
+            return Ok(false);
+        };
+        let (Some(registry), Some(key)) = (&self.registry, &self.key) else {
+            return Ok(false);
+        };
+        let record = &registry.sources[key].after_json;
+        if closed_history::is_split(record)? == beside {
+            return Ok(false);
+        }
+        if beside {
+            closed_history::keep_before_split(key, record)?;
+        }
+        self.closed_history_beside = Some(beside);
+        let result = self.commit(path, &prefs, false);
+        self.closed_history_beside = None;
+        result.map(|saved| saved.is_some())
     }
 
     /// The committed generation as its readers see it.
@@ -5363,10 +5495,16 @@ impl RegistryWrite {
         // bring back what the retention rule drops.
         candidate.enforce_retention();
         let source = &registry.sources[key];
+        let place = match self.closed_history_beside {
+            Some(true) => ClosedHistoryPlace::BesideRecord(key),
+            Some(false) => ClosedHistoryPlace::InRecord,
+            None => ClosedHistoryPlace::of(key, Some(&source.after_json))?,
+        };
         let after_json = mirror_json(
             &candidate,
             Some(&source.after_json),
             self.committed.as_ref(),
+            place,
         )?;
         if next.roster == registry.roster
             && next.profiles == registry.profiles
@@ -5434,7 +5572,7 @@ impl RegistryWrite {
             .clone()
             .is_some_and(|mut committed| committed.enforce_retention())
         {
-            keep_pre_retention_mirror(path, &source.after_json)?;
+            keep_pre_retention_mirror(path, &whole_record(&source.after_json)?)?;
         }
         // Decode the new mirror before it becomes the committed generation.
         let proven = decode(Some(&next.sources[key].after_json))?;
@@ -5470,6 +5608,8 @@ impl RegistryWrite {
             ));
         }
         let previous = source.transaction_id.clone();
+        let kept =
+            closed_history::kept_by_commit(&source.after_json, &next.sources[key].after_json)?;
         self.registry = Some(next.clone());
         self.committed = Some(proven);
         // `acquire` proved both mirrors under the locks this transaction still holds.
@@ -5486,6 +5626,9 @@ impl RegistryWrite {
         })?;
         self.mirrors_current = true;
         self.before = Some(saved.clone());
+        if let Some(Err(error)) = kept.map(|kept| closed_history::collect_superseded(key, &kept)) {
+            tracing::warn!(target: "gwt::storage", project = key, %error, "superseded closed Issue histories stay on disk");
+        }
         Ok(Some(saved))
     }
 }
@@ -12383,7 +12526,7 @@ mod tests {
         let padding: Vec<u64> = (0..46_000).map(|index| 1_000_000 + index).collect();
         for path in &paths {
             crate::try_mutate_issue_monitor_prefs(path, |prefs| {
-                prefs.merged_issues.clone_from(&padding);
+                prefs.merged_issues = padding.clone().into();
                 Ok(())
             })
             .unwrap();
@@ -12441,7 +12584,7 @@ mod tests {
         let padding: Vec<u64> = (0..46_000).map(|index| 1_000_000 + index).collect();
         for path in [&a_path, &b_path] {
             crate::try_mutate_issue_monitor_prefs(path, |prefs| {
-                prefs.merged_issues.clone_from(&padding);
+                prefs.merged_issues = padding.clone().into();
                 Ok(())
             })
             .unwrap();
@@ -12566,9 +12709,9 @@ mod tests {
         };
         // What a version without the rule committed.
         let mut legacy = decode(Some(&fs::read_to_string(&a_path).unwrap())).unwrap();
-        legacy.closure_records = vec![closed(1)];
+        legacy.closure_records = vec![closed(1)].into();
         legacy.claim_identities = vec![identity(1), identity(2)];
-        let legacy_json = mirror_json(&legacy, None, None).unwrap();
+        let legacy_json = mirror_json(&legacy, None, None, ClosedHistoryPlace::InRecord).unwrap();
         let mut registry = load().unwrap().unwrap();
         let key = source_key(&a_path).unwrap();
         let source = registry.sources.get_mut(&key).unwrap();
@@ -12701,9 +12844,18 @@ mod tests {
             let decoded = original.map(|original| decode(Some(original)).unwrap());
             for prefs in [&projected, &changed, &IssueMonitorPrefs::default()] {
                 let expected = mirror_json_before_7550(prefs, original).unwrap();
-                assert_eq!(mirror_json(prefs, original, None).unwrap(), expected);
                 assert_eq!(
-                    mirror_json(prefs, original, decoded.as_ref()).unwrap(),
+                    mirror_json(prefs, original, None, ClosedHistoryPlace::InRecord).unwrap(),
+                    expected
+                );
+                assert_eq!(
+                    mirror_json(
+                        prefs,
+                        original,
+                        decoded.as_ref(),
+                        ClosedHistoryPlace::InRecord
+                    )
+                    .unwrap(),
                     expected
                 );
                 compared += 1;
@@ -12715,9 +12867,14 @@ mod tests {
             .contains("\"future_field\""));
         for malformed in ["[1]", "{"] {
             assert_eq!(
-                mirror_json(&projected, Some(malformed), Some(&projected))
-                    .unwrap_err()
-                    .to_string(),
+                mirror_json(
+                    &projected,
+                    Some(malformed),
+                    Some(&projected),
+                    ClosedHistoryPlace::InRecord
+                )
+                .unwrap_err()
+                .to_string(),
                 mirror_json_before_7550(&projected, Some(malformed))
                     .unwrap_err()
                     .to_string()

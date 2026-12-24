@@ -157,7 +157,7 @@ Read the enclosing Monitor source, scan time and coverage alongside these observ
 This projection never enforces WIP limits or changes admission, priority or launch decisions.
 
 `terminal_queue` preserves the supplied host queue projection order, repeated Issues and raw queued_at.
-It uses gui_status.terminal_queue, after host selection, urgent ordering and label filtering.
+It uses gui_status.terminal_queue, after host selection and label filtering.
 `age_seconds_at_scan` measures queue membership until the supplied Monitor last_scan_at,
 respecting RFC3339 offsets and rounding nonnegative fractions down to whole seconds.
 Missing or invalid timestamps, including fractions beyond nine digits, yield null and named
@@ -1220,6 +1220,16 @@ You own the backlog for its whole life, not just at creation.
   them the result, ask, and pass their approving message word for word as
   `owner_approval` in that same turn. Tag criteria about product intent or
   appearance that way when you write them.
+  Every other criterion also needs a passed independent review and passed
+  required CI of merged source, which gwtd reads itself. When the result
+  lists `missing_evidence`, ask for the review of the merged PR with
+  `issue.monitor.review_merged_evidence {issue_number, pr_number,
+  reviewed_sha, evidence_revision}`, then settle again. If that review
+  fails, assign a member to fix it. Tag a criterion that no source review
+  can judge `(measurement)`.
+  A specification Issue closes at the hand-over: give each criterion
+  `handed_to:<number>` of the one Issue that carries it, whose body names
+  the specification `#number` and the criterion id.
   You may certify before the merge; the close then follows the merge. Repeat
   with `confirm_delivered:true` only after you verified that the reported
   branch difference already landed another way.
@@ -1335,7 +1345,7 @@ body cannot hold `plan` / `tasks` sections.
   it is null when there is no note. Null, blank and non-string reasons are invalid.
 - For `issue.monitor.queue.move` and `issue.monitor.queue.remove`, re-read
   `issue.monitor.queue.list` for the current terminal before writing. Pass its
-  saved `queue_order`, not the urgent display order, as `expected_queue_order`.
+  saved `queue_order` as `expected_queue_order`.
   The comparison and mutation share the prefs lock. On conflict, re-read the
   list and reconsider the change; read back the list after a successful write.
   Omitting the guard retains legacy behavior; an explicit `[]` matches only an
@@ -1351,13 +1361,20 @@ body cannot hold `plan` / `tasks` sections.
   history or protect other control operations.
 - For `issue.monitor.queue.urgent_limit`, use the same fresh status
   `config_token` as `expected_config_token`. In `saved_config`,
-  `urgent_queue_limit` is the saved urgent head limit; zero disables priority,
-  not queue membership. Comparison and update share the prefs lock. On conflict,
+  `urgent_queue_limit` is a value kept from earlier versions; it no longer
+  moves any Issue. Comparison and update share the prefs lock. On conflict,
   re-read status and reconsider the change. Read back the reply's queue fields,
   `saved_config` and `config_token`, all from the same saved snapshot.
   Omitting the guard retains legacy behavior; `null`, empty strings and other
   types are invalid. This value comparison does not detect ABA history or
   protect urgent membership, demotions or other control operations.
+- The `urgent` label is a request to you, not an order: it neither queues an
+  Issue nor moves it. `issue.monitor.queue.list` and `issue.monitor.status` give
+  the labelled Issues you have not queued in `urgent_waiting_for_pm`, and mark
+  the queued ones with `priority: urgent`. Read each one, then decide its member
+  and place yourself, giving urgent work to a fast member when one is free.
+- To put an urgent request aside, use `issue.monitor.queue.demote`: the Issue
+  keeps its place and leaves both lists of urgent work.
 - For `issue.monitor.queue.demote`, re-read `issue.monitor.queue.list` and pass
   its `urgent_queue_token` as `expected_urgent_queue_token`. The token covers the
   saved urgent limit, grants and demotions, independently of normal queue order
@@ -1372,7 +1389,7 @@ body cannot hold `plan` / `tasks` sections.
 - "Do #N now": run `issue.monitor.launch_now` with `params.number`.
   For `issue.monitor.launch_now`, pass the same `expected_priority_order` guard
   from a fresh status read; also pass `expected_queue_order` from a fresh current-terminal
-  `issue.monitor.queue.list` saved `queue_order`, not the urgent display order.
+  `issue.monitor.queue.list` saved `queue_order`.
   Both order comparisons share the prefs lock and precede any priority, queue or
   hold change and any scan request. On conflict, re-read the relevant status/list
   and reconsider the instruction; read back status and the queue list after success.
@@ -5507,7 +5524,8 @@ This paragraph says it is reported immediately and never held for a digest.\n\
             "`urgent_queue_token` as `expected_urgent_queue_token`",
             "saved urgent limit, grants and demotions",
             "For `issue.monitor.queue.urgent_limit`, use the same fresh status",
-            "`urgent_queue_limit` is the saved urgent head limit",
+            "The `urgent` label is a request to you, not an order",
+            "`urgent_waiting_for_pm`",
             "For `issue.monitor.queue.auto_refill`, use the same fresh status",
             "`terminal_queue_auto_refill` and `terminal_queue_auto_refill_limit`",
             "`config_token` as `expected_config_token`",
@@ -5515,7 +5533,7 @@ This paragraph says it is reported immediately and never held for a digest.\n\
             "For `issue.monitor.config.set`, read a fresh status",
             "`expected_queue_order`",
             "For `issue.monitor.queue.move` and `issue.monitor.queue.remove`",
-            "saved `queue_order`, not the urgent display order",
+            "saved `queue_order` as `expected_queue_order`",
             "`expected_priority_order`",
             "Pass a nonempty `reason` with priority.set/move",
             "`priority_reason_note` records the latest reasoned decision",

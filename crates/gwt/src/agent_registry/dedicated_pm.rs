@@ -25,7 +25,8 @@ fn legacy_reasoning(profile: &crate::pm_registry::PmLaunchProfile) -> Option<Tra
 /// the roster again under the same locks used for PM profile edits.
 pub fn prepare_agent_storage() -> io::Result<()> {
     migrate_to_final_storage()?;
-    ensure_dedicated_pm(false)
+    ensure_dedicated_pm(false)?;
+    move_closed_histories_out().map(|_| ())
 }
 
 /// An already open project may bypass first-run setup. Its first launch
