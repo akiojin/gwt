@@ -122,9 +122,19 @@ pub(super) struct WorkspaceCleanupAsyncTask {
     pub(super) options: BranchCleanupOptions,
 }
 
-/// Issue #4433: same as [`WorkspaceCleanupAsyncTask`], for the Branches
-/// window cleanup worker.
+/// Who decides whether a requested branch may go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BranchCleanupJudge {
+    /// The safety metadata of the Branches list.
+    BranchList,
+    /// The conditions every worktree removal shares.
+    WorktreeRemoval,
+}
+
+/// Issue #4433: same as [`WorkspaceCleanupAsyncTask`], for the cleanup worker
+/// of a window that sends branches.
 struct BranchCleanupAsyncTask {
+    judge: BranchCleanupJudge,
     context: super::ProjectContext,
     window_id: String,
     project_root: PathBuf,
@@ -322,6 +332,7 @@ fn branch_cleanup_snapshot_event(
 
 fn spawn_branch_cleanup_async(proxy: AppEventProxy, task: BranchCleanupAsyncTask) {
     let BranchCleanupAsyncTask {
+        judge,
         context,
         window_id,
         project_root,
@@ -331,93 +342,132 @@ fn spawn_branch_cleanup_async(proxy: AppEventProxy, task: BranchCleanupAsyncTask
         operations,
         options,
     } = task;
+    #[cfg(test)]
+    let fixture_home = gwt_core::test_support::gwt_home_override();
     thread::spawn(move || {
-        let events =
-            match list_branch_entries_with_active_sessions(&project_root, &active_session_branches)
-            {
-                Ok(entries) => {
-                    let progress_proxy = proxy.clone();
-                    let progress_context = context.clone();
-                    let progress_window_id = window_id.clone();
-                    let progress_operation_id = operation_id.clone();
-                    let progress_operations = operations.clone();
-                    let results = cleanup_selected_branches_with_progress(
+        #[cfg(test)]
+        let _fixture_home = fixture_home
+            .as_ref()
+            .map(gwt_core::test_support::ScopedGwtHome::set);
+        let progress_proxy = proxy.clone();
+        let progress_context = context.clone();
+        let progress_window_id = window_id.clone();
+        let progress_operation_id = operation_id.clone();
+        let progress_operations = operations.clone();
+        let progress = move |progress: gwt::BranchCleanupProgressEntry| {
+            // Issue #4433: broadcast, so a client that reconnected mid-cleanup
+            // still receives progress.
+            progress_operations.record_progress(
+                &progress_window_id,
+                &progress_operation_id,
+                &progress,
+            );
+            progress_proxy.send(UserEvent::ProjectDispatch {
+                context: progress_context.clone(),
+                events: vec![OutboundEvent::project(
+                    progress_context.project_key.clone(),
+                    BackendEvent::BranchCleanupProgress {
+                        id: progress_window_id.clone(),
+                        operation_id: progress_operation_id.clone(),
+                        branch: progress.branch,
+                        execution_branch: progress.execution_branch,
+                        index: progress.index,
+                        total: progress.total,
+                        phase: progress.phase,
+                        message: progress.message,
+                    },
+                )],
+            });
+        };
+        let branch_error = |message: String| {
+            OutboundEvent::project(
+                context.project_key.clone(),
+                BackendEvent::BranchError {
+                    id: window_id.clone(),
+                    message,
+                },
+            )
+        };
+        let results = match judge {
+            BranchCleanupJudge::BranchList => {
+                match list_branch_entries_with_active_sessions(
+                    &project_root,
+                    &active_session_branches,
+                ) {
+                    Ok(entries) => cleanup_selected_branches_with_progress(
                         &project_root,
                         &entries,
                         &branches,
                         options,
-                        move |progress| {
-                            // Issue #4433: broadcast, so a client that
-                            // reconnected mid-cleanup still receives progress.
-                            progress_operations.record_progress(
-                                &progress_window_id,
-                                &progress_operation_id,
-                                &progress,
-                            );
-                            progress_proxy.send(UserEvent::ProjectDispatch {
-                                context: progress_context.clone(),
-                                events: vec![OutboundEvent::project(
-                                    progress_context.project_key.clone(),
-                                    BackendEvent::BranchCleanupProgress {
-                                        id: progress_window_id.clone(),
-                                        operation_id: progress_operation_id.clone(),
-                                        branch: progress.branch,
-                                        execution_branch: progress.execution_branch,
-                                        index: progress.index,
-                                        total: progress.total,
-                                        phase: progress.phase,
-                                        message: progress.message,
-                                    },
-                                )],
-                            });
-                        },
-                    );
-                    operations.record_result(&window_id, &operation_id, &results);
-                    let mut events = vec![OutboundEvent::project(
-                        context.project_key.clone(),
-                        BackendEvent::BranchCleanupResult {
-                            id: window_id.clone(),
-                            operation_id: operation_id.clone(),
-                            results,
-                        },
-                    )];
-                    match list_branch_entries_with_active_sessions(
-                        &project_root,
-                        &active_session_branches,
-                    ) {
-                        Ok(entries) => {
-                            events.push(OutboundEvent::project(
-                                context.project_key.clone(),
-                                BackendEvent::BranchEntries {
-                                    id: window_id.clone(),
-                                    phase: BranchEntriesPhase::Hydrated,
-                                    entries,
-                                    // SPEC-2009 FR-067: fresh load id from the shared
-                                    // sequence so the post-cleanup reload is never
-                                    // dropped as stale by the frontend.
-                                    load_id: gwt::next_branch_load_id(),
-                                },
-                            ))
-                        }
-                        Err(error) => events.push(OutboundEvent::project(
-                            context.project_key.clone(),
-                            BackendEvent::BranchError {
-                                id: window_id.clone(),
-                                message: error.to_string(),
-                            },
-                        )),
+                        progress,
+                    ),
+                    Err(error) => {
+                        let events = vec![branch_error(error.to_string())];
+                        proxy.send(UserEvent::ProjectDispatch {
+                            context: context.clone(),
+                            events,
+                        });
+                        return;
                     }
-                    events
                 }
-                Err(error) => vec![OutboundEvent::project(
-                    context.project_key.clone(),
-                    BackendEvent::BranchError {
-                        id: window_id,
-                        message: error.to_string(),
-                    },
-                )],
-            };
-        proxy.send(UserEvent::ProjectDispatch { context, events });
+            }
+            BranchCleanupJudge::WorktreeRemoval => gwt::worktree::on_request::remove_branches(
+                &project_root,
+                &branches,
+                &active_session_branches,
+                options,
+                progress,
+            ),
+        };
+        operations.record_result(&window_id, &operation_id, &results);
+        let mut events = vec![OutboundEvent::project(
+            context.project_key.clone(),
+            BackendEvent::BranchCleanupResult {
+                id: window_id.clone(),
+                operation_id: operation_id.clone(),
+                results,
+            },
+        )];
+        if judge == BranchCleanupJudge::BranchList {
+            events.push(
+                match list_branch_entries_with_active_sessions(
+                    &project_root,
+                    &active_session_branches,
+                ) {
+                    Ok(entries) => OutboundEvent::project(
+                        context.project_key.clone(),
+                        BackendEvent::BranchEntries {
+                            id: window_id.clone(),
+                            phase: BranchEntriesPhase::Hydrated,
+                            entries,
+                            // SPEC-2009 FR-067: fresh load id from the shared
+                            // sequence so the post-cleanup reload is never
+                            // dropped as stale by the frontend.
+                            load_id: gwt::next_branch_load_id(),
+                        },
+                    ),
+                    Err(error) => branch_error(error.to_string()),
+                },
+            );
+        }
+        proxy.send(UserEvent::ProjectDispatch {
+            context: context.clone(),
+            events,
+        });
+        if judge == BranchCleanupJudge::WorktreeRemoval {
+            // The rows still offer what is gone until the worktrees are listed
+            // and the merge scan has run again.
+            let local_branches =
+                AppRuntime::reconcile_workspace_worktrees_off_event_loop(&project_root, None)
+                    .map(|outcome| outcome.local_branches);
+            proxy
+                .for_project(context)
+                .send(UserEvent::WorkEventsIngested {
+                    project_root,
+                    changed: true,
+                    local_branches,
+                });
+        }
     });
 }
 
@@ -529,7 +579,13 @@ impl AppRuntime {
             )];
         };
 
-        if window.preset != WindowPreset::Branches && window.preset != WindowPreset::Work {
+        // The Branches list offers branches by its own safety labels. Every
+        // other host of this action is the Issues surface.
+        let judge = if window.preset == WindowPreset::Branches {
+            BranchCleanupJudge::BranchList
+        } else if window.preset.canonical_surface_preset() == WindowPreset::Issue {
+            BranchCleanupJudge::WorktreeRemoval
+        } else {
             return vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::BranchError {
@@ -540,7 +596,7 @@ impl AppRuntime {
                     ),
                 },
             )];
-        }
+        };
 
         let Some(context) = self.project_context(&address.tab_id) else {
             return Vec::new();
@@ -551,6 +607,7 @@ impl AppRuntime {
         spawn_branch_cleanup_async(
             self.proxy.clone(),
             BranchCleanupAsyncTask {
+                judge,
                 context: context.clone(),
                 window_id: id.to_string(),
                 project_root: tab.project_root.clone(),
