@@ -2121,6 +2121,19 @@ body {
   overflow: hidden;
 }
 
+.issue-detail-wait {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface-elevated);
+  color: var(--color-text);
+  font-size: var(--type-sm);
+}
+
+.issue-queue-rule[data-held="true"] {
+  color: var(--color-text);
+}
+
 .issue-detail-state {
   color: var(--color-text-strong);
   font-size: var(--type-sm);
@@ -6495,6 +6508,7 @@ body.route-body {
 }
 
 .gwt-hub__notice,
+.gwt-hub__offline,
 .gwt-hub__error {
   margin: 0 0 var(--space-4);
   padding: var(--space-2) var(--space-3);
@@ -6503,9 +6517,19 @@ body.route-body {
   background: var(--color-surface);
 }
 
+.gwt-hub__offline,
 .gwt-hub__error {
   border-color: var(--color-state-blocked);
   color: var(--color-text-strong);
+}
+
+.gwt-hub__offline:not([hidden]) {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
 }
 
 .gwt-hub__section + .gwt-hub__section {
@@ -7065,6 +7089,7 @@ a.gwt-hub__project:hover,
 }
 
 .gwt-hub-page > .gwt-hub__notice,
+.gwt-hub-page > .gwt-hub__offline,
 .gwt-hub-page > .gwt-hub__error {
   width: min(760px, calc(100vw - 2 * var(--space-4)));
   margin: var(--space-3) auto 0;

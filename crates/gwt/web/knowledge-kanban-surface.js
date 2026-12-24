@@ -393,6 +393,37 @@ const ISSUE_LIST_GROUPS = Object.freeze([
     help: "Closed issues or issues the monitor reports as merged or released." }),
 ]);
 
+// FR-054: why an issue in the launch queue does not start now. The project's
+// own reasons come before the issue's: they hold every row. `null` means
+// nothing holds it and the next free agent starts it.
+function issueWaitReason({ entry, state, status, counts, at = value => value }) {
+  const github = Object.values(status?.github_budget || {}).filter(resource => resource?.throttled === true)
+    .map(resource => resource.backoff_until).filter(Boolean).sort().at(-1);
+  const project = text => ({ scope: "project", text });
+  if (status?.drain) return project("The project is stopping. Agents finish their work, and nothing new starts.");
+  if (state === "disabled") return project("The project is stopped. Start it, and the queue goes on from the top.");
+  if (state === "auth_required") return project("An AI tool needs you to sign in again. The queue goes on after that.");
+  if (state === "update_drain") return project("gwt is getting ready to update. The queue goes on after the update.");
+  if (state === "github_budget_hold") {
+    return project(github ? `GitHub's request limit is reached. The queue goes on ${at(github)}.`
+      : "GitHub's request limit is reached. The queue goes on when it resets.");
+  }
+  if (state === "quota_hold") {
+    return project(status?.quota_hold?.reset_at ? `The AI tool's limit is reached. The queue goes on ${at(status.quota_hold.reset_at)}.`
+      : "The AI tool's limit is reached. The queue goes on when it resets.");
+  }
+  if (state === "settings_required") return project("The agent settings are not saved yet. Save them in Settings, and the queue goes on.");
+  if (state === "error") return project("The last check of the queue failed. gwt tries again by itself.");
+  if (entry?.monitor_state === "not_ready") {
+    return { scope: "issue", text: String(entry.exclusion_reason || entry.error_message || "").trim()
+      || "The issue has no acceptance criteria or plan yet. It starts once they are written." };
+  }
+  if (counts?.maxActive > 0 && counts.active >= counts.maxActive) {
+    return project(`All ${counts.maxActive} places are in use. The next issue starts when one of them finishes.`);
+  }
+  return null;
+}
+
 // FR-047: which headings each filter button shows.
 const ISSUE_LIST_FILTERS = Object.freeze([
   Object.freeze({ key: "open", label: "Open", groups: ["needs", "error", "stopped", "active", "queued", "backlog"] }),
@@ -958,6 +989,7 @@ export function createKnowledgeKanbanSurface({
   agentForWindow = () => null,
   // (iso) => { text, title }: a time as the other screens write it.
   formatTime = value => ({ text: value, title: value }),
+  formatResume = value => ({ text: `at ${value}`, title: value }),
 }) {
       const knowledgeBridgeStateMap = new Map();
       let knowledgeTransportOnline = false;
@@ -1390,6 +1422,13 @@ export function createKnowledgeKanbanSurface({
           return "quota_hold";
         }
         return state === "quota_hold" ? "idle" : state;
+      }
+
+      function queuedIssueWaitReason(entry) {
+        const { status, statusObserved, counts } = issueMonitorModel.read();
+        if (!statusObserved) return null;
+        return issueWaitReason({ entry, status, counts, at: value => formatResume(value).text,
+          state: effectiveIssueMonitorState(status, status.quota_hold) });
       }
 
       function issueMonitorGitHubBudgetText(status) {
@@ -3770,6 +3809,12 @@ export function createKnowledgeKanbanSurface({
               phase === "queued" ? "Launches from top to bottom" : "Will not launch until added to the queue");
             heading.after(rule);
           }
+          if (rule && phase === "queued") {
+            const held = queuedIssueWaitReason(null);
+            const text = held ? held.text : "Launches from top to bottom";
+            if (rule.textContent !== text) rule.textContent = text;
+            rule.dataset.held = String(Boolean(held));
+          }
           const noticeText = state.queueColumnNotice?.phase === phase ? state.queueColumnNotice.message : "";
           let notice = column.querySelector(".issue-queue-column-notice");
           if (noticeText) {
@@ -4945,6 +4990,7 @@ export function createKnowledgeKanbanSurface({
           relatedActions, parent && [parent.number, parent.title, parent.url, parent.total, parent.completed],
           agentPreview && state.issueDetailView === "output" && Boolean(isAgentsSurfaceMounted()),
           queue.findIndex(item => item.number === entry?.number), queue.length,
+          queue.some(item => item.number === entry?.number) ? queuedIssueWaitReason(entry)?.text : null,
           entry ? issueCurrentAgentWindows(issueProjectWindows(windowId), entry).map(target => [target.id, target.status,
             agentForWindow(target), windowRoleBadgeLabel?.(target), windowActivityDetail?.(target)]) : [],
           [faces.inlineWindow, faces.surfaceWindow].map(target => target ? [
@@ -5172,6 +5218,12 @@ export function createKnowledgeKanbanSurface({
           document.querySelector?.('[data-action="cancel-close-issue"]')?.focus();
         } : null));
         detailPane.appendChild(header);
+        const wait = queue ? queuedIssueWaitReason(entry) : null;
+        if (wait) {
+          const block = createNode("p", "issue-detail-wait", wait.text);
+          block.setAttribute("role", "status");
+          detailPane.appendChild(block);
+        }
         const failure = renderIssueDetailFailure(entry, work, context.localLive);
         if (failure) detailPane.appendChild(failure);
 

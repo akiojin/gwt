@@ -108,6 +108,37 @@ test("AC-039: the detail names the state like the list, with the cause beside it
   assert.deepEqual(status(failed), ["Error", "Launch failed"]);
 });
 
+test("AC-049: an issue in the queue says why it does not start, and says nothing when nothing holds it", async t => {
+  const page = await mount({ surface: { formatResume: value => ({ text: `today ${value.slice(11, 16)}`, title: value }) } });
+  t.after(page.close);
+  const waiting = issue(5, "queued", { queue_position: 1 });
+  const status = change => page.surface.applyIssueMonitorStatus({ enabled: true, state: "active", active_count: 0, max_active_agents: 2,
+    terminal_queue: [{ number: 5 }], ...change });
+  page.show([waiting]);
+  const rule = () => page.body.querySelector('[data-queue-column="queued"] .issue-queue-rule').textContent;
+  const detail = () => page.body.querySelector(".issue-detail-wait")?.textContent ?? null;
+  status({});
+  page.openDetail(waiting);
+  assert.equal(rule(), "Launches from top to bottom");
+  assert.equal(detail(), null);
+  for (const [change, text] of [
+    [{ enabled: false, state: "disabled" }, /project is stopped/],
+    [{ state: "auth_required" }, /sign in again/],
+    [{ github_budget: { core: { throttled: true, backoff_until: "2026-12-25T14:00:00Z" } } }, /GitHub's request limit is reached\. The queue goes on today 14:00\./],
+    [{ state: "quota_hold", quota_hold: { provider: "codex", reset_at: "2026-12-25T18:30:00Z" } }, /AI tool's limit is reached\. The queue goes on today 18:30\./],
+    [{ active_count: 2 }, /All 2 places are in use/],
+  ]) {
+    status(change);
+    assert.match(rule(), text);
+    assert.match(detail(), text);
+  }
+  status({});
+  page.show([issue(5, "not_ready", { queue_position: 1, exclusion_reason: "no acceptance criteria" })]);
+  assert.equal(rule(), "Launches from top to bottom", "one issue's reason is not the project's");
+  page.openDetail(issue(5, "not_ready", { queue_position: 1 }));
+  assert.equal(detail(), "no acceptance criteria");
+});
+
 test("a project without issues says how work starts and leads to Home", async t => {
   let home = 0;
   const page = await mount({ surface: { openHome: () => { home += 1; } } });

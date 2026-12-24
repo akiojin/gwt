@@ -1,4 +1,5 @@
 import { createCloseProjectController } from "./close-project-confirm-modal.js";
+import { CONNECTION_OVERLAY_GRACE_MS } from "./connection-overlay.js";
 import { createProjectAutonomyControl } from "./project-autonomy.js";
 // The page served at `/` (Issue #4538 AC-3, Issue #7639). It has three views
 // and is never a workspace, dashboard, or tab strip:
@@ -151,6 +152,25 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const notice = node("p", "gwt-hub__notice");
   notice.setAttribute("role", "status");
   notice.hidden = true;
+  // While the connection is down this page can still be read, so it says
+  // what does not work instead of covering it. A quick reconnect shows nothing.
+  const offline = node("div", "gwt-hub__offline");
+  offline.setAttribute("role", "status");
+  offline.hidden = true;
+  const reconnect = node("button", "text-button", "Reconnect now");
+  reconnect.type = "button";
+  reconnect.addEventListener("click", () => connect());
+  offline.append(node("span", "", "Connection to gwt was lost. Reconnecting automatically. What you send or press now does not reach gwt."), reconnect);
+  let offlineTimer = null;
+  function setOffline(lost) {
+    if (!lost) {
+      if (offlineTimer) win.clearTimeout(offlineTimer);
+      offlineTimer = null;
+      offline.hidden = true;
+    } else if (offline.hidden && !offlineTimer) {
+      offlineTimer = win.setTimeout(() => { offlineTimer = null; offline.hidden = false; }, CONNECTION_OVERLAY_GRACE_MS);
+    }
+  }
   const error = node("p", "gwt-hub__error");
   error.setAttribute("role", "alert");
   error.hidden = true;
@@ -293,7 +313,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     }
   }
   projectsView.append(header, search, orphanSection.element, openSection.element, recentSection.element, addSection);
-  root.append(notice, error, homeView, tasksView, projectsView, setupView, environmentsView);
+  root.append(offline, notice, error, homeView, tasksView, projectsView, setupView, environmentsView);
 
   function showView(next) {
     view = HUB_VIEWS.includes(next) ? next : "home";
@@ -692,6 +712,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     connection.addEventListener("open", () => {
       if (socket !== connection) return;
       setConnection("connected");
+      setOffline(false);
       connection.send(JSON.stringify({ kind: "frontend_ready" }));
       closeController.reconnect();
       home.connected();
@@ -722,6 +743,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     connection.addEventListener("close", () => {
       if (socket !== connection) return;
       setConnection("disconnected");
+      setOffline(true);
       closeController.connectionLost();
       home.connectionLost();
       setup.connectionLost();

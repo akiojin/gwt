@@ -1,7 +1,7 @@
 // Issue #8515: times read as relative + local time, never as raw ISO text.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatObservedTime, shortIdentifier } from "../time-format.js";
+import { formatObservedTime, formatResumeTime, shortIdentifier } from "../time-format.js";
 
 const now = new Date("2026-12-11T09:30:00Z");
 
@@ -17,6 +17,14 @@ test("formatObservedTime reads today, yesterday and older times in the given tim
   assert.equal(minutes.text, "25 min ago (today 09:05)");
   assert.equal(minutes.title, "2026-12-11T09:05:00Z", "the exact time stays available on hover");
   assert.doesNotMatch(minutes.text, /\d{4}-\d{2}-\d{2}T/);
+});
+
+test("formatResumeTime tells a moment ahead by the clock alone", () => {
+  const at = value => formatResumeTime(value, { now, timeZone: "UTC" });
+  assert.deepEqual(at("2026-12-11T14:00:00Z"), { text: "today 14:00", title: "2026-12-11T14:00:00Z" });
+  assert.equal(at("2026-12-12T02:00:00Z").text, "tomorrow 02:00");
+  assert.equal(at("2026-12-14T02:00:00Z").text, "Dec 14, 02:00");
+  assert.equal(at("soon").text, "when it resets");
 });
 
 test("formatObservedTime and shortIdentifier fall back without exposing raw values", () => {

@@ -63,7 +63,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       } from "/launch-pending-controller.js";
       import { createConnectionOverlay } from "/connection-overlay.js";
       // Issue #3365 — render-key exception safety + degradation visibility.
-      import { formatObservedTime } from "/time-format.js";
+      import { formatObservedTime, formatResumeTime } from "/time-format.js";
       import { createWorkspaceRenderSync } from "/issue-render-sync.js";
       import { createRenderDegradationBanner } from "/render-degradation-banner.js";
       import { createWorkspaceStateNotice } from "/workspace-state-notice.js";
@@ -4038,6 +4038,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           openSurface("themes");
         },
         formatTime: formatObservedTime,
+        formatResume: formatResumeTime,
         agentForWindow: windowData => {
           const member = windowData?.session_id && rosterModel.read().members.find(member =>
             !member.is_pm && member.assignment?.session_id === windowData.session_id);

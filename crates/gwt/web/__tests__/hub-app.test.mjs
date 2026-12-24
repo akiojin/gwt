@@ -414,8 +414,7 @@ test("the Hub reconnects after its socket closes", () => {
   const { sockets, timers } = fixture();
   sockets[0].open();
   sockets[0].handlers.close();
-  assert.equal(timers.length, 1);
-  timers[0]();
+  timers.at(-1)();
   assert.equal(sockets.length, 2);
   assert.equal(new URL(sockets[1].url).search, "");
 });
@@ -575,6 +574,21 @@ test("Hub Close Project requires a choice and keeps the project rows", () => {
   sockets[0].deliver({ kind: 'project_closed', project_key: projectA.project_key });
   assert.ok(document.querySelector(`[data-close-project="${projectA.project_key}"]`));
   assert.ok(document.querySelector(`[data-close-project="${projectB.project_key}"]`));
+});
+
+test("the Hub says that nothing reaches gwt while the connection is down, and only after a moment", () => {
+  const { document, sockets, timers } = fixture();
+  const offline = () => document.querySelector(".gwt-hub__offline").hidden;
+  sockets[0].open();
+  assert.equal(offline(), true);
+  const before = timers.length;
+  sockets[0].handlers.close();
+  assert.equal(offline(), true, "a quick reconnect shows nothing");
+  timers.slice(before).forEach(run => run());
+  assert.equal(offline(), false);
+  assert.match(document.querySelector(".gwt-hub__offline").textContent, /does not reach gwt/);
+  sockets.at(-1).open();
+  assert.equal(offline(), true);
 });
 
 test("Hub retries Close after its preview connection is lost", () => {
