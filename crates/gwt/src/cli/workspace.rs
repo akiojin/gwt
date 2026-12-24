@@ -442,7 +442,7 @@ fn parse_ensure(args: &[String]) -> Result<WorkspaceCommand, CliParseError> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct WorkspaceEnsureInput {
+pub(crate) struct WorkspaceEnsureInput {
     pub agent_session: String,
     pub title_summary: String,
     pub current_focus: Option<String>,
