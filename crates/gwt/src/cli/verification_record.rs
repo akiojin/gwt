@@ -12350,6 +12350,7 @@ fn default_integration_test_builds_a_guarded_binary() {
                 save_work_event_settlement_record(&fixture.repo, "session-refresh", false)
             });
             while !fetching.exists() && !refresh.is_finished() {
+                // test-hygiene: allow-short-duration Polling interval; the file the fake remote writes ends the wait.
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             let prepared = prepare_work_event_settlement_record(
