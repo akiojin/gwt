@@ -58,7 +58,12 @@ jobs:
       # build and let a slow compile read as an unstable suite — the exact
       # confusion this job exists to remove. Build first, on its own budget.
       - name: Build the default-parallel suites
-        run: cargo test -p gwt --lib --bin gwt --all-features --no-run
+        id: default_parallel_build
+        shell: pwsh
+        run: |
+          cargo test -p gwt --lib --bin gwt --all-features --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p gwt-core --lib --all-features --no-run
         timeout-minutes: 45
       # Native hook integration tests launch the companion executable, which
       # the selected --lib / --bin gwt targets do not build. Build it without
@@ -119,24 +124,6 @@ jobs:
       # four-test deadlock rather than one hung teardown. #4014 releases the
       # descriptors before the join and re-added the target here; that is the
       # remaining half of #3404 AC-3.
-      #
-      # `-p gwt-core` is absent on its own evidence, not on this one.
-      # Its first default-parallel Windows run failed four tests that no CI
-      # path had ever exercised there: two index_coordinator lease tests built
-      # on a 50ms TTL, an update installer test whose expected timeout stopped
-      # firing, and windows_process_priority_class_roundtrips_on_a_live_child,
-      # which asserts a fresh child is Normal but read BelowNormal because a
-      # child inherits the priority class of a test binary another test
-      # already lowered. Those are reported on #3404 and await their own owner.
-      #
-      # #4210 took stock of that list and closed the lease half of it. Neither
-      # index_coordinator lease test holds a wall-clock deadline any more:
-      # lease_ttl_expires_and_records_the_reason moves the deadline into the
-      # past instead of sleeping up to it, lease_extension_pushes_the_expiry_out
-      # no longer sleeps out the TTL it extended past, and
-      # expired_heavy_reservation_is_swept_and_ignored reserves for zero rather
-      # than reserving for 1ms and sleeping 20ms. The two non-lease failures
-      # still own this target's absence.
       - name: Prove default-parallel Rust suites are stable
         shell: pwsh
         run: |
@@ -150,6 +137,26 @@ jobs:
             }
           }
         timeout-minutes: 150
+      # process-env-thread-local-seam FR-008. Four failures kept `-p gwt-core`
+      # out. The two index_coordinator lease tests now hold no wall-clock
+      # deadline (#4210), and the priority-class test owns its own process
+      # (tests/process_priority_roundtrip.rs). The cause of the fourth, the
+      # update installer test, was never established; this step shows whether
+      # it still happens. It is a step of its own so that a red `-p gwt` loop
+      # neither hides its result nor is hidden by it.
+      - name: Prove the default-parallel gwt-core suite is stable
+        if: ${{ !cancelled() && steps.default_parallel_build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          Remove-Item Env:RUST_TEST_THREADS -ErrorAction SilentlyContinue
+          1..3 | ForEach-Object {
+            Write-Host "gwt-core default-parallel run $_ of 3"
+            cargo test -p gwt-core --lib --all-features
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
+          }
+        timeout-minutes: 20
 
   # Issue #4821: the ten-minute native tray measurement is outside the PR path.
   # Select #4730 exactly; #4803's update-marker fixture is a dev-host budget.
