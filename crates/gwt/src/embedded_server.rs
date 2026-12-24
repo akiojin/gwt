@@ -5993,6 +5993,7 @@ mod tests {
 
         let answered = request().header(ORIGIN, &own);
         let response = std::thread::spawn(move || answered.send().unwrap());
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the event on the channel decides.
         received.recv_timeout(Duration::from_secs(10)).unwrap();
         let Some(UserEvent::MobilePanel(_, reply)) = events.lock().unwrap().pop() else {
             panic!("expected the phone panel");

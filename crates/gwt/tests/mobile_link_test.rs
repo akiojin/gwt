@@ -60,12 +60,14 @@ async fn stage(now: fn() -> u64) -> Stage {
 impl Stage {
     /// Ask the PC until `found` accepts its view.
     async fn view<T>(&self, found: impl Fn(&Value) -> Option<T>) -> T {
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the PC's reported state ends the loop.
         let deadline = Instant::now() + PATIENCE;
         loop {
             let view = self.pc.panel(json!({"action": "status"})).unwrap();
             if let Some(value) = found(&view) {
                 return value;
             }
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the PC's reported state ends the loop.
             assert!(Instant::now() < deadline, "the PC stayed at {view}");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -133,7 +135,9 @@ impl Stage {
     }
 
     async fn answer(&self, code: &Code, connection_id: Uuid) -> Result<Value, String> {
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the answer in the mailbox ends the loop.
         let deadline = Instant::now() + PATIENCE;
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the answer in the mailbox ends the loop.
         while Instant::now() < deadline {
             if let Some(answer) = self.answered(code, connection_id) {
                 return Ok(answer);
@@ -317,6 +321,7 @@ impl Line {
         let (read, frames) = mpsc::unbounded_channel();
         (self.write, self.frames) = (write, frames);
         tokio::spawn(drive(rtc, socket, channel, opened, written, read));
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the opened channel decides.
         tokio::time::timeout(PATIENCE, open)
             .await
             .expect("no direct connection")
@@ -331,6 +336,7 @@ impl Line {
 
     /// The next frame, or `None` when the PC ended the connection.
     async fn frame(&mut self) -> Option<Value> {
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the received frame decides.
         let next = tokio::time::timeout(PATIENCE, self.frames.recv());
         let frame = next.await.expect("the PC went silent")?;
         Some(serde_json::from_str(&frame).unwrap())
@@ -640,8 +646,10 @@ async fn a_forged_moved_or_repeated_offer_is_never_answered() {
 }
 
 async fn wait_for(met: impl Fn() -> bool) {
+    // test-hygiene: allow-wall-clock-deadline Hang guard only; the awaited condition ends the loop.
     let deadline = Instant::now() + PATIENCE;
     while !met() {
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the awaited condition ends the loop.
         assert!(Instant::now() < deadline);
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
