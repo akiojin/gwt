@@ -76,6 +76,30 @@ class SearchMatchModeTests(unittest.TestCase):
         )
         self.assertEqual(suggestions, [])
 
+    def test_issue_excerpt_holds_the_first_matched_term_without_the_title(self):
+        body = "intro " * 400 + "the PTY limit was reached here " + "tail " * 400
+        item = {
+            "id": "7", "document": f"Terminal limit\n{body}",
+            "metadata": {"number": 7, "title": "Terminal limit"}, "matched_terms": ["pty"],
+        }
+        excerpt = runner._format_issue_results([item])[0]["excerpt"]
+        self.assertIn("the PTY limit was reached here", excerpt)
+        self.assertNotIn("Terminal limit", excerpt)
+        self.assertTrue(excerpt.startswith("…") and excerpt.endswith("…"))
+        self.assertLessEqual(len(excerpt), runner.EXCERPT_LIMIT + 2)
+
+        item = {"id": "8", "document": "Short\nOnly this line.", "metadata": {"number": 8, "title": "Short"}}
+        self.assertEqual(runner._format_issue_results([item])[0]["excerpt"], "Only this line.")
+
+    def test_memory_and_discussion_results_carry_the_whole_note(self):
+        body = "First line.\n\n" + "detail " * 250
+        for format_results in (runner._format_memory_results, runner._format_discussion_results):
+            item = {
+                "id": "note", "document": f"Keep locks short\n## 2026-05-20 — Keep locks short\n{body}",
+                "metadata": {"title": "Keep locks short", "heading": "## 2026-05-20 — Keep locks short"},
+            }
+            self.assertEqual(format_results([item])[0]["excerpt"], body.strip())
+
     def test_search_multi_returns_suggestions_by_scope(self):
         with mock.patch.object(
             runner,

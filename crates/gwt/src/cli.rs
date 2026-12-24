@@ -119,6 +119,7 @@ pub use pr::types::{
 };
 pub use search::SearchCommand;
 pub(crate) use title_summary_guard::validate_title_summary_work_name;
+pub(crate) use workspace::owner_issue_number;
 pub use workspace::WorkspaceCommand;
 
 /// Dispatch already-read stdin through the standard JSON envelope path.

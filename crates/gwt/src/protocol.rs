@@ -195,9 +195,15 @@ pub enum IndexSearchTarget {
     },
     Work {
         work_id: String,
+        /// The Issue this work belongs to: a work opens as its Issue.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue_number: Option<u64>,
     },
     Report {
         report_id: String,
+        /// Board post that records this report; user instructions have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board_entry_id: Option<String>,
         created_at: String,
         report_type: String,
         source_kind: String,
@@ -224,6 +230,10 @@ pub struct IndexSearchResult {
     pub matched_terms: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_terms: Vec<String>,
+    /// Text around the match, for the search window only: the command line
+    /// output drops it so an agent's search does not grow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
     pub target: IndexSearchTarget,
 }
 
@@ -3454,12 +3464,18 @@ pub enum BackendEvent {
         results: Vec<IndexSearchResult>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         suggestions: Vec<IndexSearchResult>,
+        /// Requested scopes this search could not read, so an empty result is
+        /// told apart from a missing index (search-window FR-007).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unavailable_scopes: Vec<String>,
     },
     ProjectIndexSearchError {
         id: String,
         query: String,
         request_id: u64,
         message: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unavailable_scopes: Vec<String>,
     },
     /// SPEC-2359 US-80: result of a Start Work duplicate-work advisory query.
     /// An empty `results` vector means "no strong match" — the advisory panel
@@ -6998,10 +7014,12 @@ mod tests {
         // SPEC-2359 US-80: advisory results locate a prior Work by work_id.
         let target = IndexSearchTarget::Work {
             work_id: "work-feature-auth-abc123".to_string(),
+            issue_number: Some(2359),
         };
         let value = serde_json::to_value(&target).unwrap();
         assert_eq!(value["kind"], "work");
         assert_eq!(value["work_id"], "work-feature-auth-abc123");
+        assert_eq!(value["issue_number"], 2359);
         let parsed: IndexSearchTarget = serde_json::from_value(value).unwrap();
         assert_eq!(parsed, target);
     }
@@ -7021,6 +7039,7 @@ mod tests {
                 match_mode: Some(IndexSearchMatchMode::AllTerms),
                 matched_terms: vec!["Board".to_string(), "search".to_string()],
                 missing_terms: Vec::new(),
+                excerpt: None,
                 target: IndexSearchTarget::Board {
                     entry_id: "board-1".to_string(),
                 },
@@ -7034,14 +7053,17 @@ mod tests {
                 match_mode: Some(IndexSearchMatchMode::AllTerms),
                 matched_terms: vec!["Board".to_string()],
                 missing_terms: vec!["search".to_string()],
+                excerpt: None,
                 target: IndexSearchTarget::Board {
                     entry_id: "board-2".to_string(),
                 },
             }],
+            unavailable_scopes: vec!["files".to_string()],
         };
 
         let value = serde_json::to_value(&event).expect("serialize event");
         assert_eq!(value["kind"], "project_index_search_results");
+        assert_eq!(value["unavailable_scopes"][0], "files");
         assert_eq!(value["results"][0]["scope"], "board");
         assert_eq!(value["results"][0]["match_mode"], "all_terms");
         assert_eq!(value["results"][0]["matched_terms"][0], "Board");

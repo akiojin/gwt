@@ -396,6 +396,27 @@ pub struct ProjectIndexStatusView {
     pub worktrees: BTreeMap<String, WorktreeMeta>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coverage: Option<ProjectIndexStatusCoverage>,
+    /// Set on the events of a rebuild someone asked for, so a client changes
+    /// only that cell and keeps the rest of the table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebuild: Option<ProjectIndexRebuildCell>,
+}
+
+/// One requested rebuild and where it stands (search-window FR-013).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct ProjectIndexRebuildCell {
+    pub scope: IndexRebuildScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_hash: Option<String>,
+    pub state: ProjectIndexRebuildState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectIndexRebuildState {
+    Running,
+    Done,
+    Failed,
 }
 
 impl ProjectIndexStatusView {
@@ -408,6 +429,7 @@ impl ProjectIndexStatusView {
             scopes: ProjectIndexScopes::default(),
             worktrees: BTreeMap::new(),
             coverage: None,
+            rebuild: None,
         }
     }
 
@@ -599,6 +621,7 @@ pub fn build_aggregated_status_view(
         scopes,
         worktrees,
         coverage: None,
+        rebuild: None,
     }
 }
 
@@ -1906,6 +1929,7 @@ where
         scopes: initial_scopes.clone(),
         worktrees: initial_worktrees.clone(),
         coverage: None,
+        rebuild: None,
     });
 
     let project_root_for_thread = project_root.clone();
@@ -1929,6 +1953,7 @@ where
                             scopes: initial_scopes.clone(),
                             worktrees: initial_worktrees.clone(),
                             coverage: None,
+                            rebuild: None,
                         });
                     }
                     Err(error) => {
@@ -3697,6 +3722,7 @@ mod tests {
             },
             worktrees: BTreeMap::new(),
             coverage: None,
+            rebuild: None,
         };
         std::fs::write(
             &fixture_path,
@@ -4030,6 +4056,7 @@ mod tests {
             scopes: ProjectIndexScopes::default(),
             worktrees: BTreeMap::new(),
             coverage: None,
+            rebuild: None,
         };
 
         let payload = serde_json::to_value(&view).expect("serialize ready view");
@@ -4060,6 +4087,7 @@ mod tests {
             scopes: ProjectIndexScopes::default(),
             worktrees: BTreeMap::new(),
             coverage: None,
+            rebuild: None,
         };
 
         let payload = serde_json::to_value(&view).expect("serialize repairing view");
@@ -5102,6 +5130,7 @@ mod tests {
             scopes,
             worktrees: BTreeMap::new(),
             coverage: None,
+            rebuild: None,
         }
     }
 
@@ -5524,6 +5553,7 @@ mod tests {
             scopes,
             worktrees,
             coverage: None,
+            rebuild: None,
         };
 
         let payload = serde_json::to_value(&view).expect("serialize aggregated view");

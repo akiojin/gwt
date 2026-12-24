@@ -8304,6 +8304,7 @@ def _format_memory_results(
                     "heading": meta.get("heading", ""),
                     "chunk_idx": int(meta.get("chunk_idx", 0)),
                     "distance": _wire_distance(it.get("distance")),
+                    "excerpt": _match_excerpt(it, FULL_NOTE_LIMIT),
                 },
                 it,
             )
@@ -8350,6 +8351,7 @@ def _format_discussion_results(
                     "heading": meta.get("heading", ""),
                     "chunk_idx": int(meta.get("chunk_idx", 0)),
                     "distance": _wire_distance(it.get("distance")),
+                    "excerpt": _match_excerpt(it, FULL_NOTE_LIMIT),
                 },
                 it,
             )
@@ -9386,6 +9388,33 @@ def _attach_match_fields(result: Dict[str, Any], item: Dict[str, Any]) -> Dict[s
     return result
 
 
+# Text the search window shows around a match. Memory and discussion notes have
+# no screen of their own, so a whole note (chunks are capped at 1,800) is sent.
+EXCERPT_LIMIT = 900
+FULL_NOTE_LIMIT = 4_000
+
+
+def _match_excerpt(item: Dict[str, Any], limit: int) -> str:
+    """The part of a record's text that holds its first matched term.
+
+    A record repeats its title or heading before the body; those lines are
+    already in the result, so the excerpt starts after them.
+    """
+    meta = item.get("metadata") or {}
+    shown = {str(meta.get(field) or "").lstrip("# ").strip() for field in ("title", "heading", "chunk_heading")}
+    lines = str(item.get("document") or "").strip().split("\n")
+    while lines and lines[0].lstrip("# ").strip() in shown | {""}:
+        lines.pop(0)
+    text = "\n".join(lines).strip()
+    if len(text) <= limit:
+        return text
+    lowered = text.lower()
+    found = [at for at in (lowered.find(term.lower()) for term in item.get("matched_terms") or []) if at >= 0]
+    start = min(max(0, min(found, default=0) - limit // 4), len(text) - limit)
+    end = start + limit
+    return f"{'…' if start else ''}{text[start:end].strip()}{'…' if end < len(text) else ''}"
+
+
 def _search_fetch_count(scope: str, n_results: int, match_mode: str) -> int:
     base = n_results * 5 if scope in ("specs", "memory", "discussions") else n_results
     if match_mode == "all_terms":
@@ -9495,6 +9524,7 @@ def _format_spec_results(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     "dir_name": meta.get("dir_name", ""),
                     "distance": _wire_distance(it.get("distance")),
                     "matched_section": meta.get("chunk_heading", ""),
+                    "excerpt": _match_excerpt(it, EXCERPT_LIMIT),
                 },
                 it,
             )
@@ -9583,6 +9613,7 @@ def _format_work_results(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     "branches": _split_csv_meta(meta.get("branches", "")),
                     "pr_numbers": _split_csv_meta(meta.get("pr_numbers", "")),
                     "distance": _wire_distance(it.get("distance")),
+                    "excerpt": _match_excerpt(it, EXCERPT_LIMIT),
                 },
                 it,
             )

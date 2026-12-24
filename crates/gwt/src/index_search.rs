@@ -1680,6 +1680,7 @@ fn issue_result(item: &Value) -> Option<IndexSearchResult> {
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::Issue { number },
     })
 }
@@ -1698,6 +1699,7 @@ fn spec_result(item: &Value) -> Option<IndexSearchResult> {
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::Spec { spec_id },
     })
 }
@@ -1727,6 +1729,7 @@ fn memory_result(item: &Value) -> Option<IndexSearchResult> {
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::Memory {
             heading,
             date,
@@ -1788,7 +1791,10 @@ fn report_result(item: &Value) -> Option<IndexSearchResult> {
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::Report {
+            board_entry_id: (item.get("source").and_then(Value::as_str) == Some("pm_report"))
+                .then(|| crate::pm_report_board::board_entry_id_for(&report_id)),
             report_id,
             created_at,
             report_type,
@@ -1817,7 +1823,11 @@ fn work_result(item: &Value) -> Option<IndexSearchResult> {
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
-        target: IndexSearchTarget::Work { work_id },
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
+        target: IndexSearchTarget::Work {
+            work_id,
+            issue_number: crate::cli::owner_issue_number(value_str(item.get("owner")).as_deref()),
+        },
     })
 }
 
@@ -1839,6 +1849,7 @@ fn discussion_result(item: &Value) -> Option<IndexSearchResult> {
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::Discussion { heading, date },
     })
 }
@@ -1870,6 +1881,7 @@ fn board_result(
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::Board { entry_id },
     })
 }
@@ -1891,6 +1903,7 @@ fn file_result(scope: IndexSearchScope, item: &Value) -> Option<IndexSearchResul
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::File { path },
     })
 }
@@ -2350,8 +2363,10 @@ mod tests {
             match_mode: None,
             matched_terms: Vec::new(),
             missing_terms: Vec::new(),
+            excerpt: None,
             target: IndexSearchTarget::Work {
                 work_id: title.to_string(),
+                issue_number: None,
             },
         }
     }
@@ -2410,6 +2425,7 @@ mod tests {
                     "title": "ログイン認証のバグ修正",
                     "intent": "login auth bug",
                     "status": "done",
+                    "owner": "SPEC-2359",
                     "distance": 0.07,
                 }]
             }),
@@ -2422,7 +2438,8 @@ mod tests {
         assert_eq!(results[0].preview, "login auth bug");
         assert!(matches!(
             results[0].target,
-            IndexSearchTarget::Work { ref work_id } if work_id == "work-feature-auth-abc123"
+            IndexSearchTarget::Work { ref work_id, issue_number: Some(2359) }
+                if work_id == "work-feature-auth-abc123"
         ));
     }
 
@@ -2434,7 +2451,7 @@ mod tests {
             &mut results,
             scope,
             &json!({"reportResults": [{
-                "report_id": "qa-1", "kind": "qa", "report_type": "qa",
+                "report_id": "qa-1", "source": "user_instruction", "kind": "qa", "report_type": "qa",
                 "created_at": "2026-10-16T00:00:00Z", "question": "検索は正常？",
                 "body": "Issue #5429 で検索を修正します。", "issue_numbers": [5429],
                 "distance": 0.07
@@ -2447,8 +2464,24 @@ mod tests {
         let target = serde_json::to_value(&results[0].target).unwrap();
         assert_eq!(target["kind"], "report");
         assert_eq!(target["report_id"], "qa-1");
+        assert!(
+            target.get("board_entry_id").is_none(),
+            "only a PM report has a Board post"
+        );
         assert_eq!(target["issue_numbers"], json!([5429]));
         assert_eq!(target["body"], "Issue #5429 で検索を修正します。");
+
+        let mut report = Vec::new();
+        append_scope_results(
+            &mut report,
+            IndexSearchScope::Reports,
+            &json!({"reportResults": [{
+                "report_id": "r-1", "source": "pm_report", "kind": "progress", "body": "Done."
+            }]}),
+            &BoardAudienceScope::All,
+        );
+        let target = serde_json::to_value(&report[0].target).unwrap();
+        assert_eq!(target["board_entry_id"], "pm-report-r-1");
     }
 
     #[test]
@@ -2478,6 +2511,7 @@ mod tests {
                     "title": "Search index",
                     "state": "open",
                     "labels": ["enhancement", "index"],
+                    "excerpt": "Search the index.",
                     "distance": 0.4
                 }]
             }),
@@ -2541,6 +2575,8 @@ mod tests {
         assert_eq!(results.len(), 5);
         assert_eq!(results[0].title, "#42 Search index");
         assert_eq!(results[0].preview, "enhancement, index");
+        assert_eq!(results[0].excerpt.as_deref(), Some("Search the index."));
+        assert_eq!(results[1].excerpt, None);
         assert!(matches!(
             results[0].target,
             IndexSearchTarget::Issue { number: 42 }
