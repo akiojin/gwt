@@ -663,10 +663,10 @@ test.describe("Home conversation with the Project Manager", () => {
     await expect(projects).toBeVisible();
     await expect(home).toBeHidden();
     await expect(page.locator('[data-destination="projects"]')).toHaveAttribute("aria-current", "page");
-    await expect(projects.locator('[data-hub-list="open"] a')).toHaveCount(20);
+    await expect(projects.locator('[data-hub-list="open"] a.gwt-hub__project')).toHaveCount(20);
     await projects.getByRole("searchbox", { name: "Search projects" }).fill("project 2");
-    await expect(projects.locator('[data-hub-list="open"] a')).toHaveText(["Project 2", "Project 20"]);
-    await expect(projects.locator('[data-hub-list="open"] a').first()).toHaveAttribute("href", `/p/${key(2)}`);
+    await expect(projects.locator('[data-hub-list="open"] a.gwt-hub__project')).toHaveText(["Project 2", "Project 20"]);
+    await expect(projects.locator('[data-hub-list="open"] a.gwt-hub__project').first()).toHaveAttribute("href", `/p/${key(2)}`);
     await page.screenshot({ path: testInfo.outputPath("projects.png"), fullPage: true });
     await chooseInNavigation(page, '[data-destination="pm"]');
     await expect(home).toBeVisible();

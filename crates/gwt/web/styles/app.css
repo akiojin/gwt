@@ -6556,6 +6556,81 @@ body.route-body {
   background: var(--color-surface-elevated);
 }
 
+/* Mock v4: under the name, one quiet line that wraps as a whole. */
+.gwt-hub__facts {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+  min-width: 0;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--type-caption);
+}
+
+.gwt-hub__facts:empty {
+  display: none;
+}
+
+.gwt-hub__fact[data-fact="said"] {
+  flex: 1 1 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gwt-hub__fact[data-fact="waiting"] {
+  color: var(--color-state-needs-input);
+  font-weight: 600;
+}
+
+.gwt-hub__screens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.gwt-hub__screens a.text-button {
+  text-decoration: none;
+}
+
+.close-project__choices {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+  padding: 0;
+  border: 0;
+}
+
+.close-project__choices legend {
+  margin-bottom: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--type-caption);
+}
+
+.close-project__choice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.close-project__choice:has(input:checked) {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.close-project__choice small {
+  display: block;
+  color: var(--color-text-muted);
+  font-size: var(--type-caption);
+}
+
 .gwt-hub__project-status {
   display: flex;
   flex-wrap: wrap;
@@ -6756,7 +6831,7 @@ a.gwt-hub__project:hover,
     min-height: 44px;
   }
   .issue-bridge-root .workspace-toolbar-main { flex-basis: 100%; grid-template-columns: minmax(0, 1fr) max-content; }
-  .issue-bridge-root .issue-list-filters { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(4, minmax(0, 1fr)); justify-self: stretch; }
+  .issue-bridge-root .issue-list-filters { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); justify-self: stretch; }
   .issue-bridge-root .issue-list-filters button { padding-inline: var(--space-1); }
   .issue-bulk-bar button { min-height: 44px; }
   .issue-bridge-root .issue-queue-select { min-width: 44px; }

@@ -126,8 +126,8 @@ test("live isolated Hub opens a manual path and acknowledges an already-open Pro
     await expect(notice).toContainText("Opened ");
     await expect(notice.getByRole("link", { name: "Open in a new tab" })).toHaveAttribute("href", /^\/p\/[a-f0-9]+$/);
     const projectUrl = await notice.locator("a").getAttribute("href");
-    const projects = page.locator('[data-hub-list="open"] a');
-    await expect(page.locator(`[data-hub-list="open"] a[href="${projectUrl}"]`)).toHaveCount(1);
+    const projects = page.locator('[data-hub-list="open"] a.gwt-hub__project');
+    await expect(page.locator(`[data-hub-list="open"] a.gwt-hub__project[href="${projectUrl}"]`)).toHaveCount(1);
     const openCount = await projects.count();
     await page.locator("[data-open-project-submit]").click();
     await expect.poll(() => openedEvents).toBe(previousOpened + 2);
@@ -241,7 +241,7 @@ test.describe("Project Hub and routes", () => {
         } });
       }, { title, index, project: projectA });
       await expect(page.locator(".app-foot__version")).toHaveText(`v9.9.${20 + index}`);
-      const link = page.locator('[data-hub-list="open"] a');
+      const link = page.locator('[data-hub-list="open"] a.gwt-hub__project');
       await expect(link).toHaveCount(1);
       await expect(link).toHaveText(title);
       await expect(link).toHaveAttribute("href", `/p/${projectA.project_key}`);
@@ -346,7 +346,9 @@ test.describe("Project Hub and routes", () => {
     await page.evaluate(() => (window as any).__gwtHubReply({ kind: "home_conversation", request_id: 1, pm: { name: "Hikari" }, projects: [] }));
     const view = page.locator("[data-hub-projects]");
     const row = view.locator(`[data-hub-list="open"] [data-project-row="${projectA.project_key}"]`);
-    await expect(row.locator("a")).toHaveText("Alpha");
+    await expect(row.locator("a.gwt-hub__project")).toHaveText("Alpha");
+    await expect(row.getByRole("link", { name: "Issues of Alpha" })).toHaveAttribute("href", `/p/${projectA.project_key}?view=issues`);
+    await expect(row.getByRole("link", { name: "Settings of Alpha" })).toHaveAttribute("href", `/p/${projectA.project_key}?view=settings`);
     await expect(view.locator(`a[data-project-key="${projectA.project_key}"]`)).toHaveCount(1);
     await expect(view.locator('[data-hub-list="recent"] a')).toHaveText(["Beta"]);
     await expect(view.locator("[data-hub-search]")).toBeHidden();
@@ -554,7 +556,7 @@ test.describe("Project Hub and routes", () => {
     }
     await expect(page.locator('[data-hub-action="open-folder"]')).toBeVisible();
     await expect(page.locator('[data-hub-action="clone"]')).toBeVisible();
-    const open = page.locator('[data-hub-list="open"] a');
+    const open = page.locator('[data-hub-list="open"] a.gwt-hub__project');
     await expect(open).toHaveCount(2);
     await expect(open.nth(0)).toHaveAttribute("href", "/p/0123456789abcdef");
     await expect(open.nth(1)).toHaveAttribute("href", "/p/fedcba9876543210");

@@ -386,7 +386,7 @@ test("AC-3: twenty open projects stay one conversation, and Projects is one step
   assert.equal(home().querySelector("a[href^='/p/']"), null, "no project list on Home");
   await click(document.querySelector('[data-destination="projects"]'));
   assert.equal(document.querySelector("[data-hub]").dataset.hubView, "projects");
-  assert.equal(document.querySelectorAll('[data-hub-list="open"] a').length, 20);
+  assert.equal(document.querySelectorAll('[data-hub-list="open"] a.gwt-hub__project').length, 20);
   await click(document.querySelector('[data-destination="pm"]'));
   assert.equal(document.querySelector("[data-hub]").dataset.hubView, "home");
 });

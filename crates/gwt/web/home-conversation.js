@@ -178,6 +178,15 @@ export function conversationHistory(previous, conversation) {
   };
 }
 
+// One line per project for the project list: who waits, and what was said last.
+function projectNotes(projects) {
+  return projects.map(project => ({
+    key: project.key,
+    waiting: project.error ? null : project.waitingCount ?? null,
+    said: String((project.history || []).at(-1)?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 200),
+  }));
+}
+
 function withProjects(state, projects) {
   const live = new Set(projects.flatMap(project => project.decisions.map(item => topicId(project.key, item.id))));
   return { ...state, projects, replyTo: live.has(state.replyTo) ? state.replyTo : null };
@@ -537,7 +546,7 @@ function homeView(state, route) {
 }
 
 export function createHomeConversation({
-  document, window: win, send, onPmChange = () => {}, onOpenFolder = () => {}, onClone = () => {},
+  document, window: win, send, onPmChange = () => {}, onProjectsChange = () => {}, onOpenFolder = () => {}, onClone = () => {},
   onOpenProjects = () => {}, onOpenTasks = () => {}, scheduleFrame,
 }) {
   const query = new URL(win.location.href).searchParams;
@@ -747,6 +756,8 @@ export function createHomeConversation({
         decisions: total.waiting, decisionsAtLeast: total.atLeast });
     }
   });
+  // The project list shows what this read already carries, and only when it changed.
+  state.subscribe(current => JSON.stringify(current.loaded ? projectNotes(current.projects) : []), notes => onProjectsChange(JSON.parse(notes)));
   // A message in flight is given a bounded time to be confirmed; once it is
   // settled either way, the decisions are read again.
   state.subscribe(current => current.pending?.requestId ?? null, requestId => {
