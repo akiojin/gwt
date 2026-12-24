@@ -4,6 +4,7 @@
 
 use super::*;
 use gwt::first_run_setup::{self as setup, SetupMemberView, SetupToolView};
+use gwt::project_inspection::{inspect, ProjectSource};
 use gwt::setup_checks as checks;
 
 impl AppRuntime {
@@ -70,6 +71,47 @@ impl AppRuntime {
         }) {
             Ok(_) => Vec::new(),
             Err(error) => refuse(error.to_string()),
+        }
+    }
+
+    /// Read a project the person is about to open. Nothing changes.
+    pub(super) fn project_inspection_events(
+        &self,
+        client_id: ClientId,
+        request_id: String,
+        repository: Option<String>,
+        path: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        let answer = |request_id: String, result: Result<_, String>| {
+            let (inspection, error) = match result {
+                Ok(inspection) => (Some(Box::new(inspection)), None),
+                Err(message) => (None, Some(message)),
+            };
+            BackendEvent::ProjectInspected {
+                request_id,
+                inspection,
+                error,
+            }
+        };
+        let config = self.profile_config_path();
+        let proxy = self.proxy.clone();
+        let (reply_to, id) = (client_id.clone(), request_id.clone());
+        match self.blocking_tasks.try_spawn(move || {
+            let result = ProjectSource::from_request(repository, path).and_then(|source| {
+                let home = gwt_config::home::user_home()
+                    .ok_or("Could not find your home folder. Check the HOME setting.")?;
+                inspect(&source, &checks::host_probe(&config?, &home)?)
+            });
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                reply_to,
+                answer(id, result),
+            )]));
+        }) {
+            Ok(_) => Vec::new(),
+            Err(error) => vec![OutboundEvent::reply(
+                client_id,
+                answer(request_id, Err(error.to_string())),
+            )],
         }
     }
 

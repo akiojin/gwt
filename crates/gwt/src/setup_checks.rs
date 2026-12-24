@@ -254,21 +254,22 @@ fn check_github(probe: &Probe) -> SetupCheck {
         SetupCheck::missing(id, CheckReason::PermissionNeeded)
     };
     SetupCheck {
-        account: answer.login,
+        account: answer.body["login"].as_str().map(str::to_owned),
         missing,
         ..result
     }
 }
 
 /// What `gh api -i user` printed: status line, headers, body.
-struct GithubAnswer {
-    status: u16,
+pub(crate) struct GithubAnswer {
+    pub(crate) status: u16,
     scopes: Option<Vec<String>>,
-    login: Option<String>,
+    /// `Null` when the answer is not JSON.
+    pub(crate) body: serde_json::Value,
 }
 
 impl GithubAnswer {
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         let mut lines = text.lines();
         let status = lines
             .next()?
@@ -296,13 +297,10 @@ impl GithubAnswer {
             }
         }
         let body = lines.collect::<Vec<_>>().join("\n");
-        let login = serde_json::from_str::<serde_json::Value>(&body)
-            .ok()
-            .and_then(|body| body["login"].as_str().map(str::to_owned));
         Some(Self {
             status,
             scopes,
-            login,
+            body: serde_json::from_str(&body).unwrap_or_default(),
         })
     }
 }

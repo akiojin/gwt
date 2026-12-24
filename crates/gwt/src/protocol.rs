@@ -1229,6 +1229,16 @@ pub enum FrontendEvent {
         name: String,
         email: String,
     },
+    /// Read what a project is like before it is opened (first-run-setup
+    /// FR-026 to FR-031): a GitHub repository (`owner/name` or its address)
+    /// or a folder. Nothing changes. Hub connections only.
+    InspectProject {
+        request_id: String,
+        #[serde(default)]
+        repository: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
+    },
     /// Open the terminal that signs `gh` in to GitHub, or that adds the
     /// permissions a sign-in lacks. It is driven and closed like an account's
     /// sign-in terminal, under the account id `github`.
@@ -3283,6 +3293,15 @@ pub enum BackendEvent {
     FirstRunSetup {
         view: Box<crate::first_run_setup::FirstRunSetupView>,
     },
+    /// The answer to [`FrontendEvent::InspectProject`]: the inspection, or
+    /// why there is none.
+    ProjectInspected {
+        request_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        inspection: Option<Box<crate::project_inspection::ProjectInspection>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// What the first setup found on this machine. `can_continue` is whether
     /// GitHub, Git and at least one agent tool are ready.
     SetupChecks {
@@ -4098,6 +4117,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "project_inspected",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
         "setup_checks",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -4833,6 +4857,7 @@ impl BackendEvent {
             BackendEvent::Themes { .. } => "themes",
             BackendEvent::ThemeError { .. } => "theme_error",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
+            BackendEvent::ProjectInspected { .. } => "project_inspected",
             BackendEvent::SetupChecks { .. } => "setup_checks",
             BackendEvent::FirstRunSetupError { .. } => "first_run_setup_error",
             BackendEvent::ExecutionEnvironments { .. } => "execution_environments",
@@ -6250,6 +6275,28 @@ mod tests {
     }
 
     /// Issue #7731: the first-run setup's requests and its reply on the wire.
+    #[test]
+    fn project_inspection_request_and_reply_keep_their_wire_shape() {
+        let request: FrontendEvent = serde_json::from_value(serde_json::json!({
+            "kind": "inspect_project", "request_id": "1", "repository": "example/app",
+        }))
+        .unwrap();
+        assert!(matches!(
+            request,
+            FrontendEvent::InspectProject { path: None, repository: Some(name), .. } if name == "example/app"
+        ));
+        let reply = BackendEvent::ProjectInspected {
+            request_id: "1".into(),
+            inspection: Some(Box::default()),
+            error: None,
+        };
+        assert_eq!(reply.delivery_policy().kind, "project_inspected");
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            serde_json::json!({ "kind": "project_inspected", "request_id": "1", "inspection": {} })
+        );
+    }
+
     #[test]
     fn setup_check_requests_and_reply_keep_their_wire_shape() {
         use crate::setup_checks::{CheckReason, CheckState, SetupCheck};
