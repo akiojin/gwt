@@ -1044,11 +1044,13 @@ fn preflight_pm_managed_asset_refresh(worktree: &Path) -> io::Result<()> {
             preflight_pm_managed_asset_tree(&worktree.join(relative).join(name))?;
         }
     }
-    // Commands also contain non-gwt names (currently release.md). Their
-    // existing tracked files are preserved by distribution; the command root
-    // and its ancestors have already been checked above.
+    // Distribution writes only the `gwt-` commands and preserves the tracked
+    // ones; the command root and its ancestors have already been checked above.
     let tracked_paths = gwt_skills::distribute::tracked_gwt_asset_paths(worktree);
     for entry in gwt_skills::assets::CLAUDE_COMMANDS.entries() {
+        if !entry.path().to_string_lossy().starts_with("gwt-") {
+            continue;
+        }
         let path = worktree.join(".claude/commands").join(entry.path());
         if entry.as_file().is_some()
             && path.exists()
@@ -2364,7 +2366,7 @@ mod tests {
     fn pm_refresh_rejects_managed_write_and_prune_symlinks_before_mutation() {
         let mut paths = vec![
             ".codex/skills/gwt-execute/SKILL.md",
-            ".claude/commands/release.md",
+            ".claude/commands/gwt-execute.md",
             ".claude/hooks/scripts/gwt-retired.sh",
             ".gwt/opencode/plugins",
         ];
