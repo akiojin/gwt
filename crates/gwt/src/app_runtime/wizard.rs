@@ -3601,20 +3601,21 @@ impl AppRuntime {
         else {
             return Vec::new();
         };
+        let previous = self
+            .launch_wizard_for(&context)
+            .map(|session| session.wizard_id.clone());
         let events = self.open_issue_monitor_launch_wizard_events_for_project(
             client_id,
             project_root,
             issue_number,
             linked_issue_kind,
         );
-        if !matches!(
-            self.launch_wizard_for_mut(&context),
-            Some(LaunchWizardSession {
-                wizard: _,
-                issue_monitor_profile_save: None,
-                ..
-            })
-        ) {
+        // When the settings wizard could not be opened, another wizard may
+        // still be there. It belongs to the person and must stay what it is.
+        if !self.launch_wizard_for(&context).is_some_and(|session| {
+            Some(&session.wizard_id) != previous.as_ref()
+                && session.issue_monitor_profile_save.is_none()
+        }) {
             return events;
         }
         let roster = match self.initialize_issue_monitor_settings_roster(project_root) {

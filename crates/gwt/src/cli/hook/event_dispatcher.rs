@@ -883,7 +883,10 @@ fn run_value<T>(event: &str, handler: &str, operation: impl FnOnce() -> T) -> T 
 
 fn load_pending_goal_for_hook_worktree(worktree_root: &Path) -> Option<PendingDiscussionGoal> {
     let resolved_worktree_root = gwt_core::paths::resolve_current_worktree_root(worktree_root);
-    load_pending_goal(&resolved_worktree_root).ok().flatten()
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
+    load_pending_goal(&resolved_worktree_root, session_id.as_deref())
+        .ok()
+        .flatten()
 }
 
 fn load_pending_goal_for_hook_worktree_with_session(
@@ -891,7 +894,7 @@ fn load_pending_goal_for_hook_worktree_with_session(
     prepared_session: Option<&gwt_agent::Session>,
 ) -> Option<PendingDiscussionGoal> {
     if let Some(session) = prepared_session {
-        return load_pending_goal_from_worktree_files(&session.worktree_path)
+        return load_pending_goal_from_worktree_files(&session.worktree_path, Some(&session.id))
             .ok()
             .flatten();
     }

@@ -2,7 +2,7 @@
 id: semantic-search-infrastructure
 title: セマンティック検索基盤 — ChromaDB・e5 埋込・index lifecycle・resource governance
 area: search
-version: 6
+version: 8
 revision: 1
 status: current
 depends_on: []
@@ -10,6 +10,7 @@ issues:
   - 8358
   - 8653
   - 1939
+  - 8149
 supersedes_issues:
   - 1939
   - 1927
@@ -129,10 +130,10 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-059**: Index window は Search と Health の 2 tab を持ち、Search では scope toggles、Files/Docs worktree select、result list、preview detail、Open action を提供する。
 - **FR-060**: `search_project_index` WebSocket request は query、request_id、scope list、optional worktree hash を受け、`project_index_search_results` または `project_index_search_error` を client-scoped に返す。
 - **FR-061**: Index window Health tab は既存 health/rebuild table renderer を再利用し、Board を repo-shared row として表示する。
-- **FR-074**: Startup bootstrap checks the GitHub Issue cache TTL before Issue index TTL. When the Issue cache is stale, bootstrap refreshes the cache from GitHub in the background and must not block the initial GUI startup.
-- **FR-075**: The `issues` index metadata records a source cache fingerprint, source document count, and source cache refresh timestamp derived from the fields the Issue index actually embeds and exposes: number, title, body, state, and labels.
-- **FR-076**: `status` and `search-issues` compare the current source cache fingerprint with the persisted `issues` index metadata. If they differ, `issues` is reported as `repair_required=true` with reason `source_cache_changed`, and the existing auto-build/rebuild path refreshes the index from cache.
-- **FR-077**: Explicit Issue refresh/update actions (`gwtd issue view --refresh`, `gwtd issue comments --refresh`, `gwtd issue comment`, GUI manual refresh, and SPEC/Issue cache edits that refresh a snapshot) update the Issue search index immediately after the cache write when the source fingerprint changed.
+- **FR-074**: Startup bootstrap checks the GitHub Issue cache TTL before Issue index TTL. When the Issue cache is stale, bootstrap refreshes the cache from GitHub in the background and must not block the initial GUI startup.（2026-12-25 補足：対象は開いている Issue に限る。閉じた Issue は控えと索引から外す。FR-435）
+- **FR-075**: The `issues` index metadata records a source cache fingerprint, source document count, and source cache refresh timestamp derived from the fields the Issue index actually embeds and exposes: number, title, body, state, and labels.（2026-12-25 補足：対象は開いている Issue に限る。閉じた Issue は控えと索引から外す。FR-435）
+- **FR-076**: `status` and `search-issues` compare the current source cache fingerprint with the persisted `issues` index metadata. If they differ, `issues` is reported as `repair_required=true` with reason `source_cache_changed`, and the existing auto-build/rebuild path refreshes the index from cache.（2026-12-25 補足：対象は開いている Issue に限る。閉じた Issue は控えと索引から外す。FR-435）
+- **FR-077**: Explicit Issue refresh/update actions (`gwtd issue view --refresh`, `gwtd issue comments --refresh`, `gwtd issue comment`, GUI manual refresh, and SPEC/Issue cache edits that refresh a snapshot) update the Issue search index immediately after the cache write when the source fingerprint changed.（2026-12-25 補足：対象は開いている Issue に限る。閉じた Issue は控えと索引から外す。FR-435）
 - **FR-078**: Search/open hot paths must not invoke remote GitHub commands. They may read local cache fingerprints and local index metadata, then use existing local auto-build behavior when the source cache changed.
 - **FR-079**: Startup remote refresh failures are fail-open. The application keeps using the existing cache/index, records a structured warning, and surfaces stale health through existing status diagnostics without blocking startup.
 - **FR-062**: Define a shared Index path policy artifact that is consumed by both Rust and the Python runner. The policy owns built-in deny prefixes, allowlisted durable knowledge files, binary extensions, skipped file extensions, and the maximum file size used by file indexing.
@@ -425,6 +426,8 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 ### #7007 設計項目からの統合（2026-12-05、バッチ B17）
 
 - **FR-427**: 検索の「意味で探す」の基盤は、現行のままローカルとする。意味検索の埋め込みは現行実装のまま端末ローカルで作る（モデルは intfloat/multilingual-e5-base、ベクトルの置き場は ChromaDB のローカル保存（chroma.sqlite3）で、書き込みは Python ランナー経由）。外部の埋め込み API は使わず、プロジェクトの内容を外部へ送らない（#7007 項目184。項目15の基盤の確定）
+- **FR-434**: 検索と索引の実装の最終形は Rust とする。移行は、検索の契約（入力と出力、鮮度、資源の予算）を固定した後に行う。固定するまでは、現行の Python と ChromaDB による実装を使い続ける。FR-427 のうち、ChromaDB と Python ランナーを挙げた部分は移行までの実装を指す。端末ローカルで作ること、外部の埋め込み API を使わないこと、プロジェクトの内容を外部へ送らないことは、移行の後も変わらない。（オーナー裁定 2026-12-13、裁定9。「Python と ChromaDB を維持する」とした 2026-12-02 の方向付けを置き換える）
+- **FR-435**: GitHub で閉じた Issue は、Issue の控えと索引に抱え込まない。閉じたことを取り込んだ時点で、控えと索引から外す。閉じた Issue が要るときは、その 1 件だけを GitHub から取得して見せ、控えと索引には入れない。（#7007 項目 117・154・218。画面の側の定めは specs/gui/issue-window-sole-work-surface.md FR-035・FR-036・FR-040）
 
 ### 2026-06-17 Cross-reference: `works` semantic scope（SPEC-2359 US-80/US-81、原典の ID なしの箇条）
 
@@ -590,7 +593,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **AC-126**: Given inactive worktree B remains unhealthy after startup, When the user opens Settings.Index, Then the unhealthy cell remains visible and the per-cell Rebuild action can repair it.（原典 2026-05-15 Performance Amendment: Startup Auto-Repair Scope の受け入れシナリオ 4）
 - **AC-127**: Given a repository has many active worktrees, When the GUI starts or frontend reloads, Then the background status check probes only the current worktree; When Settings.Index is opened, Then the frontend requests the full all-worktree status table on demand.（原典 2026-05-15 Performance Amendment: Startup Auto-Repair Scope の受け入れシナリオ 5）
 - **AC-128**: Given the Issue cache TTL has expired and GitHub reports an Issue state change, When the GUI starts, Then startup refreshes the Issue cache in the background and rebuilds the `issues` index only if the source fingerprint changed.（原典 2026-05-23 Issue Cache Freshness Coupling Amendment の受け入れシナリオ 1）
-- **AC-129**: Given Issue #2867 is cached as closed but the `issues` index metadata was built from an older open snapshot, When `search-issues` runs, Then `source_cache_changed` is detected and search returns the closed state after auto-rebuild.（原典 2026-05-23 Issue Cache Freshness Coupling Amendment の受け入れシナリオ 2）
+- **AC-129**: Given Issue #2867 is cached as closed but the `issues` index metadata was built from an older open snapshot, When `search-issues` runs, Then `source_cache_changed` is detected and search returns the closed state after auto-rebuild.（原典 2026-05-23 Issue Cache Freshness Coupling Amendment の受け入れシナリオ 2）（置き換え、2026-12-25 に明記：#7007 項目 117・154（オーナー決定 2026-11-18・11-19）により、閉じた Issue は控えにも索引にも抱え込まない。このシナリオの結果は「閉じた状態を返す」ではなく「閉じた Issue を検索の結果に出さない」と読む。索引の元が変わったことの検出（`source_cache_changed`）は有効。後継は FR-435・AC-362。削除せず明記して残す）
 - **AC-130**: Given `gwtd issue view 2867 --refresh` updates the cache, When the command completes, Then a subsequent `search-issues` query reads the updated state without requiring a manual `gwt index rebuild --scope issues`.（原典 2026-05-23 Issue Cache Freshness Coupling Amendment の受け入れシナリオ 3）
 - **AC-131**: Given only comments or linked PR cache files changed, When Issue index health is evaluated, Then the source fingerprint is unchanged and the `issues` index is not rebuilt for those non-indexed fields.（原典 2026-05-23 Issue Cache Freshness Coupling Amendment の受け入れシナリオ 4）
 - **AC-132**: Given GitHub is unavailable during startup refresh, When the GUI starts, Then startup continues with the existing local cache/index and records a warning instead of blocking the app.（原典 2026-05-23 Issue Cache Freshness Coupling Amendment の受け入れシナリオ 5）
@@ -823,6 +826,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **AC-359**: unchanged failed input remains unclaimable after 24 hours and broker reopen; changed input or urgent request admits again; a newer input submitted during failure is preserved; cooperative continuation remains pending and resumable; Windows lock contention is classified correctly.（原典 Issue #6956: Stop unchanged failed background refresh loops の Acceptance scenarios）
 - **AC-360**: after changing file A and then only B in the canonical ref, the second refresh inserts only B; old pinned views still return old records; deletions/scope moves remain correct; missing/corrupt members fail closed; a live pin prevents collection. Whole-owner AC-1 stays unchecked until Issue cumulative-delta recopy is also resolved; AC-2/3 require their stated real measurements.（原典 Issue #6979: Content-addressed file records の Acceptance for this slice）
 - **AC-361**: full build, change A, then only B must insert only B on the last refresh; unchanged refresh writes zero records; deletion/revert and Issue/SPEC membership remain exact; old snapshots retain their members; missing member and unknown contract fail closed; cross-process reopen observes additions. AC-1 is checked only after both file and Issue reuse reach origin/develop. AC-2/3 remain unchecked until the specified one-hour and real deadline measurements exist.（原典 Issue #6979: Immutable Issue record membership の Slice acceptance）
+- **AC-362**: 開いている Issue を索引に入れた後でその Issue を閉じ、閉じたことを取り込むと、`search-issues` の結果にその Issue が出ず、控えにも残らない（検証方法：自動テスト。FR-435）。
 
 ## 非機能要件
 
@@ -880,3 +884,5 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - v2 r1（2026-12-08、#8149）：原典（Issue #1939 のコメント 6812990179 / 6812990435 / 6812990618 / 6812990868）の現行版に ID つきで定義されていながら v1 に無かった 164 件を原文のまま追加した（Phase 35〜60 の FR-156〜FR-289 が 134 件、2026-07-04 Index Window Follow-up の FR-365〜FR-370 が 6 件、Phase 69 の FR-371〜FR-378 が 8 件〔原典の Phase 70 優先の注記つき〕、Phase 71 の AS-20〜AS-33 が 14 件、Issue #4840 の AC-9 revised contract が 2 件〔AC-4840-9' / AC-4840-9''〕）。原典の行の折り返し位置で切り詰められていた 46 件（FR-379〜FR-401 のうち 23 件、AC-041〜AC-056 のうち 13 件、NF-002〜NF-012 のうち 10 件）の本文を原典の全文へ差し替えた。転記注記の「欠番あり」を事実（原典の欠番は FR-290〜FR-364）に直した。既存 ID の付け替えはない。
 - v3 r1（2026-12-08、#8149）：原典（Issue #1939 のコメント 6812990179 / 6812990435 / 6812990618 / 6812990868）の ID なしの規範的な箇条を照合し、仕様に無かった 290 件を AC-072〜AC-361 として原文のまま追加した（受け入れシナリオ 277 件〔US-1〜US-6、2026-05-15〜06-06 の Amendment 20 節、Phase 36〜60、2026-07-04 Index Window Follow-up、Phase 69、Phase 70、Phase 70a、Issue #3815 Addendum〕、Issue #3815 Addendum の成功基準 3 件、Phase 61〜65 と Issue #4298 / #4840 / #6956 / #6979 の Acceptance・成功基準の文 10 件）。2026-06-17 Cross-reference（`works` semantic scope）の導入文と 5 項を FR-428〜FR-433 として、Phase 71 の Out of Scope 5 項と Issue #4205 / #4698 / #4840 / #6979 の節の範囲外の文 4 件を対象外へ、原文のまま追加した。既存の行の文面と ID は変えていない（FR-156〜FR-289 の移動もしていない）。
 - v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 7 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-057、AC-036、FR-110、FR-111、FR-112、FR-113、FR-147。文面は変えていない。
+- v7 r1（2026-12-24、#8149）：オーナー裁定9（2026-12-13）を FR-434 として足した。最終形は Rust、時期は検索の契約を固定した後。既存の行の文面は変えていない。検索の契約そのもの（固定の条件）はまだ書かれていない。
+- v8 r1（2026-12-25、#8149）：意味変更。閉じた Issue を控えと索引に抱え込まない定め（#7007 項目 117・154・218）を FR-435・AC-362 として足し、逆の結果を求めていた AC-129 に置き換えを、FR-074〜FR-077 に範囲の補足を付けた。現行の実装は閉じた Issue も取得しており、本版の定めにはまだ合っていない。
