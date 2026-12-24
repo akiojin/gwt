@@ -3569,11 +3569,35 @@ where
     spawn_gh(&command_root, args)
 }
 
+/// `owner/repo` of the project's own `origin` on github.com.
+fn origin_github_repository(repo_path: &Path) -> Option<String> {
+    let url = gwt_core::repo_hash::configured_origin_url(repo_path)?;
+    let normalized = gwt_core::repo_hash::normalize_origin_url(&url);
+    let slug = normalized.strip_prefix("github.com/")?;
+    let (owner, repo) = slug.split_once('/')?;
+    (!owner.is_empty() && !repo.is_empty() && !repo.contains('/')).then(|| slug.to_string())
+}
+
+/// Options for a `gh` call about the project at `repo_path`.
+///
+/// Left to itself `gh` picks a repository from the remotes and prefers one
+/// named `upstream`, so in a fork a PR number would address the parent
+/// project's PR. The project is its `origin`: say so on every call.
+fn project_gh_options(
+    label: impl Into<String>,
+    repo_path: &Path,
+) -> gwt_core::process_console::SpawnOptions {
+    let options = gwt_core::process_console::SpawnOptions::new(label).current_dir(repo_path);
+    match origin_github_repository(repo_path) {
+        Some(repository) => options.env("GH_REPO", repository),
+        None => options,
+    }
+}
+
 fn spawn_gh_command(repo_path: &Path, args: &[&str]) -> Result<GhCliOutput> {
     let hub = gwt_core::process_console::global();
     let label = format!("gh {}", args.join(" "));
-    let mut options =
-        gwt_core::process_console::SpawnOptions::new(label.clone()).current_dir(repo_path);
+    let mut options = project_gh_options(label.clone(), repo_path);
     if let ["api", path, ..] = args {
         if path.contains("/pulls?") {
             options = options.github_caller(if path.contains("state=closed") {
@@ -3707,7 +3731,7 @@ pub fn pr_check_report(repo_path: &Path) -> Result<PrCheckReport> {
             "--json",
             "statusCheckRollup,mergeable,mergeStateStatus,reviewDecision,state,title",
         ],
-        gwt_core::process_console::SpawnOptions::new("gh pr view --json").current_dir(repo_path),
+        project_gh_options("gh pr view --json", repo_path),
     )
     .map_err(|e| GwtError::Git(format!("gh pr view: {e}")))?;
 
@@ -4922,8 +4946,7 @@ fn spawn_auto_merge_command(
 ) -> std::result::Result<GhCliOutput, AutoMergeCommandError> {
     let hub = gwt_core::process_console::global();
     let label = format!("gh {}", args.join(" "));
-    let options =
-        gwt_core::process_console::SpawnOptions::new(label.clone()).current_dir(repo_path);
+    let options = project_gh_options(label.clone(), repo_path);
     let output = gwt_core::process_console::spawn_logged_blocking(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
@@ -5488,6 +5511,43 @@ mod tests {
         );
         assert!(!branches.contains("work/b"), "open PRs are excluded");
         assert_eq!(branches.len(), 2, "empty head refs are skipped");
+    }
+
+    /// `gh` prefers a remote named `upstream`; the project is its `origin`.
+    #[test]
+    fn a_fork_addresses_its_own_repository_not_the_upstream() {
+        let git = |cwd: &std::path::Path, args: &[&str]| {
+            assert!(gwt_core::process::hidden_command("git")
+                .args(args)
+                .current_dir(cwd)
+                .status()
+                .expect("git")
+                .success());
+        };
+        for bare in [false, true] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let repo = tmp.path().join("repo.git");
+            std::fs::create_dir_all(&repo).unwrap();
+            git(&repo, if bare { &["init", "--bare"] } else { &["init"] });
+            let remote = |name: &str, url: &str| git(&repo, &["remote", "add", name, url]);
+            remote("upstream", "https://github.com/parent/project.git");
+            assert_eq!(origin_github_repository(&repo), None);
+            remote("origin", "git@github.com:someone/project.git");
+            assert_eq!(
+                origin_github_repository(&repo).as_deref(),
+                Some("someone/project"),
+                "bare: {bare}"
+            );
+            git(
+                &repo,
+                &["remote", "set-url", "origin", "https://example.com/a/b.git"],
+            );
+            assert_eq!(
+                origin_github_repository(&repo),
+                None,
+                "another host is not addressed as github.com"
+            );
+        }
     }
 
     #[test]
