@@ -394,7 +394,7 @@ fn work_events_equal_except_path(left: &WorkEvent, right: &WorkEvent) -> bool {
     *left == right
 }
 
-fn is_close_kind(event: &WorkEvent) -> bool {
+pub(crate) fn is_close_kind(event: &WorkEvent) -> bool {
     matches!(
         event.kind,
         WorkEventKind::Pause | WorkEventKind::Done | WorkEventKind::Discard
@@ -664,7 +664,7 @@ pub(crate) fn refold_work_events_projection(
     refold_work_events_projection_with_keys(previous, incoming)
 }
 
-fn refold_work_events_projection_with_keys(
+pub(crate) fn refold_work_events_projection_with_keys(
     previous: &WorkItemsProjection,
     incoming: Vec<(WorkEvent, String)>,
 ) -> Result<WorkItemsProjection> {

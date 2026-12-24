@@ -4935,6 +4935,16 @@ pub struct IssueMonitorTerminalQueueRefill {
     pub uncounted: Vec<IssueMonitorRefillUncounted>,
     /// Why Auto-refill adds nothing now, or `null` while it has capacity.
     pub hold: Option<IssueMonitorRefillHold>,
+    /// Issue #8169 AC-1: open Issues Auto-refill never adds, and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<IssueMonitorRefillExclusion>,
+}
+
+/// Issue #8169 AC-1: one open Issue that Auto-refill leaves in the Backlog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueMonitorRefillExclusion {
+    pub issue_number: u64,
+    pub reason: String,
 }
 
 /// Issue #7733 AC-2: one terminal queue member outside the Auto-refill count.
@@ -5943,6 +5953,9 @@ pub struct IssueMonitorState {
     /// Issue #7845 AC-3: open sub-issues the last scan left out of the inbox.
     #[serde(skip)]
     sub_issue_exclusions: Vec<IssueMonitorSubIssueExclusion>,
+    /// Issue #8169 AC-1: open parents the last scan kept out of Auto-refill.
+    #[serde(skip)]
+    refill_exclusions: Vec<IssueMonitorRefillExclusion>,
     pub config: IssueMonitorConfig,
     #[serde(default)]
     max_active_agents_mode: IssueMonitorMaxActiveMode,
@@ -7595,6 +7608,8 @@ pub enum OwnerBranchDelivery {
     Delivered,
     /// The owner branch is ahead of the base with changes not yet delivered.
     Undelivered,
+    /// Issue #8169: the base or the owner branch could not be read.
+    Unknown,
 }
 
 /// Issues produce integration work independently of the PM's checked-out
@@ -7616,7 +7631,8 @@ pub fn issue_monitor_implementation_base_branch(project_root: &Path) -> Result<S
 /// fetch: a launch must not wait on the network, and a stale base only errs
 /// toward [`OwnerBranchDelivery::Undelivered`], whose prompt tells the agent
 /// to check again before delivering. An owner branch whose delivery cannot be
-/// read is treated the same way, so an unread branch is never closed over.
+/// read is [`OwnerBranchDelivery::Unknown`]: the agent must look before it
+/// closes, but is not told that undelivered source exists (Issue #8169).
 pub fn issue_monitor_owner_branch_delivery(
     repo_path: &Path,
     base: &str,
@@ -7625,7 +7641,8 @@ pub fn issue_monitor_owner_branch_delivery(
     let base = base.strip_prefix("origin/").unwrap_or(base);
     match crate::issue_monitor_settlement::undelivered_owner_refs(repo_path, base, branch) {
         Ok(changes) if changes.is_empty() => OwnerBranchDelivery::Delivered,
-        _ => OwnerBranchDelivery::Undelivered,
+        Ok(_) => OwnerBranchDelivery::Undelivered,
+        Err(_) => OwnerBranchDelivery::Unknown,
     }
 }
 
@@ -7653,6 +7670,9 @@ pub fn issue_monitor_launch_prompt_for_base(
         ),
         (LinkedIssueKind::Issue, OwnerBranchDelivery::Undelivered) => format!(
             "$gwt-execute #{number}\n\n{provenance}\n\nThe work branch for Issue #{number} is ahead of {base_ref} with source that has not been delivered. Undelivered commits do not satisfy any acceptance criterion, so do not close Issue #{number} on their account. Evaluate every remaining acceptance criterion against {base_ref}, implement only what the branch still misses, then deliver the existing source through verify.run, a pull request, and its merge into {base}. If, after fetching, the branch has nothing that {base_ref} lacks, evaluate the criteria against {base_ref} alone."
+        ),
+        (LinkedIssueKind::Issue, OwnerBranchDelivery::Unknown) => format!(
+            "$gwt-execute #{number}\n\n{provenance}\n\ngwt could not compare the work branch for Issue #{number} with {base_ref}, so it is unknown whether the branch holds source that has not been delivered. Before anything else, fetch and run `git log {base_ref}..HEAD`. If it lists source commits, deliver them through verify.run, a pull request, and its merge into {base}; they do not satisfy any acceptance criterion until then. Evaluate every remaining acceptance criterion against {base_ref}, implement only what is missing, and do not close Issue #{number} while the comparison is unknown."
         ),
     };
     if base == "develop" {
@@ -9584,6 +9604,7 @@ impl IssueMonitorState {
             label_excluded_issues: BTreeSet::new(),
             issue_parents: BTreeMap::new(),
             sub_issue_exclusions: Vec::new(),
+            refill_exclusions: Vec::new(),
             priority_order: Vec::new(),
             priority_launch_now: None,
             priority_reason_note: None,
@@ -13163,6 +13184,10 @@ impl IssueMonitorState {
     pub(crate) fn record_authority_recovery_blocked(&mut self, error: impl Into<String>) {
         self.scan_recovery_error = Some(error.into());
         self.launch_auth_required = false;
+    }
+
+    pub(crate) fn clear_authority_recovery_blocked(&mut self) {
+        self.scan_recovery_error = None;
     }
 
     pub fn record_launch_auth_required(&mut self, now: impl Into<String>) {
@@ -22044,6 +22069,62 @@ impl IssueMonitorState {
         Some(Ok(parent_number))
     }
 
+    /// Issue #8169 AC-1: why Auto-refill leaves this open Issue in the Backlog.
+    /// A parent whose work lives in its sub-issues and that names no acceptance
+    /// criterion of its own has nothing an implementation agent can finish. An
+    /// unread body proves nothing, and an explicit push stays available.
+    fn refill_exclusion(
+        &self,
+        issue: &IssueMonitorIssue,
+        parents_of_open_issues: &BTreeSet<u64>,
+    ) -> Option<IssueMonitorRefillExclusion> {
+        if !parents_of_open_issues.contains(&issue.number) {
+            return None;
+        }
+        let body = issue.body.as_deref().filter(|body| !body.is_empty())?;
+        let missing =
+            crate::issue_monitor_gate::classify_acceptance_criteria(body).rejection_reason()?;
+        Some(IssueMonitorRefillExclusion {
+            issue_number: issue.number,
+            reason: format!("parent of open sub-issues; queue the sub-issues instead ({missing})"),
+        })
+    }
+
+    /// Issue #8169 AC-1: give back the places Auto-refill gave to Issues it now
+    /// excludes. Retirement survives the rebase onto the stored queue. A started
+    /// launch and an operator's own push keep their place.
+    fn retire_excluded_auto_refill(&mut self) {
+        let protected = self.refill_launch_protected();
+        let retired = self
+            .terminal_queues
+            .get(&crate::process::current_hostname())
+            .into_iter()
+            .flat_map(|queue| queue.entries.iter())
+            .filter(|entry| {
+                entry.queued_by == "auto-refill"
+                    && !protected.contains(&entry.number)
+                    && self
+                        .refill_exclusions
+                        .iter()
+                        .any(|exclusion| exclusion.issue_number == entry.number)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        self.retire_terminal_queue_entries(retired);
+    }
+
+    fn retire_terminal_queue_entries(&mut self, retired: Vec<IssueMonitorTerminalQueueEntry>) {
+        let Some(queue) = self
+            .terminal_queues
+            .get_mut(&crate::process::current_hostname())
+        else {
+            return;
+        };
+        queue.entries.retain(|entry| !retired.contains(entry));
+        self.terminal_queue_retirements
+            .extend(retired.into_iter().map(|entry| (entry.number, entry)));
+    }
+
     /// Issue #7845: an unranked sub-issue takes its parent's place in the
     /// owner's priority order.
     fn refill_rank(&self, number: u64) -> usize {
@@ -22078,22 +22159,15 @@ impl IssueMonitorState {
                     })
             })
             .collect::<BTreeSet<_>>();
-        if let Some(queue) = self
+        let retired = self
             .terminal_queues
-            .get_mut(&crate::process::current_hostname())
-        {
-            for entry in queue
-                .entries
-                .iter()
-                .filter(|entry| retired.contains(&entry.number))
-            {
-                self.terminal_queue_retirements
-                    .insert(entry.number, entry.clone());
-            }
-            queue
-                .entries
-                .retain(|entry| !retired.contains(&entry.number));
-        }
+            .get(&crate::process::current_hostname())
+            .into_iter()
+            .flat_map(|queue| queue.entries.iter())
+            .filter(|entry| retired.contains(&entry.number))
+            .cloned()
+            .collect();
+        self.retire_terminal_queue_entries(retired);
     }
 
     fn apply_terminal_queue_retirements(&mut self) {
@@ -22455,6 +22529,7 @@ impl IssueMonitorState {
             counted,
             uncounted,
             hold,
+            excluded: self.refill_exclusions.clone(),
         }
     }
 
@@ -30460,6 +30535,19 @@ pub fn scan_issue_monitor_candidates(
         );
     }
     monitor.retire_completed_terminal_queue();
+    // Issue #8169 AC-1: the parents come from the list this scan already read.
+    let parents_of_open_issues = issues
+        .iter()
+        .filter(|issue| issue.state == IssueMonitorIssueState::Open)
+        .filter_map(|issue| monitor.issue_parents.get(&issue.number).copied())
+        .collect::<BTreeSet<_>>();
+    let refill_exclusions = issues
+        .iter()
+        .filter(|issue| issue.state == IssueMonitorIssueState::Open)
+        .filter_map(|issue| monitor.refill_exclusion(issue, &parents_of_open_issues))
+        .collect::<Vec<_>>();
+    monitor.refill_exclusions = refill_exclusions;
+    monitor.retire_excluded_auto_refill();
     // Issue #7845 AC-2: a blocked Issue cannot launch, so it takes no slot.
     let refill = issues
         .iter()
@@ -30468,6 +30556,10 @@ pub fn scan_issue_monitor_candidates(
                 && monitor.allows_issue_labels(issue)
                 && issue_monitor_candidate_exclusion(issue, monitor.source_repository).is_none()
                 && monitor.scan_dependency_exclusion(issue.number).is_none()
+                && !monitor
+                    .refill_exclusions
+                    .iter()
+                    .any(|exclusion| exclusion.issue_number == issue.number)
         })
         .map(|issue| issue.number)
         .collect::<Vec<_>>();
@@ -32505,6 +32597,7 @@ mod tests {
                     counted: vec![42],
                     uncounted: Vec::new(),
                     hold: Some(IssueMonitorRefillHold::Disabled),
+                    excluded: Vec::new(),
                 }),
             }
         );
@@ -32669,9 +32762,26 @@ mod tests {
         };
 
         // An unreadable base is unknown delivery, even without an owner ref.
+        // Issue #8169 AC-2: the prompt then asks for a check; it does not
+        // claim that the branch is ahead, and it does not allow a close.
         assert_eq!(
             issue_monitor_owner_branch_delivery(path, "missing", branch),
-            OwnerBranchDelivery::Undelivered
+            OwnerBranchDelivery::Unknown
+        );
+        let unknown = issue_monitor_launch_prompt_for_base(
+            LinkedIssueKind::Issue,
+            42,
+            "missing",
+            OwnerBranchDelivery::Unknown,
+        );
+        assert!(!unknown.contains("is ahead of"), "{unknown}");
+        assert!(
+            !unknown.contains("certify Issue #42 with issue.settle"),
+            "{unknown}"
+        );
+        assert!(
+            unknown.contains("git log origin/missing..HEAD"),
+            "{unknown}"
         );
 
         // No owner branch at all: a first launch.
@@ -32686,6 +32796,8 @@ mod tests {
             &["update-ref", &format!("refs/heads/{branch}"), "HEAD"],
         );
         let equal = prompt_for(path);
+        // Issue #8169 AC-2: ahead 0 never reads as undelivered source.
+        assert!(!equal.contains("has not been delivered"), "{equal}");
         assert_eq!(
             equal,
             issue_monitor_launch_prompt(LinkedIssueKind::Issue, 42)
@@ -36407,6 +36519,10 @@ mod tests {
         let selection = select_launch_profile(&pool, &BTreeMap::new(), &[], None, now);
         assert_eq!(selection.selected, Some(1));
         assert!(selection.skipped[0].reason.contains("initial prompt"));
+        // Issue #9054 AC-5: Muse Code is never assigned Issue work.
+        let muse = [test_launch_profile("muse"), hermes.clone()];
+        let selection = select_launch_profile(&muse, &BTreeMap::new(), &[], None, now);
+        assert_eq!(selection.selected, Some(1));
 
         for launch_auto in [false, true] {
             let mut prefs = IssueMonitorPrefs {
@@ -56149,6 +56265,51 @@ mod tests {
         assert_eq!(monitor.local_terminal_queue_numbers(), vec![7655]);
         assert_eq!(monitor.queue, VecDeque::from([7655]));
         assert_eq!(monitor.claim_probe_plan(usize::MAX).1, vec![7655]);
+    }
+
+    /// Issue #8169 AC-1: a parent that only groups sub-issues has nothing to
+    /// implement. Auto-refill skips it, says why, and gives back a place it
+    /// already took; an explicit push is the operator's decision and stays.
+    #[test]
+    fn issue_8169_auto_refill_skips_a_parent_without_acceptance_criteria() {
+        let now = "2026-12-03T18:04:00Z";
+        let mut monitor = test_monitor(IssueMonitorConfig {
+            enabled: true,
+            ..IssueMonitorConfig::default()
+        });
+        monitor.set_terminal_queue_auto_refill(true, 3);
+        let mut tracking = issue(8153);
+        tracking.body = Some("## 子課題\n\n- #8150 Work 読み取り経路の再設計\n".into());
+        let mut implementable = issue(8160);
+        implementable.body = Some("## 受け入れ条件\n- [ ] AC-1: 直す\n".into());
+        let (child, a) = issue_7845_sub_issue(8150, 8153);
+        let (other_child, b) = issue_7845_sub_issue(8161, 8160);
+        let candidates = [tracking, implementable, child, other_child];
+
+        // Before the first live list the parent is not known to be one.
+        scan_issue_monitor_candidates(&mut monitor, &candidates[..2], now);
+        assert_eq!(monitor.local_terminal_queue_numbers(), vec![8153, 8160]);
+
+        monitor.observe_issue_parents(&BTreeMap::from([a, b]));
+        let disk = monitor.prefs();
+        scan_issue_monitor_candidates(&mut monitor, &candidates, now);
+        monitor.refresh_disk_owned_prefs(&disk);
+        scan_issue_monitor_candidates(&mut monitor, &candidates, now);
+        assert_eq!(
+            monitor.local_terminal_queue_numbers(),
+            vec![8160, 8150, 8161]
+        );
+
+        let status = serde_json::to_value(monitor.agent_status_at(now)).unwrap();
+        let excluded = &status["terminal_queue_refill"]["excluded"];
+        assert_eq!(excluded.as_array().map(Vec::len), Some(1), "{status}");
+        assert_eq!(excluded[0]["issue_number"], 8153);
+        let reason = excluded[0]["reason"].as_str().unwrap();
+        assert!(reason.contains("sub-issues"), "{reason}");
+
+        monitor.terminal_queue_push(&[8153], "user", now);
+        scan_issue_monitor_candidates(&mut monitor, &candidates, now);
+        assert!(monitor.local_terminal_queue_numbers().contains(&8153));
     }
 
     #[test]

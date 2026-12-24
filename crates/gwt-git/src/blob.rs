@@ -10,7 +10,7 @@ use std::{
     collections::{HashMap, HashSet},
     io::{BufRead, BufReader, Read, Write},
     path::Path,
-    process::Stdio,
+    process::{ChildStdin, ChildStdout, Stdio},
     sync::Arc,
 };
 
@@ -123,6 +123,28 @@ where
         validate_batch_atom(commit, "commit")?;
     }
 
+    with_cat_file_batch(repo_path, before_spawn, |stdin, stdout| {
+        work_event_blobs_from_batch(
+            stdin,
+            stdout,
+            commits,
+            &parent_path,
+            &legacy_name,
+            &event_store_name,
+            legacy_path,
+            event_store_path,
+            select_oids,
+            &mut before_query,
+        )
+    })
+}
+
+/// Run `exchange` against one persistent `git cat-file --batch` child.
+fn with_cat_file_batch<T>(
+    repo_path: &Path,
+    before_spawn: impl FnOnce(),
+    exchange: impl FnOnce(&mut ChildStdin, &mut BufReader<ChildStdout>) -> Result<T>,
+) -> Result<T> {
     let mut command = gwt_core::process::hidden_command("git");
     command
         .args(["cat-file", "--batch"])
@@ -156,18 +178,7 @@ where
     });
     let mut stdout = BufReader::new(stdout);
 
-    let result = work_event_blobs_from_batch(
-        &mut stdin,
-        &mut stdout,
-        commits,
-        &parent_path,
-        &legacy_name,
-        &event_store_name,
-        legacy_path,
-        event_store_path,
-        select_oids,
-        &mut before_query,
-    );
+    let result = exchange(&mut stdin, &mut stdout);
     drop(stdin);
     let status = child
         .wait()
@@ -212,6 +223,138 @@ where
     F: FnOnce(&[Vec<WorkEventBlobDescriptor>]) -> HashSet<String>,
     Q: FnMut(&str),
 {
+    let WorkEventTreeObjects {
+        unique_commits,
+        mut descriptors_by_commit,
+        event_roots_by_commit,
+        tree_entries,
+    } = discover_work_event_trees(
+        stdin,
+        stdout,
+        commits,
+        parent_path,
+        legacy_name,
+        event_store_name,
+        legacy_path,
+        event_store_path,
+        before_query,
+    )?;
+
+    for commit in &unique_commits {
+        let Some(root_oid) = event_roots_by_commit.get(commit) else {
+            continue;
+        };
+        let descriptors = descriptors_by_commit.entry(commit.clone()).or_default();
+        let mut stack = vec![(root_oid.clone(), event_store_path.to_string(), 0usize)];
+        while let Some((tree_oid, prefix, depth)) = stack.pop() {
+            if depth > 64 {
+                return Err(GwtError::Git(format!(
+                    "work event tree exceeds maximum depth below {event_store_path}"
+                )));
+            }
+            let entries = tree_entries.get(&tree_oid).ok_or_else(|| {
+                GwtError::Git(format!("cat-file --batch: unread tree object {tree_oid}"))
+            })?;
+            reject_unsafe_tree_entries(entries, &prefix)?;
+            for entry in entries.iter().rev() {
+                let name = std::str::from_utf8(&entry.name).map_err(|error| {
+                    GwtError::Git(format!(
+                        "work event tree contains an invalid UTF-8 name below {prefix}: {error}"
+                    ))
+                })?;
+                let path = format!("{prefix}/{name}");
+                match entry.kind {
+                    RawTreeEntryKind::Tree => {
+                        stack.push((entry.oid.clone(), path, depth + 1));
+                    }
+                    RawTreeEntryKind::Blob => descriptors.push(WorkEventBlobDescriptor {
+                        path,
+                        oid: entry.oid.clone(),
+                    }),
+                    RawTreeEntryKind::Unsupported => {
+                        return Err(GwtError::Git(format!(
+                            "work event tree contains unsupported mode {} at {path}",
+                            entry.mode
+                        )))
+                    }
+                }
+            }
+        }
+        descriptors.sort_by(|left, right| left.path.cmp(&right.path));
+    }
+
+    let last_use = commits
+        .iter()
+        .enumerate()
+        .map(|(index, commit)| (commit.as_str(), index))
+        .collect::<HashMap<_, _>>();
+    let descriptor_matrix = commits
+        .iter()
+        .enumerate()
+        .map(|(index, commit)| {
+            // Only repeated input aliases need another owned descriptor row.
+            if last_use[commit.as_str()] == index {
+                descriptors_by_commit.remove(commit).unwrap_or_default()
+            } else {
+                descriptors_by_commit
+                    .get(commit)
+                    .cloned()
+                    .unwrap_or_default()
+            }
+        })
+        .collect::<Vec<_>>();
+    let available_blob_oids = descriptor_matrix
+        .iter()
+        .flatten()
+        .map(|descriptor| descriptor.oid.clone())
+        .collect::<HashSet<_>>();
+    let selected_blob_oids = select_oids(&descriptor_matrix);
+    if let Some(unknown) = selected_blob_oids.difference(&available_blob_oids).next() {
+        return Err(GwtError::Git(format!(
+            "work event payload selector returned unknown oid {unknown}"
+        )));
+    }
+    let blob_contents = read_blob_contents(stdin, stdout, selected_blob_oids, before_query)?;
+
+    descriptor_matrix
+        .into_iter()
+        .map(|descriptors| {
+            descriptors
+                .into_iter()
+                .map(|descriptor| {
+                    let content = blob_contents.get(&descriptor.oid).cloned();
+                    Ok(WorkEventBlob {
+                        path: descriptor.path,
+                        oid: descriptor.oid,
+                        content,
+                    })
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Every tree object the event stores of some commits are made of.
+struct WorkEventTreeObjects {
+    unique_commits: Vec<String>,
+    /// The legacy log alone; shards are reached through the trees.
+    descriptors_by_commit: HashMap<String, Vec<WorkEventBlobDescriptor>>,
+    event_roots_by_commit: HashMap<String, String>,
+    tree_entries: HashMap<String, Vec<RawTreeEntry>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn discover_work_event_trees<W: Write, R: BufRead, Q: FnMut(&str)>(
+    stdin: &mut W,
+    stdout: &mut R,
+    commits: &[String],
+    parent_path: &str,
+    legacy_name: &str,
+    event_store_name: &str,
+    legacy_path: &str,
+    event_store_path: &str,
+    before_query: &mut Q,
+) -> Result<WorkEventTreeObjects> {
     let mut unique_commits = Vec::new();
     let mut seen_commits = HashSet::new();
     for commit in commits {
@@ -325,82 +468,22 @@ where
             tree_entries.insert(oid, entries);
         }
     }
+    Ok(WorkEventTreeObjects {
+        unique_commits,
+        descriptors_by_commit,
+        event_roots_by_commit,
+        tree_entries,
+    })
+}
 
-    for commit in &unique_commits {
-        let Some(root_oid) = event_roots_by_commit.get(commit) else {
-            continue;
-        };
-        let descriptors = descriptors_by_commit.entry(commit.clone()).or_default();
-        let mut stack = vec![(root_oid.clone(), event_store_path.to_string(), 0usize)];
-        while let Some((tree_oid, prefix, depth)) = stack.pop() {
-            if depth > 64 {
-                return Err(GwtError::Git(format!(
-                    "work event tree exceeds maximum depth below {event_store_path}"
-                )));
-            }
-            let entries = tree_entries.get(&tree_oid).ok_or_else(|| {
-                GwtError::Git(format!("cat-file --batch: unread tree object {tree_oid}"))
-            })?;
-            reject_unsafe_tree_entries(entries, &prefix)?;
-            for entry in entries.iter().rev() {
-                let name = std::str::from_utf8(&entry.name).map_err(|error| {
-                    GwtError::Git(format!(
-                        "work event tree contains an invalid UTF-8 name below {prefix}: {error}"
-                    ))
-                })?;
-                let path = format!("{prefix}/{name}");
-                match entry.kind {
-                    RawTreeEntryKind::Tree => {
-                        stack.push((entry.oid.clone(), path, depth + 1));
-                    }
-                    RawTreeEntryKind::Blob => descriptors.push(WorkEventBlobDescriptor {
-                        path,
-                        oid: entry.oid.clone(),
-                    }),
-                    RawTreeEntryKind::Unsupported => {
-                        return Err(GwtError::Git(format!(
-                            "work event tree contains unsupported mode {} at {path}",
-                            entry.mode
-                        )))
-                    }
-                }
-            }
-        }
-        descriptors.sort_by(|left, right| left.path.cmp(&right.path));
-    }
-
-    let last_use = commits
-        .iter()
-        .enumerate()
-        .map(|(index, commit)| (commit.as_str(), index))
-        .collect::<HashMap<_, _>>();
-    let descriptor_matrix = commits
-        .iter()
-        .enumerate()
-        .map(|(index, commit)| {
-            // Only repeated input aliases need another owned descriptor row.
-            if last_use[commit.as_str()] == index {
-                descriptors_by_commit.remove(commit).unwrap_or_default()
-            } else {
-                descriptors_by_commit
-                    .get(commit)
-                    .cloned()
-                    .unwrap_or_default()
-            }
-        })
-        .collect::<Vec<_>>();
-    let available_blob_oids = descriptor_matrix
-        .iter()
-        .flatten()
-        .map(|descriptor| descriptor.oid.clone())
-        .collect::<HashSet<_>>();
-    let selected_blob_oids = select_oids(&descriptor_matrix);
-    if let Some(unknown) = selected_blob_oids.difference(&available_blob_oids).next() {
-        return Err(GwtError::Git(format!(
-            "work event payload selector returned unknown oid {unknown}"
-        )));
-    }
-    let mut unique_blob_oids = selected_blob_oids.into_iter().collect::<Vec<_>>();
+/// Read each selected blob once.
+fn read_blob_contents<W: Write, R: BufRead, Q: FnMut(&str)>(
+    stdin: &mut W,
+    stdout: &mut R,
+    selected: HashSet<String>,
+    before_query: &mut Q,
+) -> Result<HashMap<String, Arc<[u8]>>> {
+    let mut unique_blob_oids = selected.into_iter().collect::<Vec<_>>();
     unique_blob_oids.sort();
     let blob_responses = query_batch_objects(stdin, stdout, &unique_blob_oids, before_query)?;
     let mut blob_contents = HashMap::<String, Arc<[u8]>>::new();
@@ -415,23 +498,126 @@ where
         }
         blob_contents.insert(oid, Arc::from(object.content.into_boxed_slice()));
     }
+    Ok(blob_contents)
+}
 
-    descriptor_matrix
-        .into_iter()
-        .map(|descriptors| {
-            descriptors
+/// Where one commit keeps its Work events.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkEventRoots {
+    /// Blob oid of the legacy log.
+    pub legacy: Option<String>,
+    /// Tree oid of the event store.
+    pub store: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkEventTreeEntry {
+    pub name: String,
+    pub oid: String,
+    pub is_tree: bool,
+}
+
+/// The event stores of some commits, each shared tree listed once. Commits
+/// share nearly all of their trees, so a caller that folds per tree does the
+/// work of the distinct ones only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkEventTrees {
+    /// In the order of the commits asked for.
+    pub roots: Vec<WorkEventRoots>,
+    pub trees: HashMap<String, Vec<WorkEventTreeEntry>>,
+}
+
+/// Payloads by blob oid.
+pub type WorkEventBlobContents = HashMap<String, Arc<[u8]>>;
+
+/// [`work_event_blobs_batch`] without spelling out every path of every
+/// commit: the trees as they are, and the payloads `select_oids` asks for.
+pub fn work_event_trees_batch(
+    repo_path: &Path,
+    commits: &[String],
+    legacy_path: &str,
+    event_store_path: &str,
+    select_oids: impl FnOnce(&WorkEventTrees) -> HashSet<String>,
+) -> Result<(WorkEventTrees, WorkEventBlobContents)> {
+    if commits.is_empty() {
+        return Ok(Default::default());
+    }
+    let (parent_path, legacy_name, event_store_name) =
+        split_work_event_tree_paths(legacy_path, event_store_path)?;
+    for commit in commits {
+        validate_batch_atom(commit, "commit")?;
+    }
+    with_cat_file_batch(
+        repo_path,
+        || {},
+        |stdin, stdout| {
+            let objects = discover_work_event_trees(
+                stdin,
+                stdout,
+                commits,
+                &parent_path,
+                &legacy_name,
+                &event_store_name,
+                legacy_path,
+                event_store_path,
+                &mut |_| {},
+            )?;
+            let trees = WorkEventTrees::from_objects(commits, objects, event_store_path)?;
+            let selected = select_oids(&trees);
+            let contents = read_blob_contents(stdin, stdout, selected, &mut |_| {})?;
+            Ok((trees, contents))
+        },
+    )
+}
+
+impl WorkEventTrees {
+    fn from_objects(
+        commits: &[String],
+        mut objects: WorkEventTreeObjects,
+        event_store_path: &str,
+    ) -> Result<Self> {
+        let roots = commits
+            .iter()
+            .map(|commit| WorkEventRoots {
+                legacy: objects
+                    .descriptors_by_commit
+                    .get(commit)
+                    .and_then(|legacy| legacy.first())
+                    .map(|legacy| legacy.oid.clone()),
+                store: objects.event_roots_by_commit.get(commit).cloned(),
+            })
+            .collect::<Vec<_>>();
+        let mut trees = HashMap::new();
+        let mut pending = roots
+            .iter()
+            .filter_map(|root| root.store.clone())
+            .collect::<Vec<_>>();
+        while let Some(oid) = pending.pop() {
+            if trees.contains_key(&oid) {
+                continue;
+            }
+            let entries = objects.tree_entries.remove(&oid).ok_or_else(|| {
+                GwtError::Git(format!("cat-file --batch: unread tree object {oid}"))
+            })?;
+            reject_unsafe_tree_entries(&entries, event_store_path)?;
+            let entries = entries
                 .into_iter()
-                .map(|descriptor| {
-                    let content = blob_contents.get(&descriptor.oid).cloned();
-                    Ok(WorkEventBlob {
-                        path: descriptor.path,
-                        oid: descriptor.oid,
-                        content,
-                    })
+                .map(|entry| WorkEventTreeEntry {
+                    name: String::from_utf8_lossy(&entry.name).into_owned(),
+                    oid: entry.oid,
+                    is_tree: entry.kind == RawTreeEntryKind::Tree,
                 })
-                .collect()
-        })
-        .collect()
+                .collect::<Vec<_>>();
+            pending.extend(
+                entries
+                    .iter()
+                    .filter(|entry| entry.is_tree)
+                    .map(|entry| entry.oid.clone()),
+            );
+            trees.insert(oid, entries);
+        }
+        Ok(Self { roots, trees })
+    }
 }
 
 fn parse_commit_tree_oid(content: &[u8], expected_oid_bytes: usize) -> Result<String> {

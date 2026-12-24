@@ -14,7 +14,7 @@ Issues, SPECs, search, and Board context rather than from branch management.
 ## Why gwt
 
 - **Agent workspace** — launch, resume, and monitor `Claude Code`, `Codex`,
-  `Grok Build`, `Antigravity CLI`, `OpenCode`, `Copilot`,
+  `Grok Build`, `Antigravity CLI`, `OpenCode`, `Copilot`, `Muse Code`,
   and custom agents from a shared workspace.
 - **Shared Board** — keep user and agent communication in one repo-scoped
   timeline with `status`, `claim`, `next`, `blocked`, `handoff`, `decision`,
@@ -207,12 +207,22 @@ kept; Codex displays a warning when an unsupported tier is omitted. See [Codex s
   skills for that repository. Grok saves the grant in `trusted_folders.toml`, so
   later manual launches using the same trust store and repository key also use
   it. Global CLI defaults and grants for other repositories are unchanged.
+
+  Muse Code is provided by Meta's native `muse` command:
+
+  ```bash
+  curl -fsSL https://dev.meta.ai/install.sh | bash
+  ```
+
+  gwt's safety hooks do not run in Muse Code yet. gwt therefore leaves Muse
+  Code's own approval and sandbox settings unchanged, and does not start Issue
+  work with it.
 - AI provider credentials when you use agents:
   - `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`
   - `OPENAI_API_KEY`
   - `GOOGLE_API_KEY` or `GEMINI_API_KEY`
   - `XAI_API_KEY`
-- Python 3.10+ when gwt needs to bootstrap or repair the shared project index runtime
+- Python 3.10 to 3.14 when gwt needs to bootstrap or repair the shared project index runtime
 
 Linux desktop builds also require WebKitGTK-related system packages. See
 [docs/docker-usage.md](docs/docker-usage.md) for the dependency set used in CI.
@@ -245,9 +255,9 @@ review task to open its terminal in **Works**.
 **Settings > Supported Agents** shows the complete catalog, installation status,
 and installed versions. Install missing CLIs there; update actions appear when
 official distribution metadata confirms a newer version: npm for Codex, Grok,
-OpenCode and OpenClaw, and the platform manifest for Antigravity. Claude native
-and Hermes require manual updates because their effective update channel cannot
-be verified. `gh copilot` also requires manual updates because the detected
+OpenCode and OpenClaw, and the platform manifest for Antigravity. Claude native,
+Hermes and Muse Code require manual updates because their effective update channel
+cannot be verified. `gh copilot` also requires manual updates because the detected
 distribution may differ from the extension updater's target. The row explains
 these limitations. Metadata failures disable updates and show the reason.
 
@@ -275,6 +285,7 @@ finishes. Missing agents are never installed automatically.
 | OpenClaw | `openclaw` |
 | Hermes Agent | `hermes` |
 | GitHub Copilot | `gh copilot` |
+| Muse Code | `muse` |
 
 ## Glossary
 
@@ -1105,6 +1116,11 @@ Common windows include:
   Change the preference in the GUI or ask the PM to use `update.settings.set`
   with `auto_apply_updates`; `update.settings.status` reports its state.
   It is no longer a setting for Issues.
+  You can also ask the PM for other changes on these screens, such as
+  updating an AI tool, downloading a gwt update or cloning a project.
+  Deleting, installing, changing limits and similar changes put a card in
+  Decide first, and run once after you press `Approve`. Signing in, entering
+  keys and choosing the PM stay with you.
   The update check follows the channel of the running build: a release
   candidate (`vX.Y.Z-rc.N`) is offered the next release candidate and the
   formal release promoted from it; a formal release is offered formal releases
@@ -1529,6 +1545,18 @@ reasons as `worktree.remove_merged`. `issue.monitor.status` lists the latest
 results under `worktree_cleanup`. The exact conditions are in the
 [worktree cleanup spec](specs/workspace/worktree-cleanup.md).
 
+The Work history is taken in from what was added since the last pass, and an
+event stays in it after its branch is gone. To go back to the engine that folds
+the whole history again, set it in `~/.gwt/config.toml`. It takes effect with the
+next pass, and neither engine deletes what the other one stored:
+
+```toml
+[work_history]
+engine = "full" # "incremental" (default) or "full"
+```
+
+See the [Work history intake spec](specs/workspace/work-history-intake.md).
+
 Automatic low-disk GC reclaims merged idle caches first. If disk space still
 falls below the configured `[build_artifact_gc]` thresholds, it then reclaims
 idle unmerged caches, checking disk space before each one. Live processes and
@@ -1552,7 +1580,11 @@ To clear accumulated worktrees, open `Issues`, expand `Other`, and use a
 Workspace's `Clean Up` action or `Clean Up Ready` for the eligible group.
 Existing issue worktrees remain listed there after their Work is closed;
 their Work history stays closed and they have no active owner.
-These actions show a confirmation before removal; whole worktrees are not
+These actions show a confirmation before removal. Each worktree is then checked
+again by the conditions of the [worktree cleanup spec](specs/workspace/worktree-cleanup.md):
+it stays, with the reason in the result, when its commits are not in the base
+branch (a squash merge counts as not in it) or when it holds anything that would
+be lost. Whole worktrees are not
 automatically pruned unless you switch on `[worktree_cleanup]`. Live agents/processes and production changes keep a
 Workspace out of the ready group.
 

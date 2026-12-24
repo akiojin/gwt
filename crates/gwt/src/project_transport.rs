@@ -1222,6 +1222,9 @@ pub struct ClientHub {
 struct ClientRegistration {
     queue: Arc<ClientQueue>,
     receives_broadcasts: bool,
+    /// A page a person can look at. A PM operation hears the same broadcasts
+    /// but never counts as someone being there.
+    browser: bool,
     scope: ClientScope,
 }
 
@@ -1331,7 +1334,13 @@ impl ClientHub {
     }
 
     pub fn register_scoped(&self, client_id: String, scope: ClientScope) -> Arc<ClientQueue> {
-        self.register_with_broadcasts(client_id, true, scope)
+        self.register_with_broadcasts(client_id, true, true, scope)
+    }
+
+    /// A connection for one PM operation (Issue #7518): it is answered like a
+    /// browser of that scope without being one.
+    pub fn register_operation(&self, client_id: String, scope: ClientScope) -> Arc<ClientQueue> {
+        self.register_with_broadcasts(client_id, true, false, scope)
     }
 
     /// Remember the size a Project browser sent for one of its panes.
@@ -1377,7 +1386,7 @@ impl ClientHub {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter(|(_, client)| {
-                client.receives_broadcasts
+                client.browser
                     && matches!(&client.scope, ClientScope::Project(project) if project == key)
             })
             .map(|(id, _)| id.clone())
@@ -1390,23 +1399,24 @@ impl ClientHub {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .any(|client| {
-                client.receives_broadcasts
+                client.browser
                     && matches!(&client.scope, ClientScope::Project(project) if project == key)
             })
     }
 
     fn register_pane(&self, client_id: String) -> Arc<ClientQueue> {
-        self.register_with_broadcasts(client_id, false, ClientScope::Hub)
+        self.register_with_broadcasts(client_id, false, false, ClientScope::Hub)
     }
 
     fn register_with_broadcasts(
         &self,
         client_id: String,
         receives_broadcasts: bool,
+        browser: bool,
         scope: ClientScope,
     ) -> Arc<ClientQueue> {
         let queue = Arc::new(ClientQueue::default());
-        if receives_broadcasts {
+        if browser {
             self.browser_generation.fetch_add(1, Ordering::Relaxed);
         }
         let previous = self
@@ -1418,6 +1428,7 @@ impl ClientHub {
                 ClientRegistration {
                     queue: queue.clone(),
                     receives_broadcasts,
+                    browser,
                     scope,
                 },
             );
@@ -1464,7 +1475,7 @@ impl ClientHub {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
-            .any(|client| client.receives_broadcasts);
+            .any(|client| client.browser);
         (self.browser_generation.load(Ordering::Relaxed), connected)
     }
 

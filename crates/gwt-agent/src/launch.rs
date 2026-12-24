@@ -222,6 +222,7 @@ pub fn canonical_launch_args(agent: &AgentId) -> Vec<String> {
         | AgentId::OpenClaw
         | AgentId::Hermes
         | AgentId::Copilot
+        | AgentId::MuseCode
         | AgentId::Custom(_) => Vec::new(),
     }
 }
@@ -625,6 +626,31 @@ pub fn worktree_config_env(
     }
 }
 
+/// Read once by the plugin gwt generates for Hermes Agent
+/// (`.gwt/hermes/plugins/gwt-hook-bridge`).
+pub const HERMES_INITIAL_PROMPT_ENV: &str = "GWT_INITIAL_PROMPT";
+
+/// How each tool takes the first prompt of an interactive session: arguments,
+/// or an environment variable that gwt's own plugin reads.
+fn initial_prompt_transport(
+    agent_id: &AgentId,
+    prompt: String,
+) -> (Vec<String>, Option<(String, String)>) {
+    match agent_id {
+        // A bare argument names the project to open.
+        AgentId::OpenCode => (vec!["--prompt".to_string(), prompt], None),
+        // A bare argument names the session to open.
+        AgentId::OpenClaw => (vec!["--message".to_string(), prompt], None),
+        // `--query` answers once and exits. gwt's plugin gives the session its
+        // first prompt instead.
+        AgentId::Hermes => (
+            Vec::new(),
+            Some((HERMES_INITIAL_PROMPT_ENV.to_string(), prompt)),
+        ),
+        _ => (vec![prompt], None),
+    }
+}
+
 impl LaunchConfig {
     /// Issue #3910: apply the worktree config env for the resolved
     /// `working_dir`. Keys already present (set by the builder for a known
@@ -641,10 +667,27 @@ impl LaunchConfig {
     /// Append an initial task using the provider's interactive CLI syntax.
     /// File-backed tasks use this same path for their short reading instruction.
     pub fn append_initial_prompt(&mut self, prompt: String) {
-        if self.agent_id == AgentId::Hermes {
-            self.args.push("--query".to_string());
+        let (args, env) = initial_prompt_transport(&self.agent_id, prompt);
+        self.args.extend(args);
+        self.env_vars.extend(env);
+    }
+
+    /// Take back what [`Self::append_initial_prompt`] or
+    /// [`AgentLaunchBuilder::initial_prompt`] added for `prompt`.
+    pub fn remove_initial_prompt(&mut self, prompt: &str) {
+        let (args, env) = initial_prompt_transport(&self.agent_id, prompt.to_string());
+        if !args.is_empty() {
+            while let Some(at) = self
+                .args
+                .windows(args.len())
+                .position(|window| window == args)
+            {
+                self.args.drain(at..at + args.len());
+            }
         }
-        self.args.push(prompt);
+        if let Some((key, _)) = env {
+            self.env_vars.remove(&key);
+        }
     }
 
     /// Revalidate captured provenance against the final child environment and cwd.
@@ -960,6 +1003,14 @@ impl AgentLaunchBuilder {
         self
     }
 
+    /// The first prompt, in the form this tool takes it.
+    pub fn initial_prompt(mut self, prompt: &str) -> Self {
+        let (args, env) = initial_prompt_transport(&self.agent_id, prompt.to_string());
+        self.extra_args.extend(args);
+        self.env_overrides.extend(env);
+        self
+    }
+
     pub fn extra_arg(mut self, arg: impl Into<String>) -> Self {
         self.extra_args.push(arg.into());
         self
@@ -992,7 +1043,7 @@ impl AgentLaunchBuilder {
 
     /// Build the final `LaunchConfig`.
     pub fn build(mut self) -> LaunchConfig {
-        if self.agent_id == AgentId::GrokBuild {
+        if matches!(self.agent_id, AgentId::GrokBuild | AgentId::MuseCode) {
             let normalize = |value: Option<String>| {
                 value.and_then(|value| {
                     let trimmed = value.trim();
@@ -1131,6 +1182,9 @@ impl AgentLaunchBuilder {
             }
             AgentId::Copilot => {
                 self.build_copilot_args(&mut args);
+            }
+            AgentId::MuseCode => {
+                self.build_muse_code_args(&mut args);
             }
             AgentId::Custom(_) => {
                 // No special args for custom agents
@@ -1643,6 +1697,36 @@ impl AgentLaunchBuilder {
         args.insert(0, "copilot".to_string());
         if self.skip_permissions {
             args.push("--yolo".to_string());
+        }
+    }
+
+    /// Issue #9054 / SPEC muse-code-agent-alignment.
+    ///
+    /// `skip_permissions` is never forwarded: Muse Code's `--yolo` also turns
+    /// off the sandbox and trusts the workspace, and gwt has no hooks there to
+    /// stand in for them. [`crate::permission_mode`] reports it as unsupported.
+    fn build_muse_code_args(&self, args: &mut Vec<String>) {
+        match self.session_mode {
+            // `muse resume` opens the session picker. The CLI documents no
+            // "latest session" argument, so Continue also asks which one.
+            // Whether `resume` takes the model flags is undocumented; the
+            // resumed session keeps its own.
+            SessionMode::Continue | SessionMode::Resume => {
+                args.push("resume".to_string());
+                if self.session_mode == SessionMode::Resume {
+                    args.extend(self.resume_session_id.clone());
+                }
+            }
+            SessionMode::Normal => {
+                if let Some(model) = self.model.as_deref() {
+                    args.push("--model".to_string());
+                    args.push(model.to_string());
+                }
+                if let Some(effort) = self.reasoning_level.as_deref() {
+                    args.push("--reasoning-effort".to_string());
+                    args.push(effort.to_string());
+                }
+            }
         }
     }
 }
@@ -2386,6 +2470,62 @@ mod tests {
             .args
             .windows(2)
             .any(|pair| pair[0] == "resume" && pair[1] == "--last"));
+    }
+
+    /// Issue #9054 AC-2.
+    #[test]
+    fn build_muse_code_passes_only_documented_arguments() {
+        let normal = AgentLaunchBuilder::new(AgentId::MuseCode)
+            .model(" muse-wonder-1.0 ")
+            .reasoning_level("xhigh")
+            .build();
+        assert_eq!(normal.command, "muse");
+        assert_eq!(
+            normal.args,
+            ["--model", "muse-wonder-1.0", "--reasoning-effort", "xhigh"]
+        );
+
+        let defaults = AgentLaunchBuilder::new(AgentId::MuseCode)
+            .model("  ")
+            .reasoning_level("auto")
+            .build();
+        assert!(defaults.args.is_empty(), "{:?}", defaults.args);
+
+        let resume = AgentLaunchBuilder::new(AgentId::MuseCode)
+            .model("muse-wonder-1.0")
+            .reasoning_level("high")
+            .session_mode(SessionMode::Resume)
+            .resume_session_id("b0c1")
+            .build();
+        assert_eq!(resume.args, ["resume", "b0c1"]);
+        for mode in [SessionMode::Continue, SessionMode::Resume] {
+            let picker = AgentLaunchBuilder::new(AgentId::MuseCode)
+                .session_mode(mode)
+                .build();
+            assert_eq!(picker.args, ["resume"], "{mode:?}");
+        }
+    }
+
+    /// Issue #9054 AC-3: no stored preference turns Muse Code's approvals or
+    /// sandbox off while gwt's hooks cannot stand in for them.
+    #[test]
+    fn build_muse_code_never_weakens_its_approvals_or_sandbox() {
+        for mode in [SessionMode::Normal, SessionMode::Resume] {
+            let config = AgentLaunchBuilder::new(AgentId::MuseCode)
+                .skip_permissions(true)
+                .linked_issue_number(9054)
+                .session_mode(mode)
+                .build();
+            for flag in [
+                "--yolo",
+                "--disable-approval",
+                "--disable-sandbox",
+                "--trust-workspace",
+            ] {
+                assert!(!config.args.iter().any(|arg| arg == flag), "{flag}");
+            }
+            assert!(!config.permission_decision.effective_skip_permissions);
+        }
     }
 
     #[test]

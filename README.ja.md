@@ -12,7 +12,7 @@ Agent workspace を materialize するために worktree を使いますが、�
 ## gwt の特徴
 
 - **Agent workspace** — `Claude Code` / `Codex` / `Grok Build` /
-  `Antigravity CLI` / `OpenCode` / `Copilot` /
+  `Antigravity CLI` / `OpenCode` / `Copilot` / `Muse Code` /
   custom agent を共有 workspace から起動・再開・状態確認できます。
 - **Shared Board** — user と agent の communication を repo-scoped timeline に集約し、
   `status` / `claim` / `next` / `blocked` / `handoff` / `decision` /
@@ -188,13 +188,22 @@ Ultrafast は、Codex のモデル一覧がお使いのアカウントと選択�
   の hook・MCP/LSP・instructions・skills を許可します。この許可は
   `trusted_folders.toml` に保存され、同じ trust store と repo key を使う後続の手動起動
   にも適用されます。CLI 全体の既定設定や他のリポジトリの許可は変更しません。
+
+  Muse Code は Meta の native `muse` command で提供されます。
+
+  ```bash
+  curl -fsSL https://dev.meta.ai/install.sh | bash
+  ```
+
+  gwt の安全のためのフックは、Muse Code ではまだ動きません。そのため gwt は
+  Muse Code 自身の承認とサンドボックスの設定を変えず、Issue の作業には使いません。
 - エージェント利用時は必要な API キーを設定すること
   - `ANTHROPIC_API_KEY` または `ANTHROPIC_AUTH_TOKEN`
   - `OPENAI_API_KEY`
   - `GOOGLE_API_KEY` または `GEMINI_API_KEY`
   - `XAI_API_KEY`
 - shared project index runtime の bootstrap / repair が必要な場合は
-  Python 3.10+ が使えること
+  Python 3.10〜3.14 が使えること
 
 Linux デスクトップ版のビルドには WebKitGTK 系の依存が必要です。CI と同じ依存は
 [docs/docker-usage.md](docs/docker-usage.md) を参照してください。
@@ -230,7 +239,7 @@ gwt の Installed 表示は、端末側の PATH 設定を確認したことを�
 gwt がシェルの起動設定ファイルを書き換えることはありません。
 公式配布元の情報で新しいバージョンを確認できた場合は更新操作が表示されます。
 Codex・Grok・OpenCode・OpenClaw は npm、Antigravity は platform manifest を照会します。
-Claude native と Hermes は実効更新チャネルを検証できないため、理由を表示し、
+Claude native・Hermes・Muse Code は実効更新チャネルを検証できないため、理由を表示し、
 更新は手動で行います。`gh copilot` も、検出した配布物と extension updater の対象が
 一致すると保証できないため手動更新とします。取得に失敗した場合も理由を表示して更新操作を無効にします。
 
@@ -252,6 +261,7 @@ Claude native と Hermes は実効更新チャネルを検証できないため�
 | OpenClaw | `openclaw` |
 | Hermes Agent | `hermes` |
 | GitHub Copilot | `gh copilot` |
+| Muse Code | `muse` |
 
 ## 用語集
 
@@ -1028,6 +1038,10 @@ signal で停止できます。
   PM に `update.settings.set` の `auto_apply_updates` で変更を依頼できます。
   `update.settings.status` で状態を読み取れます。
   この設定は Issues の設定から除外されています。
+  AI ツールの更新、gwt の更新のダウンロード、プロジェクトのクローンなど、ほかの
+  画面の変更も PM に頼めます。削除、導入、上限の変更などは、先に Decide に
+  カードが出て、`Approve` を押した後に 1 回だけ動きます。サインイン、鍵の入力、
+  PM の指名は、自分で行います。
   更新の確認は、起動している版のチャンネルに従います。RC 版
   （`vX.Y.Z-rc.N`）には次の RC と、そこから昇格した正式版が候補に出ます。
   正式版には正式版だけが候補に出ます。チャンネルを自分で選ぶには、
@@ -1396,6 +1410,17 @@ mode = "auto" # "off"（既定）、"propose"（知らせるだけ）、"auto"
 `issue.monitor.status` の `worktree_cleanup` に出ます。条件の詳細は
 [worktree の片付けの仕様](specs/workspace/worktree-cleanup.md) にあります。
 
+作業の履歴は、前回から増えた分だけを取り込みます。取り込んだ出来事は、元のブランチが
+消えても残ります。履歴の全体を毎回畳み直す前の方式に戻すには、`~/.gwt/config.toml` で
+設定します。次の取り込みから効き、どちらの方式も、もう一方が保存したものを消しません。
+
+```toml
+[work_history]
+engine = "full" # "incremental"（既定）または "full"
+```
+
+詳細は[作業履歴の取り込みの仕様](specs/workspace/work-history-intake.md)にあります。
+
 低容量時の自動 GC は、マージ済みの idle キャッシュを先に回収します。それでも
 `[build_artifact_gc]` の設定閾値を下回る場合は、空き容量を1件ごとに確認しながら
 未マージの idle キャッシュを回収します。両段階とも生存プロセスと launch を保護します。
@@ -1415,7 +1440,10 @@ Workspace パネルの `Clean Up Ready` 件数も、worktree 単位で同じ考�
 堆積した worktree を整理するには、`Issues` の `Other` を展開し、Workspace の
 `Clean Up` または候補をまとめる `Clean Up Ready` を使います。既存の Issue worktree は
 Work を閉じた後も一覧に残り、Work 履歴は閉じたまま、稼働中の owner を持ちません。
-削除前に確認画面を表示します。`[worktree_cleanup]` を有効にしない限り、worktree 全体の
+削除前に確認画面を表示します。実行すると、
+[worktree の片付けの仕様](specs/workspace/worktree-cleanup.md) の条件で 1 件ずつ調べ直し、
+コミットが統合先に無いもの（squash マージを含む）や、消すと失うものがある worktree は、
+理由を結果に示して残します。`[worktree_cleanup]` を有効にしない限り、worktree 全体の
 自動 prune は行いません。稼働中の agent / process や製品ファイルの変更がある
 Workspace は整理可能なグループから除外します。
 
