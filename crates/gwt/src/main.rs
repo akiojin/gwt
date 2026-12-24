@@ -2317,6 +2317,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::BoardProviderSignOut { .. }
             | FrontendEvent::UpdateBoardProviderConfig { .. }
             | FrontendEvent::UpdateBoardOauthPort { .. }
+            | FrontendEvent::UpdateBoardDiscussions { .. }
             | FrontendEvent::ListCustomAgents
             | FrontendEvent::ListSupportedAgents
             | FrontendEvent::MaintainSupportedAgent { .. }
@@ -4251,6 +4252,7 @@ mod tests {
                 targets: Vec::new(),
                 mentions: Vec::new(),
                 target_workspace: None,
+                discussion: None,
                 broadcast: false,
             }
         ));

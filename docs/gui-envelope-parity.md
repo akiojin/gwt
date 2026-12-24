@@ -120,6 +120,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `RebuildIndexCell` | 対応 | `index.rebuild` | インデックスの対象スコープを指定して再構築する。 |
 | `RefreshIndexStatus` | 対応 | `index.status` | 現在のインデックスの健全性と進捗を確認する。 |
 | `PostBoardEntry` | 対応 | `board.post` | 認証された投稿者と指定した宛先の権限で Board に投稿する。 |
+| `RetryBoardSharing` | 対応 | `board.sync` | `retry: true` と同じく、送れなかった投稿を戻して GitHub Discussions との同期をすぐに試す。 |
 | `OpenBoardOriginAgent` | GUI 内部 | — | Board 投稿の送信元ペインを GUI で開く。 |
 | `SelectProfile` | GUI 内部 | — | プロファイル編集ウィンドウ内で表示対象を変更する。 |
 | `CreateProfile` | 対象外 | — | ホストに永続化される環境変数プロファイルを新規作成する。 |
@@ -217,6 +218,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `BoardProviderSignIn` | 対象外 | — | OS ブラウザで利用者の OAuth 同意を取り、ホストへ認証を戻す。 |
 | `BoardProviderSignOut` | 対象外 | — | ホストのセキュアストアに保存された Board プロバイダー認証を消去する。 |
 | `UpdateBoardProviderConfig` | 対象外 | — | ホスト設定とセキュアストアを使い、Board プロバイダーの接続設定を更新する。 |
+| `UpdateBoardDiscussions` | 対象外 | — | Board の正本を GitHub Discussions に置くか、そのカテゴリーをホスト設定で変更する。 |
 | `UpdateBoardOauthPort` | 対象外 | — | 次回起動時にバインドするホストの OAuth コールバックポートを変更する。 |
 | `GetProjectBoardConfig` | 対応 | `board.config.show` | プロジェクト個別設定と有効な Board のルーティングを確認する。 |
 | `UpdateProjectBoardConfig` | 対応 | `board.config.set` | プロジェクト個別の Board 設定を変更する。envelope は既存の承認契約を使う。 |

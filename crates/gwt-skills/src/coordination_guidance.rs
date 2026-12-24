@@ -251,6 +251,26 @@ posting output and every PM-facing surface repeat back to you:
     {"schema_version":1,"operation":"board.post","params":{"kind":"decision","owners":["2338"],"resolves":["<blocked-entry-id>"],"body":"現在の状態: fresh launch を手配したので unblock 済みです。"}}
     JSON
 
+### Questions and disagreements: record how they end
+
+A `question` post stays open until a post closes it. Close it with
+`params.discussion`, naming the evidence, once it is `resolved` between
+you, `escalated` to the decision maker, or `withdrawn`:
+
+    gwtd <<'JSON'
+    {"schema_version":1,"operation":"board.post","params":{"kind":"status","body":"現在の状態: 保存先は1か所と確認しました。","discussion":{"type":"close_question","question_id":"<question-entry-id>","ending":"resolved","evidence":["crates/a.rs:10"]}}}
+    JSON
+
+When two findings cannot both hold, open a disagreement instead of
+repeating yours: `{"type":"open_disagreement","finding_ids":["<id>","<id>"]}`.
+Reply under it. Attach new evidence with
+`{"type":"add_evidence","disagreement_id":"<id>","evidence":["..."]}` and
+settle it with `{"type":"close_disagreement","disagreement_id":"<id>",
+"ending":"corrected","evidence":["..."]}` (`corrected`, `settled`,
+`withdrawn` or `escalated`). After two round trips without new evidence it
+is reported as `stalled`: register a decision instead of arguing on.
+`board.show` with `{"discussion":true,"owner":"2338"}` lists both.
+
 ### Decisions: register them in the gwtd decision queue
 
 When the work needs a decision you cannot make yourself, register it in
@@ -822,6 +842,26 @@ blocker が解消したら、必ず明示的に escalation を閉じます（他
     gwtd <<'JSON'
     {"schema_version":1,"operation":"board.post","params":{"kind":"decision","owners":["2338"],"resolves":["<blocked-entry-id>"],"body":"現在の状態: fresh launch を手配したので unblock 済みです。"}}
     JSON
+
+### 疑問と食い違い: 終わり方を記録する
+
+`question` の投稿は、閉じる投稿が来るまで未解決のままです。担当どうしで
+解けたら `resolved`、決定者へ上げたら `escalated`、取り下げたら
+`withdrawn` で、根拠を付けて `params.discussion` で閉じます:
+
+    gwtd <<'JSON'
+    {"schema_version":1,"operation":"board.post","params":{"kind":"status","body":"現在の状態: 保存先は1か所と確認しました。","discussion":{"type":"close_question","question_id":"<question-entry-id>","ending":"resolved","evidence":["crates/a.rs:10"]}}}
+    JSON
+
+両立しない所見が 2 つあるときは、自分の所見を繰り返さずに食い違いを開きます:
+`{"type":"open_disagreement","finding_ids":["<id>","<id>"]}`。往復はその
+投稿への返信で行います。新しい根拠は
+`{"type":"add_evidence","disagreement_id":"<id>","evidence":["..."]}` で
+足し、`{"type":"close_disagreement","disagreement_id":"<id>",
+"ending":"corrected","evidence":["..."]}` で閉じます（`corrected` /
+`settled` / `withdrawn` / `escalated`）。新しい根拠の無い往復が 2 回続くと
+`stalled` になるので、議論を続けずに判断キューへ登録します。一覧は
+`board.show` の `{"discussion":true,"owner":"2338"}` で読めます。
 
 ### 判断: gwtd の判断キューへ登録する
 

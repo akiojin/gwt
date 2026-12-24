@@ -591,10 +591,15 @@ fn format_board_help() -> String {
         "Operations:",
         "  board.show                              Print the Board snapshot",
         "  board.post                              Append a Board entry",
+        "  board.sync                              Exchange posts with GitHub Discussions now",
         "",
         "Key params:",
         "  kind, body, title, topics, owners, targets, mentions, parent, broadcast",
         "  resolves                                 Blocked entry id(s) this post closes",
+        "  discussion                               How a question or disagreement moves on, e.g.",
+        "    {\"type\":\"close_question\",\"question_id\":\"...\",\"ending\":\"resolved\",\"evidence\":[\"...\"]}",
+        "  discussion:true, owner                   board.show: open questions and disagreements",
+        "  retry:true                               board.sync: also resend posts given up on",
         "  workspace, all, limit                    board.show filters; latest 20 by default",
         "  all:true removes the default cap; explicit limit always wins (0 is empty).",
         "  Provider retention still applies. Unknown board.show params are rejected.",
@@ -1688,6 +1693,7 @@ mod tests {
         let help = format_board_help();
         for expected in [
             "resolves",
+            "discussion",
             "事象",
             "原因",
             "依頼",

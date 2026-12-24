@@ -1067,6 +1067,14 @@ pub enum FrontendEvent {
         /// regardless of `target_workspace` or the active workspace.
         #[serde(default)]
         broadcast: bool,
+        /// Closes a question, or opens, feeds or settles a disagreement.
+        #[serde(default)]
+        discussion: Option<gwt_core::coordination::BoardDiscussionAct>,
+    },
+    /// Try GitHub again right away, after the user fixed what stopped the
+    /// Board. The result arrives as [`BackendEvent::BoardDiscussionState`].
+    RetryBoardSharing {
+        id: String,
     },
     OpenBoardOriginAgent {
         id: String,
@@ -1579,6 +1587,15 @@ pub enum FrontendEvent {
     /// effect on the next launch (the callback listener binds at server boot).
     UpdateBoardOauthPort {
         port: u16,
+    },
+    /// Turn the canonical Board on GitHub Discussions on or off, or change its
+    /// category. `None` leaves a field unchanged. Replies like
+    /// [`Self::UpdateBoardOauthPort`] and takes effect with the next post.
+    UpdateBoardDiscussions {
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        category: Option<String>,
     },
     /// SPEC-2963 FR-030: read the per-project Board config + resolved routing for
     /// `project_root` (the Settings Board tab's per-project section). Backend
@@ -3377,6 +3394,13 @@ pub enum BackendEvent {
         #[serde(default)]
         has_more_before: bool,
     },
+    /// Follows [`Self::BoardEntries`] when the Board has open questions or
+    /// disagreements, or is shared on GitHub Discussions.
+    BoardDiscussionState {
+        id: String,
+        #[serde(flatten)]
+        state: crate::board_discussion_view::BoardDiscussionState,
+    },
     BoardHistoryPage {
         id: String,
         #[serde(serialize_with = "serialize_board_entries")]
@@ -3849,6 +3873,8 @@ pub enum BackendEvent {
         /// redirect URL `http://127.0.0.1:<port>/oauth/callback` to register.
         #[serde(default)]
         oauth_redirect_port: u16,
+        /// Canonical Board on GitHub Discussions, for every project.
+        discussions: gwt_config::BoardDiscussionsConfig,
     },
     /// SPEC-2963 FR-030: a repo's per-project Board config (the raw
     /// `board.toml` override) plus its resolved effective routing, for the
@@ -4827,6 +4853,7 @@ impl BackendEvent {
             BackendEvent::BranchEntries { .. } => "branch_entries",
             BackendEvent::RemoteStartWorkBranches { .. } => "remote_start_work_branches",
             BackendEvent::BoardEntries { .. } => "board_entries",
+            BackendEvent::BoardDiscussionState { .. } => "board_discussion_state",
             BackendEvent::BoardHistoryPage { .. } => "board_history_page",
             BackendEvent::ProfileSnapshot { .. } => "profile_snapshot",
             BackendEvent::ProjectEnvironmentSet { .. } => "project_environment_set",
@@ -8146,6 +8173,7 @@ mod tests {
             teams_tenant_id: None,
             teams_default_channel: None,
             oauth_redirect_port: 8765,
+            discussions: Default::default(),
         };
         let value = serde_json::to_value(&event).expect("serialize");
         assert_eq!(value["kind"], "board_auth_status");
@@ -8153,6 +8181,7 @@ mod tests {
         assert_eq!(value["slack_client_id"], "C-id");
         assert_eq!(value["slack_has_secret"], true);
         assert_eq!(value["oauth_redirect_port"], 8765);
+        assert_eq!(value["discussions"]["enabled"], false);
         // The secret value itself is never part of the wire payload.
         assert!(value.get("slack_client_secret").is_none());
         assert!(value.get("client_secret").is_none());

@@ -14,6 +14,13 @@
 //! New types should pick the prefix matching their layer instead of mixing
 //! the two.
 
+mod discussion;
+pub use discussion::{
+    BoardDisagreement, BoardDiscussionAct, BoardDiscussionStore, BoardQuestion, Closing,
+    DisagreementEnding, QuestionEnding, DISCUSSION_INDEX_FILE_NAME, DISCUSSION_STORE_VERSION,
+    STALLED_ROUND_TRIPS,
+};
+
 use std::{
     collections::{HashMap, HashSet},
     fs::{File, OpenOptions},
@@ -493,6 +500,9 @@ pub struct BoardEntry {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub audience: Vec<String>,
+    /// What this post does to its Issue's open questions and disagreements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discussion: Option<BoardDiscussionAct>,
     /// Server-rendered, sanitized HTML of `body` (Markdown), populated only at
     /// the protocol-emit boundary for the web UI (SPEC-2963). Never persisted:
     /// `skip_deserializing` keeps it `None` on load and it is omitted when
@@ -637,6 +647,7 @@ impl BoardEntry {
             target_owners: Vec::new(),
             mentions: Vec::new(),
             audience: Vec::new(),
+            discussion: None,
             body_html: None,
         }
     }
@@ -678,6 +689,9 @@ pub fn board_entry_payload_digest(entry: &BoardEntry) -> Result<String> {
         target_owners: &'a [String],
         mentions: &'a [BoardMention],
         audience: Vec<String>,
+        // Keep existing v1 digests unchanged for posts without an act.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        discussion: &'a Option<BoardDiscussionAct>,
     }
 
     let origin_recovery_id = entry
@@ -707,6 +721,7 @@ pub fn board_entry_payload_digest(entry: &BoardEntry) -> Result<String> {
         target_owners: &entry.target_owners,
         mentions: &entry.mentions,
         audience: normalize_board_audience(entry.audience.clone()),
+        discussion: &entry.discussion,
     };
     let canonical_bytes = serde_json::to_vec(&payload).map_err(json_error)?;
     Ok(format!(
@@ -777,13 +792,15 @@ impl BoardOrigin {
 }
 
 /// Validation failure raised by [`BoardEntryDraft::finalize`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BoardEntryDraftError {
     /// The post body is empty after trimming. The message is user-visible in
     /// both surfaces (GUI BoardError reply / CLI stderr), so it keeps the
     /// wording the GUI shipped before SPEC-3046.
     #[error("Board entry body is required")]
     EmptyBody,
+    #[error("{0}")]
+    InvalidDiscussion(String),
 }
 
 /// SPEC-3046: single domain-side constructor for Board posts. Both posting
@@ -808,6 +825,8 @@ pub struct BoardEntryDraft {
     pub target_owners: Vec<String>,
     pub mentions: Vec<BoardMention>,
     pub audience: Vec<String>,
+    /// Act on the Issue's discussion. A question opens one by itself.
+    pub discussion: Option<BoardDiscussionAct>,
     pub origin: BoardOrigin,
 }
 
@@ -832,6 +851,7 @@ impl BoardEntryDraft {
             target_owners: Vec::new(),
             mentions: Vec::new(),
             audience: Vec::new(),
+            discussion: None,
             origin: BoardOrigin::default(),
         }
     }
@@ -869,6 +889,14 @@ impl BoardEntryDraft {
         entry.target_owners = sanitize_board_terms(&self.target_owners);
         entry.mentions = normalize_board_mentions(&self.mentions);
         entry.audience = normalize_board_audience(self.audience);
+        entry.discussion = match self.discussion {
+            Some(act) => Some(
+                act.normalized()
+                    .map_err(BoardEntryDraftError::InvalidDiscussion)?,
+            ),
+            None if entry.kind == BoardEntryKind::Question => Some(BoardDiscussionAct::AskQuestion),
+            None => None,
+        };
         entry.origin_branch = blank_to_none(&self.origin.branch);
         entry.origin_session_id = blank_to_none(&self.origin.session_id);
         entry.origin_agent_id = blank_to_none(&self.origin.agent_id);
@@ -1406,6 +1434,10 @@ pub fn coordination_board_projection_path(worktree_root: &Path) -> PathBuf {
     coordination_dir(worktree_root).join(BOARD_PROJECTION_FILE_NAME)
 }
 
+pub fn coordination_discussion_index_path(worktree_root: &Path) -> PathBuf {
+    coordination_dir(worktree_root).join(DISCUSSION_INDEX_FILE_NAME)
+}
+
 pub fn coordination_escalations_path(worktree_root: &Path) -> PathBuf {
     coordination_dir(worktree_root).join(ESCALATIONS_FILE_NAME)
 }
@@ -1832,6 +1864,7 @@ fn same_board_payload(left: &BoardEntry, right: &BoardEntry) -> bool {
         target_owners,
         mentions,
         audience,
+        discussion,
     } = left;
 
     author_kind == &right.author_kind
@@ -1854,6 +1887,7 @@ fn same_board_payload(left: &BoardEntry, right: &BoardEntry) -> bool {
         && target_owners == &right.target_owners
         && mentions == &right.mentions
         && audience == &right.audience
+        && discussion == &right.discussion
 }
 
 pub fn append_event(
@@ -1932,6 +1966,106 @@ fn update_escalation_store_after_commit(worktree_root: &Path, event: &Coordinati
     }
 }
 
+/// Same contract as [`update_escalation_store_after_commit`].
+fn update_discussion_store_after_commit(worktree_root: &Path, event: &CoordinationEvent) {
+    let CoordinationEvent::MessageAppended { entry } = event;
+    if !BoardDiscussionStore::concerns(entry) {
+        return;
+    }
+    let path = coordination_discussion_index_path(worktree_root);
+    let update = || -> Result<()> {
+        let mut store = match read_discussion_store(&path) {
+            Some(store) => store,
+            // Nothing took part yet: no act was ever posted here, so an
+            // ordinary reply does not need the history folded.
+            None if entry.discussion.is_none() => return Ok(()),
+            None => rebuild_discussion_store(worktree_root)?,
+        };
+        let applied = store.apply_entry(entry);
+        let pruned = store.prune_closed_before(resolved_escalation_cutoff());
+        if applied || pruned || !path.exists() {
+            write_atomic_json(&path, &store)?;
+        }
+        Ok(())
+    };
+    if let Err(error) = update() {
+        tracing::warn!(
+            entry_id = %entry.id,
+            %error,
+            "board entry committed but the discussion index could not be updated"
+        );
+    }
+}
+
+fn read_discussion_store(path: &Path) -> Option<BoardDiscussionStore> {
+    let raw = std::fs::read(path).ok()?;
+    serde_json::from_slice::<BoardDiscussionStore>(&raw)
+        .ok()
+        .filter(|store| store.version == DISCUSSION_STORE_VERSION)
+}
+
+fn rebuild_discussion_store(worktree_root: &Path) -> Result<BoardDiscussionStore> {
+    let mut entries = load_board_entries_from_segments_root(&coordination_dir(worktree_root))?;
+    entries.sort_by_key(|entry| entry.created_at);
+    let mut store = BoardDiscussionStore::from_entries(&entries);
+    store.prune_closed_before(resolved_escalation_cutoff());
+    Ok(store)
+}
+
+/// Open and recently closed questions and disagreements of this repository.
+/// A lost or unknown index is rebuilt from the event log.
+pub fn load_discussion_store(worktree_root: &Path) -> Result<BoardDiscussionStore> {
+    let path = coordination_discussion_index_path(worktree_root);
+    if let Some(store) = read_discussion_store(&path) {
+        return Ok(store);
+    }
+    with_coordination_lock(worktree_root, "board.discussion.repair", || {
+        ensure_repo_local_files_for_exact(worktree_root)?;
+        let store = rebuild_discussion_store(worktree_root)?;
+        write_atomic_json(&path, &store)?;
+        Ok(store)
+    })
+}
+
+/// Append posts that arrived from another machine, skipping identities this
+/// Board already holds. The history is scanned once for the whole batch, so
+/// callers pass only posts they have not recorded yet. Returns the appended ids.
+///
+/// Unlike [`post_entry_exact`] a known identity is never compared: the shared
+/// copy of a local post carries privacy masks and is expected to differ.
+pub fn import_remote_entries(
+    worktree_root: &Path,
+    entries: Vec<BoardEntry>,
+) -> Result<Vec<String>> {
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    with_coordination_lock(worktree_root, "board.append.remote", || {
+        ensure_repo_local_files(worktree_root)?;
+        let mut known: HashSet<String> =
+            load_board_entries_from_segments_root(&coordination_dir(worktree_root))?
+                .into_iter()
+                .map(|entry| entry.id)
+                .collect();
+        let mut appended = Vec::new();
+        for mut entry in entries {
+            if !known.insert(entry.id.clone()) {
+                continue;
+            }
+            entry.normalize_audience();
+            entry.normalize_recovery_origin();
+            entry.body_html = None;
+            let id = entry.id.clone();
+            append_event_locked_outcome(
+                worktree_root,
+                &CoordinationEvent::MessageAppended { entry },
+            )?;
+            appended.push(id);
+        }
+        Ok(appended)
+    })
+}
+
 fn append_event_locked_outcome(
     worktree_root: &Path,
     event: &CoordinationEvent,
@@ -1958,6 +2092,7 @@ fn append_event_after_legacy_import_locked_outcome(
         EventAppendOutcome::ManifestUpdated(manifest) => manifest,
         EventAppendOutcome::CommittedWithoutManifest { error } => {
             update_escalation_store_after_commit(worktree_root, event);
+            update_discussion_store_after_commit(worktree_root, event);
             return Ok(BoardPostOutcome::CommittedWithoutSnapshot {
                 entry_id,
                 refresh_error: error,
@@ -1965,6 +2100,7 @@ fn append_event_after_legacy_import_locked_outcome(
         }
     };
     update_escalation_store_after_commit(worktree_root, event);
+    update_discussion_store_after_commit(worktree_root, event);
 
     let refresh_result = (|| -> Result<CoordinationSnapshot> {
         let mut projection: BoardProjection =
@@ -4616,6 +4752,77 @@ mod tests {
     use super::*;
     use crate::paths::gwt_project_dir_for_repo_path;
     use crate::test_support::ScopedGwtHome;
+
+    #[test]
+    fn discussion_index_survives_loss_and_the_hot_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let draft = |kind, act| {
+            let mut draft = BoardEntryDraft::new(AuthorKind::Agent, "a", kind, "body");
+            draft.related_owners = vec!["8151".into()];
+            draft.discussion = act;
+            draft.finalize().unwrap()
+        };
+        let ask = draft(BoardEntryKind::Question, None);
+        assert_eq!(ask.discussion, Some(BoardDiscussionAct::AskQuestion));
+        post_entry(dir.path(), ask.clone()).unwrap();
+        let open = load_discussion_store(dir.path()).unwrap();
+        assert_eq!(open.open_questions().count(), 1);
+
+        std::fs::remove_file(coordination_discussion_index_path(dir.path())).unwrap();
+        assert_eq!(load_discussion_store(dir.path()).unwrap(), open);
+
+        std::fs::write(coordination_discussion_index_path(dir.path()), "broken").unwrap();
+        post_entry(
+            dir.path(),
+            draft(
+                BoardEntryKind::Status,
+                Some(BoardDiscussionAct::CloseQuestion {
+                    question_id: ask.id.clone(),
+                    ending: QuestionEnding::Withdrawn,
+                    evidence: vec![],
+                }),
+            ),
+        )
+        .unwrap();
+        let store = load_discussion_store(dir.path()).unwrap();
+        assert!(store.question(&ask.id).unwrap().closing.is_some());
+    }
+
+    #[test]
+    fn remote_import_appends_each_unknown_identity_once_and_keeps_the_local_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = |body: &str| {
+            BoardEntry::new(
+                AuthorKind::Agent,
+                "a",
+                BoardEntryKind::Decision,
+                body,
+                None,
+                None,
+                vec![],
+                vec![],
+            )
+        };
+        let own = entry("local text");
+        post_entry(dir.path(), own.clone()).unwrap();
+        let mut masked = own.clone();
+        masked.body = "[REDACTED]".into();
+        let remote = entry("from elsewhere");
+        let batch = vec![masked, remote.clone(), remote.clone()];
+        assert_eq!(
+            import_remote_entries(dir.path(), batch.clone()).unwrap(),
+            [remote.id.as_str()]
+        );
+        assert!(import_remote_entries(dir.path(), batch).unwrap().is_empty());
+        let bodies: Vec<_> = load_snapshot(dir.path())
+            .unwrap()
+            .board
+            .entries
+            .into_iter()
+            .map(|entry| entry.body)
+            .collect();
+        assert_eq!(bodies, ["local text", "from elsewhere"]);
+    }
 
     #[test]
     fn discussion_sync_kind_allowlist_is_fixed() {

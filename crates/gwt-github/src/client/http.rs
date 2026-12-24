@@ -24,6 +24,12 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod board_topics;
+pub use board_topics::{
+    BoardProbe, BoardReplies, BoardRepository, BoardThread, BoardTopicActivity, BoardTopicDelta,
+    BoardTopicHead,
+};
+
 use gwt_core::timestamp::UtcTimestamp;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1003,6 +1009,10 @@ impl<T: HttpTransport> HttpIssueClient<T> {
     /// — the in-process gate's or the one another process persisted — before
     /// it is sent, and otherwise count it on the ledger.
     fn admit(&self, args: &[&str]) -> Result<(), ApiError> {
+        self.admit_from(args, &http_source_for(args, None))
+    }
+
+    fn admit_from(&self, args: &[&str], source: &str) -> Result<(), ApiError> {
         let Some((budget, gate)) = &self.budget else {
             return Ok(());
         };
@@ -1015,11 +1025,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                 .map(|block| u64::try_from(block.retry_after_secs(now)).unwrap_or(0));
             return Err(ApiError::RateLimited { retry_after });
         }
-        budget.record_spawn_from(
-            gwt_core::github_quota::classify_gh_args(args),
-            &gwt_core::github_budget::http_source(args),
-            now,
-        );
+        budget.record_spawn_from(gwt_core::github_quota::classify_gh_args(args), source, now);
         Ok(())
     }
 
@@ -2287,17 +2293,25 @@ impl<T: HttpTransport> HttpIssueClient<T> {
     }
 
     fn graphql(&self, query: &str, variables: Value) -> Result<Value, ApiError> {
-        self.admit(&GRAPHQL_BUDGET_ARGS)?;
+        self.graphql_for(None, query, variables)
+    }
+
+    /// [`Self::graphql`] with the calling feature named in the budget
+    /// breakdown, so its share of the points stays readable on its own.
+    fn graphql_for(
+        &self,
+        caller: Option<&str>,
+        query: &str,
+        variables: Value,
+    ) -> Result<Value, ApiError> {
+        let source = http_source_for(&GRAPHQL_BUDGET_ARGS, caller);
+        self.admit_from(&GRAPHQL_BUDGET_ARGS, &source)?;
         let result = self.graphql_unbudgeted(query, variables);
         if let (Ok(value), Some((budget, _))) = (&result, &self.budget) {
             // SPEC #4093 FR-001: settle the points the query cost and refresh
             // the window from the same response.
             if let Some(rate_limit) = gwt_core::github_budget::parse_graphql_rate_limit(value) {
-                budget.record_graphql_response(
-                    &gwt_core::github_budget::http_source(&GRAPHQL_BUDGET_ARGS),
-                    &rate_limit,
-                    SystemTime::now().into(),
-                );
+                budget.record_graphql_response(&source, &rate_limit, SystemTime::now().into());
             }
         }
         self.settle(&GRAPHQL_BUDGET_ARGS, result)
@@ -2338,6 +2352,17 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                 if let Some(number) = variables["number"].as_u64() {
                     return Err(ApiError::NotFound(IssueNumber(number)));
                 }
+            }
+            if query == board_topics::TOPIC_DELTA
+                && errs.as_array().is_some_and(|errors| {
+                    !errors.is_empty()
+                        && errors.iter().all(|error| {
+                            error["type"] == "NOT_FOUND"
+                                && error["path"] == json!(["repository", "discussion"])
+                        })
+                })
+            {
+                return Ok(value);
             }
             // Issue #3928: GitHub answers a secondary rate limit with HTTP 200
             // and a `RATE_LIMIT` entry in the response body, so a status-only
@@ -2604,6 +2629,14 @@ fn diagnostic_artifact_host(url: &reqwest::Url) -> bool {
         && url.password().is_none()
         && url.fragment().is_none()
         && (host == "results-receiver.actions.githubusercontent.com" || storage)
+}
+
+fn http_source_for(args: &[&str], caller: Option<&str>) -> String {
+    let source = gwt_core::github_budget::http_source(args);
+    match caller {
+        Some(caller) => format!("{source} [{caller}]"),
+        None => source,
+    }
 }
 
 fn check_status(resp: &HttpResponse) -> Result<(), ApiError> {
