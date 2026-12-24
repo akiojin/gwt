@@ -1361,6 +1361,7 @@ fn startup_restore_collapses_duplicate_owner_issue_windows() {
             Some(&format!("native-relaunch-{index}")),
             Some(4257),
         );
+        mark_restore_fixture_autonomous(&runtime.sessions_dir, &session_id);
         // The newest relaunch is the one that should come back.
         age_restore_fixture_session(
             &runtime.sessions_dir,
@@ -1393,6 +1394,56 @@ fn startup_restore_collapses_duplicate_owner_issue_windows() {
             "{refusals:?}"
         );
     }
+}
+
+/// Make `session_id` a launch of the scheduler rather than of a person.
+fn mark_restore_fixture_autonomous(sessions: &Path, session_id: &str) {
+    let mut session =
+        gwt_agent::Session::load(&sessions.join(format!("{session_id}.toml"))).unwrap();
+    session.launch_route = gwt_agent::LaunchRoute::Autonomous;
+    session.save(sessions).unwrap();
+}
+
+/// execution-gate-removal FR-006 / AC-005: an agent a person started next to
+/// another one of the same Issue comes back too.
+#[test]
+fn startup_restore_brings_back_every_window_a_person_opened_for_one_issue() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let sessions = ["monitor-launch", "opened-first", "opened-second"];
+    let placeholders = sessions
+        .map(|session| (format!("window-{session}"), session.to_string()))
+        .to_vec();
+    let tab = restore_fixture_tab("tab-1", &repo, &placeholders);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    for (index, session) in sessions.into_iter().enumerate() {
+        save_restore_fixture_session(
+            &runtime.sessions_dir,
+            session,
+            &temp.path().join(format!("wt-{session}")),
+            Some(&format!("native-{session}")),
+            Some(4257),
+        );
+        age_restore_fixture_session(
+            &runtime.sessions_dir,
+            session,
+            time::Duration::minutes(10 * index as i64),
+        );
+    }
+    mark_restore_fixture_autonomous(&runtime.sessions_dir, "monitor-launch");
+
+    runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+
+    assert_eq!(
+        runtime
+            .pending_startup_auto_resume_sessions
+            .iter()
+            .map(|pending| pending.session.id.as_str())
+            .collect::<Vec<_>>(),
+        sessions
+    );
 }
 
 /// Give `session_id` the assignment `reservation`, held by a host that is gone.
@@ -1514,6 +1565,7 @@ fn startup_restore_admits_every_assigned_seat_and_no_past_window() {
         if session.starts_with("seat") {
             assign_restore_fixture_seat(&repo, &store, session, session, 4257);
         }
+        mark_restore_fixture_autonomous(&store, session);
         age_restore_fixture_session(&store, session, time::Duration::minutes(10 * index as i64));
     }
 
@@ -1565,6 +1617,7 @@ fn owner_restarts_restore_both_cohabiting_seats_under_their_reservations() {
         source.project_state_root = Some(project.clone());
         source.agent_session_id = Some(format!("conversation-{seat}"));
         source.linked_issue_number = Some(42);
+        source.launch_route = gwt_agent::LaunchRoute::Autonomous;
         source.restore_window_on_startup = true;
         source.update_status(gwt_agent::AgentStatus::Stopped);
         source.save(&sessions).unwrap();

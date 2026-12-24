@@ -31,6 +31,14 @@ use tokio::sync::{broadcast, oneshot};
 /// Budget for cleaning up and reporting a failed launch (Issue #7670).
 const FAILED_LAUNCH_SETTLEMENT_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Whether both Sessions continue one native conversation.
+fn same_conversation(left: &gwt_agent::Session, right: &gwt_agent::Session) -> bool {
+    left.id == right.id
+        || (left.agent_id == right.agent_id
+            && left.exact_resume_session_id().is_some()
+            && left.exact_resume_session_id() == right.exact_resume_session_id())
+}
+
 /// End the launch deadline and give the failure settlement its own budget.
 ///
 /// A launch that fails *because* its deadline ran out used to settle under the
@@ -5641,48 +5649,58 @@ impl OwnerState {
                 return;
             }
         };
+        // Only the same conversation holds back an agent that a person started:
+        // a person may work with several agents in one worktree
+        // (execution-gate-removal FR-006, FR-007). A launch of the scheduler
+        // and the resident PM still need the worktree to themselves.
+        let shares_worktree = expected_source.launch_route == gwt_agent::LaunchRoute::Manual
+            && !crate::pm_registry::is_pm_worktree(&expected_source.worktree_path);
+        let held_by = |session: &gwt_agent::Session| {
+            crate::launch_runtime::same_worktree_path(
+                &session.worktree_path,
+                &expected_source.worktree_path,
+            ) && (!shares_worktree || same_conversation(session, &expected_source))
+        };
         let reserved = self.runtimes.iter().any(|(id, runtime)| {
             predecessor.as_ref() != Some(id)
-                && runtime.agent.as_ref().is_some_and(|agent| {
-                    crate::launch_runtime::same_worktree_path(
-                        &agent.snapshot.worktree_path,
-                        &expected_source.worktree_path,
-                    )
-                })
+                && runtime
+                    .agent
+                    .as_ref()
+                    .is_some_and(|agent| held_by(&agent.snapshot))
         }) || self
             .agent_operations
             .values()
             .filter(|operation| operation.result.is_none())
             .any(|operation| {
-                serde_json::from_value::<OwnerCommand>(operation.request.clone())
-                    .ok()
-                    .is_some_and(|command| {
-                        let worktree = match command {
-                            OwnerCommand::LaunchAgent { config, .. } => config.working_dir,
-                            OwnerCommand::RestoreSavedSession {
-                                expected_source, ..
-                            } => Some(expected_source.worktree_path),
-                            _ => None,
-                        };
-                        worktree.as_ref().is_some_and(|path| {
-                            crate::launch_runtime::same_worktree_path(
-                                path,
-                                &expected_source.worktree_path,
-                            )
-                        })
-                    })
-            })
-            || self.retirements.values().flatten().any(|retirement| {
-                let path = match retirement {
-                    Retirement::Runtime { runtime, .. } => {
-                        runtime.agent.as_ref().map(|a| &a.snapshot.worktree_path)
+                match serde_json::from_value::<OwnerCommand>(operation.request.clone()) {
+                    Ok(OwnerCommand::LaunchAgent { config, .. }) => {
+                        (!shares_worktree
+                            || config.predecessor_session_id.as_ref() == Some(&expected_source.id))
+                            && config.working_dir.is_some_and(|path| {
+                                crate::launch_runtime::same_worktree_path(
+                                    &path,
+                                    &expected_source.worktree_path,
+                                )
+                            })
                     }
-                    _ => None,
-                };
-                path.is_some_and(|path| {
-                    crate::launch_runtime::same_worktree_path(path, &expected_source.worktree_path)
-                })
-            });
+                    Ok(OwnerCommand::RestoreSavedSession {
+                        expected_source: other,
+                        ..
+                    }) => held_by(&other),
+                    _ => false,
+                }
+            })
+            || self
+                .retirements
+                .values()
+                .flatten()
+                .any(|retirement| match retirement {
+                    Retirement::Runtime { runtime, .. } => runtime
+                        .agent
+                        .as_ref()
+                        .is_some_and(|agent| held_by(&agent.snapshot)),
+                    _ => false,
+                });
         let registry = match &self.agent_registry {
             Ok(registry) => registry.clone(),
             Err(error) => {
