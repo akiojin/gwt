@@ -292,10 +292,10 @@ fn clone_project_as_nested_bare_inner(
     }
 
     crate::worktree::WorktreeManager::new(&target.bare_repo_path)
-        .prepare_start_work_remote_develop()
+        .prepare_start_work_base()
         .map_err(|error| {
             GwtError::Git(format!(
-                "failed to prepare origin/develop for Start Work: {error}"
+                "failed to prepare the base branch for Start Work: {error}"
             ))
         })?;
 

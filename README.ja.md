@@ -1364,7 +1364,7 @@ Issueのcloseやcancelだけでは数えません。エージェントによる�
 空きが 20 GiB または 5% を下回ると `warning` を載せるため、`verify.run` が
 `No space left on device` で落ちる前にディスク枯渇が見えます。空き容量の回収は
 `worktree.gc_build_artifacts` operation が行います。HEAD が `origin/<base>`
-（`base` の既定は `develop`）にマージ済みで、稼働中プロセスも live な gwt launch も
+（`base` の既定は `develop`。`origin` に `develop` が無ければリモートの既定ブランチ）にマージ済みで、稼働中プロセスも live な gwt launch も
 無い worktree の `target/` ビルドキャッシュを削除します。引数無しの呼び出しは dry run
 で、候補とそのサイズ、および除外した worktree とその理由（`active process …` /
 `tracked launch …` / `not merged …`）を報告します。削除するには `dry_run: false`
@@ -1486,7 +1486,7 @@ SPEC [#3200](https://github.com/akiojin/gwt/issues/3200) を参照してくだ�
 Keychain の項目が無い場合、daemon は何も発行しません。エージェントの
 セッションからこの項目を読むことはできません。
 
-work ブランチが `develop` に merge されると、monitor は delivered な Issue を
+work ブランチが `develop`（`origin` に無ければリモートの既定ブランチ）に merge されると、monitor は delivered な Issue を
 自分で決着させます（`Closes #N` は default branch でしか発火しません）。
 受け入れ基準がすべてチェック済みで、PM がそのすべてを認定していれば、PR 番号と merge
 SHA を含むコメントを投稿して Issue を close します。merge だけでは完了にしません。

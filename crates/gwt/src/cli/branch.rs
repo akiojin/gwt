@@ -80,9 +80,8 @@ pub(super) fn run<E: CliEnv>(
             base,
             branches,
         } => {
-            let base =
-                base.unwrap_or_else(|| gwt_git::pr_status::SETTLEMENT_BASE_BRANCH.to_string());
             let repo_path = env.repo_path().to_path_buf();
+            let base = base.unwrap_or_else(|| gwt_git::integration_base_branch(&repo_path));
             let report = run_prune(&repo_path, &base, &branches, dry_run);
             out.push_str(
                 &serde_json::to_string_pretty(&report_json(&report, &base))

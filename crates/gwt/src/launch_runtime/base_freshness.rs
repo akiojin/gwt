@@ -14,7 +14,8 @@ pub(super) fn refresh_and_record(repo: &Path, branch: &str, worktree: &Path) {
         Ok(body) => (body, worktree),
         Err(error) => (
             format!(
-                "起動時の base 確認: branch={branch} base=origin/develop\n確認失敗: {error}\n鮮度は保証できません。担当が確認してください。"
+                "起動時の base 確認: branch={branch} base={}\n確認失敗: {error}\n鮮度は保証できません。担当が確認してください。",
+                gwt_git::integration_base_ref(repo)
             ),
             repo,
         ),
@@ -83,7 +84,25 @@ fn inspect_and_refresh(repo: &Path, branch: &str, worktree: &Path) -> Result<Str
     }
     let manager = gwt_git::WorktreeManager::new(repo);
     manager.fetch_origin().map_err(|error| error.to_string())?;
-    let refs = git_text(worktree, &["rev-parse", "HEAD", "origin/develop^{commit}"])?;
+    // One read settles it where `develop` exists; only a repository without it
+    // needs a look at its default branch.
+    let read = |base_ref: &str| {
+        git_text(
+            worktree,
+            &["rev-parse", "HEAD", &format!("{base_ref}^{{commit}}")],
+        )
+    };
+    let mut base_ref = "origin/develop".to_string();
+    let refs = match read(&base_ref) {
+        Ok(refs) => refs,
+        Err(error) => {
+            base_ref = gwt_git::integration_base_ref(repo);
+            if base_ref == "origin/develop" {
+                return Err(error);
+            }
+            read(&base_ref)?
+        }
+    };
     let (before, base) = refs
         .split_once('\n')
         .ok_or("git did not return both launch refs")?;
@@ -131,7 +150,7 @@ fn inspect_and_refresh(repo: &Path, branch: &str, worktree: &Path) -> Result<Str
         decision
     };
     Ok(format!(
-        "起動時の base 確認: branch={branch} base=origin/develop ahead={} behind={}\nhead_before={before}\nhead_after={after}\nbase_sha={base}\n判断: {decision}",
+        "起動時の base 確認: branch={branch} base={base_ref} ahead={} behind={}\nhead_before={before}\nhead_after={after}\nbase_sha={base}\n判断: {decision}",
         divergence.ahead, divergence.behind,
     ))
 }
@@ -276,6 +295,34 @@ mod tests {
             observations, 3,
             "validate root/branch, fetch, and read both refs once; Board uses the known worktree"
         );
+    }
+
+    #[test]
+    fn a_repository_without_develop_is_compared_with_its_default_branch() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let (repo, worktree) = stale_worktree(temp.path());
+        run_git(&repo, &["push", "origin", "develop:trunk"]);
+        let origin = String::from_utf8(
+            gwt_core::process::hidden_command("git")
+                .args(["remote", "get-url", "origin"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let origin = Path::new(origin.trim());
+        run_git(origin, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);
+        run_git(origin, &["branch", "-D", "develop"]);
+        run_git(&repo, &["fetch", "--prune", "origin"]);
+        run_git(&repo, &["remote", "set-head", "origin", "-a"]);
+
+        refresh_and_record(&repo, BRANCH, &worktree);
+
+        let evidence = report(&worktree);
+        assert!(evidence.contains("base=origin/trunk"), "{evidence}");
+        assert_eq!(head(&worktree), head(&repo));
     }
 
     #[test]
