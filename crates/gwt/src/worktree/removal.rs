@@ -30,6 +30,9 @@ pub(crate) struct Target<'a> {
     pub listed_path: &'a Path,
     pub branch: &'a str,
     pub base: &'a str,
+    /// Delete what Git leaves in the folder of a worktree that passed every
+    /// condition. It never relaxes a condition.
+    pub force_filesystem_delete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -396,7 +399,7 @@ fn remove_locked(target: &Target<'_>, still_completed: &dyn Fn() -> Result<(), S
                 .cleanup_branch_at_path_with_force_filesystem_delete(
                     target.branch,
                     target.listed_path,
-                    false,
+                    target.force_filesystem_delete,
                 )
                 .map_err(|error| std::io::Error::other(error.to_string()))
         },

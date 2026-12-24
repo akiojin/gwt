@@ -55,6 +55,7 @@ pub mod usage;
 pub mod user_instruction;
 pub mod verification_priority;
 pub mod work_events_intake;
+pub mod work_history;
 pub mod workspace_projection;
 pub mod workspace_projection_migration;
 pub mod worktree_hash;

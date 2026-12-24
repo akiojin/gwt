@@ -207,22 +207,29 @@ fn parse_completion_pr_candidates(
 pub fn fetch_current_pr_via_gh(repo_path: &std::path::Path) -> io::Result<Option<PrStatus>> {
     let branch = current_branch_name(repo_path)?;
     let repo = github_remote_owner_and_repo(repo_path);
+    // Left to itself `gh` prefers a remote named `upstream`, so in a fork it
+    // would read the parent project's PRs. The project is its `origin`.
+    let slug = repo.as_ref().map(|(owner, name)| format!("{owner}/{name}"));
     if let Some(branch) = branch.as_deref() {
+        let mut args = vec![
+            "pr",
+            "list",
+            "--head",
+            branch,
+            "--state",
+            "all",
+            "--json",
+            PR_LIST_FIELDS,
+            "--limit",
+            "100",
+        ];
+        if let Some(slug) = slug.as_deref() {
+            args.extend(["--repo", slug]);
+        }
         let output = run_gh_in(
             &format!("gh pr list --head {branch}"),
             Some(repo_path),
-            [
-                "pr",
-                "list",
-                "--head",
-                branch,
-                "--state",
-                "all",
-                "--json",
-                PR_LIST_FIELDS,
-                "--limit",
-                "100",
-            ],
+            args,
         )?;
 
         if output.success() {
@@ -239,11 +246,12 @@ pub fn fetch_current_pr_via_gh(repo_path: &std::path::Path) -> io::Result<Option
         }
     }
 
-    let output = run_gh_in(
-        "gh pr view",
-        Some(repo_path),
-        ["pr", "view", "--json", PR_STATUS_FIELDS],
-    )?;
+    let mut args = vec!["pr", "view", "--json", PR_STATUS_FIELDS];
+    if let (Some(slug), Some(branch)) = (slug.as_deref(), branch.as_deref()) {
+        // `--repo` takes away the current branch, so name it as well.
+        args.extend(["--repo", slug, branch]);
+    }
+    let output = run_gh_in("gh pr view", Some(repo_path), args)?;
 
     if !output.success() {
         let trimmed = output.stderr.trim();
@@ -960,6 +968,7 @@ pub fn parse_pr_number_from_url(url: &str) -> Option<u64> {
 }
 
 pub fn comment_on_pr_via_gh(
+    repo_slug: &str,
     repo_path: &std::path::Path,
     number: u64,
     body: &str,
@@ -968,7 +977,15 @@ pub fn comment_on_pr_via_gh(
     let output = run_gh_in(
         &format!("gh pr comment {number}"),
         Some(repo_path),
-        ["pr", "comment", number_str.as_str(), "--body", body],
+        [
+            "pr",
+            "comment",
+            number_str.as_str(),
+            "--repo",
+            repo_slug,
+            "--body",
+            body,
+        ],
     )?;
     if !output.success() {
         return Err(io::Error::other(format!(
