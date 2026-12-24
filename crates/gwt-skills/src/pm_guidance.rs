@@ -3026,28 +3026,18 @@ pub(crate) const GUIDANCE: Guidance<'static> = Guidance {
     codex_section: "",
 };
 
-/// Materialize the gwt-pm SKILL.md under both `.claude/skills/` and
-/// `.codex/skills/` of the PM session's worktree.
+/// Materialize the gwt-pm SKILL.md where `target` looks for skills.
+///
+/// Atomic and idempotent. User-edited content is overwritten by design: this
+/// is a gwt-managed asset.
+pub fn generate_pm_guidance_for(worktree: &Path, target: ManagedAssetTarget) -> io::Result<()> {
+    write_skill_md(&worktree.join(target.skills_root()), target)
+}
+
+/// The Claude Code and Codex copies together, for standalone callers and tests.
 pub fn generate_pm_guidance(worktree: &Path) -> io::Result<()> {
-    generate_pm_guidance_for_claude(worktree)?;
-    generate_pm_guidance_for_codex(worktree)?;
-    Ok(())
-}
-
-/// Materialize under `.claude/skills/` only.
-pub fn generate_pm_guidance_for_claude(worktree: &Path) -> io::Result<()> {
-    write_skill_md(
-        &worktree.join(".claude").join("skills"),
-        ManagedAssetTarget::ClaudeCode,
-    )
-}
-
-/// Materialize under `.codex/skills/` only.
-pub fn generate_pm_guidance_for_codex(worktree: &Path) -> io::Result<()> {
-    write_skill_md(
-        &worktree.join(".codex").join("skills"),
-        ManagedAssetTarget::Codex,
-    )
+    generate_pm_guidance_for(worktree, ManagedAssetTarget::ClaudeCode)?;
+    generate_pm_guidance_for(worktree, ManagedAssetTarget::Codex)
 }
 
 /// Path of the generated guidance within a provider's skills root.
@@ -3165,7 +3155,7 @@ mod tests {
         );
         assert!(managed_paths(&root).contains(&path));
         assert!(read_contract(&path).unwrap().contains(&policy));
-        generate_pm_guidance_for_codex(dir.path()).unwrap();
+        generate_pm_guidance_for(dir.path(), ManagedAssetTarget::Codex).unwrap();
         assert!(
             !root
                 .join(SKILL_NAME)
@@ -3179,7 +3169,7 @@ mod tests {
     #[test]
     fn pm_policy_cleanup_rejects_symlink_mutation() {
         let root = TempDir::new().unwrap();
-        generate_pm_guidance_for_codex(root.path()).unwrap();
+        generate_pm_guidance_for(root.path(), ManagedAssetTarget::Codex).unwrap();
         let external = TempDir::new().unwrap();
         let sentinel = external.path().join("policy.md");
         std::fs::write(&sentinel, "sentinel").unwrap();
@@ -3202,7 +3192,7 @@ mod tests {
             assert!(output.status.success(), "{output:?}");
         }
 
-        let error = generate_pm_guidance_for_codex(root.path()).unwrap_err();
+        let error = generate_pm_guidance_for(root.path(), ManagedAssetTarget::Codex).unwrap_err();
         assert!(error.to_string().contains("delete"), "{error}");
         assert!(
             error.to_string().contains(&target.display().to_string()),
@@ -5549,12 +5539,12 @@ This paragraph says it is reported immediately and never held for a digest.\n\
     #[test]
     fn single_target_generators_write_only_their_mirror() {
         let dir = TempDir::new().expect("tempdir");
-        generate_pm_guidance_for_claude(dir.path()).expect("claude only");
+        generate_pm_guidance_for(dir.path(), ManagedAssetTarget::ClaudeCode).expect("claude only");
         assert!(dir.path().join(".claude/skills/gwt-pm/SKILL.md").exists());
         assert!(!dir.path().join(".codex/skills/gwt-pm/SKILL.md").exists());
 
         let dir = TempDir::new().expect("tempdir");
-        generate_pm_guidance_for_codex(dir.path()).expect("codex only");
+        generate_pm_guidance_for(dir.path(), ManagedAssetTarget::Codex).expect("codex only");
         assert!(!dir.path().join(".claude/skills/gwt-pm/SKILL.md").exists());
         assert!(dir.path().join(".codex/skills/gwt-pm/SKILL.md").exists());
     }
