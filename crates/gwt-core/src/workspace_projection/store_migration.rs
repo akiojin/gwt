@@ -778,6 +778,11 @@ fn rebuild_canonical_projection(
         )
     })?;
 
+    // Issue #8150: the next intake folds every source and the corpus again.
+    crate::work_history::forget_ledger(canonical_works).map_err(|error| {
+        NeedsHuman::new(StoreConsolidationRefusal::CorruptInput, error.to_string())
+    })?;
+
     let readback = load_workspace_work_items_from_path(canonical_works)
         .map_err(|error| {
             NeedsHuman::new(

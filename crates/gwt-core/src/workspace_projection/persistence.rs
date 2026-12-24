@@ -5513,6 +5513,118 @@ impl WorkItemsIntakeSnapshot {
     }
 }
 
+/// The Works an incremental fold starts from (Issue #8150). Unlike
+/// [`WorkItemsIntakeSnapshot`] it holds no file bytes: a host shares the
+/// projection it already decoded.
+pub(crate) struct WorkItemsFoldBase {
+    works_path: PathBuf,
+    projection: Option<Arc<WorkItemsProjection>>,
+    fingerprint: String,
+    detachments: ContainerDetachments,
+}
+
+impl WorkItemsFoldBase {
+    /// Every file that together stores the Works at `works_path`.
+    pub(crate) fn files(works_path: &Path) -> [PathBuf; 4] {
+        [
+            works_path.to_path_buf(),
+            works_overlay::overlay_path(works_path),
+            workspace_close_projection_proofs_path(works_path),
+            container_detachments_path(works_path),
+        ]
+    }
+
+    /// Whether the stored Works are unreadable or their close proof is lost.
+    /// Files this process already found healthy are not read again.
+    pub(crate) fn needs_recovery(works_path: &Path, close_log: &Path) -> Result<bool> {
+        type Stamp = [Option<(u64, std::time::SystemTime)>; 4];
+        static HEALTHY: Mutex<BTreeMap<PathBuf, Stamp>> = Mutex::new(BTreeMap::new());
+        let stamp = || {
+            Self::files(works_path).map(|path| {
+                let metadata = fs::metadata(path).ok()?;
+                Some((metadata.len(), metadata.modified().ok()?))
+            })
+        };
+        let healthy = || {
+            HEALTHY
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let before = stamp();
+        if healthy().get(works_path) == Some(&before) {
+            return Ok(false);
+        }
+        match load_shared_workspace_work_items_from_path(works_path) {
+            Ok(None) => return Ok(false),
+            Ok(Some(_)) => {}
+            Err(GwtError::WorkspaceStateLoad(error))
+                if error.kind == crate::WorkspaceStateLoadErrorKind::Malformed =>
+            {
+                return Ok(true);
+            }
+            Err(error) => return Err(error),
+        }
+        if workspace_close_projection_needs_rebuild(works_path, close_log)? {
+            return Ok(true);
+        }
+        if stamp() == before {
+            healthy().insert(works_path.to_path_buf(), before);
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn capture(works_path: &Path) -> Result<Self> {
+        with_workspace_work_items_lock(works_path, || {
+            Ok(Self {
+                works_path: works_path.to_path_buf(),
+                fingerprint: workspace_state_file_fingerprint(works_path)?,
+                projection: load_shared_workspace_work_items_from_path(works_path)?,
+                detachments: load_container_detachments(works_path)?,
+            })
+        })
+    }
+
+    pub(crate) fn projection(&self) -> Option<&WorkItemsProjection> {
+        self.projection.as_deref()
+    }
+
+    /// Whether an explicit repair took this container off the Work.
+    pub(crate) fn is_detached(
+        &self,
+        work: &str,
+        container: &WorkspaceExecutionContainerRef,
+    ) -> bool {
+        self.detachments.get(work).is_some_and(|removed| {
+            removed
+                .iter()
+                .any(|known| workspace_execution_container_same(known, container))
+        })
+    }
+
+    pub(crate) fn remove_detached(&self, projection: &mut WorkItemsProjection) {
+        remove_detached_containers(projection, &self.detachments);
+    }
+
+    /// Store `next` unless something moved since the capture. `false`: a
+    /// concurrent writer won, and the fold must start from what it stored.
+    pub(crate) fn publish(
+        &self,
+        next: &WorkItemsProjection,
+        inputs_unchanged: impl FnOnce() -> Result<bool>,
+    ) -> Result<bool> {
+        with_workspace_work_items_lock(&self.works_path, || {
+            if workspace_state_file_fingerprint(&self.works_path)? != self.fingerprint
+                || load_container_detachments(&self.works_path)? != self.detachments
+                || !inputs_unchanged()?
+            {
+                return Ok(false);
+            }
+            save_workspace_work_items_projection_to_path(&self.works_path, next)?;
+            Ok(true)
+        })
+    }
+}
+
 fn read_intake_snapshot_file(path: &Path) -> Result<Option<Vec<u8>>> {
     let _io = io_profile::span(ProjectionIoPhase::Load);
     match fs::read(path) {
