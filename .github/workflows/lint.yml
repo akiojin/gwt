@@ -1,8 +1,9 @@
 name: Lint
 
 on:
-  push:
-    branches: [develop]
+  # A develop push runs this workflow inside release.yml
+  # (pr-ci-throughput FR-024).
+  workflow_call:
   pull_request:
     branches: [develop, main]
   # Issue #4872: retain merge-queue compatibility for organization repositories.
@@ -28,7 +29,7 @@ on:
 # per-commit push runs on 2026-12-09). The newest tree contains every push it
 # replaced, and a merge stream cannot starve post-merge detection.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && 'push' || 'pr' }}
+  group: lint-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && 'push' || 'pr' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
@@ -296,7 +297,7 @@ jobs:
   lint-windows:
     name: Clippy (Windows)
     needs: specs-only
-    if: ${{ !cancelled() && needs.specs-only.outputs.specs_only != 'true' }}
+    if: ${{ !cancelled() && github.base_ref != 'develop' && needs.specs-only.outputs.specs_only != 'true' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -336,7 +337,7 @@ jobs:
   lint-macos:
     name: Clippy (macOS)
     needs: specs-only
-    if: ${{ !cancelled() && needs.specs-only.outputs.specs_only != 'true' }}
+    if: ${{ !cancelled() && github.base_ref != 'develop' && needs.specs-only.outputs.specs_only != 'true' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -372,6 +373,9 @@ jobs:
 
   commitlint:
     name: Commit Message Lint
+    # Its one check is `continue-on-error`, so it never stops a change; a
+    # develop pull request does not spend a runner on it (FR-023).
+    if: ${{ github.base_ref != 'develop' }}
     runs-on: ubuntu-latest
     # Issue #4872: a job skipped by event name reports Success, so the queue
     # would count this required check without running it.
@@ -410,3 +414,5 @@ jobs:
     permissions:
       issues: write
     uses: ./.github/workflows/post-merge-ci.yml
+    with:
+      check: Lint

@@ -638,7 +638,7 @@ fn derive_pre_pr_for_host_excluding(
             plan.commands.push(command.clone());
         }
     }
-    plan.surfaces.push("ci-delegated(rust-tests->Test (Rust);workspace-clippy,rustdoc,markdown->Clippy & Rustfmt;coverage90/80->coverage / Rust Coverage)".into());
+    plan.surfaces.push("ci-delegated(rust-tests,coverage90/80->coverage / Rust Coverage;workspace-clippy,rustdoc,markdown->Clippy & Rustfmt)".into());
     Ok(plan)
 }
 
@@ -718,11 +718,22 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
     };
     let test_decision = "needs.source-sync.outputs.specs_only";
     let coverage_decision = "needs.specs-only.outputs.specs_only";
+    // pr-ci-throughput FR-023: a develop pull request skips the serial suite
+    // because the coverage shards, validated below, run the same inventory.
+    // The release candidate and a pull request to main still run it.
+    let rust_suite_guard = |job: &Value| {
+        status_guard(job, "!cancelled()", test_decision)
+            || status_guard(
+                job,
+                "!cancelled() && github.base_ref != 'develop'",
+                test_decision,
+            )
+    };
     let rust_gate = &test["jobs"]["test-rust-required"];
     require(
         rust_gate["name"].as_str() == Some("Test (Rust)")
             && depends(rust_gate, "test")
-            && status_guard(rust_gate, "!cancelled()", test_decision)
+            && rust_suite_guard(rust_gate)
             && contains(rust_gate, "test \"$RUST_RESULT\" = success")
             && rust_gate["steps"][0]["env"]["RUST_RESULT"].as_str()
                 == Some("${{ needs.test.result }}"),
@@ -972,7 +983,7 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
             // A source-sync failure must not skip the workspace tests. This
             // status-only guard overrides implicit success() without filtering sources.
             && (test["jobs"]["test"].get("if").is_none()
-                || status_guard(&test["jobs"]["test"], "!cancelled()", test_decision)),
+                || rust_suite_guard(&test["jobs"]["test"])),
         "unconditional delegated jobs",
     )?;
     Ok(())
@@ -1305,9 +1316,11 @@ mod tests {
         assert!(!plan.commands.iter().any(|c| c.starts_with("RUSTDOCFLAGS=")
             || c == "cargo test -p gwt --all-features"
             || c == CI_CLIPPY_GATE));
-        assert!(plan.surfaces.iter().any(|s| s.contains("Test (Rust)")
-            && s.contains("Clippy & Rustfmt")
-            && s.contains("coverage90/80->coverage / Rust Coverage")));
+        assert!(plan
+            .surfaces
+            .iter()
+            .any(|s| s.contains("markdown->Clippy & Rustfmt")
+                && s.contains("rust-tests,coverage90/80->coverage / Rust Coverage")));
         assert!(derive_pre_pr_for_host(
             dir.path(),
             VerificationHost::Other,
@@ -1436,7 +1449,7 @@ mod tests {
             std::fs::read_to_string(dir.path().join(".github/workflows/test.yml")).unwrap();
         let job_header = "  test:\n    name: Test (Rust workspace ${{ matrix.shard }}/6)\n";
         let guarded = format!(
-            "{job_header}    if: ${{{{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}}}\n"
+            "{job_header}    if: ${{{{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}}}\n"
         );
         for (condition, accepted) in [
             ("", true),
@@ -1445,6 +1458,15 @@ mod tests {
             (
                 "    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}\n",
                 true,
+            ),
+            // FR-023: the coverage shards run the suite on develop.
+            (
+                "    if: ${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}\n",
+                true,
+            ),
+            (
+                "    if: ${{ !cancelled() && github.base_ref == 'main' && needs.source-sync.outputs.specs_only != 'true' }}\n",
+                false,
             ),
             (
                 "    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only == 'true' }}\n",
