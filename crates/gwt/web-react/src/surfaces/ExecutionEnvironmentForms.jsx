@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { CopilotTokenFields, submitCopilot } from "./AccountPool.jsx";
 
 // Issue #7741 (SPEC #7007 items 77-82): adding an execution environment and
