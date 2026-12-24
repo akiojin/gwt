@@ -796,6 +796,14 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "pm.theme.link",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.theme.unlink",
+        aliases: &[],
+    },
+    Operation {
         name: "pm.pause",
         aliases: &[],
     },
