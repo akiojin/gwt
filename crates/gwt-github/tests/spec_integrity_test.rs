@@ -195,6 +195,7 @@ fn fixture(interference: Interference, check_lock: bool) -> (TempDir, SpecOps<In
             id: CommentId(100),
             body: "<!-- artifact:tasks BEGIN -->\nold tasks\n<!-- artifact:tasks END -->".into(),
             updated_at: UpdatedAt::new("seed"),
+            origin: None,
         });
         inner.seed(snapshot);
     }

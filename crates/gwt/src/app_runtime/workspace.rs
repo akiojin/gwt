@@ -591,7 +591,7 @@ impl AppRuntime {
                 BackendEvent::BranchError {
                     id: id.to_string(),
                     message: format!(
-                        "{} is not a Work surface. Open Works to use this action.",
+                        "{} is not a Work surface. Open Monitor to use this action.",
                         window.preset.title()
                     ),
                 },

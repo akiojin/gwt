@@ -12384,6 +12384,7 @@ impl AppRuntime {
             | FrontendEvent::RequestWorkAdvisory { id, .. }
             | FrontendEvent::SelectKnowledgeBridgeEntry { id, .. }
             | FrontendEvent::EditIssueSubtask { id, .. }
+            | FrontendEvent::EditIssue { id, .. }
             | FrontendEvent::RunBranchCleanup { id, .. }
             | FrontendEvent::SyncBranchCleanup { id, .. }
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
@@ -12878,6 +12879,7 @@ impl AppRuntime {
             | FrontendEvent::RequestWorkAdvisory { id, .. }
             | FrontendEvent::SelectKnowledgeBridgeEntry { id, .. }
             | FrontendEvent::EditIssueSubtask { id, .. }
+            | FrontendEvent::EditIssue { id, .. }
             | FrontendEvent::RunBranchCleanup { id, .. }
             | FrontendEvent::SyncBranchCleanup { id, .. }
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
@@ -13595,6 +13597,12 @@ impl AppRuntime {
                 number,
                 change,
             } => self.issue_subtask_events(&client_id, &id, request_id, number, change),
+            FrontendEvent::EditIssue {
+                id,
+                request_id,
+                number,
+                change,
+            } => self.issue_edit_events(&client_id, &id, request_id, number, change),
             FrontendEvent::RunBranchCleanup {
                 id,
                 branches,
@@ -14558,9 +14566,13 @@ impl AppRuntime {
                 WindowProcessStatus::Running | WindowProcessStatus::Starting => {
                     aggregate.running_count += 1
                 }
-                WindowProcessStatus::Waiting
-                | WindowProcessStatus::Stopped
-                | WindowProcessStatus::Interrupted => aggregate.block_count += 1,
+                WindowProcessStatus::Waiting => {
+                    aggregate.block_count += 1;
+                    aggregate.waiting_count += 1;
+                }
+                WindowProcessStatus::Stopped | WindowProcessStatus::Interrupted => {
+                    aggregate.block_count += 1
+                }
                 WindowProcessStatus::Error => {
                     aggregate.block_count += 1;
                     aggregate.error_count += 1;
@@ -15004,6 +15016,7 @@ impl AppRuntime {
         gwt::HubStateView {
             orphan_daemons: self.daemon_supervisor.orphan_views(),
             app_version: crate::runtime_support::current_app_version().to_string(),
+            device_name: gwt::process::current_hostname(),
             projects: self
                 .listed_tabs()
                 .filter_map(|tab| {

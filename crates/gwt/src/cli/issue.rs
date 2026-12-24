@@ -7736,24 +7736,11 @@ fn run_issue_set_state<E: CliEnv>(
     let delivery_warning = if target == IssueState::Closed
         && reason != Some(gwt_github::client::IssueCloseReason::NotPlanned)
     {
-        let delivery =
-            crate::issue_monitor_settlement::fetched_issue_owner_delivery(env.repo_path(), number);
-        let confirmed = delivery.as_ref().is_ok_and(|changes| !changes.is_empty());
-        let warning = crate::issue_monitor_settlement::render_issue_delivery_warning(
-            number,
-            "直接 close 前検査",
-            delivery,
-        );
-        if let Some(warning) = warning.as_deref().filter(|_| confirmed) {
-            if !current
-                .comments
-                .iter()
-                .any(|comment| comment.body == warning)
-            {
-                env.client().create_comment(issue, warning)?;
-            }
-        }
-        warning
+        crate::issue_monitor_settlement::post_delivery_warning(
+            env.client(),
+            env.repo_path(),
+            &current,
+        )?
     } else {
         None
     };
@@ -8108,8 +8095,7 @@ fn reconcile_issue_state<E: CliEnv>(
     }
 }
 
-/// Deliver the revision to the live daemon before its ACK. Only a definitely
-/// unsent control may fall back to the fenced, locked prefs writer.
+/// Tell the Monitor of this project about the Issue's written state.
 fn notify_monitor_of_issue_state<E: CliEnv>(
     env: &E,
     snapshot: &IssueSnapshot,
@@ -8118,51 +8104,8 @@ fn notify_monitor_of_issue_state<E: CliEnv>(
     let Ok(project_root) = issue_monitor_project_root(env, None) else {
         return Ok(());
     };
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
-    if !prefs_path.exists() {
-        return Ok(());
-    }
-    let payload = crate::runtime_daemon_events::issue_monitor_payload(
-        "control",
-        serde_json::json!({ "issue_state": {
-            "number": snapshot.number.0,
-            "state": match snapshot.state {
-                IssueState::Closed => "closed",
-                IssueState::Open => "open",
-            },
-            "updated_at": snapshot.updated_at.0,
-        }}),
-        std::process::id(),
-    );
-    // GitHub has already committed this revision. Allow scope resolution and
-    // durable acknowledgment beyond the GUI's 200ms hot-path budget.
-    match crate::daemon_publisher::publish_issue_monitor_control_with_timeout(
-        &project_root,
-        payload,
-        std::time::Duration::from_secs(5),
-    ) {
-        Ok(()) => return Ok(()),
-        Err(error) if error.allows_local_fallback() => {}
-        Err(error) => return Err(io_as_api_error(io::Error::other(error.to_string()))),
-    }
-    crate::try_mutate_issue_monitor_prefs_without_authority_fence(&prefs_path, |prefs| {
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
-        match snapshot.state {
-            IssueState::Closed => {
-                monitor.record_closed(snapshot.number.0, Some(snapshot.updated_at.0.clone()))
-            }
-            IssueState::Open => {
-                monitor.record_reopened(snapshot.number.0, Some(snapshot.updated_at.0.clone()));
-            }
-        }
-        *prefs = monitor.prefs();
-        Ok(())
-    })
-    .map_err(io_as_api_error)?;
-    Ok(())
+    crate::monitor_issue_state::notify_monitor_of_issue_state(&project_root, snapshot)
+        .map_err(io_as_api_error)
 }
 
 fn write_issue_state_result(
@@ -10977,6 +10920,7 @@ mod tests {
             id: CommentId(9001),
             body: format!("<!-- artifact:spec BEGIN -->\n{spec}\n<!-- artifact:spec END -->"),
             updated_at: snapshot.updated_at.clone(),
+            origin: None,
         }];
         env.client.seed(snapshot);
         (tmp, env)
@@ -14120,6 +14064,7 @@ mod tests {
                     id: CommentId(9100 + number),
                     body: gwt_github::issue_auto_claim::render_claim_comment(&claim),
                     updated_at: updated_at.clone(),
+                    origin: None,
                 }]
             })
             .unwrap_or_default();
@@ -22194,6 +22139,7 @@ command = "my-agent-cli"
             id: CommentId(9001),
             body: "fresh remote comment".to_string(),
             updated_at: remote.updated_at.clone(),
+            origin: None,
         }];
         env.client.seed(remote);
 
@@ -22227,6 +22173,7 @@ command = "my-agent-cli"
             id: CommentId(9002),
             body: "comment omitted by bulk list snapshot".to_string(),
             updated_at: remote.updated_at.clone(),
+            origin: None,
         }];
         env.client.seed(remote);
 

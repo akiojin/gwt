@@ -403,6 +403,11 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 .window(id)
                 .target(number.to_string())
         }
+        FrontendEvent::EditIssue { id, number, .. } => {
+            FrontendUserActionLog::new("edit_issue", "knowledge")
+                .window(id)
+                .target(number.to_string())
+        }
         FrontendEvent::RebuildIndexCell {
             project_root,
             scope,

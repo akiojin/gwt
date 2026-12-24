@@ -31,7 +31,7 @@ pub enum SystemSettingsError {
     /// SPEC #1921 Phase 86 (#3813): agent resource policy failed validation.
     #[error("invalid agent resource policy: {0}")]
     InvalidAgentResource(String),
-    #[error("invalid Works preview line count `{0}`: expected an integer from 3 to 10")]
+    #[error("invalid Monitor preview line count `{0}`: expected an integer from 3 to 10")]
     InvalidWorksPreviewLines(u32),
     #[error("config storage error: {0}")]
     Storage(String),

@@ -110,6 +110,7 @@ fn claim_comment(owner: &str) -> CommentSnapshot {
         id: CommentId(9),
         body: render_claim_comment(&claim),
         updated_at: UpdatedAt::new("t1"),
+        origin: None,
     }
 }
 
@@ -3588,6 +3589,7 @@ fn claim_comment_with(
         id: CommentId(comment_id),
         body: render_claim_comment(&claim),
         updated_at: UpdatedAt::new("t1"),
+        origin: None,
     }
 }
 

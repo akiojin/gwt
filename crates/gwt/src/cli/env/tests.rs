@@ -65,6 +65,7 @@ fn sample_issue_snapshot(number: u64, labels: &[&str]) -> gwt_github::client::Is
             id: gwt_github::client::CommentId(9),
             body: "comment".to_string(),
             updated_at: gwt_github::client::UpdatedAt::new("2026-04-20T00:01:00Z"),
+            origin: None,
         }],
     }
 }
