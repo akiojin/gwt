@@ -11,7 +11,7 @@
 //! - `token=<value>` URL parameters
 //! - GitHub classic token prefixes (`ghp_` / `gho_` / `ghs_` / `ghu_` / `ghr_`) followed by 16+ alphanumerics
 //! - GitHub fine-grained tokens (`github_pat_`)
-//! - provider keys that carry a published prefix (see [`API_TOKEN_SHAPES`])
+//! - provider keys that carry a published prefix (see `API_TOKEN_SHAPES`)
 //! - JSON Web Tokens and single-line PEM private keys
 //!
 //! Replacement is `***redacted***`. The function returns the raw line
