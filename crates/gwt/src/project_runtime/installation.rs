@@ -5322,6 +5322,7 @@ mod owner_admission_tests {
             prefs.execution_environments = vec![crate::ProjectExecutionEnvironment {
                 environment_id: "claude".into(),
                 tool: "claude".into(),
+                ..Default::default()
             }];
             prefs.launch_tiers = vec![vec![serde_json::from_value(serde_json::json!({
                 "agent_id":"claude", "model":"sonnet", "reasoning":"low"
@@ -5646,6 +5647,7 @@ mod owner_admission_tests {
             prefs.execution_environments = vec![crate::ProjectExecutionEnvironment {
                 environment_id: tool.clone(),
                 tool: tool.clone(),
+                ..Default::default()
             }];
             Ok(())
         })

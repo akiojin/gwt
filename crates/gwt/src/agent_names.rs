@@ -4544,6 +4544,7 @@ mod tests {
                 vec![crate::issue_monitor::ProjectExecutionEnvironment {
                     environment_id: "codex".into(),
                     tool: "codex".into(),
+                    ..Default::default()
                 }];
             Ok(())
         })
@@ -4584,6 +4585,7 @@ mod tests {
                 .map(|tool| crate::issue_monitor::ProjectExecutionEnvironment {
                     environment_id: tool.into(),
                     tool: tool.into(),
+                    ..Default::default()
                 })
                 .to_vec();
             prefs.pending_launch_deliveries.push(
@@ -5819,6 +5821,7 @@ mod tests {
             prefs.execution_environments = vec![crate::ProjectExecutionEnvironment {
                 environment_id: "codex".into(),
                 tool: "codex".into(),
+                ..Default::default()
             }];
             Ok(())
         })

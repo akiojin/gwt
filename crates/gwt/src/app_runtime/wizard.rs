@@ -8477,6 +8477,16 @@ fn resolve_launch_wizard_runtime_context_hydration(
     })
 }
 
+/// The Docker services a launch in `project_root` can choose from, read from
+/// the same checkout the launch reads.
+pub(super) fn project_docker_services(project_root: &Path) -> Vec<String> {
+    let (path, _) = launch_runtime_context_paths(project_root, "");
+    detect_wizard_docker_context_and_status(&path)
+        .0
+        .map(|docker| docker.services)
+        .unwrap_or_default()
+}
+
 fn launch_runtime_context_paths(
     project_root: &Path,
     branch_name: &str,
@@ -9280,6 +9290,7 @@ mod execution_environment_choice_tests {
                     .map(|(environment_id, tool)| gwt::ProjectExecutionEnvironment {
                         environment_id: environment_id.to_string(),
                         tool: tool.to_string(),
+                        ..Default::default()
                     })
                     .collect();
             })

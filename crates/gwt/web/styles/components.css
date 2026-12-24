@@ -5803,6 +5803,8 @@ button.workspace-board-ref:focus-visible {
 .project-environments__text { display: flex; flex-direction: column; min-width: 0; }
 .project-environments__actions, .project-environments__add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); }
 .project-environments__reason { flex-basis: 100%; margin: 0; }
+.project-environments__docker { display: flex; flex-wrap: wrap; flex-basis: 100%; gap: var(--space-2); }
+.project-environments__docker .settings-field { flex: 1 1 16rem; }
 :root[data-theme] [data-settings-environments] .settings-section { max-width: none; margin-block: var(--space-3); margin-inline: 0; font-family: var(--font-body); font-size: var(--type-sm); }
 :root[data-theme] .project-environments button:disabled { color: var(--color-text-muted); border-color: var(--color-border); background: transparent; cursor: not-allowed; }
 .exec-env .settings-toggle { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }

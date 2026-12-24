@@ -1284,6 +1284,15 @@ pub enum FrontendEvent {
     SetProjectExecutionEnvironments {
         environment_ids: Vec<String>,
     },
+    /// Issue #4777: set the Docker service and lifecycle one entry of the
+    /// current project's list starts its agents with. `None` clears a value.
+    SetProjectEnvironmentDocker {
+        environment_id: String,
+        #[serde(default)]
+        docker_service: Option<String>,
+        #[serde(default)]
+        docker_lifecycle_intent: Option<gwt_agent::DockerLifecycleIntent>,
+    },
     /// Issue #7732: replace this machine's Project Manager execution
     /// environments. The order is the priority; an empty list is refused.
     SetPmExecutionEnvironments {
@@ -2806,6 +2815,10 @@ pub struct ProjectExecutionEnvironmentView {
     /// without a registered environment.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub docker_service: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub docker_lifecycle_intent: Option<gwt_agent::DockerLifecycleIntent>,
 }
 
 /// The current project's available execution environments, in priority order.
@@ -2816,6 +2829,9 @@ pub struct ProjectExecutionEnvironmentsView {
     /// launch candidates and has never been saved.
     pub saved: bool,
     pub entries: Vec<ProjectExecutionEnvironmentView>,
+    /// The services of the project's Docker setup, or none without one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub docker_services: Vec<String>,
 }
 
 /// Issue #7732 (SPEC #7007 item 194): this machine's Project Manager

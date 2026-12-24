@@ -428,6 +428,7 @@ export function createExecutionEnvironments({
     onUpdate: (id, change) => request({ kind: "update_execution_environment", environment_id: id, ...change }),
     onDelete: id => request({ kind: "delete_execution_environment", environment_id: id }, { name: "environments", key: null }),
     onSetProjectEnvironments: ids => request({ kind: "set_project_execution_environments", environment_ids: ids }),
+    onSetProjectDocker: (id, docker) => request({ kind: "set_project_environment_docker", environment_id: id, ...docker }),
     onAddPoolAccount: tool => request({ kind: "add_pool_account", tool }),
     onSignInPoolAccount: account_id => request({ kind: "sign_in_pool_account", account_id }),
     onSaveCopilotAccount: (account_id, login, token) => request({ kind: "save_copilot_account", account_id, login, token }),

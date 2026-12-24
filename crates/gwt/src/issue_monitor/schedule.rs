@@ -2910,6 +2910,7 @@ mod tests {
         prefs.execution_environments = vec![ProjectExecutionEnvironment {
             environment_id: "claude".into(),
             tool: "claude".into(),
+            ..Default::default()
         }];
 
         let omitted = &roster.members[1].agent_member_id;

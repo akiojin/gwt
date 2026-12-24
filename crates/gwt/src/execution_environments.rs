@@ -952,9 +952,10 @@ pub fn apply_runtime(
 
 /// A launch candidate as its session starts: the agent's fixed traits first
 /// (Issue #7647), then the runtime options of the execution environment it
-/// runs on. The agent's own speed and Runtime win over what that environment
-/// saved (Issue #4777). Definitions that cannot be read
-/// change nothing, so a damaged file never stops a launch.
+/// runs on and the project's own Docker values for it. The agent's own speed
+/// and Runtime win over what that environment saved (Issue #4777).
+/// Definitions that cannot be read change nothing, so a damaged file never
+/// stops a launch.
 pub fn candidate_as_started(
     prefs: &crate::issue_monitor::IssueMonitorPrefs,
     mut profile: crate::issue_monitor::IssueMonitorLaunchProfile,
@@ -972,6 +973,21 @@ pub fn candidate_as_started(
     });
     match load() {
         Ok(store) => {
+            // Issue #4777: Docker services differ by project, so these come
+            // from the project's own list and not from the environment.
+            let tool = tool_command(&profile.agent_id);
+            if let Some((entry, service)) = prefs
+                .execution_environments
+                .iter()
+                .find(|entry| Some(&entry.tool) == tool.as_ref())
+                .filter(|entry| !store.environment_was_deleted(&entry.environment_id))
+                .and_then(|entry| Some((entry, entry.docker_service.clone()?)))
+            {
+                profile.docker_service = Some(service);
+                if let Some(lifecycle) = entry.docker_lifecycle_intent {
+                    profile.docker_lifecycle_intent = lifecycle;
+                }
+            }
             if let Some(environment) =
                 environment_for_candidate(&store, &prefs.execution_environments, &profile.agent_id)
             {
@@ -1036,6 +1052,7 @@ pub fn project_list(
                 .environment_for_tool(&tool)
                 .map_or_else(|| tool.clone(), |environment| environment.id.clone()),
             tool,
+            ..Default::default()
         })
         .filter(|entry| !store.environment_was_deleted(&entry.environment_id))
         .collect();
@@ -1975,6 +1992,7 @@ mod tests {
         let list = vec![crate::issue_monitor::ProjectExecutionEnvironment {
             environment_id: "gone".into(),
             tool: "hermes".into(),
+            ..Default::default()
         }];
 
         let unsaved = environment_for_candidate(&store, &[], "Hermes Agent").unwrap();
@@ -2077,6 +2095,7 @@ mod tests {
         prefs.execution_environments = vec![crate::issue_monitor::ProjectExecutionEnvironment {
             environment_id: "claude".into(),
             tool: "claude".into(),
+            ..Default::default()
         }];
         assert_eq!(ids(&prefs), (true, vec!["claude".to_string()]));
     }
