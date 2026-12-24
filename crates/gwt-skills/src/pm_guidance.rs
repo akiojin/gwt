@@ -218,7 +218,8 @@ Keep the enclosing Monitor provenance: an old or degraded scan is not fresh acti
 Activity timing does not establish queue age, SLA breaches or liveness, and authorizes no action.
 
 `policy.dependency_observations` preserves every supplied inbox row, including repeated owners,
-with its typed state and canonical `dependency` (`blocked_by`, `cycle`, `bundle_with`).
+with its typed state and canonical `dependency` (`blocked_by`, `cycle`, `bundle_with`, and
+`bundled_with`: the Issue whose agent also works on this one, state `bundled_with`).
 An absent typed status remains null and names `dependency_status` in missing inputs.
 Neither absent nor empty dependency status proves readiness or absence of declarations;
 the Monitor may omit status for zero declarations and omit resolved or unknown blockers.

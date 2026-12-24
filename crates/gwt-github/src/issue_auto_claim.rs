@@ -247,6 +247,41 @@ pub fn acquire_claim_mutation<C: IssueClient + ?Sized>(
     resolve_claim_after_mutation(client, issue_number, own_claim, now)
 }
 
+/// The live claim another owner holds on any of `issues`, read without
+/// writing. A bundle starts only when none of its members has one.
+pub fn foreign_claim_on<C: IssueClient + ?Sized>(
+    client: &C,
+    issues: &[u64],
+    owner: &str,
+    now: &str,
+) -> OwnerMutationResult<Option<ClaimComment>> {
+    for &issue in issues {
+        let claims =
+            fetch_claims(client, IssueNumber(issue)).map_err(OwnerMutationError::PreSubmit)?;
+        if let Some(claim) = select_winning_claim(&claims, now)
+            .filter(|claim| !same_queue_owner(&claim.owner, owner))
+        {
+            return Ok(Some(claim.clone()));
+        }
+    }
+    Ok(None)
+}
+
+/// [`acquire_claim_mutation`] for an Issue that starts together with `bundle`:
+/// a foreign claim on any member blocks the claim before it is written.
+pub fn acquire_bundle_claim_mutation<C: IssueClient + ?Sized>(
+    client: &C,
+    issue_number: IssueNumber,
+    claim: ClaimComment,
+    bundle: &[u64],
+    now: &str,
+) -> OwnerMutationResult<ClaimAcquireOutcome> {
+    match foreign_claim_on(client, bundle, &claim.owner, now)? {
+        Some(foreign) => Ok(ClaimAcquireOutcome::Blocked(foreign)),
+        None => acquire_claim_mutation(client, issue_number, claim, now),
+    }
+}
+
 /// Reconcile an earlier acquisition using only readback. A missing or losing
 /// exact claim remains unknown; observing it never refreshes or terminalizes it.
 pub fn observe_claim_acquisition<C: IssueClient + ?Sized>(

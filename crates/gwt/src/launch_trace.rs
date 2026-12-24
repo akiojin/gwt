@@ -308,6 +308,7 @@ mod tests {
                     heartbeat_at: String::new(),
                     expires_at: String::new(),
                     launched_work_id: None,
+                    bundle: Vec::new(),
                 },
             ));
         save_failed(

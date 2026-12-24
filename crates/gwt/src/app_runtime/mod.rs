@@ -3496,6 +3496,7 @@ mod claim_renewal_tests {
                     heartbeat_at: now.into(),
                     expires_at: "2026-11-29T06:14:00Z".into(),
                     launched_work_id: None,
+                    bundle: Vec::new(),
                 },
             )
             .unwrap();
@@ -3553,6 +3554,7 @@ mod claim_renewal_tests {
                 heartbeat_at: "2026-11-05T00:00:00Z".into(),
                 expires_at: "2026-11-05T00:30:00Z".into(),
                 launched_work_id: None,
+                bundle: Vec::new(),
             },
         );
         let mut prefs = gwt::IssueMonitorPrefs {
@@ -4063,8 +4065,8 @@ fn execute_local_issue_monitor_claim_effects(
     renewals_only: bool,
 ) -> Result<(), String> {
     use gwt_github::issue_auto_claim::{
-        acquire_claim_mutation, observe_claim_acquisition, release_claim_mutation, ClaimComment,
-        ClaimStatus,
+        acquire_bundle_claim_mutation, observe_claim_acquisition, release_claim_mutation,
+        ClaimComment, ClaimStatus,
     };
     monitor.set_source_repository(Some((owner, repo)));
 
@@ -4118,6 +4120,7 @@ fn execute_local_issue_monitor_claim_effects(
                 heartbeat_at,
                 expires_at,
                 launched_work_id,
+                bundle,
             } if authority_current => {
                 let ttl = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(heartbeat_at)
                     .ok()
@@ -4138,10 +4141,11 @@ fn execute_local_issue_monitor_claim_effects(
                 LocalIssueMonitorEffectOutcome::Claim(
                     if gwt::project_execution_policy::monitor_claim_permitted(project_root, effect)
                     {
-                        acquire_claim_mutation(
+                        acquire_bundle_claim_mutation(
                             client.as_ref(),
                             gwt_github::IssueNumber(*issue_number),
                             claim,
+                            bundle,
                             now_text,
                         )
                     } else {
