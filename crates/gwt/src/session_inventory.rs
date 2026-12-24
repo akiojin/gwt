@@ -1397,7 +1397,8 @@ fn was_last_written_before_boot(path: &Path) -> bool {
     let Some(boot) = sysinfo::System::boot_time().ok().filter(|boot| *boot > 0) else {
         return false;
     };
-    std::fs::symlink_metadata(path)
+    // A record can be reached through a link, whose own time says nothing.
+    std::fs::metadata(path)
         .and_then(|metadata| metadata.modified())
         .is_ok_and(|written| {
             written + CLOCK_MARGIN < std::time::UNIX_EPOCH + std::time::Duration::from_secs(boot)
@@ -2474,6 +2475,16 @@ mod tests {
         let mut inventory = SessionInventory::default();
         let candidates = read_candidates_scope(None, &sessions, None, &mut inventory);
         assert!(candidates.is_empty() && inventory.uncertainties.is_empty());
+        // The age of a linked record is that of the record, not of the link.
+        #[cfg(unix)]
+        {
+            let record = temp.path().join("record.json");
+            std::fs::rename(namespace.join("actual.json"), &record).unwrap();
+            std::os::unix::fs::symlink(&record, namespace.join("actual.json")).unwrap();
+            let mut inventory = SessionInventory::default();
+            read_candidates_scope(None, &sessions, None, &mut inventory);
+            assert!(inventory.uncertainties.is_empty());
+        }
     }
 
     fn machine_fixture(
