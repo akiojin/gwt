@@ -444,10 +444,8 @@ fn fr_family_decision_boundaries_are_observable() {
         );
     }
 
-    // FR-027 as re-scoped by Issue #3944: a failed attempt at the cap is not a
-    // human decision. It is requeued at the capped backoff, the PM is asked to
-    // steer (warn notice + `steering` on the status view), and the row never
-    // reads `needs_human`.
+    // Issue #8526: a failed attempt that spends the budget stops the Issue. The
+    // row reads `needs_human` with the last failure, and one notice says so.
     let mut escalated = test_monitor_with_prefs(
         IssueMonitorConfig::default(),
         IssueMonitorPrefs {
@@ -471,11 +469,11 @@ fn fr_family_decision_boundaries_are_observable() {
     let at_cap = escalated.record_autonomous_failure(44, "review rejected", "2026-07-02T00:30:00Z");
     assert_eq!(
         at_cap,
-        gwt::issue_monitor::AutonomousFailureOutcome::Retry { attempt: 1 }
+        gwt::issue_monitor::AutonomousFailureOutcome::NeedsHuman { attempt: 1 }
     );
     assert_eq!(
         escalated.inbox_item(44).map(|i| i.state),
-        Some(MonitorInboxState::Queued)
+        Some(MonitorInboxState::NeedsHuman)
     );
     let status = escalated.status_view();
     let summary = status
@@ -483,18 +481,18 @@ fn fr_family_decision_boundaries_are_observable() {
         .iter()
         .find(|entry| entry.issue_number == 44)
         .expect("issue 44 summarized");
-    assert!(!summary.needs_human, "exhaustion is not needs_human");
-    assert!(
-        summary
-            .steering
-            .as_ref()
-            .is_some_and(|steering| steering.reason.contains("exhausted")),
-        "the PM-facing steering request is on the status view: {summary:?}"
+    assert!(summary.needs_human, "spent attempts wait for a person");
+    assert!(summary.steering.is_none());
+    assert_eq!(
+        escalated
+            .take_autonomous_notices()
+            .iter()
+            .filter(|notice| notice.level == "error"
+                && notice.issue_number == 44
+                && notice.message.contains("exhausted (1/1): review rejected"))
+            .count(),
+        1
     );
-    assert!(escalated
-        .take_autonomous_notices()
-        .iter()
-        .any(|notice| notice.level == "warn" && notice.issue_number == 44));
 
     // FR-002 (kill switch observability): flipping the mode off is visible on
     // the status view.

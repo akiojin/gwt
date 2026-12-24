@@ -47,6 +47,7 @@ pub mod first_run_setup;
 mod frontend_contract;
 pub mod gui_single_instance;
 pub mod handlers;
+pub mod host_operations;
 pub mod index_resources;
 pub mod index_search;
 mod index_status_projection;

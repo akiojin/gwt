@@ -2,7 +2,7 @@
 id: runtime-environment-model
 title: "実行環境モデル（経由ツール × プール／アカウント）"
 area: core
-version: 13
+version: 14
 revision: 1
 status: current
 depends_on:
@@ -55,7 +55,7 @@ supersedes_issues: []
 
 ### モデルの定義（#7007 項目90・88）
 
-- **FR-001**: モデルの軸は3つに分ける。(1) ツール（ハーネス）：セット型 CLI（Claude Code／Codex／Grok Build／Antigravity CLI／GitHub Copilot／Qwen Code／ZCode）とフロントエンド型（Hermes Agent／OpenCode／OpenClaw）の合計10種。(2) プロバイダー（アカウント・契約）：Anthropic／OpenAI／xAI／Google／GitHub Copilot／Z.ai（GLM）／Alibaba（Qwen）。Z.ai の特別扱いは廃止し、全プロバイダーを均一に扱う。(3) 接続の型：OAuth サブスク型（サブスク枠は各社のハーネスの OAuth 経路でのみ消費でき、API 課金とは別系統）／Coding Plan 型（サブスク枠を APIキー＋専用エンドポイントで公式に使える）／API 従量型（通常の APIキー課金。プールとは別に扱う）。（#7007 項目90。項目90の未決のうち、GLM をプール対象に含めるかと ZCode の駆動方式は項目91・177で解消し、独立要件の起票は #7691 で行った。残る未決はプール導入の既存 sub-issue への影響範囲のみ）
+- **FR-001**: モデルの軸は3つに分ける。(1) ツール（ハーネス）：セット型 CLI（Claude Code／Codex／Grok Build／Antigravity CLI／GitHub Copilot／Qwen Code／ZCode／Muse Code）とフロントエンド型（Hermes Agent／OpenCode／OpenClaw）の合計11種。(2) プロバイダー（アカウント・契約）：Anthropic／OpenAI／xAI／Google／GitHub Copilot／Z.ai（GLM）／Alibaba（Qwen）／Meta（Muse Code）。Z.ai の特別扱いは廃止し、全プロバイダーを均一に扱う。(3) 接続の型：OAuth サブスク型（サブスク枠は各社のハーネスの OAuth 経路でのみ消費でき、API 課金とは別系統）／Coding Plan 型（サブスク枠を APIキー＋専用エンドポイントで公式に使える）／API 従量型（通常の APIキー課金。プールとは別に扱う）。（#7007 項目90。項目90の未決のうち、GLM をプール対象に含めるかと ZCode の駆動方式は項目91・177で解消し、独立要件の起票は #7691 で行った。残る未決はプール導入の既存 sub-issue への影響範囲のみ）
 - **FR-002**: 実行環境は、経由ツール × プール（または単一アカウント）の組の定義とする（v1 の「× 実行時指定」は v2 で外した。FR-008）。実行環境は定義であり、複数のエージェントが同じ実行環境を同時に参照して使うことができ、占有は生じない（奪い合いに見える事態は、土台のアカウントの使用量・制限の側で起きることとして扱う）。（#7007 項目90。項目77の定義と同旨）
 - **FR-003**: 経由ツールとプールは直交する。フロントエンド型ツールが呼ぶのは CLI 本体ではなく、プロバイダーの API 面（または gwtd のプールプロキシが公開するエンドポイント）であり、プールプロキシが API 互換エンドポイントを出すことで、経由ツールとプールは完全に独立した軸になる（例：Hermes Agent × Claude プール、OpenCode × Codex プール、Claude Code × GLM）。実行環境の整理では「セット型ツールは自分のプロバイダーとだけ組になる」という前提を置かず、経由ツール × プール（または単一アカウント）の組み合わせとして表す。（#7007 項目88。プールプロキシ側の仕組みは specs/usage/multi-account-pool-proxy.md の FR-004 が正本）
 
@@ -159,6 +159,7 @@ supersedes_issues: []
 
 ## 変更履歴
 
+- v14 r1（2026-12-24、#9054）：FR-001 のツールに Muse Code を加えて 11 種とし、プロバイダに Meta を加えた（2026-12-09 のオーナー決定）。Muse Code の詳細は specs/core/muse-code-agent-alignment.md が持つ。
 - v13 r1（2026-12-24、#4777）：FR-025 に、service と lifecycle の片方の変更がもう片方の保存済みの値を変えないことを明記した。
 - v12 r1（2026-12-24、#4777）：Docker の service と lifecycle をプロジェクトの一覧の行に持つ FR-025・AC-019 を追加した。
 - v11 r1（2026-12-24、#4777）：実行先と Windows shell を実行環境に持つ FR-024・AC-018 を追加した。

@@ -1377,6 +1377,37 @@ fn pm_launch_config_resolves_the_configured_agent_and_defaults_on_a_fresh_projec
         1
     );
     assert!(grok.args.iter().any(|arg| arg == "$gwt-pm"));
+
+    // These open no skill by `$name` and take no bare first prompt.
+    for (command, agent_id, option) in [
+        ("opencode", gwt_agent::AgentId::OpenCode, Some("--prompt")),
+        ("openclaw", gwt_agent::AgentId::OpenClaw, Some("--message")),
+        ("hermes", gwt_agent::AgentId::Hermes, None),
+    ] {
+        let profile = gwt::pm_registry::PmLaunchProfile {
+            agent_id: command.to_string(),
+            ..gwt::pm_registry::PmLaunchProfile::default()
+        };
+        let mut config = AppRuntime::pm_launch_config(worktree, &profile);
+        assert_eq!(config.agent_id, agent_id);
+        let prompt = gwt::pm_registry::pm_bootstrap_prompt(&agent_id);
+        assert!(gwt::pm_registry::is_pm_bootstrap_prompt(prompt));
+        assert!(prompt.contains("`gwt-pm` skill"));
+        let given = |config: &gwt_agent::LaunchConfig| match option {
+            Some(option) => config.args.windows(2).any(|pair| pair == [option, prompt]),
+            None => {
+                config
+                    .env_vars
+                    .get(gwt_agent::HERMES_INITIAL_PROMPT_ENV)
+                    .map(String::as_str)
+                    == Some(prompt)
+            }
+        };
+        assert!(given(&config), "{command}: {:?}", config.args);
+        config.remove_initial_prompt(prompt);
+        assert!(!given(&config));
+        assert!(!config.args.iter().any(|arg| Some(arg.as_str()) == option));
+    }
 }
 
 /// SPEC-3431 FR-119/FR-120 / T-484: selecting Grok is a durable PM profile,

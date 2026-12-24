@@ -6,7 +6,7 @@
 
 1. Resolve repository, `head` branch, and `base` branch.
    - `head`: current branch (`git rev-parse --abbrev-ref HEAD`)
-   - `base`: default `develop` unless user specifies
+   - `base`: `develop` when `origin` has it, otherwise the remote default branch (`origin/HEAD`), unless the user specifies
 2. Optionally collect local working tree state:
    - `git status --porcelain`
    - Report as context only; do not mutate files.
@@ -80,12 +80,17 @@ Append when worktree is dirty:
 
 ```bash
 head="${HEAD_BRANCH:-$(git rev-parse --abbrev-ref HEAD)}"
-base="${BASE_BRANCH:-develop}"
+base="${BASE_BRANCH:-}"
 
 dirty=0
 if [ -n "$(git status --porcelain)" ]; then dirty=1; fi
 
 git fetch origin
+if [ -z "$base" ]; then
+  base=develop
+  git show-ref --verify --quiet refs/remotes/origin/develop ||
+    base=$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's|^origin/||')
+fi
 
 commit_count="$(git rev-list --count "origin/$base..HEAD")"
 if ! pr_summary="$("$GWT_BIN" <<'JSON' 2>/tmp/gwt-pr-current.err

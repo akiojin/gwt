@@ -7536,6 +7536,7 @@ pub(crate) mod tests {
             },
         );
         monitor.inbox.push(crate::IssueMonitorInboxItem {
+            start_waits: Vec::new(),
             dependency: None,
             issue: issue(42),
             state: MonitorInboxState::Launched,

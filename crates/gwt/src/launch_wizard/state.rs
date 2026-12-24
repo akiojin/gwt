@@ -1679,7 +1679,7 @@ impl LaunchWizardState {
     pub(super) fn reasoning_level_for_launch(&self) -> Option<&str> {
         match self.effective_agent_id() {
             "codex" | "agy" if !self.reasoning.is_empty() => Some(self.reasoning.as_str()),
-            "grok"
+            "grok" | "muse"
                 if !self.reasoning.trim().is_empty()
                     && !self.reasoning.trim().eq_ignore_ascii_case("auto") =>
             {
@@ -2050,7 +2050,7 @@ impl LaunchWizardState {
         if self.agent_is_codex() {
             return true;
         }
-        self.effective_agent_id() == "grok"
+        matches!(self.effective_agent_id(), "grok" | "muse")
             || (self.effective_agent_id() == "claude"
                 && is_claude_effort_capable_model(self.model.as_str()))
             || (self.effective_agent_id() == "agy" && !self.current_reasoning_options().is_empty())

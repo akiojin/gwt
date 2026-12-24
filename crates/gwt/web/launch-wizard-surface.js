@@ -241,6 +241,19 @@ export function createLaunchWizardSurface({
         return note;
       }
 
+      // Issue #9054: the backend says when gwt's safety hooks do not run in the
+      // selected agent. Reuses the setup note's frame.
+      function appendSafetyHooksNote(parent, notice) {
+        if (!notice) return;
+        const note = createNode("div", "launch-note launch-agent-setup launch-safety-hooks");
+        note.setAttribute("role", "note");
+        note.appendChild(
+          createNode("div", "launch-agent-setup__title", "No gwt safety hooks"),
+        );
+        note.appendChild(createNode("div", "launch-agent-setup__detail", notice));
+        parent.appendChild(note);
+      }
+
       // Issue #4079 AC-2: Issues Agent Settings form always writes
       // candidate 1 of the launch pool, so the backend derives which candidate
       // that replaces and the pool summary the save will produce. Rendering it
@@ -2021,12 +2034,14 @@ export function createLaunchWizardSurface({
               chosen.appendChild(createNode("div", "launch-field-help",
                 "gwt picks the model and reasoning for new work."));
               grid.appendChild(chosen);
-            } else if (launchWizard.selected_agent_id === "grok") {
+            } else if (launchWizard.selected_agent_id === "grok" || launchWizard.selected_agent_id === "muse") {
               appendTextField(
                 grid,
                 "Model",
                 launchWizard.selected_model,
-                "Grok model id (blank = config)",
+                launchWizard.selected_agent_id === "muse"
+                  ? "Muse model id, e.g. muse-wonder-1.0 (blank = config)"
+                  : "Grok model id (blank = config)",
                 (value) =>
                   sendWizardAction({
                     kind: "set_model",
@@ -2139,6 +2154,7 @@ export function createLaunchWizardSurface({
           section.appendChild(grid);
           if (launchWizard.show_agent_settings) {
             appendAgentSetupNote(section, launchWizard.agent_setup);
+            appendSafetyHooksNote(section, launchWizard.safety_hooks_notice);
             appendIssueMonitorPoolImpactNote(
               section,
               launchWizard.issue_monitor_pool_impact,

@@ -383,20 +383,37 @@ pub fn landed_restore_refusal(
     project_root: &Path,
     placeholder_known_empty: bool,
 ) -> Option<&'static str> {
+    // `None`: Git could not compare, as when the branch is not on the remote.
+    let landed_on = |base: &str| {
+        gwt_core::process::run_git_logged(
+            &[
+                "merge-base",
+                "--is-ancestor",
+                "HEAD",
+                &format!("refs/remotes/{base}"),
+            ],
+            Some(&session.worktree_path),
+        )
+        .ok()
+        .and_then(|output| match output.status.code() {
+            Some(0) => Some(true),
+            Some(1) => Some(false),
+            _ => None,
+        })
+    };
+    // Every restored session asks this at startup, so a repository with
+    // `develop` answers with one Git process.
+    let landed = || {
+        landed_on("origin/develop").unwrap_or_else(|| {
+            let base = gwt_git::integration_base_ref(project_root);
+            base != "origin/develop" && landed_on(&base) == Some(true)
+        })
+    };
     if !crate::pm_registry::registered_pm_worktree_authority(
         project_root,
         &session.id,
         &session.worktree_path,
-    ) && gwt_core::process::run_git_logged(
-        &[
-            "merge-base",
-            "--is-ancestor",
-            "HEAD",
-            "refs/remotes/origin/develop",
-        ],
-        Some(&session.worktree_path),
-    )
-    .is_ok_and(|output| output.status.success())
+    ) && landed()
     {
         Some(if placeholder_known_empty {
             "empty_landed_worktree"
@@ -844,9 +861,8 @@ pub(crate) fn prepare_owner_saved_session_restore(
         config.execution_account_id = Some(account_id.clone());
         config.execution_account_switch_reason = Some(*reason);
         if is_pm && session.exact_resume_session_id().is_some() {
-            config
-                .args
-                .retain(|arg| arg != crate::pm_registry::PM_BOOTSTRAP_PROMPT);
+            let prompt = crate::pm_registry::pm_bootstrap_prompt(&config.agent_id);
+            config.remove_initial_prompt(prompt);
         }
     } else if restore.origin == gwt_agent::SessionLaunchOrigin::UserRestart {
         config.launch_route = gwt_agent::LaunchRoute::Manual;

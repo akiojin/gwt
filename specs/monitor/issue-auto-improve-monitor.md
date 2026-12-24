@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 10
+version: 11
 revision: 1
 status: current
 depends_on: []
@@ -400,7 +400,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-5248-1（#5248 Successful pane close refreshes Monitor canvas observation）: A successful pane close publishes the complete post-close project canvas to the authoritative Monitor, including after an operator Stop removed every launch binding. The closed window must not remain a live observation used to park a requeued Issue.
 - FR-5248-2: Capture the canvas after accepted workspace removal and reuse the existing snapshot ordering/host/project provenance rules. Deliver daemon IPC off the GUI event loop; retain its existing nonblocking close acknowledgement contract. Refresh the GUI-local observation through the same snapshot path.
 - FR-5248-3: A delayed close or older in-flight snapshot must not erase a newer same-window-ID successor or another project/host window. Preserve exact-generation WindowClosed semantics and FR-4328-1 through FR-4328-3.
-- FR-5248-4: Real live unbound Monitor panes still park for duplicate-launch prevention (#5071). Only a successful close/complete newer observation removes the closed pane; do not weaken the guard or shorten the 600-second TTL.
+- FR-5248-4（v10 で置き換え、2026-12-10 オーナー裁定 C07）: Real live unbound Monitor panes hold their Issue in the queue for duplicate-launch prevention (#5071): the row stays queued, says that an agent is already working on it, and is never handed to a person for that reason. Only a successful close/complete newer observation removes the closed pane; do not weaken the guard or shorten the 600-second TTL.
 - FR-5248-R1（#5248 reopened: preserve live gate remediation）: When CI failure, independent-review rejection or acceptance drift requests remediation, retain the implementation window, exact launch binding and slot if the current fresh canvas plus durable Session/execution proof confirm it alive. Return the record to Implementing, preserve retry accounting and require fresh review of the corrected head. If no live proof exists, retain the existing failed-window retry path.
 - FR-5248-R2: Notify the owning implementation Session at its next managed hook boundary of the remediation reason and current acceptance IDs, directing it to read the current owner criteria. Refresh the acceptance snapshot for in-place remediation. The same rejected head must not repeatedly dispatch review or consume attempts while the window corrects it.
 - FR-5248-R3: Reconcile verified live owners even if their binding ledger disappeared. Recover only an existing unfinished owner represented by its inbox row or durable autonomous record, including the mechanically generated unbound-live park; retain explicit human-decision parks and merged/failed tombstones. Preserve generation/host/tab/ACK ordering and conflicting-owner fences.
@@ -1047,6 +1047,7 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 
 ## 変更履歴
 
+- v11 r1（2026-12-25、#8526）：意味変更。追跡していない生きた担当がいる課題を人の対応待ちに変える条文（FR-5248-4）を、同居を理由に止めない裁定（2026-12-10 C07、specs/core/same-worktree-cohabitation.md FR-004）に合わせた。課題は開始待ちのまま残り、担当が作業中だという理由を出す。
 - 2026-12-04: Issue #3165 から転記（version 1, revision 1）
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B11 として、項目219（起動・立て直しの決定者は Monitor に一本化）を統合し、FR-175・AC-046 を追記した。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-08、#8149）：機能要件を原典（Issue #3165 のコメント 7215199631／7215199956／7215200350／7215200774／7215201147）から転記し直した。v1 の文面が原典の先頭部分だけ、または途中を省いた言い換えだった FR 128 件を原典の全文へ戻し（仕様側の注記 7 件は行末に残した）、仕様に無かった FR 84 件（FR-097〜FR-113、FR-132〜FR-146、FR-154・FR-155・FR-158、Issue 接頭辞付き 49 件）と、原典が ID を付けた受け入れ基準 58 件を足した。転記注記の「FR-097〜FR-119 ほかは原典に独立定義が見当たらない」は誤りで、定義行が無いのは FR-114〜FR-119 だけである。AC-001〜AC-046 は変えていない。
