@@ -8,6 +8,9 @@
 // - focusWindowLocally(windowId) / sendWindowFocus(windowId): focus paths.
 import { createUiStateStore } from "/ui-state-store.js";
 
+const PROFILE_ENV_KEY_TAKEN =
+  "Another variable in this set already has this name. Choose a different name.";
+
 export function createProfileWindowSurface({
   send,
   createNode,
@@ -148,6 +151,13 @@ export function createProfileWindowSurface({
         draft.disabledEnv = (draft.disabledEnv || []).filter(
           (entry) => normalizeProfileEnvKey(entry) !== normalized,
         );
+      }
+
+      function profileEnvKeyIsTaken(draft, current, next) {
+        const key = normalizeProfileEnvKey(next);
+        return key !== "" && key !== normalizeProfileEnvKey(current) &&
+          [...(draft.envVars || []).map((entry) => entry.key), ...(draft.disabledEnv || [])]
+            .some((entry) => normalizeProfileEnvKey(entry) === key);
       }
 
       function setProfileEnvOverride(draft, key, value) {
@@ -687,6 +697,23 @@ export function createProfileWindowSurface({
             keyInput.value = envRow.key;
             keyInput.setAttribute("aria-label", `Environment variable key, row ${index + 1}`);
             keyInput.addEventListener("input", () => {
+              const pending = envRow.kind === "pending"
+                ? state.draft.envVars[envRow.draftIndex]
+                : null;
+              // Two rows with one name would merge into one variable, and the
+              // next key typed here would rename the other row. While the name
+              // is taken, this row keeps its last own name, and a new row none.
+              const taken = profileEnvKeyIsTaken(
+                state.draft,
+                pending ? pending.key : envRow.key,
+                keyInput.value,
+              );
+              keyInput.setAttribute("aria-invalid", String(taken));
+              if (taken || profileData(windowId).error === PROFILE_ENV_KEY_TAKEN) {
+                updateProfileData(windowId, { error: taken ? PROFILE_ENV_KEY_TAKEN : "" });
+              }
+              if (taken && pending) pending.key = envRow.key = "";
+              if (taken) return;
               if (envRow.kind === "pending") {
                 state.draft.envVars[envRow.draftIndex].key = keyInput.value;
                 envRow.key = keyInput.value;
