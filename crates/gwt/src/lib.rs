@@ -112,6 +112,7 @@ pub mod runtime_gc;
 pub mod session_history;
 pub mod session_inventory;
 pub mod session_output;
+pub mod setup_checks;
 pub mod spec_tasks;
 pub mod spotlight;
 pub mod start_work;
