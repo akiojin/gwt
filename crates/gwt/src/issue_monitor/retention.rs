@@ -114,7 +114,11 @@ impl IssueMonitorPrefs {
             self.claim_identities.len(),
             self.claim_diagnostics.len(),
             self.open_pr_observations.len(),
+            self.agent_issue_schedule.decisions.len(),
         );
+        self.agent_issue_schedule
+            .decisions
+            .retain(|decision| !retired.contains(&decision.issue_number));
         self.claim_identities
             .retain(|identity| !retired.contains(&identity.issue_number));
         self.claim_diagnostics
@@ -129,6 +133,7 @@ impl IssueMonitorPrefs {
                 self.claim_identities.len(),
                 self.claim_diagnostics.len(),
                 self.open_pr_observations.len(),
+                self.agent_issue_schedule.decisions.len(),
             )
     }
 }

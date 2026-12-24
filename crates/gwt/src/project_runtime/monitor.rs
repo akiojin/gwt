@@ -1206,7 +1206,7 @@ impl MonitorLaunch {
                 }
                 _ => None,
             })
-            .unwrap_or(crate::IssueMonitorFailureClass::Agent);
+            .unwrap_or(crate::IssueMonitorFailureClass::Unknown);
         let publication = publish(
             &self.root,
             json!({"window_closed_from_launch":{

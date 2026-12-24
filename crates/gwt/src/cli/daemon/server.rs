@@ -1425,14 +1425,6 @@ async fn run_bound_server(
     let working_set_reader_enabled = test_hooks.working_set_reader;
     #[cfg(not(any(test, feature = "test-gh-guard")))]
     let working_set_reader_enabled = true;
-    // Issue #8651 (FR-8651-5): the project's resident Issues reader. It runs
-    // apart from the scan and never takes the scan's locks.
-    let schedule_reader = working_set_reader_enabled.then(|| {
-        let root = endpoint.scope.project_root.clone();
-        let wake = issue_monitor_working_set_wake(&root);
-        let reader = crate::issue_monitor::ScheduleHistoryReader::install(&root);
-        tokio::spawn(reader.run(root, wake))
-    });
     let working_set_reader = working_set_reader_enabled.then(|| {
         spawn_issue_monitor_working_set_reader(endpoint.scope.clone(), Arc::clone(&shutdown))
     });
@@ -1509,9 +1501,6 @@ async fn run_bound_server(
     // registered its waiter.
     shutdown.request();
     heal_task.abort();
-    if let Some(reader) = schedule_reader {
-        reader.abort();
-    }
     if let Some(reader) = working_set_reader {
         // A started pass is bounded by its own deadline; stop the loop.
         reader.abort();
@@ -8843,8 +8832,6 @@ fn commit_issue_monitor_scan_observed(
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
         gwt_core::operation_deadline::now() + issue_monitor_prefs_timeout(),
     );
-    let history = scanned.schedule_history_publication();
-    let mut history_guard = None;
     let transaction = try_mutate_daemon_prefs_with_wait_subjects(
         Some(project_root),
         prefs_path,
@@ -8853,10 +8840,6 @@ fn commit_issue_monitor_scan_observed(
         None,
         || {},
         |disk, live, retired| {
-            if !scanned.schedule_history_current() {
-                issue_monitor_working_set_wake(project_root).notify_one();
-                return Ok(false);
-            }
             if disk.effect_authority_epoch != captured_authority_epoch {
                 return Ok(false);
             }
@@ -8950,20 +8933,10 @@ fn commit_issue_monitor_scan_observed(
                 &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
             );
             let proposal = scanned.prefs();
-            // The prefs writer persists *after* this closure returns. Keep the
-            // same guard that checked the revision until that write finishes.
-            if let Some(publication) = &history {
-                let Some(guard) = publication.try_guard() else {
-                    issue_monitor_working_set_wake(project_root).notify_one();
-                    return Ok(false);
-                };
-                history_guard = Some(guard);
-            }
             *disk = proposal;
             Ok(true)
         },
     );
-    drop(history_guard);
     match transaction {
         Ok((committed, true)) => {
             scanned.clear_registered_profile_error_if_valid(&committed);
@@ -10314,13 +10287,15 @@ fn try_commit_issue_monitor_effect_result(
                     }
                     if current_authority {
                         // Issue #3944 AC-3: a moved HEAD is re-reviewed by the
-                        // next attempt (the gate's own remediation), never parked.
+                        // next attempt of the same member. The work itself did
+                        // not fail, so nothing goes to the PM (Issue #8526).
                         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
-                        candidate.record_autonomous_failure(
+                        candidate.record_classified_autonomous_failure(
                             *issue_number,
                             format!(
                                 "auto-merge authority rejected: reviewed HEAD {expected}, current HEAD {actual} — re-review"
                             ),
+                            crate::IssueMonitorFailureClass::Unknown,
                             &now,
                         );
                     }
@@ -10335,11 +10310,12 @@ fn try_commit_issue_monitor_effect_result(
                     let _ = candidate.complete_pending_effect(&key);
                     if current_authority {
                         // Issue #3944 AC-3: an authority mismatch while arming
-                        // is mechanical — retry through the ladder, never park.
+                        // is mechanical — the same member retries.
                         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
-                        candidate.record_autonomous_failure(
+                        candidate.record_classified_autonomous_failure(
                             *issue_number,
                             format!("auto-merge arm authority mismatch: {reason}"),
+                            crate::IssueMonitorFailureClass::Unknown,
                             &now,
                         );
                     }
@@ -17932,6 +17908,9 @@ exit 0
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
@@ -18053,6 +18032,9 @@ exit 0
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
@@ -24636,6 +24618,9 @@ exit 0
                     review_dispatch_hold: None,
                     last_failure_message: None,
                     transient_retry_streak: 0,
+                    work_failure: None,
+                    started_ahead_of: Vec::new(),
+                    pm_resumes: 0,
                     delivering_since: None,
                     deliver_fix_loops: 0,
                     review_attempts: None,
@@ -25165,6 +25150,9 @@ exit 1
                     review_dispatch_hold: None,
                     last_failure_message: None,
                     transient_retry_streak: 0,
+                    work_failure: None,
+                    started_ahead_of: Vec::new(),
+                    pm_resumes: 0,
                     delivering_since: None,
                     deliver_fix_loops: 0,
                     review_attempts: None,
@@ -30054,6 +30042,9 @@ exit 1
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
@@ -30130,6 +30121,9 @@ exit 1
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
@@ -30258,6 +30252,9 @@ exit 1
                     review_dispatch_hold: None,
                     last_failure_message: None,
                     transient_retry_streak: 0,
+                    work_failure: None,
+                    started_ahead_of: Vec::new(),
+                    pm_resumes: 0,
                     delivering_since: None,
                     deliver_fix_loops: 0,
                     review_attempts: None,
@@ -30287,6 +30284,9 @@ exit 1
                     review_dispatch_hold: None,
                     last_failure_message: None,
                     transient_retry_streak: 0,
+                    work_failure: None,
+                    started_ahead_of: Vec::new(),
+                    pm_resumes: 0,
                     delivering_since: None,
                     deliver_fix_loops: 0,
                     review_attempts: None,
@@ -30366,6 +30366,9 @@ exit 1
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
@@ -31326,6 +31329,9 @@ exit 1
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
@@ -31447,6 +31453,9 @@ exit 1
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
@@ -31594,6 +31603,9 @@ exit 1
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
@@ -32025,6 +32037,9 @@ exit 1
             review_dispatch_hold: None,
             last_failure_message: None,
             transient_retry_streak: 0,
+            work_failure: None,
+            started_ahead_of: Vec::new(),
+            pm_resumes: 0,
             delivering_since: None,
             deliver_fix_loops: 0,
             review_attempts: None,
@@ -32276,6 +32291,9 @@ exit 1
                     review_dispatch_hold: None,
                     last_failure_message: None,
                     transient_retry_streak: 0,
+                    work_failure: None,
+                    started_ahead_of: Vec::new(),
+                    pm_resumes: 0,
                     delivering_since: None,
                     deliver_fix_loops: 0,
                     review_attempts: None,
@@ -33343,6 +33361,9 @@ exit 1
                     review_dispatch_hold: None,
                     last_failure_message: None,
                     transient_retry_streak: 0,
+                    work_failure: None,
+                    started_ahead_of: Vec::new(),
+                    pm_resumes: 0,
                     delivering_since: None,
                     deliver_fix_loops: 0,
                     review_attempts: None,
@@ -33648,6 +33669,9 @@ exit 1
             review_dispatch_hold: None,
             last_failure_message: None,
             transient_retry_streak: 0,
+            work_failure: None,
+            started_ahead_of: Vec::new(),
+            pm_resumes: 0,
             delivering_since: None,
             deliver_fix_loops: 0,
             review_attempts: None,

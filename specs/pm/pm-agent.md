@@ -2,7 +2,7 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 11
+version: 12
 revision: 1
 status: current
 depends_on:
@@ -454,8 +454,8 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-197**: FR-111 and FR-147 remain authoritative. Missing UserPromptSubmit ACK is not proof that a prompt arrived or was lost. Report delivered only on the exact receipt; distinguish unconfirmed, unavailable target, and no-write refusal. Keep late exact ACK authoritative, including after target loss. Expose operation_id for same-operation readback and bounded submit-only recovery without rewriting the body.（元は ID なし、転記時に付番。原典「Issue #3897 corrective delivery slice (2026-10-22)」の本文）
 - **FR-198**: Recovery may write only when the full original body write succeeded, the exact target session and PTY generation are still current, no ordinary input or other protected input transaction intervened, and the input surface still accepts prompts. Keep a generation-local latest-operation guard; legacy receipts, partial writes, restart, changed input, or absent guard are readback-only and must explain why submit recovery is unavailable. Preserve bracketed paste, Find/Transcript refusal, PM principal and mutation-time fencing. New message delivery is not authorized by an unconfirmed outcome.（元は ID なし、転記時に付番。原典「Issue #3897 corrective delivery slice (2026-10-22)」の本文）
 - **FR-199**: Functional requirements: retain the Reports scroll intent across DOM updates and zero-size hidden layouts; retain the xterm viewport across asynchronous replacement snapshots while preserving existing write ordering and live terminal input.（元は ID なし、転記時に付番。原典「Issue #6235 — Reports / Execution Log scroll continuity (2026-10-26)」の「Functional requirements:」の段落）
-- **FR-200**: The Monitor owns automatic queue admission when autonomous_mode is true. A registered project PM uses issue.monitor.priority.move as the canonical single-Issue ordering operation, including before an Issue has an inbox row. The saved order applies when eligible candidates arrive and before the next normal launch; existing urgent precedence, readiness, claims and active launches remain authoritative. Priority does not grant eligibility.（元は ID なし、転記時に付番。原典「Issue #7508: autonomous PM queue contract (2026-11-18)」の本文）
-- **FR-201**: Registered PM queue.push, including force:true takeover, and queue.remove are refused in autonomous mode before any GitHub claim or preference mutation, with a reason and priority.move recovery. These queue exclusions and foreign-claim takeovers remain available to the GUI owner and retain historical behavior with autonomous mode OFF. Existing identity-bound stop safety and user-owned hold controls remain separate lifecycle contracts, not PM queue admission.（元は ID なし、転記時に付番。原典「Issue #7508: autonomous PM queue contract (2026-11-18)」の本文）
+- **FR-200**: 自律駆動が ON の間も、どの課題をどの担当が、どの順で行うかは、そのプロジェクトの PM が決めて登録する。PM は課題を積み（`issue.monitor.queue.push`）、担当を割り当て（`issue.monitor.schedule.assign`、または積むときの `agent_member_id`）、順序を変える（`issue.monitor.priority.move`。inbox の行ができる前でもよい）。担当の無い課題は起動しない。順序は起動の資格を与えず、緊急の優先・準備の状態・占有・動いている起動の規則はそのまま効く。（2026-12-10 オーナー裁定「割当は PM が課題ごとに決める」。v12 で、旧 FR-200「自律駆動の間は Monitor が投入を持つ」（原典「Issue #7508: autonomous PM queue contract (2026-11-18)」）を置き換えた）
+- **FR-201**: 自律駆動が ON の間、登録済みの PM の `queue.push` のうち `force:true`（ほかの持ち主の占有を奪うもの）は、GitHub の占有と設定を変える前に、理由を付けて拒否する。`queue.remove` は、直前に読んだ順序（`expected_queue_order`）があるときだけ受け付け、ほかの端末の待ち行列（`all_terminals`）は外せない。拒否したものは人が GUI から行える。自律駆動が OFF の間は従来の動きを保つ。（v12 で、旧 FR-201「PM の push と remove を拒否する」（原典は FR-200 と同じ）を置き換えた）
 - **FR-202**: Automatic refill uses saved priority order for candidate selection and stored normal queue order. open_pr_pending_delivery entries do not consume refill capacity; active/pending ownership still does. Closed/completed terminal entries follow the existing retirement contract. No labels/readiness eligibility or PM priority decision policy is changed.（元は ID なし、転記時に付番。原典「Issue #7508: autonomous PM queue contract (2026-11-18)」の本文）
 
 ### PM の報告の原則（2026-12-10、オーナー明言）
@@ -1272,3 +1272,4 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 - v9 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定・明言を反映し、FR-PM-1210-1〜FR-PM-1210-8 と AC-PM-1210-1・AC-PM-1210-2 を追加した（割当は PM が決める、コスト判断の材料、失敗後の扱い、応答できないときは待つ、復元時は PM を先に起動、PM は専用に固定、完了の認定）。FR-026 に「置き換え」を明記した。 既存の文面は変えていない。
 - v10 r1（2026-12-14、#8576） FR-132・AS-PM-LOOP-INTERVAL-001 で、PM の実行間隔を端末共通の `pm-settings.json` に保存し、不正な値を拒否したときは同ファイルの内容を変えないことを明記した。
 - v11 r1（2026-12-24、#5767）：意味変更。FR-079 のうち、タスクの worktree の自動整理を specs/workspace/worktree-cleanup.md へ移した。根拠：オーナーの発言（2026-12-24）「タスクが完了したらworktreeを削除するとか」。
+- v12 r1（2026-12-24、#8526）：意味変更。割当と順序を PM が決めて登録する形（2026-12-10 オーナー裁定）に合わせ、FR-200・FR-201 を置き換えた。自律駆動の間も PM が積む・外す・割り当てることができ、占有を奪う積み方だけを拒否する。

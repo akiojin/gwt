@@ -34,7 +34,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SetClaudeAccountUsageEnabled` | 対象外 | — | Claude アカウントの使用量収集はホストの設定とプロバイダー認証に依存する。 |
 | `RefreshUsage` | 対象外 | — | 現在のホストが持つ認証済みアカウントの使用量を再取得する。 |
 | `AgentRoster` | 一部対応 | `agent.registry.status` | 登録状況の診断ができる。メンバーの追加、休止、改名、選出、設定変更は GUI の roster 編集契約に従う。 |
-| `AgentSchedule` | 対応 | `issue.monitor.schedule.read`, `issue.monitor.schedule.reassign` | 同じプロジェクトの割当表を取得・変更する。 |
+| `AgentSchedule` | 対応 | `issue.monitor.schedule.read`, `issue.monitor.schedule.assign`, `issue.monitor.schedule.reassign` | 同じプロジェクトの割当表を取得・変更する。 |
 | `AgentSwitch` | 対応 | `issue.monitor.switch.read`, `issue.monitor.switch.request`, `issue.monitor.switch.cancel` | 安全なエージェント切替の状態取得・要求・取消を行う。 |
 | `StartupAutoResumeReady` | GUI 内部 | — | GUI 起動タイミングに合わせ、保存済みの再開処理を進める。 |
 | `StartupFirstFrame` | GUI 内部 | — | ブラウザの初回描画の計測点を記録する。 |
