@@ -1650,7 +1650,7 @@ impl AgentLaunchBuilder {
         }
     }
 
-    /// Issue #9054 / specs/core/muse-code-agent-alignment.md.
+    /// Issue #9054 / SPEC muse-code-agent-alignment.
     ///
     /// `skip_permissions` is never forwarded: Muse Code's `--yolo` also turns
     /// off the sandbox and trusts the workspace, and gwt has no hooks there to
