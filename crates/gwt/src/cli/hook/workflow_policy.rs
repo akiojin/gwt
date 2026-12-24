@@ -502,6 +502,7 @@ fn apply_patch_target_paths(patch: &str) -> Vec<String> {
         "*** Delete File: ",
         "*** Update File: ",
         "*** Move to: ",
+        "*** Move File: ",
     ];
 
     patch
@@ -512,8 +513,10 @@ fn apply_patch_target_paths(patch: &str) -> Vec<String> {
                 .find_map(|prefix| line.strip_prefix(prefix))
                 .map(str::trim)
                 .filter(|path| !path.is_empty())
-                .map(ToOwned::to_owned)
         })
+        // Hermes Agent writes a move as `*** Move File: from -> to`.
+        .flat_map(|path| path.split(" -> "))
+        .map(|path| path.trim().to_owned())
         .collect()
 }
 
