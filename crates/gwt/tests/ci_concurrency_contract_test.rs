@@ -687,6 +687,40 @@ fn a_release_candidate_waits_for_the_checks_pull_requests_skip() {
     assert_eq!(download["with"]["pattern"].as_str(), Some("gwt-*"));
 }
 
+/// pr-ci-throughput FR-026 / AC-029: a develop pull request that changes no
+/// frontend file skips the browser suite. Only the literal `false` skips, so
+/// a failed or conservative classification measures.
+#[test]
+fn an_unrelated_change_skips_only_the_checks_it_cannot_affect() {
+    let doc = workflow(TEST_WORKFLOW);
+    let gate = job(&doc, CHANGES_JOB);
+    for surface in ["python", "webview"] {
+        assert_eq!(
+            gate["outputs"][surface].as_str(),
+            Some(format!("${{{{ steps.classify.outputs.{surface} }}}}").as_str())
+        );
+    }
+    let script = run_scripts(gate);
+    assert!(script.contains(
+        "python3 scripts/ci_changed_surface.py <<<\"$files\" | tee -a \"$GITHUB_OUTPUT\""
+    ));
+    let frontend = job(&doc, "test-frontend");
+    let mut conditional = Vec::new();
+    for step in frontend["steps"].as_sequence().unwrap() {
+        let condition = step["if"].as_str().unwrap_or_default();
+        if condition.contains("source-sync") {
+            conditional.push(step["name"].as_str().unwrap());
+            assert_eq!(
+                condition,
+                "${{ github.base_ref != 'develop' || \
+                 needs.source-sync.outputs.webview != 'false' || \
+                 contains(github.event.pull_request.body, 'Headed Evidence: CI') }}"
+            );
+        }
+    }
+    assert_eq!(conditional, ["Measure headed WebView E2E"]);
+}
+
 /// pr-ci-throughput FR-023 / AC-025: the exact jobs a develop pull request
 /// runs. Everything else skips there, under its protected name, and only
 /// there: a pull request to main and the release candidate run it.
@@ -699,7 +733,7 @@ fn a_develop_pull_request_runs_only_the_checks_that_stop_changes() {
             "test.yml",
             &["source-sync", "test-python-runner", "test-frontend"],
         ),
-        ("coverage.yml", &["coverage-shard", "rust-coverage"]),
+        ("coverage.yml", &["rust-coverage"]),
     ];
     // They run only after a job that skips, or decide whether others may skip.
     let follow = [
@@ -718,7 +752,13 @@ fn a_develop_pull_request_runs_only_the_checks_that_stop_changes() {
                 continue;
             }
             let condition = condition(body);
-            if condition.contains("github.base_ref") {
+            if id == "test-python-runner" {
+                // FR-026: skipped only when the change cannot affect it.
+                assert!(condition.contains(
+                    "(github.base_ref != 'develop' || needs.source-sync.outputs.python != 'false')"
+                ));
+                running.push(id);
+            } else if condition.contains("github.base_ref") {
                 assert!(
                     condition == format!("${{{{ {NOT_A_DEVELOP_PULL_REQUEST} }}}}")
                         || condition.contains(&format!("() && {NOT_A_DEVELOP_PULL_REQUEST} && "))
@@ -1164,11 +1204,7 @@ const SPECS_SKIPPED_JOBS: &[(&str, &str, &[&str])] = &[
         SPECS_GATE_JOB,
         &["build", "check-windows", "check-macos"],
     ),
-    (
-        "coverage.yml",
-        SPECS_GATE_JOB,
-        &["coverage-shard", "rust-coverage"],
-    ),
+    ("coverage.yml", SPECS_GATE_JOB, &["rust-coverage"]),
 ];
 
 /// Files allowed to mention `specs/`. The spec checks (`validate-specs`,
@@ -1258,8 +1294,7 @@ fn a_specs_only_change_skips_the_jobs_that_never_read_a_spec() {
             // pass it, when the gate fails.
             if *gate == SPECS_GATE_JOB {
                 let status = match *id {
-                    "rust-coverage" => "always()".to_string(),
-                    "audit" | "coverage-shard" => "!cancelled()".to_string(),
+                    "audit" | "rust-coverage" => "!cancelled()".to_string(),
                     // FR-023: a dependency update can break Windows alone.
                     "check-windows" => format!("!cancelled() && {UNLESS_A_DEPENDENCY_UPDATE}"),
                     // FR-023: skipped on every develop pull request.

@@ -59,6 +59,11 @@ jobs:
       # skips; the spec checks run in lint.yml. Unlike `docs_only`, required
       # checks skip too and report under their protected names.
       specs_only: ${{ steps.classify.outputs.specs_only }}
+      # pr-ci-throughput FR-026: whether the change can affect the Python
+      # suite and the headed browser suite. Read only on a develop pull
+      # request, and only the literal `false` skips anything.
+      python: ${{ steps.classify.outputs.python }}
+      webview: ${{ steps.classify.outputs.webview }}
       # SPEC #4551 T-055: the cargo test targets the PR touched, as
       # `<crate>|test|<name>` / `<crate>|lib|` tokens, so the flake job repeats
       # only those. Crate granularity does not fit: measured on this runner
@@ -193,6 +198,7 @@ jobs:
             [ -z "$target" ] || add_target "$target"
           done <<<"$suite_targets"
           specs_only=$(python3 scripts/ci_specs_only.py <<<"$files" | sed -n 's/^specs_only=//p')
+          python3 scripts/ci_changed_surface.py <<<"$files" | tee -a "$GITHUB_OUTPUT"
           if [ "$conservative" = true ]; then
             docs_only=false
             specs_only=false
@@ -672,7 +678,7 @@ jobs:
 
   test-python-runner:
     name: Test (Python runner)
-    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}
+    if: ${{ !cancelled() && (github.base_ref != 'develop' || needs.source-sync.outputs.python != 'false') && needs.source-sync.outputs.specs_only != 'true' }}
     needs: source-sync
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-python-runner
@@ -1528,12 +1534,27 @@ jobs:
       # when GWT_PLAYWRIGHT_BASE_URL is unset.
       - name: Measure headed WebView E2E
         id: headed-webview-evidence
+        # FR-026: the suite reads only frontend files, so a develop pull
+        # request that changes none of them has nothing to measure here.
+        # Evidence that the pull request asks this run for is always produced.
+        if: >-
+          ${{ github.base_ref != 'develop' ||
+          needs.source-sync.outputs.webview != 'false' ||
+          contains(github.event.pull_request.body, 'Headed Evidence: CI') }}
         # Keep Git/Rust-based regressions on the hosted runner. Only browser
         # specs need this image's baked-in browsers and OS dependencies.
         # One browser worker owns its display so a second Chromium window
         # cannot interrupt native focus or commit a pending IME composition.
-        # Each theme runs in its own container with its own Xvfb, so the two
+        # Each run has its own container with its own Xvfb, so the two
         # single-worker runs overlap without sharing a display (Issue #5170).
+        # A develop pull request runs every case once, in two halves; the
+        # release candidate, a pull request to main and requested evidence run
+        # every case in both themes.
+        env:
+          BROWSER_RUNS: >-
+            ${{ github.base_ref == 'develop' &&
+            !contains(github.event.pull_request.body, 'Headed Evidence: CI') &&
+            'dark:1/2 dark:2/2' || 'dark:1/1 light:1/1' }}
         run: |
           version="$(tr -d '[:space:]' < scripts/playwright-version.txt)"
           image="mcr.microsoft.com/playwright:v${version}-noble"
@@ -1541,32 +1562,37 @@ jobs:
           mkdir -p "$evidence"
           docker pull --quiet "$image"
           pids=()
-          for theme in dark light; do
+          names=()
+          for run in $BROWSER_RUNS; do
+            theme="${run%%:*}"
+            shard="${run#*:}"
+            name="$theme-${shard%/*}"
+            names+=("$name")
             (
               set -o pipefail
               docker run --rm --init --ipc=host \
                 --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace" \
                 --workdir /workspace --env CI=true \
                 --env GWT_CI_HEADED_EVIDENCE=1 \
-                --env GWT_HEADED_E2E_REPORT="/workspace/$evidence/report-$theme.json" \
+                --env GWT_HEADED_E2E_REPORT="/workspace/$evidence/report-$name.json" \
                 "$image" \
                 xvfb-run -a bash scripts/run-visual-tests.sh \
-                  --project="chromium-$theme" --workers=1 --retries=0 --headed \
-                  --output="/workspace/$evidence/browser/$theme" \
+                  --project="chromium-$theme" --shard="$shard" --workers=1 --retries=0 --headed \
+                  --output="/workspace/$evidence/browser/$name" \
                   --reporter=line,/workspace/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs \
-                2>&1 | sed -u "s/^/[$theme] /"
+                2>&1 | sed -u "s/^/[$name] /"
             ) &
             pids+=("$!")
           done
           failed=0
           for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
-          # The review reads one report: add the two measured per-theme reports.
-          node -e 'const fs = require("node:fs"); const [dir] = process.argv.slice(1); const total = { chromium_dark_passed: 0, chromium_light_passed: 0, failed: 0, status: "passed" }; for (const theme of ["dark", "light"]) { const r = JSON.parse(fs.readFileSync(`${dir}/report-${theme}.json`, "utf8")); for (const key of ["chromium_dark_passed", "chromium_light_passed", "failed"]) total[key] += r[key]; if (r.status !== "passed") total.status = r.status; for (const key of ["artifacts", "diagnostics"]) if (r[key]) (total[key] ??= []).push(...r[key]); } fs.writeFileSync(`${dir}/report.json`, JSON.stringify(total));' "$GITHUB_WORKSPACE/$evidence"
+          # The review reads one report: add the measured per-run reports.
+          node -e 'const fs = require("node:fs"); const [dir, ...names] = process.argv.slice(1); const total = { chromium_dark_passed: 0, chromium_light_passed: 0, failed: 0, status: "passed" }; for (const name of names) { const r = JSON.parse(fs.readFileSync(`${dir}/report-${name}.json`, "utf8")); for (const key of ["chromium_dark_passed", "chromium_light_passed", "failed"]) total[key] += r[key]; if (r.status !== "passed") total.status = r.status; for (const key of ["artifacts", "diagnostics"]) if (r[key]) (total[key] ??= []).push(...r[key]); } fs.writeFileSync(`${dir}/report.json`, JSON.stringify(total));' "$GITHUB_WORKSPACE/$evidence" "${names[@]}"
           test "$failed" -eq 0
-          node -e 'const a = require("node:assert/strict"); const r = require(process.argv[1]); a.equal(r.status, "passed"); a.equal(r.failed, 0); a.ok(r.chromium_dark_passed > 0); a.ok(r.chromium_light_passed > 0);' "$GITHUB_WORKSPACE/$evidence/report.json"
-          for theme in dark light; do
-            test -n "$(find "$evidence/browser" -path "*-chromium-$theme/*.png" -print -quit)"
-            test -n "$(find "$evidence/browser" -path "*-chromium-$theme/trace.zip" -print -quit)"
+          node -e 'const a = require("node:assert/strict"); const [file, ...names] = process.argv.slice(1); const r = require(file); a.equal(r.status, "passed"); a.equal(r.failed, 0); for (const name of names) a.ok(r[`chromium_${name.split("-")[0]}_passed`] > 0);' "$GITHUB_WORKSPACE/$evidence/report.json" "${names[@]}"
+          for name in "${names[@]}"; do
+            test -n "$(find "$evidence/browser" -path "*-chromium-${name%-*}/*.png" -print -quit)"
+            test -n "$(find "$evidence/browser" -path "*-chromium-${name%-*}/trace.zip" -print -quit)"
           done
         # The full serial suite measured 14.7m before image/bootstrap overhead.
         # Retain all cases with finite execution headroom.

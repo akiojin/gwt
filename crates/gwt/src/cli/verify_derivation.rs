@@ -719,7 +719,7 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
     let test_decision = "needs.source-sync.outputs.specs_only";
     let coverage_decision = "needs.specs-only.outputs.specs_only";
     // pr-ci-throughput FR-023: a develop pull request skips the serial suite
-    // because the coverage shards, validated below, run the same inventory.
+    // because the coverage job, validated below, runs the same inventory.
     // The release candidate and a pull request to main still run it.
     let rust_suite_guard = |job: &Value| {
         status_guard(job, "!cancelled()", test_decision)
@@ -830,69 +830,20 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
             && coverage_job["name"].as_str() == Some("Rust Coverage"),
         "coverage / Rust Coverage check name",
     )?;
-    let coverage_shard = &coverage["jobs"]["coverage-shard"];
-    let modern = "${{ steps.transport.outputs.sharded == 'true' }}";
-    let legacy = "${{ steps.transport.outputs.sharded == 'false' }}";
-    let legacy_first = "${{ steps.transport.outputs.sharded == 'false' && matrix.shard == 1 }}";
-    // These guards choose a complete transport for the measured source, never
-    // whether to measure it. Keep the selector and both branches fail-closed.
-    let selector = concat!(
-        "git show HEAD:.github/workflows/coverage.yml > \"$RUNNER_TEMP/coverage-head.yml\"\n",
-        "if grep -q '^  coverage-shard:' \"$RUNNER_TEMP/coverage-head.yml\"; then\n",
-        "  echo \"sharded=true\" >> \"$GITHUB_OUTPUT\"\n",
-        "else\n",
-        "  echo \"sharded=false\" >> \"$GITHUB_OUTPUT\"\n",
-        "fi"
-    );
-    for job in [coverage_shard, coverage_job] {
-        require(
-            job["steps"].as_sequence().is_some_and(|steps| {
-                steps.iter().any(|s| {
-                    s["id"].as_str() == Some("transport")
-                        && s["shell"].as_str() == Some("bash")
-                        && s["run"].as_str().is_some_and(|run| run.trim() == selector)
-                        && s.get("if").is_none()
-                        && s.get("continue-on-error").is_none()
-                })
-            }),
-            "source-selected coverage transport",
-        )?;
-    }
-    require(
-        coverage_shard["strategy"]["fail-fast"].as_bool() == Some(false)
-            && coverage_shard["strategy"]["matrix"]["shard"]
-                .as_sequence().is_some_and(|shards| {
-                    shards.iter().filter_map(serde_yaml::Value::as_u64).collect::<Vec<_>>() == [1, 2]
-                })
-            && depends(coverage_job, "coverage-shard")
-            && contains_guarded(coverage_shard, "node scripts/coverage-summary.mjs --nextest --partition slice:${{ matrix.shard }}/2 --export-dir target/coverage-export -- --workspace --all-features", Some(modern))
-            && contains_guarded(coverage_shard, "node scripts/coverage-summary.mjs --output-path target/coverage-export/coverage-summary.json --nextest -- --workspace --all-features", Some(legacy_first))
-            && contains(coverage_job, "test \"$COVERAGE_SHARDS_RESULT\" = success")
-            && coverage_job["steps"].as_sequence().is_some_and(|steps| steps.iter().any(|s| {
-                s["env"]["COVERAGE_SHARDS_RESULT"].as_str() == Some("${{ needs.coverage-shard.result }}")
-            })),
-        "complete non-advisory coverage shards",
-    )?;
-    for (command, condition) in [
-        ("python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 2", Some(modern)),
-        ("node scripts/coverage-summary.mjs --report-from target/coverage-shards --shards 2 --output-path target/coverage-summary.json", Some(modern)),
-        ("cp target/coverage-shards/workspace-tests-1/coverage-summary.json target/coverage-summary.json", Some(legacy)),
-        ("node scripts/check-coverage-threshold.mjs target/coverage-summary.json 90 --scope \"crates/(gwt-core|gwt)/\"", None),
-        ("node scripts/check-coverage-threshold.mjs target/coverage-summary.json 80 --scope-exclude \"crates/(gwt-core|gwt)/\"", None),
+    // pr-ci-throughput FR-025: one job runs the unpartitioned inventory and
+    // enforces both thresholds itself.
+    for command in [
+        "node scripts/coverage-summary.mjs --output-path target/coverage-summary.json --nextest -- --workspace --all-features",
+        "node scripts/check-coverage-threshold.mjs target/coverage-summary.json 90 --scope \"crates/(gwt-core|gwt)/\"",
+        "node scripts/check-coverage-threshold.mjs target/coverage-summary.json 80 --scope-exclude \"crates/(gwt-core|gwt)/\"",
     ] {
-        require(contains_guarded(coverage_job, command, condition), &format!("required coverage command {command}"))?;
+        require(contains(coverage_job, command), &format!("required coverage command {command}"))?;
     }
     let coverage_condition = |step: &Value| {
         match step["name"].as_str() {
-        Some("Run and export coverage shard" | "Verify the complete workspace test union" | "Generate workspace summary") => Some(modern),
-        Some("Run pre-shard head coverage") => Some(legacy_first),
-        Some("Restore pre-shard head summary") => Some(legacy),
-        Some("Install tray + GTK dependencies (Linux)" | "Select instrumented cache") => Some("${{ steps.transport.outputs.sharded == 'true' || matrix.shard == 1 }}"),
         Some("Restore verified coverage inputs") if step["run"].as_str() == Some("python3 scripts/ci_coverage_cache.py restore") => Some("${{ steps.cache-mode.outputs.rolling == 'true' }}"),
-        Some("Capture verified coverage inputs") if step["run"].as_str() == Some("python3 scripts/ci_coverage_cache.py capture") => Some("${{ steps.cache-mode.outputs.rolling == 'true' && matrix.shard == 1 && (github.ref == 'refs/heads/develop' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"),
-        Some("Generate pre-shard head lcov") => Some("${{ steps.transport.outputs.sharded == 'false' && matrix.shard == 1 && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"),
-        Some("Generate lcov") => Some("${{ steps.transport.outputs.sharded == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"),
-        Some("Restore pre-shard head lcov") => Some("${{ steps.transport.outputs.sharded == 'false' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"),
+        Some("Capture verified coverage inputs") if step["run"].as_str() == Some("python3 scripts/ci_coverage_cache.py capture") => Some("${{ steps.cache-mode.outputs.rolling == 'true' && (github.ref == 'refs/heads/develop' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"),
+        Some("Generate lcov") => Some("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"),
         _ => None,
     }
     };
@@ -928,7 +879,6 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
         (&test["jobs"]["test"], false),
         (rust_gate, false),
         (lint_gate, false),
-        (coverage_shard, true),
         (coverage_job, true),
     ] {
         require(
@@ -977,9 +927,7 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
         )?;
     }
     require(
-        status_guard(coverage_job, "always()", coverage_decision)
-            && (coverage_shard.get("if").is_none()
-                || status_guard(coverage_shard, "!cancelled()", coverage_decision))
+        status_guard(coverage_job, "!cancelled()", coverage_decision)
             // A source-sync failure must not skip the workspace tests. This
             // status-only guard overrides implicit success() without filtering sources.
             && (test["jobs"]["test"].get("if").is_none()
@@ -1368,7 +1316,7 @@ mod tests {
     }
 
     #[test]
-    fn pre_pr_refuses_incomplete_coverage_transport_contracts() {
+    fn pre_pr_refuses_incomplete_coverage_contracts() {
         let dir = tempfile::tempdir().unwrap();
         pre_pr_fixture(dir.path());
         let required = [
@@ -1380,7 +1328,6 @@ mod tests {
             std::fs::read_to_string(dir.path().join(".github/workflows/coverage.yml")).unwrap();
         assert!(validate_pre_pr_ci(dir.path(), &required).is_ok());
         for (before, after) in [
-            ("grep -q '^  coverage-shard:'", "grep -q '^  optional-shard:'"),
             // Issue #5170: only the exact specs-only decision may skip coverage.
             (
                 "needs.specs-only.outputs.specs_only != 'true'",
@@ -1389,12 +1336,12 @@ mod tests {
             ("steps.cache-mode.outputs.rolling == 'true'", "steps.cache-mode.outputs.rolling == 'unknown'"),
             ("python3 scripts/ci_coverage_cache.py restore", "echo skip content verification"),
             (
-                "node scripts/coverage-summary.mjs --output-path target/coverage-export/coverage-summary.json --nextest -- --workspace --all-features",
-                "echo no legacy coverage",
+                "node scripts/coverage-summary.mjs --output-path target/coverage-summary.json --nextest -- --workspace --all-features",
+                "echo no coverage",
             ),
             (
-                "steps.transport.outputs.sharded == 'false' && matrix.shard == 1",
-                "steps.transport.outputs.sharded == 'false' && matrix.shard == 0",
+                "--nextest -- --workspace --all-features",
+                "--nextest -- -p gwt --all-features",
             ),
         ] {
             let changed = coverage.replace(before, after);
@@ -1402,7 +1349,7 @@ mod tests {
             write(dir.path(), ".github/workflows/coverage.yml", &changed);
             assert!(
                 validate_pre_pr_ci(dir.path(), &required).is_err(),
-                "incomplete transport must not permit delegation: {before}"
+                "incomplete coverage must not permit delegation: {before}"
             );
         }
     }
@@ -1459,7 +1406,7 @@ mod tests {
                 "    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}\n",
                 true,
             ),
-            // FR-023: the coverage shards run the suite on develop.
+            // FR-023: the coverage job runs the suite on develop.
             (
                 "    if: ${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}\n",
                 true,
@@ -1601,35 +1548,6 @@ mod tests {
                 )
                 .is_err(),
                 "incomplete CI must not permit delegation: {before}"
-            );
-        }
-        write(dir.path(), ".github/workflows/test.yml", &original);
-        let coverage =
-            std::fs::read_to_string(dir.path().join(".github/workflows/coverage.yml")).unwrap();
-        for (before, after) in [
-            ("shard: [1, 2]", "shard: [1]"),
-            (
-                "python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 2",
-                "echo no inventory check",
-            ),
-        ] {
-            let changed = coverage.replace(before, after);
-            assert_ne!(changed, coverage);
-            write(dir.path(), ".github/workflows/coverage.yml", &changed);
-            assert!(
-                derive_pre_pr_for_host(
-                    dir.path(),
-                    VerificationHost::Other,
-                    &[
-                        "Test (Rust)".into(),
-                        "Clippy & Rustfmt".into(),
-                        "coverage / Rust Coverage".into()
-                    ],
-                    &["cargo test -p gwt --test ci_contracts".into()],
-                    &[]
-                )
-                .is_err(),
-                "incomplete coverage must not permit delegation: {before}"
             );
         }
     }
