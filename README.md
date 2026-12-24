@@ -2665,6 +2665,35 @@ usable and are reported by `board.sync`; failures retry after five minutes,
 subject to the shared budget. An offline peer receives saved posts on a later
 synchronization. Remove `[github_discussion]` to disable sharing.
 
+### Keep the whole Board on GitHub Discussions (preview, off by default)
+
+The section above mirrors milestones, one Discussion per topic. A second mode
+makes the repository's Discussions the shared home of the whole Board. It is off
+until this machine's `~/.gwt/config.toml` turns it on, and it then replaces the
+mirror for every project on this machine:
+
+```toml
+[board.discussions]
+enabled = true
+category = "General" # optional; this is the default
+```
+
+- Only posts written while it is on are sent. Older posts stay on this machine.
+- Each Issue gets one Discussion, and posts without an Issue share one named
+  `gwt Board`. Replies hang under the post they answer.
+- An open question stays local until it is closed. The question, its answers,
+  and the conclusion are then sent together.
+- Reading and posting never wait for GitHub. Posts that cannot be sent stay in a
+  local queue. `board.sync` reports the reason and when it is tried again;
+  `"params":{"retry":true}` retries now, except while a rate limit lasts.
+- Credentials and personal values such as mail addresses and home folders are
+  masked before sending. Names of other projects are not detected, and in a
+  public repository everything that is sent is public.
+- Posts appear under the GitHub account that `gh` is signed in to, and only
+  accounts that can write to the repository can send.
+- Projects that use Slack or Teams, or that have no GitHub repository, keep their
+  current Board.
+
 ## Board providers (Local / Slack / Teams)
 
 The coordination **Board** can be backed by one of three providers, selected in

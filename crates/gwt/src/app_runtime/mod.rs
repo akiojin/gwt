@@ -9648,9 +9648,29 @@ impl AppRuntime {
     pub(crate) fn ensure_runtime_daemons_for_open_projects(&mut self) {
         self.sync_orphan_context();
         self.daemon_supervisor.reap_finished_children();
+        for root in self.settled_project_roots() {
+            self.ensure_runtime_daemon_for(&root);
+        }
+    }
+
+    /// Give every open project's Board its turn with GitHub Discussions.
+    pub(crate) fn share_boards_of_open_projects(&self) {
+        let roots = self.settled_project_roots();
+        if roots.is_empty() {
+            return;
+        }
+        if let Err(error) = self
+            .blocking_tasks
+            .try_spawn(move || gwt::board_discussions::tick(&roots))
+        {
+            tracing::debug!(%error, "skipped one Board sharing check");
+        }
+    }
+
+    /// One root per open project, without those still being migrated.
+    fn settled_project_roots(&self) -> Vec<PathBuf> {
         let mut seen = HashSet::new();
-        let roots: Vec<_> = self
-            .project_contexts()
+        self.project_contexts()
             .into_iter()
             .filter(|context| {
                 self.tab(&context.tab_id)
@@ -9658,10 +9678,7 @@ impl AppRuntime {
             })
             .filter(|context| seen.insert(context.project_key.clone()))
             .map(|context| context.project_root)
-            .collect();
-        for root in roots {
-            self.ensure_runtime_daemon_for(&root);
-        }
+            .collect()
     }
 
     /// Make sure a runtime daemon serves `project_root`.
@@ -12320,6 +12337,7 @@ impl AppRuntime {
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
             | FrontendEvent::PostBoardEntry { id, .. }
             | FrontendEvent::OpenBoardOriginAgent { id, .. }
+            | FrontendEvent::RetryBoardSharing { id }
             | FrontendEvent::SelectProfile { id, .. }
             | FrontendEvent::CreateProfile { id, .. }
             | FrontendEvent::SetActiveProfile { id, .. }
@@ -12689,6 +12707,9 @@ impl AppRuntime {
             FrontendEvent::UpdateBoardOauthPort { port } => {
                 self.board_oauth_port_update_events(client_id, port)
             }
+            FrontendEvent::UpdateBoardDiscussions { enabled, category } => {
+                self.board_discussions_update_events(client_id, enabled, category)
+            }
             FrontendEvent::UpdateSystemSettings {
                 language,
                 codex_trust_managed_hooks,
@@ -12810,6 +12831,7 @@ impl AppRuntime {
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
             | FrontendEvent::PostBoardEntry { id, .. }
             | FrontendEvent::OpenBoardOriginAgent { id, .. }
+            | FrontendEvent::RetryBoardSharing { id }
             | FrontendEvent::SelectProfile { id, .. }
             | FrontendEvent::CreateProfile { id, .. }
             | FrontendEvent::SetActiveProfile { id, .. }
@@ -13574,6 +13596,7 @@ impl AppRuntime {
                 mentions,
                 target_workspace,
                 broadcast,
+                discussion,
             } => self.post_board_entry_events(
                 &client_id,
                 BoardPostRequest {
@@ -13588,8 +13611,12 @@ impl AppRuntime {
                     mentions,
                     target_workspace,
                     broadcast,
+                    discussion,
                 },
             ),
+            FrontendEvent::RetryBoardSharing { id } => {
+                self.retry_board_sharing_events(&client_id, &id)
+            }
             FrontendEvent::OpenBoardOriginAgent {
                 id,
                 origin_session_id,
@@ -14146,6 +14173,9 @@ impl AppRuntime {
             ),
             FrontendEvent::UpdateBoardOauthPort { port } => {
                 self.board_oauth_port_update_events(client_id, port)
+            }
+            FrontendEvent::UpdateBoardDiscussions { enabled, category } => {
+                self.board_discussions_update_events(client_id, enabled, category)
             }
             FrontendEvent::GetProjectBoardConfig { project_root } => {
                 self.project_board_config_events(client_id, project_root)
