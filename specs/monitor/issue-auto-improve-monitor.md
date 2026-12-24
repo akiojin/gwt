@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 12
+version: 13
 revision: 1
 status: current
 depends_on: []
@@ -243,10 +243,12 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-086: 起動選定は「先頭 pop」から「ready-scan」に変更しなければならない。queue 先頭から順に走査し、blocker 未解決（FR-087）または bundled member（FR-089）を飛ばして最初の ready な Issue を起動する。飛ばされた Issue の queue 位置は維持する。（2026-12-10 のオーナー裁定で置き換え：スケジューラーは積まれた順に、枠が空いたら次を起動する。依存待ちは PM が指定したものだけを保持し、自動で作らない（裁定の要点 (2)）。この行のうち、Monitor が依存を自分で読み、未解決の Issue を飛ばして起動の対象を選ぶ部分は置き換え。依存の判定は PM が行う。後継は specs/core/scheduler.md の FR-003・FR-004。積まれた担当が作業中のとき、後ろの割当を先に起動してよいかは未決（specs/core/scheduler.md の未決事項 1）。削除せず明記して残す）
 - FR-087: `Blocked-by:` の blocker がすべて Done 相当（merge 検知・Merged/Released 状態・completed probe・GitHub close のいずれか）になるまで、その Issue を起動してはならない。blocked 中は inbox に `BlockedByDependency` と blocker 番号（および blocker の hold 状態）を表示する。判定不能時は fail-open（既存 completed_probe と同思想）。（廃止済み：設計正本 #7007 項目 147 の決定「依存している課題を仕組みで機械的に止めることはせず」により、この行のうち「依存での機械的停止・優先度の自動ルール」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-088: 循環依存を検知した場合、当該循環に含まれる依存を無効化して通常キュー扱いとし、Issue サーフェスに循環警告を表示しなければならない。自己参照マーカーは無視する（2026-12-10 のオーナー裁定で置き換え：スケジューラーは積まれた順に、枠が空いたら次を起動する。依存待ちは PM が指定したものだけを保持し、自動で作らない（裁定の要点 (2)）。この行のうち、Monitor が依存を自分で読んで循環を検知し、依存を無効化する部分は置き換え。依存の判定は PM が行う。後継は specs/core/scheduler.md の FR-003・FR-004。削除せず明記して残す）
-- FR-089: `Bundle-with:` を持つ Primary の起動は、(1) 1つの active スロットのみ消費、(2) ブランチは `work/issue-{primary}`、(3) claim は Primary と全 bundled member 分を just-in-time 取得（1件でも他者 claim 済みなら bundle 全体を blocked-by-claim とし部分起動しない）、(4) 全メンバーをキューから除去、(5) 起動プロンプトに bundle 全番号を伝達、しなければならない。bundled member の単独起動は抑止し `BundledWith` 状態で表示する。
+- FR-089: `Bundle-with:` を持つ Primary の起動は、(1) 1つの active スロットのみ消費、(2) ブランチは `work/issue-{primary}`、(3) claim は Primary だけに書き、その直前に全 bundled member の claim を読む（1件でも他者の生きた claim があれば bundle 全体を blocked-by-claim とし、部分起動しない）、(4) 全メンバーをキューから除去、(5) 起動プロンプトに bundle 全番号を伝達、しなければならない。bundled member の単独起動は抑止し `BundledWith` 状態で表示する。member に claim を書かないのは、ほかの端末の gwt も本文の `Bundle-with:` を読んで member を単独で始めないためである。
+  - 束ね方の決まり：Primary は開いている課題だけで、member は開いていて読み取り済みの課題だけを数える。1つの課題は1つの bundle にだけ入る。互いに名前を書いた2件は番号の小さい方を Primary にし、member 自身の `Bundle-with:` は働かない。同じ bundle の中の `Blocked-by:` は待たない。
+  - member に既に自分の担当がいる間、Primary は始まらず、その理由を出す。
 - FR-090: bundle 実行の PR merge 検知時、Monitor は全メンバーへ fan-out しなければならない: 全員を Merged（persisted）にし、bundled member へ「Primary の PR で解決」クロスリンクコメントを投稿して close する。PR body には `Closes` を併記してよいが完了検知の正は Monitor の fan-out とする。fan-out の一部失敗はリトライ対象として残し、silent skip してはならない。（2026-12-10 のオーナー裁定で置き換え：完了認定は 3 分担とする。GitHub 連携がマージを観測し、PM が基準の充足を認定し、gwtd の精算処理だけが認定を保存して close／reopen に反映する。スケジューラーは精算済みの結果を読むだけである（裁定の要点 (4)）。この行のうち、Monitor が束ねた全メンバーを Merged にして close する部分と、「完了検知の正は Monitor の fan-out」とする部分は置き換え。精算は束ねた Issue の 1 件ごとに行う（specs/core/issue-completion-settlement.md の FR-007・FR-008）。後継は specs/core/issue-completion-settlement.md の FR-001〜FR-006 と specs/core/scheduler.md の FR-005。削除せず明記して残す）
-- FR-091: bundle 起動時、Execution Control Record の `bundled_required_owners` に全 bundled member を記録しなければならない（SPEC #3248 FR-033 の受け皿の初実装）。実行の完了判定・Stop gate との整合は #3248 の bundled-required coverage 契約に従う。
-- FR-092: `issue.monitor.status`（Issue #3357）および Issue サーフェスの表示は、`BlockedByDependency`（blocker 番号・hold 状態・循環警告含む）と `BundledWith`（primary 番号含む）を機械可読に含めなければならない。
+- FR-091: bundle 起動時、Execution Control Record の `bundled_required_owners` に全 bundled member を記録しなければならない（SPEC #3248 FR-033 の受け皿の初実装）。実行の完了判定・Stop gate との整合は #3248 の bundled-required coverage 契約に従う。 続きから始めた起動は、前の記録の member を引き継ぐ。
+- FR-092: `issue.monitor.status`（Issue #3357）および Issue サーフェスの表示は、`BlockedByDependency`（blocker 番号・hold 状態・循環警告含む）と `BundledWith`（primary 番号含む）を機械可読に含めなければならない。`dependency` の `bundle_with` が Primary 側の相手、`bundled_with` が member 側の Primary を持つ。始まった後の Primary にも相手の番号を出す。画面の行は、Primary に「With #43, #44」、member に「Bundled」と「Worked on together with #42.」を出す。
 - FR-093: window close / launch 失敗 / stale 復元による requeue（FR-021, FR-023）は bundle 全体を一体として扱い、bundled member を個別の独立行に分解してはならない。bundle 解除は body から `Bundle-with:` マーカーを除去した次の scan でのみ行われる。
 
 ### Monitor navigation と execution control の明示（FR-094〜FR-096）
@@ -1047,6 +1049,7 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 
 ## 変更履歴
 
+- v13 r1（2026-12-25、#8526）：意味変更。関係する課題をまとめて1人に任せる FR-089・FR-091・FR-092 を実装に合わせて具体化した。claim は Primary だけに書き、member は読むだけにした（全員に書く形を置き換え）。束ね方の決まり、画面の文、続きから始める時の引き継ぎを足した。
 - v12 r1（2026-12-25、#8526）：意味変更。FR-158・AC-138 のうち、`urgent` の課題を通常の順番の上に重ねる部分に置き換えを明記した。並びは PM が決めた順だけになる。
 - v11 r1（2026-12-25、#8526）：意味変更。追跡していない生きた担当がいる課題を人の対応待ちに変える条文（FR-5248-4）を、同居を理由に止めない裁定（2026-12-10 C07、specs/core/same-worktree-cohabitation.md FR-004）に合わせた。課題は開始待ちのまま残り、担当が作業中だという理由を出す。
 - 2026-12-04: Issue #3165 から転記（version 1, revision 1）

@@ -92,6 +92,9 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `HomePmSend` | 後回し | — | ホームからプロジェクトを指定して、そのプロジェクトの登録済み PM ペインへ文を送る。宛先のセッションはホストが解決する。プロジェクトの指定が無ければ、利用者の発言として記録し、全体の PM へ渡す。 |
 | `GetFirstRunSetup` | 読み取り | — | 初回セットアップに出す、登録済みのツール、台帳のエージェント、PM の指名、セットアップの要否を読む。`refresh` は導入済みツールを検出し直す。 |
 | `SaveFirstRunSetup` | 人だけ | — | この端末の PM の指名（台帳のエージェント、または新しいエージェントの名前）を保存する。初回セットアップの画面からの操作に限る（Issue #7731）。 |
+| `GetSetupChecks` | 読み取り | — | 初回セットアップに出す、AI ツール、GitHub、Git がそろっているかを確かめる。 |
+| `SaveGitIdentity` | 人だけ | — | Git の記録に使う名前とメールを、この端末の設定に保存する。初回セットアップの画面からの操作に限る。 |
+| `StartGithubSignIn` | 人だけ | — | 操作元のブラウザ専用のターミナルで、GitHub へのサインインか、足りない権限の追加を始める。 |
 | `LoadPmReports` | 一部対応 | `pm.report.list` | 永続化された PM レポートを取得できる。GUI の応答は PM の状態・テーマ・判断待ちと表示 revision を返し、レポートの一覧は載せない。 |
 | `LoadPmRequestTask` | 対応 | `pm.request_tasks.read` | PM への依頼タスクとその詳細を取得する。 |
 | `ReopenPmRequestTask` | 一部対応 | `pm.request_tasks.apply` | 再開するドメイン操作を共有する。GUI は操作者として、envelope は正規 PM として処理する。 |
@@ -134,6 +137,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `RebuildIndexCell` | 対応 | `index.rebuild` | インデックスの対象スコープを指定して再構築する。 |
 | `RefreshIndexStatus` | 対応 | `index.status` | 現在のインデックスの健全性と進捗を確認する。 |
 | `PostBoardEntry` | 対応 | `board.post` | 認証された投稿者と指定した宛先の権限で Board に投稿する。 |
+| `RetryBoardSharing` | 対応 | `board.sync` | `retry: true` と同じく、送れなかった投稿を戻して GitHub Discussions との同期をすぐに試す。 |
 | `OpenBoardOriginAgent` | GUI 内部 | — | Board 投稿の送信元ペインを GUI で開く。 |
 | `SelectProfile` | GUI 内部 | — | プロファイル編集ウィンドウ内で表示対象を変更する。 |
 | `CreateProfile` | 後回し | — | ホストに永続化される環境変数プロファイルを新規作成する。 |
@@ -233,6 +237,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `BoardProviderSignIn` | 人だけ | — | OS ブラウザで利用者の OAuth 同意を取り、ホストへ認証を戻す。 |
 | `BoardProviderSignOut` | 人だけ | — | ホストのセキュアストアに保存された Board プロバイダー認証を消去する。 |
 | `UpdateBoardProviderConfig` | 人だけ | — | ホスト設定とセキュアストアを使い、Board プロバイダーの接続設定を更新する。 |
+| `UpdateBoardDiscussions` | 人だけ | — | Board の正本を GitHub Discussions に置くか、そのカテゴリーをホスト設定で変更する。公開リポジトリでは投稿が公開される。 |
 | `UpdateBoardOauthPort` | 人だけ | — | 次回起動時にバインドするホストの OAuth コールバックポートを変更する。 |
 | `GetProjectBoardConfig` | 対応 | `board.config.show` | プロジェクト個別設定と有効な Board のルーティングを確認する。 |
 | `UpdateProjectBoardConfig` | 対応 | `board.config.set` | プロジェクト個別の Board 設定を変更する。envelope は既存の承認契約を使う。 |

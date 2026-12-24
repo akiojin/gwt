@@ -306,6 +306,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             .window(id)
             .mode(format!("{entry_kind:?}"))
             .count(body.len()),
+        FrontendEvent::RetryBoardSharing { id } => {
+            FrontendUserActionLog::new("retry_board_sharing", "board").window(id)
+        }
         FrontendEvent::OpenBoardOriginAgent {
             id,
             origin_session_id,
@@ -579,6 +582,13 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 None => action,
             }
         }
+        // The name and email address stay out of the log.
+        FrontendEvent::SaveGitIdentity { .. } => {
+            FrontendUserActionLog::new("save_git_identity", "first_run_setup")
+        }
+        FrontendEvent::StartGithubSignIn { .. } => {
+            FrontendUserActionLog::new("start_github_sign_in", "first_run_setup")
+        }
         FrontendEvent::AddExecutionEnvironment { via_tool, .. } => {
             FrontendUserActionLog::new("add_execution_environment", "execution_environments")
                 .agent(via_tool)
@@ -672,6 +682,10 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::UpdateBoardOauthPort { port } => {
             FrontendUserActionLog::new("update_board_oauth_port", "settings")
                 .target(port.to_string())
+        }
+        FrontendEvent::UpdateBoardDiscussions { enabled, .. } => {
+            FrontendUserActionLog::new("update_board_discussions", "settings")
+                .target(format!("{enabled:?}"))
         }
         FrontendEvent::GetProjectBoardConfig { project_root } => {
             FrontendUserActionLog::new("get_project_board_config", "settings").target(project_root)
@@ -920,6 +934,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::GetProjectEnvironmentSet
         | FrontendEvent::SetProjectEnvironmentSet { .. }
         | FrontendEvent::GetFirstRunSetup { .. }
+        | FrontendEvent::GetSetupChecks
         | FrontendEvent::PasteImage { .. }
         | FrontendEvent::PasteImageUploaded { .. }
         | FrontendEvent::AttachmentUploadFailed { .. }

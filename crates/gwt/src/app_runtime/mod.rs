@@ -1271,6 +1271,7 @@ mod settings_update;
 mod startup;
 mod themes;
 pub(crate) use gui_slice::GuiSliceBudget;
+mod seat_wait;
 mod session_history;
 pub(crate) mod terminal_convergence;
 mod title_sync;
@@ -1999,6 +2000,7 @@ pub(crate) struct ProjectRuntimeState {
     /// durable PM registration into the GUI's read-only cache.
     pub(crate) pending_pm_launches: HashMap<String, PathBuf>,
     pub(crate) startup_pm_wait_until: Option<std::time::Instant>,
+    seat_wait: seat_wait::SeatWait,
     pub(crate) startup_pm_wait_issues: HashSet<u64>,
     /// Repositories whose explicit PM-capable pane close has been accepted but
     /// whose durable deregistration is still running. Automatic ensure must
@@ -2072,6 +2074,7 @@ pub(crate) fn initial_project_states(
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
                     startup_pm_wait_until: None,
+                    seat_wait: Default::default(),
                     startup_pm_wait_issues: Default::default(),
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
@@ -3504,6 +3507,7 @@ mod claim_renewal_tests {
                     heartbeat_at: now.into(),
                     expires_at: "2026-11-29T06:14:00Z".into(),
                     launched_work_id: None,
+                    bundle: Vec::new(),
                 },
             )
             .unwrap();
@@ -3561,6 +3565,7 @@ mod claim_renewal_tests {
                 heartbeat_at: "2026-11-05T00:00:00Z".into(),
                 expires_at: "2026-11-05T00:30:00Z".into(),
                 launched_work_id: None,
+                bundle: Vec::new(),
             },
         );
         let mut prefs = gwt::IssueMonitorPrefs {
@@ -4071,8 +4076,8 @@ fn execute_local_issue_monitor_claim_effects(
     renewals_only: bool,
 ) -> Result<(), String> {
     use gwt_github::issue_auto_claim::{
-        acquire_claim_mutation, observe_claim_acquisition, release_claim_mutation, ClaimComment,
-        ClaimStatus,
+        acquire_bundle_claim_mutation, observe_claim_acquisition, release_claim_mutation,
+        ClaimComment, ClaimStatus,
     };
     monitor.set_source_repository(Some((owner, repo)));
 
@@ -4126,6 +4131,7 @@ fn execute_local_issue_monitor_claim_effects(
                 heartbeat_at,
                 expires_at,
                 launched_work_id,
+                bundle,
             } if authority_current => {
                 let ttl = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(heartbeat_at)
                     .ok()
@@ -4146,10 +4152,11 @@ fn execute_local_issue_monitor_claim_effects(
                 LocalIssueMonitorEffectOutcome::Claim(
                     if gwt::project_execution_policy::monitor_claim_permitted(project_root, effect)
                     {
-                        acquire_claim_mutation(
+                        acquire_bundle_claim_mutation(
                             client.as_ref(),
                             gwt_github::IssueNumber(*issue_number),
                             claim,
+                            bundle,
                             now_text,
                         )
                     } else {
@@ -5252,6 +5259,7 @@ impl AppRuntime {
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
                     startup_pm_wait_until: None,
+                    seat_wait: Default::default(),
                     startup_pm_wait_issues: Default::default(),
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
@@ -9640,9 +9648,29 @@ impl AppRuntime {
     pub(crate) fn ensure_runtime_daemons_for_open_projects(&mut self) {
         self.sync_orphan_context();
         self.daemon_supervisor.reap_finished_children();
+        for root in self.settled_project_roots() {
+            self.ensure_runtime_daemon_for(&root);
+        }
+    }
+
+    /// Give every open project's Board its turn with GitHub Discussions.
+    pub(crate) fn share_boards_of_open_projects(&self) {
+        let roots = self.settled_project_roots();
+        if roots.is_empty() {
+            return;
+        }
+        if let Err(error) = self
+            .blocking_tasks
+            .try_spawn(move || gwt::board_discussions::tick(&roots))
+        {
+            tracing::debug!(%error, "skipped one Board sharing check");
+        }
+    }
+
+    /// One root per open project, without those still being migrated.
+    fn settled_project_roots(&self) -> Vec<PathBuf> {
         let mut seen = HashSet::new();
-        let roots: Vec<_> = self
-            .project_contexts()
+        self.project_contexts()
             .into_iter()
             .filter(|context| {
                 self.tab(&context.tab_id)
@@ -9650,10 +9678,7 @@ impl AppRuntime {
             })
             .filter(|context| seen.insert(context.project_key.clone()))
             .map(|context| context.project_root)
-            .collect();
-        for root in roots {
-            self.ensure_runtime_daemon_for(&root);
-        }
+            .collect()
     }
 
     /// Make sure a runtime daemon serves `project_root`.
@@ -12313,6 +12338,7 @@ impl AppRuntime {
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
             | FrontendEvent::PostBoardEntry { id, .. }
             | FrontendEvent::OpenBoardOriginAgent { id, .. }
+            | FrontendEvent::RetryBoardSharing { id }
             | FrontendEvent::SelectProfile { id, .. }
             | FrontendEvent::CreateProfile { id, .. }
             | FrontendEvent::SetActiveProfile { id, .. }
@@ -12494,6 +12520,13 @@ impl AppRuntime {
                 pm_member_id,
                 pm_name,
             } => self.first_run_setup_events(client_id, Some((pm_member_id, pm_name))),
+            FrontendEvent::GetSetupChecks => self.setup_check_events(client_id, None),
+            FrontendEvent::SaveGitIdentity { name, email } => {
+                self.setup_check_events(client_id, Some((name, email)))
+            }
+            FrontendEvent::StartGithubSignIn { add_permission } => {
+                self.start_github_sign_in_events(&client_id, add_permission)
+            }
             FrontendEvent::ReapOrphanDaemon { observation_token } => {
                 self.start_orphan_observation(client_id, Some(observation_token))
             }
@@ -12675,6 +12708,9 @@ impl AppRuntime {
             FrontendEvent::UpdateBoardOauthPort { port } => {
                 self.board_oauth_port_update_events(client_id, port)
             }
+            FrontendEvent::UpdateBoardDiscussions { enabled, category } => {
+                self.board_discussions_update_events(client_id, enabled, category)
+            }
             FrontendEvent::UpdateSystemSettings {
                 language,
                 codex_trust_managed_hooks,
@@ -12797,6 +12833,7 @@ impl AppRuntime {
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
             | FrontendEvent::PostBoardEntry { id, .. }
             | FrontendEvent::OpenBoardOriginAgent { id, .. }
+            | FrontendEvent::RetryBoardSharing { id }
             | FrontendEvent::SelectProfile { id, .. }
             | FrontendEvent::CreateProfile { id, .. }
             | FrontendEvent::SetActiveProfile { id, .. }
@@ -12912,9 +12949,11 @@ impl AppRuntime {
                 self.decision_counts_events(client_id, request_id)
             }
             // Issue #7731: so does the first-run setup.
-            FrontendEvent::GetFirstRunSetup { .. } | FrontendEvent::SaveFirstRunSetup { .. } => {
-                Vec::new()
-            }
+            FrontendEvent::GetFirstRunSetup { .. }
+            | FrontendEvent::SaveFirstRunSetup { .. }
+            | FrontendEvent::GetSetupChecks
+            | FrontendEvent::SaveGitIdentity { .. }
+            | FrontendEvent::StartGithubSignIn { .. } => Vec::new(),
             FrontendEvent::HomePmSend { request_id, .. } => vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::PaneSendResult {
@@ -13565,6 +13604,7 @@ impl AppRuntime {
                 mentions,
                 target_workspace,
                 broadcast,
+                discussion,
             } => self.post_board_entry_events(
                 &client_id,
                 BoardPostRequest {
@@ -13579,8 +13619,12 @@ impl AppRuntime {
                     mentions,
                     target_workspace,
                     broadcast,
+                    discussion,
                 },
             ),
+            FrontendEvent::RetryBoardSharing { id } => {
+                self.retry_board_sharing_events(&client_id, &id)
+            }
             FrontendEvent::OpenBoardOriginAgent {
                 id,
                 origin_session_id,
@@ -14137,6 +14181,9 @@ impl AppRuntime {
             ),
             FrontendEvent::UpdateBoardOauthPort { port } => {
                 self.board_oauth_port_update_events(client_id, port)
+            }
+            FrontendEvent::UpdateBoardDiscussions { enabled, category } => {
+                self.board_discussions_update_events(client_id, enabled, category)
             }
             FrontendEvent::GetProjectBoardConfig { project_root } => {
                 self.project_board_config_events(client_id, project_root)
@@ -19080,6 +19127,7 @@ impl AppRuntime {
                 events.extend(self.focus_window_events(&window_id));
             }
         }
+        events.extend(self.running_seats_are_known(&context));
         events.extend(self.finish_owner_inventory(&context, connection_id));
         events
     }

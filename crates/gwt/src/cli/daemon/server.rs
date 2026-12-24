@@ -9598,8 +9598,8 @@ fn execute_issue_monitor_effect(
 ) -> IssueMonitorEffectOutcome {
     use gwt_github::client::OwnerMutationError;
     use gwt_github::issue_auto_claim::{
-        acquire_claim_mutation, observe_claim_acquisition, release_claim_mutation, ClaimComment,
-        ClaimStatus,
+        acquire_bundle_claim_mutation, observe_claim_acquisition, release_claim_mutation,
+        ClaimComment, ClaimStatus,
     };
     use gwt_github::IssueNumber;
 
@@ -9640,6 +9640,7 @@ fn execute_issue_monitor_effect(
             heartbeat_at,
             expires_at,
             launched_work_id,
+            bundle,
         } => {
             let client = issue_monitor_http_client(scope);
             if !authority_current {
@@ -9671,10 +9672,11 @@ fn execute_issue_monitor_effect(
                         launched_work_id: launched_work_id.clone(),
                     };
                     if allow_submit {
-                        acquire_claim_mutation(
+                        acquire_bundle_claim_mutation(
                             &client,
                             IssueNumber(*issue_number),
                             claim,
+                            bundle,
                             execution_now,
                         )
                     } else {
@@ -17882,6 +17884,7 @@ exit 0
                 heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                 expires_at: "2026-07-27T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         };
         let base = crate::IssueMonitorPrefs {
@@ -18006,6 +18009,7 @@ exit 0
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-77".to_string()),
+                bundle: Vec::new(),
             },
         };
         let initial = crate::IssueMonitorPrefs {
@@ -18100,6 +18104,7 @@ exit 0
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-77".to_string()),
+                bundle: Vec::new(),
             },
         };
         let initial = crate::IssueMonitorPrefs {
@@ -24857,6 +24862,7 @@ exit 0
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         );
         crate::save_issue_monitor_prefs(
@@ -27486,6 +27492,7 @@ exit 1
                     heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                     expires_at: "2026-07-28T00:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             ))
         );
@@ -27533,6 +27540,7 @@ exit 1
                     heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                     expires_at: "2026-07-28T00:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             ))
         );
@@ -27780,6 +27788,7 @@ exit 1
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         );
         crate::save_issue_monitor_prefs(
@@ -27940,6 +27949,7 @@ exit 1
                     heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                     expires_at: "2026-07-27T00:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             };
             let mut queued = super::spawn_issue_monitor_effect(
@@ -27990,6 +28000,7 @@ exit 1
                 heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                 expires_at: "2026-07-27T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         );
         let safety = crate::PendingIssueMonitorEffect::prepared(
@@ -28127,6 +28138,7 @@ exit 1
                     heartbeat_at: "2026-07-27T00:00:00Z".into(),
                     expires_at: "2026-07-27T00:30:00Z".into(),
                     launched_work_id: None,
+                    bundle: Vec::new(),
                 },
             )
         };
@@ -28223,6 +28235,7 @@ exit 1
                 heartbeat_at: now.into(),
                 expires_at: "2026-11-29T06:14:00Z".into(),
                 launched_work_id: None,
+                bundle: Vec::new(),
             },
         );
         prefs.pending_effects.push(claim.clone());
@@ -28332,6 +28345,7 @@ exit 1
                 heartbeat_at: "2026-11-05T00:00:00Z".into(),
                 expires_at: "2026-11-05T01:00:00Z".into(),
                 launched_work_id: Some("work/issue-42".into()),
+                bundle: Vec::new(),
             },
         );
         claim.state = crate::IssueMonitorEffectState::Attempting;
@@ -30449,6 +30463,7 @@ exit 1
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         };
         let prefs = crate::IssueMonitorPrefs {
@@ -30664,6 +30679,7 @@ exit 1
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         );
         let key = monitor
@@ -30879,6 +30895,7 @@ exit 1
                     heartbeat_at: "2026-08-26T00:00:00Z".to_string(),
                     expires_at: "2026-08-26T00:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             )
             .expect("prepare old claim");
@@ -30950,6 +30967,7 @@ exit 1
                     heartbeat_at: "2026-08-05T10:00:00Z".to_string(),
                     expires_at: "2026-08-05T10:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             )
             .expect("prepare claim effect");
@@ -31039,6 +31057,7 @@ exit 1
                         heartbeat_at: "2026-08-05T10:00:00Z".to_string(),
                         expires_at: "2026-08-05T10:30:00Z".to_string(),
                         launched_work_id: Some("work/issue-42".to_string()),
+                        bundle: Vec::new(),
                     },
                 )
                 .expect("prepare claim effect");
@@ -31525,6 +31544,7 @@ exit 1
                 heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                 expires_at: "2026-07-27T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         };
         let prefs = crate::IssueMonitorPrefs {
@@ -32604,6 +32624,7 @@ exit 1
                 heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                 expires_at: "2026-07-27T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         };
         let initial = crate::IssueMonitorPrefs {

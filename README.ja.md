@@ -1071,6 +1071,13 @@ signal で停止できます。
 正の秒数を指定して変更できます。再試行も失敗した場合は、その窓の exact cleanup を保留し、
 `errors.list` に `needs_human` 診断を記録します。
 
+同じファイルで `[project_owner].seat_host = true` にすると、新しく起動するエージェントを
+1 つずつ別の小さなプロセスで動かします。gwt を更新しても、gwt や gwtd が異常終了しても、
+エージェントは作業を続け、gwt が戻ると同じ画面に表示されます。gwt を終了すると、
+今までどおりエージェントも止まります。gwt が 24 時間戻らないときは、エージェントは自分で
+終わります。`daemon.stop_seats` operation で、まとめて止めることもできます。
+既定ではオフで、Windows ではまだ効きません。
+
 `Agent` は coding agent セッション用の実プロセスウィンドウです。`Board` は
 Agent が status、decision、handoff、request を外部化する coordination surface です。
 Work Item Knowledge Bridge は frontend から GitHub API response を直接描画せず、
@@ -2417,6 +2424,32 @@ remote ID を持つ Board 返信になります。encoded 投稿は escalation �
 ローカル Board は利用でき、診断を残して5分後に共有 budget を尊重して再試行します。
 停止中の相手は後の同期で保存済み投稿を受信します。共有を停止するには
 `[github_discussion]` を削除してください。
+
+### Board 全体を GitHub Discussions に置く（プレビュー、既定は無効）
+
+上の共有は節目の投稿だけを話題ごとの Discussion に写します。これとは別に、
+リポジトリの Discussions を Board 全体の共有の置き場にする方式があります。
+このマシンの `~/.gwt/config.toml` で有効にするまで動かず、有効にすると、
+このマシンの全プロジェクトで上の共有に代わって動きます。
+
+```toml
+[board.discussions]
+enabled = true
+category = "General" # 省略時の既定値
+```
+
+- 送るのは、有効な間に書いた投稿だけです。それより前の投稿はこのマシンに残ります。
+- Issue ごとに Discussion を1つ使い、Issue の無い投稿は `gwt Board` という1つに
+  まとめます。返信は、返信先の投稿の下に付きます。
+- 開いている疑問はローカルに留まり、閉じた時に疑問・回答・結論をまとめて送ります。
+- Board の読み書きは GitHub を待ちません。送れない投稿はローカルで待ち、`board.sync` が
+  理由と次に試す時刻を返します。`"params":{"retry":true}` ですぐに試せます
+  （回数制限の間を除く）。
+- 認証情報と、メールアドレスやホームフォルダーなどの個人の値は、送る前に伏せます。
+  他のプロジェクトの名前は検出しません。公開リポジトリでは送った内容がすべて公開されます。
+- 投稿は `gh` でサインインしているアカウントの名前で載ります。送れるのは、
+  リポジトリに書き込めるアカウントだけです。
+- Slack / Teams を使うプロジェクトと、GitHub リポジトリの無いプロジェクトの Board は変わりません。
 
 ## Board プロバイダ (Local / Slack / Teams)
 

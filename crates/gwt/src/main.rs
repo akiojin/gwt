@@ -2401,6 +2401,9 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::HomeDeferDecision { .. }
             | FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
+            | FrontendEvent::GetSetupChecks
+            | FrontendEvent::SaveGitIdentity { .. }
+            | FrontendEvent::StartGithubSignIn { .. }
             | FrontendEvent::FrontendReady
             | FrontendEvent::StartupFirstFrame { .. }
             | FrontendEvent::RefreshUsage
@@ -2428,6 +2431,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::BoardProviderSignOut { .. }
             | FrontendEvent::UpdateBoardProviderConfig { .. }
             | FrontendEvent::UpdateBoardOauthPort { .. }
+            | FrontendEvent::UpdateBoardDiscussions { .. }
             | FrontendEvent::ListCustomAgents
             | FrontendEvent::ListSupportedAgents
             | FrontendEvent::MaintainSupportedAgent { .. }
@@ -3599,6 +3603,7 @@ mod tests {
                 pm_name: Some("Aoi".to_string()),
             }
         ));
+        assert!(hub_frontend_event_allowed(&FrontendEvent::GetSetupChecks));
         assert!(!hub_frontend_event_allowed(
             &FrontendEvent::RestartPmAgent {
                 new_conversation: false
@@ -4399,6 +4404,7 @@ mod tests {
                 targets: Vec::new(),
                 mentions: Vec::new(),
                 target_workspace: None,
+                discussion: None,
                 broadcast: false,
             }
         ));
@@ -12541,6 +12547,7 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::RuntimeDaemonEnsureTick) => {
                 app.retry_project_observation_invalidations();
                 app.ensure_runtime_daemons_for_open_projects();
+                app.share_boards_of_open_projects();
             }
             Event::UserEvent(UserEvent::TerminalConvergenceTick) => {
                 app.retry_project_observation_invalidations();

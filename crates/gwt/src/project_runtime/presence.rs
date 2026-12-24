@@ -8,7 +8,28 @@ use std::{
 const INITIAL_ATTACH_GRACE: Duration = Duration::from_secs(15);
 const RECONNECT_GRACE: Duration = Duration::from_secs(15);
 pub(crate) const GUI_QUIT_CLOSE_REASON: &str = "gwt-quit";
+/// The GUI leaves for an update and the next one takes the seats over. An
+/// owner that does not know this reason treats it as a lost connection.
+pub(crate) const GUI_UPDATE_CLOSE_REASON: &str = "gwt-update";
 pub(crate) const GUI_INSTANCE_HEADER: &str = "x-gwt-gui-instance";
+
+/// Why one GUI connection ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum GuiDetach {
+    #[default]
+    Lost,
+    Quit,
+    Update,
+}
+impl GuiDetach {
+    pub(crate) fn from_close_reason(reason: Option<&str>) -> Self {
+        match reason {
+            Some(GUI_QUIT_CLOSE_REASON) => Self::Quit,
+            Some(GUI_UPDATE_CLOSE_REASON) => Self::Update,
+            _ => Self::Lost,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ResidencySnapshot {
@@ -31,6 +52,8 @@ pub(crate) struct GuiPresence {
     deadline: Option<Instant>,
     quitting: HashSet<uuid::Uuid>,
     quit_requested: bool,
+    /// The newest leaving GUI is being updated rather than quit.
+    updating: bool,
 }
 impl GuiPresence {
     pub(crate) fn new(intent: DaemonStartIntent, now: Instant) -> Self {
@@ -40,6 +63,7 @@ impl GuiPresence {
             deadline: (intent == DaemonStartIntent::GuiManaged).then(|| now + INITIAL_ATTACH_GRACE),
             quitting: HashSet::new(),
             quit_requested: false,
+            updating: false,
         }
     }
     pub(crate) fn intent(&self) -> DaemonStartIntent {
@@ -48,6 +72,7 @@ impl GuiPresence {
     pub(crate) fn attach(&mut self, id: u64, gui_instance: uuid::Uuid) {
         self.connections.insert(id, gui_instance);
         self.deadline = None;
+        self.updating = false;
     }
     pub(crate) fn detach(&mut self, id: u64, now: Instant) {
         let Some(gui_instance) = self.connections.remove(&id) else {
@@ -72,6 +97,15 @@ impl GuiPresence {
             }
         }
         self.detach(id, now);
+    }
+    /// Leave this owner for an updated GWT, which takes its hosted seats over.
+    pub(crate) fn detach_for_update(&mut self, id: u64, now: Instant) {
+        self.updating = true;
+        self.detach_for_quit(id, now);
+    }
+    /// Whether the requested end is that of an update.
+    pub(crate) fn update_requested(&self) -> bool {
+        self.updating && self.quit_requested()
     }
     pub(crate) fn quit_requested(&self) -> bool {
         self.quit_requested
