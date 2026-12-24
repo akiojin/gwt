@@ -442,7 +442,9 @@ fn write_dir_assets(
     policy: TrackedAssetWritePolicy,
     plan: &mut DistributePlan,
 ) -> io::Result<()> {
-    write_dir_assets_inner(source, worktree, dest, tracked_paths, policy, false, plan)
+    // `.claude/commands` also holds the commands this repository uses for
+    // itself. Only the `gwt-` ones belong to every project.
+    write_dir_assets_inner(source, worktree, dest, tracked_paths, policy, true, plan)
 }
 
 fn write_gwt_skill_dir_assets(
@@ -466,7 +468,11 @@ fn write_dir_assets_inner(
     plan: &mut DistributePlan,
 ) -> io::Result<()> {
     for file in source.files() {
-        let target = dest.join(file.path().file_name().unwrap_or_default());
+        let file_name = file.path().file_name().unwrap_or_default();
+        if root_gwt_only && !file_name.to_string_lossy().starts_with("gwt-") {
+            continue;
+        }
+        let target = dest.join(file_name);
         // Preserve existing tracked files so we do not overwrite user-checked-in
         // assets with an older bundle snapshot, but still recreate missing
         // tracked files so worktrees can self-heal after an accidental delete.
@@ -494,12 +500,13 @@ fn write_dir_assets_inner(
         if root_gwt_only && !subdir_name.to_string_lossy().starts_with("gwt-") {
             continue;
         }
-        write_dir_assets(
+        write_dir_assets_inner(
             subdir,
             worktree,
             &dest.join(subdir_name),
             tracked_paths,
             policy,
+            false,
             plan,
         )?;
     }
@@ -748,6 +755,11 @@ mod tests {
         let case_variant = dir.path().join(".claude/skills/gwt-EXECUTE");
         fs::create_dir_all(&case_variant).unwrap();
         fs::write(case_variant.join("old.md"), "old").unwrap();
+        // The project's own command, not checked in. gwt's repository has a
+        // command of the same name for itself.
+        let release = dir.path().join(".claude/commands/release.md");
+        fs::create_dir_all(release.parent().unwrap()).unwrap();
+        fs::write(&release, "project release").unwrap();
 
         let plan = plan_distribution_to_worktree_for_targets(
             dir.path(),
@@ -758,7 +770,7 @@ mod tests {
         let paths: Vec<_> = plan.mutation_paths().collect();
         assert!(paths.contains(&stale.as_path()));
         assert!(paths.contains(&retired.as_path()));
-        let command = dir.path().join(".claude/commands/release.md");
+        let command = dir.path().join(".claude/commands/gwt-execute.md");
         assert!(paths.contains(&command.as_path()));
         assert!(!paths.contains(&scripts.as_path()));
         assert!(!paths.iter().any(|path| path.starts_with(&user)));
@@ -769,6 +781,7 @@ mod tests {
         assert!(!stale.exists());
         assert!(!scripts.exists());
         assert!(command.exists());
+        assert_eq!(fs::read_to_string(&release).unwrap(), "project release");
         assert!(!case_variant.join("old.md").exists());
         assert!(dir
             .path()

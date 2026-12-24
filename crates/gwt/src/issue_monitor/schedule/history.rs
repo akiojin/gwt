@@ -261,6 +261,14 @@ impl Index {
                     crate::knowledge_bridge::parent_spec_from_body(&row.body)
                 });
             }
+            // A deleted or transferred Issue owns nothing. Waiting for it would
+            // hold back every queued Issue behind the one that asked.
+            if working
+                .as_ref()
+                .is_some_and(|set| set.absent.contains(&issue))
+            {
+                return Ok(None);
+            }
             if let Some(owner) = self.owners.get(&issue) {
                 return Ok(*owner);
             }
@@ -477,6 +485,81 @@ mod tests {
         let batch = reader.request(&[41]).0;
         assert!(batch.pending.is_empty());
         assert_eq!(batch.data.1.get(&900), Some(&member));
+    }
+
+    #[test]
+    fn a_deleted_issue_in_a_past_session_does_not_hold_the_queue() {
+        use crate::issue_cache::{refresh_monitor_working_set_with, MonitorWorkingSetReaders};
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/fixture/schedule.git",
+            ],
+        ] {
+            assert!(gwt_core::test_support::fixture_git_command(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let roster = crate::agent_names::mutate_project_roster(
+            &root,
+            &sessions,
+            crate::agent_names::AgentRosterAction::Resize { size: 2 },
+            None,
+        )
+        .unwrap();
+        let mut session =
+            gwt_agent::Session::new(&root, "work/issue-901", gwt_agent::AgentId::Codex);
+        session.linked_issue_number = Some(901);
+        let member = roster.members[0].agent_member_id.clone();
+        session.agent_member_id = Some(member.clone());
+        session.save(&sessions).unwrap();
+        let cache = crate::issue_cache::issue_cache_root_for_repo_path(&root).unwrap();
+        let reader = Reader::install(&root);
+        reader.request(&[41]);
+        // Inject the publication event below; keep OS callbacks out of this test.
+        let mut index = Index {
+            watcher: Some(notify::recommended_watcher(|_| {}).unwrap()),
+            ..Default::default()
+        };
+        index.owners.insert(41, Some(900));
+        index.refresh(&reader, &root).unwrap();
+        assert!(reader.request(&[41]).0.pending.contains(&41));
+        let pass = refresh_monitor_working_set_with(
+            &cache,
+            "fixture/schedule",
+            &Default::default(),
+            gwt_core::timestamp::UtcTimestamp::now(),
+            MonitorWorkingSetReaders {
+                page: &mut |_| panic!("cold reader"),
+                issue: &mut |number| {
+                    Err(format!(
+                        "gh issue view #{number}: GraphQL: Could not resolve to an issue or pull \
+                         request with the number of {number}. (repository.issue)"
+                    ))
+                },
+                linked_prs: &mut |_| Ok(Default::default()),
+            },
+            &mut |_| reader.invalidate(None, false),
+        )
+        .unwrap();
+        assert!(pass.filled.is_empty());
+        assert_eq!(index.refresh(&reader, &root).unwrap(), (true, false));
+        let batch = reader.request(&[41]).0;
+        assert!(
+            batch.pending.is_empty(),
+            "nobody can ever read the deleted Issue"
+        );
+        assert_eq!(batch.data.1.get(&900), None);
     }
 
     #[test]
