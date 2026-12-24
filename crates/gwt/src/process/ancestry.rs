@@ -14,6 +14,23 @@ pub(super) fn is_descendant_of(pid: u32, ancestor: u32) -> Result<bool, sysinfo:
     .map_err(Into::into)
 }
 
+/// The processes from `ancestor` down to `pid`, both included.
+pub(super) fn chain_below(pid: u32, ancestor: u32) -> io::Result<Option<Vec<u32>>> {
+    #[cfg(windows)]
+    let parents = windows_parent_ids()?;
+    let mut chain = vec![pid];
+    let related = walk_parents(pid, ancestor, |pid| {
+        #[cfg(windows)]
+        let next = parents.get(&pid).copied();
+        #[cfg(not(windows))]
+        let next = parent_id(pid)?;
+        chain.extend(next);
+        Ok(next)
+    })?;
+    chain.reverse();
+    Ok(related.then_some(chain))
+}
+
 fn walk_parents(
     mut pid: u32,
     ancestor: u32,
@@ -193,6 +210,11 @@ mod tests {
             .unwrap()
             .as_u32();
         assert!(crate::process::is_descendant_of(pid, parent).unwrap());
+        assert_eq!(chain_below(pid, parent).unwrap(), Some(vec![parent, pid]));
+        assert_eq!(chain_below(pid, u32::MAX).unwrap(), None);
+        let commands = crate::process::command_lines_below(pid, parent).unwrap();
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[1], std::env::args().collect::<Vec<_>>());
         assert!(!crate::process::is_descendant_of(u32::MAX, pid).unwrap());
         assert!(!crate::process::is_descendant_of(pid, pid).unwrap());
         assert!(!crate::process::is_descendant_of(0, pid).unwrap());

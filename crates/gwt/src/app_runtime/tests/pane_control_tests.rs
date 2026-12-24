@@ -3467,6 +3467,7 @@ fn agent_pane_list_windows_returns_scoped_state_without_terminal_snapshots() {
                 })
                 .collect(),
             work_items: Vec::new(),
+            launches: Vec::new(),
         },
         running_agent_count: value["running_agent_count"].as_u64().unwrap() as u32,
         running_agents: serde_json::from_value(value["running_agents"].clone()).unwrap(),

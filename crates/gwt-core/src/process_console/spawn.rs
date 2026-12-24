@@ -512,7 +512,7 @@ async fn spawn_logged_inner(
             Some(caller) => crate::github_budget::spawn_source_for_caller(args, caller),
             None => crate::github_budget::spawn_source(args),
         };
-        ledger.record_spawn_from(crate::github_quota::classify_gh_args(args), &source, now);
+        ledger.record_gh_spawn(args, &source, now);
     }
     let program = program.into();
     let spawn_id = SPAWN_ID.fetch_add(1, Ordering::Relaxed);

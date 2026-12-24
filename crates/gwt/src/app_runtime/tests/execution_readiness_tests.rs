@@ -3497,15 +3497,21 @@ fn fresh_execution_generic_close_preserves_activated_or_replaced_candidate() {
 
 #[test]
 fn automatic_resume_successor_created_installs_active_authority_before_pty_spawn() {
-    automatic_resume_capability_install(false);
+    automatic_resume_capability_install(false, false);
+}
+
+/// FR-004 of SPEC core/agent-interruption-lifecycle.
+#[test]
+fn only_an_automatic_restore_keeps_the_interruption_count() {
+    automatic_resume_capability_install(false, true);
 }
 
 #[test]
 fn automatic_resume_capability_install_failure_reaches_unbound_pty() {
-    automatic_resume_capability_install(true);
+    automatic_resume_capability_install(true, false);
 }
 
-fn automatic_resume_capability_install(fail_install: bool) {
+fn automatic_resume_capability_install(fail_install: bool, restored: bool) {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3577,6 +3583,7 @@ fn automatic_resume_capability_install(fail_install: bool) {
     let mut source = gwt_agent::Session::load(&path).unwrap();
     let native_id = uuid::Uuid::new_v4().to_string();
     source.agent_session_id = Some(native_id.clone());
+    source.consecutive_interruptions = 1;
     source.save(&sessions).unwrap();
     let rollouts = codex_home.join("sessions");
     fs::create_dir_all(&rollouts).unwrap();
@@ -3600,6 +3607,10 @@ fn automatic_resume_capability_install(fail_install: bool) {
         "this is the Automatic continuation intent of an explicit Resume, not a startup restore"
     );
     assert_eq!(config.session_mode, gwt_agent::SessionMode::Resume);
+    let config = gwt_agent::LaunchConfig {
+        automatic_restore: restored,
+        ..config
+    };
     let executor = tokio::runtime::Runtime::new().unwrap();
     executor.block_on(async {
         let checkpoint = owner.pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall).await.unwrap();
@@ -3614,7 +3625,14 @@ fn automatic_resume_capability_install(fail_install: bool) {
         assert!(captured.pty.is_none(), "authority must be installed before any physical child exists");
         assert!(owner.probe(&target_id, captured.incarnation).await.is_err());
         let successor = captured.session.as_ref().expect("actual persisted resume Session");
+        assert_eq!(successor.consecutive_interruptions, u8::from(restored));
         let grant = captured.grant.as_ref().expect("actual owner-issued resume capability");
+        if restored {
+            checkpoint.release();
+            // Only the restore command carries the source this would retire.
+            assert!(launch.await.unwrap().is_err());
+            return;
+        }
         if fail_install {
             assert_ne!(successor.id, source_id);
             assert!(successor.execution_binding.is_none());

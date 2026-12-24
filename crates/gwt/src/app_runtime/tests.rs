@@ -505,13 +505,7 @@ fn write_issue_link_store(repo_path: &Path, branches: HashMap<String, u64>) {
 }
 
 #[cfg(unix)]
-fn write_fake_project_index_runtime(home: &Path) {
-    let legacy_python = home
-        .join(".gwt")
-        .join("runtime")
-        .join("chroma-venv")
-        .join("bin")
-        .join("python3");
+fn write_fake_project_index_runtime() {
     let script = r#"#!/bin/sh
 for arg in "$@"; do
   if [ "$arg" = "-c" ]; then
@@ -549,16 +543,7 @@ esac
 printf '%s\n' '{"ok":false,"error":"unexpected fake python invocation"}'
 exit 1
 "#;
-    for python in [
-        legacy_python,
-        gwt_core::runtime::project_index_python_path(),
-    ] {
-        fs::create_dir_all(python.parent().expect("fake python parent"))
-            .expect("create fake python dir");
-        fs::write(&python, script).expect("write fake python");
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).expect("chmod fake python");
-    }
+    gwt_core::test_support::write_fake_project_index_python(script);
 }
 
 fn write_fake_gh_issue_list(temp_root: &Path) -> PathBuf {
@@ -2127,6 +2112,7 @@ fn sample_runtime_with_events(
 
         pending_workspace_resume_contexts: HashMap::new(),
         inflight_launches: HashMap::new(),
+        window_launches: HashMap::new(),
         initial_launch_workers: HashMap::new(),
         project_open_started: None,
         pending_startup_pm_tabs: Vec::new(),
@@ -2168,6 +2154,7 @@ fn sample_runtime_with_events(
         pending_startup_restore_log: None,
         pending_restore_summaries: Vec::new(),
         restore_launch_windows: HashMap::new(),
+        launch_first_message: Default::default(),
         pending_startup_auto_resume_sessions: Vec::new(),
         startup_admission_session_ids: Default::default(),
         startup_auto_resume_ready_pending: false,
@@ -7841,17 +7828,31 @@ fn bound_runtime_launch_completion(
     )
 }
 
-/// The exact Codex notice observed on 2026-08-16, soft-wrapped as the TUI
-/// prints it.
+/// The Codex notice observed on 2026-08-16, soft-wrapped as the TUI prints it.
+/// Only the year differs: a notice whose reset has passed holds nothing, so
+/// the reset has to stay ahead of the clock the tests run on.
 const CODEX_USAGE_LIMIT_SCREEN: &str = "\
 ■ You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage
-  to purchase more credits or try again at Aug 22nd, 2026 12:46 PM.";
+  to purchase more credits or try again at Aug 22nd, 2126 12:46 PM.";
 
 /// The exact Claude wording observed on 2026-08-17 (Issue #3616 comment). It
 /// names no provider, so the account can only be attributed from the pane.
 const CLAUDE_USAGE_LIMIT_SCREEN: &str = "\
 You've hit your weekly limit · resets Aug 20 at 6am (Asia/Tokyo)
 /usage-credits to finish what you're working on.";
+
+/// `Aug 20` in [`CLAUDE_USAGE_LIMIT_SCREEN`] prints no year. A test that reads
+/// the notice on the host's clock needs a reset that is still ahead of it.
+fn upcoming_claude_reset() -> (time::Date, String) {
+    let date = time::OffsetDateTime::now_utc().date() + time::Duration::days(3);
+    let month = date.month().to_string();
+    let printed = format!("{} {}", &month[..3], date.day());
+    (date, printed)
+}
+
+fn current_claude_usage_limit_screen() -> String {
+    CLAUDE_USAGE_LIMIT_SCREEN.replace("Aug 20", &upcoming_claude_reset().1)
+}
 
 /// The screen a Claude pane shows after a provider API error ended its turn:
 /// the error, the CLI's own "done" line, then the prompt it went back to.
@@ -8714,7 +8715,7 @@ fn approval_owner_tick(
 /// as missing, the legacy per-kind semantic actions fail hard, and repair
 /// (`index-*`) succeeds instantly.
 #[cfg(unix)]
-fn write_fake_project_index_runtime_with_missing_issues_scope(home: &Path) {
+fn write_fake_project_index_runtime_with_missing_issues_scope() {
     let script = r#"#!/bin/sh
 for arg in "$@"; do
   if [ "$arg" = "-c" ]; then
@@ -8744,22 +8745,7 @@ esac
 printf '%s\n' '{"ok":false,"error":"unexpected fake python invocation"}'
 exit 1
 "#;
-    let legacy_python = home
-        .join(".gwt")
-        .join("runtime")
-        .join("chroma-venv")
-        .join("bin")
-        .join("python3");
-    for python in [
-        legacy_python,
-        gwt_core::runtime::project_index_python_path(),
-    ] {
-        fs::create_dir_all(python.parent().expect("fake python parent"))
-            .expect("create fake python dir");
-        fs::write(&python, script).expect("write fake python");
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).expect("chmod fake python");
-    }
+    gwt_core::test_support::write_fake_project_index_python(script);
 }
 
 struct PermissionDeniedCreateIssueClient;
@@ -13243,6 +13229,8 @@ mod issue_monitor_settings_tests;
 #[cfg(test)]
 mod knowledge_tests;
 #[cfg(test)]
+mod launch_stage_tests;
+#[cfg(test)]
 mod managed_codex_config_tests;
 #[cfg(test)]
 mod managed_launch_tests;
@@ -13268,6 +13256,8 @@ mod registry_sessions_tests;
 mod restore_launch_tests;
 #[cfg(test)]
 mod runtime_contract_tests;
+#[cfg(test)]
+mod session_history_tests;
 #[cfg(test)]
 mod startup_status_tests;
 #[cfg(test)]
