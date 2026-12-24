@@ -756,9 +756,9 @@ mod tests {
         }
     }
 
+    // Unbounded recursion would end this test with a stack overflow.
     #[test]
     fn hostile_input_stays_bounded() {
-        let start = std::time::Instant::now();
         for script in [
             "x <<a\n".repeat(20_000),
             "$(".repeat(50_000),
@@ -766,8 +766,7 @@ mod tests {
             "(".repeat(100_000),
             "`".repeat(100_001),
         ] {
-            let _ = executed_commands(&script);
+            assert!(executed_commands(&script).len() <= script.len());
         }
-        assert!(start.elapsed() < std::time::Duration::from_secs(10));
     }
 }

@@ -2,7 +2,7 @@
 //!
 //! A CLI started from inside a session inherits the session's environment, so
 //! `GWT_SESSION_ID` alone never proves that an event belongs to that session
-//! (specs/skills/hook-registration-ownership.md FR-022, FR-026). The process
+//! (`hook-registration-ownership` FR-022, FR-026). The process
 //! chain between this hook and the recorded child of the session shows whether
 //! another CLI sits in between.
 
