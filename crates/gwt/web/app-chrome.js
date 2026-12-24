@@ -49,7 +49,7 @@ const COPY = {
     issues: { label: "Issues", title: "Issues: what is waiting, running and done" },
     works: { label: "Monitor", title: "Monitor: the agents at work now, their output, and why one is waiting" },
     board: { label: "Board", title: "Board: reports, requests, and blockers posted between agents" },
-    index: { label: "Index", title: "Index: search indexed project content" },
+    index: { label: "Search", title: "Search: find issues, specs, conversations and files in this project" },
     more: { label: "More", title: "All screens" },
   },
   unavailable: {

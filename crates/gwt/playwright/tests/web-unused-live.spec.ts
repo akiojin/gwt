@@ -62,7 +62,7 @@ test.describe("Issue #5601 web cleanup (isolated live checkout)", () => {
 
       const rail = page.locator("#op-rail");
       const entry = (surface: string) => rail.locator(`[data-surface="${surface}"]`);
-      await expect(rail.locator(".op-rail__surface .op-rail__surface-label")).toHaveText(["Themes", "Issues", "Agent history", "Board", "Index"]);
+      await expect(rail.locator(".op-rail__surface .op-rail__surface-label")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board", "Search"]);
       await page.locator('#app-tools [data-surface="settings"]').click();
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       await expect(settings).toBeVisible({ timeout: 30_000 });
