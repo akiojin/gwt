@@ -2,7 +2,7 @@
 id: installer-and-update
 title: インストーラとアップデート — 配布 asset 契約・自動更新・更新 CTA・プラットフォーム別 installer
 area: release
-version: 6
+version: 7
 revision: 1
 status: current
 depends_on:
@@ -132,20 +132,20 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
   - Linux: `gwt-linux-x86_64.tar.gz`, `gwt-linux-aarch64.tar.gz`
   - macOS: `gwt-macos-x86_64.tar.gz`, `gwt-macos-arm64.tar.gz`, `gwt-macos-universal.dmg`
   - Windows: `gwt-windows-x86_64.zip`, `gwt-windows-x86_64.msi`
-- **FR-016**: npm postinstall と `bin/gwt.cjs` は raw binary ではなく portable archive を取得し、同じ release asset 契約を参照して `bin/gwt` / `bin/gwt.exe` を配置する
-- **FR-017**: Node package が `"type": "module"` でも postinstall / launcher は実行可能であること
+- **FR-016**: npm postinstall と `bin/gwt.cjs` は raw binary ではなく portable archive を取得し、同じ release asset 契約を参照して `bin/gwt` / `bin/gwt.exe` を配置する（廃止済み：npm と bunx での配布は 2026-05-21 の変更（コミット c8d269c072「npm の配布経路を外す」）で製品から無くなった。配布は GitHub Releases の installer と portable archive で行う。削除せず明記して残す）
+- **FR-017**: Node package が `"type": "module"` でも postinstall / launcher は実行可能であること（廃止済み：npm と bunx での配布は 2026-05-21 の変更（コミット c8d269c072「npm の配布経路を外す」）で製品から無くなった。配布は GitHub Releases の installer と portable archive で行う。削除せず明記して残す）
 
 ### 2026-04-20 更新: Runtime Daemon bundle update 契約
 
 - **FR-018**: update payload は `gwt` と `gwtd` を同一 bundle として扱い、片方だけを steady-state に残す部分更新を許可してはならない。
 - **FR-019**: startup update check と `gwt update` は bundle version を解決し、post-update の `gwt` と `gwtd` が同一 revision であることを確認しなければならない。
-- **FR-020**: installer、portable archive、npm / bunx、Docker bootstrap は bundle contract を共有し、binary ごとに別 version source を持ってはならない。
+- **FR-020**: installer、portable archive、npm / bunx、Docker bootstrap は bundle contract を共有し、binary ごとに別 version source を持ってはならない。（廃止済み：この行のうち、npm・bunx に関わる部分。npm の配布は 2026-05-21 に製品から無くなった。ほかの部分は有効）
 
 ### 2026-04-21 更新: macOS signed/notarized DMG 契約
 
 - **FR-021**: macOS Release workflow は `APPLE_CERT_APP_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_ID_PASSWORD`, `APPLE_TEAM_ID` を使い、`GWT.app` と `gwt-macos-universal.dmg` を Developer ID Application 署名・notarization・staple 済みで公開しなければならない。
 - **FR-022**: macOS DMG 生成後、CI は `codesign --verify`, `xcrun stapler validate`, `spctl --assess`, `hdiutil attach` による検証を行い、いずれかが失敗した場合は release asset upload 前に fail しなければならない。
-- **FR-023**: macOS portable archive に含める `gwt` / `gwtd` は Developer ID Application 署名済み binary とし、npm / bunx install でも未署名 binary を配布しない。
+- **FR-023**: macOS portable archive に含める `gwt` / `gwtd` は Developer ID Application 署名済み binary とし、npm / bunx install でも未署名 binary を配布しない。（廃止済み：この行のうち、npm・bunx に関わる部分。npm の配布は 2026-05-21 に製品から無くなった。ほかの部分は有効）
 
 ### 2026-04-21 更新: Windows per-user MSI usability 契約
 
@@ -356,7 +356,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **AC-005**: `CI=true gwt` で起動した場合、更新チェックは実行されない。（原典シナリオ 5：CI 環境でスキップ）
 - **AC-006**: 起動時に更新チェック済み（最新）の状態で 24h 以内に再起動した場合、GitHub API は呼ばれず、キャッシュ結果を使用する。（原典シナリオ 6：TTL キャッシュ）
 - **AC-007**: macOS で `.app` bundle 外の `gwt` を実行しており、release に DMG と portable tarball の両方がある場合、updater は target の親ディレクトリが書き込み可能なら portable tarball を選び、non-writable なら DMG / PKG installer にフォールバックする。DMG / PKG を適用する経路では再起動対象は `/Applications` 配下の `.app` 実行ファイルになり、DMG の app bundle 置換は既存 `.app` を事前削除せず copy 成功後に swap される。（原典シナリオ 7：macOS CLI / Homebrew install からの安全な更新）
-- **AC-008**: package.json が `"type": "module"` を維持した状態で `postinstall` が走ると、platform/arch に対応する portable archive を release から取得し、archive から `gwt` / `gwt.exe` を抽出して `bin/` に配置する。`bin/gwt.cjs` も同じ asset 契約を参照して on-demand install できる。（原典シナリオ 8：npm / bunx install が portable archive から実行バイナリを配置する）
+- **AC-008**: package.json が `"type": "module"` を維持した状態で `postinstall` が走ると、platform/arch に対応する portable archive を release から取得し、archive から `gwt` / `gwt.exe` を抽出して `bin/` に配置する。`bin/gwt.cjs` も同じ asset 契約を参照して on-demand install できる。（原典シナリオ 8：npm / bunx install が portable archive から実行バイナリを配置する）（廃止済み：npm と bunx での配布は 2026-05-21 の変更（コミット c8d269c072「npm の配布経路を外す」）で製品から無くなった。配布は GitHub Releases の installer と portable archive で行う。削除せず明記して残す）
 - **AC-009**: Release workflow の macOS jobs が実行されると、`APPLE_*` secrets から一時 keychain が作成され、universal `gwt` / `gwtd`、`GWT.app`、`gwt-macos-universal.dmg` が署名され、`gwt-macos-universal.dmg` が Apple notarization に提出されて staple される。CI が codesign / stapler / Gatekeeper / mount 検証を通過した場合のみ GitHub Release に asset を upload する。（原典シナリオ 9：macOS Release asset が署名・notarize 済みで公開される）
 - **AC-010**: Windows ユーザーが `gwt-windows-x86_64.msi` を実行すると、MSI は `%LOCALAPPDATA%\Programs\GWT` に `gwt.exe` / `gwtd.exe` を配置し、新しい terminal で `gwt --version` が PATH 経由で実行でき、Start Menu の `GWT` shortcut から GUI を起動でき、executable / shortcut / native window に GWT アイコンが表示される。アンインストールすると PATH 追加、Start Menu shortcut、install folder が削除される。（原典シナリオ 10：Windows MSI install 後に gwt がすぐ使える）
 - **AC-011**: `Program Files\GWT\gwt.exe` が存在する環境で新 MSI を実行すると、MSI は install を停止し、旧 per-machine GWT を Windows Settings からアンインストールするよう案内する。ユーザーが旧版を削除してから新 MSI を再実行すると per-user install が成功する。（原典シナリオ 11：旧 per-machine MSI がある場合は per-user install を止める）
@@ -388,7 +388,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **AC-037**: 更新 CTA が表示されている状態で複数の alerts を追加すると、Alerts は CTA を覆わず CTA の上方向へ stack し、Alert の activation、deduplication、dismiss、自動消去後も CTA は右下の persistent lane に残る。CTA を dismiss した場合、alerts lane の挙動と live-region semantics は変化しない。（原典シナリオ 37：alerts stack の増減を shared host が吸収する）
 - **AC-038**: 更新 CTA を available から applying、ready、error へ遷移させると、Applying 中の非 dismiss、ready / error の modal 再表示を含む既存 state machine が維持され、更新 CTA は alerts の live region に含まれず、CTA 更新による alerts の重複読み上げが発生しない。狭幅 viewport でも CTA と alerts が水平 overflow せず、keyboard focus を視認できる。（原典シナリオ 38：CTA の状態機械とアクセシビリティ境界を維持する）
 - **AC-039**: updater 適用後に `gwt` と `gwtd` の version skew を steady-state に残さない（原典 SC-001a）。
-- **AC-040**: release asset / installer / portable archive / npm / bunx / Docker が同じ bundle contract を参照する（原典 SC-001b）。
+- **AC-040**: release asset / installer / portable archive / npm / bunx / Docker が同じ bundle contract を参照する（原典 SC-001b）。（廃止済み：この行のうち、npm・bunx に関わる部分。npm の配布は 2026-05-21 に製品から無くなった。ほかの部分は有効）
 - **AC-041**: `gwt-core` と Node downloader が同じ machine-readable release asset contract を参照する（原典 SC-001c）。
 - **AC-042**: release workflow / installer / downloader の asset drift は contract-based regression test で検出される（原典 SC-001d）。
 - **AC-043**: クリック後に進捗 / 成功 / 失敗 / 確認 / 完了がすべて UI に surface される silent failure 経路が構造的に消える（原典 SC-014a）。
@@ -414,7 +414,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **AC-060**: macOS の DMG / PKG 適用後は、新しい `.app` から再起動する（原典 基底の成功基準 8。元は ID なし、転記時に付番）
 - **AC-061**: macOS DMG install は copy-then-swap で行い、copy 失敗時に既存 `.app` を失わない（原典 基底の成功基準 9。元は ID なし、転記時に付番）
 - **AC-062**: GitHub Release が portable archive と installer asset を stable name で公開する（原典 基底の成功基準 10。元は ID なし、転記時に付番）
-- **AC-063**: npm / bunx downloader と Rust updater fallback が同じ release asset 契約を参照する（原典 基底の成功基準 11。元は ID なし、転記時に付番）
+- **AC-063**: npm / bunx downloader と Rust updater fallback が同じ release asset 契約を参照する（原典 基底の成功基準 11。元は ID なし、転記時に付番）（廃止済み：npm と bunx での配布は 2026-05-21 の変更（コミット c8d269c072「npm の配布経路を外す」）で製品から無くなった。配布は GitHub Releases の installer と portable archive で行う。削除せず明記して残す）
 - **AC-064**: `gwt-macos-universal.dmg` は signed/notarized/stapled asset として公開される（原典「2026-04-21 更新: macOS signed/notarized DMG 契約」の追加成功基準 1。元は ID なし、転記時に付番）
 - **AC-065**: macOS portable archive 内の `gwt` / `gwtd` も署名済みである（原典「2026-04-21 更新: macOS signed/notarized DMG 契約」の追加成功基準 2。元は ID なし、転記時に付番）
 - **AC-066**: Release workflow の contract test が signing / notarization / staple / validation step の欠落を検知する（原典「2026-04-21 更新: macOS signed/notarized DMG 契約」の追加成功基準 3。元は ID なし、転記時に付番）
@@ -544,4 +544,5 @@ macOS authorization helper の legacy fallback は、frontend が `apply_update_
 - v3 r1（2026-12-09、#8149）：原典（Issue #2041 の spec コメント 7467245315／7467245566）と箇条単位で照合した。原典に同じ ID の無い行（AC-001〜AC-038 ほか）に語句の欠落は無く、差し替えは 0 件。原典が ID を付けていない規範の文で本ファイルに無かった 95 件を原文で追加した：Part 1 の成功基準 51 件（AC-053〜AC-103）、FR-010 refinement（FR-093）、Issue ごとの節の本文 29 件（FR-094〜FR-122）、Issue ごとの節の受け入れの記述 14 件（AC-104〜AC-117）。対象外に原典の Out of Scope 11 項目を原文で追記した。（差し替え 0 件、追加 95 件）
 - v4 r1（2026-12-10、#8149）：意味変更。オーナー指示（2026-12-05、Issue #8213）を反映し、RC チャンネルを前提にした自動更新の定め（FR-RC1〜FR-RC3、AC-118〜AC-120）を追加した（起草 2026-12-08）。実施は再設計・再構築の後。FR-RC1・FR-RC2 は Issue #8213 のオーナー指示の文面どおり。FR-RC3 と受け入れ基準の文面は、Issue #8213 の背景から起こした起草時の案である。適用のタイミングの条件、透明適用との関係、通知の頻度、正式チャンネルの選択は未整理（本文に記録）。2026-12-10 のオーナー裁定の要点 12 点と突き合わせ、食い違いは無い（12 点にリリース方式を扱う項は無い）。決定の原文（DECISIONS.md「リリース方式」）との突き合わせは未了で、Issue #8213 が引く文面までを確かめた。
 - v5 r1（2026-12-10、#8213）：意味変更。2026-12-10 のオーナー決定（RC フローの実施の前倒し）を受けて、RC を前提にした自動更新の定めを確定した。FR-RC3 を起草時の案から確定の文面（取得した実行ファイルの起動でだけ起動時に適用する）へ書き換え、FR-RC4（チャンネルの決め方）と FR-RC5（妨げないタイミングの定義）を追加し、AC-118〜AC-120 の文面と検証方法を確定した。FR-RC1・FR-RC2 はオーナー指示の文面のまま。全利用者の既定を RC チャンネルにするか、RC の通知の頻度、GUI からのチャンネルの選択は未整理（本文に記録）。
-- v6 r1（2026-12-24、#2041）：意味変更。更新の適用に失敗したときに元の gwt を起動し直す規則と、payload の取得を受信の途切れだけで打ち切る規則を FR-2041-1・FR-2041-2・AC-2041-1・AC-2041-2 に追加した。
+- v6 r1（2026-12-25、#8149）：npm・bunx での配布が 2026-05-21 に製品から無くなっていたことに合わせ、FR-016・FR-017・FR-020・FR-023、AC-008・AC-040・AC-063 に「廃止済み」と明記した。文面は変えていない。
+- v7 r1（2026-12-25、#2041）：意味変更。更新の適用に失敗したときに元の gwt を起動し直す規則と、payload の取得を受信の途切れだけで打ち切る規則を FR-2041-1・FR-2041-2・AC-2041-1・AC-2041-2 に追加した。
