@@ -4,6 +4,7 @@ use std::time::Instant;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 mod mobile_input;
+mod mobile_panel;
 
 #[derive(Default)]
 pub(crate) struct AppEventQueue {
@@ -166,6 +167,8 @@ fn user_event_priority(event: &UserEvent) -> AppEventPriority {
         },
         UserEvent::MobileControl(..)
         | UserEvent::MobileInput(_)
+        | UserEvent::MobileResync(_)
+        | UserEvent::MobilePanel(..)
         | UserEvent::AgentFrontend { .. }
         | UserEvent::PmConversationLoaded { .. }
         | UserEvent::MenuEvent(_)
@@ -12381,6 +12384,7 @@ impl AppRuntime {
             | FrontendEvent::RequestWorkAdvisory { id, .. }
             | FrontendEvent::SelectKnowledgeBridgeEntry { id, .. }
             | FrontendEvent::EditIssueSubtask { id, .. }
+            | FrontendEvent::EditIssue { id, .. }
             | FrontendEvent::RunBranchCleanup { id, .. }
             | FrontendEvent::SyncBranchCleanup { id, .. }
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
@@ -12875,6 +12879,7 @@ impl AppRuntime {
             | FrontendEvent::RequestWorkAdvisory { id, .. }
             | FrontendEvent::SelectKnowledgeBridgeEntry { id, .. }
             | FrontendEvent::EditIssueSubtask { id, .. }
+            | FrontendEvent::EditIssue { id, .. }
             | FrontendEvent::RunBranchCleanup { id, .. }
             | FrontendEvent::SyncBranchCleanup { id, .. }
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
@@ -13592,6 +13597,12 @@ impl AppRuntime {
                 number,
                 change,
             } => self.issue_subtask_events(&client_id, &id, request_id, number, change),
+            FrontendEvent::EditIssue {
+                id,
+                request_id,
+                number,
+                change,
+            } => self.issue_edit_events(&client_id, &id, request_id, number, change),
             FrontendEvent::RunBranchCleanup {
                 id,
                 branches,
@@ -14555,9 +14566,13 @@ impl AppRuntime {
                 WindowProcessStatus::Running | WindowProcessStatus::Starting => {
                     aggregate.running_count += 1
                 }
-                WindowProcessStatus::Waiting
-                | WindowProcessStatus::Stopped
-                | WindowProcessStatus::Interrupted => aggregate.block_count += 1,
+                WindowProcessStatus::Waiting => {
+                    aggregate.block_count += 1;
+                    aggregate.waiting_count += 1;
+                }
+                WindowProcessStatus::Stopped | WindowProcessStatus::Interrupted => {
+                    aggregate.block_count += 1
+                }
                 WindowProcessStatus::Error => {
                     aggregate.block_count += 1;
                     aggregate.error_count += 1;
@@ -15001,6 +15016,7 @@ impl AppRuntime {
         gwt::HubStateView {
             orphan_daemons: self.daemon_supervisor.orphan_views(),
             app_version: crate::runtime_support::current_app_version().to_string(),
+            device_name: gwt::process::current_hostname(),
             projects: self
                 .listed_tabs()
                 .filter_map(|tab| {
@@ -16176,6 +16192,7 @@ impl AppRuntime {
             };
             let event = if let Some(client_id) = client_id {
                 OutboundEvent::reply(client_id, event)
+                    .with_terminal_project(context.project_key.clone())
             } else {
                 OutboundEvent::project(context.project_key.clone(), event)
             };
@@ -16378,6 +16395,7 @@ impl AppRuntime {
         for target in targets {
             let event = if let Some(client_id) = &target {
                 OutboundEvent::reply(client_id, snapshot_event.clone())
+                    .with_terminal_project(context.project_key.clone())
             } else {
                 OutboundEvent::project(context.project_key.clone(), snapshot_event.clone())
             };

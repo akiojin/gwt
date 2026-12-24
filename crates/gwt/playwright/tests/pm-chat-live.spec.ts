@@ -37,7 +37,7 @@ test('typed model content selects the renderer across surfaces', async ({ page }
   await page.addInitScript(value => localStorage.setItem('gwt:ui:theme', value), theme);
   await gotoEmbeddedModules(page);
   const style = await page.addStyleTag({ content: `
-    body { height: auto !important; overflow: auto !important; }
+    body { display: block !important; height: auto !important; overflow: auto !important; }
     body > :not(#typed-content-host):not(script) { display: none !important; }
     #typed-content-host { display: grid; gap: var(--space-3); padding: var(--space-3); background: var(--color-canvas); color: var(--color-text); }
     #typed-content-host > section { height: 820px; min-height: 0; border: 1px solid var(--color-border); background: var(--color-surface); overflow: auto; }
@@ -135,7 +135,7 @@ test('typed model content selects the renderer across surfaces', async ({ page }
     expect(evidence.types).toEqual([Array(4).fill('markdown_tree'), Array(2).fill('markdown_tree')]);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     const host = page.locator('#typed-content-host');
-    await host.locator('[data-surface="knowledge"] .knowledge-section').last().locator('summary').click();
+    await host.locator('[data-surface="knowledge"] details.knowledge-section').last().locator('summary').click();
     for (const surface of ['board', 'knowledge', 'release']) {
       const panel = host.locator(`:scope > [data-surface="${surface}"]`);
       await expect(panel.locator('.knowledge-markdown-body strong')).toHaveCount(surface === 'board' ? 2 : 1);

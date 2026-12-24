@@ -23,6 +23,13 @@ test.describe("Agent-prioritized focus cycling", () => {
   test.setTimeout(60_000);
   test.use({ deviceScaleFactor: 1, viewport: { width: 1440, height: 900 } });
 
+  test("a session link from Home opens that session and leaves a plain project address", async ({ page }) => {
+    await openFixture(page, "?issue=12&window=agent-waiting");
+    await expect(page.locator(".works-full-name")).toHaveText(agentNames["agent-waiting"]);
+    await expect(agentTile(page, "agent-waiting")).toBeVisible();
+    expect(new URL(page.url()).search).toBe("");
+  });
+
   test("cycles canonical live Works in runtime priority order and reuses the native terminal", async ({ page }, testInfo) => {
     const problems = recordErrors(page);
     await openFixture(page);
@@ -114,10 +121,10 @@ test.describe("Agent-prioritized focus cycling", () => {
   });
 });
 
-async function openFixture(page: Page): Promise<void> {
+async function openFixture(page: Page, search = ""): Promise<void> {
   if (!process.env.GWT_PLAYWRIGHT_BASE_URL) await installEmbeddedRoutes(page);
   await installFocusCycleBackend(page);
-  await page.goto(focusAppUrl);
+  await page.goto(`${focusAppUrl}${search}`);
 }
 
 function recordErrors(page: Page): string[] {

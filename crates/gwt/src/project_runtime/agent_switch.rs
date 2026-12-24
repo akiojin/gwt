@@ -206,7 +206,7 @@ fn recover_previous_host_intents(root: &Path) -> io::Result<()> {
                     .map_err(switch_io)?;
             } else {
                 prefs.transition_agent_switch(&old.request.operation_id, AgentSwitchStage::Unknown,
-                    Some("Host restarted after stopping began. Open the saved work in Works; no stop is replayed.".into())).map_err(switch_io)?;
+                    Some("Host restarted after stopping began. Open the saved work in Monitor; no stop is replayed.".into())).map_err(switch_io)?;
             }
         }
         Ok(())
@@ -901,7 +901,7 @@ fn drive_switch(
                 &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             ) {
                 return Err(switch_io(
-                    "Saved work is paused; the target is no longer queued. Open saved work in Works.",
+                    "Saved work is paused; the target is no longer queued. Open saved work in Monitor.",
                 ));
             }
             *prefs = monitor.prefs();
@@ -947,13 +947,13 @@ fn drive_switch(
                                 })
                         });
                 if launched {
-                    prefs.transition_agent_switch(&intent.request.operation_id, Completed, Some("The same member is working on the next issue. Previous work is saved in Works.".into())).map_err(switch_io)?;
+                    prefs.transition_agent_switch(&intent.request.operation_id, Completed, Some("The same member is working on the next issue. Previous work is saved in Monitor.".into())).map_err(switch_io)?;
                 } else if prefs
                     .failed_issues
                     .iter()
                     .any(|failure| failure.issue_number == target_issue)
                 {
-                    prefs.transition_agent_switch(&intent.request.operation_id, Unknown, Some("The next issue could not start. Previous work is saved; resume it from Works.".into())).map_err(switch_io)?;
+                    prefs.transition_agent_switch(&intent.request.operation_id, Unknown, Some("The next issue could not start. Previous work is saved; resume it from Monitor.".into())).map_err(switch_io)?;
                 }
             }
             Ok(())

@@ -592,10 +592,11 @@ fn project_aggregate_is_the_single_definition_of_run_block_idle_error() {
         (
             aggregate.running_count,
             aggregate.block_count,
+            aggregate.waiting_count,
             aggregate.idle_count,
             aggregate.error_count
         ),
-        (2, 4, 1, 1),
+        (2, 4, 1, 1, 1),
         "RUN counts launching agents, BLOCK includes stopped and errored agents, IDLE is waiting for work"
     );
 }

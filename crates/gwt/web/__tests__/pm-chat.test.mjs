@@ -71,7 +71,7 @@ test('Chat opens its bound PM terminal in Works without losing the draft', () =>
   const draft = root.querySelector('.pm-chat__draft');
   draft.value = 'Keep this unfinished request';
   const button = [...root.querySelectorAll('.pm-chat__chat button')]
-    .find(node => node.textContent === 'Open terminal in Works');
+    .find(node => node.textContent === 'Open terminal in Monitor');
   assert.ok(button, 'Chat offers a direct Works terminal action');
   button.click();
   assert.deepEqual(opened, ['session']);

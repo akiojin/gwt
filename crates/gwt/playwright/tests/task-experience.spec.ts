@@ -88,7 +88,7 @@ test.describe('T-022 PM view retirement (isolated checkout)', () => {
       const projectUrl = page.url();
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       await expect(page.locator('.workspace-window .pm-chat')).toHaveCount(0);
-      const pmEntry = page.locator('#app-head-nav').getByRole('button', { name: /^Project Manager/ });
+      const pmEntry = page.locator('#app-head-nav').getByRole('button', { name: /^Needs you/ });
       await expect(pmEntry).toBeVisible();
       await pmEntry.click({ timeout: 15_000 });
       await expect(page).toHaveURL(/\?view=decisions$/);

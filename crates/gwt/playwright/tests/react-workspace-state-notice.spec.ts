@@ -84,11 +84,12 @@ test.describe("React workspace state notice", () => {
     await expect(banner).toContainText(`${notice.path}: ${notice.message}`);
     await expect(banner.locator("img, b")).toHaveCount(0);
 
-    // The island is display: contents, so the banner keeps its full-width
-    // grid area in the existing shell.
+    // The island is display: contents, so the banner keeps its grid area:
+    // the whole width beside the navigation.
     const appBox = await page.locator("#app").boundingBox();
+    const sideBox = await page.locator("#app .workspace-tools").boundingBox();
     const bannerBox = await banner.boundingBox();
-    expect(bannerBox!.width).toBeGreaterThan(appBox!.width * 0.9);
+    expect(bannerBox!.width).toBeGreaterThan((appBox!.width - sideBox!.width) * 0.9);
 
     await banner.getByRole("button", { name: "Retry" }).click();
     await expect.poll(() => page.evaluate(() => window.__gwtReactNoticeSocket!.sent))

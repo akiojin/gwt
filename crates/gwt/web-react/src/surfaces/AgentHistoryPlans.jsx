@@ -19,8 +19,20 @@ const REASON_LABELS = {
 };
 const TOOL_DEFAULT = "Tool default";
 
-const utcMinute = value => value && Number.isFinite(Date.parse(value))
-  ? new Date(value).toISOString().replace("T", " ").slice(0, 16) : "Unknown";
+const pad = value => String(value).padStart(2, "0");
+// A session is remembered by the reader's own clock; the exact value stays in the title.
+export function localMinute(value) {
+  const time = value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(time)) return "Unknown";
+  const at = new Date(time);
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+}
+
+// An issue number opens its issue where the page can do so.
+function IssueLink({ number, label, onOpenIssue }) {
+  if (!number || !onOpenIssue) return label;
+  return <button type="button" className="agent-history__issue" data-open-issue={number} onClick={() => onOpenIssue(number)}>{label}</button>;
+}
 
 function issueLabel(item) {
   const title = item.title ? ` ${item.title}` : "";
@@ -38,6 +50,7 @@ export function historyRows(members = []) {
     agent: member.name || item.name || "Unknown agent",
     pm: item.role === "pm",
     issue: issueLabel(item),
+    issueNumber: item.issue_number || null,
     environment: item.environment
       || (item.provider ? `${item.provider} (not registered as an execution environment)` : "Unknown"),
     model: item.model || item.environment_model || TOOL_DEFAULT,
@@ -96,7 +109,7 @@ function UnassignedIssue({ row, targets, snapshot, blockedReason, onAssign }) {
     <li data-issue-number={row.issueNumber}>
       <strong>{`#${row.issueNumber}`}</strong>
       <span className="roster-plan-reason">
-        {`${row.cause} · waiting since ${utcMinute(row.since)} UTC`}
+        {`${row.cause} · waiting since ${localMinute(row.since)}`}
         {row.failure ? ` · ${row.failure}` : ""}
         {row.suggested ? ` · Suggested: ${row.suggested}` : ""}
       </span>
@@ -114,7 +127,7 @@ function UnassignedIssue({ row, targets, snapshot, blockedReason, onAssign }) {
   );
 }
 
-function HistoryPlans({ store, onAssign }) {
+function HistoryPlans({ store, onAssign, onOpenIssue }) {
   const model = useStoreSelector(store, selectModel) || {};
   const waiting = unassignedIssues(model);
   const targets = (model.members || []).filter(member => !(model.pmMemberIds || []).includes(member.member_id));
@@ -140,7 +153,7 @@ function HistoryPlans({ store, onAssign }) {
                   <th scope="col">Model</th>
                   <th scope="col">Reasoning</th>
                   <th scope="col">Result</th>
-                  <th scope="col">Started (UTC)</th>
+                  <th scope="col">Started</th>
                 </tr>
               </thead>
               <tbody>
@@ -150,12 +163,12 @@ function HistoryPlans({ store, onAssign }) {
                       {row.agent}
                       {row.pm ? <span className="window-role-badge">PM</span> : null}
                     </td>
-                    <td>{row.issue}</td>
+                    <td><IssueLink number={row.issueNumber} label={row.issue} onOpenIssue={onOpenIssue} /></td>
                     <td>{row.environment}</td>
                     <td>{row.model}</td>
                     <td>{row.reasoning}</td>
                     <td>{row.result}</td>
-                    <td>{utcMinute(row.startedAt)}</td>
+                    <td title={row.startedAt || undefined}>{localMinute(row.startedAt)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -173,7 +186,7 @@ function HistoryPlans({ store, onAssign }) {
           <ol aria-label="Planned assignments">
             {plan.rows.map(row => (
               <li key={row.key} data-member-id={row.memberId} data-issue-number={row.issueNumber}>
-                <strong>{`${row.agent} → #${row.issueNumber}`}</strong>
+                <strong>{`${row.agent} → `}<IssueLink number={row.issueNumber} label={`#${row.issueNumber}`} onOpenIssue={onOpenIssue} /></strong>
                 <span className="roster-plan-reason">{row.reason}</span>
                 <span className="agent-plans__badge">Planned</span>
               </li>
@@ -258,7 +271,7 @@ function MemberStats({ member, number }) {
   ));
 }
 
-const PAST_COLUMNS = ["Agent", "Kind", "Issues", "Period (UTC)", "Posts"];
+const PAST_COLUMNS = ["Agent", "Kind", "Issues", "Period", "Posts"];
 
 function PastContributors({ contributors, complete, date, number }) {
   const stats = [
@@ -275,7 +288,7 @@ function PastContributors({ contributors, complete, date, number }) {
           <div key={label} className="roster-stat"><b>{number(complete === false ? null : value)}</b><span>{label}</span></div>
         ))}
       </div>
-      <p className="roster-description">Previous contributors recorded in sessions and Board. Periods are shown in UTC.</p>
+      <p className="roster-description">Previous contributors recorded in sessions and Board. Times are in your local time.</p>
       <table>
         <thead><tr>{PAST_COLUMNS.map(label => <th key={label}>{label}</th>)}</tr></thead>
         <tbody>
@@ -311,7 +324,7 @@ function CurrentWork({ member, current, title, onOpen, date, recordedConfig, rec
         <li className="roster-now">
           <small>Now</small>
           <button type="button" onClick={onOpen}>{current.issue_number ? `#${current.issue_number}` : "—"} {title}</button>
-          <small className="roster-current-start">{started === "—" ? "Started: —" : `Started: ${started} UTC`}</small>
+          <small className="roster-current-start">{started === "—" ? "Started: —" : `Started: ${started}`}</small>
           <small className="roster-current-config">{recordedConfig(record)}</small>
           <small className="roster-current-role">{recordedRole(record)}</small>
           <span>Current work</span>
@@ -333,7 +346,7 @@ function AssignmentHistory({ member, current, date, recordedConfig, recordedRole
         {entries.length === 0 && <li>No assignment history yet.</li>}
         {entries.map(item => (
           <li key={item.session_id}>
-            <small>{date(item.started_at)} – {date(item.ended_at)} UTC</small>
+            <small>{date(item.started_at)} – {date(item.ended_at)}</small>
             <span>{item.issue_number ? `#${item.issue_number}` : "—"} {item.title || "—"}</span>
             <small className="roster-history-config">{recordedConfig(item)}</small>
             <small className="roster-history-role">{recordedRole(item)}</small>
@@ -369,7 +382,7 @@ function MemberRowContent({ name, avatar, purpose, traits, ledger, priorityNotic
         </div>
       </div>
       <Work className={onWork ? "roster-state roster-current" : "roster-state"} hidden={!state}
-        title={onWork ? "Open current work in Works" : undefined} {...workProps}>{state}</Work>
+        title={onWork ? "Open current work in Monitor" : undefined} {...workProps}>{state}</Work>
       <div className="roster-order" role="group" aria-label={`Order and deletion for ${name}`} hidden={!ledger || fixed}>
         <span className="roster-order-position" title="Assignment priority">{index + 1}</span>
         {controls.map(([action, glyph, label, edge]) => {
@@ -389,7 +402,7 @@ function ProjectAssignments({ summaries, projectKey, currentSession, onOpen }) {
   return summaries.map(summary => {
     const project = summary.project_name || "Unknown project";
     const title = summary.project_key === projectKey
-      ? currentSession === summary.session_id ? "Open current work in Works" : "Select this member"
+      ? currentSession === summary.session_id ? "Open current work in Monitor" : "Select this member"
       : `Open project ${project}`;
     return (
       <button key={JSON.stringify([summary.project_key, summary.session_id])} type="button"
@@ -405,7 +418,7 @@ function PmIdentity({ name, reason, onOpenWork, onOpenTerminal }) {
   return (
     <>
       <button type="button" className="roster-pm-name" disabled={!onOpenWork}
-        aria-label={onOpenWork ? `View ${name} in Works` : undefined} onClick={onOpenWork}>{name}</button>
+        aria-label={onOpenWork ? `View ${name} in Monitor` : undefined} onClick={onOpenWork}>{name}</button>
       <span className="roster-pm-wait" hidden={!reason}>{reason ? `Waiting for input · ${reason}` : ""}</span>
       <span className="window-role-badge">PM</span>
       <button type="button" className="wizard-button" data-action="pm-terminal" onClick={onOpenTerminal}>Open PM terminal</button>
@@ -413,10 +426,10 @@ function PmIdentity({ name, reason, onOpenWork, onOpenTerminal }) {
   );
 }
 
-export function AgentHistoryPlans({ store, onAssign, pmIdentity, rowContents = [], capacity, assignment, past, reviewHost, reviews, disabled, onOpenReview }) {
+export function AgentHistoryPlans({ store, onAssign, onOpenIssue, pmIdentity, rowContents = [], capacity, assignment, past, reviewHost, reviews, disabled, onOpenReview }) {
   return (
     <>
-      <MemoHistoryPlans store={store} onAssign={onAssign} />
+      <MemoHistoryPlans store={store} onAssign={onAssign} onOpenIssue={onOpenIssue} />
       {pmIdentity && createPortal(<PmIdentity {...pmIdentity} />, pmIdentity.host)}
       {rowContents.map(({ host, memberId, ...props }) =>
         createPortal(<MemberRowContent {...props} />, host, `member:${memberId}`))}
@@ -425,7 +438,7 @@ export function AgentHistoryPlans({ store, onAssign, pmIdentity, rowContents = [
       {assignment && createPortal(
         <>
           <h3>{assignment.member.name}</h3>
-          <p>Member since {assignment.date(assignment.member.created_at)} UTC</p>
+          <p>Member since {assignment.date(assignment.member.created_at)}</p>
           <p className="roster-member-id" title={assignment.shortId.title}>Member ID: {assignment.shortId.text}</p>
         </>, assignment.identityHost)}
       {assignment && createPortal(
@@ -437,7 +450,7 @@ export function AgentHistoryPlans({ store, onAssign, pmIdentity, rowContents = [
       {assignment && createPortal(<MemberStats {...assignment} />, assignment.statsHost)}
       {assignment?.current && createPortal(<CurrentWork {...assignment} />, assignment.currentHost, assignment.detailKey)}
       {assignment?.current && createPortal(
-        <button type="button" className="roster-open" onClick={assignment.onOpen}>Open terminal in Works</button>,
+        <button type="button" className="roster-open" onClick={assignment.onOpen}>Open terminal in Monitor</button>,
         assignment.actionsHost, `terminal:${assignment.detailKey}`)}
       {assignment?.activityUnavailable && createPortal(
         <p className="roster-description">Activity unavailable</p>, assignment.activityHost)}

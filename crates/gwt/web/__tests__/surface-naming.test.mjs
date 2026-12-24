@@ -56,9 +56,10 @@ test("the three Issue-family presets carry distinguishable role labels", () => {
   );
 
   const html = readFileSync(resolve(here, "../index.html"), "utf8");
-  // Issue #7880 (design item 137): Works is folded into Issues, so the rail
-  // carries no Works entry and no path leads to the retired Works surface.
-  assert.doesNotMatch(html, /data-surface="works"/, "the rail has no Works entry");
+  // Mock v4: the running agents have their own rail entry, named Monitor so
+  // it is told apart from Issues (Issue #7880 had folded it into Issues).
+  assert.equal(html.match(/data-surface="works"/g)?.length, 1, "the rail has one Monitor entry");
+  assert.match(html, /data-surface="works"[\s\S]*?op-rail__surface-label">Monitor</);
 });
 
 test("user and agent copy uses the Issues name across shipped surfaces", () => {

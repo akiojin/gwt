@@ -1242,7 +1242,7 @@ test("Settings keeps grouped navigation beside a flexible content pane", () => {
   assert.match(componentsCss, /@media\s*\(max-width:\s*600px\)[\s\S]*?\.settings-layout\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/);
 });
 
-test("settings-tab[aria-selected=true] uses --color-state-active tint", () => {
+test("settings-tab[aria-selected=true] uses the accent tint", () => {
   // The active state must inherit the Operator accent so the tab strip
   // picks up the same accent as Project Bar / Sidebar Layers / etc.
   const block = componentsCss.match(
@@ -1252,7 +1252,7 @@ test("settings-tab[aria-selected=true] uses --color-state-active tint", () => {
     block,
     "expected .settings-tab[aria-selected=true] block in components.css",
   );
-  assert.match(block[1], /var\(--color-state-active\)/);
+  assert.match(block[1], /var\(--color-accent\)/);
 });
 
 test("settings-select uses --color-focus-ring on focus-visible", () => {
@@ -1887,7 +1887,7 @@ test("app.js delegates complete System events to the shared model (#3813)", () =
 test("Works output lines use the System writer and keep invalid or rejected drafts out of the shared setting", () => {
   const { surface, body, window, sent, flush } = createSettingsHarness();
   surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
-  const input = () => body.querySelector('[aria-label="Works output lines"]');
+  const input = () => body.querySelector('[aria-label="Monitor output lines"]');
   assert.ok(input(), "System settings exposes the saved Works line count");
   assert.equal(input().value, "3");
   assert.equal(input().getAttribute("min"), "3"); assert.equal(input().getAttribute("max"), "10"); assert.equal(input().getAttribute("step"), "1");

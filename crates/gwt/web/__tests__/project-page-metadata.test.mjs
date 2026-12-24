@@ -214,7 +214,7 @@ test("SPEC #5016 AC-HS1: one derived operator summary owns every count and reaso
   flush();
   const summary = controller.summary.read();
   assert.deepEqual(summary, {
-    running: 2, block: 1, idle: 0, error: 0, queued: 3, active: 1, maxActive: 2,
+    running: 2, block: 1, waiting: 0, stopped: 1, idle: 0, error: 0, queued: 3, active: 1, maxActive: 2,
     autoRun: { enabled: true, state: "active", quota_hold: null, last_error: null, needs_human_count: 2 },
     awaitingDecision: { count: 4, summary: "Awaiting attention 4 | Needs human 2" },
     stuck: "Ship change: Await token",

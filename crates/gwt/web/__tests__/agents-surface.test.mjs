@@ -9,6 +9,9 @@ import { createAgentsSurface } from "../agents-surface.js";
 import { projectPm } from "../app-chrome.js";
 import { createAgentRosterModel, createMemberTuningModel } from "../agent-activity-model.js";
 
+// Times follow the reader's clock.
+process.env.TZ = "Asia/Tokyo";
+
 const source = readFileSync(new URL("../agents-surface.js", import.meta.url), "utf8");
 const styles = readFileSync(new URL("../styles/works-agents.css", import.meta.url), "utf8");
 
@@ -181,7 +184,7 @@ test("Agents identifies the exact PM before the implementation pool without addi
   assert.equal(f.surface.selectPm({ ...target, session_id: "old" }), false);
   assert.equal(f.surface.selectPm(target), true);
   identity.querySelector('[data-action="pm-terminal"]').click();
-  assert.deepEqual(f.opened, [], "the dedicated PM terminal action must not route to Works");
+  assert.deepEqual(f.opened, [], "the dedicated PM terminal action must not route to Monitor");
   identity.querySelector("button.roster-pm-name").click();
   assert.deepEqual(f.opened, [target]);
   const reason = "Claude Code requires confirmation to continue a session from another account";
@@ -270,7 +273,7 @@ test("Agents keeps Team and Past tabs, capacity, member details, four real aggre
   }) })); f.flush();
   assert.doesNotMatch(f.surface.element.querySelector(".roster-detail").textContent, /saved-model/);
   assert.equal(f.surface.element.querySelector(".roster-current-config").textContent, "Recorded name: Launch author · Tool: codex · Recorded model: launch-model");
-  assert.equal(started(f.surface.element), "Started: 2026-10-23 00:15 UTC");
+  assert.equal(started(f.surface.element), "Started: 2026-10-23 09:15");
   assert.equal(f.surface.element.querySelector('.roster-current-role').textContent, 'Role: Implementation');
   assert.deepEqual([...f.surface.element.querySelectorAll('.roster-history-role')].map(node => node.textContent), ['Role: —', 'Role: Project Manager']);
   const history = [...f.surface.element.querySelectorAll(".roster-history li")];
@@ -696,7 +699,7 @@ test("legacy roster entries are waiting once work ends and retain their identity
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="m1"]')?.getAttribute("aria-selected"), "true");
   assert.equal(f.surface.element.querySelector(".roster-count").textContent, "3");
   assert.equal(f.surface.element.querySelector(".roster-capacity-value").textContent, "1");
-  assert.match(f.surface.element.querySelector('.roster-row[data-member-id="m1"]').textContent, /In Works/);
+  assert.match(f.surface.element.querySelector('.roster-row[data-member-id="m1"]').textContent, /Working/);
   const rested = f.surface.element.querySelector('.roster-row[data-member-id="rested-idle"]');
   assert.ok(rested, "a legacy member remains registered without a live assignment");
   assert.equal(rested.querySelector(".roster-state").textContent, "Waiting");
@@ -921,8 +924,8 @@ test("Agents announces switch stages, cancels before stop, and offers saved Work
   assert.match(f.surface.element.querySelector(".roster-switch-status").textContent, /Launching next/);
   progress({ ...intent, stage: "failed", reason: "Launch failed; saved work is retained" });
   const recovery = f.surface.element.querySelector('[data-action="open-saved-work"]');
-  assert.equal(recovery?.textContent, "Open saved work in Works"); recovery.click();
-  assert.deepEqual(f.opened, [current], "a pre-stop failure focuses the exact still-live source in Works");
+  assert.equal(recovery?.textContent, "Open saved work in Monitor"); recovery.click();
+  assert.deepEqual(f.opened, [current], "a pre-stop failure focuses the exact still-live source in Monitor");
   assert.deepEqual(f.saved, []);
   f.activityModel.update(state => ({ ...state, snapshot: { host_id: "next" } }));
   recovery.click();
@@ -1588,7 +1591,7 @@ test("Agents shows a short member ID with the full ID on hover", async () => {
   assert.equal(id.title, "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
   const heading = id.closest("header");
   assert.equal(heading.querySelector("h3").textContent, "One");
-  assert.match(id.previousElementSibling.textContent, /^Member since .+ UTC$/);
+  assert.match(id.previousElementSibling.textContent, /^Member since \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
   f.surface.dispose();
   assert.ok(!heading.querySelector("h3, .roster-member-id"));
 });

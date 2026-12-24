@@ -4880,7 +4880,17 @@ pub fn move_closed_histories_out() -> io::Result<usize> {
 /// Put every closed history back in its record, for a gwt older than
 /// Issue #7575. Stop the app and the daemon first: their next start moves the
 /// histories out again.
+///
+/// A registry whose activation was interrupted is refused: it can hold moved
+/// histories that nothing here may rewrite, and the older gwt would still
+/// refuse them.
 pub fn restore_closed_histories() -> io::Result<RegistryStatus> {
+    if load_proving(Mirrors::None)?.is_some_and(|registry| registry.phase != RegistryPhase::Active)
+    {
+        return Err(invalid(
+            "Agent registry is prepared, so no closed Issue history was restored. Start this gwt once so that it completes the activation, stop it, then repeat. If agent.registry.status still reports prepared, reconcile the sources it names first",
+        ));
+    }
     for key in enrolled_projects()? {
         rewrite_closed_history(&key, false)?;
     }
@@ -8171,6 +8181,11 @@ mod tests {
             .error
             .unwrap()
             .contains("recovery"));
+        // A rollback that restores nothing must not read as done.
+        assert!(restore_closed_histories()
+            .unwrap_err()
+            .to_string()
+            .contains("no closed Issue history was restored"));
         assert_eq!(fs::read(path()).unwrap(), prepared_bytes);
     }
 
