@@ -165,8 +165,14 @@ pub(super) fn fast_forward_clean_checkout(worktree: &Path, target: &str) {
         git_output(
             worktree,
             &[
+                "-c",
+                // The launch must not wait for the repository's own hooks.
+                "core.hooksPath=/dev/null",
                 "merge",
                 "--ff-only",
+                // `branch.<name>.mergeOptions` may ask for a squash, which
+                // would stage the pushed work and leave the branch behind.
+                "--no-squash",
                 "--no-overwrite-ignore",
                 "--quiet",
                 target,
@@ -175,7 +181,7 @@ pub(super) fn fast_forward_clean_checkout(worktree: &Path, target: &str) {
         .map(drop)
     });
     if let Err(error) = result {
-        tracing::info!(worktree = %worktree.display(), target, %error, "launch keeps the checkout as it is");
+        tracing::info!(worktree = %worktree.display(), target, %error, "launch did not bring the checkout up to date");
     }
 }
 

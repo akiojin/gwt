@@ -3290,7 +3290,7 @@ fn begin_local_issue_monitor_effect_attempt(
                 return Some(effect);
             }
             let key = effect.attempt_key();
-            if !latest.mark_pending_effect_attempting(&key) {
+            if !latest.mark_pending_effect_attempting_at(&key, Some(&now)) {
                 return None;
             }
             latest

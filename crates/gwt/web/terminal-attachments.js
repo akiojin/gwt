@@ -321,6 +321,10 @@ export function createTerminalAttachments({
             render();
           },
           transportLost() {
+            if (state.superseded) {
+              applySupersededProgress({ expected_target: expectedTarget, phase: "outcome_unknown" });
+              return;
+            }
             if (state.submission === "not_attempted") fail("Attachment not sent. Reconnect and try again.");
             else unknown();
             abortController.abort();
@@ -347,7 +351,8 @@ export function createTerminalAttachments({
         for (const controller of currentAttachmentOperations.values()) controller.reconcile();
       }
       function handleAttachmentTransportChange(connected) {
-        if (!connected) for (const controller of currentAttachmentOperations.values()) controller.transportLost();
+        // Every operation still open, not only the one each window shows.
+        if (!connected) for (const controller of [...attachmentProgressControllers.values()]) controller.transportLost();
       }
       function disposeAttachmentProgress() {
         for (const controller of currentAttachmentOperations.values()) controller.retire(false);

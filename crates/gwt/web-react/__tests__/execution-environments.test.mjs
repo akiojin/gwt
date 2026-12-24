@@ -334,37 +334,29 @@ test("Copilot takes a masked token instead of a sign-in terminal", async () => {
   assert.deepEqual(calls.pool, [["save-copilot", null, "octo", "fixture"]]);
 });
 
-// Issue #8925 and AC-3: the tool's own environment can be narrowed to one model.
-test("a saved model stays editable without becoming a suggestion", async () => {
-  const saved = definition("claude", { runtime: { model: "claude-opus-4-8" } });
-  const { document, calls } = await mount({ accounts: [claude()] }, {
-    definitions: { ...definitionsOf(saved), model_choices: { claude: [{ label: "Default", value: "" }, { label: "Opus", value: "opus" }] } },
-    view: detail("claude"),
-  });
-  const input = document.querySelector('input[placeholder="Chosen by gwt"]');
-  assert.equal(input.value, "claude-opus-4-8");
-  const list = document.getElementById(input.getAttribute("list"));
-  assert.deepEqual([...list.querySelectorAll("option")].map(option => option.value), ["opus"]);
-  assert.deepEqual(calls.updated, []);
-});
-
-// Issue #4777, agent-registry AC-027: Skip permissions and Fast mode are set on
-// the agent. A value saved here earlier is named and can only be cleared.
+// Issue #4777, agent-registry AC-027: Model, Skip permissions and Fast mode are
+// not set on an environment. One saved here earlier is named and only cleared.
 test("an environment offers no agent setting and only clears one saved earlier", async () => {
   const edit = async runtime => mount({ accounts: [claude()] }, { definitions: definitionsOf(definition("claude", { runtime })), view: detail("claude") });
   const runtime = document => document.querySelector('[aria-label="Runtime options"]');
   const clearButton = document => [...document.querySelectorAll("button")].find(item => item.textContent === "Clear saved options");
-  const plain = await edit({ model: "opus", skip_permissions: false, fast_mode: false });
-  assert.equal(runtime(plain.document).querySelectorAll("input[type=checkbox]").length, 0);
-  assert.equal(clearButton(plain.document), undefined);
+  const plain = await edit({ skip_permissions: false, fast_mode: false });
+  assert.equal(runtime(plain.document), null, "nothing to set here");
 
-  const { document, click, calls } = await edit({ model: "opus", skip_permissions: true, fast_mode: true });
-  const hints = [...document.querySelectorAll(".exec-env__hint")].map(item => item.textContent);
   // AC-PERM5: the whole sentences, so the form cannot promise other launches.
-  assert.ok(hints.includes("Runtime options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent."), hints.join("\n"));
-  assert.ok(hints.includes("Saved here earlier: Skip permissions, Fast mode. Skip permissions counts only when Issues starts an agent here. An agent's own Speed overrides Fast mode."), hints.join("\n"));
+  const scope = "Saved options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.";
+  const hints = document => [...runtime(document).querySelectorAll(".exec-env__hint")].map(item => item.textContent);
+  const { document, click, calls } = await edit({ model: "claude-opus-4-8", skip_permissions: true, fast_mode: true, runtime_target: "Docker" });
+  assert.equal(runtime(document).querySelector("input"), null, "a saved option is only cleared");
+  assert.deepEqual(hints(document), [scope,
+    "Saved here earlier: Model claude-opus-4-8, Skip permissions, Fast mode. The saved model is used instead of an agent's own Model. Skip permissions counts only when Issues starts an agent here. An agent's own Speed overrides Fast mode."]);
+  const modelOnly = await edit({ model: "opus", skip_permissions: false, fast_mode: false });
+  assert.deepEqual(hints(modelOnly.document), [scope,
+    "Saved here earlier: Model opus. The saved model is used instead of an agent's own Model."]);
   await click(clearButton(document));
-  assert.deepEqual(calls.updated, [["claude", { runtime: { model: "opus", skip_permissions: false, fast_mode: false } }]]);
+  assert.deepEqual(calls.updated, [
+    ["claude", { runtime: { model: null, skip_permissions: false, fast_mode: false, runtime_target: "Docker" } }],
+  ]);
 });
 
 // AC-3: a tool that reads its own settings is shown read-only.

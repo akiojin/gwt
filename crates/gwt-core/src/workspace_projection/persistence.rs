@@ -7671,6 +7671,29 @@ pub(super) fn append_workspace_work_events_if_missing(
     append_workspace_work_events_to_path(path, &missing)
 }
 
+/// Append each event the log does not hold in exactly this form. Copies of one
+/// event may name different checkouts, and a rebuild reads all of them.
+pub(super) fn append_workspace_work_event_copies_if_missing(
+    path: &Path,
+    events: &[WorkEvent],
+) -> Result<()> {
+    repair_jsonl_tail(path)?;
+    let held = read_machine_local_workspace_work_events_from_path_read_only(path)?;
+    let mut copies: HashMap<&str, Vec<&WorkEvent>> = HashMap::new();
+    for event in &held {
+        copies.entry(&event.id).or_default().push(event);
+    }
+    let mut missing = Vec::new();
+    for event in events {
+        let copies = copies.entry(&event.id).or_default();
+        if !copies.contains(&event) {
+            copies.push(event);
+            missing.push(event.clone());
+        }
+    }
+    append_workspace_work_events_to_path(path, &missing)
+}
+
 /// Record PR delivery metadata under the caller's durable PR mutation lease.
 ///
 /// The caller must hold the current owner/Session execution-binding lease

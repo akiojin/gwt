@@ -1190,6 +1190,74 @@ mod store_consolidation {
         assert_eq!(orphaned.events.len(), 2);
     }
 
+    /// The shared intake leaves a close event out, so the consolidation keeps
+    /// that Work open, and a later rebuild has to agree. Two copies of an event
+    /// that name different checkouts both stay; a third, identical one does not.
+    #[test]
+    fn absorbed_shared_events_mean_the_same_in_a_later_rebuild() {
+        let fixture = SplitStoreFixture::new("https://example.invalid/acme/same-meaning.git");
+        let mut done = start_event("work-orphaned", "Work only the split store knows");
+        done.kind = WorkEventKind::Done;
+        done.id = "event-shared-done".into();
+        done.updated_at = gwt_core::timestamp::UtcTimestamp::now();
+        let started = start_event("work-two-checkouts", "Started once");
+        let copy = |path: &str| {
+            let mut event = started.clone();
+            event.id = "event-two-checkouts".into();
+            event.execution_container = Some(
+                gwt_core::workspace_projection::WorkspaceExecutionContainerRef {
+                    branch: Some("work/two".into()),
+                    worktree_path: Some(path.into()),
+                    pr_number: None,
+                    pr_url: None,
+                    pr_state: None,
+                },
+            );
+            event
+        };
+        let shared = fixture.orphan_store.join("project-state/work-events.jsonl");
+        let mut events = std::fs::read_to_string(&shared).expect("the store's own events");
+        let extra = fixture.layout_root.join("extra.jsonl");
+        write_events(&extra, &[done, copy("/one"), copy("/two"), copy("/one")]);
+        events.push_str(&std::fs::read_to_string(&extra).unwrap());
+        std::fs::remove_file(&extra).unwrap();
+        std::fs::write(&shared, events).unwrap();
+        let load = || {
+            let items = gwt_core::workspace_projection::load_workspace_work_items_from_path(
+                &fixture.canonical_works,
+            )
+            .unwrap()
+            .unwrap()
+            .work_items;
+            let find = |id: &str| items.iter().find(|item| item.id == id).unwrap().clone();
+            (
+                find("work-orphaned").status_category,
+                find("work-two-checkouts").execution_containers.len(),
+            )
+        };
+
+        let plan = plan_store_consolidation(&fixture.layout_root).expect("plan");
+        apply_store_consolidation(&fixture.layout_root, &review(&plan), TEST_SESSION)
+            .expect("consolidate");
+        let consolidated = load();
+        assert_ne!(consolidated.0, WorkspaceStatusCategory::Done);
+        assert_eq!(consolidated.1, 2);
+
+        let closed = fixture
+            .canonical_works
+            .with_file_name("work-events-closed.jsonl");
+        let carried = std::fs::read_to_string(&closed).expect("closed log");
+        assert_eq!(carried.matches("event-two-checkouts").count(), 2);
+        std::fs::remove_file(&fixture.canonical_works).expect("lose the projection");
+        gwt_core::work_events_intake::rebuild_work_events_contents(
+            &fixture.canonical_works,
+            [],
+            Some(&carried),
+        )
+        .expect("rebuild");
+        assert_eq!(load(), consolidated);
+    }
+
     #[test]
     fn failed_consolidation_restores_detachment_receipts() {
         let fixture = SplitStoreFixture::new("https://example.invalid/acme/receipt-rollback.git");

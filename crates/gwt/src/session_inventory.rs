@@ -1356,6 +1356,11 @@ fn read_candidates_with_liveness(
         {
             continue;
         }
+        // A restart of the machine ended every process a record from before it
+        // can name, so not being able to read that record leaves nothing open.
+        if runtime.is_err() && was_last_written_before_boot(&path) {
+            continue;
+        }
         // Preserve the original ledger/scope/error priority for uncertain rows.
         let session = match Session::load(&sessions_dir.join(format!("{id}.toml"))) {
             Ok(session) => session,
@@ -1384,6 +1389,19 @@ fn read_candidates_with_liveness(
     }
     inventory.check_deadline(&runtime_root);
     candidates
+}
+
+fn was_last_written_before_boot(path: &Path) -> bool {
+    // The clock can be set back a little after a start.
+    const CLOCK_MARGIN: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+    let Some(boot) = sysinfo::System::boot_time().ok().filter(|boot| *boot > 0) else {
+        return false;
+    };
+    std::fs::symlink_metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .is_ok_and(|written| {
+            written + CLOCK_MARGIN < std::time::UNIX_EPOCH + std::time::Duration::from_secs(boot)
+        })
 }
 
 fn read_entries(directory: &Path, inventory: &mut SessionInventory) -> Vec<std::fs::DirEntry> {
@@ -2446,6 +2464,16 @@ mod tests {
             1,
             "unreadable actual runtime remains fail-closed"
         );
+        // The machine was started again after it was written.
+        std::fs::File::options()
+            .write(true)
+            .open(namespace.join("actual.json"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400))
+            .unwrap();
+        let mut inventory = SessionInventory::default();
+        let candidates = read_candidates_scope(None, &sessions, None, &mut inventory);
+        assert!(candidates.is_empty() && inventory.uncertainties.is_empty());
     }
 
     fn machine_fixture(
