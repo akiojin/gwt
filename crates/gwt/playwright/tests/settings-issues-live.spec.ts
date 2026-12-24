@@ -9,6 +9,7 @@ import {
   sendLiveGwtEvent,
   withLiveGwtBackendLock,
 } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 type Project = { root: string; preferences: string; hash: string };
 type Backend = { url: string; home: string; pid: number; projects: Project[] };
@@ -32,7 +33,7 @@ test("Issue #6576 Autonomous explains safe feedback without changing the prefere
     await page.waitForFunction(() => ((window as any).__gwtPlaywrightMessages ?? [])
       .some(({ payload }: any) => payload.kind === "workspace_state"));
     const theme = themeFor(info);
-    await page.locator(`#op-theme-toggle [data-theme-value="${theme}"]`).click();
+    await chooseInNavigation(page, `#op-theme-toggle [data-theme-value="${theme}"]`);
     await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", {
       detail: { section: "issues" },
     })));
@@ -81,7 +82,7 @@ test("Issue #5787 candidate choices preserve saved values and persist dependent 
     const members = () => page.evaluate(() => ((window as any).__gwtPlaywrightMessages ?? [])
       .findLast(({ payload }: any) => payload.kind === "agent_roster")?.payload.roster.members ?? []);
     const register = async (agentId: string) => {
-      await page.locator('.op-rail [data-surface="agents"]').click();
+      await chooseInNavigation(page, '.op-rail [data-surface="agents"]');
       const before = new Set((await members()).map((member: any) => member.agent_member_id));
       // Issue #7647: the ledger asks for no tool, so a member that must be
       // registered with one is added through the roster operation.
@@ -615,7 +616,7 @@ test.describe("Issue #5322 Settings", () => {
         expect(await readFile(machineFile, "utf8")).toBe(machineBefore);
         for (const section of ["issues", "agents", "system"]) await screenshot(page, section, info);
         // The retained roster operation remains available outside Project settings.
-        await page.locator('.app-head [data-destination=agents]').click();
+        await chooseInNavigation(page, '[data-destination=agents]');
         const roster = () => page.evaluate(() => ((window as any).__gwtPlaywrightMessages ?? [])
           .findLast(({ payload }: any) => payload.kind === "agent_roster")?.payload.roster);
         await expect.poll(async () => (await roster())?.revision).not.toBeUndefined();

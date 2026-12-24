@@ -3769,6 +3769,13 @@ body {
   pointer-events: none;
 }
 
+/* A phone's tabs stay free. */
+@media (max-width: 860px) {
+  .operator-notice-stack {
+    bottom: calc(57px + var(--space-4) + env(safe-area-inset-bottom));
+  }
+}
+
 /* SPEC #3206 — unified bottom-right alerts toast stack. Replaces the three
    hand-offset systems (board-mention / agent-completion / attention) with one
    self-arranging managed stack; severity is carried by data-level, and the
@@ -6409,30 +6416,33 @@ body {
   white-space: nowrap;
 }
 
-/* Issue #4538: Hub (`/`) and route not-found pages. They replace the
-   Operator shell, so the body owns scrolling and the canvas background. */
+/* Issue #4538: Hub (`/`) and route not-found pages. They replace the Operator
+   shell, so the body lays out the same frame: the header, the navigation, the
+   footer and a phone's tabs stay put and only the page scrolls. */
 body.route-body {
-  display: flex;
-  flex-direction: column;
-  min-height: 100vh;
+  display: grid;
+  grid-template-columns: var(--app-side-width) minmax(0, 1fr);
+  grid-template-rows: 52px minmax(0, 1fr) auto;
+  grid-template-areas: "rail head" "rail page" "rail appfoot";
+  height: 100vh;
+  height: 100dvh;
   margin: 0;
-  overflow: auto;
+  overflow: hidden;
   background: var(--color-canvas);
   color: var(--color-text);
   font-family: var(--font-body);
 }
 
-/* Issue #7740: the shared header and footer keep their height when the page
-   is taller than the screen, and the footer rests at the bottom of a short
-   page. Their island wrappers are `display: contents`, so both are flex
-   items of the body. */
-.route-body .app-head,
-.route-body .app-foot {
-  flex-shrink: 0;
-}
+.route-body .app-head { grid-area: head; }
+.route-body > .gwt-hub-page { grid-area: page; }
+.route-body > .route-not-found { grid-area: page; align-self: start; }
 
-.route-body .app-foot {
-  margin-top: auto;
+@media (max-width: 860px) {
+  body.route-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 52px minmax(0, 1fr) auto auto;
+    grid-template-areas: "head" "page" "appfoot" "tabs";
+  }
 }
 
 .gwt-hub,
@@ -6961,26 +6971,16 @@ a.gwt-hub__project:hover,
 /* Issue #7639 (SPEC #7007 T-021): Home, the conversation with the Project
    Manager, and the Projects view of the same page. Home fills the screen:
    its head and composer stay put and only the timeline scrolls. */
-body.route-body--chat {
-  height: 100vh;
-  overflow: hidden;
-}
-
 .gwt-hub-page {
   display: flex;
-  flex: 1;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 
-/* Keep Projects between the shared header and footer. Other non-chat
-   routes still scroll the body. */
-.gwt-hub-page[data-hub-view="projects"] {
+/* Every view but the conversation scrolls between the header and the footer. */
+.route-body:not(.route-body--chat) > .gwt-hub-page {
   overflow: auto;
-}
-
-.route-body:not(.route-body--chat) > .gwt-hub-page:not([data-hub-view="projects"]) {
-  flex: 1 0 auto;
 }
 
 .gwt-hub-page > .gwt-hub__notice,

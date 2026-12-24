@@ -1,5 +1,6 @@
 import { expect, test, type WebSocketRoute } from "@playwright/test";
 import { gotoLiveGwt, openLiveGwtProject } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:0/";
 const CPU_UNITS =
@@ -101,7 +102,7 @@ test.describe("Runtime health sort controls", () => {
     await expect(detail).toBeVisible();
 
     const theme = info.project.name.endsWith("light") ? "light" : "dark";
-    await page.locator(`#op-theme-toggle [data-theme-value="${theme}"]`).click();
+    await chooseInNavigation(page, `#op-theme-toggle [data-theme-value="${theme}"]`);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await perfCell.focus();
     await expect(detail).toBeVisible();

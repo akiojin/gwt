@@ -88,8 +88,6 @@
   <body>
     <div id="app">
       <div class="project-shell">
-        <!-- Issue #8706: the shared navigation and project controls scroll
-             together. PM and Agents stay at the right edge. -->
         <header class="project-bar app-head" id="app-head">
           <span class="app-head__brand">gwt</span>
           <div class="react-island" id="app-head-context"></div>
@@ -102,12 +100,14 @@
                  retired. Open Folder / Clone from GitHub now live inside the
                  consolidated `Projects ▾` switcher (and Cmd+O opens a folder),
                  so the top bar carries a single project control. -->
-            <div class="react-island" id="theme-toggle-island"></div>
           </div>
           </div>
-          <div class="react-island" id="app-head-team"></div>
         </header>
+        <!-- One list of every screen on the left. On a phone it is a sheet that
+             More opens; the tabs at the bottom lead to the screens used most. -->
         <aside class="workspace-tools" id="workspace-tools" aria-label="Workspace tools">
+          <div class="app-side__head" id="app-side-head"></div>
+          <nav class="op-rail__group op-rail__group--surfaces app-side__main" id="app-side-main" aria-label="Home"></nav>
           <nav class="op-rail op-rail__group op-rail__group--surfaces" id="op-rail" aria-label="Project screens">
             <button class="op-rail__item op-rail__surface" type="button" data-surface="themes" aria-pressed="false" title="Themes: groups of issues and how far each has come">
               <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h16"/><path d="M8 12h12"/><path d="M8 18h12"/><path d="M4 12v6"/></svg>
@@ -163,6 +163,7 @@
           </nav>
           <div class="app-tools op-rail__group" id="app-tools" role="group" aria-label="Application tools">
             <span class="app-tools__label">This machine</span>
+            <div class="app-side__machine" id="app-side-machine"></div>
             <button
               class="op-rail__item op-rail__surface"
               type="button"
@@ -182,7 +183,11 @@
               <span class="op-rail__surface-label">Env vars</span>
             </button>
           </div>
+          <div class="app-side__pm" id="app-side-pm">
+            <div class="react-island" id="theme-toggle-island"></div>
+          </div>
         </aside>
+        <nav class="app-tabs" id="app-side-tabs" aria-label="App"></nav>
         <div class="surface-area">
           <div class="split-surfaces" id="split-surfaces" hidden></div>
           <div class="project-picker" id="project-picker">
