@@ -458,8 +458,7 @@ impl AppRuntime {
     /// is safe on the GUI event loop (Issue #7869 AC-1).
     fn known_project_roots(&self) -> Vec<(PathBuf, String)> {
         let mut seen = std::collections::BTreeSet::new();
-        self.tabs
-            .iter()
+        self.listed_tabs()
             .map(|tab| (tab.project_root.clone(), tab.title.clone()))
             .chain(
                 self.recent_projects

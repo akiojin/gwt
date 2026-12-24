@@ -6485,11 +6485,9 @@ fn issue_monitor_source_exclusion(
     issue: &IssueMonitorIssue,
     source_repository: IssueMonitorSourceRepository,
 ) -> Option<(MonitorInboxState, String)> {
-    if is_theme(issue) {
-        return Some((
-            MonitorInboxState::NotReady,
-            "a theme groups Issues and is never launched; launch the Issues under it".to_string(),
-        ));
+    // One wording for a theme wherever it is refused.
+    if let Some(reason) = grouping_issue_refusal(issue, &[]) {
+        return Some((MonitorInboxState::NotReady, reason));
     }
     if source_repository != IssueMonitorSourceRepository::Other
         && (issue
