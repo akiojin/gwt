@@ -1092,6 +1092,7 @@ impl LaunchWizardState {
             QuickStartLaunchMode::StartNew => {
                 self.mode = "normal".to_string();
                 self.resume_session_id = None;
+                self.start_on_work_model();
                 true
             }
         }
@@ -2503,7 +2504,7 @@ mod tests {
                 tool_label: "Grok Build".to_string(),
                 model: Some("grok-4.20-beta".to_string()),
                 reasoning: Some("provider-experimental".to_string()),
-                resume_session_id: None,
+                resume_session_id: Some("saved".to_string()),
                 live_window_id: None,
                 skip_permissions: false,
                 codex_fast_mode: false,
@@ -2516,7 +2517,7 @@ mod tests {
 
         state.apply(LaunchWizardAction::ApplyQuickStart {
             index: 0,
-            mode: QuickStartLaunchMode::StartNew,
+            mode: QuickStartLaunchMode::Resume,
         });
 
         assert_eq!(state.model, "grok-4.20-beta");
@@ -2566,7 +2567,7 @@ mod tests {
                 tool_label: "Grok Build".to_string(),
                 model: None,
                 reasoning: None,
-                resume_session_id: None,
+                resume_session_id: Some("saved".to_string()),
                 live_window_id: None,
                 skip_permissions: false,
                 codex_fast_mode: false,
@@ -2582,7 +2583,7 @@ mod tests {
 
         state.apply(LaunchWizardAction::ApplyQuickStart {
             index: 0,
-            mode: QuickStartLaunchMode::StartNew,
+            mode: QuickStartLaunchMode::Resume,
         });
 
         assert_eq!(state.model, "");
@@ -2893,7 +2894,7 @@ mod tests {
                 tool_label: "Codex".to_string(),
                 model: Some("gpt-6-luna".to_string()),
                 reasoning: None,
-                resume_session_id: None,
+                resume_session_id: Some("saved".to_string()),
                 live_window_id: None,
                 skip_permissions: false,
                 codex_fast_mode: false,
@@ -2910,7 +2911,7 @@ mod tests {
 
         state.apply(LaunchWizardAction::ApplyQuickStart {
             index: 0,
-            mode: QuickStartLaunchMode::StartNew,
+            mode: QuickStartLaunchMode::Resume,
         });
 
         assert_eq!(state.model, "gpt-6-luna");
@@ -2930,7 +2931,7 @@ mod tests {
     // is normalized before launch, so an unsupported saved stop clamps to the
     // target model's highest stop instead of reaching the launch request.
     #[test]
-    fn quick_start_with_unsupported_codex_reasoning_clamps_before_launch() {
+    fn quick_start_of_a_new_session_starts_on_the_model_of_the_work() {
         let mut state = LaunchWizardState::open_with(
             context(branch("feature/gui"), "feature/gui"),
             sample_agent_options(),
@@ -2957,8 +2958,6 @@ mod tests {
             mode: QuickStartLaunchMode::StartNew,
         });
 
-        assert_eq!(state.model, "gpt-6-luna");
-        assert_eq!(state.reasoning, "max");
         match state.completion.as_ref() {
             Some(LaunchWizardCompletion::Launch(config)) => match config.as_ref() {
                 LaunchWizardLaunchRequest::Agent(config) => {
@@ -3066,7 +3065,8 @@ mod tests {
         match state.completion.as_ref() {
             Some(LaunchWizardCompletion::Launch(config)) => match config.as_ref() {
                 LaunchWizardLaunchRequest::Agent(config) => {
-                    assert_eq!(config.reasoning_level.as_deref(), Some("max"));
+                    // New work starts at its own reasoning (Issue #9052).
+                    assert_eq!(config.reasoning_level.as_deref(), Some("medium"));
                 }
                 other => panic!("expected agent launch request, got {other:?}"),
             },
@@ -4432,6 +4432,7 @@ mod tests {
                 None,
             );
             entry.model = saved.map(str::to_string);
+            entry.resume_session_id = Some("saved".to_string());
             let mut state = LaunchWizardState::open_with(
                 context(branch("feature/gui"), "feature/gui"),
                 sample_agent_options(),
@@ -4439,7 +4440,7 @@ mod tests {
             );
             state.set_agent_id("claude");
             state.set_model("opus");
-            assert!(state.prepare_quick_start_launch(0, QuickStartLaunchMode::StartNew, false));
+            assert!(state.prepare_quick_start_launch(0, QuickStartLaunchMode::Resume, false));
 
             let config = state.build_launch_config().expect("Claude launch config");
             assert!(

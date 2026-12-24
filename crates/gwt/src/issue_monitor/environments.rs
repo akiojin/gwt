@@ -7,22 +7,6 @@ use crate::launch_wizard::model_ranks::{
     first_level_offered, has_levels, level_unavailable, model_for, RankedModel,
 };
 
-/// The end of the limit that holds `tool` now. Tools on one plan share their
-/// limits, so either of them hitting one holds both.
-fn held_until<'holds>(
-    holds: &'holds BTreeMap<String, String>,
-    tool: &str,
-    now: gwt_core::timestamp::UtcTimestamp,
-) -> Option<&'holds str> {
-    hold_reset_after(holds, tool, now).or_else(|| {
-        let shared = limits_of(tool);
-        holds
-            .keys()
-            .filter(|held| limits_of(held) == shared)
-            .find_map(|held| hold_reset_after(holds, held, now))
-    })
-}
-
 /// Issue #7741 (SPEC #7007 item 82): one entry of a project's "available
 /// execution environments" list. The order of the list is the priority.
 ///
@@ -288,7 +272,7 @@ impl IssueMonitorPrefs {
         tools
             .into_iter()
             .filter(|tool| {
-                held_until(&self.provider_quota_holds, tool, now).is_none()
+                hold_reset_after(&self.provider_quota_holds, tool, now).is_none()
                     && level_unavailable(tool, level).is_none()
                     && has_levels(tool) == known
                     && usable(tool)
@@ -335,7 +319,7 @@ impl IssueMonitorPrefs {
         }
         let now = gwt_core::timestamp::UtcTimestamp::now();
         tools.into_iter().find(|tool| {
-            held_until(&self.provider_quota_holds, tool, now).is_some()
+            hold_reset_after(&self.provider_quota_holds, tool, now).is_some()
                 && level_unavailable(tool, work.level).is_none()
                 && has_levels(tool) == known
                 && usable(tool)
@@ -354,7 +338,7 @@ impl IssueMonitorPrefs {
         let now = gwt_core::timestamp::UtcTimestamp::now();
         let tools = self.environment_tools_in(Some(store))?;
         let limited = |tool: &&String| {
-            held_until(&self.provider_quota_holds, tool, now).is_some()
+            hold_reset_after(&self.provider_quota_holds, tool, now).is_some()
                 && level_unavailable(tool, work.level).is_none()
         };
         let preferred = tools
@@ -396,7 +380,7 @@ impl IssueMonitorPrefs {
                         .then(|| format!("{name} chooses its own model, so its level is unknown"))
                 })
                 .or_else(|| {
-                    let reset = held_until(&self.provider_quota_holds, tool, now)?;
+                    let reset = hold_reset_after(&self.provider_quota_holds, tool, now)?;
                     Some(format!("{name} is at its usage limit until {reset}"))
                 })
                 .or_else(|| {
