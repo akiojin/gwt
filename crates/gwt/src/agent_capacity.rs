@@ -593,7 +593,16 @@ fn memory_reserve_bytes(total: u64) -> u64 {
     (total / 32).clamp(1 << 28, 1 << 30)
 }
 
+#[cfg(test)]
+thread_local! {
+    static MEMORY_IS_CRITICAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn memory_is_critical(level: Option<u32>, total: u64, available: u64) -> bool {
+    #[cfg(test)]
+    if MEMORY_IS_CRITICAL.get() {
+        return true;
+    }
     match level {
         // macOS: 1 normal, 2 warning, 4 critical. Its free memory alone says
         // little, because the system compresses and swaps.
@@ -1025,21 +1034,14 @@ impl RuntimeProbe {
                 }
             }
         }
+        // Everything the sample measured is published, whatever it measures.
         let mut snapshot = MachineCapacitySnapshot {
-            observed_at: machine.observed_at,
-            expires_at: machine.expires_at,
-            sample_completed_at: machine.sample_completed_at,
-            performance_cores: machine.performance_cores,
-            gui_cpu_millicores: machine.gui_cpu_millicores,
-            gui_identities: machine.gui_identities,
-            available_ram_bytes: machine.available_ram_bytes,
-            per_agent_ram_bytes: machine.per_agent_ram_bytes,
             free_disk_bytes,
             disk_observations,
             targets,
             inventory,
             diagnostics,
-            ..MachineCapacitySnapshot::default()
+            ..machine
         };
         let target = snapshot
             .targets
@@ -2690,5 +2692,23 @@ mod tests {
             now + 10 * SNAPSHOT_TTL_SECS,
             "a walk started after expiry must not extend the lease"
         );
+    }
+
+    /// The daemon and the app read the memory danger from the published file.
+    #[test]
+    fn a_refresh_publishes_that_memory_is_critical() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        MEMORY_IS_CRITICAL.set(true);
+        let refreshed = RuntimeProbe::default()
+            .refresh_projects_with_scan(std::slice::from_ref(&root), |_, _, _| Ok(Some(0)));
+        MEMORY_IS_CRITICAL.set(false);
+        refreshed.unwrap();
+        assert!(read_snapshot(&snapshot_path()).unwrap().memory_critical);
     }
 }
