@@ -2,7 +2,7 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 10
+version: 11
 revision: 1
 status: current
 depends_on:
@@ -289,7 +289,7 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-076（shared lifecycle projection）**: Work と Issue Monitor は同一 revision の LifecycleSnapshot を消費し、phase、consistency、責任主体、次操作、各正本 revision、anomaly、修復候補を同じ値で表示する。Monitor の active launch index は authority ではなく制御索引とし、active 数は ECR と exact live binding から派生する。
 - **FR-077（safe reconciliation）**: revision-bound dry-run と safe-apply を提供する。停止 process に残る Active ECR、terminal ECR に残る Monitor index、exact merged PR の Delivered 化、owner/PR link/Work projection 再構築は自動修復できる。dirty、unpublished commit、複数 live execution、複数 PR、履歴競合、diff が変わる base 修正、remote/cache 不明は NeedsHuman にする。
 - **FR-078（quarantine migration and cutover）**: 分裂した project store や旧 Work snapshot を直接 patch せず、source manifest と hash を付けて read-only quarantine へ退避し、durable event、Git、GitHub、ECR から projection を再構築する。shadow read、短時間 Monitor 停止、single-writer migration、readback、再開の順で切替し、dual-write しない。
-- **FR-079（retention and cleanup）**: resource はまず inactive/archive 化し、7 日の audit grace 後、integrated、clean、live session なしをすべて満たす場合だけ自動整理する。dirty、unpublished、unknown identity は保持し NeedsHuman へ送る。通常 worktree と intake は同じ eligibility 判定を共有する。
+- **FR-079（retention and cleanup）**: resource はまず inactive/archive 化し、7 日の audit grace 後、integrated、clean、live session なしをすべて満たす場合だけ自動整理する。dirty、unpublished、unknown identity は保持し NeedsHuman へ送る。通常 worktree と intake は同じ eligibility 判定を共有する。【改訂（v11、2026-12-24 オーナー発言）：タスク（Issue）の worktree（`work/issue-*`）の自動整理は specs/workspace/worktree-cleanup.md が正本で、本項の 7 日の猶予と NeedsHuman への送付は適用しない。完了の後に、同仕様の条件をすべて満たすものだけを片付け、残したものは理由を記録する。本項は intake とそれ以外の resource に残る】
 - **FR-080（backlog convergence）**: #3431 を end-to-end Acceptance owner とし、component Issue は独立配信可能な implementation owner として残す。重複 Issue は Acceptance を survivor へ移し、実装・検証証拠を確認後にだけ duplicate として閉じる。別 Issue の merge だけで #3431 の Acceptance を自動完了しない。
 - **FR-081（PM command plane）**: 登録済み project PM または user は、instruction、reprioritize、pause、resume、stop、restart / failover、reassign、pending command cancel / replace を canonical operation として発行できる。各 command は command id、Issue、claim / delivery、window / session、execution generation、expected SPEC revision、reason、priority / deadline、body、idempotency key を持つ。
 - **FR-082（bounded delivery and receipt）**: command は永続化後、hook、tool、phase transition の安全境界で bounded latency 内に対象 Agent へ提示される。Agent は accepted / refused / completed を理由、current phase、safe checkpoint、next action 付きで永続応答する。長時間 tool は cancellable / pausable checkpoint を提供するか、non-interruptible reason と最遅再確認時刻を公開する。
@@ -1271,3 +1271,4 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 - v8 r1（2026-12-10、#8149）：段落単位の欠け 20 件を原典（Issue の spec コメント）から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 15 行（「Out of scope:」「Non-goals:」の段落）、受け入れ基準に AC-124〜AC-128 の 5 行（「Acceptance:」の段落。元は ID なし、補完時に付番）。文面は原典のまま、補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。
 - v9 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定・明言を反映し、FR-PM-1210-1〜FR-PM-1210-8 と AC-PM-1210-1・AC-PM-1210-2 を追加した（割当は PM が決める、コスト判断の材料、失敗後の扱い、応答できないときは待つ、復元時は PM を先に起動、PM は専用に固定、完了の認定）。FR-026 に「置き換え」を明記した。 既存の文面は変えていない。
 - v10 r1（2026-12-14、#8576） FR-132・AS-PM-LOOP-INTERVAL-001 で、PM の実行間隔を端末共通の `pm-settings.json` に保存し、不正な値を拒否したときは同ファイルの内容を変えないことを明記した。
+- v11 r1（2026-12-24、#5767）：意味変更。FR-079 のうち、タスクの worktree の自動整理を specs/workspace/worktree-cleanup.md へ移した。根拠：オーナーの発言（2026-12-24）「タスクが完了したらworktreeを削除するとか」。
