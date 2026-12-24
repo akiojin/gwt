@@ -2,7 +2,7 @@
 id: docker-devcontainer-ui
 title: Docker/DevContainer UI — 検出・進捗・サービス選択・ポート競合解決
 area: workspace
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on: []
@@ -102,8 +102,8 @@ gwt は Docker / DevContainer を備えたプロジェクトで、コンテナ�
 
 - **FR-001**: 5 状態（DetectingFiles、BuildingImage、StartingContainer、WaitingForServices、Ready）を持つ Docker Progress 画面。
 - **FR-002**: Service Select 画面: docker-compose.yml から Docker Compose サービスを一覧表示し、選択を許可する。
-- **FR-003**: Port Select 画面: ポート競合を検出し、ユーザーが競合ポートを再マッピングできるようにする。（差異注記参照：棚卸しで「設計済み・未配線」への降格指示あり）
-- **FR-004**: コンテナライフサイクル管理: TUI からコンテナの起動・停止・再起動を行い、状態フィードバックを返す。
+- **FR-003**: Port Select 画面: ポート競合を検出し、ユーザーが競合ポートを再マッピングできるようにする。（差異注記参照：棚卸しで「設計済み・未配線」への降格指示あり）（置き換え、2026-12-25 に明記：ポートを選ぶ画面は作らない。同じ端末で別のものが使っているポートは、起動のときに gwt が空いているポートへ自動で割り当て直し、利用者が決めた値は変えない。後継は FR-029・AC-030。削除せず明記して残す）
+- **FR-004**: コンテナライフサイクル管理: TUI からコンテナの起動・停止・再起動を行い、状態フィードバックを返す。（読み替え、2026-12-25：「TUI」は、いまの画面（GUI）と gwtd の操作と読む。旧い端末画面は製品に無い）
 - **FR-005**: DevContainer 検出: .devcontainer/devcontainer.json を解析し、DevContainer 起動ワークフローを提供する。
 - **FR-006**: Launch Agent Wizard は Compose / DevContainer ファイルを検出したとき runtime target (`host` | `docker`) を表示し、選択した service を launch config・session metadata・実行コマンドへ引き渡す。Wizard 初期表示の検出はファイル存在確認と設定ファイル読み取りに限定し、Docker CLI / daemon / service status probe を実行しない。
 - **FR-007**: Docker runtime を選択した launch は session/tab 作成前に `docker` CLI、`docker compose`、Docker daemon、compose file、selected service を preflight し、失敗時は Error overlay に actionable なエラーを表示する。
@@ -120,7 +120,7 @@ gwt は Docker / DevContainer を備えたプロジェクトで、コンテナ�
 - **FR-018**: Docker lifecycle intent は launch 1 回分の一時状態として扱い、`Connect` / `Start` / `Restart` / `Recreate` / `CreateAndStart` を launch 前処理へ渡すが、quick start と session metadata には保存しない。
 - **FR-019**: `Recreate then launch` は `docker compose up -d --force-recreate <service>` を意味し、named volume を削除せず、`down` や `--build` を暗黙実行しない。
 - **FR-020**: Docker runtime session の終了時に gwt は Compose service を自動停止しない。running service は project/service scoped に再利用され、次回 launch で `Connect only` を選べる。
-- **FR-021**: Branch Detail の Docker controls は raw container ID ではなく Compose service を操作対象とし、state-aware な `Start` / `Stop` / `Restart` / `Recreate` を実行できる。
+- **FR-021**: Branch Detail の Docker controls は raw container ID ではなく Compose service を操作対象とし、state-aware な `Start` / `Stop` / `Restart` / `Recreate` を実行できる。（読み替え、2026-12-25：「Branch Detail」は旧い端末画面の名前である。操作の対象を Compose service とする定めは、いまの画面にも当てはまる）
 - **FR-022**: Docker runtime launch は `LaunchConfig.env_vars` のうち Docker env key として妥当なものを `docker compose exec -e KEY=VALUE ...` に forward し、selected runtime 内の agent process へ届ける。host 側 `docker` process の環境変数だけで container launch env を満たしたことにしてはならない。
 - **FR-023**: Docker runtime で Claude Code を launch し、`skip_permissions=true` かつ selected Compose service の exec user が root、かつ非 Windows の場合に限り、gwt は `IS_SANDBOX=1` を `docker compose exec -e` で container 内へ渡す。root 判定に失敗した場合は launch を曖昧に継続せず、session/tab 作成前に失敗させる。
 - **FR-024**: repo root の `docker-compose.yml` にある `/root/.claude-host` と `/root/.codex-host` の host bind mount は `HOME` を優先し、`HOME` が未設定なら `USERPROFILE` にフォールバックする。`HOME` と `USERPROFILE` の両方が未設定の場合だけ `HOME or USERPROFILE must be set` で明示的に失敗する。
@@ -133,13 +133,14 @@ gwt は Docker / DevContainer を備えたプロジェクトで、コンテナ�
 \#7007 の実行場所の項目（197）を統合する。実行場所は実行環境とは別軸の「どこで実行するか」の選択であり、現行の検出ベースの形を踏襲する。起動候補側の指定は launch-profile-candidate-pool と相互参照する。
 
 - **FR-027**: Docker 文脈（Dockerfile／compose／.devcontainer の発見と、Docker が使えることの確認）がある場合だけ、Docker を実行場所の選択肢に出す。文脈が無い場合は Host のみとし、Docker は出さない（無効表示にもしない）。前回の指定が Docker でも、文脈が無ければ Host にフォールバックする（#7007 項目197）
-- **FR-028**: 実行場所の既定はリポジトリ（プロジェクト）単位で前回の値を保持し、起動時にその場の上書きができる（上書きは項目189の設定の優先順位に乗る）。候補側の指定（継承／Host／Docker）と Docker のサービス（自動＝既定のサービス／サービス名）、ライフサイクルの指定も、起動時の指定として残す（#7007 項目197）
+- **FR-028**: 実行場所の既定はリポジトリ（プロジェクト）単位で前回の値を保持し、起動時にその場の上書きができる（上書きは項目189の設定の優先順位に乗る）。候補側の指定（継承／Host／Docker）と Docker のサービス（自動＝既定のサービス／サービス名）、ライフサイクルの指定も、起動時の指定として残す（#7007 項目197）（一部置き換え、2026-12-25 に明記：候補（担当）ごとの指定（継承／Host／Docker）は廃止済み。担当が持つのは名前・アイコン・速さ・性格だけ、というオーナー決定（2026-12-24・25）による。リポジトリ（プロジェクト）単位の既定と、起動のときのその場の上書きは有効。削除せず明記して残す）
+- **FR-029**: 選んだ Compose service が `${変数:-ポート}` の形で公開するポートを、同じ端末の別のものがすでに使っているときは、gwt が空いているポートを選び、その変数に入れて起動する。プロセスの環境変数や `.env` で利用者が決めた値は上書きしない。（Issue #3032。現行の実装の動作。`crates/gwt-docker/src/container.rs`）
 
 ## 受け入れ基準
 
 - **AC-001**: Docker Progress 画面が 5 つの状態すべてを正しい遷移でレンダリングする（原典 SC-001）。
 - **AC-002**: Service Select 画面がテスト用 docker-compose.yml からサービスを一覧表示する（原典 SC-002）。
-- **AC-003**: Port Select 画面がシミュレートされたポート競合を検出して解決する（原典 SC-003。差異注記参照）。
+- **AC-003**: Port Select 画面がシミュレートされたポート競合を検出して解決する（原典 SC-003。差異注記参照）。（置き換え、2026-12-25 に明記：ポートを選ぶ画面は作らない。同じ端末で別のものが使っているポートは、起動のときに gwt が空いているポートへ自動で割り当て直し、利用者が決めた値は変えない。後継は FR-029・AC-030。削除せず明記して残す）
 - **AC-004**: コンテナの起動/停止/再起動コマンドが実行され、状態を報告する（原典 SC-004）。
 - **AC-005**: Docker runtime launch で Docker / compose / daemon が利用不可な場合、session/tab を作らず Error overlay に原因が表示される（原典 SC-005）。
 - **AC-006**: stopped な Compose service への Docker runtime launch は service を自動起動し、running 確認後にのみ `docker compose exec` を実行する（原典 SC-006）。
@@ -164,11 +165,12 @@ gwt は Docker / DevContainer を備えたプロジェクトで、コンテナ�
 - **AC-025**: ビルド後、daemon到達不能環境で `cargo test -p gwt-docker` が30秒以内に完走する（原典 AC-3920-3）。
 - **AC-028**: `cargo test -p gwt-docker --lib` と workspace / coverage / fmt / clippy が成功する。既存 process timeout integration を保持し、load average 10以上で retry テスト10回連続成功を記録する（Issue #4236 差し替え AC）（原典 Issue #4236 節の成功基準。元は ID なし、転記時に付番）。
 - **AC-029**: gwt-docker suite、既存process deadline回収テスト、fmt/clippyがPASS（原典 Issue #3920 節の成功基準。元は ID なし、転記時に付番）。
+- **AC-030**: 2 つの worktree で同じ Compose の service を同時に起動すると、2 つ目は空いているポートで起動し、利用者が `.env` で決めたポートは変わらない（検証方法：自動テスト。FR-029）。
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B17）
 
 - **AC-026**: Docker 文脈があるプロジェクトでは実行場所の選択肢に Docker が出て、文脈が無いプロジェクトでは Host のみで Docker が（無効表示でも）出ない。前回の指定が Docker のプロジェクトで文脈が無くなると Host にフォールバックする。（検証方法：表示確認）（#7007 項目197）
-- **AC-027**: 実行場所の既定がリポジトリ単位で前回値として保持され、起動時にその場で上書きできる。候補側の指定（継承／Host／Docker）、Docker のサービス（自動／サービス名）、ライフサイクルの指定が起動時の指定として残る。（検証方法：表示確認）（#7007 項目197）
+- **AC-027**: 実行場所の既定がリポジトリ単位で前回値として保持され、起動時にその場で上書きできる。候補側の指定（継承／Host／Docker）、Docker のサービス（自動／サービス名）、ライフサイクルの指定が起動時の指定として残る。（検証方法：表示確認）（#7007 項目197）（一部置き換え、2026-12-25 に明記：候補（担当）ごとの指定（継承／Host／Docker）は廃止済み。担当が持つのは名前・アイコン・速さ・性格だけ、というオーナー決定（2026-12-24・25）による。リポジトリ（プロジェクト）単位の既定と、起動のときのその場の上書きは有効。削除せず明記して残す）
 
 ## 非機能要件
 
@@ -191,3 +193,4 @@ gwt は Docker / DevContainer を備えたプロジェクトで、コンテナ�
 - 束ね記録（2026-12-04、#8148 第16弾）: Issue #1307（Windows Docker Launch で `service "dev" is not running` を防止するバグ修正仕様）を本仕様へ束ねた。照合結果: #1307 の FR-001（選択済みサービス名がある場合は `docker compose up` の末尾にサービス名を追加する）は、本仕様 FR-008（selected service が stopped の場合に `docker compose up -d <service>` を実行し、running を確認してから `docker compose exec` へ進む）と FR-019（`Recreate then launch` = `docker compose up -d --force-recreate <service>`）に引き継がれている。FR-002（DevContainer compose 起動時も同じルール）は、本仕様が DevContainer 検出と同一の Docker runtime launch flow を対象とし（FR-006・FR-008）、同じく引き継がれている。FR-003（サービス名が空の場合はサービス未指定の `up` 引数を生成する）は、現行モデルでは Docker runtime launch が常に選択済み service を前提とする（DockerServiceSelect／単一 service の場合は step 省略）ため「サービス名が空」という入力自体が存在せず、前提の消滅により引き継がない。#1307 は 2026-03-09 に「Superseded by Unity migration #1552」で閉じられたが、Unity 移行系列（#1539〜#1557）は不採用のため束ね先とはならず、現行仕様である本仕様を束ね先とする（目視判定）。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B17 として、項目197 を統合し、FR-027・FR-028・AC-026・AC-027 を追記した。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-08、#8149）：原典（Issue #1936 のコメント 4223944154）と箇条単位で照合し、仕様に無かった Issue #4236 節・Issue #3920 節の成功基準 2 件を AC-028・AC-029 として足し、対象外から落ちていた 3 項目（heal_loop descriptor race、profraw 破損、既存 runtime-kind fixture の独立 ready flake）を補った。差し替え 0 件。
+- v3 r1（2026-12-25、#8149）：意味変更。ポートの付け替えを、画面での選択から起動のときの自動の割り当てへ改めた（FR-029・AC-030。冒頭の差異注記の「production から呼ばれていない」は当時の記録で、いまは Issue #3032 の修正で使われている）。FR-004・FR-021 に旧い端末画面の読み替えを、FR-028・AC-027 に担当ごとの指定の廃止を明記した。
