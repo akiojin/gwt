@@ -757,7 +757,7 @@ mod tests {
         prefs.set_launch_profile_pool(vec![prefer(candidate("codex", Some("m-gone")))]);
         assert_eq!(
             prefs
-                .member_launch_candidate("m-codex")
+                .member_launch_candidate("m-codex", None)
                 .and_then(|profile| profile.agent_member_id)
                 .as_deref(),
             Some("m-codex")

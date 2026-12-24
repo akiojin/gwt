@@ -7699,8 +7699,10 @@ button.project-specs__dependency:hover { border-color: var(--color-accent); colo
 .issue-title-form { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .issue-title-form > input { flex: 1 1 16rem; }
 .issue-title-form > input,
+.issue-body-form > textarea,
 .issue-comment-form > textarea { box-sizing: border-box; min-width: 0; padding: var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-strong); font: inherit; font-size: var(--type-sm); }
 .issue-title-form > input:focus-visible,
+.issue-body-form > textarea:focus-visible,
 .issue-comment-form > textarea:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
 .issue-comments { display: grid; gap: var(--space-2); }
 .issue-comments-count { margin-left: var(--space-2); color: var(--color-text-muted); font-weight: 400; }
@@ -7708,8 +7710,17 @@ button.project-specs__dependency:hover { border-color: var(--color-accent); colo
 .issue-comment { min-width: 0; padding-top: var(--space-2); border-top: 1px solid var(--color-border); }
 .issue-comment > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); color: var(--color-text-strong); font-size: var(--type-sm); cursor: pointer; }
 .issue-comment > summary > time { color: var(--color-text-muted); font-size: var(--type-xs); }
+.issue-body-form,
 .issue-comment-form { display: grid; gap: var(--space-2); }
+.issue-body-form > textarea,
 .issue-comment-form > textarea { width: 100%; resize: vertical; }
+.issue-body-form__buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.issue-body-form__note { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); }
+.issue-body-edit { justify-self: start; margin: var(--space-2) 0; }
+.issue-new-similar:empty { display: none; }
+.issue-new-similar { display: grid; justify-items: start; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.issue-new-similar > p { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); }
+.issue-new-similar > button { max-width: 100%; text-align: start; overflow-wrap: anywhere; }
 .issue-comment-form > button { justify-self: start; }
 .issue-edit-error { flex-basis: 100%; margin: 0; color: var(--color-state-blocked); font-size: var(--type-sm); overflow-wrap: anywhere; }
 .issue-close-confirm { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); font-size: var(--type-sm); }
