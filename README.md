@@ -1534,6 +1534,18 @@ reasons as `worktree.remove_merged`. `issue.monitor.status` lists the latest
 results under `worktree_cleanup`. The exact conditions are in the
 [worktree cleanup spec](specs/workspace/worktree-cleanup.md).
 
+The Work history is taken in from what was added since the last pass, and an
+event stays in it after its branch is gone. To go back to the engine that folds
+the whole history again, set it in `~/.gwt/config.toml`. It takes effect with the
+next pass, and neither engine deletes what the other one stored:
+
+```toml
+[work_history]
+engine = "full" # "incremental" (default) or "full"
+```
+
+See the [Work history intake spec](specs/workspace/work-history-intake.md).
+
 Automatic low-disk GC reclaims merged idle caches first. If disk space still
 falls below the configured `[build_artifact_gc]` thresholds, it then reclaims
 idle unmerged caches, checking disk space before each one. Live processes and
