@@ -2001,22 +2001,21 @@ PM 自身は実装エージェントを起動しません。対象 Issue をキ�
   手動 close が許可され、その Work の稼働 agent がいないことを確認します。
   終了履歴を記録し、branch と worktree は保持します。
 
-PM に Board Discussion 共有の有効化や単独 Discussion の作成、`develop` / `main` の必須チェック変更、
+PM に Board Discussion 共有の有効化や単独 Discussion の作成、
 全プロジェクト共通の Auto-apply updates 変更を依頼できます。操作対象を明確にした
 指示の記録、または OS ネイティブの承認ダイアログで許可します。**Approve once** で
 今回だけ許可するか、同じリポジトリ・操作種別の許可を記憶できます。保存した許可の確認・
 取り消しは PM に `pm.approval.status` / `pm.approval.revoke` で依頼できます。
-必須チェックの変更には `repository.required_checks.update` を使い、ブランチの strict
-設定と、残すチェックの app との関連付けを維持します。`develop` / `main` の branch
-protection の切り替え（`allow_force_pushes`、`required_conversation_resolution`、
-`enforce_admins`、`strict`）には `repository.branch_protection.update` を使い、
-それ以外の保護設定は変更しません。
+
+リポジトリの設定、branch protection、必須チェックは、GitHub で自分で変更します。
+PM は変更の差分を用意して結果を確かめますが、`repository.settings.set`、
+`repository.branch_protection.update`、`repository.required_checks.update` は、指示が
+あっても拒否します。後で PM に任せられる範囲と、その条件は
+[PM の操作の仕様](specs/pm/pm-self-completion-operations.md)にあります。
 
 同じ範囲付き許可で、`pr.reopen` による指定 PR の再開、`pr.review.submit` による
-GitHub review、`release.metadata.set` による既存 release の名前・説明・prerelease の変更、
-`repository.settings.set` による対応済みの可逆な metadata・機能・merge 設定・archive 状態の
-変更も依頼できます。topics の置換は `topics` だけを指定します。既存の review・CI チェックは
-維持し、release の公開・asset・latest の選択には既存の gated workflow を使います。
+GitHub review、`release.metadata.set` による既存 release の名前・説明・prerelease の変更も
+依頼できます。既存の review・CI チェックは維持し、release の公開・asset・latest の選択には既存の gated workflow を使います。
 
 リポジトリの自動マージ対象から外れる外部 fork の PR は、レビュー済みの PR 番号と
 head SHA をオーナーが同じ範囲付き許可で PM に委任できます。`pr.auto_merge.enable` に `number` と

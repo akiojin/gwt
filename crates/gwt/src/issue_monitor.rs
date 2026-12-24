@@ -6538,7 +6538,7 @@ pub fn autonomous_eligibility(
             gwt_git::branch_protection::BranchProtectionStatus::Unreadable(detail) => {
                 format!("branch protection could not be verified (permissions): {detail}")
             }
-            _ => "branch protection absent or structurally insufficient: the base branch needs at least one required status check (repository.required_checks.update) and force pushes disabled (repository.branch_protection.update with allow_force_pushes:false)".to_string(),
+            _ => "branch protection absent or structurally insufficient: the base branch needs at least one required status check and force pushes disabled; the owner sets both on GitHub under Settings > Branches".to_string(),
         };
         return EligibilityDecision::NotReady(reason);
     }
@@ -50197,14 +50197,14 @@ mod tests {
                     reason.contains("branch protection"),
                     "names branch protection: {reason}"
                 );
-                // Issue #7311: the reason names the checked conditions and the
-                // canonical operations that clear them, so the PM does not
-                // guess at unrelated protection fields.
+                // Issue #7311 / #8617: the reason names the checked conditions
+                // and where the owner clears them, so nobody guesses at
+                // unrelated protection fields.
                 for needle in [
                     "required status check",
                     "force pushes",
-                    "repository.required_checks.update",
-                    "repository.branch_protection.update",
+                    "owner",
+                    "Settings > Branches",
                 ] {
                     assert!(reason.contains(needle), "names {needle}: {reason}");
                 }

@@ -223,6 +223,18 @@ pub trait CliEnv {
     fn release_policy_context(&mut self) -> io::Result<crate::cli::ReleasePolicyContext> {
         super::actions::release_policy::context(self.repo_path())
     }
+    /// Issue #8617: `Ok` only when repository administration runs under a PM
+    /// GitHub App identity that no other Session can obtain. No such identity
+    /// exists yet, so production refuses. The change that opens this route also
+    /// confirms, before each write, that an added check is really published,
+    /// that a stronger rule leaves automatic delivery working, and that
+    /// a security feature is free for this repository.
+    fn require_isolated_administration(&self) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the PM may carry this out only through a PM-only GitHub App identity, which is not set up",
+        ))
+    }
     fn pm_settings_snapshot(
         &mut self,
         operation: &str,

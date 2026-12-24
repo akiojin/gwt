@@ -40,6 +40,9 @@ impl<E: CliEnv> CliEnv for StdoutCaptureEnv<'_, E> {
     ) -> io::Result<gwt_github::client::http::DiagnosticDispatchAck> {
         self.inner.dispatch_diagnostic_workflow(git_ref, inputs)
     }
+    fn require_isolated_administration(&self) -> io::Result<()> {
+        self.inner.require_isolated_administration()
+    }
     fn pm_settings_snapshot(
         &mut self,
         operation: &str,

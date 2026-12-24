@@ -39,6 +39,14 @@ pub const OPERATIONS: &[&str] = &[
     "project.execution.choose",
 ];
 
+/// Operations that need GitHub's repository-administration permission. The PM
+/// carries out only the part the owner delegated (Issue #8617).
+pub const ADMINISTRATION: &[&str] = &[
+    "repository.required_checks.update",
+    "repository.settings.set",
+    "repository.branch_protection.update",
+];
+
 /// Permission stage of an operation that ran without a human authority id.
 pub const AUTONOMOUS: &str = "autonomous";
 

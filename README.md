@@ -2212,23 +2212,23 @@ unchanged.
   checks apply: manual close must be allowed and that Work must have no active
   agents. Closing records terminal history and retains its branch and worktree.
 
-You can ask the PM to enable Board Discussion sharing, create a standalone Discussion, adjust required checks
-on `develop` or `main`, or change global Auto-apply updates. These actions use a
+You can ask the PM to enable Board Discussion sharing, create a standalone Discussion,
+or change global Auto-apply updates. These actions use a
 recorded instruction scoped to the requested action or an OS-native approval
 dialog. Choose **Approve once** or remember approval for that repository and
 operation kind; ask the PM to inspect or revoke saved approvals through
-`pm.approval.status` / `pm.approval.revoke`. Required-check changes use
-`repository.required_checks.update` and preserve the branch's strict policy and
-retained checks' app bindings. Branch protection toggles (`allow_force_pushes`,
-`required_conversation_resolution`, `enforce_admins`, `strict`) on `develop` or
-`main` use `repository.branch_protection.update`, which keeps every other
-protection field unchanged.
+`pm.approval.status` / `pm.approval.revoke`.
+
+You change repository settings, branch protection and required checks yourself on
+GitHub. The PM prepares the exact difference and checks the result, but
+`repository.settings.set`, `repository.branch_protection.update` and
+`repository.required_checks.update` refuse even with your instruction. The part
+that may later be delegated, and what it waits for, is in
+[the PM operations spec](specs/pm/pm-self-completion-operations.md).
 
 The same scoped permission route supports `pr.reopen` for a chosen PR,
-`pr.review.submit` for an authorized GitHub review, `release.metadata.set` for
-existing release name/notes/prerelease, and `repository.settings.set` for
-supported reversible metadata, features, merge preferences and archive status.
-Topic replacements use `topics` alone. Existing review and CI checks remain in
+`pr.review.submit` for an authorized GitHub review, and `release.metadata.set` for
+existing release name/notes/prerelease. Existing review and CI checks remain in
 force; release publishing, assets and latest selection use the gated workflow.
 
 For an external fork PR excluded by repository merge automation, the owner can
