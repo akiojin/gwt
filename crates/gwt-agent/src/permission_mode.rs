@@ -183,7 +183,7 @@ const ZCODE_PROVIDER: &str = "zcode";
 fn withheld_skip_reason(provider: &str) -> Option<&'static str> {
     match provider {
         MUSE_CODE_PROVIDER => Some("gwt does not skip Muse Code's permission prompts: its `--yolo` also turns off the sandbox, and gwt's safety hooks do not run in Muse Code"),
-        QWEN_CODE_PROVIDER => Some("gwt does not skip Qwen Code's permission prompts: its `--yolo` also approves the project's own hooks, and gwt's safety hooks do not run in Qwen Code"),
+        QWEN_CODE_PROVIDER => Some("gwt does not skip Qwen Code's permission prompts: its `--yolo` also approves the project's own hooks, and gwt's safety hooks do not run in Qwen Code. Alibaba Cloud's Coding Plan also forbids automated use"),
         ZCODE_PROVIDER => Some("gwt does not skip ZCode's permission prompts: ZCode has no sandbox, and gwt's safety hooks do not run in ZCode"),
         _ => None,
     }

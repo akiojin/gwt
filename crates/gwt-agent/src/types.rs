@@ -183,7 +183,8 @@ impl AgentId {
             Self::QwenCode => Some(
                 "gwt's safety hooks do not run in Qwen Code, so gwt cannot stop dangerous \
                  commands or follow this session's progress. gwt leaves Qwen Code's own \
-                 approval and sandbox settings unchanged, and does not start Issue work with it.",
+                 approval and sandbox settings unchanged, and does not start Issue work with it. \
+                 Alibaba Cloud's Coding Plan also forbids automated use.",
             ),
             Self::ZCode => Some(
                 "gwt's safety hooks do not run in ZCode, so gwt cannot stop dangerous commands \
@@ -1112,6 +1113,8 @@ mod tests {
                 "{notice}"
             );
         }
+        let qwen = AgentId::QwenCode.safety_hooks_notice().expect("notice");
+        assert!(qwen.contains("Coding Plan also forbids"), "{qwen}");
     }
 
     #[test]
