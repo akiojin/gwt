@@ -10335,7 +10335,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_launch_worktree_recreates_remote_develop_when_start_work_ref_is_stale() {
+    fn resolve_launch_worktree_starts_from_the_default_branch_when_remote_develop_is_gone() {
         // Issue #5782: Git readers must serialize with process-wide PATH fixtures.
         let _env_lock = crate::env_test_lock()
             .lock()
@@ -10392,24 +10392,20 @@ mod tests {
             &mut working_dir,
             &mut env_vars,
         )
-        .expect("stale Start Work base should recreate origin/develop after fetch");
+        .expect("a Start Work base that left the remote falls back to the default branch");
 
         let worktree = working_dir.expect("materialized worktree");
-        assert_eq!(base_branch.as_deref(), Some("origin/develop"));
+        assert_eq!(base_branch.as_deref(), Some("origin/main"));
         assert!(worktree.exists());
-        let restored_develop = gwt_core::process::hidden_command("git")
-            .args([
-                "show-ref",
-                "--verify",
-                "--quiet",
-                "refs/remotes/origin/develop",
-            ])
-            .current_dir(&repo)
+        // workspace-initialization FR-061: a launch writes nothing to the remote.
+        let remote_develop = gwt_core::process::hidden_command("git")
+            .args(["show-ref", "--verify", "--quiet", "refs/heads/develop"])
+            .current_dir(&origin)
             .status()
-            .expect("check restored origin/develop");
+            .expect("check the remote's develop");
         assert!(
-            restored_develop.success(),
-            "origin/develop tracking ref must be restored"
+            !remote_develop.success(),
+            "develop must not come back on the remote"
         );
         assert!(env_vars
             .get("GWT_PROJECT_ROOT")

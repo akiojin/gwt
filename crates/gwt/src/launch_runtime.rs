@@ -14,8 +14,6 @@ use crate::{detect_shell_program, ShellLaunchConfig};
 
 mod base_freshness;
 
-const DEFAULT_NEW_BRANCH_BASE_BRANCH: &str = "develop";
-
 fn normalize_child_process_path(path: &Path) -> PathBuf {
     gwt_core::paths::normalize_windows_child_process_path(path)
 }
@@ -233,16 +231,15 @@ fn resolve_launch_worktree_request_locked(
 
     let mut effective_base_branch = base_branch
         .clone()
-        .unwrap_or_else(|| DEFAULT_NEW_BRANCH_BASE_BRANCH.to_string());
+        .unwrap_or_else(|| gwt_git::integration_base_branch(main_repo_path));
     let mut remote_base_ref = origin_remote_ref(&effective_base_branch);
     let remote_branch_ref = origin_remote_ref(branch_name);
     let has_local_branch = local_branch_exists(main_repo_path, branch_name)?;
 
     if start_work_branch && (fresh_start_work_launch || !has_local_branch) {
-        manager
-            .prepare_start_work_remote_develop()
-            .map_err(|err| format!("failed to prepare origin/develop for Start Work: {err}"))?;
-        effective_base_branch = "origin/develop".to_string();
+        effective_base_branch = manager
+            .prepare_start_work_base()
+            .map_err(|err| format!("failed to prepare the base branch for Start Work: {err}"))?;
         remote_base_ref = origin_remote_ref(&effective_base_branch);
         *base_branch = Some(effective_base_branch.clone());
     } else if !has_local_branch {
@@ -259,26 +256,9 @@ fn resolve_launch_worktree_request_locked(
                 format!("failed to verify remote base branch {remote_base_ref}: {err}")
             })?
         {
-            if let Some(fallback_base_branch) =
-                crate::start_work::refallback_start_work_base_branch_with(
-                    branch_name,
-                    &effective_base_branch,
-                    |candidate| {
-                        let candidate_ref = origin_remote_ref(candidate);
-                        manager.remote_branch_exists(&candidate_ref).map_err(|err| {
-                            format!("failed to verify remote base branch {candidate_ref}: {err}")
-                        })
-                    },
-                )?
-            {
-                effective_base_branch = fallback_base_branch;
-                remote_base_ref = origin_remote_ref(&effective_base_branch);
-                *base_branch = Some(effective_base_branch.clone());
-            } else {
-                return Err(format!(
-                    "remote base branch does not exist: {remote_base_ref}"
-                ));
-            }
+            return Err(format!(
+                "remote base branch does not exist: {remote_base_ref}"
+            ));
         }
 
         has_remote_branch = manager
@@ -2295,7 +2275,7 @@ mod tests {
     }
 
     #[test]
-    fn start_work_launch_materialization_prepares_origin_develop_at_launch_time() {
+    fn start_work_launch_without_develop_starts_from_the_default_branch() {
         let temp = tempdir().expect("tempdir");
         let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let origin = temp.path().join("origin.git");
@@ -2349,18 +2329,13 @@ mod tests {
         )
         .expect("resolve Start Work launch worktree");
 
-        assert_eq!(base_branch.as_deref(), Some("origin/develop"));
+        assert_eq!(base_branch.as_deref(), Some("origin/main"));
         assert!(
-            git_status(
-                &repo,
-                &[
-                    "show-ref",
-                    "--verify",
-                    "--quiet",
-                    "refs/remotes/origin/develop"
-                ],
+            !git_status(
+                &origin,
+                &["show-ref", "--verify", "--quiet", "refs/heads/develop"]
             ),
-            "final Start Work launch must prepare origin/develop"
+            "a launch never creates develop on the remote"
         );
         let worktree = working_dir.expect("launch worktree path");
         assert!(
