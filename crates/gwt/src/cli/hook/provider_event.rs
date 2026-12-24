@@ -5,15 +5,17 @@
 //! canonical hook vocabulary, delegates to the existing event dispatcher, and
 //! turns the answer into something the provider acts on.
 //!
-//! None of the three takes context when a session starts, and Hermes Agent
-//! cannot be kept from ending a turn. What gwt has to say there waits for the
-//! session's next prompt.
+//! None of the three takes context when a session starts. What gwt has to say
+//! there waits for the session's first prompt.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
 use super::{event_dispatcher, HookError, HookOutput, IntentBoundaryEvent};
+
+/// How the plugin for Hermes Agent begins a turn that gwt asked for.
+const HERMES_CONTINUATION: &str = "[gwt] ";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NormalizedProviderEvent {
@@ -82,6 +84,12 @@ fn is_no_news(native_event: &str, payload: &Value) -> bool {
     {
         return true;
     }
+    // The plugin marks the turn it starts when gwt keeps the last one open.
+    if native_event == "pre_llm_call"
+        && prompt(payload).is_some_and(|text| text.starts_with(HERMES_CONTINUATION))
+    {
+        return true;
+    }
     native_event == "on_session_end"
         && flag("completed") == Some(true)
         && flag("interrupted") != Some(true)
@@ -119,13 +127,6 @@ fn native_output(
             text,
         } => {
             keep_for_next_prompt(current_session, &text);
-            HookOutput::Silent
-        }
-        HookOutput::StopBlock { reason } if hermes => {
-            keep_for_next_prompt(
-                current_session,
-                &format!("gwt could not keep your last turn open. Do this first:\n{reason}"),
-            );
             HookOutput::Silent
         }
         // Hermes Agent reads `{"decision":"block","reason":…}` for a tool.
@@ -604,20 +605,20 @@ mod tests {
             ),
             serde_json::json!({"decision": "block", "reason": "No"})
         );
-        // Neither place takes text, so it comes with the next prompt, once.
-        assert_eq!(
-            output(
-                "hermes",
-                "on_session_start",
-                context(IntentBoundaryEvent::SessionStart, "Where you are")
-            ),
-            Value::Null
-        );
         assert_eq!(
             output(
                 "hermes",
                 "post_llm_call",
                 HookOutput::stop_block("Report first")
+            ),
+            serde_json::json!({"decision": "block", "reason": "Report first"})
+        );
+        // The start takes no text, so it comes with the first prompt, once.
+        assert_eq!(
+            output(
+                "hermes",
+                "on_session_start",
+                context(IntentBoundaryEvent::SessionStart, "Where you are")
             ),
             Value::Null
         );
@@ -629,7 +630,7 @@ mod tests {
             )
         };
         let first = prompt()["context"].as_str().unwrap().to_owned();
-        for part in ["Where you are", "Report first", "Now"] {
+        for part in ["Where you are", "Now"] {
             assert!(first.contains(part), "{first}");
         }
         assert_eq!(prompt(), serde_json::json!({"context": "Now"}));

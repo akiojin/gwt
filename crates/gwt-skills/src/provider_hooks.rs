@@ -22,6 +22,9 @@ const OPENCLAW_MANIFEST_PATH: &str = ".gwt/openclaw/plugins/gwt-hook-bridge/open
 const OPENCLAW_PLUGIN_PATH: &str = ".gwt/openclaw/plugins/gwt-hook-bridge/plugin.ts";
 const HERMES_CONFIG_PATH: &str = ".gwt/hermes/config.yaml";
 const HERMES_SCRIPT_PATH: &str = ".gwt/hermes/agent-hooks/gwt-hook.sh";
+const HERMES_PLUGIN: &str = "gwt-hook-bridge";
+const HERMES_PLUGIN_MANIFEST_PATH: &str = ".gwt/hermes/plugins/gwt-hook-bridge/plugin.yaml";
+const HERMES_PLUGIN_PATH: &str = ".gwt/hermes/plugins/gwt-hook-bridge/__init__.py";
 
 /// Credential leaves bridged into the worktree-local Hermes home.
 pub const HERMES_CREDENTIAL_FILES: [&str; 2] = [".env", "auth.json"];
@@ -38,6 +41,8 @@ pub fn managed_provider_hook_paths(worktree: &Path) -> Vec<PathBuf> {
         OPENCLAW_PLUGIN_PATH,
         HERMES_CONFIG_PATH,
         HERMES_SCRIPT_PATH,
+        HERMES_PLUGIN_MANIFEST_PATH,
+        HERMES_PLUGIN_PATH,
     ]
     .into_iter()
     .map(|path| worktree.join(path))
@@ -134,6 +139,14 @@ pub(crate) fn generate_hermes_hooks_with_source(
         &hermes_hook_script_content(&gwt_hook_bin_path()),
     )?;
     set_executable(&script_path)?;
+    write_text_atomically(
+        &worktree.join(HERMES_PLUGIN_MANIFEST_PATH),
+        HERMES_PLUGIN_MANIFEST,
+    )?;
+    write_text_atomically(
+        &worktree.join(HERMES_PLUGIN_PATH),
+        &hermes_plugin_content(&gwt_hook_bin_path()),
+    )?;
 
     if let Some(src) = source_home {
         bridge_hermes_credentials(src, &home)?;
@@ -471,24 +484,50 @@ fn symlink_file(_src: &Path, _dst: &Path) -> io::Result<()> {
 /// verbatim gwt hook block is appended so its exact shape is preserved.
 fn merge_hermes_config(source_home: Option<&Path>, script_path: &Path) -> io::Result<String> {
     let hooks_block = hermes_config_content(script_path);
-    let Some(source_home) = source_home else {
-        return Ok(hooks_block);
-    };
-    let Ok(text) = fs::read_to_string(source_home.join("config.yaml")) else {
-        return Ok(hooks_block);
-    };
-    let mut mapping = match serde_yaml::from_str::<serde_yaml::Value>(&text) {
-        Ok(serde_yaml::Value::Mapping(mapping)) => mapping,
-        _ => return Ok(hooks_block),
-    };
+    let mut mapping = source_home
+        .and_then(|home| fs::read_to_string(home.join("config.yaml")).ok())
+        .and_then(|text| serde_yaml::from_str::<serde_yaml::Value>(&text).ok())
+        .and_then(|value| match value {
+            serde_yaml::Value::Mapping(mapping) => Some(mapping),
+            _ => None,
+        })
+        .unwrap_or_default();
     mapping.remove(serde_yaml::Value::from("hooks"));
     mapping.remove(serde_yaml::Value::from("hooks_auto_accept"));
-    if mapping.is_empty() {
-        return Ok(hooks_block);
-    }
+    enable_hermes_plugin(&mut mapping);
     let user_part =
         serde_yaml::to_string(&serde_yaml::Value::Mapping(mapping)).map_err(io::Error::other)?;
     Ok(format!("{user_part}{hooks_block}"))
+}
+
+/// Hermes Agent loads a plugin only when `plugins.enabled` names it. What the
+/// user enabled stays enabled.
+fn enable_hermes_plugin(config: &mut serde_yaml::Mapping) {
+    use serde_yaml::Value;
+    let plugins = config
+        .entry(Value::from("plugins"))
+        .or_insert_with(|| Value::Mapping(Default::default()));
+    if !plugins.is_mapping() {
+        *plugins = Value::Mapping(Default::default());
+    }
+    let plugins = plugins.as_mapping_mut().expect("made a mapping above");
+    let enabled = plugins
+        .entry(Value::from("enabled"))
+        .or_insert_with(|| Value::Sequence(Vec::new()));
+    if !enabled.is_sequence() {
+        *enabled = Value::Sequence(Vec::new());
+    }
+    let enabled = enabled.as_sequence_mut().expect("made a sequence above");
+    let gwt = Value::from(HERMES_PLUGIN);
+    if !enabled.contains(&gwt) {
+        enabled.push(gwt);
+    }
+    if let Some(disabled) = plugins
+        .get_mut("disabled")
+        .and_then(|d| d.as_sequence_mut())
+    {
+        disabled.retain(|name| name.as_str() != Some(HERMES_PLUGIN));
+    }
 }
 
 /// Generate OpenClaw project-local hook bridge assets under `.gwt/openclaw`.
@@ -660,8 +699,6 @@ fn hermes_config_content(script_path: &Path) -> String {
     let pre_llm_call = hermes_hook_command(script_path, "pre_llm_call");
     let pre_tool_call = hermes_hook_command(script_path, "pre_tool_call");
     let post_tool_call = hermes_hook_command(script_path, "post_tool_call");
-    let post_llm_call = hermes_hook_command(script_path, "post_llm_call");
-    let on_session_end = hermes_hook_command(script_path, "on_session_end");
     format!(
         r#"hooks:
   on_session_start:
@@ -678,12 +715,6 @@ fn hermes_config_content(script_path: &Path) -> String {
     - matcher: ".*"
       command: {post_tool_call}
       timeout: 10
-  post_llm_call:
-    - command: {post_llm_call}
-      timeout: 60
-  on_session_end:
-    - command: {on_session_end}
-      timeout: 60
 hooks_auto_accept: true
 "#
     )
@@ -714,6 +745,98 @@ fi
 exit 0
 "#
     .replace("__GWT_HOOK_BIN__", &bin)
+}
+
+const HERMES_PLUGIN_MANIFEST: &str = r#"name: gwt-hook-bridge
+version: "1.0.0"
+description: "Tells gwt when a turn ends, and hands over what gwt has to say."
+author: gwt
+hooks:
+  - post_llm_call
+  - on_session_end
+"#;
+
+/// What a shell hook of Hermes Agent cannot do: start a turn. The first prompt
+/// comes in through it, because `--query` answers once and exits, and so does
+/// the reason when gwt keeps a turn open.
+fn hermes_plugin_content(bin: &str) -> String {
+    // A JSON string is a Python string.
+    r#""""Generated by gwt. Changes are overwritten."""
+
+import json
+import os
+import subprocess
+import threading
+import time
+
+GWT_HOOK_BIN = os.environ.get("GWT_BIN_PATH") or __GWT_HOOK_BIN__
+# Marks a turn that gwt, and not the user, asked for.
+CONTINUATION = "[gwt] "
+TOP_LEVEL = ("tool_name", "args", "session_id", "parent_session_id")
+
+
+def ask_gwt(event, kwargs, active):
+    payload = {
+        "hook_event_name": event,
+        "session_id": kwargs.get("session_id") or kwargs.get("parent_session_id") or "",
+        "cwd": os.getcwd(),
+        "stop_hook_active": active,
+        "extra": {key: value for key, value in kwargs.items() if key not in TOP_LEVEL},
+    }
+    try:
+        result = subprocess.run(
+            [GWT_HOOK_BIN, "hook", "provider-event", "hermes", event],
+            input=json.dumps(payload, ensure_ascii=False, default=str),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            timeout=60,
+        )
+        answer = json.loads(result.stdout) if result.stdout.strip() else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    return answer if isinstance(answer, dict) else {}
+
+
+def start_turn(ctx, text):
+    """Say this once Hermes Agent listens: after its start, or after a turn."""
+
+    def wait():
+        for _ in range(120):
+            time.sleep(__GWT_WAIT__)
+            if ctx.inject_message(text):
+                return
+
+    threading.Thread(target=wait, daemon=True).start()
+
+
+def register(ctx):
+    kept_open = False
+
+    def turn_end(event):
+        def hook(**kwargs):
+            nonlocal kept_open
+            if kwargs.get("platform") == "subagent":
+                return
+            answered = kwargs.get("completed") and not kwargs.get("interrupted")
+            if event == "on_session_end" and answered:
+                return  # post_llm_call reported it.
+            active, kept_open = kept_open, False
+            answer = ask_gwt(event, kwargs, active)
+            if answer.get("decision") == "block" and not kwargs.get("interrupted"):
+                kept_open = True
+                start_turn(ctx, CONTINUATION + str(answer.get("reason") or "Continue."))
+
+        return hook
+
+    for event in ("post_llm_call", "on_session_end"):
+        ctx.register_hook(event, turn_end(event))
+    prompt = os.environ.pop("GWT_INITIAL_PROMPT", "")
+    if prompt:
+        start_turn(ctx, prompt)
+"#
+    .replace("__GWT_HOOK_BIN__", &js_string_literal(bin))
+    .replace("__GWT_WAIT__", "1")
 }
 
 fn openclaw_config(plugin_dir: &Path) -> Value {
@@ -1034,6 +1157,117 @@ mod turn_tests {
                 .collect(),
             serde_json::from_slice(&output.stdout).unwrap_or_default(),
         )
+    }
+
+    #[test]
+    fn hermes_hands_over_the_first_prompt_and_goes_on_when_gwt_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        generate_hermes_hooks_with_source(dir.path(), None).unwrap();
+        let bin = dir.path().join("gwtd");
+        fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\ncd '{}'\ncat >> seen\necho >> seen\n[ \"$4\" = post_llm_call ] && echo '{BLOCK}'\nexit 0\n",
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        let plugin = fs::read_to_string(dir.path().join(HERMES_PLUGIN_PATH)).unwrap();
+        assert!(plugin.contains("time.sleep(1)"));
+        let script = dir.path().join("run.py");
+        fs::write(
+            &script,
+            plugin.replace("time.sleep(1)", "time.sleep(0.001)")
+                + r#"
+import queue
+
+class Context:
+    def __init__(self):
+        self.hooks, self.said, self.listening = {}, queue.Queue(), False
+
+    def register_hook(self, name, hook):
+        self.hooks[name] = hook
+
+    def inject_message(self, text):
+        if self.listening:
+            self.said.put(text)
+        self.listening = True
+        return not self.said.empty()
+
+ctx = Context()
+register(ctx)
+said = [ctx.said.get(timeout=30)]
+end, close = ctx.hooks["post_llm_call"], ctx.hooks["on_session_end"]
+end(session_id="s", assistant_response="Fixed.", platform="cli")
+close(session_id="s", completed=True, interrupted=False, platform="cli")
+said.append(ctx.said.get(timeout=30))
+end(session_id="child", assistant_response="Found.", platform="subagent")
+end(session_id="s", assistant_response="Reported.", platform="cli")
+said.append(ctx.said.get(timeout=30))
+close(session_id="s", completed=False, interrupted=True, platform="cli")
+print(json.dumps({"said": said, "inherited": "GWT_INITIAL_PROMPT" in os.environ}))
+"#,
+        )
+        .unwrap();
+        let output = hidden_command("python3")
+            .arg("-I")
+            .arg(&script)
+            .env("GWT_BIN_PATH", &bin)
+            .env("GWT_INITIAL_PROMPT", "Fix it")
+            .output()
+            .expect("run the plugin");
+        assert!(output.status.success(), "{output:?}");
+        let out: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            out,
+            json!({
+                "said": ["Fix it", "[gwt] Report first", "[gwt] Report first"],
+                "inherited": false,
+            })
+        );
+        let seen: Vec<Value> = fs::read_to_string(dir.path().join("seen"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let told: Vec<_> = seen
+            .iter()
+            .map(|payload| {
+                (
+                    payload["hook_event_name"].as_str().unwrap(),
+                    payload["extra"]["assistant_response"].as_str(),
+                    payload["stop_hook_active"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("post_llm_call", Some("Fixed."), false),
+                ("post_llm_call", Some("Reported."), true),
+                ("on_session_end", None, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn hermes_keeps_the_plugins_the_user_enabled() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(
+            home.path().join("config.yaml"),
+            "model: m\nplugins:\n  enabled: [mine]\n  disabled: [gwt-hook-bridge, other]\n",
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        generate_hermes_hooks_with_source(dir.path(), Some(home.path())).unwrap();
+        let config = fs::read_to_string(dir.path().join(HERMES_CONFIG_PATH)).unwrap();
+        let config: Value = serde_yaml::from_str(&config).unwrap();
+        assert_eq!(
+            config["plugins"],
+            json!({"enabled": ["mine", "gwt-hook-bridge"], "disabled": ["other"]})
+        );
+        assert_eq!(config["model"], "m");
     }
 
     fn events(seen: &[Value]) -> Vec<&str> {

@@ -57,6 +57,7 @@ pub use launch::{
     canonical_launch_args, codex_reasoning_effort, normalize_launch_args, validate_native_tuning,
     AgentLaunchBuilder, CodexSpeed, ExecutionLaunchIntent, LaunchConfig,
     ManualLaunchRuntimeEvidence, ManualLaunchRuntimeProof, ManualLaunchSuccessorPredecessor,
+    HERMES_INITIAL_PROMPT_ENV,
 };
 pub use permission_mode::{
     decide as decide_permission_mode, provider_key, provider_skip_mapping,
