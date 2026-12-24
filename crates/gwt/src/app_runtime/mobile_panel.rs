@@ -1,0 +1,93 @@
+//! Mobile connection controls and projections of the PC runtime (Issue #6476).
+use super::{combined_window_id, AppRuntime, OutboundEvent, WorktreeFormProjection};
+use gwt::mobile_host::{
+    github::Endpoints,
+    link::LinkSetup,
+    panel::{configured_app, PanelAction, PanelContext, PanelView, APP_VARIABLE},
+};
+use gwt::mobile_transport::{MobileResync, MobileSessionLauncher};
+use std::sync::Arc;
+use zeroize::Zeroizing;
+
+/// `api,web,stun` origins of a local GitHub stand-in, for tests of a debug
+/// build only.
+const ENDPOINTS_VARIABLE: &str = "GWT_MOBILE_TEST_ENDPOINTS";
+
+fn setup(app: gwt::mobile_host::github::MobileApp) -> LinkSetup {
+    let stand_in = cfg!(debug_assertions)
+        .then(|| gwt_core::env::var(ENDPOINTS_VARIABLE).ok())
+        .flatten();
+    let local = stand_in.is_some();
+    let mut setup = LinkSetup::new(
+        app,
+        Arc::new(move || {
+            if local {
+                // Never hand the person's real token to a stand-in.
+                return Some(Zeroizing::new("stand-in".to_owned()));
+            }
+            gwt_github::client::http::gh_auth_token()
+                .ok()
+                .map(Zeroizing::new)
+        }),
+        Arc::new(move || {
+            if !local {
+                gwt_core::github_budget::BudgetLedger::global().record_spawn_from(
+                    gwt_core::github_quota::GitHubQuota::Rest,
+                    "mobile",
+                    gwt_core::timestamp::UtcTimestamp::now(),
+                );
+            }
+        }),
+    );
+    if let Some(value) = stand_in {
+        let mut parts = value.split(',').map(str::to_owned);
+        if let (Some(api), Some(web)) = (parts.next(), parts.next()) {
+            setup.endpoints = Endpoints { api, web };
+            setup.stun = parts.collect();
+        }
+    }
+    setup
+}
+
+impl AppRuntime {
+    pub(crate) fn mobile_panel(
+        &mut self,
+        action: PanelAction,
+        launcher: &MobileSessionLauncher,
+    ) -> Result<PanelView, String> {
+        let home = gwt_config::home::user_home().ok_or("The home folder is unknown.")?;
+        let context = PanelContext {
+            launcher,
+            home: &home,
+            app: configured_app(gwt_core::env::var(APP_VARIABLE).ok().as_deref()),
+            setup: &setup,
+            now: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs()),
+        };
+        self.mobile_host.panel(action, &context)
+    }
+
+    /// Reply with the Project's tab and queue a snapshot of each of its panes
+    /// to that client. The session filters both by what it may send.
+    pub(crate) fn mobile_resync_events(&mut self, request: &MobileResync) -> Vec<OutboundEvent> {
+        let Some(tab) = self.tabs.iter().find(|tab| {
+            self.project_tab_incarnations
+                .get(&tab.id)
+                .is_some_and(|entry| entry.project_key == request.project)
+        }) else {
+            return Vec::new();
+        };
+        let panes: Vec<_> = tab
+            .workspace
+            .persisted()
+            .windows
+            .iter()
+            .map(|window| combined_window_id(&tab.id, &window.id))
+            .collect();
+        let _ = request
+            .reply
+            .try_send(self.project_tab_view(tab, WorktreeFormProjection::Resolve));
+        self.client_pane_snapshot_repair_events(&request.client_id, &panes)
+    }
+}

@@ -1,0 +1,1056 @@
+//! Mobile connections signalled through the person's own GitHub (Issue #6476,
+//! FR-014 to FR-026).
+//!
+//! While mobile access is enabled, one task looks at the mailboxes of the
+//! paired phones, verifies each new offer, writes this PC's signed answer and
+//! hands the direct connection to the session launcher. It also runs the one
+//! pairing the person may have open. With no phone and no open pairing it
+//! makes no call at all. Existing connections do not depend on this task's
+//! calls: GitHub failing only delays new ones.
+//!
+//! The PC's identity, the mailboxes and the phones' tokens live in the same
+//! private directory as the device ledger, under its lock.
+
+use super::{
+    github::{Endpoints, GitHub, GitHubError, LinkRepository, MobileApp, Slot},
+    handshake::{Handshake, HandshakeError, PairingDesk, Purpose, WaitingPhone},
+    host_key::HostKey,
+    mailbox::{
+        encode_answer, peek_connection, verify_offer, MailboxError, SeenConnections, Sender,
+    },
+    sockets::{HostSockets, DEFAULT_STUN},
+};
+use crate::{
+    mobile_connection::{AuthorizationError, DeviceUpdateError, HostBinding, MobileAuthorization},
+    mobile_coordinator::storage::{
+        has_repository_marker, open_directory, read_private_credential, LockedDirectory, StoreError,
+    },
+    mobile_transport::MobileSessionLauncher,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use gwt_core::repo_hash::ProjectKey;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    io::Write as _,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard, RwLock,
+    },
+    time::{Duration, Instant},
+};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinSet,
+};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+const LINK_FILE: &str = "link.json";
+const KEY_FILE: &str = "host-key.p8";
+
+/// Waits between looks: while a QR code is shown, in ordinary use, and after
+/// a day without any phone.
+const PAIRING_WAIT: Duration = Duration::from_secs(2);
+const USUAL_WAIT: Duration = Duration::from_secs(5);
+const QUIET_WAIT: Duration = Duration::from_secs(15);
+const QUIET_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+/// With little allowance left, gwt's own work goes first.
+const LOW_WAIT: Duration = Duration::from_secs(60);
+const MAX_BACKOFF: Duration = Duration::from_secs(300);
+/// Connections being set up at once.
+const MAX_HANDSHAKES: usize = 8;
+const COMMANDS: usize = 8;
+const CLOSING_TIME: Duration = Duration::from_secs(5);
+
+#[derive(Debug, thiserror::Error)]
+pub enum LinkError {
+    #[error("mobile access is already enabled")]
+    AlreadyEnabled,
+    #[error("phone connections are still being turned off; try again in a few seconds")]
+    Closing,
+    #[error("mobile access is not enabled")]
+    NotEnabled,
+    #[error("no phone is waiting under this request")]
+    NoWaitingPhone,
+    #[error("the mobile settings of this PC are unreadable")]
+    InvalidSettings,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Authorization(#[from] AuthorizationError),
+    #[error(transparent)]
+    Device(#[from] DeviceUpdateError),
+}
+
+/// Fixed choices of the PC, none of them a secret.
+pub struct LinkSetup {
+    pub app: MobileApp,
+    pub endpoints: Endpoints,
+    pub stun: Vec<String>,
+    /// Waits between looks while a QR code is shown, and in ordinary use.
+    pub waits: [Duration; 2],
+    /// Reads the PC's existing GitHub token. Blocking.
+    pub token: Arc<dyn Fn() -> Option<Zeroizing<String>> + Send + Sync>,
+    /// Told of every call that spends the hourly allowance.
+    pub meter: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl LinkSetup {
+    pub fn new(
+        app: MobileApp,
+        token: Arc<dyn Fn() -> Option<Zeroizing<String>> + Send + Sync>,
+        meter: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        Self {
+            app,
+            endpoints: Endpoints::default(),
+            stun: DEFAULT_STUN
+                .iter()
+                .map(|server| (*server).to_owned())
+                .collect(),
+            waits: [PAIRING_WAIT, USUAL_WAIT],
+            token,
+            meter,
+        }
+    }
+}
+
+/// A phone's token as stored. Never printed.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+struct Token(Zeroizing<String>);
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Phone {
+    slot: Slot,
+    token: Token,
+    /// `None` until the PC approved the pairing that uses this mailbox.
+    device_id: Option<String>,
+}
+
+/// A mailbox whose phone lost its access. Kept until GitHub confirmed both.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Withdrawn {
+    slot: Slot,
+    token: Option<Token>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stored {
+    schema_version: u32,
+    binding: HostBinding,
+    repository: Option<LinkRepository>,
+    phones: Vec<Phone>,
+    withdrawn: Vec<Withdrawn>,
+}
+
+/// What the PC shows of the pairing it has open.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum Pairing {
+    #[default]
+    None,
+    Preparing {},
+    /// The person must first agree to the private repository.
+    AskRepository {
+        name: String,
+    },
+    /// The person approves this phone's access at GitHub.
+    ApproveAtGithub {
+        user_code: String,
+        verification_uri: String,
+        /// Needed once, before the first approval.
+        install_url: String,
+        expires_at: u64,
+    },
+    /// Show the QR code. `code` holds a key: never log or keep it.
+    Scan {
+        code: String,
+        expires_at: u64,
+    },
+    Waiting(WaitingPhone),
+    Paired {
+        device_id: String,
+    },
+    Failed {
+        reason: String,
+    },
+}
+
+/// PC-only view; no part of it authorizes anything.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkStatus {
+    /// `owner/name` of the connection repository, once there is one.
+    pub repository: Option<String>,
+    /// Why the last look at GitHub failed, in words.
+    pub github_problem: Option<String>,
+    /// Phones whose key GitHub has not confirmed revoked yet.
+    pub revocations_left: usize,
+    /// Why the last connection attempt failed, in words.
+    pub last_failure: Option<String>,
+}
+
+enum Command {
+    Pair {
+        project: ProjectKey,
+        create_repository: bool,
+    },
+    CancelPairing,
+}
+
+pub struct Link {
+    setup: LinkSetup,
+    store: Arc<LockedDirectory>,
+    key: HostKey,
+    binding: HostBinding,
+    stored: Mutex<Stored>,
+    authorization: Arc<RwLock<MobileAuthorization>>,
+    desk: PairingDesk,
+    pairing: Mutex<Pairing>,
+    /// The mailbox behind the QR code shown last.
+    pairing_slot: Mutex<Option<Slot>>,
+    status: Mutex<LinkStatus>,
+    commands: mpsc::Sender<Command>,
+    inbox: Mutex<Option<mpsc::Receiver<Command>>>,
+    wake: tokio::sync::Notify,
+    stop: watch::Sender<bool>,
+}
+
+pub(super) struct Opened {
+    pub(super) link: Arc<Link>,
+    pub(super) store: Arc<LockedDirectory>,
+    pub(super) authorization: Arc<RwLock<MobileAuthorization>>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// Create the private directories this feature owns. An existing one is only
+/// checked, never repaired.
+#[cfg(unix)]
+fn private_directory(home: &Path) -> Result<std::path::PathBuf, StoreError> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let mut path = home.join(".gwt");
+    std::fs::create_dir_all(&path)?;
+    for name in ["mobile", "host"] {
+        path.push(name);
+        match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        open_directory(&path)?;
+    }
+    Ok(path.canonicalize()?)
+}
+
+#[cfg(not(unix))]
+fn private_directory(_: &Path) -> Result<std::path::PathBuf, StoreError> {
+    Err(StoreError::UnsupportedPrivateStorage)
+}
+
+fn write_private(store: &LockedDirectory, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
+    let directory = store.checked_path()?;
+    // Created with mode 0600 on Unix, before any data is written.
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(directory.join(name))
+        .map_err(|error| error.error)?;
+    #[cfg(unix)]
+    std::fs::File::open(directory)?.sync_all()?;
+    Ok(())
+}
+
+fn read_optional(path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+        Ok(_) => read_private_credential(path).map(Some),
+    }
+}
+
+impl Link {
+    /// Load or first create this PC's identity. Makes no network call.
+    pub(super) fn open(home: &Path, setup: LinkSetup) -> Result<Opened, LinkError> {
+        let directory = private_directory(home)?;
+        if has_repository_marker(&directory)? {
+            return Err(StoreError::UnsafeStorage.into());
+        }
+        let store = Arc::new(LockedDirectory::lock_directory(
+            &directory,
+            open_directory(&directory)?,
+        )?);
+        let key = match read_optional(&directory.join(KEY_FILE))? {
+            Some(bytes) => HostKey::from_pkcs8(&bytes).map_err(|_| LinkError::InvalidSettings)?,
+            None => {
+                let (key, bytes) = HostKey::generate().map_err(|_| LinkError::InvalidSettings)?;
+                write_private(&store, KEY_FILE, &bytes)?;
+                key
+            }
+        };
+        let stored = match read_optional(&directory.join(LINK_FILE))? {
+            Some(bytes) => {
+                let mut stored: Stored =
+                    serde_json::from_slice(&bytes).map_err(|_| LinkError::InvalidSettings)?;
+                if stored.schema_version != 1 {
+                    return Err(LinkError::InvalidSettings);
+                }
+                // A pairing never approved before gwt stopped is withdrawn.
+                let (kept, dropped) = stored
+                    .phones
+                    .into_iter()
+                    .partition(|phone| phone.device_id.is_some());
+                stored.phones = kept;
+                stored.withdrawn.extend(withdraw(dropped));
+                stored
+            }
+            None => Stored {
+                schema_version: 1,
+                binding: HostBinding::new(&Uuid::new_v4().to_string(), &setup.app.page_origin)
+                    .map_err(|_| LinkError::InvalidSettings)?,
+                repository: None,
+                phones: Vec::new(),
+                withdrawn: Vec::new(),
+            },
+        };
+        let binding = stored.binding.clone();
+        if binding.coordinator_origin() != setup.app.page_origin.trim_end_matches('/') {
+            return Err(LinkError::InvalidSettings);
+        }
+        let authorization = Arc::new(RwLock::new(
+            MobileAuthorization::load_bound(&directory.join("devices.json"), &binding)
+                .map_err(StoreError::Io)?,
+        ));
+        let (commands, inbox) = mpsc::channel(COMMANDS);
+        let link = Arc::new(Self {
+            setup,
+            store: store.clone(),
+            key,
+            binding,
+            stored: Mutex::new(stored),
+            authorization: authorization.clone(),
+            desk: PairingDesk::default(),
+            pairing: Mutex::default(),
+            pairing_slot: Mutex::default(),
+            status: Mutex::default(),
+            commands,
+            inbox: Mutex::new(Some(inbox)),
+            wake: tokio::sync::Notify::new(),
+            stop: watch::channel(false).0,
+        });
+        link.save()?;
+        Ok(Opened {
+            link,
+            store,
+            authorization,
+        })
+    }
+
+    pub(super) fn start(self: &Arc<Self>, launcher: &MobileSessionLauncher) {
+        let Some(inbox) = locked(&self.inbox).take() else {
+            return;
+        };
+        let (link, launcher) = (self.clone(), launcher.clone());
+        let mut stop = self.stop.subscribe();
+        launcher.runtime().clone().spawn(async move {
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|stopped| *stopped) => {}
+                () = launcher.stopped() => {}
+                () = Runner::new(link.clone(), launcher.clone()).run(inbox) => {}
+            }
+            link.desk.clear();
+            // An open QR code must not outlive the feature.
+            link.withdraw_unapproved();
+            // What GitHub does not confirm now is tried again when the feature
+            // is next enabled.
+            if link.status().revocations_left > 0 {
+                let _ = tokio::time::timeout(CLOSING_TIME, async {
+                    if let Some(mut github) = link.sign_in().await {
+                        let _ = link.confirm_withdrawals(&mut github).await;
+                    }
+                })
+                .await;
+            }
+        });
+    }
+
+    pub(super) fn stop(&self) {
+        self.stop.send_replace(true);
+        self.desk.clear();
+        *locked(&self.pairing) = Pairing::None;
+    }
+
+    pub fn desk(&self) -> &PairingDesk {
+        &self.desk
+    }
+
+    /// Open a pairing for one phone and one Project. `create_repository`
+    /// records that the person agreed to the private repository.
+    pub fn pair(&self, project: ProjectKey, create_repository: bool) -> Result<(), LinkError> {
+        *locked(&self.pairing) = Pairing::Preparing {};
+        self.commands
+            .try_send(Command::Pair {
+                project,
+                create_repository,
+            })
+            .map_err(|_| LinkError::NotEnabled)
+    }
+
+    /// The person left the QR code: its key is withdrawn at once.
+    pub fn cancel_pairing(&self) {
+        *locked(&self.pairing) = Pairing::None;
+        self.desk.clear();
+        let _ = self.commands.try_send(Command::CancelPairing);
+    }
+
+    pub fn pairing(&self) -> Pairing {
+        if let Some(phone) = self.desk.waiting() {
+            return Pairing::Waiting(phone);
+        }
+        locked(&self.pairing).clone()
+    }
+
+    pub fn status(&self) -> LinkStatus {
+        let mut status = locked(&self.status).clone();
+        let stored = locked(&self.stored);
+        status.revocations_left = stored.withdrawn.len();
+        status.repository = stored
+            .repository
+            .as_ref()
+            .map(|repository| repository.full_name.clone());
+        drop(stored);
+        status
+    }
+
+    fn save(&self) -> Result<(), LinkError> {
+        let bytes = Zeroizing::new(
+            serde_json::to_vec(&*locked(&self.stored)).map_err(|_| LinkError::InvalidSettings)?,
+        );
+        Ok(write_private(&self.store, LINK_FILE, &bytes)?)
+    }
+
+    /// The approved device now owns the mailbox its pairing used.
+    pub(super) fn adopt_device(&self, device_id: &str) -> Result<(), LinkError> {
+        let slot = *locked(&self.pairing_slot);
+        {
+            let mut stored = locked(&self.stored);
+            let phone = stored
+                .phones
+                .iter_mut()
+                .find(|phone| phone.device_id.is_none() && Some(phone.slot) == slot)
+                .ok_or(LinkError::NoWaitingPhone)?;
+            phone.device_id = Some(device_id.to_owned());
+        }
+        self.save()
+    }
+
+    /// The device is already revoked on the ledger; take its GitHub access
+    /// back too (FR-024).
+    pub(super) fn release_device(&self, device_id: &str) {
+        self.withdraw_where(|phone| phone.device_id.as_deref() == Some(device_id));
+    }
+
+    /// Withdraw one mailbox unless a device owns it by now.
+    fn withdraw_slot(&self, slot: Slot) {
+        self.withdraw_where(|phone| phone.slot == slot && phone.device_id.is_none());
+    }
+
+    fn withdraw_unapproved(&self) {
+        self.withdraw_where(|phone| phone.device_id.is_none());
+    }
+
+    fn withdraw_where(&self, gone: impl Fn(&Phone) -> bool) {
+        {
+            let mut stored = locked(&self.stored);
+            let (dropped, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut stored.phones)
+                .into_iter()
+                .partition(|phone| gone(phone));
+            stored.phones = kept;
+            if dropped.is_empty() {
+                return;
+            }
+            stored.withdrawn.extend(withdraw(dropped));
+        }
+        if let Err(error) = self.save() {
+            tracing::warn!(%error, "could not save the withdrawn mobile mailbox");
+        }
+        self.wake.notify_one();
+    }
+
+    async fn sign_in(&self) -> Option<GitHub> {
+        let read = self.setup.token.clone();
+        let token = tokio::task::spawn_blocking(move || read())
+            .await
+            .ok()
+            .flatten()?;
+        GitHub::new(
+            self.setup.endpoints.clone(),
+            token,
+            self.setup.meter.clone(),
+        )
+        .ok()
+    }
+
+    /// Finish what is left of earlier withdrawals. Each is forgotten only when
+    /// GitHub confirmed it.
+    async fn confirm_withdrawals(&self, github: &mut GitHub) -> Result<(), GitHubError> {
+        let (repository, withdrawn) = {
+            let stored = locked(&self.stored);
+            (stored.repository.clone(), stored.withdrawn.clone())
+        };
+        for mut one in withdrawn {
+            if let Some(token) = one.token.take() {
+                github.revoke_token(&token.0).await?;
+                self.settle(one.slot, |entry| {
+                    entry.token = None;
+                    true
+                });
+            }
+            if let Some(repository) = &repository {
+                match github.close_slot(repository, one.slot).await {
+                    Ok(()) | Err(GitHubError::NotFound) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            self.settle(one.slot, |_| false);
+        }
+        Ok(())
+    }
+
+    fn settle(&self, slot: Slot, keep: impl Fn(&mut Withdrawn) -> bool) {
+        locked(&self.stored)
+            .withdrawn
+            .retain_mut(|entry| entry.slot != slot || keep(entry));
+        if let Err(error) = self.save() {
+            tracing::warn!(%error, "could not save the settled mobile mailbox");
+        }
+    }
+}
+
+fn withdraw(phones: Vec<Phone>) -> impl Iterator<Item = Withdrawn> {
+    phones.into_iter().map(|phone| Withdrawn {
+        slot: phone.slot,
+        token: Some(phone.token),
+    })
+}
+
+/// The pairing whose QR code is shown.
+struct OpenPairing {
+    slot: Slot,
+    secret: Zeroizing<[u8; 32]>,
+    invite_id: [u8; 32],
+    project: ProjectKey,
+    expires_at: u64,
+    /// The QR code admits one phone; further offers are ignored.
+    used: bool,
+}
+
+struct Runner {
+    link: Arc<Link>,
+    launcher: MobileSessionLauncher,
+    now: fn() -> u64,
+    github: Option<GitHub>,
+    open: Option<OpenPairing>,
+    /// Set to stop the preparation still running, if any.
+    cancel: Arc<AtomicBool>,
+    prepared: mpsc::UnboundedReceiver<Preparation>,
+    prepared_by: mpsc::UnboundedSender<Preparation>,
+    handshakes: JoinSet<Option<Slot>>,
+    /// The connection last found in each mailbox, handled or refused.
+    handled: HashMap<u64, Uuid>,
+    seen: SeenConnections,
+    last_use: Instant,
+    failures: u32,
+}
+
+enum Prepared {
+    NeedsRepository,
+    Ready {
+        repository: LinkRepository,
+        slot: Slot,
+        token: Zeroizing<String>,
+        project: ProjectKey,
+    },
+}
+
+struct PairingFailure(String);
+
+/// A finished preparation and the flag it was started with.
+type Preparation = (Arc<AtomicBool>, Result<Prepared, PairingFailure>);
+
+impl From<GitHubError> for PairingFailure {
+    fn from(error: GitHubError) -> Self {
+        Self(match error {
+            GitHubError::NotFound => {
+                "The gwt app cannot reach the connection repository yet. Install it for that repository, then try again."
+                    .into()
+            }
+            error => error.to_string(),
+        })
+    }
+}
+
+impl Runner {
+    fn new(link: Arc<Link>, launcher: MobileSessionLauncher) -> Self {
+        let now = launcher.clock();
+        let (prepared_by, prepared) = mpsc::unbounded_channel();
+        Self {
+            link,
+            launcher,
+            now,
+            github: None,
+            open: None,
+            cancel: Arc::default(),
+            prepared,
+            prepared_by,
+            handshakes: JoinSet::new(),
+            handled: HashMap::new(),
+            seen: SeenConnections::default(),
+            last_use: Instant::now(),
+            failures: 0,
+        }
+    }
+
+    async fn run(mut self, mut inbox: mpsc::Receiver<Command>) {
+        loop {
+            self.expire_pairing();
+            let wait = if self.has_work() {
+                Some(self.turn().await)
+            } else {
+                // No phone, no QR code, nothing left to revoke: no call.
+                None
+            };
+            let pause = async {
+                match wait {
+                    Some(wait) => tokio::time::sleep(wait).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                command = inbox.recv() => match command {
+                    Some(command) => self.command(command),
+                    None => return,
+                },
+                Some((cancel, prepared)) = self.prepared.recv() => {
+                    if !cancel.load(Ordering::Acquire) {
+                        self.show(prepared);
+                    }
+                }
+                Some(finished) = self.handshakes.join_next() => {
+                    if let Ok(Some(slot)) = finished {
+                        self.pairing_ended(slot);
+                    }
+                }
+                () = self.link.wake.notified() => {}
+                () = pause => {}
+            }
+        }
+    }
+
+    fn has_work(&self) -> bool {
+        let stored = locked(&self.link.stored);
+        self.open.is_some()
+            || !stored.withdrawn.is_empty()
+            || stored.phones.iter().any(|phone| phone.device_id.is_some())
+    }
+
+    /// One round of GitHub calls; returns how long to wait before the next.
+    async fn turn(&mut self) -> Duration {
+        match self.look().await {
+            Ok(wait) => {
+                self.failures = 0;
+                locked(&self.link.status).github_problem = None;
+                wait
+            }
+            Err(error) => {
+                // A refused or lapsed sign-in is read again next time.
+                self.github = None;
+                self.failures = self.failures.saturating_add(1);
+                locked(&self.link.status).github_problem = Some(error.to_string());
+                match error {
+                    GitHubError::Limited(seconds) => Duration::from_secs(seconds),
+                    _ => (self.link.setup.waits[1] * 2u32.saturating_pow(self.failures.min(8)))
+                        .min(MAX_BACKOFF),
+                }
+            }
+        }
+    }
+
+    async fn look(&mut self) -> Result<Duration, GitHubError> {
+        let mut github = match self.github.take() {
+            Some(github) => github,
+            None => self.link.sign_in().await.ok_or(GitHubError::Unauthorized)?,
+        };
+        self.link.confirm_withdrawals(&mut github).await?;
+        let repository = locked(&self.link.stored).repository.clone();
+        let [pairing_wait, usual_wait] = self.link.setup.waits;
+        let mut wait = if self.open.is_some() {
+            pairing_wait
+        } else if self.last_use.elapsed() >= QUIET_AFTER {
+            QUIET_WAIT
+        } else {
+            usual_wait
+        };
+        if let (Some(repository), true) = (&repository, self.has_work()) {
+            let look = github.look(repository).await?;
+            for (issue, body) in look.bodies.into_iter().flatten() {
+                self.offer(&github, repository, issue, &body).await?;
+            }
+            if look.low && self.open.is_none() {
+                wait = wait.max(LOW_WAIT);
+            }
+            wait = wait.max(Duration::from_secs(look.wait.unwrap_or(0)));
+        }
+        self.github = Some(github);
+        Ok(wait)
+    }
+
+    /// Answer the offer in one mailbox, if it is new and its phone's.
+    async fn offer(
+        &mut self,
+        github: &GitHub,
+        repository: &LinkRepository,
+        issue: u64,
+        body: &str,
+    ) -> Result<(), GitHubError> {
+        let Some(connection_id) = peek_connection(body) else {
+            self.handled.entry(issue).or_default();
+            return Ok(());
+        };
+        if self.handled.get(&issue) == Some(&connection_id)
+            || self.handshakes.len() >= MAX_HANDSHAKES
+        {
+            return Ok(());
+        }
+        let now = (self.now)();
+        let (slot, verified) =
+            if let Some(open) = self.open.as_ref().filter(|open| open.slot.issue == issue) {
+                if open.used {
+                    return Ok(());
+                }
+                let sender = Sender::Invite(&open.secret);
+                let verified =
+                    verify_offer(body, &self.link.binding, issue, sender, &mut self.seen, now);
+                let purpose = Purpose::Pair {
+                    invite_id: open.invite_id,
+                    project: open.project.clone(),
+                    expires_at: open.expires_at,
+                };
+                (open.slot, verified.map(|offer| (offer, purpose)))
+            } else {
+                let phone = locked(&self.link.stored)
+                    .phones
+                    .iter()
+                    .find(|phone| phone.slot.issue == issue)
+                    .cloned();
+                let Some((slot, device_id)) =
+                    phone.and_then(|phone| phone.device_id.map(|id| (phone.slot, id)))
+                else {
+                    return Ok(());
+                };
+                let Some(public_key) = self.device_key(&device_id) else {
+                    return Ok(());
+                };
+                let sender = Sender::Device {
+                    id: &device_id,
+                    public_key: &public_key,
+                };
+                let verified =
+                    verify_offer(body, &self.link.binding, issue, sender, &mut self.seen, now);
+                (
+                    slot,
+                    verified.map(|offer| (offer, Purpose::Reconnect { device_id })),
+                )
+            };
+        // Refused or not, this body is not looked at again.
+        let first = self.handled.insert(issue, connection_id).is_none();
+        let (offer, purpose) = match verified {
+            Ok(verified) => verified,
+            // Left from before gwt started: nobody waits for it any more.
+            Err(MailboxError::Expired) if first => return Ok(()),
+            Err(error) => {
+                self.refuse(error);
+                return Ok(());
+            }
+        };
+        self.last_use = Instant::now();
+        let pairing = matches!(purpose, Purpose::Pair { .. });
+        if let (true, Some(open)) = (pairing, self.open.as_mut()) {
+            open.used = true;
+        }
+        let prepared = async {
+            let sockets = HostSockets::bind_routed()
+                .await
+                .map_err(|_| HandshakeError::NoAddress)?;
+            let candidates = sockets.candidates(&self.link.setup.stun).await;
+            Handshake::begin(
+                self.link.binding.clone(),
+                &offer,
+                purpose,
+                sockets,
+                candidates,
+                self.link.authorization.clone(),
+                self.link.desk.clone(),
+                now,
+            )
+        }
+        .await;
+        let (handshake, answer) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.failed(error);
+                if pairing {
+                    self.pairing_ended(slot);
+                    *locked(&self.link.pairing) = Pairing::Failed {
+                        reason: error.to_string(),
+                    };
+                }
+                return Ok(());
+            }
+        };
+        let written =
+            match encode_answer(&self.link.key, &self.link.binding, issue, &offer, &answer) {
+                Ok(answer) => github.write_answer(repository, slot, &answer).await,
+                Err(error) => {
+                    self.refuse(error);
+                    Err(GitHubError::Invalid)
+                }
+            };
+        if let Err(error) = written {
+            if pairing {
+                self.pairing_ended(slot);
+                *locked(&self.link.pairing) = Pairing::Failed {
+                    reason: error.to_string(),
+                };
+            }
+            return Err(error);
+        }
+        let (link, launcher, clock) = (self.link.clone(), self.launcher.clone(), self.now);
+        self.handshakes.spawn(async move {
+            match handshake.finish(clock).await {
+                Ok((session, device_id)) => {
+                    locked(&link.status).last_failure = None;
+                    if pairing {
+                        *locked(&link.pairing) = Pairing::Paired { device_id };
+                    }
+                    launcher.launch(session, |_| true);
+                }
+                Err(error) => {
+                    tracing::info!(%error, "mobile connection not established");
+                    locked(&link.status).last_failure = Some(error.to_string());
+                    if pairing {
+                        *locked(&link.pairing) = Pairing::Failed {
+                            reason: error.to_string(),
+                        };
+                    }
+                }
+            }
+            pairing.then_some(slot)
+        });
+        Ok(())
+    }
+
+    fn device_key(&self, device_id: &str) -> Option<Vec<u8>> {
+        let authority = self.link.authorization.read().ok()?;
+        let key = authority
+            .devices()
+            .into_iter()
+            .find(|device| device.id() == device_id && !device.is_revoked())
+            .map(|device| device.public_key().to_vec());
+        key
+    }
+
+    fn refuse(&self, error: MailboxError) {
+        tracing::info!(%error, "mobile connection offer refused");
+        locked(&self.link.status).last_failure = Some(error.to_string());
+    }
+
+    fn failed(&self, error: HandshakeError) {
+        tracing::info!(%error, "mobile connection not started");
+        locked(&self.link.status).last_failure = Some(error.to_string());
+    }
+
+    fn command(&mut self, command: Command) {
+        self.close_pairing();
+        let Command::Pair {
+            project,
+            create_repository,
+        } = command
+        else {
+            return;
+        };
+        let (link, now, cancel) = (self.link.clone(), self.now, self.cancel.clone());
+        let done = self.prepared_by.clone();
+        // Not aborted: once GitHub gave out a key, this task must see it
+        // either shown or withdrawn.
+        tokio::spawn(async move {
+            let prepared = prepare(&link, project, create_repository, now, &cancel).await;
+            let slot = match &prepared {
+                Ok(Prepared::Ready { slot, .. }) => Some(*slot),
+                _ => None,
+            };
+            let unwanted = cancel.load(Ordering::Acquire) || done.send((cancel, prepared)).is_err();
+            if let (true, Some(slot)) = (unwanted, slot) {
+                link.withdraw_slot(slot);
+                if let Some(mut github) = link.sign_in().await {
+                    let _ = link.confirm_withdrawals(&mut github).await;
+                }
+            }
+        });
+    }
+
+    /// Withdraw the shown QR code and stop preparing another.
+    fn close_pairing(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        self.cancel = Arc::default();
+        if self.open.take().is_some() {
+            self.link.desk.clear();
+        }
+        if let Some(slot) = locked(&self.link.pairing_slot).take() {
+            self.link.withdraw_slot(slot);
+        }
+    }
+
+    fn expire_pairing(&mut self) {
+        let expired = self
+            .open
+            .as_ref()
+            .is_some_and(|open| !open.used && (self.now)() >= open.expires_at);
+        if expired {
+            self.close_pairing();
+            *locked(&self.link.pairing) = Pairing::Failed {
+                reason: "The QR code expired. Show a new one.".into(),
+            };
+        }
+    }
+
+    /// The phone that used the QR code is approved, refused or gone.
+    fn pairing_ended(&mut self, slot: Slot) {
+        if self.open.as_ref().is_some_and(|open| open.slot == slot) {
+            self.open = None;
+            self.link.withdraw_slot(slot);
+        }
+    }
+
+    fn show(&mut self, prepared: Result<Prepared, PairingFailure>) {
+        let shown = match prepared {
+            Ok(Prepared::NeedsRepository) => Pairing::AskRepository {
+                name: super::github::LINK_REPOSITORY.into(),
+            },
+            Ok(Prepared::Ready {
+                repository,
+                slot,
+                token,
+                project,
+            }) => self
+                .show_code(repository, slot, token, project)
+                .unwrap_or_else(|error| {
+                    self.link.withdraw_slot(slot);
+                    Pairing::Failed {
+                        reason: error.to_string(),
+                    }
+                }),
+            Err(PairingFailure(reason)) => Pairing::Failed { reason },
+        };
+        *locked(&self.link.pairing) = shown;
+    }
+
+    fn show_code(
+        &mut self,
+        repository: LinkRepository,
+        slot: Slot,
+        token: Zeroizing<String>,
+        project: ProjectKey,
+    ) -> Result<Pairing, LinkError> {
+        let invite = self
+            .link
+            .authorization
+            .write()
+            .map_err(|_| AuthorizationError::Unavailable)?
+            .issue_invite((self.now)())?;
+        // Read in this order by the phone (mobile page, `pairing-code.js`).
+        let code = serde_json::to_string(&(
+            &repository.full_name,
+            slot.issue,
+            slot.comment,
+            token.as_str(),
+            URL_SAFE_NO_PAD.encode(self.link.key.fingerprint()),
+            URL_SAFE_NO_PAD.encode(invite.secret.as_slice()),
+            self.link.binding.host_id(),
+            project.as_str(),
+            invite.expires_at,
+        ))
+        .map_err(|_| LinkError::InvalidSettings)?;
+        *locked(&self.link.pairing_slot) = Some(slot);
+        self.open = Some(OpenPairing {
+            slot,
+            secret: invite.secret,
+            invite_id: invite.invite_id,
+            project,
+            expires_at: invite.expires_at,
+            used: false,
+        });
+        Ok(Pairing::Scan {
+            code: format!("gwt1:{code}"),
+            expires_at: invite.expires_at,
+        })
+    }
+}
+
+/// Everything before the QR code: the repository, the person's approval at
+/// GitHub, and a mailbox.
+async fn prepare(
+    link: &Link,
+    project: ProjectKey,
+    create_repository: bool,
+    now: fn() -> u64,
+    cancel: &AtomicBool,
+) -> Result<Prepared, PairingFailure> {
+    let github = link.sign_in().await.ok_or(GitHubError::Unauthorized)?;
+    let repository = match github.find_repository().await? {
+        Some(found) => found,
+        None if create_repository => github.create_repository().await?,
+        None => return Ok(Prepared::NeedsRepository),
+    };
+    locked(&link.stored).repository = Some(repository.clone());
+    link.save()
+        .map_err(|error| PairingFailure(error.to_string()))?;
+    let approval = github.start_approval(&link.setup.app).await?;
+    *locked(&link.pairing) = Pairing::ApproveAtGithub {
+        user_code: approval.user_code.clone(),
+        verification_uri: approval.verification_uri.clone(),
+        install_url: link.setup.app.install_url(),
+        expires_at: now().saturating_add(approval.expires_in),
+    };
+    let token = github
+        .finish_approval(&link.setup.app, approval, &repository, cancel)
+        .await?;
+    let slot = match github.open_slot(&repository).await {
+        Ok(slot) => slot,
+        Err(error) => {
+            let _ = github.revoke_token(&token).await;
+            return Err(error.into());
+        }
+    };
+    locked(&link.stored).phones.push(Phone {
+        slot,
+        token: Token(token.clone()),
+        device_id: None,
+    });
+    link.save()
+        .map_err(|error| PairingFailure(error.to_string()))?;
+    Ok(Prepared::Ready {
+        repository,
+        slot,
+        token,
+        project,
+    })
+}
