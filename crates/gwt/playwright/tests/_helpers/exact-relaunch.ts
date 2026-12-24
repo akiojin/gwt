@@ -696,13 +696,24 @@ readline.createInterface({input:process.stdin}).on('line', line => {
       if (error) failures.push(error);
     }
     await attach(`fixture-gui-${incarnation}-log`, join(home, `gwt-${incarnation}.log`), "text/plain");
-    for (const [directory, prefix, pattern, contentType] of [
-      [join(state, "logs"), "owner", /^gwt\.log\./, "application/x-ndjson"],
-      [join(state, "projects", hash, "runtime", "daemon"), "daemon", /\.daemon-stderr\.log$/, "text/plain"],
+    // A fixture may run several projects under this HOME; each keeps its own logs.
+    const projects = join(state, "projects");
+    const keys = await readdir(projects, { withFileTypes: true })
+      .then(entries => entries.filter(entry => entry.isDirectory()).map(entry => entry.name))
+      .catch(error => {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") failures.push(error);
+        return [] as string[];
+      });
+    for (const [directory, prefix, label, pattern, contentType] of [
+      [join(state, "logs"), "owner", "", /^gwt\.log\./, "application/x-ndjson"],
+      ...keys.sort().flatMap(key => [
+        [join(projects, key, "logs"), "project", `${key}-`, /^gwt\.log\./, "application/x-ndjson"],
+        [join(projects, key, "runtime", "daemon"), "daemon", `${key}-`, /\.daemon-stderr\.log$/, "text/plain"],
+      ] as const),
     ] as const) {
       try {
         for (const name of (await readdir(directory)).filter(name => pattern.test(name)).sort()) {
-          await attach(`fixture-${prefix}-${incarnation}-${name}`, join(directory, name), contentType);
+          await attach(`fixture-${prefix}-${incarnation}-${label}${name}`, join(directory, name), contentType);
         }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") failures.push(error);

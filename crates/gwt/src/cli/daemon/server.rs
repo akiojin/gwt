@@ -10992,19 +10992,30 @@ fn publish_issue_monitor_daemon_payloads(
                 payload.payload["verification_capacity"] = capacity.clone();
             }
         }
+        let launch = (payload.event == "launch_request").then(|| {
+            (
+                payload.payload["issue_number"].as_u64(),
+                payload.payload["delivery_id"].as_str().map(str::to_owned),
+            )
+        });
         let payload = crate::runtime_daemon_events::issue_monitor_payload_with_project_store(
             &payload.event,
             payload.payload,
             std::process::id(),
             project_store,
         );
-        let _ = hub.publish(
+        let receivers = hub.publish(
             crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL,
             DaemonFrame::Event {
                 channel: crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL.to_string(),
                 payload,
             },
         );
+        if let Some((issue_number, delivery_id)) = launch {
+            tracing::info!(target: "gwt.launch.timing", issue_number,
+                delivery_id = delivery_id.as_deref().unwrap_or("none"), receivers,
+                "Issues launch request published");
+        }
     }
 }
 

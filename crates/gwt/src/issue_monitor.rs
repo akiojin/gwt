@@ -15848,6 +15848,15 @@ impl IssueMonitorState {
                 continue;
             }
             if let Some(diagnostic) = self.windowless_launch_stall_at(issue_number, now) {
+                let delivery = self
+                    .pending_launch_deliveries
+                    .iter()
+                    .find(|delivery| delivery.issue_number == issue_number);
+                tracing::warn!(target: "gwt.launch.timing", issue_number,
+                    delivery_id = delivery.map_or("none", |delivery| delivery.delivery_id.as_str()),
+                    materializer_pid = ?delivery.and_then(|delivery| delivery.materializer_pid),
+                    gui_connected = self.gui_connected,
+                    reason = %diagnostic, "Issues launch expired without a window");
                 self.release_expired_unbound_claim(issue_number);
                 self.clear_active_tracking(issue_number);
                 self.record_launch_failed_at(
@@ -16613,7 +16622,15 @@ impl IssueMonitorState {
         (elapsed >= WINDOWLESS_LAUNCH_TIMEOUT_SECS).then(|| {
             let source = delivery.map_or_else(
                 || format!("issue #{issue_number}"),
-                |delivery| format!("delivery {}", delivery.delivery_id),
+                |delivery| {
+                    // Issue #8971: tell a launch no window took from one that
+                    // stopped after a window was reserved for it.
+                    let stage = delivery.materializer_window_id.as_ref().map_or_else(
+                        || "not claimed by a gwt window".to_string(),
+                        |window_id| format!("claimed for window {window_id}"),
+                    );
+                    format!("delivery {}, {stage}", delivery.delivery_id)
+                },
             );
             format!(
                 "Launch stalled: no window for {elapsed}s (deadline {WINDOWLESS_LAUNCH_TIMEOUT_SECS}s; {source})",
@@ -33392,6 +33409,13 @@ mod tests {
             let reason = failed.inbox[0].error_message.as_deref().unwrap();
             assert!(reason.contains("180s"), "{reason}");
             assert!(reason.contains("launch:effect-42"), "{reason}");
+            // Issue #8971: the failure names how far the launch got.
+            let stage = if claimed {
+                "claimed for window tab-1::agent-42"
+            } else {
+                "not claimed by a gwt window"
+            };
+            assert!(reason.contains(stage), "{reason}");
             assert!(monitor.pending_effects().iter().any(|effect| matches!(
                 &effect.payload,
                 IssueMonitorEffectPayload::ReleaseClaim { issue_number: 42, claim_id, owner }

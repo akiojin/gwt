@@ -393,6 +393,8 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-5140-1（#5140 Windowless launch deadline）: Expose the elapsed wait and deadline once the 120-second windowless threshold is reached. The next existing poll or scan-commit transaction fails that launch and releases its active slot and exact claim, independently of remote scan completion. Compatibility rows use their claim timestamp; rows without one start a persisted clock when first observed.
 - FR-5140-2: Apply expiration to the latest persisted delivery after daemon scan rebasing, in the same transaction as the saved result. Saving and restarting must not restore the expired slot. A newer claim or created/live window must survive a stale scan proposal.
 - FR-5140-3: Pending window creation must not suppress candidate scanning or admission into other free slots. Created windows retain the existing ACK/claim-TTL recovery contract and existing failure escalation remains in effect.
+- FR-8971-1（#8971 窓が作られない起動の理由）: 起動の指示から窓の作成までの各段階を、配信 ID 付きで構造化ログ（`gwt.launch.timing`）に残す。対象は、デーモンの送信（受信者数を含む）、GUI の受け取り、準備の開始、待ち列での待機、待ち列からの破棄とする。待機は理由を記録し、同じ理由が続く間は繰り返さない。
+- FR-8971-2: 窓が作られず期限で失敗した起動は、失敗理由とログの両方に、gwt の窓が配信を引き受けたかどうかと、引き受けた窓を残す。期限の長さ、再試行、枠の返却は変えない。
 - FR-5248-1（#5248 Successful pane close refreshes Monitor canvas observation）: A successful pane close publishes the complete post-close project canvas to the authoritative Monitor, including after an operator Stop removed every launch binding. The closed window must not remain a live observation used to park a requeued Issue.
 - FR-5248-2: Capture the canvas after accepted workspace removal and reuse the existing snapshot ordering/host/project provenance rules. Deliver daemon IPC off the GUI event loop; retain its existing nonblocking close acknowledgement contract. Refresh the GUI-local observation through the same snapshot path.
 - FR-5248-3: A delayed close or older in-flight snapshot must not erase a newer same-window-ID successor or another project/host window. Preserve exact-generation WindowClosed semantics and FR-4328-1 through FR-4328-3.
@@ -624,6 +626,8 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - AC-5140-2: Scanning and admission continue while another windowless delivery is pending and capacity remains.
 - AC-5140-3: Durable and compatibility launching rows expose elapsed-time diagnostics and reach launch failure within the deadline.
 - AC-5140-4: Regression tests cover deadline recovery, ongoing admission, created/live-window protection, and autonomous failure escalation.
+- AC-8971-1: 準備の順番待ち、再試行の待機、プロジェクトの開き直しによる破棄のそれぞれで、配信 ID と理由がログに残る。待ち列を繰り返し評価しても、同じ待機理由は 1 回だけ残る。
+- AC-8971-2: 期限で失敗した起動の理由から、配信が引き受けられる前か後かを区別できる。
 - AC-5287-1: Inbox/queue/active rows render independently of GUI error status and the initial knowledge load.
 - AC-5287-2: Load/render failures are visible and journaled with their cause in errors.list.
 - AC-5287-3: Restart/initial-load and error-state regressions pass in isolated headed Chromium dark/light.

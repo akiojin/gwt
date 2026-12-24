@@ -3327,6 +3327,8 @@ request.catch(() => {});
     test.setTimeout(1_500_000);
     const fixture = await startIssueQueueLaunchFixture(info, {
       autonomousMode: true, secondProject: { issueNumbers: [45] },
+      // Issue #8971: a native runner's HOME is not retained; keep every project's logs.
+      restoreDiagnostics: true,
       // Keep the ordinary retry path, with a wait short enough for a native CI host.
       monitorPreferences: { max_active_agents: 1, autonomous_tuning: { max_attempts: 3, stuck_timeout_secs: 1800,
         heartbeat_interval_secs: 120, merge_watch_timeout_secs: 3600, deliver_fix_loop_cap: 5,
