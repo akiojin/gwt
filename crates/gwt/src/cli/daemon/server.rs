@@ -6276,6 +6276,7 @@ mod profiles_patch_contract_tests {
 
     /// Issue #3200 observation 3: a request the scheduler cannot accept is
     /// refused on its own. It must not close the lane for every other control.
+    #[cfg(unix)]
     #[test]
     fn refused_requests_keep_the_control_lane_open() {
         let _prefs_budget = pin_prefs_hang_guard();
@@ -13249,6 +13250,7 @@ mod scan_failure_contract_tests {
     /// A busy settings lock outlasts every quick retry of one control. The
     /// worker refuses that control, reports it, and accepts controls again by
     /// itself once the lock is free.
+    #[cfg(unix)]
     #[test]
     #[allow(clippy::await_holding_lock)]
     fn exhausted_control_retries_reopen_the_lane_without_a_daemon_restart() {
