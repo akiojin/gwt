@@ -235,6 +235,36 @@ pub fn is_descendant_of(pid: u32, ancestor: u32) -> Result<bool, sysinfo::Error>
     ancestry::is_descendant_of(pid, ancestor)
 }
 
+/// The command lines of the processes from `ancestor` down to `pid`, both
+/// included. `None` when the two are unrelated or the chain can't be read.
+pub(crate) fn command_lines_below(pid: u32, ancestor: u32) -> Option<Vec<Vec<String>>> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    let chain: Vec<Pid> = ancestry::chain_below(pid, ancestor)
+        .ok()??
+        .into_iter()
+        .map(Pid::from_u32)
+        .collect();
+    let mut system = System::new().ok()?;
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&chain),
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    chain
+        .iter()
+        .map(|pid| {
+            system.process(*pid).map(|process| {
+                process
+                    .cmd()
+                    .iter()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect()
+            })
+        })
+        .collect()
+}
+
 /// Runtime callers include the exact process, ordinary descendants, and a
 /// Windows recovery worker linked by its caller's Job, or a daemon verification
 /// command authenticated by its original caller's local broker.
