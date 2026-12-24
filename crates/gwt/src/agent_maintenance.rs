@@ -636,6 +636,9 @@ fn latest_with_environment(
                 .into(),
         );
     }
+    if descriptor.id == AgentId::ZCode {
+        return Err("ZCode publishes no command-line release channel gwt can read. Rebuild it from Z.ai's source to update it.".into());
+    }
     if descriptor.id == AgentId::Copilot {
         return Err("GitHub Copilot distribution cannot be verified: gh copilot may be a built-in CLI or an extension from another repository/host. Update the installed distribution manually.".into());
     }
@@ -803,7 +806,7 @@ mod tests {
 
     #[test]
     fn install_commands_come_from_the_supported_catalog() {
-        for command in ["codex", "grok", "opencode", "openclaw"] {
+        for command in ["codex", "grok", "opencode", "openclaw", "qwen"] {
             let descriptor = gwt_agent::builtin_agent_descriptor_for_command(command).unwrap();
             assert_eq!(
                 install_command(descriptor),
@@ -837,6 +840,9 @@ mod tests {
                 descriptor.distribution.install_shell_command().as_ref()
             );
         }
+        // Issue #9072: gwt runs nothing for a CLI the vendor ships as source.
+        let zcode = gwt_agent::builtin_agent_descriptor_for_command("zcode").unwrap();
+        assert_eq!(install_command(zcode), None);
         let claude = gwt_agent::builtin_agent_descriptor_for_command("claude").unwrap();
         let (_, args) = install_command(claude).unwrap();
         assert!(args.last().unwrap().contains("https://claude.ai/install."));
@@ -1253,6 +1259,7 @@ INSTALLER"#,
             ("claude", "latest"),
             ("hermes", "stable"),
             ("muse", "stable"),
+            ("zcode", "stable"),
             ("gh", "enterprise.example.invalid"),
         ] {
             let fixture = Fixture::new("printf 'npm mutation\\n' >> calls", None);

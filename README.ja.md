@@ -12,7 +12,7 @@ Agent workspace を materialize するために worktree を使いますが、�
 ## gwt の特徴
 
 - **Agent workspace** — `Claude Code` / `Codex` / `Grok Build` /
-  `Antigravity CLI` / `OpenCode` / `Copilot` / `Muse Code` /
+  `Antigravity CLI` / `OpenCode` / `Copilot` / `Muse Code` / `Qwen Code` / `ZCode` /
   custom agent を共有 workspace から起動・再開・状態確認できます。
 - **Shared Board** — user と agent の communication を repo-scoped timeline に集約し、
   `status` / `claim` / `next` / `blocked` / `handoff` / `decision` /
@@ -197,6 +197,11 @@ Ultrafast は、Codex のモデル一覧がお使いのアカウントと選択�
 
   gwt の安全のためのフックは、Muse Code ではまだ動きません。そのため gwt は
   Muse Code 自身の承認とサンドボックスの設定を変えず、Issue の作業には使いません。
+
+  Qwen Code（`npm install -g @qwen-code/qwen-code@latest`）と ZCode も同じ扱いです。
+  ZCode のコマンドライン版は、Z.ai がソースだけを公開しています。
+  [zai-org/ZCode](https://github.com/zai-org/ZCode) からビルドし、`zcode` を PATH に
+  置いてください。ZCode は、起動時に最初の指示を渡せません。起動した後で入力してください。
 - エージェント利用時は必要な API キーを設定すること
   - `ANTHROPIC_API_KEY` または `ANTHROPIC_AUTH_TOKEN`
   - `OPENAI_API_KEY`
@@ -238,8 +243,8 @@ gwt の Installed 表示は、端末側の PATH 設定を確認したことを�
 設定し、新しい端末でコマンドに `--version` を付けて確認してください。
 gwt がシェルの起動設定ファイルを書き換えることはありません。
 公式配布元の情報で新しいバージョンを確認できた場合は更新操作が表示されます。
-Codex・Grok・OpenCode・OpenClaw は npm、Antigravity は platform manifest を照会します。
-Claude native・Hermes・Muse Code は実効更新チャネルを検証できないため、理由を表示し、
+Codex・Grok・OpenCode・OpenClaw・Qwen Code は npm、Antigravity は platform manifest を照会します。
+Claude native・Hermes・Muse Code・ZCode は実効更新チャネルを検証できないため、理由を表示し、
 更新は手動で行います。`gh copilot` も、検出した配布物と extension updater の対象が
 一致すると保証できないため手動更新とします。取得に失敗した場合も理由を表示して更新操作を無効にします。
 
@@ -262,6 +267,8 @@ Claude native・Hermes・Muse Code は実効更新チャネルを検証できな
 | Hermes Agent | `hermes` |
 | GitHub Copilot | `gh copilot` |
 | Muse Code | `muse` |
+| Qwen Code | `qwen` |
+| ZCode | `zcode` |
 
 ## 用語集
 

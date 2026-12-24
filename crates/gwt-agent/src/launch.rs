@@ -223,6 +223,8 @@ pub fn canonical_launch_args(agent: &AgentId) -> Vec<String> {
         | AgentId::Hermes
         | AgentId::Copilot
         | AgentId::MuseCode
+        | AgentId::QwenCode
+        | AgentId::ZCode
         | AgentId::Custom(_) => Vec::new(),
     }
 }
@@ -642,8 +644,11 @@ impl LaunchConfig {
     /// Append an initial task using the provider's interactive CLI syntax.
     /// File-backed tasks use this same path for their short reading instruction.
     pub fn append_initial_prompt(&mut self, prompt: String) {
-        if self.agent_id == AgentId::Hermes {
-            self.args.push("--query".to_string());
+        match self.agent_id {
+            AgentId::Hermes => self.args.push("--query".to_string()),
+            // A bare positional prompt makes Qwen Code answer once and exit.
+            AgentId::QwenCode => self.args.push("--prompt-interactive".to_string()),
+            _ => {}
         }
         self.args.push(prompt);
     }
@@ -993,7 +998,10 @@ impl AgentLaunchBuilder {
 
     /// Build the final `LaunchConfig`.
     pub fn build(mut self) -> LaunchConfig {
-        if matches!(self.agent_id, AgentId::GrokBuild | AgentId::MuseCode) {
+        if matches!(
+            self.agent_id,
+            AgentId::GrokBuild | AgentId::MuseCode | AgentId::QwenCode
+        ) {
             let normalize = |value: Option<String>| {
                 value.and_then(|value| {
                     let trimmed = value.trim();
@@ -1135,6 +1143,12 @@ impl AgentLaunchBuilder {
             }
             AgentId::MuseCode => {
                 self.build_muse_code_args(&mut args);
+            }
+            AgentId::QwenCode => {
+                self.build_qwen_code_args(&mut args);
+            }
+            AgentId::ZCode => {
+                self.build_zcode_args(&mut args);
             }
             AgentId::Custom(_) => {
                 // No special args for custom agents
@@ -1676,6 +1690,47 @@ impl AgentLaunchBuilder {
                     args.push("--reasoning-effort".to_string());
                     args.push(effort.to_string());
                 }
+            }
+        }
+    }
+
+    /// Issue #9072 / specs/core/qwen-code-and-zcode-alignment.md.
+    ///
+    /// `skip_permissions` is never forwarded: on the command line `--yolo`
+    /// also approves the project's own hooks, and gwt has no hooks there.
+    fn build_qwen_code_args(&self, args: &mut Vec<String>) {
+        match self.session_mode {
+            SessionMode::Continue => args.push("--continue".to_string()),
+            // Without an ID, `--resume` opens the session picker.
+            SessionMode::Resume => {
+                args.push("--resume".to_string());
+                args.extend(self.resume_session_id.clone());
+            }
+            // Qwen Code has no launch argument for reasoning effort.
+            SessionMode::Normal => {
+                if let Some(model) = self.model.as_deref() {
+                    args.push("--model".to_string());
+                    args.push(model.to_string());
+                }
+            }
+        }
+    }
+
+    /// Issue #9072 / specs/core/qwen-code-and-zcode-alignment.md.
+    ///
+    /// ZCode takes neither a model nor an effort at launch. `--mode` and
+    /// `--prompt` are never passed: the first can turn approvals off, and the
+    /// second runs headless in yolo mode by default.
+    fn build_zcode_args(&self, args: &mut Vec<String>) {
+        match (self.session_mode, self.resume_session_id.as_ref()) {
+            (SessionMode::Normal, _) => {}
+            (SessionMode::Resume, Some(id)) => {
+                args.push("--resume".to_string());
+                args.push(id.clone());
+            }
+            // `--resume` needs an ID, so there is only the latest session.
+            (SessionMode::Continue | SessionMode::Resume, _) => {
+                args.push("--continue".to_string());
             }
         }
     }
@@ -2475,6 +2530,73 @@ mod tests {
                 assert!(!config.args.iter().any(|arg| arg == flag), "{flag}");
             }
             assert!(!config.permission_decision.effective_skip_permissions);
+        }
+    }
+
+    /// Issue #9072.
+    #[test]
+    fn build_qwen_code_and_zcode_pass_only_documented_arguments() {
+        let build = |agent: &AgentId, mode, id: Option<&str>| {
+            let mut builder = AgentLaunchBuilder::new(agent.clone())
+                .model(" qwen3-coder-plus ")
+                .reasoning_level("high")
+                .session_mode(mode);
+            if let Some(id) = id {
+                builder = builder.resume_session_id(id);
+            }
+            builder.build()
+        };
+        let qwen = AgentId::QwenCode;
+        let normal = build(&qwen, SessionMode::Normal, None);
+        assert_eq!(normal.command, "qwen");
+        assert_eq!(normal.args, ["--model", "qwen3-coder-plus"]);
+        assert!(AgentLaunchBuilder::new(AgentId::QwenCode)
+            .model("  ")
+            .build()
+            .args
+            .is_empty());
+        assert_eq!(
+            build(&qwen, SessionMode::Continue, None).args,
+            ["--continue"]
+        );
+        assert_eq!(build(&qwen, SessionMode::Resume, None).args, ["--resume"]);
+        assert_eq!(
+            build(&qwen, SessionMode::Resume, Some("a1")).args,
+            ["--resume", "a1"]
+        );
+
+        let zcode = AgentId::ZCode;
+        let normal = build(&zcode, SessionMode::Normal, None);
+        assert_eq!(normal.command, "zcode");
+        assert!(normal.args.is_empty(), "{:?}", normal.args);
+        for mode in [SessionMode::Continue, SessionMode::Resume] {
+            assert_eq!(build(&zcode, mode, None).args, ["--continue"], "{mode:?}");
+        }
+        assert_eq!(
+            build(&zcode, SessionMode::Resume, Some("sess_1")).args,
+            ["--resume", "sess_1"]
+        );
+    }
+
+    /// Issue #9072: a stored skip preference never turns their approvals off.
+    #[test]
+    fn build_qwen_code_and_zcode_never_weaken_their_approvals() {
+        for agent in [AgentId::QwenCode, AgentId::ZCode] {
+            for mode in [
+                SessionMode::Normal,
+                SessionMode::Continue,
+                SessionMode::Resume,
+            ] {
+                let config = AgentLaunchBuilder::new(agent.clone())
+                    .skip_permissions(true)
+                    .linked_issue_number(9072)
+                    .session_mode(mode)
+                    .build();
+                for flag in ["--yolo", "--approval-mode", "--mode", "--prompt"] {
+                    assert!(!config.args.iter().any(|arg| arg == flag), "{flag}");
+                }
+                assert!(!config.permission_decision.effective_skip_permissions);
+            }
         }
     }
 

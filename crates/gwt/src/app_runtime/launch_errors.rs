@@ -56,6 +56,22 @@ const MISSING_BINARY_INSTALL_HINTS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "qwen",
+        concat!(
+            "Qwen Code (`qwen`) was not found in PATH. ",
+            "Install it with: npm install -g @qwen-code/qwen-code@latest. ",
+            "If it is already installed, ensure the install directory is on PATH and restart gwt."
+        ),
+    ),
+    (
+        "zcode",
+        concat!(
+            "ZCode (`zcode`) was not found in PATH. ",
+            "Z.ai publishes the command-line version as source only: build it from ",
+            "https://github.com/zai-org/ZCode, put `zcode` on PATH, and restart gwt."
+        ),
+    ),
+    (
         "opencode",
         concat!(
             "OpenCode (`opencode`) was not found in PATH. ",
