@@ -9,6 +9,14 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
 
+// React reads the browser at import. Declare that inputs report `input`, so
+// key events do not take its legacy attachEvent path.
+const browser = parseHTML("<html><body></body></html>");
+browser.document.oninput = null;
+globalThis.window = browser.window;
+globalThis.document = browser.document;
+await import("../react/islands.js");
+
 const here = dirname(fileURLToPath(import.meta.url));
 const indexHtml = readFileSync(resolve(here, "../index.html"), "utf8");
 const componentsCss = readFileSync(resolve(here, "../styles/components.css"), "utf8");
@@ -28,63 +36,84 @@ const settingsSurfaceSource = readFileSync(
   "utf8",
 );
 
-async function indexHealthFixture(t, onSettings = () => {}, scheduleFrame) {
+const surfaceWindow = readFileSync(resolve(here, "../../web-react/src/surfaces/SearchWindow.jsx"), "utf8");
+
+async function indexHealthFixture(t, onSettings = () => {}, scheduleFrame, saved = {}) {
   const source = indexSurfaceSource.replace(/from "\/(.*?)"/g,
     (_, name) => `from "${new URL(`../${name}`, import.meta.url).href}"`);
   const { createProjectIndexSearchSurface } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
   const { document } = parseHTML('<html><body><div data-id="index-1"><div id="body"></div></div></body></html>');
-  const previous = { document: globalThis.document, CSS: globalThis.CSS };
-  const selectPrototype = document.defaultView.HTMLSelectElement.prototype;
-  const previousValue = Object.getOwnPropertyDescriptor(selectPrototype, 'value');
+  const previous = { document: globalThis.document, window: globalThis.window };
   globalThis.document = document;
-  globalThis.CSS = { escape: value => value };
-  // linkedom's select.value is getter-only; the browser supports assignment.
-  Object.defineProperty(selectPrototype, 'value', {
-    configurable: true, get() { return this.getAttribute('value') || ''; },
-    set(value) { this.setAttribute('value', value); },
-  });
-  t.after(() => {
-    Object.assign(globalThis, previous);
-    Object.defineProperty(selectPrototype, 'value', previousValue);
-  });
-  const makeEl = (tag, options = {}) => {
-    const node = document.createElement(tag);
-    node.className = options.className || '';
-    if (options.text) node.textContent = options.text;
-    for (const [key, value] of Object.entries(options.attrs || {})) node.setAttribute(key, value);
-    Object.assign(node.dataset, options.dataset);
-    return node;
-  };
+  globalThis.window = document.defaultView;
   let activeRoot = '/repo';
   const sent = [];
   const opened = [];
+  const notices = [];
   const frames = new Set();
   const flush = () => { for (const callback of [...frames]) { frames.delete(callback); callback(); } };
   const controller = createProjectIndexSearchSurface({
-    focusOrSpawnPreset: preset => opened.push(preset),
+    focusOrSpawnPreset: preset => { opened.push(preset); return 'issue-1'; },
+    focusBoardEntry: id => opened.push(`board:${id}`),
+    knowledgeKindForPreset: preset => preset === 'spec' ? 'issue' : preset,
+    requestKnowledgeDetail: (_, kind, number) => opened.push(`${kind}:${number}`),
     send: message => sent.push(message), sendWindowFocus: () => {}, focusWindowLocally: () => {},
-    activeProjectTab: () => ({ project_root: activeRoot }), makeEl,
-    clearChildren: node => node.replaceChildren(),
+    activeProjectTab: () => ({ project_root: activeRoot }),
     renderIndexPanelInAllSettingsWindows: onSettings,
     requestFullIndexStatusRefresh: () => sent.push({ kind: 'refresh_index_status' }),
+    notify: notice => notices.push(notice.message),
+    storage: () => ({ getItem: key => saved[key] ?? null, setItem: (key, value) => { saved[key] = value; } }),
     scheduleFrame: scheduleFrame || (callback => { frames.add(callback); return () => frames.delete(callback); }),
   });
-  controller.mountProjectIndexSurface(document.getElementById('body'), { id: 'index-1' });
-  return { controller, document, sent, opened, flush, activateProject: root => {
-    activeRoot = root;
-    controller.mountProjectIndexSurface(document.getElementById('body'), { id: 'index-1' });
-  } };
+  const body = document.getElementById('body');
+  controller.mountProjectIndexSurface(body, { id: 'index-1' });
+  t.after(() => {
+    for (const id of [...controller.indexSearchStateMap.keys()]) controller.disposeIndexSearchWindow(id);
+    Object.assign(globalThis, previous);
+  });
+  const fire = (node, type, init = {}) => node.dispatchEvent(
+    Object.assign(new document.defaultView.Event(type, { bubbles: true, cancelable: true }), init));
+  const click = selector => fire(typeof selector === 'string' ? body.querySelector(selector) : selector, 'click');
+  const type = (value, root = body, init) => {
+    const input = root.querySelector('.index-search-input');
+    input.value = value;
+    fire(input, 'input', init);
+  };
+  const press = (key, root = body, target = '.index-search-input') => fire(root.querySelector(target), 'keydown', { key });
+  // Typing waits for a pause; Enter searches now.
+  const submit = (value, root = body) => {
+    type(value, root);
+    press('Enter', root);
+    return sent.findLast(message => message.kind === 'search_project_index');
+  };
+  const text = (selector, root = body) => root.querySelector(selector)?.textContent ?? null;
+  const answer = (request, results, more = {}) => {
+    controller.handleProjectIndexSearchResults({ id: request.id, request_id: request.request_id, results, suggestions: [], ...more });
+  };
+  return { controller, document, body, sent, opened, notices, saved, flush, click, type, press, submit, text, answer, fire,
+    activateProject: root => {
+      activeRoot = root;
+      controller.mountProjectIndexSurface(body, { id: 'index-1' });
+    } };
 }
+
+const HEALTHY = { healthy: true, document_count: 12 };
+const readyScopes = () => ({
+  ...Object.fromEntries(['issues', 'specs', 'board', 'discussions', 'works', 'reports', 'memory'].map(id => [id, HEALTHY])),
+  files: { wt: HEALTHY }, 'files-docs': { wt: HEALTHY },
+});
+const status = (change = {}) => ({ state: 'ready', scopes: { ...readyScopes(), ...change }, worktrees: { wt: { branch: 'develop', path: '/repo' } } });
+const row = scope => `.index-panel-row[data-scope="${scope}"]`;
 
 test("Index health commits an immutable project snapshot and ignores unrelated project updates", async t => {
   let settingsRenders = 0;
   let settingsSnapshot;
   const frames = [];
-  const { controller, document, activateProject } = await indexHealthFixture(t, () => {
+  const { controller, text, body, activateProject, click } = await indexHealthFixture(t, () => {
     settingsRenders += 1;
     settingsSnapshot = controller.getIndexStatus('/repo');
   }, callback => { frames.push(callback); return () => {}; });
-  const originalSummary = document.querySelector('.index-search-health-summary').firstChild;
+  assert.match(text('.index-search-health-summary'), /Checking/);
   const payload = { state: 'ready', scopes: { issues: { healthy: true, document_count: 12 } } };
   controller.setIndexStatus('/repo', payload);
   const committed = controller.getIndexStatus('/repo');
@@ -92,7 +121,7 @@ test("Index health commits an immutable project snapshot and ignores unrelated p
   payload.scopes.issues.document_count = 99;
   assert.equal(committed.scopes.issues.document_count, 12);
   assert.equal(settingsRenders, 0, 'model commits must not render before the frame');
-  assert.ok(document.querySelector('.index-search-health-summary').firstChild === originalSummary);
+  assert.match(text('.index-search-health-summary'), /Checking/);
   for (let count = 13; count <= 50; count += 1) {
     controller.setIndexStatus('/repo', { state: 'ready', scopes: { issues: { healthy: true, document_count: count } } });
   }
@@ -101,45 +130,37 @@ test("Index health commits an immutable project snapshot and ignores unrelated p
   assert.equal(frames.length, 1, 'both views share one pending frame despite unrelated trailing status');
   frames.shift()();
   assert.ok(settingsSnapshot === latest, 'Settings pulls the latest committed snapshot');
-  assert.match(document.querySelector('.index-search-health-summary').textContent, /Ready 1\/9/);
-  assert.match(document.querySelector("tr[data-scope='issues']").textContent, /50 docs/);
+  assert.match(text('.index-search-health-summary'), /1\/9 ready/);
+  assert.equal(text(`${row('issues')} .index-panel-count`), '50');
+  click('[data-action="open-index-health"]');
+  assert.match(text("tr[data-scope='issues']"), /50 docs/);
+  click('[data-action="close-index-health"]');
   controller.setIndexStatus('/other', { state: 'error' });
   assert.equal(settingsRenders, 1);
   assert.ok(controller.getIndexStatus('/repo') === latest);
   activateProject('/other');
-  const summary = document.querySelector('.index-search-health-summary').firstChild;
+  const other = body.innerHTML;
   controller.setIndexStatus('/repo', { state: 'repair_required' });
   while (frames.length) frames.shift()();
   assert.equal(settingsRenders, 1, 'switching projects must not turn an unrelated update into a redraw');
-  assert.strictEqual(document.querySelector('.index-search-health-summary').firstChild, summary);
+  assert.equal(body.innerHTML, other);
   activateProject('/repo');
-  const restoredSummary = document.querySelector('.index-search-health-summary').firstChild;
   controller.setIndexStatus('/other', { state: 'ready' });
   while (frames.length) frames.shift()();
   assert.equal(settingsRenders, 1, 'returning to a project must not revive its old render eligibility');
-  assert.ok(document.querySelector('.index-search-health-summary').firstChild === restoredSummary);
 });
 
 test("Index search renders committed responses, recovers lost reads and clears closed-window subscriptions", async t => {
-  const { controller, document, sent, flush } = await indexHealthFixture(t);
-  const submit = query => {
-    const input = document.querySelector('.index-search-input');
-    input.value = query;
-    input.dispatchEvent(new document.defaultView.Event('input'));
-    document.querySelector('.index-search-box').dispatchEvent(new document.defaultView.Event('submit'));
-    return sent.findLast(message => message.kind === 'search_project_index');
-  };
+  const { controller, document, body, sent, flush, submit, text, answer } = await indexHealthFixture(t);
   const request = submit('first');
-  const payload = { id: 'index-1', request_id: request.request_id,
-    results: [{ title: 'Committed', preview: 'Original preview', target: { kind: 'issue', number: 5016 } }],
-    suggestions: [] };
-  controller.handleProjectIndexSearchResults(payload);
-  payload.results[0].title = 'Mutated';
-  payload.results[0].preview = 'Mutated preview';
-  controller.mountProjectIndexSurface(document.getElementById('body'), { id: 'index-1' });
-  assert.match(document.querySelector('.index-result-list').textContent, /Committed/);
-  assert.equal(document.querySelector('.index-detail-preview').textContent, 'Original preview');
-  assert.match(document.querySelector('.index-search-status').textContent, /1 results/);
+  const results = [{ scope: 'issues', title: 'Committed', preview: 'Original preview', target: { kind: 'issue', number: 5016 } }];
+  answer(request, results);
+  results[0].title = 'Mutated';
+  results[0].preview = 'Mutated preview';
+  controller.mountProjectIndexSurface(body, { id: 'index-1' });
+  assert.match(text('.index-result-list'), /Committed/);
+  assert.equal(text('.index-detail-preview'), 'Original preview');
+  assert.equal(text('.index-search-status'), '1 result');
   const pending = submit('second');
   // Issue #5531: recover a real pending read through the canonical response model.
   controller.resyncProjectIndexSearch(['index-1', 'other']);
@@ -148,152 +169,295 @@ test("Index search renders committed responses, recovers lost reads and clears c
   assert.deepEqual(replacement.scopes, pending.scopes);
   assert.equal(replacement.match_mode, pending.match_mode);
   assert.ok(replacement.request_id > pending.request_id);
-  controller.handleProjectIndexSearchResults({ id: 'index-1', request_id: pending.request_id, results: [] });
-  assert.match(document.querySelector('.index-search-status').textContent, /Updating results/);
-  assert.match(document.querySelector('.index-result-list').textContent, /Committed/);
-  controller.handleProjectIndexSearchResults({ id: 'index-1', request_id: replacement.request_id,
-    results: [{ title: 'Fresh snapshot' }], suggestions: [] });
+  answer(pending, []);
+  assert.match(text('.index-search-status'), /Updating results/);
+  assert.match(text('.index-result-list'), /Committed/);
+  answer(replacement, [{ title: 'Fresh snapshot' }]);
   flush();
-  assert.match(document.querySelector('.index-search-status').textContent, /1 results/);
-  assert.match(document.querySelector('.index-result-list').textContent, /Fresh snapshot/);
+  assert.equal(text('.index-search-status'), '1 result');
+  assert.match(text('.index-result-list'), /Fresh snapshot/);
   submit('');
   controller.handleProjectIndexSearchError({ id: 'index-1', request_id: pending.request_id, message: 'stale' });
-  assert.match(document.querySelector('.index-search-status').textContent, /^Ready/);
-  const closedRequest = submit('closing');
+  assert.equal(text('.index-search-status'), '');
+  const closed = submit('closing');
   controller.disposeIndexSearchWindow('index-1');
   const oldContent = document.getElementById('body').innerHTML;
-  controller.handleProjectIndexSearchResults({ ...payload, request_id: closedRequest.request_id });
+  answer(closed, results);
   assert.equal(document.getElementById('body').innerHTML, oldContent);
-  controller.mountProjectIndexSurface(document.getElementById('body'), { id: 'index-1' });
-  assert.match(document.querySelector('.index-result-list').textContent, /Search indexed content/);
+  controller.mountProjectIndexSurface(body, { id: 'index-1' });
+  assert.match(text('.index-search-recent'), /Recent searches/);
   const recovered = submit('recovered');
-  controller.handleProjectIndexSearchError({ id: 'index-1', request_id: recovered.request_id, message: 'Try again' });
+  controller.handleProjectIndexSearchError({ id: 'index-1', request_id: recovered.request_id, message: 'Search is not available' });
   flush();
-  assert.equal(document.querySelector('.index-search-status').textContent, 'Try again');
-  controller.handleProjectIndexSearchResults({ ...payload, request_id: closedRequest.request_id });
-  assert.equal(document.querySelector('.index-search-status').textContent, 'Try again');
+  assert.equal(text('.index-search-status'), 'Search is not available');
+  answer(closed, results);
+  assert.equal(text('.index-search-status'), 'Search is not available');
+  const before = sent.length;
+  body.querySelector('[data-action="retry-search"]').click();
+  assert.equal(sent.length, before + 1);
+  assert.equal(sent.at(-1).query, 'recovered');
 });
 
 test("Index search isolates window selectors and cancels pending searches on close", async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const { controller, document, sent, flush } = await indexHealthFixture(t);
-  const other = document.createElement('div');
-  other.dataset.id = 'index-2';
-  const body = document.createElement('div');
-  other.appendChild(body);
-  document.body.appendChild(other);
-  controller.mountProjectIndexSurface(body, { id: 'index-2' });
-  const firstNode = document.querySelector('[data-id="index-1"] .index-result-list').firstChild;
-  const input = body.querySelector('.index-search-input');
-  input.value = 'pending';
-  input.dispatchEvent(new document.defaultView.Event('input'));
-  body.querySelector('.index-search-box').dispatchEvent(new document.defaultView.Event('submit'));
-  const request = sent.at(-1);
-  controller.handleProjectIndexSearchResults({ id: 'index-2', request_id: request.request_id, results: [{ title: 'Second' }] });
-  assert.strictEqual(document.querySelector('[data-id="index-1"] .index-result-list').firstChild, firstNode);
-  input.value = 'close before debounce';
-  input.dispatchEvent(new document.defaultView.Event('input'));
+  const { controller, document, body: first, sent, type, submit, text, answer, flush } = await indexHealthFixture(t);
+  const second = document.createElement('div');
+  document.body.appendChild(second);
+  controller.mountProjectIndexSurface(second, { id: 'index-2' });
+  const untouched = first.innerHTML;
+  const request = submit('pending', second);
+  answer(request, [{ title: 'Second' }]);
+  flush();
+  assert.match(text('.index-result-list', second), /Second/);
+  assert.equal(first.innerHTML, untouched);
+  type('close before debounce', second);
   controller.disposeIndexSearchWindow('index-2');
   const sendCount = sent.length;
   t.mock.timers.tick(1000);
   assert.equal(sent.length, sendCount);
   assert.equal(controller.indexSearchStateMap.has('index-2'), false);
-  controller.mountProjectIndexSurface(body, { id: 'index-2' });
-  const freshInput = body.querySelector('.index-search-input');
-  freshInput.value = 'fresh';
-  freshInput.dispatchEvent(new document.defaultView.Event('input'));
-  body.querySelector('.index-search-box').dispatchEvent(new document.defaultView.Event('submit'));
-  assert.notEqual(sent.at(-1).request_id, request.request_id);
-  controller.handleProjectIndexSearchResults({ id: 'index-2', request_id: request.request_id, results: [{ title: 'Stale' }] });
-  assert.doesNotMatch(body.querySelector('.index-result-list').textContent, /Stale/);
+  controller.mountProjectIndexSurface(second, { id: 'index-2' });
+  const fresh = submit('fresh', second);
+  assert.notEqual(fresh.request_id, request.request_id);
+  answer(request, [{ title: 'Stale' }]);
+  flush();
+  assert.doesNotMatch(text('.index-result-list', second), /Stale/);
 });
 
-test("Index responses share one frame while local search, remount and disposal stay synchronous", async t => {
+test("Index responses share one frame, and the results on screen are the ones a person acts on", async t => {
   const frames = new Set();
-  const { controller, document, sent, opened } = await indexHealthFixture(t, () => {}, callback => {
-    frames.add(callback);
-    return () => frames.delete(callback);
-  });
+  const { controller, document, body: first, sent, opened, submit, text, answer, click, press } = await indexHealthFixture(t, () => {},
+    callback => { frames.add(callback); return () => frames.delete(callback); });
   const flush = () => { for (const callback of [...frames]) { frames.delete(callback); callback(); } };
-  const first = document.getElementById('body');
-  const host = document.createElement('div');
-  host.dataset.id = 'index-2';
   const second = document.createElement('div');
-  host.appendChild(second);
-  document.body.appendChild(host);
+  document.body.appendChild(second);
   controller.mountProjectIndexSurface(second, { id: 'index-2' });
-  const originalPush = sent.push;
+  const push = sent.push;
   sent.push = function(message) {
     if (message.kind === 'search_project_index') {
       const body = message.id === 'index-1' ? first : second;
-      assert.equal(body.querySelector('.index-run-button').disabled, true, 'disable before send');
-      assert.equal(body.querySelector('.index-search-layout').getAttribute('aria-busy'), 'true');
+      assert.equal(body.querySelector('.index-result-list').getAttribute('aria-busy'), 'true', 'busy before send');
     }
-    return originalPush.call(this, message);
+    return push.call(this, message);
   };
-  const submit = (body, query) => {
-    const input = body.querySelector('.index-search-input');
-    input.value = query;
-    input.dispatchEvent(new document.defaultView.Event('input'));
-    body.querySelector('.index-search-box').dispatchEvent(new document.defaultView.Event('submit'));
-    return sent.findLast(message => message.kind === 'search_project_index');
-  };
-  const request = submit(first, 'first');
-  const other = submit(second, 'second');
+  const request = submit('first');
+  const other = submit('second', second);
   flush();
-  const nodes = [first, second].map(body => body.querySelector('.index-result-list').firstChild);
-  const payload = { id: 'index-1', request_id: request.request_id, results: [{ title: 'Committed', target: { kind: 'board' } }, { title: 'Old selection', target: { kind: 'memory' } }] };
-  controller.handleProjectIndexSearchResults(payload);
-  payload.results[0].title = 'Mutated';
+  const waiting = [first, second].map(body => body.innerHTML);
+  answer(request, [{ title: 'Committed', target: { kind: 'board', entry_id: 'old' } }, { title: 'Note', target: { kind: 'memory' } }]);
   controller.handleProjectIndexSearchError({ id: 'index-2', request_id: other.request_id, message: 'Retry later' });
-  assert.equal(controller.indexSearchStateMap.get('index-1').inFlightRequestId, 0);
-  assert.equal(controller.indexSearchStateMap.get('index-2').inFlightRequestId, 0);
-  for (const [index, body] of [first, second].entries()) {
-    assert.ok(body.querySelector('.index-result-list').firstChild === nodes[index], 'receipt waits for a frame');
-  }
+  assert.deepEqual([first, second].map(body => body.innerHTML), waiting, 'receipt waits for a frame');
   assert.equal(frames.size, 1, 'both window selectors share one reservation');
   flush();
-  assert.match(first.querySelector('.index-result-list').textContent, /Committed/);
-  assert.equal(second.querySelector('.index-search-status').textContent, 'Retry later');
-  const untouched = second.querySelector('.index-result-list').firstChild;
-  first.querySelector('[data-result-index="1"]').dispatchEvent(new document.defaultView.Event('click', { bubbles: true }));
-  const next = submit(first, 'next');
-  controller.handleProjectIndexSearchResults({ id: 'index-1', request_id: next.request_id, results: [{ title: 'Remounted', target: { kind: 'board' } }, { title: 'Selected' }] });
-  first.querySelector('[data-action="open-index-result"]').dispatchEvent(new document.defaultView.Event('click', { bubbles: true }));
-  first.querySelector('.index-result-list').dispatchEvent(Object.assign(new document.defaultView.Event('keydown', { bubbles: true }), { key: 'Enter' }));
-  first.querySelector('[data-result-index="1"]').dispatchEvent(new document.defaultView.Event('dblclick', { bubbles: true }));
-  assert.deepEqual(opened, ['index', 'index', 'index'], 'all activation paths open the displayed result and selection while a new response waits');
-  assert.equal(controller.indexSearchStateMap.get('index-1').selectedResultIndex, 0, 'opening an old row does not change the incoming selection');
-  controller.mountProjectIndexSurface(first, { id: 'index-1' });
-  assert.match(first.querySelector('.index-result-list').textContent, /Remounted/, 'remount reads the committed response immediately');
-  first.querySelector('[data-result-index="1"]').dispatchEvent(new document.defaultView.Event('click', { bubbles: true }));
-  assert.equal(controller.indexSearchStateMap.get('index-1').selectedResultIndex, 1);
-  const hydrated = first.querySelector('.index-result-list').firstChild;
-  const selected = first.querySelector('[data-result-index="1"]');
+  assert.match(text('.index-result-list'), /Committed/);
+  assert.equal(text('.index-search-status', second), 'Retry later');
+  const untouched = second.innerHTML;
+  const next = submit('next');
+  answer(next, [{ title: 'Newer', target: { kind: 'board', entry_id: 'new' } }]);
+  click('[data-action="open-index-result"]');
+  assert.deepEqual(opened, ['board:old'], 'a press opens the result on screen while a new response waits');
   flush();
-  assert.ok(first.querySelector('.index-result-list').firstChild === hydrated, 'frame skips an already rendered response');
-  assert.ok(first.querySelector('[data-result-index="1"]') === selected, 'frame preserves the locally selected row');
-  assert.ok(second.querySelector('.index-result-list').firstChild === untouched, 'unrelated selector stays unchanged');
+  press('Enter', first, '[data-result-index="0"]');
+  assert.equal(opened.at(-1), 'board:new');
+  controller.mountProjectIndexSurface(first, { id: 'index-1' });
+  assert.match(text('.index-result-list'), /Newer/, 'a remount reads the committed response');
+  assert.equal(second.innerHTML, untouched, 'the other window stays unchanged');
   controller.handleProjectIndexSearchError({ id: 'index-1', request_id: request.request_id, message: 'stale' });
   assert.equal(frames.size, 0, 'stale replies do not schedule views');
-  submit(first, '');
-  assert.match(first.querySelector('.index-search-status').textContent, /^Ready/);
-  const closing = submit(first, 'closing');
-  controller.handleProjectIndexSearchResults({ id: 'index-1', request_id: closing.request_id, results: [{ title: 'Closed' }] });
+  answer(submit('closing'), [{ title: 'Closed' }]);
   controller.disposeIndexSearchWindow('index-1');
   controller.disposeIndexSearchWindow('index-2');
   assert.equal(frames.size, 0, 'closing the last window cancels the reserved frame');
-  controller.handleProjectIndexSearchError({ id: 'index-1', request_id: closing.request_id, message: 'late' });
   assert.equal(controller.indexSearchStateMap.size, 0);
+});
+
+test("the default is exact words first over seven scopes, and typing waits for a pause", async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { body, sent, type, text, answer, flush, click, fire } = await indexHealthFixture(t);
+  const searches = () => sent.filter(message => message.kind === 'search_project_index');
+  type('t');
+  type('terminal');
+  assert.equal(searches().length, 0);
+  assert.match(text('.index-search-loading'), /Searching/, 'the wait shows at once');
+  t.mock.timers.tick(300);
+  assert.equal(searches().length, 1);
+  assert.equal(searches()[0].query, 'terminal');
+  assert.equal(searches()[0].match_mode, 'all_terms');
+  assert.deepEqual(searches()[0].scopes, ['issues', 'specs', 'board', 'discussions', 'works', 'reports', 'memory']);
+  answer(searches()[0], [{ scope: 'issues', title: 'Hit' }]);
+  flush();
+  assert.equal(text('[data-scope="issues"] .index-scope-count'), '1');
+  assert.equal(text('[data-scope="board"] .index-scope-count'), '0');
+  const mode = body.querySelector('.index-select');
+  mode.querySelector('[value="semantic"]').selected = true;
+  Object.defineProperty(mode, 'value', { configurable: true, writable: true, value: 'semantic' });
+  fire(mode, 'change');
+  t.mock.timers.tick(300);
+  assert.equal(searches().at(-1).match_mode, 'semantic');
+  click('[data-action="clear-scopes"]');
+  assert.match(text('.index-search-empty'), /No scope is selected/);
+  t.mock.timers.tick(300);
+  assert.equal(searches().length, 2, 'nothing is searched without a scope');
+  click('[data-action="select-all-scopes"]');
+  t.mock.timers.tick(300);
+  assert.equal(searches().at(-1).scopes.length, 9);
+});
+
+test("half-converted input is neither searched for nor submitted", async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { body, sent, type, fire } = await indexHealthFixture(t);
+  const searches = () => sent.filter(message => message.kind === 'search_project_index');
+  type('たんま', body, { isComposing: true });
+  t.mock.timers.tick(1000);
+  fire(body.querySelector('.index-search-input'), 'keydown', { key: 'Enter', isComposing: true });
+  assert.equal(searches().length, 0);
+  type('端末');
+  t.mock.timers.tick(300);
+  assert.deepEqual(searches().map(message => message.query), ['端末']);
+});
+
+test("exact results come before similar ones, with the matched text and what is missing", async t => {
+  const { body, submit, text, answer, flush, click } = await indexHealthFixture(t);
+  answer(submit('PTY limit'), [], { suggestions: [{
+    scope: 'discussions', title: 'Terminals', subtitle: 'Open', preview: 'short', distance: 0.2,
+    excerpt: `${'x'.repeat(300)} The pty pool <b>ran out</b>.`, matched_terms: ['PTY'], missing_terms: ['limit'],
+    target: { kind: 'discussion' },
+  }] });
+  flush();
+  assert.match(text('.index-result-none'), /Nothing has every word of "PTY limit"/);
+  assert.equal(text('.index-result-group-label'), 'Similar');
+  assert.equal(text('.index-result-excerpt mark'), 'pty');
+  assert.match(text('.index-result-excerpt'), /^….*<b>ran out<\/b>/, 'text from a source is never markup');
+  assert.equal(text('.index-result-evidence'), 'Has: PTY · Without: limit');
+  assert.match(text('.index-result-detail .index-panel-head'), /Discussion80% match/);
+  assert.equal(body.querySelector('[data-action="open-index-result"]'), null, 'a result without a screen offers no Open');
+  click('[data-action="clear-search"]');
+  assert.equal(body.querySelector('.index-result-row'), null);
+});
+
+test("Up and Down choose, Enter opens, and each kind of result opens its own screen", async t => {
+  const { body, submit, answer, flush, press, click, opened, text } = await indexHealthFixture(t);
+  const selected = () => body.querySelector('.index-result-row[aria-selected="true"]')?.dataset.resultIndex;
+  answer(submit('screens'), [
+    { scope: 'issues', title: 'Issue', target: { kind: 'issue', number: 1 } },
+    { scope: 'specs', title: 'Spec', target: { kind: 'spec', spec_id: 2 } },
+    { scope: 'works', title: 'Work', target: { kind: 'work', issue_number: 3 } },
+    { scope: 'reports', title: 'Report', target: { kind: 'report', board_entry_id: 'post' } },
+    { scope: 'works', title: 'Unlinked work', target: { kind: 'work' } },
+    { scope: 'files', title: 'src/main.rs', target: { kind: 'file', path: 'src/main.rs' } },
+  ]);
+  flush();
+  press('ArrowUp');
+  assert.equal(selected(), '0');
+  press('Enter');
+  for (let index = 1; index < 6; index += 1) {
+    press('ArrowDown');
+    assert.equal(selected(), String(index));
+    press('Enter');
+  }
+  assert.match(text('.index-detail-note'), /Files can't be opened from search yet/);
+  press('ArrowDown');
+  assert.equal(selected(), '5');
+  assert.deepEqual(opened, ['issue', 'issue:1', 'spec', 'issue:2', 'issue', 'issue:3', 'board:post']);
+  click('[data-result-index="0"]');
+  assert.equal(opened.length, 7, 'the first press chooses');
+  click('[data-result-index="0"]');
+  assert.equal(opened.at(-1), 'issue:1', 'a press on the chosen one opens it');
+});
+
+test("in one column one press opens a result, or unfolds one that has no screen", async t => {
+  const { body, submit, answer, flush, click, opened, text } = await indexHealthFixture(t);
+  Object.defineProperty(body.querySelector('.index-search-root'), 'clientWidth', { value: 390 });
+  answer(submit('phone'), [
+    { scope: 'board', title: 'Post', target: { kind: 'board', entry_id: 'post' } },
+    { scope: 'memory', title: 'Lesson', excerpt: 'Whole lesson', target: { kind: 'memory' } },
+  ]);
+  flush();
+  click('[data-result-index="0"]');
+  assert.deepEqual(opened, ['board:post']);
+  click('[data-result-index="1"]');
+  assert.equal(text('.index-result-inline'), 'Whole lesson');
+  click('[data-result-index="1"]');
+  assert.equal(body.querySelector('.index-result-inline'), null);
+});
+
+test("the last six searches are kept per project and can be run again", async t => {
+  const { body, submit, saved, sent, click, activateProject } = await indexHealthFixture(t);
+  for (const words of ['one', 'two', 'three', 'four', 'five', 'six', 'two', 'seven']) submit(words);
+  assert.deepEqual(JSON.parse(saved['gwt:recent-searches:/repo']), ['seven', 'two', 'six', 'five', 'four', 'three']);
+  submit('');
+  assert.deepEqual([...body.querySelectorAll('[data-action="search-again"]')].map(chip => chip.textContent),
+    ['seven', 'two', 'six', 'five', 'four', 'three']);
+  click('[data-action="search-again"]');
+  assert.equal(sent.at(-1).query, 'seven');
+  submit('');
+  activateProject('/other');
+  assert.equal(body.querySelector('[data-action="search-again"]'), null);
+  saved['gwt:recent-searches:/other'] = '{broken';
+  activateProject('/other');
+  assert.match(body.querySelector('.index-search-recent').textContent, /Type a word/);
+});
+
+test("a scope without an index says so, and builds, fails and finishes in place", async t => {
+  const { controller, body, sent, notices, submit, text, answer, flush, click } = await indexHealthFixture(t);
+  controller.setIndexStatus('/repo', status({ memory: { healthy: false, reason: 'missing' } }));
+  flush();
+  assert.match(text('.index-search-health-summary .index-panel-head'), /8\/9 ready/);
+  assert.match(text('[data-role="index-not-ready"]'), /Memory can't be searched until its index is built/);
+  const request = submit('lesson');
+  answer(request, [], { unavailable_scopes: ['memory'] });
+  flush();
+  assert.equal(text('.index-scope-button[data-scope="memory"] .index-scope-count'), 'not ready');
+  assert.match(text('[data-role="index-no-results"]'), /build the indexes that are not ready/);
+  click('[data-role="index-not-ready"] [data-action="build-index"]');
+  assert.deepEqual(sent.at(-1), { kind: 'rebuild_index_cell', project_root: '/repo', scope: 'memory' });
+  submit('');
+  assert.match(text(row('memory')), /Building/);
+  const event = (state, detail) => ({ state: state === 'failed' ? 'error' : 'repairing', detail, rebuild: { scope: 'memory', state } });
+  controller.setIndexStatus('/repo', event('running'));
+  flush();
+  assert.match(text('.index-search-health-summary .index-panel-head'), /8\/9 ready/, 'the table read before stays');
+  controller.setIndexStatus('/repo', event('failed', 'Python 3.10 or newer was not found'));
+  flush();
+  assert.equal(body.querySelector(row('memory')).dataset.state, 'failed');
+  assert.match(text(`${row('memory')} .index-panel-failure`), /Python 3\.10/);
+  click('[data-action="open-index-health"]');
+  assert.match(text("tr[data-scope='memory'] .settings-index-cell-failure"), /Python 3\.10/);
+  click('[data-action="close-index-health"]');
+  click(`${row('memory')} [data-action="build-index"]`);
+  answer(submit('lesson'), [], { unavailable_scopes: ['memory'] });
+  const before = sent.length;
+  controller.setIndexStatus('/repo', { ...status(), rebuild: { scope: 'memory', state: 'done' } });
+  flush();
+  flush();
+  assert.deepEqual(notices, ['Memory can be searched now.']);
+  assert.equal(body.querySelector('[data-role="index-not-ready"]'), null);
+  assert.deepEqual(sent.slice(before).map(message => [message.kind, message.query]), [['search_project_index', 'lesson']],
+    'the words on screen are searched again');
+});
+
+test("the table by worktree shows documents and the last repair, and rebuilds every index", async t => {
+  const { controller, sent, text, flush, click } = await indexHealthFixture(t);
+  controller.setIndexStatus('/repo', status({ issues: { ...HEALTHY, last_repair_at: '2026-12-01T00:00:00Z' } }));
+  flush();
+  click('[data-action="open-index-health"]');
+  assert.equal(sent.at(-1).kind, 'refresh_index_status');
+  assert.match(text("tr[data-scope='issues']"), /12 docslast 2026-12-01/);
+  sent.length = 0;
+  click('[data-action="rebuild-every-index"]');
+  assert.deepEqual(sent.map(message => [message.scope, message.worktree_hash]), [
+    ['issues', undefined], ['specs', undefined], ['board', undefined], ['discussions', undefined], ['works', undefined],
+    ['reports', undefined], ['memory', undefined], ['files', 'wt'], ['files-docs', 'wt'],
+  ]);
 });
 
 test("Index health still renders a committed snapshot when another view fails", async t => {
   const frames = [];
-  const { controller, document } = await indexHealthFixture(t, () => { throw new Error('settings failed'); },
+  const { controller, text } = await indexHealthFixture(t, () => { throw new Error('settings failed'); },
     callback => { frames.push(callback); return () => {}; });
   controller.setIndexStatus('/repo', { state: 'ready', scopes: { issues: { healthy: true } } });
   assert.throws(() => frames.shift()(), /settings failed/);
-  assert.match(document.querySelector('.index-search-health-summary').textContent, /Ready 1\/9/);
+  assert.match(text('.index-search-health-summary'), /1\/9 ready/);
   assert.equal(controller.getIndexStatus('/repo').scopes.issues.healthy, true);
 });
 
@@ -370,85 +534,14 @@ test("Index window exposes semantic search and health refresh contract", () => {
   );
 });
 
-test("Index search UI exposes explicit search controls and readable result scoring", () => {
-  assert.ok(
-    indexSurfaceSource.includes("index-run-button") &&
-      indexSurfaceSource.includes("formatIndexSearchMatch") &&
-      indexSurfaceSource.includes("% match"),
-    "Index search should have an explicit search action and user-facing match scores",
-  );
-  assert.ok(
-    indexSurfaceSource.includes("indexFileScopesSelected(state)") &&
-      indexSurfaceSource.includes("File worktree"),
-    "worktree selection should be scoped to Files / Docs search instead of looking globally required",
-  );
-  assert.ok(
-    indexSurfaceSource.includes("moveIndexResultSelection") &&
-      indexSurfaceSource.includes('event.key === "ArrowDown"') &&
-      indexSurfaceSource.includes('event.key === "ArrowUp"'),
-    "result lists should support keyboard movement",
-  );
-  assert.ok(
-    indexSurfaceSource.includes("inFlightSignature") &&
-    indexSurfaceSource.includes("indexSearchModel.read()[windowId].searching && state.inFlightSignature === searchSignature"),
-    "explicit search clicks should not duplicate an identical debounced search already in flight",
-  );
-  assert.ok(
-    indexSurfaceSource.includes("state.query = input.value;") &&
-      indexSurfaceSource.includes("renderProjectIndexSearch(windowData.id);\n            scheduleProjectIndexSearch(windowData.id);"),
-    "typing in the search field should immediately enable the explicit Search button before debounce fires",
-  );
-});
-
-test("Index search UI exposes semantic and all-terms match modes", () => {
-  assert.ok(
-    indexSurfaceSource.includes("index-match-mode-list") &&
-      indexSurfaceSource.includes('data-match-mode="semantic"') &&
-      indexSurfaceSource.includes('data-match-mode="all_terms"'),
-    "Index search should expose a Semantic / All terms segmented control",
-  );
-  assert.ok(
-    indexSurfaceSource.includes("match_mode: state.matchMode") &&
-      indexSurfaceSource.includes("matchMode") &&
-      indexSurfaceSource.includes("searchSignature = JSON.stringify({ query, scopes, worktreeHash, matchMode"),
-    "match mode should be sent to the backend and included in the request signature",
-  );
-  assert.ok(
-    indexSurfaceSource.includes("state.suggestions") &&
-      indexSurfaceSource.includes("Semantic suggestions") &&
-      indexSurfaceSource.includes("Matched:") &&
-      indexSurfaceSource.includes("Searching all terms"),
-    "All terms mode should render suggestions separately, show concise matched-term evidence, and use matching loading copy",
-  );
-  assert.ok(
-    indexSurfaceSource.includes("function indexSearchPlaceholder(state)") &&
-      indexSurfaceSource.includes("Search by meaning, e.g. work lifecycle") &&
-      indexSurfaceSource.includes("All terms required, e.g. Work discussion") &&
-      indexSurfaceSource.includes("input.placeholder = indexSearchPlaceholder(state);"),
-    "Index search placeholder should explain the active Semantic / All terms mode",
-  );
-});
-
-test("Index search clears invalidate any in-flight request immediately", () => {
-  assert.ok(
-    indexSurfaceSource.includes("function clearProjectIndexSearchState(state)") &&
-      indexSurfaceSource.includes("invalidateProjectIndexSearchRequest(state);"),
-    "clearing the query should invalidate stale backend responses through a shared helper",
-  );
-  assert.ok(
-    indexSurfaceSource.includes("if (!state.query.trim()) {\n              clearProjectIndexSearchState(state);"),
-    "the input handler must clear and invalidate immediately instead of waiting for debounce",
-  );
-});
-
 test("Index result Open uses target numbers for Issue and SPEC hits", () => {
   const openKnowledgeTargetBlock = indexSurfaceSource
     .split("function openKnowledgeIndexResultTarget(preset, target)")[1]
-    ?.split("// SPEC-3064 Phase 3 (E3)")[0];
+    ?.split("// --- What a person does in one window")[0];
   assert.ok(openKnowledgeTargetBlock, "expected the Knowledge target handoff helper");
   const numberAndOpen = indexSurfaceSource.slice(
     indexSurfaceSource.indexOf("function indexResultTargetNumber(target)"),
-    indexSurfaceSource.indexOf("// SPEC-3064 Phase 3 (E3): the Index window mount moved here"),
+    indexSurfaceSource.indexOf("// --- What a person does in one window"),
   );
   const kind = appSource.slice(appSource.indexOf("function knowledgeKindForPreset(preset)"), appSource.indexOf("function send(message)"));
   const header = appSource.slice(appSource.indexOf("function runIssueWindowHeaderAction(action, windowData)"), appSource.indexOf("function syncIssueWindowHeader(windowData, element)"));
@@ -503,27 +596,8 @@ test("Index search tab refreshes missing health once per project root", async t 
   );
 });
 
-test("Index search tab renders abnormal-first health summary without repair controls", () => {
-  assert.ok(
-    indexSurfaceSource.includes("function renderIndexSearchHealthSummary(") &&
-      indexSurfaceSource.includes('data-role="index-search-health-summary"'),
-    "Search tab should render a dedicated health summary near the search controls",
-  );
-  assert.ok(
-    indexSurfaceSource.includes("index-search-health-inline") &&
-      indexSurfaceSource.includes("open-index-health") &&
-      indexSurfaceSource.includes("requestFullIndexStatusRefresh();"),
-    "degraded Search health should stay inline and provide a Health tab action",
-  );
-  assert.ok(
-    indexSurfaceSource.includes("buildIndexHealthSummary(") &&
-      indexSurfaceSource.includes("scopeReadyCount") &&
-      indexSurfaceSource.includes("attentionScopes"),
-    "Search health summary should be built from the nine-scope ready/attention counts",
-  );
-  assert.ok(
-    !indexSurfaceSource.includes('data-action="open-project"') &&
-      !indexSurfaceSource.includes("Open Project"),
-    "Index window empty states must not offer an Open Project action",
-  );
+test("the Index window offers no Open Project action", () => {
+  for (const source of [indexSurfaceSource, surfaceWindow]) {
+    assert.doesNotMatch(source, /open-project|Open Project/);
+  }
 });

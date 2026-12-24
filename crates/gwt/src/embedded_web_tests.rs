@@ -2351,33 +2351,31 @@ fn embedded_web_index_window_exposes_project_index_search_contract() {
         html.contains("index-search-root"),
         "expected a dedicated Index window surface instead of overloading Settings",
     );
+    let window = include_str!("../web-react/src/surfaces/SearchWindow.jsx");
     assert!(
-        html.contains("data-index-tab=\"health\""),
+        window.contains("data-index-panel=\"health\"") && window.contains("<IndexSettings"),
         "expected Index window to host the existing health/rebuild table",
     );
     assert!(
-        html.contains(".index-search-panel[hidden]")
-            && html.contains(".index-health-panel[hidden]")
-            && html.contains("display: none !important"),
-        "Index tabs must hide inactive Search/Health panels even when panel CSS sets display"
+        window.contains("index-search-toolbar")
+            && window.contains("index-health-toolbar")
+            && window.contains("index-health-table"),
+        "Index Search and Health controls must be visually separated instead of sharing one toolbar"
     );
     assert!(
-            html.contains("index-search-toolbar")
-                && html.contains("index-health-toolbar")
-                && html.contains("index-health-table"),
-            "Index Search and Health controls must be visually separated instead of sharing one toolbar"
-        );
+        window.contains("event.key === \"Enter\"")
+            && html.contains("% match")
+            && window.contains("Worktree to search files in"),
+        "Index Search must search on Enter and show friendly match scores and file-only worktree context"
+    );
     assert!(
-            html.contains("index-run-button")
-                && html.contains("formatIndexSearchMatch")
-                && html.contains("File worktree"),
-            "Index Search must expose an explicit search action, friendly match scores, and file-only worktree context"
-        );
+        window.contains("Files can't be opened from search yet."),
+        "a result without a screen must say so instead of offering Open"
+    );
     assert!(
-        html.contains("classList.toggle(\"is-empty\"")
-            && html.contains(".index-search-layout.is-empty")
-            && html.contains(".index-search-layout.is-empty .index-result-detail"),
-        "Index Search must collapse the unused detail pane when there are no results"
+        html.contains(".index-search-panel:has(.index-result-detail)")
+            && html.contains("@container (max-width: 719px)"),
+        "Index Search must show the text beside the list only where it fits"
     );
     assert!(
         html.contains("INDEX_SEARCH_DEFAULT_SCOPES")

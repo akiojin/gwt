@@ -866,16 +866,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         sendWindowFocus: (id) => socketTransport.send({ kind: "focus_window", id }),
         focusWindowLocally,
         activeProjectTab,
-        makeEl,
-        clearChildren,
         focusOrSpawnPreset,
-        openReports: () => focusOrSpawnPreset("board"),
         knowledgeKindForPreset,
-        // SPEC-3064 Phase 3 (E6d): these two live in the knowledge-kanban
-        // surface, whose factory runs after this one — close over the
-        // bindings instead of passing the (not yet initialized) consts.
+        // These live in surfaces whose factories run after this one, so close
+        // over the bindings instead of passing consts that are not set yet.
+        focusBoardEntry: (entryId) => focusBoardEntry(entryId),
         requestKnowledgeDetail: (...args) => requestKnowledgeDetail(...args),
-        renderKnowledgeBridge: (...args) => renderKnowledgeBridge(...args),
+        notify: (notice) => alertsToasts.push(notice),
+        storage: () => window.localStorage,
         // SPEC-3064 Phase 3 (E4): these two live in the settings surface,
         // whose factory runs after this one — close over the bindings
         // instead of passing the (not yet initialized) consts directly.
