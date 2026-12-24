@@ -36496,6 +36496,10 @@ mod tests {
         let selection = select_launch_profile(&pool, &BTreeMap::new(), None, now);
         assert_eq!(selection.selected, Some(1));
         assert!(selection.skipped[0].reason.contains("initial prompt"));
+        // Issue #9054 AC-5: Muse Code is never assigned Issue work.
+        let muse = [test_launch_profile("muse"), hermes.clone()];
+        let selection = select_launch_profile(&muse, &BTreeMap::new(), None, now);
+        assert_eq!(selection.selected, Some(1));
 
         for launch_auto in [false, true] {
             let mut prefs = IssueMonitorPrefs {

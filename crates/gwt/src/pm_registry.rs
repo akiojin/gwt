@@ -33,6 +33,23 @@ use sha2::{Digest, Sha256};
 /// out of the persisted `launch_args`.
 pub const PM_BOOTSTRAP_PROMPT: &str = "$gwt-pm";
 
+/// The same for tools that do not open a skill by `$name`.
+const PM_BOOTSTRAP_REQUEST: &str =
+    "[gwt] Load the `gwt-pm` skill, read what it tells you to read first, and start as this project's PM.";
+
+pub fn pm_bootstrap_prompt(agent_id: &gwt_agent::AgentId) -> &'static str {
+    use gwt_agent::AgentId;
+    match agent_id {
+        AgentId::OpenCode | AgentId::OpenClaw | AgentId::Hermes => PM_BOOTSTRAP_REQUEST,
+        _ => PM_BOOTSTRAP_PROMPT,
+    }
+}
+
+/// Whether a conversation turn is only gwt starting the PM.
+pub fn is_pm_bootstrap_prompt(text: &str) -> bool {
+    [PM_BOOTSTRAP_PROMPT, PM_BOOTSTRAP_REQUEST].contains(&text)
+}
+
 /// Issue #3632 FR-1/FR-2/FR-3 (user ruling 2026-08-17): how every prompt gwt
 /// injects into the resident PM must end.
 ///
@@ -188,15 +205,15 @@ pub const PM_LOOP_INTERVAL_DEFAULT_SECS: u64 = 60;
 /// contract for preventing a runaway resident loop.
 pub const PM_LOOP_INTERVAL_MIN_SECS: u64 = 10;
 
-/// Agents that can resolve the `$gwt-pm` bootstrap prompt.
+/// Agents that find the `gwt-pm` skill, take gwt's hooks and can go on by
+/// themselves at the end of a turn.
 ///
-/// Managed assets only reach agents with a skills mirror, and `pm_guidance`
-/// writes the `.claude` and `.codex` mirrors. Grok consumes the existing
-/// Claude-compatible target rather than inventing a third mirror. Launching
-/// the PM as any other agent would hand it a prompt that resolves to nothing —
-/// the exact failure the T-052 materialization fix removed, reintroduced
-/// through configuration.
-pub const PM_SUPPORTED_AGENTS: &[&str] = &["claude", "codex", "grok"];
+/// Each reads the skill from its own mirror (`ManagedAssetTarget::skills_root`);
+/// Grok uses the Claude Code one. Launching the PM as any other agent would hand
+/// it a prompt that resolves to nothing, the exact failure the T-052
+/// materialization fix removed, reintroduced through configuration.
+pub const PM_SUPPORTED_AGENTS: &[&str] =
+    &["claude", "codex", "grok", "opencode", "openclaw", "hermes"];
 
 pub fn pm_agent_is_supported(agent_id: &str) -> bool {
     PM_SUPPORTED_AGENTS.contains(&agent_id)
@@ -7527,7 +7544,7 @@ mod tests {
     /// must always come up (FR-002).
     #[test]
     fn launch_profile_falls_back_when_the_agent_cannot_resolve_the_pm_skill() {
-        for agent_id in ["gemini", "opencode", "hermes", "copilot", ""] {
+        for agent_id in ["gemini", "copilot", "custom", ""] {
             let settings = PmSettings {
                 auto_start: true,
                 launch_profile: Some(PmLaunchProfile {
