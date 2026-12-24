@@ -43,7 +43,7 @@ const COPY = {
   otherRepository: "In another repository — opens on GitHub",
   actions: "Theme actions",
   deleteTitle: "Delete this theme",
-  deleteLead: "Deleting is the only way to correct a theme that was recorded by mistake. It closes the theme's GitHub Issue and keeps the issues under it. Themes cannot be merged, and issues cannot be moved between themes.",
+  deleteLead: "Deleting is the only way to correct a theme that was recorded by mistake. It closes the theme's GitHub Issue and keeps the issues under it. Themes cannot be merged. To move an issue to another theme, tell the Project Manager.",
   deleteButton: "Delete theme",
   dialogTitle: "Delete this theme?",
   dialogBody: (title, number) => `"${title}" leaves this list: GitHub Issue #${number} is closed on GitHub as not planned.`,

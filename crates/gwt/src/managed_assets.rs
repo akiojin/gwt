@@ -1855,7 +1855,8 @@ fn managed_targets_for_agent(agent_id: &AgentId) -> Option<ManagedAssetTarget> {
         AgentId::OpenClaw => Some(ManagedAssetTarget::OpenClaw),
         AgentId::Hermes => Some(ManagedAssetTarget::Hermes),
         AgentId::GrokBuild => Some(ManagedAssetTarget::ClaudeCode),
-        AgentId::Antigravity | AgentId::Copilot | AgentId::Custom(_) => None,
+        // Issue #9054: Muse Code's hook contract is not verified yet.
+        AgentId::Antigravity | AgentId::Copilot | AgentId::MuseCode | AgentId::Custom(_) => None,
     }
 }
 

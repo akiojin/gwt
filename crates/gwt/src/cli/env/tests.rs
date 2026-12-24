@@ -345,6 +345,31 @@ fn lazy_issue_client_defers_resolution_until_first_issue_call() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
+/// The trait answers "unsupported" for what a wrapper forgets to forward, and
+/// `gwtd` reaches GitHub only through these wrappers.
+#[test]
+fn cli_clients_forward_the_theme_operations() {
+    fn unsupported(client: &dyn IssueClient) -> Vec<String> {
+        let (theme, issue) = (IssueNumber(1), IssueNumber(2));
+        [
+            client.list_themes().map(drop),
+            client.fetch_issue_placement(theme).map(drop),
+            client.add_sub_issue(theme, issue, false),
+            client.remove_sub_issue(theme, issue),
+            client.list_recent_open_issues().map(drop),
+        ]
+        .into_iter()
+        .filter_map(|result| result.err().map(|error| error.to_string()))
+        .filter(|error| error.contains("unsupported"))
+        .collect()
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let lazy = LazyIssueClient::new_with_factory("akiojin", "gwt", failing_factory(calls));
+    assert!(unsupported(&lazy).is_empty());
+    let fake = FakeIssueClient::new();
+    assert!(unsupported(&ClientRef { inner: &fake }).is_empty());
+}
+
 #[test]
 fn diagnostic_workflow_id_requires_the_durable_request_route() {
     use axum::http::{Method, StatusCode, Uri};

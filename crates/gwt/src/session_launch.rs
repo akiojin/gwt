@@ -274,7 +274,7 @@ pub enum NamedIssueActivity {
     Completed,
 }
 
-const NAMED_ACTIVITY_PREFIX: &str = "<!-- gwt-agent-work ";
+pub(crate) const NAMED_ACTIVITY_PREFIX: &str = "<!-- gwt-agent-work ";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct NamedIssueRecord {
