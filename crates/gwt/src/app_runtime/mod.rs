@@ -1271,6 +1271,7 @@ mod settings_update;
 mod startup;
 mod themes;
 pub(crate) use gui_slice::GuiSliceBudget;
+mod seat_wait;
 mod session_history;
 pub(crate) mod terminal_convergence;
 mod title_sync;
@@ -1999,6 +2000,7 @@ pub(crate) struct ProjectRuntimeState {
     /// durable PM registration into the GUI's read-only cache.
     pub(crate) pending_pm_launches: HashMap<String, PathBuf>,
     pub(crate) startup_pm_wait_until: Option<std::time::Instant>,
+    seat_wait: seat_wait::SeatWait,
     pub(crate) startup_pm_wait_issues: HashSet<u64>,
     /// Repositories whose explicit PM-capable pane close has been accepted but
     /// whose durable deregistration is still running. Automatic ensure must
@@ -2072,6 +2074,7 @@ pub(crate) fn initial_project_states(
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
                     startup_pm_wait_until: None,
+                    seat_wait: Default::default(),
                     startup_pm_wait_issues: Default::default(),
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
@@ -5256,6 +5259,7 @@ impl AppRuntime {
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
                     startup_pm_wait_until: None,
+                    seat_wait: Default::default(),
                     startup_pm_wait_issues: Default::default(),
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
@@ -19080,6 +19084,7 @@ impl AppRuntime {
                 events.extend(self.focus_window_events(&window_id));
             }
         }
+        events.extend(self.running_seats_are_known(&context));
         events.extend(self.finish_owner_inventory(&context, connection_id));
         events
     }

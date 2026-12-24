@@ -1071,6 +1071,13 @@ signal で停止できます。
 正の秒数を指定して変更できます。再試行も失敗した場合は、その窓の exact cleanup を保留し、
 `errors.list` に `needs_human` 診断を記録します。
 
+同じファイルで `[project_owner].seat_host = true` にすると、新しく起動するエージェントを
+1 つずつ別の小さなプロセスで動かします。gwt を更新しても、gwt や gwtd が異常終了しても、
+エージェントは作業を続け、gwt が戻ると同じ画面に表示されます。gwt を終了すると、
+今までどおりエージェントも止まります。gwt が 24 時間戻らないときは、エージェントは自分で
+終わります。`daemon.stop_seats` operation で、まとめて止めることもできます。
+既定ではオフで、Windows ではまだ効きません。
+
 `Agent` は coding agent セッション用の実プロセスウィンドウです。`Board` は
 Agent が status、decision、handoff、request を外部化する coordination surface です。
 Work Item Knowledge Bridge は frontend から GitHub API response を直接描画せず、

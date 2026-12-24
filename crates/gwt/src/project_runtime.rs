@@ -21,6 +21,7 @@ pub(crate) mod owner;
 pub mod pm_delivery;
 pub(crate) mod presence;
 pub mod runtime_events;
+pub(crate) mod seat_takeover;
 pub mod startup;
 #[cfg(any(test, feature = "test-gh-guard"))]
 #[doc(hidden)]
@@ -29,7 +30,7 @@ pub(crate) mod transport;
 pub mod workspace;
 
 use gwt_terminal::{
-    pty::{ProcessPolicy, SpawnConfig},
+    pty::{ProcessPolicy, PtySpawn},
     Pane,
 };
 use std::path::{Path, PathBuf};
@@ -142,7 +143,7 @@ impl Drop for ActiveLaunchHandshakeCleanup {
 /// Required observations must be durable before releasing a gated target.
 pub fn spawn_unbound_pane(
     id: &str,
-    spawn_config: SpawnConfig,
+    spawn_config: impl Into<PtySpawn>,
     policy_gate: Option<(ProcessPolicy, PathBuf, Vec<String>)>,
     incarnation: u64,
     observation: Option<(&Path, &str)>,
@@ -162,7 +163,7 @@ pub fn spawn_unbound_pane(
 /// Observe the OS child-spawn boundary of an unbound or gated pane.
 pub fn spawn_unbound_pane_with_attempt_observer(
     id: &str,
-    spawn_config: SpawnConfig,
+    spawn_config: impl Into<PtySpawn>,
     policy_gate: Option<(ProcessPolicy, PathBuf, Vec<String>)>,
     incarnation: u64,
     observation: Option<(&Path, &str)>,
@@ -264,7 +265,7 @@ pub fn spawn_unbound_pane_with_attempt_observer(
 /// Publish exact Session proof before releasing the gated producing child.
 pub fn spawn_bound_pane(
     id: &str,
-    spawn_config: SpawnConfig,
+    spawn_config: impl Into<PtySpawn>,
     resource_policy: Option<ProcessPolicy>,
     gate: (PathBuf, Vec<String>),
     incarnation: u64,
@@ -287,7 +288,7 @@ pub fn spawn_bound_pane(
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_bound_pane_with_attempt_observer(
     id: &str,
-    spawn_config: SpawnConfig,
+    spawn_config: impl Into<PtySpawn>,
     resource_policy: Option<ProcessPolicy>,
     gate: (PathBuf, Vec<String>),
     incarnation: u64,

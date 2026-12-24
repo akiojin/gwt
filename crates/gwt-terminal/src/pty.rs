@@ -20,7 +20,7 @@ use std::path::Path;
 use portable_pty::{native_pty_system, CommandBuilder, ExitStatus, MasterPty, PtySize};
 use tracing::instrument;
 
-use crate::TerminalError;
+use crate::{seat_host::SeatHostLaunch, TerminalError};
 
 #[cfg(target_os = "macos")]
 use std::sync::{atomic::AtomicUsize, TryLockError};
@@ -138,9 +138,10 @@ mod process_group;
 #[cfg(any(windows, test))]
 mod windows_spawn;
 
-use process_group::ProcessGroup;
+pub(crate) use process_group::ProcessGroup;
 
 /// Configuration for spawning a PTY process.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SpawnConfig {
     /// Command to execute.
     pub command: String,
@@ -156,6 +157,22 @@ pub struct SpawnConfig {
     pub remove_env: Vec<String>,
     /// Working directory.
     pub cwd: Option<PathBuf>,
+}
+
+/// A PTY command and, when set, the separate process that should own its PTY.
+#[derive(Clone)]
+pub struct PtySpawn {
+    pub config: SpawnConfig,
+    pub seat_host: Option<SeatHostLaunch>,
+}
+
+impl From<SpawnConfig> for PtySpawn {
+    fn from(config: SpawnConfig) -> Self {
+        Self {
+            config,
+            seat_host: None,
+        }
+    }
 }
 
 /// Scheduling priority of a gated PTY process tree relative to the gwt
@@ -437,6 +454,10 @@ struct PtyChild {
     state: Mutex<ChildState>,
     finished: Condvar,
     pid: Option<u32>,
+    /// False for a child of a seat host. Only its parent can wait for the
+    /// process, and its PID may be reused as soon as that parent did.
+    #[cfg(unix)]
+    is_own_child: bool,
     #[cfg(not(unix))]
     killer: Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
 }
@@ -445,10 +466,20 @@ impl PtyChild {
     fn new(child: Box<dyn portable_pty::Child + Send>) -> Self {
         Self {
             pid: child.process_id(),
+            #[cfg(unix)]
+            is_own_child: true,
             #[cfg(not(unix))]
             killer: Mutex::new(child.clone_killer()),
             state: Mutex::new(ChildState::Available(child)),
             finished: Condvar::new(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn of_seat_host(child: Box<dyn portable_pty::Child + Send>) -> Self {
+        Self {
+            is_own_child: false,
+            ..Self::new(child)
         }
     }
 
@@ -512,7 +543,7 @@ impl PtyChild {
         drop(state);
 
         #[cfg(unix)]
-        if let Some(pid) = self.pid {
+        if let Some(pid) = self.pid.filter(|_| self.is_own_child) {
             // Keep the zombie waitable until the state mutex excludes kill.
             // Reaping outside it would leave Waiting with a recyclable PID.
             // Waiting also prevents another try_wait from reaping before the
@@ -569,8 +600,9 @@ impl PtyChild {
                 .map(|_| true)
                 .map_err(|details| TerminalError::PtyIoError { details });
         }
+        // The captured process group already covers a seat host's child.
         #[cfg(unix)]
-        if let Some(pid) = self.pid {
+        if let Some(pid) = self.pid.filter(|_| self.is_own_child) {
             match nix::sys::signal::kill(
                 nix::unistd::Pid::from_raw(pid as i32),
                 nix::sys::signal::Signal::SIGKILL,
@@ -685,6 +717,9 @@ pub struct PtyHandle {
     finalizer_stop_requested: AtomicBool,
     /// Set under the process group lock after relinquishing termination authority.
     termination_disarmed: AtomicBool,
+    /// The seat host that owns the PTY, unless this process does.
+    #[cfg(unix)]
+    seat: Option<crate::seat_host::SeatLink>,
     #[cfg(target_os = "macos")]
     reap_requested: AtomicBool,
     #[cfg(target_os = "macos")]
@@ -697,17 +732,173 @@ pub struct PtyHandle {
 
 impl PtyHandle {
     /// Spawn a child process with a PTY.
-    pub fn spawn(config: SpawnConfig) -> Result<Self, TerminalError> {
+    pub fn spawn(config: impl Into<PtySpawn>) -> Result<Self, TerminalError> {
         Self::spawn_with_attempt_observer(config, || {})
     }
 
     /// Observe the exact OS child-spawn boundary, after all PTY preparation.
-    #[instrument(name = "spawn", skip_all, fields(cmd = %config.command))]
     pub fn spawn_with_attempt_observer(
-        config: SpawnConfig,
+        spawn: impl Into<PtySpawn>,
         on_attempt: impl FnOnce(),
     ) -> Result<Self, TerminalError> {
+        Self::spawn_observed(spawn.into(), on_attempt)
+    }
+
+    #[instrument(name = "spawn", skip_all, fields(cmd = %spawn.config.command))]
+    fn spawn_observed(spawn: PtySpawn, on_attempt: impl FnOnce()) -> Result<Self, TerminalError> {
+        let PtySpawn { config, seat_host } = spawn;
+        match seat_host {
+            Some(launch) => Self::spawn_in_seat_host(config, &launch, on_attempt),
+            None => Self::spawn_inner(config, SpawnTestFailure::None, None, on_attempt),
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn spawn_in_seat_host(
+        config: SpawnConfig,
+        _launch: &SeatHostLaunch,
+        on_attempt: impl FnOnce(),
+    ) -> Result<Self, TerminalError> {
+        tracing::warn!(target: "gwt::pty", "seat hosts are not supported on this platform yet");
         Self::spawn_inner(config, SpawnTestFailure::None, None, on_attempt)
+    }
+
+    /// Open the PTY in its own process. A host that cannot start costs the
+    /// seat its protection from daemon restarts, not its launch.
+    #[cfg(unix)]
+    fn spawn_in_seat_host(
+        config: SpawnConfig,
+        launch: &SeatHostLaunch,
+        on_attempt: impl FnOnce(),
+    ) -> Result<Self, TerminalError> {
+        use crate::seat_host::{SeatHostConnection, SeatHostError};
+
+        let mut on_attempt = Some(on_attempt);
+        match SeatHostConnection::launch(launch, config.clone()) {
+            Ok(connection) => {
+                on_attempt.take().expect("one spawn attempt")();
+                Self::over_seat_host(connection)
+            }
+            Err(SeatHostError::Unavailable(reason)) => {
+                tracing::error!(
+                    target: "gwt::pty",
+                    seat_id = %launch.seat_id,
+                    %reason,
+                    "seat host is unavailable; the daemon owns this PTY"
+                );
+                Self::spawn_inner(
+                    config,
+                    SpawnTestFailure::None,
+                    None,
+                    on_attempt.take().expect("one spawn attempt"),
+                )
+            }
+            Err(SeatHostError::Refused { reason, attempted }) => {
+                if attempted {
+                    on_attempt.take().expect("one spawn attempt")();
+                }
+                tracing::error!(
+                    target: "gwt::pty",
+                    seat_id = %launch.seat_id,
+                    %reason,
+                    "seat host could not start the PTY command"
+                );
+                Err(TerminalError::PtyCreationFailed { reason })
+            }
+            Err(SeatHostError::Failed(reason)) => {
+                on_attempt.take().expect("one spawn attempt")();
+                tracing::error!(
+                    target: "gwt::pty",
+                    seat_id = %launch.seat_id,
+                    %reason,
+                    "seat host started but cannot be reached"
+                );
+                Err(TerminalError::PtyCreationFailed { reason })
+            }
+        }
+    }
+
+    /// Drive a PTY owned by a seat host. Dropping the handle ends the seat,
+    /// as for a local PTY, unless [`Self::leave_seat_running`] was called.
+    #[cfg(unix)]
+    pub(crate) fn over_seat_host(
+        connection: crate::seat_host::SeatHostConnection,
+    ) -> Result<Self, TerminalError> {
+        let seat = connection.seat();
+        let (master, child) = connection.into_parts();
+        let failed = |reason: String| TerminalError::PtyCreationFailed { reason };
+        let process_group = child
+            .process_id()
+            .ok_or_else(|| "seat child has no process id".to_string())
+            .and_then(ProcessGroup::attach)
+            .map_err(|reason| failed(format!("process group attach: {reason}")))?;
+        let writer = match master.take_writer() {
+            Ok(writer) => writer,
+            Err(error) => {
+                let mut process_group = process_group;
+                // The seat link, not this local copy, decides its fate.
+                process_group.disarm_termination();
+                return Err(failed(format!("take_writer: {error}")));
+            }
+        };
+        Ok(Self::assemble(
+            master,
+            PtyChild::of_seat_host(child),
+            writer,
+            process_group,
+            Some(seat),
+        ))
+    }
+
+    /// Take over a seat that is already running. A failure leaves it running.
+    #[cfg(unix)]
+    pub(crate) fn adopt_seat(
+        connection: crate::seat_host::SeatHostConnection,
+    ) -> Result<Self, TerminalError> {
+        let seat = connection.seat();
+        seat.set_detached(true);
+        let handle = Self::over_seat_host(connection)?;
+        seat.set_detached(false);
+        Ok(handle)
+    }
+
+    /// Let the seat outlive this handle. Returns false for a PTY that this
+    /// process owns, which cannot outlive it.
+    pub fn leave_seat_running(&self) -> bool {
+        #[cfg(unix)]
+        if let Some(seat) = &self.seat {
+            if self.disarm_termination().is_err() {
+                return false;
+            }
+            seat.leave();
+            return true;
+        }
+        false
+    }
+
+    /// Leave the next owner what it needs to take this seat over. Returns
+    /// false for a PTY that this process owns.
+    pub fn note_seat(&self, note: String) -> std::io::Result<bool> {
+        #[cfg(unix)]
+        if let Some(seat) = &self.seat {
+            return seat.note(note).map(|()| true);
+        }
+        let _ = note;
+        Ok(false)
+    }
+
+    /// Whether another process owns this PTY and can outlive this one.
+    pub fn is_hosted(&self) -> bool {
+        #[cfg(unix)]
+        return self.seat.is_some();
+        #[cfg(not(unix))]
+        false
+    }
+
+    /// The seat host that owns this PTY, if any.
+    #[cfg(unix)]
+    pub fn seat_record(&self) -> Option<&crate::seat_host::SeatRecord> {
+        self.seat.as_ref().map(crate::seat_host::SeatLink::record)
     }
 
     /// Spawn a trusted gate helper in the PTY and wait until it proves that it
@@ -715,7 +906,7 @@ impl PtyHandle {
     /// environment-carried gate parameters, allowing binaries and test
     /// harnesses to select their hidden helper entrypoint.
     pub fn spawn_pending(
-        config: SpawnConfig,
+        config: impl Into<PtySpawn>,
         gate_program: PathBuf,
         gate_args_prefix: Vec<String>,
         nonce: impl Into<String>,
@@ -732,12 +923,13 @@ impl PtyHandle {
     /// Observe the gate's OS spawn attempt without treating preparation errors
     /// or unconfirmed cleanup as evidence that a child was never created.
     pub fn spawn_pending_with_attempt_observer(
-        config: SpawnConfig,
+        spawn: impl Into<PtySpawn>,
         gate_program: PathBuf,
         gate_args_prefix: Vec<String>,
         nonce: impl Into<String>,
         on_attempt: impl FnOnce(),
     ) -> Result<PendingPty, TerminalError> {
+        let PtySpawn { config, seat_host } = spawn.into();
         let config =
             normalize_spawn_config(config).map_err(|reason| TerminalError::PtyCreationFailed {
                 reason: reason.to_string(),
@@ -791,7 +983,13 @@ impl PtyHandle {
             .env
             .insert(START_GATE_TARGET_ENV.to_string(), target);
 
-        let handle = Self::spawn_with_attempt_observer(gate_config, on_attempt)?;
+        let handle = Self::spawn_with_attempt_observer(
+            PtySpawn {
+                config: gate_config,
+                seat_host,
+            },
+            on_attempt,
+        )?;
         // Windows ConPTY parks a freshly attached console client inside its
         // startup handshake until the terminal answers the cursor-position
         // query the pseudoconsole emitted on creation. A gated launch only
@@ -988,9 +1186,26 @@ impl PtyHandle {
         })?;
         let (child, process_group) = child.into_parts();
 
-        Ok(Self {
-            master: Arc::new(Mutex::new(Some(pair.master))),
-            child: Arc::new(PtyChild::new(child)),
+        Ok(Self::assemble(
+            pair.master,
+            PtyChild::new(child),
+            writer,
+            process_group,
+            #[cfg(unix)]
+            None,
+        ))
+    }
+
+    fn assemble(
+        master: Box<dyn MasterPty + Send>,
+        child: PtyChild,
+        writer: Box<dyn Write + Send>,
+        process_group: ProcessGroup,
+        #[cfg(unix)] seat: Option<crate::seat_host::SeatLink>,
+    ) -> Self {
+        Self {
+            master: Arc::new(Mutex::new(Some(master))),
+            child: Arc::new(child),
             writer: Arc::new(Mutex::new(Some(writer))),
             ordinary_input_order: Mutex::new(()),
             input_state: Mutex::new(PtyInputState::default()),
@@ -1002,12 +1217,14 @@ impl PtyHandle {
             tree_exit_confirmed: AtomicBool::new(false),
             finalizer_stop_requested: AtomicBool::new(false),
             termination_disarmed: AtomicBool::new(false),
+            #[cfg(unix)]
+            seat,
             #[cfg(target_os = "macos")]
             reap_requested: AtomicBool::new(false),
             #[cfg(target_os = "macos")]
             output_readers: Arc::new(AtomicUsize::new(0)),
             process_group: Mutex::new(process_group),
-        })
+        }
     }
 
     /// Issue #4909: whether the child currently has bracketed-paste mode on.
@@ -1635,6 +1852,10 @@ impl PtyHandle {
             Err(poisoned) => poisoned.into_inner(),
         };
         self.ensure_termination_armed()?;
+        #[cfg(unix)]
+        if let Some(seat) = &self.seat {
+            seat.announce_end();
+        }
         let group_result = group
             .terminate()
             .map_err(|details| TerminalError::PtyIoError { details });

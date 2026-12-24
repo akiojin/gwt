@@ -1153,6 +1153,13 @@ keeping other running panes connected. Set a positive
 that delay. A failed retry leaves its exact cleanup pending and records a
 `needs_human` diagnostic in `errors.list`.
 
+Set `[project_owner].seat_host = true` in the same file to run each new agent in
+a small process of its own. The agent then keeps working while gwt is updated or
+after gwt or gwtd ends unexpectedly, and gwt shows it again once it is back.
+Quitting gwt still ends its agents. If gwt does not come back within 24 hours,
+the agents end by themselves; the `daemon.stop_seats` operation ends all of them
+at once. This is off by default and has no effect on Windows yet.
+
 `Agent` is the live process window for coding-agent sessions. `Board` is the
 coordination surface agents use to expose status, decisions, handoffs, and
 requests. The Work Item Knowledge Bridge uses the local Issue cache and semantic

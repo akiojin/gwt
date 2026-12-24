@@ -3543,6 +3543,42 @@ pub(crate) fn reserve_resume_pm_member(
     })
 }
 
+/// This process now runs the PM of `session_id`, whose former host is gone
+/// (Issue #9051). Returns false when no such assignment waits for a host.
+#[cfg(unix)]
+pub(crate) fn take_over_pm_seat(root: &Path, session_id: &str) -> io::Result<bool> {
+    let key = gwt_core::paths::project_scope_hash(root);
+    let held = |registry: &Registry| {
+        registry
+            .project_assignments
+            .get(key.as_str())?
+            .iter()
+            .find(|(_, assignment)| {
+                assignment.role == AgentAssignmentRole::Pm
+                    && assignment.session_id.as_deref() == Some(session_id)
+                    && pm_reserving_incarnation_is_gone(assignment)
+            })
+            .map(|(member, assignment)| (member.clone(), assignment.clone()))
+    };
+    if load()?.as_ref().and_then(held).is_none() {
+        return Ok(false);
+    }
+    let started = crate::process::host_process_start_time(std::process::id())
+        .filter(|started| *started > 0)
+        .ok_or_else(|| invalid("PM host identity is unknown"))?;
+    let _guard = lock()?;
+    let mut registry = load()?.ok_or_else(|| invalid("PM registry is unavailable"))?;
+    confirm_durable()?;
+    let Some((member, mut assignment)) = held(&registry) else {
+        return Ok(false);
+    };
+    assignment.host_pid = std::process::id();
+    assignment.host_started_at = Some(started);
+    set_project_assignment(&mut registry, key.as_str(), &member, Some(assignment));
+    commit_pm_identity(&mut registry)?;
+    Ok(true)
+}
+
 fn restart_receipt(assignment: &crate::agent_names::AgentMemberAssignment) -> Option<(&str, &str)> {
     assignment
         .pm_profile_revision
