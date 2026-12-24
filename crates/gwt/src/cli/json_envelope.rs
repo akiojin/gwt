@@ -650,6 +650,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
     let params = params_object(&envelope.params)?;
     let recording = param_audit::Recording::start();
     let command = match envelope.operation.as_str() {
+        "agent.registry.restore_closed_history" => {
+            reject_unknown_params(params, &[], &envelope.operation)?;
+            CliCommand::AgentRegistry(super::AgentRegistryCommand::RestoreClosedHistory)
+        }
         "agent.registry.restore_schema3" => {
             reject_unknown_params(params, &[], &envelope.operation)?;
             CliCommand::AgentRegistry(super::AgentRegistryCommand::RestoreSchema3)
@@ -1001,7 +1005,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             )
             .map_err(|error| {
                 CliParseError::InvalidJson(format!(
-                    "criteria must be a list of {{id, met, evidence, owner_approval?}}: {error}"
+                    "criteria must be a list of {{id, met, evidence, owner_approval?, handed_to?}}: {error}"
                 ))
             })?,
             confirm_delivered: optional_bool(params, "confirm_delivered")?.unwrap_or(false),
@@ -1949,6 +1953,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             },
         }),
         "daemon.status" => CliCommand::Daemon(DaemonCommand::Status),
+        "daemon.stop_seats" => CliCommand::Daemon(DaemonCommand::StopSeats),
         "daemon.subscribe" => daemon_subscribe(params)?,
         "hook.register_codex_managed_hook_trust" | "hook.register-codex-managed-hook-trust" => {
             hook_register_codex_trust(params)?
@@ -8761,6 +8766,7 @@ mod tests {
                     met: true,
                     evidence: "CI".into(),
                     owner_approval: None,
+                    handed_to: None,
                 }],
                 confirm_delivered: false,
             })
@@ -11416,6 +11422,10 @@ mod tests {
         assert!(matches!(
             ok("daemon.status", json!({})),
             CliCommand::Daemon(DaemonCommand::Status)
+        ));
+        assert!(matches!(
+            ok("daemon.stop_seats", json!({})),
+            CliCommand::Daemon(DaemonCommand::StopSeats)
         ));
         assert!(matches!(
             ok("daemon.subscribe", json!({"channels": ["a", "b"]})),

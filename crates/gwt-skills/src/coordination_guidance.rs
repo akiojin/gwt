@@ -466,8 +466,11 @@ writing its marker; do not persist placeholders.
 
 Markers are relationship data and do not grant execution or mutation authority.
 Keep the existing PM registration, Issue adoption, readiness, launch, verification
-and merge gates. Recording `Bundle-with:` does not claim that bundle launch,
-claim fan-out or completion fan-out is implemented or enabled.
+and merge gates. When the Primary starts, one agent takes every open Issue its
+`Bundle-with:` names, on the Primary's work branch; those Issues never start by
+themselves while the Primary is open. Queue only the Primary. Completion does
+not fan out: the PM certifies each Issue of the bundle with its own
+`issue.settle`.
 
 ## Git environment
 

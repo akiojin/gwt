@@ -22,6 +22,10 @@ pub struct CriterionJudgment {
     /// that only the owner judges.
     #[serde(default)]
     pub owner_approval: Option<String>,
+    /// The implementation or measurement Issue that carries this criterion of
+    /// a specification Issue on.
+    #[serde(default)]
+    pub handed_to: Option<u64>,
 }
 
 /// Issue starts that wait for the user (FR-026 and FR-028 of the first-run

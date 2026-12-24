@@ -544,7 +544,7 @@ mod tests {
     #[test]
     fn builtin_probes_cover_all_variants() {
         let probes = builtin_probes();
-        assert_eq!(probes.len(), 9);
+        assert_eq!(probes.len(), 11);
         let ids: Vec<_> = probes.iter().map(|p| &p.id).collect();
         assert!(ids.contains(&&AgentId::ClaudeCode));
         assert!(ids.contains(&&AgentId::Codex));
@@ -555,6 +555,8 @@ mod tests {
         assert!(ids.contains(&&AgentId::Hermes));
         assert!(ids.contains(&&AgentId::Copilot));
         assert!(ids.contains(&&AgentId::MuseCode));
+        assert!(ids.contains(&&AgentId::QwenCode));
+        assert!(ids.contains(&&AgentId::ZCode));
     }
 
     #[test]

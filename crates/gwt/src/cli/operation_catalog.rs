@@ -110,6 +110,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "agent.registry.restore_closed_history",
+        aliases: &[],
+    },
+    Operation {
         name: "agent.registry.restore_schema3",
         aliases: &[],
     },
@@ -203,6 +207,10 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "daemon.status",
+        aliases: &[],
+    },
+    Operation {
+        name: "daemon.stop_seats",
         aliases: &[],
     },
     Operation {

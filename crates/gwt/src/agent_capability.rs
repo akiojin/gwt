@@ -964,6 +964,35 @@ impl AgentCapabilityRegistry {
         Ok(token)
     }
 
+    /// Accept the bearer that a running agent received from the previous owner
+    /// of its seat (Issue #9051). Refuses to replace a capability this process
+    /// issued.
+    #[cfg(unix)]
+    fn readmit(&self, token: String, principal: AgentSessionPrincipal) -> Result<(), String> {
+        let principal_key = (
+            principal.canonical_project_root().to_path_buf(),
+            principal.session_id().to_string(),
+        );
+        let mut state = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if token.is_empty()
+            || state.principals_by_token.contains_key(&token)
+            || state.token_by_project_session.contains_key(&principal_key)
+            || state
+                .closing_ticket_by_project_session
+                .contains_key(&principal_key)
+        {
+            return Err("agent capability already has a current owner".into());
+        }
+        state
+            .token_by_project_session
+            .insert(principal_key, token.clone());
+        state.principals_by_token.insert(token, principal);
+        Ok(())
+    }
+
     fn reserve_manual_execution_handoff(
         &self,
         expected_binding: &gwt_agent::SessionExecutionBinding,
@@ -1786,6 +1815,30 @@ impl AgentCapabilityIssuer {
                 .registry
                 .issue_prepared(project_root, session_id, execution_binding)?,
         })
+    }
+
+    /// The port on which this process hears its agents.
+    #[cfg(unix)]
+    pub(crate) fn agent_port(&self) -> Option<u16> {
+        crate::seat_host::url_port(&self.hook_forward_url)
+    }
+
+    /// Accept the bearer of an agent whose seat this process took over
+    /// (Issue #9051). `execution_binding` is the durable binding of a seat that
+    /// held producing authority; every use still verifies it as before.
+    #[cfg(unix)]
+    pub(crate) fn readmit(
+        &self,
+        project_root: &Path,
+        session_id: &str,
+        execution_binding: Option<gwt_agent::SessionExecutionBinding>,
+        token: String,
+    ) -> Result<(), String> {
+        let principal = match execution_binding {
+            Some(binding) => AgentSessionPrincipal::new_bound(project_root, session_id, binding)?,
+            None => AgentSessionPrincipal::new(project_root, session_id)?,
+        };
+        self.registry.readmit(token, principal)
     }
 
     pub fn promote_prepared(

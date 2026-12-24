@@ -105,12 +105,29 @@ pub(super) fn run<E: CliEnv>(
     match cmd {
         DaemonCommand::Start { startup_intent } => start_daemon(env, out, startup_intent),
         DaemonCommand::Status => report_status(env, out),
+        DaemonCommand::StopSeats => stop_seats(out),
         DaemonCommand::Subscribe {
             channels,
             project_root,
             timeout_seconds,
         } => subscribe_command(env, project_root.as_deref(), channels, timeout_seconds, out),
     }
+}
+
+/// A seat outlives its daemon on purpose, so a person needs one way to end
+/// them all. An agent must not end the others with it.
+fn stop_seats(out: &mut String) -> Result<i32, SpecOpsError> {
+    if gwt_core::env::var_os(gwt_agent::GWT_SESSION_ID_ENV).is_some() {
+        return Err(config_error(
+            "daemon.stop_seats ends every agent and is not available to an agent",
+        ));
+    }
+    let report = crate::seat_host::stop_all();
+    out.push_str(&format!("stopped {} running agents\n", report.stopped));
+    for failure in &report.failures {
+        out.push_str(&format!("not stopped: {failure}\n"));
+    }
+    Ok(i32::from(!report.failures.is_empty()))
 }
 
 fn config_error(message: impl Into<String>) -> SpecOpsError {

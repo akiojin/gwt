@@ -23,6 +23,8 @@ pub enum IssueStartWaitCode {
     ClaimedElsewhere,
     /// An Issue this one depends on is still open.
     Dependency,
+    /// The agent of another Issue works on this one too.
+    BundledWith,
     /// The PM has not decided the member yet.
     Unassigned,
     /// Starting by itself is off for the project.
@@ -43,6 +45,8 @@ pub enum IssueStartWaitCode {
     MemberUnavailable,
     /// The Issue waits before its next try.
     RetryLater,
+    /// This machine is, or just was, about to run out of memory.
+    MemoryLow,
     /// As many Issues run as the project allows.
     SlotsFull,
 }
@@ -183,6 +187,15 @@ impl IssueMonitorState {
                 Vec::new()
             };
         }
+        if let Some(primary) = self.bundle_primary(number) {
+            // It never starts by itself, so no other gate matters to it.
+            let mut wait = IssueStartWait::new(
+                Code::BundledWith,
+                format!("Worked on together with #{primary}."),
+            );
+            wait.blocked_by = vec![primary];
+            return vec![wait];
+        }
         let mut waits = Vec::new();
         match item.state {
             MonitorInboxState::Queued => {}
@@ -233,7 +246,9 @@ impl IssueMonitorState {
         waits: &mut Vec<IssueStartWait>,
     ) {
         use IssueStartWaitCode as Code;
-        if let Some(reason) = self.scan_dependency_exclusion(number) {
+        if let Some(reason) = self.bundle_exclusion(number) {
+            waits.push(IssueStartWait::new(Code::BundledWith, format!("{reason}.")));
+        } else if let Some(reason) = self.scan_dependency_exclusion(number) {
             let blocked_by = self
                 .dependency_status(number, None)
                 .map(|status| {
@@ -292,20 +307,27 @@ impl IssueMonitorState {
                 .detail(record.last_failure_message.clone()),
             );
         } else if !self.retry_ready(number, now) {
-            waits.push(
+            let wait = if record.retry_hold_reason.as_deref() == Some(MEMORY_SUSPEND_REASON) {
+                IssueStartWait::new(
+                    Code::MemoryLow,
+                    "Stopped because this computer was running out of memory. It goes on where it stopped.",
+                )
+            } else {
                 IssueStartWait::new(Code::RetryLater, "Waiting before the next try.")
-                    .until(
-                        record
-                            .retry_not_before
-                            .as_deref()
-                            .map(|floor| provider_quota_reset_label(floor).to_string()),
-                    )
-                    .detail(
-                        record
-                            .retry_hold_reason
-                            .clone()
-                            .or_else(|| record.last_failure_message.clone()),
-                    ),
+            };
+            waits.push(
+                wait.until(
+                    record
+                        .retry_not_before
+                        .as_deref()
+                        .map(|floor| provider_quota_reset_label(floor).to_string()),
+                )
+                .detail(
+                    record
+                        .retry_hold_reason
+                        .clone()
+                        .or_else(|| record.last_failure_message.clone()),
+                ),
             );
         }
     }
@@ -350,6 +372,12 @@ impl IssueMonitorState {
             waits.push(IssueStartWait::new(
                 Code::UpdatePending,
                 "gwt is about to update. Issues start again after it.",
+            ));
+        }
+        if self.agent_capacity.memory_critical && self.agent_capacity.is_fresh() {
+            waits.push(IssueStartWait::new(
+                Code::MemoryLow,
+                "This computer is running out of memory. Issues start again when it has more.",
             ));
         }
         if let Some(hold) = self.provider_quota_hold_at(now) {
@@ -425,6 +453,20 @@ mod tests {
     }
 
     const READY: &str = "## Acceptance Criteria\n- [ ] AC-1: works\n";
+
+    #[test]
+    fn low_memory_is_named_instead_of_a_full_queue() {
+        let mut monitor = monitor(&[41]);
+        monitor.record_candidate(issue(41, READY));
+        monitor.set_agent_capacity(crate::agent_capacity::AgentCapacity {
+            measurement_complete: true,
+            machine_budget: Some(4),
+            recommended_worker_limit: 3,
+            memory_critical: true,
+            ..Default::default()
+        });
+        assert_eq!(codes(&monitor, 41), [IssueStartWaitCode::MemoryLow]);
+    }
 
     #[test]
     fn a_startable_issue_has_no_reason_and_an_unqueued_one_is_not_waiting() {

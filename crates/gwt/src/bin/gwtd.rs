@@ -13,6 +13,21 @@ fn forbid_real_gh_in_tests() {
     gwt_core::process_console::forbid_unsandboxed_gh_spawns_for_tests();
 }
 
+#[cfg(unix)]
+fn run_seat_host() -> ExitCode {
+    match gwt_terminal::seat_host::run_from_stdin() {
+        Ok(()) => ExitCode::SUCCESS,
+        // The owner already received the reason.
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+#[cfg(not(unix))]
+fn run_seat_host() -> ExitCode {
+    eprintln!("seat hosts are not supported on this platform yet");
+    ExitCode::FAILURE
+}
+
 fn main() -> ExitCode {
     // Issue #8121: one command reads the Work list several times; decode it once.
     gwt_core::workspace_projection::enable_work_items_shared_reads();
@@ -57,6 +72,11 @@ fn main() -> ExitCode {
         };
         std::process::exit(exit_code.clamp(0, 255));
     }
+    // Issue #9051: this process owns one seat's PTY for the rest of its life.
+    if argv.get(1).map(String::as_str) == Some(gwt::seat_host::SEAT_HOST_ARG) {
+        return run_seat_host();
+    }
+    gwt::seat_host::follow_moved_runtime_state();
     match argv.get(1).map(String::as_str) {
         Some("-V" | "--version" | "version") => {
             println!("gwtd {}", env!("CARGO_PKG_VERSION"));
@@ -403,6 +423,7 @@ fn format_daemon_help() -> String {
         "Operations:",
         "  daemon.start                            Bootstrap and serve the runtime daemon",
         "  daemon.status                           Probe the daemon endpoint",
+        "  daemon.stop_seats                        End every agent that runs in a seat host",
         "  daemon.subscribe                         Subscribe to daemon broadcast channels",
         "",
         "Key params:",

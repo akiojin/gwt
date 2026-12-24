@@ -199,6 +199,7 @@ pub enum AgentRegistryCommand {
     RestoreSchema3,
     RestoreSchema4,
     RestoreSchema5,
+    RestoreClosedHistory,
 }
 
 /// SPEC-2077 command model for `daemon.*` JSON operations.
@@ -210,6 +211,9 @@ pub enum DaemonCommand {
     },
     /// `daemon.status` — print whether a daemon is registered for cwd scope.
     Status,
+    /// `daemon.stop_seats` — end every agent that a seat host keeps running,
+    /// in all projects, also when no daemon is left to end it.
+    StopSeats,
     /// `daemon.subscribe` — connect to the running daemon,
     /// subscribe to one or more broadcast channels, and print received events
     /// to stdout one JSON line at a time. Useful for debugging the Phase H1+
@@ -611,6 +615,9 @@ pub(crate) fn run_collect<E: CliEnv>(
                 AgentRegistryCommand::RestoreSchema3 => crate::agent_registry::restore_schema3(),
                 AgentRegistryCommand::RestoreSchema4 => crate::agent_registry::restore_schema4(),
                 AgentRegistryCommand::RestoreSchema5 => crate::agent_registry::restore_schema5(),
+                AgentRegistryCommand::RestoreClosedHistory => {
+                    crate::agent_registry::restore_closed_histories()
+                }
             }
             .map_err(io_as_api_error)?;
             out.push_str(&serde_json::to_string_pretty(&status).map_err(serde_as_api_error)?);
