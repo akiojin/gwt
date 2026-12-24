@@ -4628,6 +4628,11 @@ fn publish_issue_monitor_window_snapshot(
     }
 }
 
+/// One reading of the host for a waiting update. An expired reading is thrown
+/// away, so a host that needs longer than this never applies the update. The
+/// next reading starts only after this one has ended.
+const UPDATE_DRAIN_SCAN_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// The read/probe phase's own budget. Exceeding it degrades the scan's
 /// findings; it must never consume the budget the commit phase needs.
 const ISSUE_MONITOR_SCAN_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
@@ -11517,7 +11522,7 @@ impl AppRuntime {
         self.update_drain_scan_in_flight = true;
         let spawn = self.blocking_tasks.try_spawn(move || {
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-                gwt_core::operation_deadline::now() + std::time::Duration::from_secs(2),
+                gwt_core::operation_deadline::now() + UPDATE_DRAIN_SCAN_BUDGET,
             );
             let observations = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let drains: Vec<_> = contexts

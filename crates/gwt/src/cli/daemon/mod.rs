@@ -329,6 +329,65 @@ fn probe_daemon_endpoint(endpoint: &DaemonEndpoint) -> Result<DaemonStatus, Stri
     })
 }
 
+/// How long the daemon may take to accept a subscription. One that is stuck
+/// still accepts connections, so without a limit the caller waits for good.
+const SUBSCRIBE_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Connect and subscribe, up to the daemon's acknowledgement.
+async fn open_subscription(
+    endpoint: &DaemonEndpoint,
+    channels: Vec<String>,
+    writer: &mut (impl std::io::Write + ?Sized),
+    limit: Duration,
+) -> Result<client::DaemonClient, SpecOpsError> {
+    tokio::time::timeout(limit, async {
+        let mut client = client::DaemonClient::connect(endpoint)
+            .await
+            .map_err(|err| config_error(format!("daemon connect failed: {err}")))?;
+        client
+            .send_frame(&ClientFrame::Subscribe {
+                channels,
+                gui_window: false,
+            })
+            .await
+            .map_err(|err| config_error(format!("subscribe send failed: {err}")))?;
+
+        // Drain frames until we observe the daemon's Subscribe ack.
+        // Frames received before the Ack can be real `Event` payloads
+        // because the per-channel forwarder is spawned before the
+        // server enqueues the Ack — silently dropping the first frame
+        // would cost the user the earliest event in the stream they
+        // are watching.
+        loop {
+            let frame: DaemonFrame = client
+                .read_frame()
+                .await
+                .map_err(|err| config_error(format!("subscribe ack failed: {err}")))?;
+            match frame {
+                DaemonFrame::Ack => return Ok(client),
+                DaemonFrame::Error { message } => {
+                    return Err(config_error(format!(
+                        "daemon rejected subscribe: {message}"
+                    )));
+                }
+                other => {
+                    let line = serde_json::to_string(&other)
+                        .map_err(|err| config_error(format!("serialize event failed: {err}")))?;
+                    writeln!(writer, "{line}")
+                        .map_err(|err| config_error(format!("write stdout failed: {err}")))?;
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|_| {
+        config_error(format!(
+            "the daemon did not answer within {}s; it may be stuck, so check it with daemon.status",
+            limit.as_secs()
+        ))
+    })?
+}
+
 fn subscribe_command<E: CliEnv>(
     env: &mut E,
     project_root: Option<&Path>,
@@ -358,44 +417,9 @@ fn subscribe_command<E: CliEnv>(
     let endpoint = resolved;
 
     runtime.block_on(async {
-        let mut client = client::DaemonClient::connect(&endpoint)
-            .await
-            .map_err(|err| config_error(format!("daemon connect failed: {err}")))?;
-        client
-            .send_frame(&ClientFrame::Subscribe {
-                channels,
-                gui_window: false,
-            })
-            .await
-            .map_err(|err| config_error(format!("subscribe send failed: {err}")))?;
-
-        // Drain frames until we observe the daemon's Subscribe ack.
-        // Frames received before the Ack can be real `Event` payloads
-        // because the per-channel forwarder is spawned before the
-        // server enqueues the Ack — silently dropping the first frame
-        // would cost the user the earliest event in the stream they
-        // are watching.
         let writer = env.stdout();
-        loop {
-            let frame: DaemonFrame = client
-                .read_frame()
-                .await
-                .map_err(|err| config_error(format!("subscribe ack failed: {err}")))?;
-            match frame {
-                DaemonFrame::Ack => break,
-                DaemonFrame::Error { message } => {
-                    return Err(config_error(format!(
-                        "daemon rejected subscribe: {message}"
-                    )));
-                }
-                other => {
-                    let line = serde_json::to_string(&other)
-                        .map_err(|err| config_error(format!("serialize event failed: {err}")))?;
-                    writeln!(writer, "{line}")
-                        .map_err(|err| config_error(format!("write stdout failed: {err}")))?;
-                }
-            }
-        }
+        let mut client =
+            open_subscription(&endpoint, channels, writer, SUBSCRIBE_OPEN_TIMEOUT).await?;
 
         // FR-025: a bounded run ends on a wall-clock deadline, not a per-read
         // timeout. Busy channels deliver frames continuously, so a per-read
@@ -960,6 +984,48 @@ mod tests {
         assert!(output.is_empty());
         release_server.send(()).expect("release server");
         assert_eq!(server.join().expect("server thread"), 2);
+    }
+
+    /// A stuck daemon still has its socket: the connection opens and nothing
+    /// ever answers it.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn subscribe_gives_up_on_a_daemon_that_never_answers() {
+        use gwt_core::daemon::RuntimeTarget;
+
+        let temp = gwt_core::test_support::socket_tempdir().expect("tempdir");
+        let socket_path = temp.path().join("stuck.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(
+            gwt_core::test_support::checked_socket_path(&socket_path),
+        )
+        .expect("bind socket");
+        let scope = RuntimeScope::new(
+            "abcdef0123456789",
+            "worktree",
+            temp.path().to_path_buf(),
+            RuntimeTarget::Host,
+        )
+        .expect("scope");
+        let endpoint = DaemonEndpoint::new(
+            scope,
+            std::process::id(),
+            socket_path.display().to_string(),
+            "secret".to_string(),
+            "test-daemon".to_string(),
+        );
+
+        let result = open_subscription(
+            &endpoint,
+            vec!["issue-monitor".to_string()],
+            &mut Vec::new(),
+            SUBSCRIBE_OPEN_TIMEOUT,
+        )
+        .await;
+
+        let Err(error) = result else {
+            panic!("nothing accepted the subscription");
+        };
+        assert!(error.to_string().contains("did not answer"), "{error}");
     }
 
     /// Issue #3596: JSON dispatch may originate outside the requested
