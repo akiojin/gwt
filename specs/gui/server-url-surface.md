@@ -2,7 +2,7 @@
 id: server-url-surface
 title: Server URL Surface — GUI ステータスバー表示・ブラウザ起動・コピー・headless 出力契約
 area: gui
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -74,11 +74,12 @@ GUI モード (WebView シェル) で gwt が起動するローカル axum サ�
 - **FR-007**: URL セルおよびコピーアイコンは `aria-label`、`role="button"`、`tabindex="0"`、Enter/Space キーボード操作対応 (既存 `app-version` パターンと整合)。（原典 FR-G）
 - **FR-008**: tray menu に `Copy URL` を置き、`Open in browser` と同じ root browser URL (`browser_url`) を OS clipboard に書き込む。成功時は追加 UI を出さず、失敗時は tray process を止めず `gwt_tray` warning log のみを残す。（2026-06-09 Amendment で付番）
 - **FR-009**: The tray menu `Copy URL` item must display the same root browser URL that it copies to the OS clipboard. The menu label is `Copy URL (<browser_url>)`, for example `Copy URL (http://127.0.0.1:54321/)`, so the active port is visible before the user clicks. This amendment does not change the clipboard payload, the `Copy URL` menu id, menu ordering, `Open in browser`, `gwt open`, stderr `gwt browser URL: ...`, or `GWT_BROWSER_URL_FILE`. The root `browser_url` remains the existing runtime source of truth.（2026-06-20 Amendment で付番）
-- **FR-010**: 下部 `op-status-strip` から `URL` セル、完全 URL value、Copy URL ボタンを削除する。（2026-06-01 Amendment。元は ID なし、転記時に付番）
-- **FR-011**: frontend は下部 strip から `open_server_url` を送信しない。（2026-06-01 Amendment。元は ID なし、転記時に付番）
-- **FR-012**: backend の既存 `open_server_url` 受信・検証経路は互換 cleanup まで残してよいが、新しい下部 UI からは到達不能にする。（2026-06-01 Amendment。元は ID なし、転記時に付番）
+- **FR-010**: 下部 `op-status-strip` から `URL` セル、完全 URL value、Copy URL ボタンを削除する。（2026-06-01 Amendment。元は ID なし、転記時に付番）（置き換え、2026-12-25 に明記：下の帯に、サーバーの URL とコピーのボタンを置く。下の帯はモック v4 の「稼働指標の帯」とする、というオーナー確認（2026-12-13、裁定39）による。後継は FR-015。削除せず明記して残す）
+- **FR-011**: frontend は下部 strip から `open_server_url` を送信しない。（2026-06-01 Amendment。元は ID なし、転記時に付番）（2026-12-25 補足：有効。下の帯の URL は表示とコピーだけで、押しても開かない。FR-015）
+- **FR-012**: backend の既存 `open_server_url` 受信・検証経路は互換 cleanup まで残してよいが、新しい下部 UI からは到達不能にする。（2026-06-01 Amendment。元は ID なし、転記時に付番）（2026-12-25 補足：有効。下の帯の URL は表示とコピーだけで、押しても開かない。FR-015）
 - **FR-013**: 左端の `LIVE` 表示は WebSocket bridge の接続状態を示していたため、意味が伝わるよう接続中 `ONLINE`、切断中 `OFFLINE` に改名する。（2026-06-01 Amendment。元は ID なし、転記時に付番）
-- **FR-014**: 旧 `op-status-strip` の URL cell / Copy URL button は retired のままとし、browser UI 下部には復活させない。（2026-06-09 Amendment。元は ID なし、転記時に付番）
+- **FR-014**: 旧 `op-status-strip` の URL cell / Copy URL button は retired のままとし、browser UI 下部には復活させない。（2026-06-09 Amendment。元は ID なし、転記時に付番）（置き換え、2026-12-25 に明記：下の帯に、サーバーの URL とコピーのボタンを置く。下の帯はモック v4 の「稼働指標の帯」とする、というオーナー確認（2026-12-13、裁定39）による。後継は FR-015。削除せず明記して残す）
+- **FR-015**: 全ページ共通の下の帯の左に、サーバーの URL をそのまま出し、その横にコピーのボタンを置く。コピーしたことを短く知らせる。URL を押して開く操作は置かない。（オーナー確認 2026-12-13、裁定39。形はモック v4 の下の帯）
 
 ## 受け入れ基準
 
@@ -95,6 +96,7 @@ GUI モード (WebView シェル) で gwt が起動するローカル axum サ�
 - **AC-011**: コピーアイコン click から clipboard 書き込みまで 1 秒以内（原典 SC-3）。
 - **AC-012**: 任意 URL (origin 不一致) を `open_server_url` で送っても backend が open を拒否する unit test が通る（原典 SC-4）。
 - **AC-013**: stderr と `GWT_BROWSER_URL_FILE` 出力契約が regression test で検証されている (`crates/gwt/tests/serve_mode_test.rs` の現行 assertion を強化)（原典 SC-5）。
+- **AC-014**: どのページでも、下の帯にサーバーの URL が出る。コピーのボタンを押すと、クリップボードに同じ URL が入り、コピーしたことが出る（検証方法：画面の表示確認。FR-015）。
 
 ## 非機能要件
 
@@ -113,3 +115,4 @@ GUI モード (WebView シェル) で gwt が起動するローカル axum サ�
 
 - v1（2026-12-04、#8148）：Issue #2785 から転記。文字 ID（FR-A〜FR-G／NFR／SC）を連番へ対応づけ、Amendment の新規要件 2 件へ FR-008・FR-009 を付番した。status strip の URL セルが Amendment 群で廃止・移行された現行状態を差異注記に記録した。
 - v2 r1（2026-12-08、#8149）：原典（Issue #2785 の本文）と箇条単位で照合した。受け入れシナリオの要約になっていた AC-001〜AC-008 を原典のシナリオ全文へ、末尾の 1 文が落ちた翻訳になっていた FR-009 を原典の英文へ差し替え、原典の 2026-06-01 Amendment の 4 項目と 2026-06-09 Amendment の retired 維持の定めを FR-010〜FR-014 として原文のまま追加した。差し替え 9 件、追加 5 件。
+- v3 r1（2026-12-25、#8149）：意味変更。下の帯をモック v4 の形とする裁定39（2026-12-13）に合わせ、下の帯へ URL とコピーを戻した（FR-015・AC-014）。逆を定めていた FR-010・FR-014 に置き換えを明記した。

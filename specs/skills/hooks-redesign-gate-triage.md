@@ -2,7 +2,7 @@
 id: hooks-redesign-gate-triage
 title: Hooks 再設計 — 3問テストによる gate triage・詰み解消・エージェント自力復旧
 area: skills
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -150,7 +150,7 @@ Issue #5790（PM prompt-to-action obligation の到達可能性）: 既存の FR
 - **FR-013**: push-only completion scanner と assistant commitment transcript scanner を削除しなければならない。prompt 起点の structured obligation gate は維持する。
 - **FR-014**: self-improvement probe/store infrastructure failure と settlement の環境障害は Stop block ではなく warning と structured tracing にしなければならない。healthy store では non-blocking open obligation を保持し、corrupt store 自体への記録を要求してはならない。
 - **FR-015**: 新規 blocking gate の計画と検証 guidance は、reachable recovery operation、diagnostic visibility、positive test、false-positive negative test を必須にしなければならない。正本は SPEC #3248 amendment と generated `gwt-plan-spec` / `gwt-verify` guidance とし、README や削除済み constitution を設計正本にしてはならない。
-- **FR-016**: production の self-improvement producer は transcript keyword scan ではなく typed managed-hook failure event を発行しなければならない。event は producer、gate ID、failure code、target artifact、contract revision、session/event key、fingerprint を持ち、SPEC #3164 FR-025/FR-039 の登録 producer、typed eligibility、bounded Owner Resolution を再利用しなければならない。
+- **FR-016**: production の self-improvement producer は transcript keyword scan ではなく typed managed-hook failure event を発行しなければならない。event は producer、gate ID、failure code、target artifact、contract revision、session/event key、fingerprint を持ち、SPEC #3164 FR-025/FR-039 の登録 producer、typed eligibility、bounded Owner Resolution を再利用しなければならない。（置き換え、2026-12-25 に明記：受け手の自己改善の仕組みは 2026-09-05 の裁定で機能ごと廃止した（specs/core/self-improvement-feedback-loop.md は retired）。この行のうち、候補の登録、適格の判定、Owner Resolution に関わる部分は廃止済み。gwt の摩擦と不具合の報告は specs/core/gwt-feedback-reporting-path.md による。削除せず明記して残す）
 
 ### 2026-08-03 Addendum — Governance Liveness and Protected Effects
 
@@ -251,7 +251,7 @@ H3713 final review clarifications（原典）: PM prompt observation は receipt
 - **AC-012**（原典 AS-12 / US-3）: terminal または foreign-owned generation を Continue/Resume すると、`successor_created` で新 generation が Active になり predecessor binding は stale になる。
 - **AC-013**（原典 AS-13 / US-4）: 正当な完了報告に「実装しました」「検証しました」等が含まれていても、Stop するとき transcript scanner は block しない。
 - **AC-014**（原典 AS-14 / US-4）: self-improvement probe/store infrastructure failure の状態で Stop しても、warning と tracing を残し Stop を塞がない。
-- **AC-015**（原典 AS-15 / US-4）: registered deterministic evidence 1 件または interpretive evidence が異なる 2 session に到達した状態で typed eligibility を評価すると、既存 Owner Resolution を通じて candidate の owner Issue が作成または再利用される。
+- **AC-015**（原典 AS-15 / US-4）: registered deterministic evidence 1 件または interpretive evidence が異なる 2 session に到達した状態で typed eligibility を評価すると、既存 Owner Resolution を通じて candidate の owner Issue が作成または再利用される。（置き換え、2026-12-25 に明記：受け手の自己改善の仕組みは 2026-09-05 の裁定で機能ごと廃止した（specs/core/self-improvement-feedback-loop.md は retired）。この行のうち、候補の登録、適格の判定、Owner Resolution に関わる部分は廃止済み。gwt の摩擦と不具合の報告は specs/core/gwt-feedback-reporting-path.md による。削除せず明記して残す）
 - **AC-016**（原典 AS-16 / US-4）: 新しい blocking gate の計画について plan/verify contract test を実行すると、recovery、visibility、positive/false-positive-negative test のいずれかが欠ける案は acceptance を満たさない。
 - **AC-017**（原典 AC-1）: `execution.status` が DE-1〜DE-8 を識別する十分な facts、severity、recovery を返す。
 - **AC-018**（原典 AC-2）: Host/binding failure でも一般 Git、Edit/Write、Cargo を blanket deny しない。
@@ -267,7 +267,7 @@ H3713 final review clarifications（原典）: PM prompt observation は receipt
 - **AC-028**（原典 AC-12）: Resume 後に編集でき、predecessor stale と takeover audit を確認できる。（原典注記: 2026-07-31 delivered、PR #3408 merged — 自動 Resume 4 経路が spawn 前に continuation coordinator で PreparedContinuation へ昇格。unlinked は観察起動 carve-out として fail-open）
 - **AC-029**（原典 AC-13）: 正当な完了報告が散文 scanner で block されない。
 - **AC-030**（原典 AC-14）: self-improvement/settlement infrastructure failure が warning になり Stop を塞がない。
-- **AC-031**（原典 AC-15）: typed producer が deterministic 1 件／interpretive 2 session の eligibility と owner resolution に接続される。
+- **AC-031**（原典 AC-15）: typed producer が deterministic 1 件／interpretive 2 session の eligibility と owner resolution に接続される。（置き換え、2026-12-25 に明記：受け手の自己改善の仕組みは 2026-09-05 の裁定で機能ごと廃止した（specs/core/self-improvement-feedback-loop.md は retired）。この行のうち、候補の登録、適格の判定、Owner Resolution に関わる部分は廃止済み。gwt の摩擦と不具合の報告は specs/core/gwt-feedback-reporting-path.md による。削除せず明記して残す）
 - **AC-032**（原典 AC-16）: gate governance contract tests、Rust/frontend tests、fmt、clippy、doc、coverage、ユーザー視覚確認がすべて完了する。
 - **AC-033**（原典 AS-17 / US-5）: projection/bridge/receipt failure、または managed Project State root が linked worktree と異なる exact unbound durable Session があるとき、workspace home、exact worktree、nested cwd のいずれから diagnosis を生成しても、3 つの invocation anchors が同じ exact Session recovery context を解決し、各 operation は固有 outcome に effect/cause/fingerprint/state/generation metadata を保持し、`available_recoveries` は operation-local prerequisite probe が通過する候補のみを含み、`execution.adopt` は Session binding/capability を確立できず canonical continuation を fence してしまう場合は利用不能であり、Session は `execution.continue` を使って `workspace.ensure` が利用可能になる前に 1 つの successor を作成し bind できる。legal takeover 後の valid historical rebound audit は有効なままだが、current mutation を決して授権しない。
 - **AC-034**（原典 AS-18 / US-5）: governance infrastructure failure があり valid authority と integrity があるとき、read-only、low-risk local work、Draft create/edit を要求しても、operation は warning と structured audit とともに到達可能なままである。
@@ -350,4 +350,5 @@ data-model artifact（comment 5112948892）要約: ECR、generation ledger、bin
 ## 変更履歴
 
 - 2026-12-04: Issue #3393 から転記（version 1, revision 1）
-- 2026-12-24: v2 r1。意味変更。T-613／T-614 のうち、実行環境の確認の部分を FR-038 と AC-070 として定めた。Issue #3393 の tasks にだけあった条件で、実装には無かった。
+- 2026-12-25: 廃止した自己改善の仕組みを前提にした FR-016・AC-015・AC-031 に置き換えを明記した（version 2, revision 1、#8149）。文面は変えていない
+- 2026-12-25: v3 r1。意味変更。T-613／T-614 のうち、実行環境の確認の部分を FR-038 と AC-070 として定めた。Issue #3393 の tasks にだけあった条件で、実装には無かった。
