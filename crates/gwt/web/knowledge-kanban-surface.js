@@ -401,7 +401,7 @@ function issueWaitReason({ entry, state, status, counts, at = value => value }) 
     .map(resource => resource.backoff_until).filter(Boolean).sort().at(-1);
   const project = text => ({ scope: "project", text });
   if (status?.drain) return project("The project is stopping. Agents finish their work, and nothing new starts.");
-  if (state === "disabled") return project("The project is stopped. Start it, and the queue goes on from the top.");
+  if (state === "disabled" && status?.enabled !== true) return project("The project is stopped. Start it, and the queue goes on from the top.");
   if (state === "auth_required") return project("An AI tool needs you to sign in again. The queue goes on after that.");
   if (state === "update_drain") return project("gwt is getting ready to update. The queue goes on after the update.");
   if (state === "github_budget_hold") {
@@ -3054,6 +3054,8 @@ export function createKnowledgeKanbanSurface({
                   sections: [],
                   launch_issue_number: row.number,
                   related_works: [],
+                  // Read from the list row until the issue itself arrives.
+                  provisional: true,
                 }
               : null;
           }
@@ -5158,7 +5160,7 @@ export function createKnowledgeKanbanSurface({
           id.appendChild(createNode("span", "issue-detail-branch", work.branch));
         }
         header.appendChild(id);
-        const open = !entry.is_spec && detail.state?.toLowerCase() === "open";
+        const open = !entry.is_spec && !detail.provisional && detail.state?.toLowerCase() === "open";
         header.appendChild(renderIssueDetailTitle(windowId, state, detail, open));
 
         const status = createNode("div", "issue-detail-status");
