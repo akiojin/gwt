@@ -923,13 +923,20 @@ impl HostedAgent {
 }
 
 impl RealOwnerFixture {
+    /// A new owner publishes its endpoint before it replaces the fence of a
+    /// crashed one, so its first clients have to wait for it.
     async fn client(&self) -> gwt::project_runtime::client::ProjectRuntimeClient {
-        gwt::project_runtime::client::ProjectRuntimeClient::from_current_project(
-            &self.repo,
-            &self.home.join(".gwt"),
-        )
-        .await
-        .unwrap()
+        loop {
+            match gwt::project_runtime::client::ProjectRuntimeClient::from_current_project(
+                &self.repo,
+                &self.home.join(".gwt"),
+            )
+            .await
+            {
+                Ok(client) => return client,
+                Err(error) => self.wait(&error).await,
+            }
+        }
     }
 
     async fn wait(&self, what: &str) {
