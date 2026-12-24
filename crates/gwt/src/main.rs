@@ -11539,6 +11539,7 @@ fn main() -> std::io::Result<()> {
         .name("gwt-agent-capacity".into())
         .spawn(move || {
             let mut previous = BTreeMap::new();
+            let mut memory_guard = gwt::machine_memory_guard::MachineMemoryGuard::default();
             loop {
                 std::thread::sleep(gwt::agent_capacity::CAPACITY_TICK_INTERVAL);
                 let projects = capacity_roots
@@ -11554,6 +11555,7 @@ fn main() -> std::io::Result<()> {
                 {
                     tracing::warn!(%error, "agent capacity observation failed");
                 }
+                memory_guard.tick(&roots);
                 previous.retain(|root, _| roots.contains(root));
                 for (context, revision, accepted) in projects {
                     let root = context.project_root.clone();

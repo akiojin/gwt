@@ -79,7 +79,10 @@ pub(crate) use restore_wait::admit_issue_restore;
 pub use restore_wait::{
     refuse_issue_restores, IssueMonitorRestoreCandidate, IssueMonitorRestoreWait, RestoreHost,
 };
+pub(crate) mod closed_history;
 mod retention;
+use closed_history::HistoryIndex;
+pub use closed_history::SharedHistory;
 mod start_wait;
 mod tiers;
 pub use start_wait::{grouping_issue_refusal, IssueStartWait, IssueStartWaitCode, GROUPS_ISSUES};
@@ -959,6 +962,13 @@ pub struct IssueCompletionRecord {
 }
 
 impl IssueCompletionRecord {
+    fn supersedes(&self, current: &Self) -> bool {
+        self.generation > current.generation
+            || (self.generation == current.generation
+                && self.state == IssueCompletionState::Reopened
+                && current.state == IssueCompletionState::Completed)
+    }
+
     fn legacy(issue_number: u64) -> Self {
         Self {
             issue_number,
@@ -1308,21 +1318,21 @@ pub struct IssueMonitorPrefs {
     pub failure_release_version: u64,
     /// Compatibility projection of Issue-wide completed records. Kept for old
     /// readers; `completion_records` is the current source of truth.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub merged_issues: Vec<u64>,
+    #[serde(default, skip_serializing_if = "SharedHistory::is_empty")]
+    pub merged_issues: SharedHistory<u64>,
     /// Versioned migration away from bare `merged_issues`. Fresh projects use
     /// the current version; pre-Phase-12 JSON deserializes as zero.
     #[serde(default)]
     pub issue_completion_migration_version: u32,
     /// Issue-generation-bound completion/reopen records. `merged_issues`
     /// remains a compatibility projection for older readers.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub completion_records: Vec<IssueCompletionRecord>,
+    #[serde(default, skip_serializing_if = "SharedHistory::is_empty")]
+    pub completion_records: SharedHistory<IssueCompletionRecord>,
     /// Issue #3602: durable close/reopen facts fence current-action companions
     /// against resurrection by an older process. Additive + serde-defaulted so
     /// pre-#3602 preference files remain readable.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub closure_records: Vec<IssueClosureRecord>,
+    #[serde(default, skip_serializing_if = "SharedHistory::is_empty")]
+    pub closure_records: SharedHistory<IssueClosureRecord>,
     /// SPEC #3200: opt-in autonomous (unattended) resolution mode. Default
     /// `false` preserves SPEC #3165 human-gated behavior exactly (FR-001).
     #[serde(default)]
@@ -1333,8 +1343,8 @@ pub struct IssueMonitorPrefs {
     pub auto_close_merged_issues: Option<bool>,
     /// Issue #3917 AC-4: deliveries already settled (closed / annotated), so
     /// the same merge is never settled twice after a human reopen.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub merged_issue_settlements: Vec<MergedIssueSettlement>,
+    #[serde(default, skip_serializing_if = "SharedHistory::is_empty")]
+    pub merged_issue_settlements: SharedHistory<MergedIssueSettlement>,
     /// SPEC #3200 FR-030: tunable bounds for unattended operation.
     #[serde(default)]
     pub autonomous_tuning: AutonomousTuning,
@@ -1526,13 +1536,13 @@ impl Default for IssueMonitorPrefs {
             requeue_audit: Vec::new(),
             event_history: Vec::new(),
             failure_release_version: 0,
-            merged_issues: Vec::new(),
+            merged_issues: SharedHistory::default(),
             issue_completion_migration_version: ISSUE_COMPLETION_MIGRATION_VERSION,
-            completion_records: Vec::new(),
-            closure_records: Vec::new(),
+            completion_records: SharedHistory::default(),
+            closure_records: SharedHistory::default(),
             autonomous_mode: false,
             auto_close_merged_issues: None,
-            merged_issue_settlements: Vec::new(),
+            merged_issue_settlements: SharedHistory::default(),
             autonomous_tuning: AutonomousTuning::default(),
             autonomous_records: Vec::new(),
             stop_deadline_ms: None,
@@ -6126,13 +6136,13 @@ pub struct IssueMonitorState {
     /// PR when checking whether the work has merged.
     launched_branches: BTreeMap<u64, String>,
     /// Compatibility projection of completed records (state `Merged`).
-    merged_issues: BTreeSet<u64>,
+    merged_issues: HistoryIndex<u64>,
     issue_completion_migration_version: u32,
-    completion_records: BTreeMap<u64, IssueCompletionRecord>,
+    completion_records: HistoryIndex<IssueCompletionRecord>,
     /// Issue #3602: source of truth for whether current-action companions may
     /// exist. Completion records remain separate historical delivery facts.
     #[serde(default)]
-    closure_records: BTreeMap<u64, IssueClosureRecord>,
+    closure_records: HistoryIndex<IssueClosureRecord>,
     /// Process-local fence for a Closed→Reopened transition that has not yet
     /// necessarily reached disk. Baseline Open observations do not enter it.
     #[serde(default, skip)]
@@ -6158,7 +6168,7 @@ pub struct IssueMonitorState {
     auto_close_merged_issues: Option<bool>,
     /// Issue #3917 AC-4: settled deliveries keyed by Issue number.
     #[serde(default)]
-    merged_issue_settlements: BTreeMap<u64, MergedIssueSettlement>,
+    merged_issue_settlements: HistoryIndex<MergedIssueSettlement>,
     /// SPEC #3200 Phase 7: authority generation and durable remote-effect
     /// journal, mirrored losslessly by [`IssueMonitorPrefs`].
     #[serde(default)]
@@ -6455,11 +6465,9 @@ fn issue_monitor_source_exclusion(
     issue: &IssueMonitorIssue,
     source_repository: IssueMonitorSourceRepository,
 ) -> Option<(MonitorInboxState, String)> {
-    if is_theme(issue) {
-        return Some((
-            MonitorInboxState::NotReady,
-            "a theme groups Issues and is never launched; launch the Issues under it".to_string(),
-        ));
+    // One wording for a theme wherever it is refused.
+    if let Some(reason) = grouping_issue_refusal(issue, &[]) {
+        return Some((MonitorInboxState::NotReady, reason));
     }
     if source_repository != IssueMonitorSourceRepository::Other
         && (issue
@@ -7446,6 +7454,11 @@ pub const ISSUE_MONITOR_EVENT_HISTORY_CAP: usize = 100;
 /// Bound for [`IssueMonitorState::pending_autonomous_notices`]: unattended
 /// operation with no GUI connected must not grow the queue without limit.
 const AUTONOMOUS_NOTICE_CAP: usize = 100;
+/// How long an Issue stopped for memory waits before it starts again.
+const MEMORY_SUSPEND_SECS: u64 = 300;
+/// Why such an Issue waits, on its autonomous record.
+pub(crate) const MEMORY_SUSPEND_REASON: &str =
+    "machine_memory_critical: stopped because this machine was running out of memory; it goes on where it stopped";
 /// Resumes the PM may give an Issue that keeps spending its attempts.
 const PM_RESUME_LIMIT: u32 = 2;
 
@@ -7475,11 +7488,48 @@ impl AutonomousIssueRecord {
     }
 
     pub(crate) fn failed_review_veto(&self) -> bool {
-        self.review_passed == Some(false)
-            || self
+        self.review_passed == Some(false) || self.unresolved_merged_review().is_some()
+    }
+
+    /// The latest review of merged source, while it has not passed and no
+    /// later delivery passed its own review.
+    fn unresolved_merged_review(&self) -> Option<&MergedEvidenceReview> {
+        self.merged_evidence_reviews.last().filter(|review| {
+            review.outcome != MergedEvidenceReviewOutcome::Pass
+                && !(self.review_passed == Some(true)
+                    && self.reviewed_sha.as_deref() != Some(review.reviewed_sha.as_str()))
+        })
+    }
+
+    /// Whether the PM may ask for one more independent review of merged source:
+    /// after a failed one, or for a delivery no review ever passed.
+    pub(crate) fn admits_merged_evidence_review(
+        &self,
+        reviewed_sha: &str,
+        authorization_comment_id: u64,
+        evidence_revision: &str,
+    ) -> bool {
+        let awaits_verdict =
+            self.phase == AutonomousPhase::Reviewing && self.review_passed.is_none();
+        !awaits_verdict
+            && !(self.review_passed == Some(true)
+                && self.reviewed_sha.as_deref() == Some(reviewed_sha))
+            && self
                 .merged_evidence_reviews
                 .last()
-                .is_some_and(|review| review.outcome != MergedEvidenceReviewOutcome::Pass)
+                .is_none_or(|review| authorization_comment_id > review.authorization_comment_id)
+            && !self.merged_evidence_reviews.iter().any(|review| {
+                review.reviewed_sha == reviewed_sha
+                    && match review.outcome {
+                        MergedEvidenceReviewOutcome::Pass => true,
+                        // Its reviewer left without a verdict.
+                        MergedEvidenceReviewOutcome::Interrupted => false,
+                        MergedEvidenceReviewOutcome::Pending
+                        | MergedEvidenceReviewOutcome::Fail => {
+                            review.evidence_revision == evidence_revision
+                        }
+                    }
+            })
     }
 
     fn end_merged_evidence_review(&mut self, outcome: MergedEvidenceReviewOutcome) {
@@ -8799,7 +8849,7 @@ pub fn clear_issue_monitor_authority_fence(
 }
 
 #[track_caller]
-fn with_issue_monitor_prefs_lock<T>(
+pub(crate) fn with_issue_monitor_prefs_lock<T>(
     path: &Path,
     operation: impl FnOnce(&mut crate::agent_registry::RegistryWrite) -> io::Result<T>,
 ) -> io::Result<T> {
@@ -9696,17 +9746,17 @@ impl IssueMonitorState {
             restore_waits: BTreeMap::new(),
             restore_candidates: BTreeMap::new(),
             launched_branches: BTreeMap::new(),
-            merged_issues: BTreeSet::new(),
+            merged_issues: HistoryIndex::default(),
             issue_completion_migration_version: ISSUE_COMPLETION_MIGRATION_VERSION,
-            completion_records: BTreeMap::new(),
-            closure_records: BTreeMap::new(),
+            completion_records: HistoryIndex::default(),
+            closure_records: HistoryIndex::default(),
             closure_reopen_tombstones: BTreeSet::new(),
             merged_deliveries: BTreeMap::new(),
             newly_certified_issues: BTreeSet::new(),
             closure_held: BTreeSet::new(),
             autonomous_mode: false,
             auto_close_merged_issues: None,
-            merged_issue_settlements: BTreeMap::new(),
+            merged_issue_settlements: HistoryIndex::default(),
             stop_deadline_ms: None,
             effect_authority_epoch: 0,
             pending_effects: Vec::new(),
@@ -9750,6 +9800,7 @@ impl IssueMonitorState {
             IssueMonitorMaxActiveMode::Manual => prefs.max_active_agents.max(1),
             IssueMonitorMaxActiveMode::Auto => prefs.max_active_agents,
         };
+        let completion_records = Self::completion_index(&prefs);
         let mut state = Self::new(config);
         state.agent_registry_revision = prefs.agent_registry_revision;
         state.agent_registry_project_key = prefs.agent_registry_project_key.clone();
@@ -9894,25 +9945,13 @@ impl IssueMonitorState {
         state.merge_requeue_audit(prefs.requeue_audit);
         state.merge_event_history(prefs.event_history);
         state.issue_completion_migration_version = prefs.issue_completion_migration_version;
-        for record in prefs.completion_records {
-            state.merge_completion_record(record);
-        }
-        for issue_number in prefs.merged_issues {
-            if !state.completion_records.contains_key(&issue_number) {
-                state.merge_completion_record(IssueCompletionRecord::legacy(issue_number));
-            }
-        }
+        state.completion_records = completion_records;
+        state.merged_issues = (&prefs.merged_issues).into();
         state.refresh_merged_issue_projection();
-        for record in prefs.closure_records {
-            state.merge_closure_record(record);
-        }
+        state.closure_records = (&prefs.closure_records).into();
         state.autonomous_mode = prefs.autonomous_mode;
         state.auto_close_merged_issues = prefs.auto_close_merged_issues;
-        for settlement in prefs.merged_issue_settlements {
-            state
-                .merged_issue_settlements
-                .insert(settlement.issue_number, settlement);
-        }
+        state.merged_issue_settlements = (&prefs.merged_issue_settlements).into();
         state.stop_deadline_ms = prefs.stop_deadline_ms;
         state.effect_authority_epoch = prefs.effect_authority_epoch;
         state.pending_effects = prefs.pending_effects;
@@ -10085,13 +10124,13 @@ impl IssueMonitorState {
             requeue_audit: self.requeue_audit.clone(),
             event_history: self.event_history.clone(),
             failure_release_version: self.failure_release_version,
-            merged_issues: self.merged_issues.iter().copied().collect(),
+            merged_issues: self.merged_issues.stored(),
             issue_completion_migration_version: self.issue_completion_migration_version,
-            completion_records: self.completion_records.values().cloned().collect(),
-            closure_records: self.closure_records.values().cloned().collect(),
+            completion_records: self.completion_records.stored(),
+            closure_records: self.closure_records.stored(),
             autonomous_mode: self.autonomous_mode,
             auto_close_merged_issues: self.auto_close_merged_issues,
-            merged_issue_settlements: self.merged_issue_settlements.values().cloned().collect(),
+            merged_issue_settlements: self.merged_issue_settlements.stored(),
             stop_deadline_ms: self.stop_deadline_ms,
             effect_authority_epoch: self.effect_authority_epoch,
             pending_effects: self.pending_effects.clone(),
@@ -10123,15 +10162,15 @@ impl IssueMonitorState {
         Ok(())
     }
 
-    fn merge_closure_record(&mut self, incoming: IssueClosureRecord) {
-        let merged = self
-            .closure_records
-            .get(&incoming.issue_number)
-            .map_or_else(
-                || incoming.clone(),
-                |current| Self::merge_closure_pair(current, &incoming),
-            );
-        self.closure_records.insert(incoming.issue_number, merged);
+    fn merge_closure_record(&mut self, incoming: &IssueClosureRecord) {
+        let current = self.closure_records.get(&incoming.issue_number);
+        let merged = current.map_or_else(
+            || incoming.clone(),
+            |current| Self::merge_closure_pair(current, incoming),
+        );
+        if current != Some(&merged) {
+            self.closure_records.insert(incoming.issue_number, merged);
+        }
     }
 
     fn merge_closure_pair(
@@ -10291,26 +10330,24 @@ impl IssueMonitorState {
         }
     }
 
-    fn closure_records_from_prefs(prefs: &IssueMonitorPrefs) -> BTreeMap<u64, IssueClosureRecord> {
-        let mut records = BTreeMap::new();
-        for record in &prefs.closure_records {
-            let merged = records.get(&record.issue_number).map_or_else(
-                || record.clone(),
-                |current: &IssueClosureRecord| Self::merge_closure_pair(current, record),
-            );
-            records.insert(record.issue_number, merged);
-        }
-        records
-    }
-
     fn merge_closure_records_from_prefs(&mut self, disk: &IssueMonitorPrefs) {
-        for record in Self::closure_records_from_prefs(disk).into_values() {
+        let records = disk.closure_records.index();
+        if self.closure_records.is(&records) {
+            return;
+        }
+        for record in records.values() {
             self.merge_closure_record(record);
         }
     }
 
     /// Issue #3917: settlements are monotonic facts; the newest per Issue wins.
     fn merge_merged_issue_settlements_from_prefs(&mut self, disk: &IssueMonitorPrefs) {
+        if self
+            .merged_issue_settlements
+            .is(&disk.merged_issue_settlements.index())
+        {
+            return;
+        }
         for settlement in &disk.merged_issue_settlements {
             // Order by the parsed instant, not the string: a writer that
             // stamps a non-`Z` offset would otherwise sort after a later `Z`
@@ -10331,7 +10368,10 @@ impl IssueMonitorState {
     }
 
     fn local_reopened_closure_fences(&self, disk: &IssueMonitorPrefs) -> BTreeSet<u64> {
-        let disk_records = Self::closure_records_from_prefs(disk);
+        let disk_records = disk.closure_records.index();
+        if self.closure_records.is(&disk_records) {
+            return BTreeSet::new();
+        }
         self.closure_records
             .values()
             .filter(|local| local.state == IssueClosureState::Reopened)
@@ -10671,64 +10711,49 @@ impl IssueMonitorState {
         }
     }
 
-    fn merge_completion_record(&mut self, incoming: IssueCompletionRecord) {
+    fn merge_completion_record(&mut self, incoming: &IssueCompletionRecord) {
         let replace = self
             .completion_records
             .get(&incoming.issue_number)
-            .is_none_or(|current| {
-                incoming.generation > current.generation
-                    || (incoming.generation == current.generation
-                        && incoming.state == IssueCompletionState::Reopened
-                        && current.state == IssueCompletionState::Completed)
-            });
+            .is_none_or(|current| incoming.supersedes(current));
         if replace {
             self.completion_records
-                .insert(incoming.issue_number, incoming);
+                .insert(incoming.issue_number, incoming.clone());
         }
     }
 
-    fn completion_records_from_prefs(
-        prefs: &IssueMonitorPrefs,
-    ) -> BTreeMap<u64, IssueCompletionRecord> {
-        let mut records = BTreeMap::new();
-        for record in &prefs.completion_records {
-            let replace =
-                records
-                    .get(&record.issue_number)
-                    .is_none_or(|current: &IssueCompletionRecord| {
-                        record.generation > current.generation
-                            || (record.generation == current.generation
-                                && record.state == IssueCompletionState::Reopened
-                                && current.state == IssueCompletionState::Completed)
-                    });
-            if replace {
-                records.insert(record.issue_number, record.clone());
-            }
-        }
+    /// The completion records of `prefs`, with a legacy record for each Issue
+    /// that only the older `merged_issues` list names.
+    fn completion_index(prefs: &IssueMonitorPrefs) -> HistoryIndex<IssueCompletionRecord> {
+        let mut records = HistoryIndex::from(&prefs.completion_records);
         for issue_number in &prefs.merged_issues {
-            records
-                .entry(*issue_number)
-                .or_insert_with(|| IssueCompletionRecord::legacy(*issue_number));
+            if !records.contains_key(issue_number) {
+                records.insert(*issue_number, IssueCompletionRecord::legacy(*issue_number));
+            }
         }
         records
     }
 
     fn refresh_merged_issue_projection(&mut self) {
-        self.merged_issues = self
-            .completion_records
-            .values()
-            .filter(|record| record.state == IssueCompletionState::Completed)
-            .map(|record| record.issue_number)
-            .collect();
+        let completed = || {
+            self.completion_records
+                .values()
+                .filter(|record| record.state == IssueCompletionState::Completed)
+                .map(|record| record.issue_number)
+        };
+        if !self.merged_issues.iter().copied().eq(completed()) {
+            let completed = completed().collect::<BTreeSet<_>>();
+            *self.merged_issues = completed;
+        }
     }
 
     fn merge_completion_records_from_prefs(&mut self, disk: &IssueMonitorPrefs) {
-        let disk_records = Self::completion_records_from_prefs(disk);
+        let disk_records = Self::completion_index(disk);
         if disk.issue_completion_migration_version > self.issue_completion_migration_version {
             self.completion_records = disk_records;
             self.issue_completion_migration_version = disk.issue_completion_migration_version;
-        } else {
-            for record in disk_records.into_values() {
+        } else if !self.completion_records.shares(&disk_records) {
+            for record in disk_records.values() {
                 self.merge_completion_record(record);
             }
         }
@@ -10753,7 +10778,7 @@ impl IssueMonitorState {
     /// is durable on disk, a disk launch may be a legitimate successor and is
     /// therefore absorbable again.
     fn local_reopened_completion_fences(&self, disk: &IssueMonitorPrefs) -> BTreeSet<u64> {
-        let disk_records = Self::completion_records_from_prefs(disk);
+        let disk_records = Self::completion_index(disk);
         self.completion_records
             .values()
             .filter(|local| local.state == IssueCompletionState::Reopened)
@@ -10833,7 +10858,9 @@ impl IssueMonitorState {
     }
 
     fn restore_reopened_candidate(&mut self, issue_number: u64) {
-        self.merged_issues.remove(&issue_number);
+        if self.merged_issues.contains(&issue_number) {
+            self.merged_issues.remove(&issue_number);
+        }
         let Some(issue) = self.inbox_item(issue_number).map(|item| item.issue.clone()) else {
             return;
         };
@@ -11012,6 +11039,16 @@ impl IssueMonitorState {
         let Some(mut record) = self.autonomous_records.remove(&issue_number) else {
             return;
         };
+        if record.unresolved_merged_review().is_none()
+            && record
+                .merged_evidence_reviews
+                .last()
+                .is_some_and(|review| review.outcome != MergedEvidenceReviewOutcome::Pass)
+        {
+            // A later delivery passed. Without its verdict, which this reset
+            // drops, the old failure would veto the Issue again.
+            record.merged_evidence_reviews.clear();
+        }
         record.end_merged_evidence_review(MergedEvidenceReviewOutcome::Interrupted);
         let mut wait_control = record.wait_control;
         if let Some(control) = &mut wait_control {
@@ -12948,6 +12985,11 @@ impl IssueMonitorState {
     /// Issue #6096: derive the slot limit without applying the capacity sample.
     /// Admission compares this decision because sampler snapshot bytes change.
     pub fn effective_max_active_agents_under(&self, capacity: &AgentCapacity) -> usize {
+        // issue-monitor-autonomous-mode FR-091: no limit, a fixed one
+        // included, starts work on a machine that is running out of memory.
+        if capacity.memory_critical && capacity.is_fresh() {
+            return 0;
+        }
         if let Some(roster) = self.agent_roster.as_ref() {
             let machine = match self.roster_machine_policy.as_ref() {
                 Some(policy) if policy.mode == IssueMonitorMaxActiveMode::Manual => policy
@@ -13634,18 +13676,6 @@ impl IssueMonitorState {
         &mut self,
         disk: &IssueMonitorPrefs,
     ) -> Vec<IssueMonitorTerminalQueueEntry> {
-        let urgent_proposals = self
-            .terminal_queues
-            .get(&crate::process::current_hostname())
-            .map(|queue| {
-                queue
-                    .entries
-                    .iter()
-                    .filter(|entry| entry.queued_by == "urgent")
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
         // Scans propose automatic additions before committing under the prefs
         // lock. Reapply only those proposals under the latest disk policy, so
         // concurrent manual removals, ordering and disabling refill still win.
@@ -13685,9 +13715,6 @@ impl IssueMonitorState {
         self.execution_environments = disk.execution_environments.clone();
         self.set_allowed_labels(disk.allowed_labels.clone());
         self.apply_terminal_queue_retirements();
-        for entry in urgent_proposals {
-            self.admit_observed_urgent(entry.number, &entry.queued_at);
-        }
         self.apply_priority_order_to_queue();
         self.apply_priority_order_to_inbox();
         self.rebase_agent_issue_schedule(disk);
@@ -14810,7 +14837,7 @@ impl IssueMonitorState {
         }
         // Cancellation revisions order only cancellation evidence. Equal
         // revisions retain the normal GUI/daemon phase ownership policy.
-        let disk_completions = Self::completion_records_from_prefs(disk);
+        let disk_completions = Self::completion_index(disk);
         let cancellation_records = self
             .autonomous_records
             .iter()
@@ -20453,9 +20480,14 @@ impl IssueMonitorState {
                 drain.version
             )
         } else if !merged_evidence
-            && self.autonomous_record(issue_number).is_some_and(|record| {
-                record.failed_review_veto() && !record.merged_evidence_reviews.is_empty()
-            })
+            && self
+                .autonomous_record(issue_number)
+                .and_then(AutonomousIssueRecord::unresolved_merged_review)
+                .is_some_and(|review| {
+                    // A fix has its own head, which gets its own review.
+                    review.outcome == MergedEvidenceReviewOutcome::Pending
+                        || head_sha.is_none_or(|head| head == review.reviewed_sha)
+                })
         {
             "merged source is awaiting a passing independent evidence review".to_string()
         } else if let Some(reason) = (!merged_evidence)
@@ -20761,61 +20793,80 @@ impl IssueMonitorState {
     ) -> Result<(), AutonomousReviewDispatchHold> {
         let refused = || {
             AutonomousReviewDispatchHold {
-            reason: "merged evidence review has no matching failed verdict or this evidence revision was already used".into(),
+            reason: "Issues cannot start this merged evidence review: another review runs, this head already passed, or this evidence revision was already used".into(),
             since: now.to_string(),
         }
         };
+        // The PM asked for this one review, so it does not wait for unattended
+        // work to be turned on.
         if !self.config.enabled
-            || !self.autonomous_mode()
             || self.issue_is_closed(dispatch.issue_number)
             || authorization_comment_id == 0
             || !valid_merged_evidence_revision(evidence_revision)
         {
             return Err(refused());
         }
-        let record = self
-            .autonomous_record(dispatch.issue_number)
-            .ok_or_else(refused)?;
-        let failed = record
-            .review_attempts
-            .as_ref()
+        let record = self.autonomous_record(dispatch.issue_number);
+        if record.is_some_and(|record| {
+            !record.admits_merged_evidence_review(
+                &dispatch.reviewed_sha,
+                authorization_comment_id,
+                evidence_revision,
+            )
+        }) {
+            return Err(refused());
+        }
+        let same_delivery = record.filter(|record| {
+            record.pr_number == Some(dispatch.pr_number)
+                && record.reviewed_sha.as_deref() == Some(dispatch.reviewed_sha.as_str())
+        });
+        let previous_fail_id = same_delivery
+            .and_then(|record| record.review_attempts.as_ref())
             .filter(|attempts| {
                 attempts.verdict_failed && attempts.reviewed_sha == dispatch.reviewed_sha
             })
-            .ok_or_else(refused)?;
-        if record.review_passed != Some(false)
-            || record.pr_number != Some(dispatch.pr_number)
-            || record.reviewed_sha.as_deref() != Some(dispatch.reviewed_sha.as_str())
-            || record
-                .merged_evidence_reviews
-                .last()
-                .is_some_and(|review| authorization_comment_id <= review.authorization_comment_id)
-            || record.merged_evidence_reviews.iter().any(|review| {
-                review.reviewed_sha == dispatch.reviewed_sha
-                    && review.evidence_revision == evidence_revision
+            .map(|failed| {
+                format!(
+                    "{}:{}:{}:{}:{}",
+                    dispatch.issue_number,
+                    dispatch.pr_number,
+                    dispatch.reviewed_sha,
+                    failed.last_failed_at,
+                    failed.count,
+                )
             })
-        {
+            .unwrap_or_default();
+        // A failed review keeps the criteria it was judged by. A first review
+        // of merged work judges the Issue as the PM just read it, without the
+        // criteria a reviewer cannot judge.
+        let failed_snapshot = same_delivery
+            .filter(|_| !previous_fail_id.is_empty())
+            .and_then(|record| record.acceptance_snapshot.clone());
+        let (snapshot, review_criteria) = match failed_snapshot {
+            Some(snapshot) => {
+                dispatch.required_criteria = snapshot.ids.clone();
+                dispatch.criterion_texts = snapshot.criterion_texts.clone().unwrap_or_default();
+                (snapshot, None)
+            }
+            None => {
+                let snapshot =
+                    crate::issue_monitor_gate::AcceptanceSnapshot::of(&dispatch.criterion_texts);
+                let reviewed = snapshot.reviewed_ids();
+                dispatch.required_criteria.clone_from(&reviewed);
+                dispatch
+                    .criterion_texts
+                    .retain(|(id, _)| reviewed.contains(id));
+                (snapshot, Some(reviewed))
+            }
+        };
+        if dispatch.required_criteria.is_empty() {
             return Err(refused());
         }
-        let snapshot = record.acceptance_snapshot.as_ref();
-        dispatch.required_criteria = snapshot
-            .map(|snapshot| snapshot.ids.clone())
-            .unwrap_or_default();
-        dispatch.criterion_texts = snapshot
-            .and_then(|snapshot| snapshot.criterion_texts.clone())
-            .unwrap_or_default();
         let review = MergedEvidenceReview {
             authorization_comment_id,
             evidence_revision: evidence_revision.to_string(),
             reviewed_sha: dispatch.reviewed_sha.clone(),
-            previous_fail_id: format!(
-                "{}:{}:{}:{}:{}",
-                dispatch.issue_number,
-                dispatch.pr_number,
-                dispatch.reviewed_sha,
-                failed.last_failed_at,
-                failed.count,
-            ),
+            previous_fail_id,
             outcome: MergedEvidenceReviewOutcome::Pending,
             verdict_token_hash: format!("{:x}", Sha256::digest(verdict_token.as_bytes())),
         };
@@ -20825,9 +20876,10 @@ impl IssueMonitorState {
             verdict_token,
         });
         self.dispatch_review_inner(dispatch, now, true)?;
-        self.autonomous_record_mut(issue_number)
-            .merged_evidence_reviews
-            .push(review);
+        let record = self.autonomous_record_mut(issue_number);
+        record.acceptance_snapshot = Some(snapshot);
+        record.review_criteria = review_criteria;
+        record.merged_evidence_reviews.push(review);
         Ok(())
     }
 
@@ -21206,9 +21258,49 @@ impl IssueMonitorState {
             MergedEvidenceReviewOutcome::Fail
         });
         // The source is already merged. Settlement consumes the new verdict;
-        // there is no merge to arm or implementation to requeue.
+        // there is no merge to arm or implementation to requeue. A failure
+        // ends the decision on who does the work: the PM reads the findings
+        // and decides again.
         record.phase = AutonomousPhase::Idle;
+        if !passed {
+            record.work_failure = Some(AutonomousWorkFailure {
+                failed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                message: "the independent review of the merged source failed".into(),
+            });
+        }
         Some(passed)
+    }
+
+    /// issue-completion-settlement FR-022: the merge clears this record, and
+    /// the certification that follows it still needs the verdict.
+    fn keep_passed_review(&self, issue_number: u64, reviewed_sha: &str, judged: &[String]) {
+        let (Some(root), Some(record)) = (
+            self.wait_project_root(),
+            self.autonomous_record(issue_number),
+        ) else {
+            return;
+        };
+        let criteria = record
+            .acceptance_snapshot
+            .iter()
+            .flat_map(|snapshot| snapshot.criterion_texts.iter().flatten())
+            .filter(|(id, _)| judged.contains(id))
+            .cloned()
+            .collect::<Vec<_>>();
+        let Some(pr_number) = record.pr_number.filter(|_| !criteria.is_empty()) else {
+            return;
+        };
+        if let Err(error) = crate::issue_monitor_settlement::record_passed_review(
+            root,
+            issue_number,
+            crate::issue_monitor_settlement::PassedReview {
+                pr_number,
+                reviewed_sha: reviewed_sha.to_string(),
+                criteria,
+            },
+        ) {
+            tracing::warn!(issue_number, %error, "the passed independent review was not saved");
+        }
     }
 
     fn apply_bound_review_verdict(
@@ -21267,6 +21359,9 @@ impl IssueMonitorState {
             findings,
             findings_only,
         );
+        if passed {
+            self.keep_passed_review(issue_number, reviewed_sha, &required);
+        }
         Some(passed)
     }
 
@@ -22382,13 +22477,6 @@ impl IssueMonitorState {
 
     pub fn terminal_queue_move(&mut self, number: u64, position: usize, now: &str) -> bool {
         let host = crate::process::current_hostname();
-        let urgent_head = self
-            .urgent_queue_projection(&host)
-            .entries
-            .into_iter()
-            .filter(|entry| entry.priority.as_deref() == Some("urgent"))
-            .map(|entry| entry.number)
-            .collect::<BTreeSet<_>>();
         let Some(queue) = self.terminal_queues.get_mut(&host) else {
             return false;
         };
@@ -22400,23 +22488,15 @@ impl IssueMonitorState {
             return false;
         };
         let entry = queue.entries.remove(index);
-        // Clients send the displayed index. Translate its normal-order rank
-        // back into storage so an urgent head cannot swallow an Up/Down move.
-        let position = if urgent_head.contains(&number) {
-            position.min(queue.entries.len())
-        } else {
-            queue
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| {
-                    !urgent_head.contains(&entry.number)
-                        && !self.label_excluded_issues.contains(&entry.number)
-                })
-                .nth(position.saturating_sub(urgent_head.len()))
-                .map(|(index, _)| index)
-                .unwrap_or(queue.entries.len())
-        };
+        // Clients send the displayed index, which skips entries that the label
+        // filter hides.
+        let position = queue
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| !self.label_excluded_issues.contains(&entry.number))
+            .nth(position)
+            .map_or(queue.entries.len(), |(index, _)| index);
         queue
             .entries
             .insert(position.min(queue.entries.len()), entry);
@@ -23046,9 +23126,16 @@ impl IssueMonitorState {
         if self.delivered_verification_launch_held(issue_number) {
             reasons.push(DELIVERED_VERIFICATION_HOLD_REASON.into());
         }
-        if self.autonomous_record(issue_number).is_some_and(|record| {
-            record.failed_review_veto() && !record.merged_evidence_reviews.is_empty()
-        }) {
+        if self
+            .autonomous_record(issue_number)
+            .and_then(AutonomousIssueRecord::unresolved_merged_review)
+            .is_some_and(|review| {
+                // The PM who read the failure and named a member asked for the
+                // fix.
+                review.outcome != MergedEvidenceReviewOutcome::Fail
+                    || self.scheduled_agent_member_id(issue_number).is_none()
+            })
+        {
             reasons.push(
                 "merged source is awaiting a passing independent evidence review".to_string(),
             );
@@ -25947,7 +26034,9 @@ impl IssueMonitorState {
         self.failed_issues.remove(&issue_number);
         self.failed_launch_started_at.remove(&issue_number);
         self.released_failures.remove(&issue_number);
-        self.merged_issues.insert(issue_number);
+        if !self.merged_issues.contains(&issue_number) {
+            self.merged_issues.insert(issue_number);
+        }
         self.set_inbox_state(
             issue_number,
             if self.released_completed_reason(issue_number).is_some() {
@@ -26839,6 +26928,54 @@ impl IssueMonitorState {
             IssueMonitorExecutionSettlement::Active,
             true,
         )
+    }
+
+    /// issue-monitor-autonomous-mode FR-091: return a launch to the queue while
+    /// the machine is about to run out of memory. Its member, its attempts and
+    /// its conversation stay, so it goes on where it stopped.
+    pub(crate) fn suspend_for_memory(
+        &mut self,
+        target: &IssueMonitorStopTarget,
+        now: &str,
+    ) -> IssueMonitorStopOutcome {
+        let outcome = self.stop_for_save_and_return(target, now);
+        if matches!(outcome, IssueMonitorStopOutcome::Stopped { .. }) {
+            let number = target.issue_number;
+            let record = self.autonomous_record_mut(number);
+            record.retry_not_before = rfc3339_plus_secs(now, MEMORY_SUSPEND_SECS);
+            record.retry_hold_reason = Some(MEMORY_SUSPEND_REASON.to_string());
+            record.retry_hold_provider = None;
+            if !self.queue.contains(&number) {
+                self.queue.push_back(number);
+                self.apply_priority_order_to_queue();
+            }
+        }
+        outcome
+    }
+
+    /// Running launches of the queue, with when each started. The resident PM,
+    /// reviews and agents a person started are not among them.
+    pub(crate) fn running_launches(&self) -> Vec<(String, IssueMonitorStopTarget)> {
+        self.active_launches
+            .iter()
+            .filter_map(|number| {
+                let identity = self.launch_identity(*number);
+                let started = self
+                    .launch_confirmations
+                    .get(number)
+                    .map(|ack| ack.confirmed_at.clone())?;
+                identity.window_id.as_ref()?;
+                Some((
+                    started,
+                    IssueMonitorStopTarget {
+                        issue_number: *number,
+                        claim_id: identity.claim_id,
+                        delivery_id: identity.delivery_id,
+                        window_id: identity.window_id,
+                    },
+                ))
+            })
+            .collect()
     }
 
     fn stop_exact_launch(
@@ -30691,7 +30828,7 @@ pub fn scan_issue_monitor_candidates(
     }
     sub_issue_exclusions.sort_by_key(|exclusion| exclusion.issue_number);
     monitor.sub_issue_exclusions = sub_issue_exclusions;
-    monitor.admit_urgent_candidates(issues, now);
+    monitor.observe_urgent_labels(issues, now);
     monitor.auto_refill_terminal_queue(&refill, now);
     monitor.reconcile_terminal_queue();
     // Issue #7813 AC-2: capacity left after this scan means no candidate.
@@ -31384,6 +31521,15 @@ mod tests {
         monitor.set_agent_capacity(capacity.clone());
         assert_eq!(monitor.effective_max_active_agents(), 3);
         monitor.set_max_active_agents(8);
+        monitor.set_agent_capacity(capacity.clone());
+        assert_eq!(monitor.effective_max_active_agents(), 8);
+        // FR-091: a fixed limit starts nothing either while memory runs out,
+        // and holds again right after.
+        monitor.set_agent_capacity(AgentCapacity {
+            memory_critical: true,
+            ..capacity.clone()
+        });
+        assert_eq!(monitor.effective_max_active_agents(), 0);
         monitor.set_agent_capacity(capacity.clone());
         assert_eq!(monitor.effective_max_active_agents(), 8);
         assert_eq!(monitor.max_active_agents_override(), Some(8));
@@ -34726,7 +34872,7 @@ mod tests {
         let mut monitor = test_monitor_with_prefs(
             IssueMonitorConfig::default(),
             IssueMonitorPrefs {
-                merged_issues: vec![44],
+                merged_issues: vec![44].into(),
                 failed_issues: vec![local_failure.clone()],
                 ..IssueMonitorPrefs::default()
             },
@@ -35166,7 +35312,7 @@ mod tests {
                     message: "stale failure".to_string(),
                     window_id: Some("tab-1::agent-44".to_string()),
                 }],
-                merged_issues: vec![77],
+                merged_issues: vec![77].into(),
                 autonomous_mode: true,
                 autonomous_records: vec![
                     autonomous_record(42),
@@ -35201,7 +35347,7 @@ mod tests {
             enabled: true,
             max_active_agents: 5,
             max_active_agents_mode: IssueMonitorMaxActiveMode::Manual,
-            merged_issues: vec![42, 43, 44, 45, 88],
+            merged_issues: vec![42, 43, 44, 45, 88].into(),
             autonomous_mode: true,
             ..IssueMonitorPrefs::default()
         };
@@ -40604,7 +40750,8 @@ mod tests {
                 evidence: IssueClosureEvidence::CompleteLiveAbsence,
                 issue_updated_at: Some("2026-09-10T02:52:14Z".to_string()),
                 reopened_after_close: false,
-            }],
+            }]
+            .into(),
             ..IssueMonitorPrefs::default()
         };
         let mut restored = test_monitor_with_prefs(IssueMonitorConfig::default(), prefs);
@@ -46150,7 +46297,7 @@ mod tests {
     #[test]
     fn clear_completion_hold_tombstones_cold_completion_but_never_closed_issue() {
         let completed = IssueMonitorPrefs {
-            merged_issues: vec![42, 43],
+            merged_issues: vec![42, 43].into(),
             issue_completion_migration_version: ISSUE_COMPLETION_MIGRATION_VERSION,
             completion_records: vec![
                 IssueCompletionRecord {
@@ -46169,7 +46316,8 @@ mod tests {
                     evidence: IssueCompletionEvidence::LinkedPr,
                     released_reason: None,
                 },
-            ],
+            ]
+            .into(),
             ..IssueMonitorPrefs::default()
         };
         let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), completed);
@@ -52188,7 +52336,7 @@ mod tests {
     fn issue_4193_prefs_schema_rejects_older_and_newer_stores() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("issue-monitor.json");
-        for actual in [0, 3] {
+        for actual in [0, 2, 4] {
             let mut stored = serde_json::to_value(IssueMonitorPrefs::default()).unwrap();
             stored["schema_version"] = serde_json::json!(actual);
             let original = stored.to_string();
@@ -52259,7 +52407,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("issue-monitor.json");
         let prefs = IssueMonitorPrefs {
-            merged_issues: vec![7, 9],
+            merged_issues: vec![7, 9].into(),
             ..IssueMonitorPrefs::default()
         };
         save_issue_monitor_prefs(&path, &prefs).expect("save");
@@ -55337,18 +55485,18 @@ mod tests {
     }
 
     #[test]
-    fn urgent_queue_move_uses_displayed_positions_for_normal_entries() {
+    fn an_urgent_entry_moves_like_any_other_entry() {
         let now = "2026-10-03T00:00:00Z";
         let mut monitor = test_monitor(IssueMonitorConfig::default());
         monitor.terminal_queue_push(&[1, 2, 3], "operator", now);
         let mut urgent = issue(3);
         urgent.labels.push("urgent".to_string());
         scan_issue_monitor_candidates(&mut monitor, &[urgent], now);
+        assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 2, 3]);
+        monitor.terminal_queue_move(3, 0, now);
         assert_eq!(monitor.local_terminal_queue_numbers(), vec![3, 1, 2]);
-        monitor.terminal_queue_move(2, 1, now);
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![3, 2, 1]);
-        monitor.terminal_queue_move(2, 2, now);
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![3, 1, 2]);
+        monitor.terminal_queue_move(3, 1, now);
+        assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 3, 2]);
     }
 
     #[test]
@@ -55463,64 +55611,51 @@ mod tests {
         assert_eq!(monitor.attempt_count(1), attempts);
     }
 
+    // SPEC urgent-self-improvement-fast-lane AC-001, AC-002: the label tells
+    // the PM, and only the PM's queue order decides what starts.
     #[test]
-    fn urgent_queue_scan_uses_a_bounded_head_without_rewriting_normal_order() {
+    fn an_urgent_label_neither_queues_an_issue_nor_moves_it() {
         let now = "2026-10-03T00:00:00Z";
         let mut monitor = test_monitor(IssueMonitorConfig {
             enabled: true,
             max_active: 1,
             ..Default::default()
         });
-        monitor.terminal_queue_push(&[1, 2, 3, 4], "operator", now);
+        monitor.terminal_queue_push(&[1, 2, 3], "operator", now);
         let mut third = issue(3);
         third.labels.push("urgent".to_string());
-        let mut fourth = issue(4);
-        fourth.labels.push("URGENT".to_string());
+        let mut unqueued = issue(4);
+        unqueued.labels.push("URGENT".to_string());
         scan_issue_monitor_candidates(
             &mut monitor,
-            &[issue(1), issue(2), third.clone(), fourth.clone()],
+            &[issue(1), issue(2), third.clone(), unqueued.clone()],
             now,
         );
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![3, 4, 1, 2]);
+        assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 2, 3]);
+        assert_eq!(monitor.claim_probe_plan(1).0, 1);
 
-        monitor.prioritize_launch_now(1);
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![3, 4, 1, 2]);
+        let host = crate::process::current_hostname();
+        let view = monitor.urgent_queue_projection(&host);
+        assert_eq!(view.entries[2].priority.as_deref(), Some("urgent"));
+        assert_eq!(view.urgent_count, 1);
+        assert_eq!(view.urgent_waiting_for_pm, vec![4]);
 
-        let mut second = issue(2);
-        second.labels.push("urgent".to_string());
+        monitor.terminal_queue_push(&[4], "project-manager", now);
+        monitor.terminal_queue_move(4, 0, now);
         scan_issue_monitor_candidates(
             &mut monitor,
-            &[issue(1), second, third, fourth],
+            &[issue(1), issue(2), third, unqueued],
             "2026-10-03T00:01:00Z",
         );
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![3, 4, 1, 2]);
-        let status = serde_json::to_value(monitor.status_view()).unwrap();
-        assert_eq!(status["terminal_queue"][0]["priority_reason"], "urgent");
-        assert_eq!(
-            status["terminal_queue"][3]["priority_reason"],
-            "urgent_limit_reached"
-        );
-        let saved = monitor.prefs();
-        let ordinary = &saved.terminal_queues[&crate::process::current_hostname()];
-        assert_eq!(
-            ordinary
-                .entries
-                .iter()
-                .map(|entry| entry.number)
-                .collect::<Vec<_>>(),
-            vec![1, 2, 3, 4]
-        );
-        assert_eq!(monitor.claim_probe_plan(1).0, 1);
-        monitor.complete_active_launch_at(3, "tab::urgent", now);
-        assert_eq!(
-            monitor.claim_probe_plan(1).0,
-            0,
-            "urgent never bypasses max_active"
-        );
+        assert_eq!(monitor.local_terminal_queue_numbers(), vec![4, 1, 2, 3]);
+        assert!(monitor
+            .urgent_queue_projection(&host)
+            .urgent_waiting_for_pm
+            .is_empty());
     }
 
     #[test]
-    fn urgent_queue_scan_admits_labels_with_refill_disabled_and_honours_demotion() {
+    fn an_urgent_issue_the_pm_put_aside_is_reported_and_stays_in_place() {
         let now = "2026-10-03T00:00:00Z";
         let mut saved = serde_json::to_value(IssueMonitorPrefs::default()).unwrap();
         saved["urgent_queue"] = serde_json::json!({"limit": 1, "demoted": [3]});
@@ -55529,22 +55664,12 @@ mod tests {
             serde_json::from_value(saved).unwrap(),
         );
         monitor.terminal_queue_push(&[1, 3], "operator", now);
-        let mut second = issue(2);
-        second.labels.push("urgent".to_string());
         let mut third = issue(3);
         third.labels.push("urgent".to_string());
-        scan_issue_monitor_candidates(
-            &mut monitor,
-            &[issue(1), third.clone(), second.clone()],
-            now,
-        );
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![2, 1, 3]);
-        let prefs = monitor.prefs();
-        let mut resumed = test_monitor_with_prefs(IssueMonitorConfig::default(), prefs);
-        scan_issue_monitor_candidates(&mut resumed, &[third, second], "2026-10-03T00:01:00Z");
-        assert_eq!(resumed.local_terminal_queue_numbers(), vec![2, 1, 3]);
-        let status = serde_json::to_value(resumed.status_view()).unwrap();
-        assert_eq!(status["terminal_queue"][2]["priority_reason"], "pm_demoted");
+        scan_issue_monitor_candidates(&mut monitor, &[issue(1), third], now);
+        assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 3]);
+        let status = serde_json::to_value(monitor.status_view()).unwrap();
+        assert_eq!(status["terminal_queue"][1]["priority_reason"], "pm_demoted");
     }
 
     #[test]
@@ -56060,7 +56185,7 @@ mod tests {
         scan_issue_monitor_candidates(&mut monitor, &[issue(1), issue(2), urgent, issue(4)], now);
         // Nothing protected is displaced; Issue #7813: the active launch and
         // the pending claim hold slots, so #4 takes the free queue place.
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![3, 4, 1, 2]);
+        assert_eq!(monitor.local_terminal_queue_numbers(), vec![4, 1, 2, 3]);
         assert_eq!(monitor.pending_claim_issue_numbers(), BTreeSet::from([2]));
         assert!(monitor.active_launches.contains(&1));
     }
@@ -58274,6 +58399,125 @@ mod tests {
         assert_eq!(audit[1].outcome, MergedEvidenceReviewOutcome::Pass);
     }
 
+    /// issue-completion-settlement FR-011 / FR-022: work that merged without a
+    /// review can still get one, and a fix after a failed one gets its own.
+    #[test]
+    fn the_pm_can_ask_for_the_first_review_of_merged_source() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = tempfile::tempdir().unwrap();
+        let now = "2026-09-01T00:01:00Z";
+        let mut monitor = test_monitor(IssueMonitorConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        monitor.set_wait_project_root(repo.path());
+        scan_queued_candidates(&mut monitor, &[checked_issue(42)], "2026-09-01T00:00:00Z");
+        let dispatch = |pr_number: u64, sha: &str, texts: &[(&str, &str)]| {
+            let mut dispatch = review_dispatch_for(42, pr_number);
+            dispatch.reviewed_sha = sha.into();
+            dispatch.criterion_texts = texts
+                .iter()
+                .map(|(id, text)| ((*id).into(), (*text).into()))
+                .collect();
+            dispatch
+        };
+        let texts = [("AC-1", "saves"), ("AC-2", "blue (visual)")];
+        assert!(
+            monitor
+                .dispatch_merged_evidence_review(
+                    dispatch(7, "aaa", &texts[1..]),
+                    1,
+                    "comment:1",
+                    "token".into(),
+                    now,
+                )
+                .is_err(),
+            "only the owner judges how it looks"
+        );
+        monitor
+            .dispatch_merged_evidence_review(
+                dispatch(7, "aaa", &texts),
+                2,
+                "comment:1",
+                "first".into(),
+                now,
+            )
+            .unwrap();
+        let sent = monitor.pending_review_dispatches.back().unwrap();
+        assert_eq!(sent.required_criteria, ["AC-1"]);
+        let verdict = |outcome: &str| {
+            format!(
+                r#"{{"schema":"gwt-autonomous-review/v1","overall":"{outcome}","criteria":[{{"id":"AC-1","verdict":"{outcome}"}}]}}"#
+            )
+        };
+        assert_eq!(
+            monitor.apply_merged_evidence_review_verdict(42, "aaa", "first", &verdict("fail")),
+            Some(false)
+        );
+        assert!(!monitor.merged_issue_close_allowed(42));
+        let passed = || crate::issue_monitor_settlement::passed_reviews(repo.path(), 42).unwrap();
+        assert!(passed().is_empty());
+
+        // Only the PM's new assignment starts the fix.
+        let held = |monitor: &IssueMonitorState| {
+            monitor
+                .claim_candidate_exclusions(42)
+                .iter()
+                .any(|reason| reason.contains("merged source is awaiting"))
+        };
+        assert!(held(&monitor));
+        assert!(monitor
+            .autonomous_record(42)
+            .unwrap()
+            .work_failure
+            .is_some());
+        monitor
+            .agent_issue_schedule
+            .reservations
+            .push(AgentIssueReservation {
+                host_id: crate::process::current_hostname(),
+                agent_member_id: "member".into(),
+                issue_number: 42,
+                reason: AgentScheduleReason::AssignedByYou,
+            });
+        assert!(!held(&monitor));
+
+        // The fix is another PR, whose ordinary review is not held back.
+        monitor.set_auto_close_merged_issues_with_effect_revocation(Some(true));
+        monitor.set_autonomous_mode(true);
+        monitor.capture_acceptance_snapshot(
+            42,
+            crate::issue_monitor_gate::AcceptanceSnapshot::of(
+                &dispatch(8, "bbb", &texts[..1]).criterion_texts,
+            ),
+        );
+        assert!(monitor
+            .dispatch_review(dispatch(7, "aaa", &texts[..1]), now)
+            .is_err());
+        monitor
+            .dispatch_review(dispatch(8, "bbb", &texts[..1]), now)
+            .unwrap();
+        assert_eq!(
+            monitor.apply_review_verdict(42, "bbb", &verdict("pass")),
+            Some(true)
+        );
+        assert!(monitor.merged_issue_close_allowed(42));
+        assert_eq!(
+            passed(),
+            [crate::issue_monitor_settlement::PassedReview {
+                pr_number: 8,
+                reviewed_sha: "bbb".into(),
+                criteria: vec![("AC-1".into(), "saves".into())],
+            }]
+        );
+        monitor.clear_autonomous_record(42);
+        assert!(
+            monitor.merged_issue_close_allowed(42),
+            "the old failure does not come back"
+        );
+    }
+
     #[test]
     fn merged_delivery_with_failed_review_keeps_acceptance_unmet() {
         for autonomous in [false, true] {
@@ -60143,6 +60387,11 @@ mod tests {
                         met: true,
                         evidence: "PR #7".into(),
                         owner_approval: None,
+                        delivery: Some(crate::issue_monitor_settlement::ProvenDelivery {
+                            pr_number: 7,
+                            reviewed_sha: "aaa".into(),
+                        }),
+                        handed_to: None,
                     }],
                     settled: false,
                 },
