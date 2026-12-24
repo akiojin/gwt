@@ -78,6 +78,11 @@ pub fn gwt_sessions_dir() -> PathBuf {
     gwt_home().join("sessions")
 }
 
+/// Return the directory of live seat hosts (`~/.gwt/seats/`).
+pub fn gwt_seats_dir() -> PathBuf {
+    gwt_home().join("seats")
+}
+
 /// Return the cache directory (`~/.gwt/cache/`).
 pub fn gwt_cache_dir() -> PathBuf {
     gwt_home().join("cache")

@@ -1069,6 +1069,13 @@ signal で停止できます。
 正の秒数を指定して変更できます。再試行も失敗した場合は、その窓の exact cleanup を保留し、
 `errors.list` に `needs_human` 診断を記録します。
 
+同じファイルで `[project_owner].seat_host = true` にすると、新しく起動するエージェントを
+1 つずつ別の小さなプロセスで動かします。gwt を更新しても、gwt や gwtd が異常終了しても、
+エージェントは作業を続け、gwt が戻ると同じ画面に表示されます。gwt を終了すると、
+今までどおりエージェントも止まります。gwt が 24 時間戻らないときは、エージェントは自分で
+終わります。`daemon.stop_seats` operation で、まとめて止めることもできます。
+既定ではオフで、Windows ではまだ効きません。
+
 `Agent` は coding agent セッション用の実プロセスウィンドウです。`Board` は
 Agent が status、decision、handoff、request を外部化する coordination surface です。
 Work Item Knowledge Bridge は frontend から GitHub API response を直接描画せず、
@@ -2041,22 +2048,21 @@ PM 自身は実装エージェントを起動しません。対象 Issue をキ�
   手動 close が許可され、その Work の稼働 agent がいないことを確認します。
   終了履歴を記録し、branch と worktree は保持します。
 
-PM に Board Discussion 共有の有効化や単独 Discussion の作成、`develop` / `main` の必須チェック変更、
+PM に Board Discussion 共有の有効化や単独 Discussion の作成、
 全プロジェクト共通の Auto-apply updates 変更を依頼できます。操作対象を明確にした
 指示の記録、または OS ネイティブの承認ダイアログで許可します。**Approve once** で
 今回だけ許可するか、同じリポジトリ・操作種別の許可を記憶できます。保存した許可の確認・
 取り消しは PM に `pm.approval.status` / `pm.approval.revoke` で依頼できます。
-必須チェックの変更には `repository.required_checks.update` を使い、ブランチの strict
-設定と、残すチェックの app との関連付けを維持します。`develop` / `main` の branch
-protection の切り替え（`allow_force_pushes`、`required_conversation_resolution`、
-`enforce_admins`、`strict`）には `repository.branch_protection.update` を使い、
-それ以外の保護設定は変更しません。
+
+リポジトリの設定、branch protection、必須チェックは、GitHub で自分で変更します。
+PM は変更の差分を用意して結果を確かめますが、`repository.settings.set`、
+`repository.branch_protection.update`、`repository.required_checks.update` は、指示が
+あっても拒否します。後で PM に任せられる範囲と、その条件は
+[PM の操作の仕様](specs/pm/pm-self-completion-operations.md)にあります。
 
 同じ範囲付き許可で、`pr.reopen` による指定 PR の再開、`pr.review.submit` による
-GitHub review、`release.metadata.set` による既存 release の名前・説明・prerelease の変更、
-`repository.settings.set` による対応済みの可逆な metadata・機能・merge 設定・archive 状態の
-変更も依頼できます。topics の置換は `topics` だけを指定します。既存の review・CI チェックは
-維持し、release の公開・asset・latest の選択には既存の gated workflow を使います。
+GitHub review、`release.metadata.set` による既存 release の名前・説明・prerelease の変更も
+依頼できます。既存の review・CI チェックは維持し、release の公開・asset・latest の選択には既存の gated workflow を使います。
 
 リポジトリの自動マージ対象から外れる外部 fork の PR は、レビュー済みの PR 番号と
 head SHA をオーナーが同じ範囲付き許可で PM に委任できます。`pr.auto_merge.enable` に `number` と
@@ -2414,6 +2420,32 @@ remote ID を持つ Board 返信になります。encoded 投稿は escalation �
 ローカル Board は利用でき、診断を残して5分後に共有 budget を尊重して再試行します。
 停止中の相手は後の同期で保存済み投稿を受信します。共有を停止するには
 `[github_discussion]` を削除してください。
+
+### Board 全体を GitHub Discussions に置く（プレビュー、既定は無効）
+
+上の共有は節目の投稿だけを話題ごとの Discussion に写します。これとは別に、
+リポジトリの Discussions を Board 全体の共有の置き場にする方式があります。
+このマシンの `~/.gwt/config.toml` で有効にするまで動かず、有効にすると、
+このマシンの全プロジェクトで上の共有に代わって動きます。
+
+```toml
+[board.discussions]
+enabled = true
+category = "General" # 省略時の既定値
+```
+
+- 送るのは、有効な間に書いた投稿だけです。それより前の投稿はこのマシンに残ります。
+- Issue ごとに Discussion を1つ使い、Issue の無い投稿は `gwt Board` という1つに
+  まとめます。返信は、返信先の投稿の下に付きます。
+- 開いている疑問はローカルに留まり、閉じた時に疑問・回答・結論をまとめて送ります。
+- Board の読み書きは GitHub を待ちません。送れない投稿はローカルで待ち、`board.sync` が
+  理由と次に試す時刻を返します。`"params":{"retry":true}` ですぐに試せます
+  （回数制限の間を除く）。
+- 認証情報と、メールアドレスやホームフォルダーなどの個人の値は、送る前に伏せます。
+  他のプロジェクトの名前は検出しません。公開リポジトリでは送った内容がすべて公開されます。
+- 投稿は `gh` でサインインしているアカウントの名前で載ります。送れるのは、
+  リポジトリに書き込めるアカウントだけです。
+- Slack / Teams を使うプロジェクトと、GitHub リポジトリの無いプロジェクトの Board は変わりません。
 
 ## Board プロバイダ (Local / Slack / Teams)
 

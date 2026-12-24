@@ -42,6 +42,10 @@ pub struct AgentAssignmentDecision {
     pub issue_number: u64,
     pub decided_by: AgentAssignmentDecider,
     pub decided_at: String,
+    /// When the member was first seen to be gone, which is when the wait for a
+    /// new decision began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_gone_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,9 +213,12 @@ fn assignment_wait(
             failure.failed_at.clone(),
             Some(failure.message.clone()),
         ),
-        (Some(_), _) => (
+        (Some(decision), _) => (
             AgentAssignmentWaitCause::MemberGone,
-            queued.queued_at.clone(),
+            decision
+                .member_gone_at
+                .clone()
+                .unwrap_or_else(|| queued.queued_at.clone()),
             None,
         ),
         (None, None) => (
@@ -268,8 +275,36 @@ impl AgentIssueSchedule {
         self.decisions
             .retain(|entry| entry.issue_number != decision.issue_number);
         self.decisions.push(decision);
-        let excess = self.decisions.len().saturating_sub(DECISION_RETENTION);
-        self.decisions.drain(..excess);
+    }
+
+    /// Forget the oldest decisions beyond the retained history. One whose
+    /// Issue is queued or running (`standing`) still decides who takes it, so
+    /// it stays however many there are.
+    fn forget_old_decisions(&mut self, standing: &BTreeSet<u64>) {
+        let mut excess = self
+            .decisions
+            .iter()
+            .filter(|entry| !standing.contains(&entry.issue_number))
+            .count()
+            .saturating_sub(DECISION_RETENTION);
+        self.decisions.retain(|entry| {
+            let forget = excess > 0 && !standing.contains(&entry.issue_number);
+            excess -= usize::from(forget);
+            !forget
+        });
+    }
+
+    /// Note when each decided member left, and forget it when it is back.
+    fn note_gone_members(&mut self, registered: &BTreeSet<String>) {
+        for decision in &mut self.decisions {
+            if registered.contains(&decision.agent_member_id) {
+                decision.member_gone_at = None;
+            } else {
+                decision
+                    .member_gone_at
+                    .get_or_insert_with(|| gwt_core::timestamp::UtcTimestamp::now().to_rfc3339());
+            }
+        }
     }
 
     /// A plan written before Issue #8526 carries no decision. It was already
@@ -288,6 +323,7 @@ impl AgentIssueSchedule {
                 issue_number: entry.issue_number,
                 decided_by: AgentAssignmentDecider::CarriedOver,
                 decided_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                member_gone_at: None,
             });
         }
     }
@@ -470,15 +506,15 @@ impl IssueMonitorPrefs {
             })
     }
 
-    /// Assign a queued Issue that has not started. Shared by every caller that
-    /// carries a decision of the PM or the user.
-    pub(crate) fn assign_queued_issue(
-        &mut self,
+    /// Whether the member may take the Issue, before anything is written for
+    /// it: `true` when it already has it. Membership of the queue is the
+    /// caller's to check.
+    pub(crate) fn check_issue_assignment(
+        &self,
         host: &str,
         issue_number: u64,
         member_id: &str,
-        decided_by: AgentAssignmentDecider,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         if self.agent_switch_intents.values().any(|intent| {
             intent.has_admission_pin() && intent.request.target_issue_number == Some(issue_number)
         }) {
@@ -510,14 +546,6 @@ impl IssueMonitorPrefs {
         {
             return Err(io::Error::other("Target Agent must be eligible for implementation and belong to this host; read issue.monitor.schedule.read and choose a local member"));
         }
-        if !self.terminal_queues.get(host).is_some_and(|queue| {
-            queue
-                .entries
-                .iter()
-                .any(|entry| entry.number == issue_number)
-        }) {
-            return Err(io::Error::other(format!("Issue #{issue_number} is not queued on this host; add it with issue.monitor.queue.push")));
-        }
         let current = self
             .agent_issue_schedule
             .reservations
@@ -527,7 +555,7 @@ impl IssueMonitorPrefs {
             return Err(io::Error::other("Issue is scheduled on another host; read issue.monitor.schedule.read on its queue owner"));
         }
         if current.is_some_and(|entry| entry.agent_member_id == member_id) {
-            return Ok(());
+            return Ok(true);
         }
         let override_set = crate::execution_environments::load()
             .is_ok_and(|store| store.agent_priority_ids(member_id).is_some());
@@ -537,6 +565,29 @@ impl IssueMonitorPrefs {
             {
                 return Err(io::Error::other(format!("Target Agent {member_id}: {reason}; read issue.monitor.schedule.read and choose a matching selected member")));
             }
+        }
+        Ok(false)
+    }
+
+    /// Assign a queued Issue that has not started. Shared by every caller that
+    /// carries a decision of the PM or the user.
+    pub(crate) fn assign_queued_issue(
+        &mut self,
+        host: &str,
+        issue_number: u64,
+        member_id: &str,
+        decided_by: AgentAssignmentDecider,
+    ) -> io::Result<()> {
+        if !self.terminal_queues.get(host).is_some_and(|queue| {
+            queue
+                .entries
+                .iter()
+                .any(|entry| entry.number == issue_number)
+        }) {
+            return Err(io::Error::other(format!("Issue #{issue_number} is not queued on this host; add it with issue.monitor.queue.push")));
+        }
+        if self.check_issue_assignment(host, issue_number, member_id)? {
+            return Ok(());
         }
         let schedule = &mut self.agent_issue_schedule;
         schedule
@@ -554,6 +605,7 @@ impl IssueMonitorPrefs {
             issue_number,
             decided_by,
             decided_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            member_gone_at: None,
         });
         self.sort_reservations(host);
         self.agent_issue_schedule.advance()
@@ -622,6 +674,7 @@ fn reconcile(prefs: &mut IssueMonitorPrefs, host: &str) -> io::Result<()> {
         .map_err(io::Error::other)?;
     prefs.agent_issue_schedule.keep_reservations_as_decisions();
     prefs.keep_running_members_as_decisions(host);
+    prefs.settle_decision_history();
     let queue: BTreeSet<u64> = prefs
         .terminal_queues
         .get(host)
@@ -709,6 +762,30 @@ impl IssueMonitorPrefs {
 
     /// A launch started before Issue #8526 consumed its plan without leaving a
     /// decision. Keep its member, so a host fault still returns to it.
+    fn settle_decision_history(&mut self) {
+        let members = self
+            .agent_roster
+            .iter()
+            .flat_map(|roster| &roster.members)
+            .collect::<Vec<_>>();
+        let standing = self
+            .terminal_queues
+            .values()
+            .flat_map(|queue| queue.entries.iter().map(|entry| entry.number))
+            .chain(
+                members
+                    .iter()
+                    .filter_map(|member| member.assignment.as_ref()?.issue_number),
+            )
+            .collect();
+        let registered = members
+            .iter()
+            .map(|member| member.agent_member_id.clone())
+            .collect();
+        self.agent_issue_schedule.forget_old_decisions(&standing);
+        self.agent_issue_schedule.note_gone_members(&registered);
+    }
+
     fn keep_running_members_as_decisions(&mut self, host: &str) {
         let running: Vec<_> =
             self.agent_roster
@@ -739,6 +816,7 @@ impl IssueMonitorPrefs {
                     issue_number,
                     decided_by: AgentAssignmentDecider::CarriedOver,
                     decided_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                    member_gone_at: None,
                 });
             }
         }
@@ -1825,6 +1903,91 @@ mod tests {
             waits[0].previous_member_id.as_ref(),
             Some(&roster.members[1].agent_member_id)
         );
+        // The wait began when the member left, not when the Issue was queued,
+        // and a later look does not start it over.
+        let gone_at = "2026-12-24T00:00:00Z".to_string();
+        let decision = prefs
+            .agent_issue_schedule
+            .decisions
+            .iter_mut()
+            .find(|decision| decision.issue_number == 42)
+            .unwrap();
+        assert!(decision.member_gone_at.is_some());
+        decision.member_gone_at = Some(gone_at.clone());
+        super::reconcile(&mut prefs, &host).unwrap();
+        assert_eq!(prefs.assignment_waits(&host)[0].since, gone_at);
+        prefs.agent_roster = Some(roster);
+        super::reconcile(&mut prefs, &host).unwrap();
+        assert!(prefs
+            .agent_issue_schedule
+            .decisions
+            .iter()
+            .all(|decision| decision.member_gone_at.is_none()));
+    }
+
+    /// Only the decisions nothing waits for are history. A queued Issue keeps
+    /// its member however many decisions came after it.
+    #[test]
+    fn issue_8526_trimming_old_decisions_keeps_the_queued_ones() {
+        let (_temp, _home, root, _sessions, roster) = fixture();
+        let host = crate::process::current_hostname();
+        let mut prefs =
+            load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
+                .unwrap();
+        super::reconcile(&mut prefs, &host).unwrap();
+        let standing = prefs.agent_issue_schedule.decisions.clone();
+        assert_eq!(standing.len(), 3);
+        for number in 1000..1000 + super::DECISION_RETENTION as u64 + 5 {
+            prefs.agent_issue_schedule.decide(AgentAssignmentDecision {
+                issue_number: number,
+                ..standing[0].clone()
+            });
+        }
+        super::reconcile(&mut prefs, &host).unwrap();
+        let decisions = &prefs.agent_issue_schedule.decisions;
+        assert_eq!(decisions.len(), super::DECISION_RETENTION + 3);
+        assert_eq!(decisions[..3], standing);
+        assert_eq!(decisions[3].issue_number, 1005, "the oldest go first");
+        assert_eq!(
+            planned_member(&prefs, 42),
+            Some(roster.members[1].agent_member_id.clone())
+        );
+    }
+
+    /// The PM is woken by the reason on the row, which the stored inbox does
+    /// not carry.
+    #[test]
+    fn issue_8526_the_inbox_for_the_pm_names_the_waits() {
+        let (_temp, _home, root, _sessions, roster) = unassigned_fixture();
+        let host = crate::process::current_hostname();
+        let mut prefs =
+            load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
+                .unwrap();
+        prefs
+            .assign_queued_issue(
+                &host,
+                41,
+                &roster.members[0].agent_member_id,
+                AgentAssignmentDecider::Pm,
+            )
+            .unwrap();
+        let mut monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs);
+        monitor.inbox = [41, 42]
+            .map(|number| {
+                serde_json::from_value(serde_json::json!({
+                    "issue": {"number": number, "title": "work", "labels": [], "state": "open"},
+                    "state": "queued",
+                }))
+                .unwrap()
+            })
+            .into();
+        let rows = monitor.inbox_with_assignment_waits();
+        assert_eq!(rows[0].exclusion_reason, None);
+        assert!(rows[1]
+            .exclusion_reason
+            .as_deref()
+            .unwrap()
+            .starts_with(super::ASSIGNMENT_REQUIRED));
     }
 
     #[test]
@@ -3004,6 +3167,7 @@ mod tests {
                         heartbeat_at: "2026-10-25T00:00:00Z".into(),
                         expires_at: "2026-10-25T01:00:00Z".into(),
                         launched_work_id: None,
+                        bundle: Vec::new(),
                     },
                 ));
             Ok(())

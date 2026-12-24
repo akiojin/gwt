@@ -508,9 +508,17 @@ pub fn provider() -> Box<dyn BoardProvider> {
 
 fn after_local_operation<T>(root: &Path, result: Result<T>) -> Result<T> {
     if result.is_ok() {
-        crate::board_discussion_sync::schedule(root);
+        // The canonical Board replaces the older per-post mirror while on.
+        if !crate::board_discussions::schedule(root) {
+            crate::board_discussion_sync::schedule(root);
+        }
     }
     result
+}
+
+fn local_post_committed(root: &Path, entry: &BoardEntry) {
+    crate::board_discussions::post_committed(root, entry);
+    crate::board_discussion_sync::local_post_committed(root, entry);
 }
 
 // --- Free-function shims (same signatures as `gwt_core::coordination`) -------
@@ -519,7 +527,7 @@ fn after_local_operation<T>(root: &Path, result: Result<T>) -> Result<T> {
 pub fn post_entry(worktree_root: &Path, entry: BoardEntry) -> Result<CoordinationSnapshot> {
     let result = provider_for(worktree_root).post_entry(worktree_root, entry.clone());
     if result.is_ok() {
-        crate::board_discussion_sync::local_post_committed(worktree_root, &entry);
+        local_post_committed(worktree_root, &entry);
     }
     after_local_operation(worktree_root, result)
 }
@@ -529,7 +537,7 @@ pub fn post_entry(worktree_root: &Path, entry: BoardEntry) -> Result<Coordinatio
 pub fn post_entry_outcome(worktree_root: &Path, entry: BoardEntry) -> Result<BoardPostOutcome> {
     let result = provider_for(worktree_root).post_entry_outcome(worktree_root, entry.clone());
     if result.is_ok() {
-        crate::board_discussion_sync::local_post_committed(worktree_root, &entry);
+        local_post_committed(worktree_root, &entry);
     }
     after_local_operation(worktree_root, result)
 }
@@ -546,7 +554,7 @@ pub fn post_entry_deterministic(
 ) -> Result<BoardDeterministicOutcome> {
     let result = provider_for(worktree_root).post_entry_deterministic(worktree_root, entry.clone());
     if matches!(&result, Ok(BoardDeterministicOutcome::Appended(_))) {
-        crate::board_discussion_sync::local_post_committed(worktree_root, &entry);
+        local_post_committed(worktree_root, &entry);
     }
     after_local_operation(worktree_root, result)
 }
