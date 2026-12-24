@@ -445,12 +445,6 @@ pub struct MemberTuning {
         skip_serializing_if = "Option::is_none"
     )]
     pub runtime_target: Option<Option<gwt_agent::LaunchRuntimeTarget>>,
-    #[serde(
-        default,
-        deserialize_with = "present_nullable",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub skip_permissions: Option<Option<bool>>,
 }
 
 fn present_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>

@@ -1282,7 +1282,7 @@ fn app_runtime_add_settings_set_preserves_unused_same_tool_member_core() {
         .1;
     let tuning = serde_json::from_value(serde_json::json!({
         "member_id": id, "model": b.model, "reasoning": b.reasoning,
-        "runtime_target": "Docker", "skip_permissions": false,
+        "runtime_target": "Docker",
         "expected_core_revision": core_revision,
     }))
     .unwrap();

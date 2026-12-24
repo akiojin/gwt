@@ -46,10 +46,9 @@ Issues, SPECs, search, and Board context rather than from branch management.
   that signs in to its own account (Claude Code, Codex, …) gets its environment
   automatically; add one for an account reached through Hermes Agent, OpenClaw,
   or OpenCode. Edit an environment to set its model — changes apply from the
-  next session. Skip permissions and Fast mode are set on each agent, with
-  Permissions and Speed on the Agents screen. A new session that
-  starts undelivered work on an Issue runs without permission prompts, whatever
-  Permissions says. A tool that cannot skip them, such as OpenClaw or a custom
+  next session. Fast mode is set on each agent, with Speed on the Agents
+  screen. A new session that starts undelivered work on an Issue runs without
+  permission prompts. A tool that cannot skip them, such as OpenClaw or a custom
   agent without skip arguments, is refused there. It is not refused, and keeps
   its own prompts, when you yourself open a delivered Issue, resume or continue
   a session, or launch without an Issue. An Issue is delivered when it is closed
@@ -1140,8 +1139,8 @@ If a new name is already registered, the message identifies its member and tool;
 **Show member** opens that member's row.
 A new Issue reuses an available member; a continuation prefers its previous member when available.
 New member names are unique across the shared roster and use localized family names when needed.
-Edit a member’s tool, model, reasoning, runtime and permission preferences inline in Agents. Runtime and permission overrides follow that member; Inherit keeps each project’s existing settings. Docker service, shell and routing settings remain project-specific. Changing tools clears the previous tool’s tuning. Manage tools opens installation and updates. Open shell for sign-in opens a shell for the chosen tool’s native sign-in; it does not run a command automatically.
-Saved member settings apply to the next NEW saved-profile candidate launch. Launch Agent uses its current form and asks to skip permission prompts when the tool can; Auto uses tier settings. A new session that starts undelivered work on an Issue runs without permission prompts, whatever the member’s Permissions choice says, and is refused with a tool that cannot skip them. Running Sessions and exact resumed conversations retain their recorded settings.
+Edit a member’s tool, model, reasoning and runtime preferences inline in Agents. A runtime override follows that member; Inherit keeps each project’s existing settings. Docker service, shell and routing settings remain project-specific. Changing tools clears the previous tool’s tuning. Manage tools opens installation and updates. Open shell for sign-in opens a shell for the chosen tool’s native sign-in; it does not run a command automatically.
+Saved member settings apply to the next NEW saved-profile candidate launch. Launch Agent uses its current form and asks to skip permission prompts when the tool can; Auto uses tier settings. A new session that starts undelivered work on an Issue runs without permission prompts, and is refused with a tool that cannot skip them. Running Sessions and exact resumed conversations retain their recorded settings.
 A new Launch Agent on an Issue is planned in three stages after you choose **Configure and start**: **Issue & assignee** (pick a registered agent; its reasoning, speed and personality are shown and stay as saved), **Launch plan** (assignee, execution environment, branch, where the session runs, permissions) and **Confirm**. The session starts as the agent you picked, on the project's execution environment. Resuming, starting with the last settings, opening an existing branch and **Open a shell** stay on the first screen. A launch without an Issue, and a project with no registered agent, keep the settings form.
 Existing rosters migrate when the project runtime starts or Agents is read; older releases cannot edit the new preference format.
 Imported people remain distinct even when their old names match.

@@ -551,21 +551,15 @@ export function renderMemberTuningControls(host, options) {
       input.addEventListener("input", event => edit(input.memberComposing || event.isComposing === true));
     }
     if (target?.canonical.role === "implementation") {
-      for (const [key, caption, choices] of [
-        ["runtime_target", "Runtime", [["", "Inherit launch runtime"], ["Host", "Host"], ["Docker", "Docker"]]],
-        ["skip_permissions", "Permissions", [["", "Inherit launch permissions"], ["false", "Require permission prompts"], ["true", "Skip permission prompts"]]],
-      ]) {
-        const label = document.createElement("label"); label.className = "settings-field";
-        const text = document.createElement("span"); text.textContent = caption;
-        const control = document.createElement("select"); control.className = "settings-select";
-        control.dataset.memberTuningField = key; control.setAttribute("aria-label", caption);
-        for (const [value, name] of choices) { const option = document.createElement("option"); option.value = value; option.textContent = name; control.append(option); }
-        control.addEventListener("change", () => {
-          if (!owns(control) || control.disabled || [...control.options].some(option => option.value === control.value && option.disabled)) return;
-          host.memberTuningOptions.onEdit({ [key]: control.value === "" ? null : key === "skip_permissions" ? control.value === "true" : control.value });
-        });
-        label.append(text, control); host.append(label);
-      }
+      const label = document.createElement("label"); label.className = "settings-field";
+      const text = document.createElement("span"); text.textContent = "Runtime";
+      const control = document.createElement("select"); control.className = "settings-select";
+      control.dataset.memberTuningField = "runtime_target"; control.setAttribute("aria-label", "Runtime");
+      for (const [value, name] of [["", "Inherit launch runtime"], ["Host", "Host"], ["Docker", "Docker"]]) { const option = document.createElement("option"); option.value = value; option.textContent = name; control.append(option); }
+      control.addEventListener("change", () => {
+        if (owns(control) && !control.disabled) host.memberTuningOptions.onEdit({ runtime_target: control.value || null });
+      });
+      label.append(text, control); host.append(label);
       const support = document.createElement("p"); support.className = "settings-help"; support.dataset.permissionsSupport = ""; support.setAttribute("role", "status"); host.append(support);
       const scope = document.createElement("p"); scope.className = "settings-help";
       scope.textContent = "Saved member settings apply to new saved-profile candidate launches. Launch Agent uses its current form; Auto uses tier settings. Current work, history and resumed conversations keep their recorded settings. Inherit uses each route's existing defaults; Docker availability is checked at launch."; host.append(scope);
@@ -642,18 +636,16 @@ export function renderMemberTuningControls(host, options) {
     if (selectedTool) selectedTool.selected = true;
     tool.disabled = !target || !editable || !agentChoices.length;
     tool.setAttribute("aria-invalid", String(!!target?.error && (!target.field || target.field === "agent_id")));
-    for (const key of ["runtime_target", "skip_permissions"]) {
-      const control = host.querySelector(`[data-member-tuning-field="${key}"]`), value = target?.draft[key];
-      for (const option of control.options) option.disabled = key === "skip_permissions" && option.value === "true" && entry?.supports_skip_permissions !== true;
-      const selected = [...control.options].find(option => option.value === (value == null ? "" : String(value)));
-      if (selected) selected.selected = true;
-      control.disabled = !target || !editable;
-      control.setAttribute("aria-invalid", String(!!target?.error && (!target.field || target.field === key)));
-    }
+    const runtime = host.querySelector('[data-member-tuning-field="runtime_target"]');
+    const runtimeChoice = [...runtime.options].find(option => option.value === (target?.draft.runtime_target ?? ""));
+    if (runtimeChoice) runtimeChoice.selected = true;
+    runtime.disabled = !target || !editable;
+    runtime.setAttribute("aria-invalid", String(!!target?.error && (!target.field || target.field === "runtime_target")));
     const support = host.querySelector('[data-permissions-support]');
-    support.textContent = entry?.supports_skip_permissions === true ? "A new session that starts undelivered work on an Issue runs without permission prompts, whatever Permissions says."
+    support.textContent = entry?.supports_skip_permissions === true ? ""
       : entry ? "This tool does not support skipping permission prompts, so a new session cannot start undelivered work on an Issue with it."
         : "Whether this tool can skip permission prompts is unknown until the tool catalog loads.";
+    support.hidden = !support.textContent;
   }
   const speed = host.querySelector('[data-member-tuning-field="speed"]');
   if (speed) {

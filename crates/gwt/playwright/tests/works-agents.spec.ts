@@ -1880,9 +1880,11 @@ test.describe("Works and Agents approved baseline", () => {
     await roster(page).locator('.roster-row[data-member-id="m-idle"]').click();
     const detail = roster(page).locator('.roster-detail');
     // Issue #7647 AC-3: an implementation member's ledger entry offers where
-    // it runs and its permissions, but no tool, model or reasoning.
+    // it runs, but no tool, model or reasoning.
     await expect(detail.locator('[data-member-tuning-field="model"]')).toBeHidden();
-    // #4777: Permissions says where it does not apply once the catalog is known.
+    // #4777: permissions are not an agent's setting; the line below only says
+    // whether the tool can skip prompts.
+    await expect(detail.locator('[data-member-tuning-field="skip_permissions"]')).toHaveCount(0);
     const permissionScope = detail.locator("[data-permissions-support]");
     await expect(permissionScope).toContainText("unknown until the tool catalog loads");
     await permissionScope.scrollIntoViewIfNeeded();
@@ -2124,7 +2126,7 @@ async function installWorksAgentsBackend(page: Page) {
               this.emit({ kind: "agent_roster_error", project_key: projectKey, request_id: message.request_id, message: "Core changed" }); return;
             }
             member.saved_implementation_core = { ...member.saved_implementation_core, model: message.action.model, reasoning: message.action.reasoning,
-              ...Object.fromEntries(["runtime_target", "skip_permissions"].filter(field => Object.hasOwn(message.action, field)).map(field => [field, message.action[field]])) };
+              ...Object.fromEntries(["runtime_target"].filter(field => Object.hasOwn(message.action, field)).map(field => [field, message.action[field]])) };
             revision++; member.saved_implementation_core_revision = `core-${member.agent_member_id}-${revision}`;
             this.emit({ ...rosterSnapshot(), request_id: message.request_id }); return;
           }
