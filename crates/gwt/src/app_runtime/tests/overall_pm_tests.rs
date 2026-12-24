@@ -96,9 +96,8 @@ fn a_machine_that_never_used_it_does_nothing() {
 fn on_a_new_machine_it_waits_for_the_setup_to_start_it() {
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
-    runtime.tabs.clear();
-    runtime.recent_projects.clear();
+    let mut runtime = sample_runtime(temp.path(), Vec::new(), None);
+    runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
     overall_pm::set_enabled(true).unwrap();
     look(&mut runtime);
     assert!(runtime.tabs.is_empty(), "nothing starts by itself");

@@ -112,7 +112,8 @@ impl AppRuntime {
         let _ = self.blocking_tasks.try_spawn(move || {
             if may_wait
                 && overall_pm::enabled()
-                && gwt::first_run_setup::waits_for_start().unwrap_or(false)
+                // A ledger that cannot be read is no sign of a start.
+                && gwt::first_run_setup::waits_for_start().unwrap_or(true)
             {
                 return;
             }
