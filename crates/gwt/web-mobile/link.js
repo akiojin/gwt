@@ -1,0 +1,609 @@
+// The phone's side of a direct connection to gwt on the person's PC
+// (Issue #6476; the PC's side is `src/mobile_host/`).
+//
+// GitHub is only a mailbox and is not trusted: this file acts on an answer
+// only when the PC whose key was in the QR code signed it, and signs the PC's
+// challenges only when every field matches this phone's own connection. It
+// touches no page element, so that the tests can run it without a browser.
+
+const API = "https://api.github.com";
+const STUN = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"];
+const GATHER_MS = 4_000;
+// A PC that has not been used for a day looks every 15 seconds.
+const ANSWER_MS = 75_000;
+const DIRECT_MS = 25_000;
+const REPLY_MS = 20_000;
+const SILENCE_MS = 5_000;
+const MAX_FRAME = 16 * 1024;
+const MAX_SNAPSHOT = 4 * 1024 * 1024;
+const INPUT_CHARS = 2_000;
+const CHANNEL_LABEL = "gwt";
+const HEX32 = /^[0-9a-f]{64}$/;
+
+/// `kind` is what the screen explains to the person:
+/// offline, github, ended, computer, direct, expired, declined, invalid.
+export class LinkFailure extends Error {
+  constructor(kind, detail = kind) {
+    super(detail);
+    this.name = "LinkFailure";
+    this.kind = kind;
+  }
+}
+
+const bytesOf = text => new TextEncoder().encode(text);
+const textOf = bytes => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+
+export function toBase64Url(bytes) {
+  let binary = "";
+  for (const byte of new Uint8Array(bytes)) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+export function fromBase64(text) {
+  const binary = atob(text.replaceAll("-", "+").replaceAll("_", "/"));
+  return Uint8Array.from(binary, character => character.charCodeAt(0));
+}
+
+const toHex = bytes =>
+  Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+
+async function sha256Hex(data) {
+  return toHex(await crypto.subtle.digest("SHA-256", typeof data === "string" ? bytesOf(data) : data));
+}
+
+/// The text of a QR code or of its copied form. Throws `invalid` or `expired`.
+export function readPairingCode(text, now = Date.now()) {
+  const trimmed = String(text).trim();
+  let fields;
+  try {
+    if (!trimmed.startsWith("gwt1:")) throw new Error("prefix");
+    fields = JSON.parse(trimmed.slice(5));
+  } catch {
+    throw new LinkFailure("invalid", "This is not a gwt code.");
+  }
+  const [repository, issue, comment, token, fingerprint, secret, hostId, project, expiresAt] =
+    Array.isArray(fields) ? fields : [];
+  const words = [repository, token, fingerprint, secret, hostId, project];
+  if (
+    fields.length !== 9 ||
+    words.some(word => typeof word !== "string" || !word) ||
+    ![issue, comment, expiresAt].every(number => Number.isSafeInteger(number) && number > 0) ||
+    !/^[A-Za-z0-9-]+\/gwt-mobile-link$/.test(repository) ||
+    !/^[\x21-\x7e]+$/.test(token) ||
+    fromBase64(fingerprint).length !== 32 ||
+    fromBase64(secret).length !== 32
+  ) {
+    throw new LinkFailure("invalid", "This is not a gwt code.");
+  }
+  if (now >= expiresAt * 1000) throw new LinkFailure("expired");
+  return {
+    mailbox: { repository, issue, comment, token },
+    hostFingerprint: toHex(fromBase64(fingerprint)),
+    hostId,
+    project,
+    secret: fromBase64(secret),
+  };
+}
+
+/// This phone's own key. The private half can never leave the browser.
+export async function createDeviceKey() {
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, [
+    "sign",
+    "verify",
+  ]);
+  return { privateKey: pair.privateKey, publicKey: await exportKey(pair.publicKey) };
+}
+
+const exportKey = async key => new Uint8Array(await crypto.subtle.exportKey("raw", key));
+
+const signWith = async (privateKey, bytes) =>
+  toBase64Url(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, privateKey, bytes));
+
+/// Six digits both screens show while the person approves the phone.
+export async function checkCode(signingPayload) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    bytesOf(`gwt-mobile-check-v1\0${signingPayload}`),
+  );
+  return String(new DataView(digest).getUint32(0) % 1_000_000).padStart(6, "0");
+}
+
+/// The one certificate fingerprint an SDP names, as lower-case hex.
+export function sdpFingerprint(sdp) {
+  const found = new Set(
+    Array.from(sdp.matchAll(/^a=fingerprint:(\S+) (\S+)\s*$/gm), ([, kind, value]) =>
+      kind.toLowerCase() === "sha-256" ? value.replaceAll(":", "").toLowerCase() : "",
+    ),
+  );
+  const [only] = found;
+  if (found.size !== 1 || !HEX32.test(only)) throw new LinkFailure("invalid", "Unusable SDP");
+  return only;
+}
+
+/// One phone's place in the person's repository.
+class Mailbox {
+  constructor({ repository, issue, comment, token }, { fetch, api }) {
+    this.offerUrl = `${api}/repos/${repository}/issues/${issue}`;
+    this.answerUrl = `${api}/repos/${repository}/issues/comments/${comment}`;
+    this.token = token;
+    this.fetch = fetch;
+    this.etag = null;
+  }
+
+  async call(url, init, headers = {}) {
+    let response;
+    try {
+      response = await this.fetch(url, {
+        ...init,
+        cache: "no-store",
+        credentials: "omit",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        headers: {
+          accept: "application/vnd.github+json",
+          authorization: `Bearer ${this.token}`,
+          "x-github-api-version": "2022-11-28",
+          ...headers,
+        },
+      });
+    } catch (error) {
+      if (init.signal?.aborted) throw error;
+      throw new LinkFailure(globalThis.navigator?.onLine === false ? "offline" : "github");
+    }
+    // GitHub answers so once the PC withdrew this phone's access.
+    if ([401, 404, 410].includes(response.status)) throw new LinkFailure("ended");
+    if (!response.ok && response.status !== 304) throw new LinkFailure("github");
+    return response;
+  }
+
+  async writeOffer(body, signal) {
+    await this.call(
+      this.offerUrl,
+      { method: "PATCH", body: JSON.stringify({ body: JSON.stringify(body) }), signal },
+      { "content-type": "application/json" },
+    );
+  }
+
+  /// The text the PC left, or `null` while it is unchanged.
+  async readAnswer(signal) {
+    const headers = this.etag ? { "if-none-match": this.etag } : {};
+    const response = await this.call(this.answerUrl, { method: "GET", signal }, headers);
+    if (response.status === 304) return null;
+    this.etag = response.headers.get("etag");
+    return String((await response.json()).body ?? "");
+  }
+}
+
+function pause(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const stop = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", stop);
+      resolve();
+    }, ms);
+    if (signal?.aborted) stop();
+    else signal?.addEventListener("abort", stop, { once: true });
+  });
+}
+
+/// The data channel's frames, read one by one until `follow` takes over.
+class Frames {
+  constructor(channel) {
+    this.channel = channel;
+    this.queue = [];
+    this.waiting = null;
+    this.follower = null;
+    this.closed = false;
+    channel.onmessage = ({ data }) => this.push(data);
+    channel.onclose = () => this.end();
+  }
+
+  push(data) {
+    if (typeof data !== "string" || data.length > MAX_FRAME) return this.channel.close();
+    if (this.follower) return this.follower.frame(data);
+    if (this.waiting) this.waiting.resolve(data);
+    else this.queue.push(data);
+  }
+
+  end() {
+    if (this.closed) return;
+    this.closed = true;
+    this.waiting?.reject(new LinkFailure("computer", "The computer closed the connection."));
+    this.follower?.end();
+  }
+
+  /// The next frame of `type`. Anything else breaks the protocol.
+  async next(type, ms) {
+    let timer;
+    const text = await new Promise((resolve, reject) => {
+      if (this.queue.length) return resolve(this.queue.shift());
+      if (this.closed) return reject(new LinkFailure("computer"));
+      this.waiting = { resolve, reject };
+      timer = setTimeout(() => reject(new LinkFailure("computer")), ms);
+    }).finally(() => {
+      clearTimeout(timer);
+      this.waiting = null;
+    });
+    let frame;
+    try {
+      frame = JSON.parse(text);
+    } catch {
+      throw new LinkFailure("invalid");
+    }
+    if (frame?.type !== type) throw new LinkFailure("invalid", `Expected ${type}`);
+    return frame;
+  }
+
+  follow(follower) {
+    this.follower = follower;
+    for (const frame of this.queue.splice(0)) follower.frame(frame);
+    if (this.closed) follower.end();
+  }
+}
+
+/// Every field of the PC's challenge that this phone knows itself must match
+/// before the phone signs it.
+function expectFields(payload, expected) {
+  let fields;
+  try {
+    fields = JSON.parse(payload);
+  } catch {
+    throw new LinkFailure("invalid");
+  }
+  const matches =
+    Array.isArray(fields) &&
+    fields.length === expected.length &&
+    expected.every((want, index) =>
+      typeof want === "function"
+        ? want(fields[index])
+        : JSON.stringify(fields[index]) === JSON.stringify(want),
+    );
+  if (!matches) throw new LinkFailure("invalid", "The computer's challenge names something else.");
+}
+
+const isEpoch = value => typeof value === "string" && value.length > 0;
+const isNonce = value => typeof value === "string" && HEX32.test(value);
+const isTime = value => Number.isSafeInteger(value) && value > 0;
+
+async function verifyAnswer(text, { hostFingerprint, hostId, origin, issue, connectionId, offer }) {
+  let answer;
+  try {
+    answer = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  // Somebody else's or an earlier exchange: keep waiting for ours.
+  if (answer?.connection_id !== connectionId) return null;
+  if (answer.v !== 1 || answer.type !== "answer" || typeof answer.sdp !== "string") {
+    throw new LinkFailure("invalid");
+  }
+  const hostKey = fromBase64(answer.host_key);
+  if ((await sha256Hex(hostKey)) !== hostFingerprint) {
+    throw new LinkFailure("invalid", "The answer is not from the computer you paired.");
+  }
+  const key = await crypto.subtle.importKey(
+    "raw",
+    hostKey,
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["verify"],
+  );
+  const signed = JSON.stringify([
+    "gwt-mobile-answer-v1",
+    hostId,
+    origin,
+    issue,
+    connectionId,
+    await sha256Hex(offer),
+    await sha256Hex(answer.sdp),
+  ]);
+  const genuine = await crypto.subtle.verify(
+    { name: "ECDSA", hash: "SHA-256" },
+    key,
+    fromBase64(answer.sig),
+    bytesOf(signed),
+  );
+  if (!genuine) throw new LinkFailure("invalid", "The answer is not from the computer you paired.");
+  return answer.sdp;
+}
+
+function gathered(peer, signal) {
+  if (peer.iceGatheringState === "complete") return Promise.resolve();
+  const done = new Promise(resolve => {
+    peer.addEventListener("icegatheringstatechange", () => {
+      if (peer.iceGatheringState === "complete") resolve();
+    });
+  });
+  // One silent STUN server must not hold up the addresses already found.
+  return Promise.race([done, pause(GATHER_MS, signal)]);
+}
+
+function opened(peer, channel, signal) {
+  const open = new Promise((resolve, reject) => {
+    if (channel.readyState === "open") return resolve();
+    channel.onopen = resolve;
+    peer.addEventListener("connectionstatechange", () => {
+      if (["failed", "closed"].includes(peer.connectionState)) reject(new LinkFailure("direct"));
+    });
+  });
+  return Promise.race([
+    open,
+    pause(DIRECT_MS, signal).then(() => {
+      throw new LinkFailure("direct");
+    }),
+  ]);
+}
+
+/// Connect to the PC. `computer` is a stored one (`deviceId` and `key` set) or
+/// what `readPairingCode` returned with a new `key` and this phone's `name`.
+/// `onStage` is told `finding`, `answered`, `approve` (with the check code)
+/// and `approved`. Resolves to the connection and the device's identity.
+export async function connect(computer, options = {}) {
+  const {
+    onStage = () => {},
+    signal,
+    origin = globalThis.location?.origin,
+    api = API,
+    stun = STUN,
+    fetch = globalThis.fetch.bind(globalThis),
+    PeerConnection = globalThis.RTCPeerConnection,
+  } = options;
+  const { mailbox, hostId, hostFingerprint, project, key } = computer;
+  const box = new Mailbox(mailbox, { fetch, api });
+  const peer = new PeerConnection({ iceServers: stun.length ? [{ urls: stun }] : [] });
+  try {
+    signal?.throwIfAborted();
+    const channel = peer.createDataChannel(CHANNEL_LABEL);
+    const frames = new Frames(channel);
+    await peer.setLocalDescription(await peer.createOffer());
+    await gathered(peer, signal);
+    const offer = peer.localDescription.sdp;
+    const connectionId = crypto.randomUUID();
+    const at = Math.floor(Date.now() / 1000);
+    const deviceId = computer.deviceId ?? null;
+    const message = bytesOf(
+      JSON.stringify([
+        "gwt-mobile-offer-v1",
+        hostId,
+        origin,
+        mailbox.issue,
+        deviceId ?? "pair",
+        connectionId,
+        at,
+        await sha256Hex(offer),
+      ]),
+    );
+    const sig = deviceId
+      ? await signWith(key.privateKey, message)
+      : await sealWith(computer.secret, message);
+    // Learn the current answer first: GitHub then sends only a new one.
+    await box.readAnswer(signal);
+    await box.writeOffer(
+      { v: 1, type: "offer", connection_id: connectionId, at, device_id: deviceId, sdp: offer, sig },
+      signal,
+    );
+    onStage("finding");
+    const answer = await waitForAnswer(box, signal, text =>
+      verifyAnswer(text, {
+        hostFingerprint,
+        hostId,
+        origin,
+        issue: mailbox.issue,
+        connectionId,
+        offer,
+      }),
+    );
+    onStage("answered");
+    await peer.setRemoteDescription({ type: "answer", sdp: answer });
+    await opened(peer, channel, signal);
+    const abort = () => peer.close();
+    signal?.addEventListener("abort", abort, { once: true });
+
+    const send = frame => channel.send(JSON.stringify(frame));
+    const known = {
+      host: { host_id: hostId, coordinator_origin: origin },
+      key: await sha256Hex(key.publicKey),
+      connectionId,
+      hostPeer: sdpFingerprint(answer),
+      ownPeer: sdpFingerprint(offer),
+    };
+    const device = deviceId
+      ? { deviceId, expiresAt: computer.expiresAt }
+      : await pair({ frames, send, computer, known, onStage });
+    // Once now, and again every few minutes for as long as the PC asks.
+    const prove = async challenge => {
+      expectFields(challenge.signing_payload, [
+        "gwt-mobile-auth-v2",
+        "pc-host",
+        "mobile-client",
+        known.host,
+        isEpoch,
+        device.deviceId,
+        known.key,
+        project,
+        connectionId,
+        known.hostPeer,
+        known.ownPeer,
+        isNonce,
+        challenge.challenge_id,
+        isTime,
+        isTime,
+      ]);
+      send({
+        type: "auth_proof",
+        challenge_id: challenge.challenge_id,
+        signature: await signWith(key.privateKey, bytesOf(challenge.signing_payload)),
+      });
+    };
+    await prove(await frames.next("auth_challenge", REPLY_MS));
+    signal?.removeEventListener("abort", abort);
+    return { ...device, connection: new Connection(peer, channel, frames, prove) };
+  } catch (error) {
+    peer.close();
+    throw error;
+  }
+}
+
+async function sealWith(secret, bytes) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    secret,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  return toBase64Url(await crypto.subtle.sign("HMAC", key, bytes));
+}
+
+async function waitForAnswer(box, signal, verify) {
+  const deadline = Date.now() + ANSWER_MS;
+  let failures = 0;
+  while (Date.now() < deadline) {
+    await pause(1_000 * 2 ** Math.min(failures, 4), signal);
+    try {
+      const text = await box.readAnswer(signal);
+      failures = 0;
+      const answer = text === null ? null : await verify(text);
+      if (answer !== null) return answer;
+    } catch (error) {
+      // A moment without GitHub is not the end of the attempt.
+      if (!["offline", "github"].includes(error?.kind) || ++failures > 3) throw error;
+    }
+  }
+  throw new LinkFailure("computer");
+}
+
+async function pair({ frames, send, computer, known, onStage }) {
+  const { key, name, project } = computer;
+  send({ type: "pair_request", name, public_key: toBase64Url(key.publicKey), project });
+  const challenge = await frames.next("pair_challenge", REPLY_MS);
+  const payload = challenge.signing_payload;
+  let expiresAt = 0;
+  expectFields(payload, [
+    "gwt-mobile-pair-v1",
+    "pc-host",
+    "mobile-client",
+    known.host,
+    isEpoch,
+    known.key,
+    name,
+    project,
+    known.connectionId,
+    known.hostPeer,
+    known.ownPeer,
+    isNonce,
+    challenge.request_id,
+    isTime,
+    value => isTime(value) && (expiresAt = value) > 0,
+  ]);
+  send({
+    type: "pair_proof",
+    request_id: challenge.request_id,
+    signature: await signWith(key.privateKey, bytesOf(payload)),
+  });
+  onStage("approve", await checkCode(payload));
+  let paired;
+  try {
+    paired = await frames.next("paired", Math.max(0, expiresAt * 1000 - Date.now()) + REPLY_MS);
+  } catch (error) {
+    // The PC only closes here when the person declined or the time ran out.
+    throw error.kind === "computer" ? new LinkFailure("declined") : error;
+  }
+  if (typeof paired.device_id !== "string" || !isTime(paired.expires_at)) {
+    throw new LinkFailure("invalid");
+  }
+  onStage("approved");
+  return { deviceId: paired.device_id, expiresAt: paired.expires_at };
+}
+
+/// An authenticated connection. Set `onEvent` and `onEnd`, then call `start`.
+export class Connection {
+  constructor(peer, channel, frames, prove) {
+    this.peer = peer;
+    this.channel = channel;
+    this.frames = frames;
+    this.prove = prove;
+    this.sequence = 0n;
+    this.partial = null;
+    this.onEvent = () => {};
+    this.onEnd = () => {};
+    let silence;
+    peer.addEventListener("connectionstatechange", () => {
+      clearTimeout(silence);
+      if (["failed", "closed"].includes(peer.connectionState)) this.close();
+      // A PC that ended this phone's access goes silent without a word.
+      if (peer.connectionState === "disconnected") {
+        silence = setTimeout(() => this.close(), SILENCE_MS);
+      }
+    });
+  }
+
+  start() {
+    this.frames.follow({ frame: text => this.receive(text), end: () => this.close() });
+  }
+
+  receive(text) {
+    let event;
+    try {
+      const frame = JSON.parse(text);
+      event = frame.type === "snapshot_chunk" ? this.collect(frame) : frame;
+    } catch {
+      return this.close();
+    }
+    if (event?.type === "auth_challenge") this.prove(event).catch(() => this.close());
+    else if (event) this.onEvent(event);
+  }
+
+  /// Chunks of one snapshot arrive in order and are never mixed.
+  collect({ snapshot_id: id, index, count, data_base64: data }) {
+    if (index === 0) this.partial = { id, count, parts: [], size: 0 };
+    const partial = this.partial;
+    if (!partial || partial.id !== id || partial.count !== count || partial.parts.length !== index) {
+      throw new Error("snapshot order");
+    }
+    const bytes = fromBase64(data);
+    partial.size += bytes.length;
+    if (partial.size > MAX_SNAPSHOT) throw new Error("snapshot size");
+    partial.parts.push(bytes);
+    if (partial.parts.length < count) return null;
+    this.partial = null;
+    const whole = new Uint8Array(partial.size);
+    let offset = 0;
+    for (const part of partial.parts) {
+      whole.set(part, offset);
+      offset += part.length;
+    }
+    return JSON.parse(textOf(whole));
+  }
+
+  /// Type into one pane. Long text goes in order in several frames.
+  input(window, data) {
+    const characters = Array.from(data);
+    for (let start = 0; start < characters.length; start += INPUT_CHARS) {
+      this.send({
+        type: "terminal_input",
+        window,
+        data: characters.slice(start, start + INPUT_CHARS).join(""),
+        sequence: String(this.sequence++),
+      });
+    }
+  }
+
+  resync() {
+    this.send({ type: "snapshot_resync" });
+  }
+
+  send(frame) {
+    if (this.channel.readyState === "open") this.channel.send(JSON.stringify(frame));
+  }
+
+  close() {
+    if (this.ended) return;
+    this.ended = true;
+    this.peer.close();
+    this.onEnd();
+  }
+}

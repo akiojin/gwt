@@ -1,0 +1,156 @@
+//! The person's controls for mobile connections on this PC (Issue #6476,
+//! FR-009, FR-014 to FR-018, FR-024).
+//!
+//! Served only to the gwt screen on this PC. Enabling, pairing and approving
+//! are deliberately not `gwtd` operations: an agent running in a pane must not
+//! be able to let a phone in, and the pairing code must not reach its log.
+
+use super::{
+    github::MobileApp,
+    link::{LinkSetup, LinkStatus, Pairing},
+    DeviceSummary, MobileHost,
+};
+use crate::mobile_transport::MobileSessionLauncher;
+use gwt_core::repo_hash::ProjectKey;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use uuid::Uuid;
+
+/// gwt's registered GitHub App. Empty until the owner registered it: the
+/// feature then says so and stays off.
+const REGISTERED_APP: Option<(&str, &str, &str)> = None;
+
+/// `client_id,slug,page origin` of another App, to try one before a release.
+pub const APP_VARIABLE: &str = "GWT_MOBILE_GITHUB_APP";
+
+pub fn configured_app(overridden: Option<&str>) -> Option<MobileApp> {
+    let (client_id, slug, page_origin) = match overridden {
+        Some(value) => {
+            let mut parts = value.split(',').map(str::trim);
+            let app = (parts.next()?, parts.next()?, parts.next()?);
+            if parts.next().is_some() {
+                return None;
+            }
+            app
+        }
+        None => REGISTERED_APP?,
+    };
+    let word = |value: &str| {
+        !value.is_empty()
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+    };
+    (word(client_id) && word(slug)).then(|| MobileApp {
+        client_id: client_id.to_owned(),
+        slug: slug.to_owned(),
+        page_origin: page_origin.to_owned(),
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PanelAction {
+    Status {},
+    Enable {},
+    Disable {},
+    /// `create_repository` is the person's agreement to the private
+    /// repository, asked for by [`Pairing::AskRepository`].
+    Pair {
+        project: String,
+        #[serde(default)]
+        create_repository: bool,
+    },
+    CancelPairing {},
+    Approve {
+        request_id: String,
+    },
+    Refuse {
+        request_id: String,
+    },
+    Revoke {
+        device_id: Uuid,
+    },
+}
+
+#[derive(Debug, Serialize)]
+pub struct PanelView {
+    /// False while this gwt has no registered GitHub App.
+    pub available: bool,
+    pub enabled: bool,
+    /// The address to open on the phone.
+    pub page: Option<String>,
+    pub pairing: Pairing,
+    pub link: LinkStatus,
+    pub devices: Vec<DeviceSummary>,
+}
+
+pub struct PanelContext<'a> {
+    pub launcher: &'a MobileSessionLauncher,
+    pub home: &'a Path,
+    pub app: Option<MobileApp>,
+    pub setup: &'a dyn Fn(MobileApp) -> LinkSetup,
+    pub now: u64,
+}
+
+impl MobileHost {
+    /// Carry out one action and return what to show. Errors are in words and
+    /// carry no secret.
+    pub fn panel(
+        &mut self,
+        action: PanelAction,
+        context: &PanelContext<'_>,
+    ) -> Result<PanelView, String> {
+        let words = |error: super::link::LinkError| error.to_string();
+        match action {
+            PanelAction::Status {} => {}
+            PanelAction::Enable {} => {
+                let app = context
+                    .app
+                    .clone()
+                    .ok_or("Phone connections are not available in this version of gwt yet.")?;
+                self.enable_link(context.launcher, context.home, (context.setup)(app))
+                    .map_err(words)?;
+            }
+            PanelAction::Disable {} => self.disable(),
+            PanelAction::Pair {
+                project,
+                create_repository,
+            } => {
+                let project = ProjectKey::parse(&project).map_err(|_| "Unknown project.")?;
+                self.link()
+                    .ok_or("Turn on phone connections first.")?
+                    .pair(project, create_repository)
+                    .map_err(words)?;
+            }
+            PanelAction::CancelPairing {} => {
+                if let Some(link) = self.link() {
+                    link.cancel_pairing();
+                }
+            }
+            PanelAction::Approve { request_id } => {
+                self.approve_phone(&request_id, context.now)
+                    .map_err(words)?;
+            }
+            PanelAction::Refuse { request_id } => {
+                self.refuse_phone(&request_id).map_err(words)?;
+            }
+            PanelAction::Revoke { device_id } => {
+                self.revoke_device(device_id)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        Ok(PanelView {
+            available: context.app.is_some(),
+            enabled: self.link().is_some(),
+            page: context.app.as_ref().map(|app| app.page_origin.clone()),
+            pairing: self.link().map(|link| link.pairing()).unwrap_or_default(),
+            link: self.link().map(|link| link.status()).unwrap_or_default(),
+            devices: if self.link().is_some() {
+                self.device_summaries().map_err(|error| error.to_string())?
+            } else {
+                Vec::new()
+            },
+        })
+    }
+}
