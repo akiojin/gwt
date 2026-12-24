@@ -17,10 +17,10 @@ use gwt::project_transport::PreparedActiveWorkKind;
 use gwt::{
     cleanup_selected_branches_with_progress, collapse_duplicate_session_tabs,
     list_branch_entries_with_active_sessions, load_knowledge_bridge, load_restored_workspace_state,
-    load_session_state, migrate_legacy_workspace_state, AttachmentProgressPhase, BackendEvent,
-    BranchCleanupOptions, BranchEntriesPhase, BranchListEntry, ContentLimits, FrontendEvent,
-    KnowledgeKind, LaunchWizardState, LiveSessionEntry, ShellLaunchConfig, UiTracePayload,
-    WindowPreset, WindowProcessStatus, WindowRegistry, APP_NAME,
+    migrate_legacy_workspace_state, AttachmentProgressPhase, BackendEvent, BranchCleanupOptions,
+    BranchEntriesPhase, BranchListEntry, ContentLimits, FrontendEvent, KnowledgeKind,
+    LaunchWizardState, LiveSessionEntry, ShellLaunchConfig, UiTracePayload, WindowPreset,
+    WindowProcessStatus, WindowRegistry, APP_NAME,
 };
 use tao::{
     event::Event,
@@ -214,33 +214,141 @@ fn load_tray_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
     Some((img.into_raw(), w, h))
 }
 
+/// One pixel of the round error badge in the lower right corner.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrayBadgePixel {
+    /// Just outside the badge, within the requested gap.
+    Gap,
+    Disc,
+    /// The exclamation mark inside the disc.
+    Mark,
+}
+
+/// Visit every badge pixel with its RGBA slice.
+fn paint_tray_error_badge(
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+    gap: i64,
+    paint: impl Fn(TrayBadgePixel, &mut [u8]),
+) {
+    let radius = (width.min(height) / 4).max(1) as i64;
+    let cx = i64::from(width) - radius;
+    let cy = i64::from(height) - radius;
+    for (index, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let dx = index as i64 % i64::from(width) - cx;
+        let dy = index as i64 / i64::from(width) - cy;
+        let distance = dx * dx + dy * dy;
+        if distance <= radius * radius {
+            let mark = dx.abs() <= (radius / 6).max(1)
+                && ((dy >= -radius / 2 && dy <= radius / 6)
+                    || (dy >= radius / 3 && dy <= radius / 2));
+            paint(
+                if mark {
+                    TrayBadgePixel::Mark
+                } else {
+                    TrayBadgePixel::Disc
+                },
+                pixel,
+            );
+        } else if distance <= (radius + gap) * (radius + gap) {
+            paint(TrayBadgePixel::Gap, pixel);
+        }
+    }
+}
+
 /// Derive the error badge from the existing icon; recovery uses its original
 /// pixels. Decode once at startup rather than inside the dispatch hot path.
+#[cfg(any(not(target_os = "macos"), test))]
 fn load_tray_icon_rgba_for_state(has_error: bool) -> Option<(Vec<u8>, u32, u32)> {
     let (mut rgba, width, height) = load_tray_icon_rgba()?;
     if has_error {
-        let radius = (width.min(height) / 4).max(1) as i64;
-        let cx = i64::from(width) - radius;
-        let cy = i64::from(height) - radius;
-        for y in 0..height {
-            for x in 0..width {
-                let dx = i64::from(x) - cx;
-                let dy = i64::from(y) - cy;
-                if dx * dx + dy * dy <= radius * radius {
-                    let offset = ((y * width + x) * 4) as usize;
-                    let mark = dx.abs() <= (radius / 6).max(1)
-                        && ((dy >= -radius / 2 && dy <= radius / 6)
-                            || (dy >= radius / 3 && dy <= radius / 2));
-                    rgba[offset..offset + 4].copy_from_slice(if mark {
-                        &[255, 255, 255, 255]
-                    } else {
-                        &[208, 32, 40, 255]
-                    });
-                }
+        paint_tray_error_badge(&mut rgba, width, height, 0, |part, pixel| match part {
+            TrayBadgePixel::Mark => pixel.copy_from_slice(&[255, 255, 255, 255]),
+            TrayBadgePixel::Disc => pixel.copy_from_slice(&[208, 32, 40, 255]),
+            TrayBadgePixel::Gap => {}
+        });
+    }
+    Some((rgba, width, height))
+}
+
+/// Issue #8132: the macOS menu bar draws a template image from its alpha alone
+/// and picks the color itself. Keep only the bright logo strokes, without the
+/// dark app-icon plate, and cut the error badge out so its shape is readable.
+#[cfg(any(target_os = "macos", test))]
+fn load_tray_template_rgba_for_state(has_error: bool) -> Option<(Vec<u8>, u32, u32)> {
+    // The strokes are far brighter than the plate and its shadow.
+    const PLATE_LUMA: u32 = 100;
+    const STROKE_LUMA: u32 = 160;
+    let (source, width, height) = load_tray_icon_rgba()?;
+    let coverage = |x: u32, y: u32| {
+        let offset = ((y * width + x) * 4) as usize;
+        let [r, g, b, a] = [0, 1, 2, 3].map(|channel| u32::from(source[offset + channel]));
+        let luma = (r * 299 + g * 587 + b * 114) / 1000;
+        let stroke = luma.clamp(PLATE_LUMA, STROKE_LUMA) - PLATE_LUMA;
+        (stroke * a / (STROKE_LUMA - PLATE_LUMA)) as u8
+    };
+    let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+    for y in 0..height {
+        for x in 0..width {
+            if coverage(x, y) > 0 {
+                (left, top) = (left.min(x), top.min(y));
+                (right, bottom) = (right.max(x), bottom.max(y));
             }
         }
     }
-    Some((rgba, width, height))
+    if left > right {
+        return None;
+    }
+    // A square around the logo: the menu bar scales the image to a fixed height.
+    let (logo_width, logo_height) = (right - left + 1, bottom - top + 1);
+    let side = logo_width.max(logo_height);
+    let (pad_x, pad_y) = ((side - logo_width) / 2, (side - logo_height) / 2);
+    let mut rgba = vec![0; (side * side * 4) as usize];
+    for y in 0..logo_height {
+        for x in 0..logo_width {
+            let offset = (((y + pad_y) * side + x + pad_x) * 4) as usize;
+            rgba[offset + 3] = coverage(left + x, top + y);
+        }
+    }
+    if has_error {
+        let gap = i64::from(side / 16);
+        paint_tray_error_badge(&mut rgba, side, side, gap, |part, pixel| {
+            pixel[3] = if part == TrayBadgePixel::Disc { 255 } else { 0 };
+        });
+    }
+    Some((rgba, side, side))
+}
+
+fn load_tray_icon_for_state(has_error: bool) -> Option<tray_icon::Icon> {
+    #[cfg(target_os = "macos")]
+    let pixels = load_tray_template_rgba_for_state(has_error);
+    #[cfg(not(target_os = "macos"))]
+    let pixels = load_tray_icon_rgba_for_state(has_error);
+    let (rgba, width, height) = pixels?;
+    tray_icon::Icon::from_rgba(rgba, width, height).ok()
+}
+
+/// Every icon change goes through these two, so that the macOS template flag
+/// survives the switch to the error icon and back.
+#[cfg(target_os = "macos")]
+fn with_tray_icon(builder: TrayIconBuilder, icon: tray_icon::Icon) -> TrayIconBuilder {
+    builder.with_icon_templated(icon)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn with_tray_icon(builder: TrayIconBuilder, icon: tray_icon::Icon) -> TrayIconBuilder {
+    builder.with_icon(icon)
+}
+
+#[cfg(target_os = "macos")]
+fn set_tray_icon(tray: &tray_icon::TrayIcon, icon: tray_icon::Icon) -> tray_icon::Result<()> {
+    tray.set_icon_templated(Some(icon))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_tray_icon(tray: &tray_icon::TrayIcon, icon: tray_icon::Icon) -> tray_icon::Result<()> {
+    tray.set_icon(Some(icon))
 }
 
 /// Called only from tao's MainEventsCleared handler. Retain the submenu handle
@@ -2652,7 +2760,7 @@ enum UserEvent {
     ProjectForceStopComplete {
         project_root: PathBuf,
         client_id: ClientId,
-        revision: (u64, u64),
+        revision: app_runtime::ProjectForceStopRevision,
         error: Option<String>,
         status: Option<Box<gwt::IssueMonitorStatusView>>,
     },
@@ -3190,6 +3298,38 @@ mod tests {
         assert_eq!((normal.1, normal.2), (error.1, error.2));
         assert_ne!(normal.0, error.0);
         assert_eq!(super::load_tray_icon_rgba_for_state(false).unwrap(), normal);
+    }
+
+    #[test]
+    fn macos_tray_template_is_a_mask_whose_error_state_differs_by_shape() {
+        let (normal, width, height) =
+            super::load_tray_template_rgba_for_state(false).expect("template icon");
+        let (error, error_width, error_height) =
+            super::load_tray_template_rgba_for_state(true).expect("template error icon");
+        assert_eq!((width, height), (error_width, error_height));
+        assert_eq!(width, height, "the menu bar scales the icon by its height");
+        let alpha = |rgba: &[u8], x: u32, y: u32| rgba[((y * width + x) * 4 + 3) as usize];
+        for rgba in [&normal, &error] {
+            assert!(
+                rgba.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pixel| pixel[..3] == [0, 0, 0]),
+                "a template image carries no color"
+            );
+            assert_eq!(alpha(rgba, 0, 0), 0, "the app-icon plate must be gone");
+            assert!(rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] == 255));
+        }
+        // The badge is a disc with the mark and a surrounding gap cut out.
+        let center = width - width / 4;
+        let radius = width / 4;
+        assert_eq!(alpha(&error, center, center), 0, "exclamation mark");
+        assert_eq!(alpha(&error, center + radius / 2, center), 255, "disc");
+        assert_eq!(alpha(&error, center, center - radius - 2), 0, "gap");
+        assert_eq!(
+            super::load_tray_template_rgba_for_state(false).unwrap().0,
+            normal
+        );
     }
 
     #[test]
@@ -5369,6 +5509,7 @@ mod tests {
             workspace: gwt::WorkspaceView {
                 windows: Vec::new(),
                 work_items: Vec::new(),
+                launches: Vec::new(),
             },
             execution: None,
             running_agent_count: 1,
@@ -5641,6 +5782,7 @@ mod tests {
             pending_fresh_execution_launches: HashMap::new(),
 
             inflight_launches: HashMap::new(),
+            window_launches: HashMap::new(),
             initial_launch_workers: HashMap::new(),
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
@@ -5654,6 +5796,7 @@ mod tests {
             pending_startup_restore_log: None,
             pending_restore_summaries: Vec::new(),
             restore_launch_windows: HashMap::new(),
+            launch_first_message: Default::default(),
             pending_startup_auto_resume_sessions: Vec::new(),
             startup_admission_session_ids: Default::default(),
             startup_auto_resume_ready_pending: false,
@@ -11521,20 +11664,17 @@ fn main() -> std::io::Result<()> {
     // AppIndicator extension). Treat that as best-effort — the
     // embedded server still runs and `gwt open` (Phase 6) can still
     // surface the URL.
-    let tray_normal_icon = load_tray_icon_rgba_for_state(false)
-        .and_then(|(rgba, w, h)| tray_icon::Icon::from_rgba(rgba, w, h).ok());
-    let tray_error_icon = load_tray_icon_rgba_for_state(true)
-        .and_then(|(rgba, w, h)| tray_icon::Icon::from_rgba(rgba, w, h).ok());
+    let tray_normal_icon = load_tray_icon_for_state(false);
+    let tray_error_icon = load_tray_icon_for_state(true);
     let mut tray_has_error = false;
     let tray_icon_handle = if tray_args.no_tray {
         None
     } else {
         tray_normal_icon.clone()
         .and_then(|icon| {
-            TrayIconBuilder::new()
+            with_tray_icon(TrayIconBuilder::new(), icon)
                 .with_tooltip(format!("{APP_NAME} — open the browser UI"))
                 .with_menu(Box::new(tray_menu))
-                .with_icon(icon)
                 .build()
                 .ok()
         })
@@ -12512,6 +12652,8 @@ fn main() -> std::io::Result<()> {
                         BackendEvent::LaunchProgress {
                             id: window_id,
                             message,
+                            stage: None,
+                            stage_started_at_ms: None,
                         },
                     )]);
                 }
@@ -13098,7 +13240,7 @@ fn main() -> std::io::Result<()> {
                     if has_error != tray_has_error {
                         let icon = if has_error { &tray_error_icon } else { &tray_normal_icon };
                         if let Some(icon) = icon {
-                            match tray_icon.set_icon(Some(icon.clone())) {
+                            match set_tray_icon(tray_icon, icon.clone()) {
                                 Ok(()) => tray_has_error = has_error,
                                 Err(error) => tracing::warn!(target: "gwt_tray", %error, "tray error icon update failed"),
                             }

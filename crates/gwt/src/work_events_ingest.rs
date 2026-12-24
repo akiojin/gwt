@@ -7,7 +7,8 @@ use std::{
 
 use crate::app_runtime::ProjectContext;
 
-pub(crate) use gwt::project_work_events::ingest_project_work_events_paths_with_inventory;
+#[cfg(test)]
+use gwt::project_work_events::ingest_project_work_events_paths_with_inventory;
 
 // Preserve the binary runtime tests' paths-injected entry point across the
 // library extraction; Cargo does not enable cfg(test) on library dependencies.

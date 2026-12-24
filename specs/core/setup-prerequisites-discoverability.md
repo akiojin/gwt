@@ -3,7 +3,7 @@ id: setup-prerequisites-discoverability
 title: "初回セットアップの前提条件が発見できない — 必要なツール（npm・Python等）と導入手順が製品内から分からない"
 area: core
 version: 1
-revision: 4
+revision: 5
 status: current
 depends_on:
   - clean-environment-bootstrap
@@ -24,7 +24,7 @@ gwt を動かすために必要なセットアップ手順が全く分からな�
 1. gwt 本体を入れて起動しても、PM は起動できない。対応エージェント CLI が1つも入っていないため。
 2. Settings → Supported Agents の INSTALL ボタンにつまずくと、エラーメッセージとされる「Close all live agent panes and wait for pending agent launches before maintenance.」という文面が出るだけで、**何をすれば次に進めるのか分からない**。
 3. Codex の導入には npm が要るが、npm（＝Node.js）が要ることは製品内のどこにも出てこない。Node.js 自体の入れ方も案内されない。
-4. **Python も必要なはず**——実際にコード上、共有プロジェクトインデックスの runtime を bootstrap／repair する際に Python 3.10+ が要る（下記）。これも初回起動時に検出・案内されない。
+4. **Python も必要なはず**——実際にコード上、共有プロジェクトインデックスの runtime を bootstrap／repair する際に Python 3.10〜3.14 が要る（下記）。これも初回起動時に検出・案内されない。
 5. Homebrew のような基盤ツールの要否も含め、「このマシンに何が揃っていれば gwt が動くのか」の全体像を提示する場所が製品内に存在しない。
 
 結果として、セットアップの知識がない利用者は、エラーの文面だけを手がかりに外部情報を探し回ることになる。
@@ -38,7 +38,7 @@ README の Requirements 節に散在している事実は以下。ただし READ
 | `git` が PATH にある | README Requirements | なし |
 | `gh auth login` 済み（GitHub 連携機能） | README Requirements | なし |
 | エージェント CLI が PATH にある（claude / codex / grok / agy 等） | README Requirements、#7020 の裁定＝初回セットアップの前提 | Settings の一覧で状態は見えるが、前提であることの説明なし |
-| **Python 3.10+**（プロジェクトインデックス runtime の bootstrap／repair 時） | README Requirements、`crates/gwt-core/src/runtime.rs`（python3.13〜3.10 と `python3` を探索し venv を構築） | なし。必要になった瞬間に初めて失敗として現れる |
+| **Python 3.10〜3.14**（プロジェクトインデックス runtime の bootstrap／repair 時） | README Requirements、`crates/gwt-core/src/runtime.rs`（python3.13〜3.10 と `python3` を探索し venv を構築） | なし。必要になった瞬間に初めて失敗として現れる |
 | **Node.js / npm**（npm 経由で配布されるエージェント CLI の install／update、hooks の一部） | Supported Agents の配布メタデータ（Codex・Grok・OpenCode・OpenClaw は npm）。`crates/gwt-skills/src/provider_hooks.rs` は `node` を実行する | なし。npm 不在時の失敗理由も案内されない |
 | AI プロバイダの資格情報（サブスクリプションログイン、または ANTHROPIC_API_KEY 等） | README Requirements | エージェント初回起動時のウィザード任せ |
 | Homebrew 等のパッケージ管理基盤 | 上記ツールの実際の導入経路（macOS では .pkg 公式インストーラか Homebrew が現実解） | なし。要否の判断材料自体がない |
@@ -72,7 +72,7 @@ README の Requirements 節に散在している事実は以下。ただし READ
 
 - **AC-001**: クリーンな Mac（git とブラウザのみ）で gwt を初回起動すると、不足している前提が一覧で分かり、各項目の導入手順にその場から到達できる。
 - **AC-002**: npm 未導入の状態で Codex の INSTALL を試みると、「npm（Node.js）が必要であること」と導入手順が表示され、汎用的な失敗文面だけで終わらない。
-- **AC-003**: Python 未導入の状態では、インデックス runtime が必要になる前に（または必要になった時点で）Python 3.10+ が必要な旨と導入手順が表示される。
+- **AC-003**: Python 未導入の状態では、インデックス runtime が必要になる前に（または必要になった時点で）Python 3.10〜3.14 が必要な旨と導入手順が表示される。
 - **AC-004**: 前提が全て揃った状態では、セットアップ不足に関する表示は出ない（ノイズにならない）。
 
 （注記：Issue #7022 のコメント（2026-11-10、<https://github.com/akiojin/gwt/issues/7022#issuecomment-6771084595>）で、AC 追加の提案（前提不足中は scan_failure を1件に集約すること、GUI PATH 外（Homebrew / ~/.local/bin）の CLI も検出すること、前提解消後に Monitor が自動で再開すること）があるが、提案のままで決定として確定していないため、付番の対象に含めていない。）
@@ -90,3 +90,4 @@ README の Requirements 節に散在している事実は以下。ただし READ
 
 - v1 r3（2026-12-04）：ID 付番ルールを適用（対処案 A〜D に FR-001〜FR-004、受け入れ基準1〜4に AC-001〜AC-004 を付番。元は ID なし）。対応表は specs/MIGRATION.md を参照。コメント側の AC 追加提案（未確定）は付番対象外として受け入れ基準節に注記した。
 - v1 r1（2026-12-03）：Issue #7022 から移行（初版）
+- v1 r5（2026-12-25、#8954）：検索用の Python の版を 3.10〜3.14 に合わせた。

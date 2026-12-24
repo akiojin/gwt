@@ -1,5 +1,5 @@
 //! What a machine needs before agents can work, checked for the first setup
-//! (specs/gui/first-run-setup.md FR-015).
+//! (first-run-setup FR-015).
 //!
 //! Every check ends in one of three results. A check that could not run, for
 //! instance offline or past its time limit, is [`CheckState::Unknown`]: it is
