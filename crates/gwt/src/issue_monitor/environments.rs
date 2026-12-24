@@ -2,9 +2,26 @@ use super::*;
 use crate::agent_names::Proficiency;
 use crate::environment_choice::{self, kept_from_agents, Place, PROJECT_MANAGER_MOVES_AT};
 use crate::execution_environments::{self, Store};
+use crate::frontend_contract::limits_of;
 use crate::launch_wizard::model_ranks::{
     first_level_offered, has_levels, level_unavailable, model_for, RankedModel,
 };
+
+/// The end of the limit that holds `tool` now. Tools on one plan share their
+/// limits, so either of them hitting one holds both.
+fn held_until<'holds>(
+    holds: &'holds BTreeMap<String, String>,
+    tool: &str,
+    now: gwt_core::timestamp::UtcTimestamp,
+) -> Option<&'holds str> {
+    hold_reset_after(holds, tool, now).or_else(|| {
+        let shared = limits_of(tool);
+        holds
+            .keys()
+            .filter(|held| limits_of(held) == shared)
+            .find_map(|held| hold_reset_after(holds, held, now))
+    })
+}
 
 /// Issue #7741 (SPEC #7007 item 82): one entry of a project's "available
 /// execution environments" list. The order of the list is the priority.
@@ -257,6 +274,7 @@ impl IssueMonitorPrefs {
             _ => None,
         };
         let room = |tool: &str, model: &str, least| {
+            let tool = limits_of(tool);
             crate::usage_reading::account_with_room(&limits, store, tool, model, least, now).1
         };
         let project_manager = store.pm_list().1.into_iter().find(|environment| {
@@ -270,7 +288,7 @@ impl IssueMonitorPrefs {
         tools
             .into_iter()
             .filter(|tool| {
-                hold_reset_after(&self.provider_quota_holds, tool, now).is_none()
+                held_until(&self.provider_quota_holds, tool, now).is_none()
                     && level_unavailable(tool, level).is_none()
                     && has_levels(tool) == known
                     && usable(tool)
@@ -281,8 +299,9 @@ impl IssueMonitorPrefs {
                     room: model_at(&tool, level)
                         .and_then(|model| room(&tool, &model, kept_from_agents(shared))),
                     shared_with_project_manager: shared,
-                    project_manager_is_here: project_manager
-                        .is_some_and(|environment| environment.via_tool == tool),
+                    project_manager_is_here: project_manager.is_some_and(|environment| {
+                        limits_of(&environment.via_tool) == limits_of(&tool)
+                    }),
                     // Faster speeds of Claude Code are paid; the plans of the
                     // others include theirs, or they have none.
                     gives_the_speed: !fast || tool == "codex",
@@ -316,7 +335,7 @@ impl IssueMonitorPrefs {
         }
         let now = gwt_core::timestamp::UtcTimestamp::now();
         tools.into_iter().find(|tool| {
-            hold_reset_after(&self.provider_quota_holds, tool, now).is_some()
+            held_until(&self.provider_quota_holds, tool, now).is_some()
                 && level_unavailable(tool, work.level).is_none()
                 && has_levels(tool) == known
                 && usable(tool)
@@ -335,7 +354,7 @@ impl IssueMonitorPrefs {
         let now = gwt_core::timestamp::UtcTimestamp::now();
         let tools = self.environment_tools_in(Some(store))?;
         let limited = |tool: &&String| {
-            hold_reset_after(&self.provider_quota_holds, tool, now).is_some()
+            held_until(&self.provider_quota_holds, tool, now).is_some()
                 && level_unavailable(tool, work.level).is_none()
         };
         let preferred = tools
@@ -377,7 +396,7 @@ impl IssueMonitorPrefs {
                         .then(|| format!("{name} chooses its own model, so its level is unknown"))
                 })
                 .or_else(|| {
-                    let reset = hold_reset_after(&self.provider_quota_holds, tool, now)?;
+                    let reset = held_until(&self.provider_quota_holds, tool, now)?;
                     Some(format!("{name} is at its usage limit until {reset}"))
                 })
                 .or_else(|| {
@@ -993,6 +1012,39 @@ mod tests {
         assert_eq!(tools_for(&prefs), ["codex", "codex"]);
         prefs.execution_environments = listed(&[("claude", "claude")]);
         assert_eq!(tools_for(&prefs), ["claude", "claude"]);
+    }
+
+    /// The frontend-tools-alignment specification, FR-002, and the
+    /// runtime-environment-model specification, FR-029.
+    #[test]
+    fn a_frontend_on_the_chatgpt_plan_runs_its_models_under_its_limits() {
+        let home = tempfile::tempdir().unwrap();
+        let _machine = machine(&home, &["codex"], &["gpt-8-astra", "gpt-8-sol"]);
+        let _user_home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
+        let connect = |provider: &str| {
+            let settings = home.path().join(".hermes/config.yaml");
+            std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+            let text = format!("model:\n  provider: {provider}\n  default: some-model\n");
+            std::fs::write(settings, text).unwrap();
+        };
+        let mut prefs = roster_prefs();
+        prefs.execution_environments = listed(&[("hermes", "hermes")]);
+        decide(&mut prefs, 1, serde_json::json!({"level": "level_3"}));
+        let model = |prefs: &IssueMonitorPrefs| {
+            started(prefs, "m-claude", 1).map(|(tool, model, _)| (tool, model))
+        };
+        connect("openai-codex");
+        let on_the_plan = Some(("hermes".to_string(), Some("gpt-8-astra".to_string())));
+        assert_eq!(model(&prefs), on_the_plan);
+
+        prefs
+            .provider_quota_holds
+            .insert("codex".into(), LATER.into());
+        assert_eq!(pick(&prefs, 1), None, "Codex's limit is Hermes's too");
+
+        // Another provider has limits of its own, and gwt passes no model.
+        connect("anthropic-by-use");
+        assert_eq!(model(&prefs), Some(("hermes".to_string(), None)));
     }
 
     /// launch-resolver FR-019 to FR-021, AC-018 to AC-020.

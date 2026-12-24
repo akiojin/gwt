@@ -44,6 +44,7 @@ mod environment_choice;
 pub mod error_report;
 pub mod execution_environments;
 pub mod first_run_setup;
+mod frontend_contract;
 pub mod gui_single_instance;
 pub mod handlers;
 pub mod index_resources;

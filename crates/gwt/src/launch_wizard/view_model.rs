@@ -150,7 +150,9 @@ impl LaunchWizardState {
         // Issue #7771: the assignee stage stands where the settings form was.
         let show_setup_form = show_manual_setup && !self.issue_plan_active();
         let show_hermes_options = show_setup_form && self.current_agent_supports_hermes_options();
-        let show_opencode_options = show_setup_form && self.current_agent_is_opencode();
+        // The section holds the model alone.
+        let show_opencode_options =
+            show_setup_form && self.current_agent_is_opencode() && !self.work_model_is_chosen();
         // Nobody picks a model or its reasoning where gwt knows the tool's
         // models (Issue #9052), so the form offers neither.
         let work_model_is_chosen = self.work_model_is_chosen();

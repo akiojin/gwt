@@ -289,8 +289,11 @@ fn project_manager_places(
     project_manager_tools(&store, saved)
         .into_iter()
         .map(|tool| {
+            // A frontend on the ChatGPT plan runs under the limits of Codex.
+            let limits = crate::frontend_contract::limits_of(&tool);
             let held = holds
-                .get(&tool)
+                .get(limits)
+                .or_else(|| holds.get(&tool))
                 .and_then(|until| gwt_core::timestamp::UtcTimestamp::parse_rfc3339(until))
                 .filter(|until| until.signed_duration_since(now).whole_seconds() > 0)
                 .map(|until| Room {
@@ -302,7 +305,7 @@ fn project_manager_places(
                 RankedModel::Model(model) => {
                     let least = PROJECT_MANAGER_MOVES_AT;
                     crate::usage_reading::account_with_room(
-                        &rows, &store, &tool, &model, least, now,
+                        &rows, &store, limits, &model, least, now,
                     )
                     .1
                 }

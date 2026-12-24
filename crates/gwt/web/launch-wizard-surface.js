@@ -2160,37 +2160,39 @@ export function createLaunchWizardSurface({
             "Provider, model, profile, toolsets and skills for the Hermes agent, listed from your ~/.hermes config. Blank fields use your hermes setup (config.yaml); pick Other… for values not in config.",
           );
           const grid = createNode("div", "launch-form-grid");
-          appendHermesChoiceField(
-            grid,
-            "Provider",
-            launchWizard.hermes_provider,
-            launchWizard.hermes_provider_options || [],
-            (value) =>
-              sendWizardAction({
-                kind: "set_hermes_option",
-                field: "provider",
-                value,
-              }),
-            { otherPlaceholder: "custom provider id", customLabel: "Custom provider" },
-          );
-          // Issue #3863 AC-1: model candidates follow the selected provider
-          // (`providers.<id>.models`); the wizard state stays free-text so
-          // "Other…" still reaches `set_model` unchanged.
-          appendHermesChoiceField(
-            grid,
-            "Model",
-            launchWizard.selected_model,
-            launchWizard.hermes_model_options || [],
-            (value) =>
-              sendWizardAction({
-                kind: "set_model",
-                model: value,
-              }),
-            {
-              otherPlaceholder: "e.g. anthropic/claude-sonnet-4",
-              customLabel: "Custom model",
-            },
-          );
+          if (!launchWizard.model_is_chosen) {
+            appendHermesChoiceField(
+              grid,
+              "Provider",
+              launchWizard.hermes_provider,
+              launchWizard.hermes_provider_options || [],
+              (value) =>
+                sendWizardAction({
+                  kind: "set_hermes_option",
+                  field: "provider",
+                  value,
+                }),
+              { otherPlaceholder: "custom provider id", customLabel: "Custom provider" },
+            );
+            // Issue #3863 AC-1: model candidates follow the selected provider
+            // (`providers.<id>.models`); the wizard state stays free-text so
+            // "Other…" still reaches `set_model` unchanged.
+            appendHermesChoiceField(
+              grid,
+              "Model",
+              launchWizard.selected_model,
+              launchWizard.hermes_model_options || [],
+              (value) =>
+                sendWizardAction({
+                  kind: "set_model",
+                  model: value,
+                }),
+              {
+                otherPlaceholder: "e.g. anthropic/claude-sonnet-4",
+                customLabel: "Custom model",
+              },
+            );
+          }
           appendHermesChoiceField(
             grid,
             "Profile",

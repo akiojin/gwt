@@ -75,24 +75,34 @@ fn at_level(tool: &AgentId, level: Proficiency) -> RankedModel {
     let index = level as usize;
     match tool {
         AgentId::ClaudeCode => RankedModel::Model(CLAUDE[index].to_string()),
-        // Codex lists its models in its own priority order, newest first.
-        AgentId::Codex => super::codex_models::current_rows()
-            .iter()
-            .find(|row| level_of_model(&row.slug) == Some(level))
-            .map_or(
-                RankedModel::Unavailable {
-                    series: Some(OPENAI[index]),
-                },
-                |row| RankedModel::Model(row.slug.clone()),
-            ),
+        AgentId::Codex => chatgpt_model(level, ""),
         AgentId::GrokBuild => OTHER_MODELS
             .iter()
             .find(|(model, offered)| model.starts_with("grok-") && *offered == level)
             .map_or(RankedModel::Unavailable { series: None }, |(model, _)| {
                 RankedModel::Model((*model).to_string())
             }),
-        _ => RankedModel::ToolChooses,
+        // OpenCode names a model with its provider in front.
+        _ => match crate::frontend_contract::chatgpt_provider(tool) {
+            Some(_) if *tool == AgentId::OpenCode => chatgpt_model(level, "openai/"),
+            Some(_) => chatgpt_model(level, ""),
+            None => RankedModel::ToolChooses,
+        },
     }
+}
+
+/// The newest model of the level the ChatGPT plan offers. Codex lists them in
+/// its own priority order, newest first.
+fn chatgpt_model(level: Proficiency, provider: &str) -> RankedModel {
+    super::codex_models::current_rows()
+        .iter()
+        .find(|row| level_of_model(&row.slug) == Some(level))
+        .map_or(
+            RankedModel::Unavailable {
+                series: Some(OPENAI[level as usize]),
+            },
+            |row| RankedModel::Model(format!("{provider}{}", row.slug)),
+        )
 }
 
 /// The model `tool` starts for `level`. No other level ever stands in for it.

@@ -1151,14 +1151,14 @@ pub struct ToolSettings {
     pub values: Vec<ToolSetting>,
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     gwt_core::env::var_os("HOME")
         .or_else(|| gwt_core::env::var_os("USERPROFILE"))
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
 }
 
-fn tool_settings_path(tool: &str, home: &Path) -> Option<PathBuf> {
+pub(crate) fn tool_settings_path(tool: &str, home: &Path) -> Option<PathBuf> {
     match gwt_agent::resolve_agent_id(tool)? {
         gwt_agent::AgentId::Hermes => Some(home.join(".hermes/config.yaml")),
         gwt_agent::AgentId::OpenCode => Some(home.join(".config/opencode/opencode.json")),
