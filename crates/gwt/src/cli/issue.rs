@@ -7694,11 +7694,36 @@ fn run_issue_settle<E: CliEnv>(
                 &format!("criterion {} {refusal}", judgment.id),
             ));
         }
+        let text = text.map(|(_, text)| text.clone()).unwrap_or_default();
+        let owner_approval = match judgment.owner_approval.as_deref() {
+            Some(words) => match owner_approval(&project_root, words) {
+                Ok(approval) => Some(approval),
+                Err(refusal) => {
+                    return Ok(write_issue_edit_refusal(
+                        out,
+                        number,
+                        &format!("criterion {}: {refusal}", judgment.id),
+                    ))
+                }
+            },
+            None if judgment.met && crate::issue_monitor_gate::owner_judges(&text) => {
+                return Ok(write_issue_edit_refusal(
+                    out,
+                    number,
+                    &format!(
+                        "criterion {} is about how the product looks or what it is meant to be, so only the project's owner judges it. Show the owner the result and ask; when they approve, repeat with owner_approval set to their message, word for word, in the same turn.",
+                        judgment.id
+                    ),
+                ))
+            }
+            None => None,
+        };
         criteria.push(settlement::CertifiedCriterion {
             id: judgment.id,
-            text: text.map(|(_, text)| text.clone()).unwrap_or_default(),
+            text,
             met: judgment.met,
             evidence: judgment.evidence.trim().to_string(),
+            owner_approval,
         });
     }
     if criteria.is_empty() {
@@ -7785,6 +7810,28 @@ fn run_issue_settle<E: CliEnv>(
 
 /// The public record of a certification: which criteria, judged how, by what
 /// evidence. The saved file, not this comment, is what a settlement trusts.
+/// The owner's approval as the PM's own Session recorded it: the latest human
+/// message of the turn that certifies. Words the PM reports are not enough.
+fn owner_approval(
+    project_root: &Path,
+    words: &str,
+) -> Result<crate::issue_monitor_settlement::OwnerApproval, String> {
+    use super::hook::pm_reporting;
+    const REFUSAL: &str =
+        "owner_approval must exactly match the owner's latest message in this conversation";
+    let turn = pm_reporting::capture_qa_turn(project_root)
+        .map_err(|error| format!("{REFUSAL}: {error}"))?
+        .ok_or(REFUSAL)?;
+    let (session_id, message_id) =
+        pm_reporting::instruction_prompt_identity(project_root, &turn, words)
+            .map_err(|_| REFUSAL.to_string())?;
+    Ok(crate::issue_monitor_settlement::OwnerApproval {
+        session_id,
+        message_id,
+        words: words.to_string(),
+    })
+}
+
 fn render_certification_comment(
     criteria: &[crate::issue_monitor_settlement::CertifiedCriterion],
 ) -> String {
@@ -7797,6 +7844,10 @@ fn render_certification_comment(
             criterion.text,
             criterion.evidence.replace('\n', "\n    "),
         ));
+        // The Issue can be public, so the owner's words are not copied there.
+        if criterion.owner_approval.is_some() {
+            body.push_str("\n  - 認定者: オーナー");
+        }
     }
     body
 }
@@ -11174,6 +11225,7 @@ mod tests {
                             id: (*id).into(),
                             met: *met,
                             evidence: "PR #9 / CI".into(),
+                            owner_approval: None,
                         })
                         .collect(),
                     confirm_delivered: false,

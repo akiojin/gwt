@@ -59926,6 +59926,7 @@ mod tests {
                         text: text.into(),
                         met: true,
                         evidence: "PR #7".into(),
+                        owner_approval: None,
                     }],
                     settled: false,
                 },
