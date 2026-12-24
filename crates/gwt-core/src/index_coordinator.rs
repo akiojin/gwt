@@ -1832,7 +1832,7 @@ impl TargetJobGuard {
         let target = self.key.file_stem();
         check_heavy_attempt_locked(&dir, &target, Some(attempt))?;
         let path = heavy_queue_entry_path(&dir, &target);
-        let registration = read_registration(&path).map_err(|error| match error {
+        let registration = read_durable_registration(&path).map_err(|error| match error {
             CoordinatorError::Io(error) if is_contended(&error) => {
                 CoordinatorError::Timeout { waited_ms: 0 }
             }
@@ -2229,7 +2229,7 @@ fn acquire_heavy_at(
                     let path = heavy_queue_entry_path(&pending_dir, &target);
                     // A contended reservation may still belong to a live
                     // claimant. Refresh it only after a successful read.
-                    read_registration(&path).and_then(|existing| {
+                    read_durable_registration(&path).and_then(|existing| {
                         entry.reason = existing.and_then(|existing| existing.reason);
                         write_json_atomic(&path, &entry).map_err(CoordinatorError::Io)
                     })
@@ -3291,7 +3291,10 @@ fn clear_heavy_attempt_entries(
         entry.target.as_deref() == Some(target) && entry.attempt_id.as_deref() == Some(attempt_id)
     };
     let mut cleared = false;
-    if read_registration(&durable)?.as_ref().is_some_and(matches) {
+    if read_durable_registration(&durable)?
+        .as_ref()
+        .is_some_and(matches)
+    {
         fs::remove_file(&durable)?;
         cleared = true;
     }
@@ -3323,7 +3326,7 @@ fn heavy_queue_entry(
 ) -> Result<Registration, CoordinatorError> {
     let now = now_ms();
     let path = heavy_queue_entry_path(dir, target);
-    let existing = read_registration(&path)?.filter(|entry| {
+    let existing = read_durable_registration(&path)?.filter(|entry| {
         entry.outlives(now)
             || entry
                 .reserved_until_ms
@@ -3571,7 +3574,13 @@ fn sweep_live_registrations(dir: &Path) -> Result<Vec<LiveRegistration>, Coordin
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with(RESERVATION_PREFIX));
         if is_reservation {
-            let snapshot = read_registration(&path)?;
+            let snapshot = match read_registration(&path) {
+                // Decided below, under the lock this entry's writers take.
+                Err(CoordinatorError::Io(error)) if error.kind() == io::ErrorKind::InvalidData => {
+                    None
+                }
+                snapshot => snapshot?,
+            };
             #[cfg(test)]
             tests::after_registration_snapshot(&path);
             // Durable reservations have an expiry, not a process liveness
@@ -3726,7 +3735,7 @@ fn sweep_heavy_queue_entry(
     // The snapshot that chose this entry may predate a successful renewal.
     // Re-read under the same lock every durable-entry writer takes; another
     // renewal cannot interleave between this check and the delete.
-    if let Some(entry) = read_registration(path)? {
+    if let Some(entry) = read_durable_registration(path)? {
         if heavy_registration_finished(path.parent().expect("registration directory"), &entry) {
             fs::remove_file(path)?;
             return Ok(None);
@@ -3744,6 +3753,28 @@ fn sweep_heavy_queue_entry(
         let _ = fs::remove_file(path);
     }
     Ok(None)
+}
+
+/// [`read_registration`] for a caller that owns queue-state.lock. Reservations
+/// are replaced atomically, so one that no longer parses is damage, not a
+/// write in progress. Nobody can renew or expire it, and it would hold back
+/// every claimant of this device, so it is removed once it is old enough.
+fn read_durable_registration(path: &Path) -> Result<Option<Registration>, CoordinatorError> {
+    match read_registration(path) {
+        Err(CoordinatorError::Io(error))
+            if error.kind() == io::ErrorKind::InvalidData
+                && fs::metadata(path)
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age > REGISTRATION_RESIDUE_GRACE) =>
+        {
+            tracing::warn!(path = %path.display(), %error, "removed an unreadable reservation");
+            fs::remove_file(path)?;
+            Ok(None)
+        }
+        registration => registration,
+    }
 }
 
 fn read_registration(path: &Path) -> Result<Option<Registration>, CoordinatorError> {
@@ -5993,6 +6024,37 @@ mod tests {
             .unwrap();
         let inherited = read_registration(&path).unwrap().unwrap();
         assert_eq!(inherited.attempt_id.as_deref(), Some("successor"));
+    }
+
+    #[test]
+    fn a_damaged_reservation_does_not_hold_back_the_device() {
+        let tmp = tempfile::tempdir().unwrap();
+        let coordinator = IndexCoordinator::open_verification(tmp.path(), 1).unwrap();
+        let damaged = coordinator.heavy_reservation_path(&TargetKey::verification("repo", "gone"));
+        let key = TargetKey::verification("repo", "next");
+        let guard = own(&coordinator, &key, JobPriority::ManualRebuild);
+        for content in ["", "{\"schema_version\":1"] {
+            fs::create_dir_all(damaged.parent().unwrap()).unwrap();
+            fs::write(&damaged, content).unwrap();
+            assert!(
+                matches!(
+                    guard.acquire_heavy_with_ttl(Duration::ZERO, HANG_GUARD),
+                    Err(CoordinatorError::Timeout { .. })
+                ),
+                "a fresh one may still belong to a claimant"
+            );
+            File::options()
+                .write(true)
+                .open(&damaged)
+                .unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH)
+                .unwrap();
+            let lease = guard
+                .acquire_heavy_with_ttl(Duration::ZERO, HANG_GUARD)
+                .expect("damage left behind must not block the queue");
+            assert!(!damaged.exists());
+            lease.release().unwrap();
+        }
     }
 
     #[test]

@@ -132,6 +132,8 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `ResumeWorkspace` | 一部対応 | `execution.continue` | Work を指定して Execution を継続できる。GUI は表示上の再開元や再開履歴からも対象を選べる。 |
 | `ListResumableAgents` | 読み取り | — | ワークスペースの再開候補と過去の会話を列挙する。 |
 | `ResumeWorkspaceAgent` | 一部対応 | `execution.continue` | Work の Execution 継続に対応する。個別の Session と会話の指定は GUI の再開経路で扱う。 |
+| `LoadSessionHistory` | 読み取り | — | 終わった担当の記録、会話、最後の端末の出力を表示用に読む。 |
+| `ContinueSession` | 一部対応 | `execution.continue` | 課題につながる担当は Execution の継続に対応する。書いた文を最初の入力として渡すのは GUI の経路だけである。 |
 | `ContinueWork` | 対応 | `execution.continue` | Work ID で作業中の Execution を開始または復旧する。 |
 | `ResumeBranchLatestAgent` | 対象外 | — | GUI でブランチから最新の再開可能な Session を選び、再開する。 |
 | `OpenLaunchWizard` | GUI 内部 | — | 選択中の GUI ウィンドウに起動ウィザードを開く。 |

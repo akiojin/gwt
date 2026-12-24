@@ -2,6 +2,7 @@
 
 pub mod cleanup;
 pub mod gc;
+pub mod on_request;
 pub(crate) mod removal;
 
 /// `~/.gwt/config.toml`, or the defaults when it is missing or unreadable.

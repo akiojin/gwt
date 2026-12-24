@@ -6,6 +6,7 @@ use std::{
 use crate::launch_runtime::{
     ensure_docker_launch_runtime_ready_for_runtime, install_launch_gwt_bin_env, same_worktree_path,
 };
+use crate::launch_stage::LaunchStage;
 use crate::DockerWizardContext;
 
 pub(crate) const DOCKER_GWTD_BIN_PATH: &str = "/usr/local/bin/gwtd";
@@ -150,10 +151,12 @@ impl DockerLaunchPlan {
 pub fn prepare_docker_runtime_for_launch(
     repo_path: &Path,
     config: &mut gwt_agent::LaunchConfig,
+    on_stage: &mut dyn FnMut(LaunchStage),
 ) -> Result<Option<DockerLaunchBinding>, String> {
     if config.runtime_target != gwt_agent::LaunchRuntimeTarget::Docker {
         return Ok(None);
     }
+    on_stage(LaunchStage::DockerCheck);
 
     let worktree = gwt_core::paths::normalize_windows_child_process_path(
         &config
@@ -172,7 +175,7 @@ pub fn prepare_docker_runtime_for_launch(
     } else {
         config.docker_lifecycle_intent
     };
-    ensure_docker_launch_service_ready(&launch, lifecycle_intent)?;
+    ensure_docker_launch_service_ready(&launch, lifecycle_intent, on_stage)?;
     maybe_inject_docker_sandbox_env(&launch, config)?;
     install_launch_gwt_bin_env(&mut config.env_vars, gwt_agent::LaunchRuntimeTarget::Docker)?;
     config
@@ -744,24 +747,35 @@ fn ensure_docker_launch_command_ready(
 pub fn ensure_docker_launch_service_ready(
     launch: &DockerLaunchPlan,
     intent: gwt_agent::DockerLifecycleIntent,
+    on_stage: &mut dyn FnMut(LaunchStage),
 ) -> Result<(), String> {
     let compose_files = launch.compose_files_for_runtime();
     let status = gwt_docker::compose_service_status_with_files(&compose_files, &launch.service)
         .map_err(|err| err.to_string())?;
+    // An image may take minutes and says nothing about the service yet.
+    let on_line = |_: gwt_docker::CommandOutputStream, line: &str| {
+        if let Some(stage) = LaunchStage::from_compose_line(line) {
+            on_stage(stage);
+        }
+    };
     match normalize_docker_launch_action(intent, status) {
         DockerLaunchServiceAction::Connect => Ok(()),
         DockerLaunchServiceAction::Start => {
-            gwt_docker::compose_up_with_files(&compose_files, &launch.service)
-                .map_err(|err| err.to_string())?;
-            Ok(())
+            gwt_docker::compose_up_with_files_output(&compose_files, &launch.service, on_line)
+                .map_err(|err| err.to_string())
         }
         DockerLaunchServiceAction::Restart => {
+            on_stage(LaunchStage::DockerService);
             gwt_docker::compose_restart_with_files(&compose_files, &launch.service)
                 .map_err(|err| err.to_string())
         }
         DockerLaunchServiceAction::Recreate => {
-            gwt_docker::compose_up_force_recreate_with_files(&compose_files, &launch.service)
-                .map_err(|err| err.to_string())
+            gwt_docker::compose_up_force_recreate_with_files_output(
+                &compose_files,
+                &launch.service,
+                on_line,
+            )
+            .map_err(|err| err.to_string())
         }
     }
 }
