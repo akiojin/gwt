@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 10
+version: 11
 revision: 1
 status: current
 depends_on: []
@@ -342,7 +342,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 
 - FR-156: Issue Monitor は `terminal_queues` を project-local state に永続する。キーは正規化済み hostname、値は `entries`（Issue 番号・`queued_at`・`queued_by`）と `last_seen_at`。
 - FR-157: スキャンのキュー母集団は自 hostname の `entries` とする。未エンキューの open Issue は候補に含めない。`hold` / readiness の既存除外は維持する。
-- FR-158（Issue #5079 改定）: 通常の admission 順序は `priority_order` を正本とする。`priority.set` / `priority.move` は保存済み local terminal queue の entries を同じ順序に並べる。未掲載の Issue はその後に既存の queued 順（`queued_at` に由来する FIFO）を stable に維持する。bounded urgent head は通常順序の上に重なり、既存の urgent 優先を維持する。queue membership の正本は引き続き terminal queue の entries とし、priority 操作だけで新規投入しない。
+- FR-158（Issue #5079 改定）: 通常の admission 順序は `priority_order` を正本とする。`priority.set` / `priority.move` は保存済み local terminal queue の entries を同じ順序に並べる。未掲載の Issue はその後に既存の queued 順（`queued_at` に由来する FIFO）を stable に維持する。bounded urgent head は通常順序の上に重なり、既存の urgent 優先を維持する。queue membership の正本は引き続き terminal queue の entries とし、priority 操作だけで新規投入しない。（urgent の先頭枠の部分は 2026-12-25 に置き換え：`urgent` ラベルは並びを変えない。後継は specs/monitor/urgent-self-improvement-fast-lane.md FR-009）
 - FR-159: 自 hostname の `entries` が空（未定義を含む）の repository では、従来の全件 derive にフォールバックする。更新直後に既存プロジェクトの Monitor が空になってはならない。（2026-12-10 のオーナー裁定で置き換え：割当は PM が Issue ごとに決めてスケジューラーへ積む。スケジューラーに自動割当は無く、投入待ちに入るのは PM が積んだものだけである（裁定の要点 (1)(2)）。この行のうち、キューが空のときに Monitor が全件から候補を作る部分は置き換え。後継は specs/monitor/launch-resolver.md の FR-001〜FR-003 と specs/core/scheduler.md の FR-003・FR-008・FR-009・FR-059。削除せず明記して残す）
 - FR-160: `issue.monitor.queue.list` / `.push` / `.remove` / `.move` を提供する。`push` は複数 Issue 番号を受け取り、重複を作らない。`remove` は実行中の launch を打ち切らない。これらに「OFF 方向のみ JSON 可」の非対称制限は課さない。
 - FR-161: GUI・PM・JSON operation は同一の operation を経由する。GUI 専用の書き込み経路を作らない。
@@ -994,7 +994,7 @@ ID は `AS-<節の識別子>-<原典の番号>`。節の識別子は、原典の
 
 - AC-136: #4213 AC-1 through AC-7; regressions cover #4014 Completed, #4009 Blocked, an old error pane with successor, and capacity consumed between claim preparation and result commit. Verify GUI states in headed Chromium dark/light with zero console/page errors.（補完 2026-12-10：原典 spec コメント 7215200350 363 行、「Issue #4213: completed panes and admission consistency」の「Acceptance:」段落。直前の ID は FR-4213-4。元は ID なし、補完時に付番）
 - AC-137: #4466 AC-1 through AC-5, including a real PTY stop with GUI dispatch unavailable, preserved holder and unknown/replaced-identity refusal.（補完 2026-12-10：原典 spec コメント 7215200350 373 行、「Issue #4466: exact runtime duplicate reconciliation (2026-10-02)」の「Acceptance:」段落。元は ID なし、補完時に付番）
-- AC-138: FIFO 先頭と priority_order 先頭が異なる状態で priority.set と priority.move を実行すると、次 scan の next_launch_request が priority_order 先頭の runnable Issue を選ぶ。既存の urgent head 優先は維持する。（補完 2026-12-10：原典 spec コメント 7215200350 430 行、「2026-10-06 Addendum: PM priority operations drive admission（Issue #5079）」の「受け入れ:」段落。元は ID なし、補完時に付番）
+- AC-138: FIFO 先頭と priority_order 先頭が異なる状態で priority.set と priority.move を実行すると、次 scan の next_launch_request が priority_order 先頭の runnable Issue を選ぶ。既存の urgent head 優先は維持する。（補完 2026-12-10：原典 spec コメント 7215200350 430 行、「2026-10-06 Addendum: PM priority operations drive admission（Issue #5079）」の「受け入れ:」段落。元は ID なし、補完時に付番）（urgent の先頭枠の部分は 2026-12-25 に置き換え：`urgent` ラベルは並びを変えない。後継は specs/monitor/urgent-self-improvement-fast-lane.md FR-009）
 - AC-139: #5080 AC-1..5。Success criteria: focused REST/monitor/CLI integration tests、fmt、changed-crate Clippy、pre-pr canonical verificationとrequired CIが成功する。User Verification Result: n/a (autonomous)。GUI受け入れ面がある場合は隔離checkout headed dark/lightで既存Skipped表示とconsole/page errorゼロを確認する。（補完 2026-12-10：原典 spec コメント 7215200350 453 行、「2026-10-07 Corrective Addendum: queue-label inbox completeness (Issue #5080)」の「Acceptance:」段落。直前の ID は FR-5080-5。元は ID なし、補完時に付番）
 - AC-140: Restored live unbound pane is rebound before retry; missing-snapshot live-process launch is retained; physical-only queued-row wait is rejected without durable mutation; accepted wait projection and dead/silent cleanup remain correct.（補完 2026-12-10：原典 spec コメント 7215200350 469 行、「Issue #5066 — Live restored binding and truthful wait acceptance」の「Acceptance:」段落。直前の ID は FR-5066-3。元は ID なし、補完時に付番）
 - AC-141: #5248 AC-1 through AC-6. Deterministic regression starts with a still-fresh Running observation, performs stop/close/requeue and two scans, and retains Queued without needs_human. Verify the daemon snapshot excludes the closed ID, preserve live-unbound and stale/successor protections, and exercise actual close in isolated headed Chromium dark/light with zero console/page errors.（補完 2026-12-10：原典 spec コメント 7215200350 513 行、「Issue #5248 — Successful pane close refreshes Monitor canvas observation」の「Acceptance:」段落。直前の ID は FR-5248-4。元は ID なし、補完時に付番）
@@ -1054,3 +1054,4 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 - v7 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-4158-5。文面は変えていない。
 - v8 r1（2026-12-10、#8149）：段落単位の欠け 36 件を原典（Issue の spec コメント）から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 12 行（「Out of scope:」「Non-goals:」の段落）、受け入れ基準に AC-136〜AC-159 の 24 行（「Acceptance:」の段落。元は ID なし、補完時に付番）。文面は原典のまま、補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。
 - v10 r1（2026-12-25、#8526）：意味変更。追跡していない生きた担当がいる課題を人の対応待ちに変える条文（FR-5248-4）を、同居を理由に止めない裁定（2026-12-10 C07、specs/core/same-worktree-cohabitation.md FR-004）に合わせた。課題は開始待ちのまま残り、担当が作業中だという理由を出す。
+- v11 r1（2026-12-25、#8526）：意味変更。FR-158・AC-138 のうち、`urgent` の課題を通常の順番の上に重ねる部分に置き換えを明記した。並びは PM が決めた順だけになる。

@@ -132,8 +132,7 @@ pub(super) fn run_with_data<E: CliEnv>(
                 snapshot.number.0,
             );
             let renewal = Cache::new(env.cache_root()).write_snapshot_with_receipt(&snapshot)?;
-            let code = finish_issue_create(&snapshot, renewal, out);
-            finish_urgent_issue_mutation(env, &snapshot, code, out)
+            finish_issue_create(&snapshot, renewal, out)
         }
         IssueCommand::CreateBody {
             title,
@@ -178,7 +177,7 @@ pub(super) fn run_with_data<E: CliEnv>(
                 out.push_str(&format!("warning: Issue #{} was created, but its continued-parent receipt could not be saved: {error}. Do not create this Issue again. Render this Project or capture a new normal human instruction for this existing child Issue to continue it. project.execution.status is diagnostic only; it does not repair the receipt.\n", snapshot.number.0));
                 return Ok(1);
             }
-            finish_urgent_issue_mutation(env, &snapshot, code, out)
+            code
         }
         IssueCommand::CacheRepair { number } => {
             run_issue_cache_repair(env, IssueNumber(number), out)?
@@ -1164,12 +1163,11 @@ fn run_monitor_status<E: CliEnv>(
     effective_queue
         .entries
         .retain(|entry| !status.label_excluded_issues.contains(&entry.number));
-    output["urgent_queue"] = serde_json::to_value(prefs.urgent_queue.projection(
-        &effective_queue,
-        &prefs.priority_order,
-        prefs.priority_launch_now,
-    ))
-    .expect("urgent queue serializes");
+    let mut urgent_view = prefs.urgent_projection(&effective_queue);
+    urgent_view
+        .urgent_waiting_for_pm
+        .retain(|number| !status.label_excluded_issues.contains(number));
+    output["urgent_queue"] = serde_json::to_value(urgent_view).expect("urgent queue serializes");
     output["active_session_count"] = serde_json::json!(inventory.sessions.len());
     if let Some(capacity) = capacity {
         output["launch_capacity"] = capacity;
@@ -2094,12 +2092,8 @@ fn monitor_queue_reply(
         .unwrap_or(&crate::process::current_hostname())
         .to_string();
     let queue = prefs.terminal_queues.get(&key).cloned().unwrap_or_default();
-    let mut projection = serde_json::to_value(prefs.urgent_queue.projection(
-        &queue,
-        &prefs.priority_order,
-        prefs.priority_launch_now,
-    ))
-    .expect("queue serializes");
+    let mut projection =
+        serde_json::to_value(prefs.urgent_projection(&queue)).expect("queue serializes");
     projection["urgent_queue_token"] = prefs.urgent_queue.observation_token().into();
     projection["queue_order"] = serde_json::json!(queue
         .entries
@@ -2491,16 +2485,7 @@ fn run_monitor_queue_push<E: CliEnv>(
     let projected = prefs
         .terminal_queues
         .iter()
-        .map(|(host, queue)| {
-            (
-                host.clone(),
-                prefs.urgent_queue.projection(
-                    queue,
-                    &prefs.priority_order,
-                    prefs.priority_launch_now,
-                ),
-            )
-        })
+        .map(|(host, queue)| (host.clone(), prefs.urgent_projection(queue)))
         .collect::<std::collections::BTreeMap<_, _>>();
     let payload = serde_json::json!({
         "terminal_queues": projected,
@@ -7476,16 +7461,12 @@ fn run_issue_label<E: CliEnv>(
         }
     }?;
     if code == 0 && grants_urgent {
-        let (queue_code, queue_result) = enqueue_urgent_after_mutation(env, number);
         let mut result: serde_json::Value =
             serde_json::from_str(out.trim()).expect("label lifecycle emits JSON");
-        result["urgent_queue"] = queue_result;
-        if queue_code != 0 {
-            result["status"] = serde_json::json!("queue_refused");
-            result["retry_operation"] = serde_json::json!("issue.monitor.queue.push");
-        }
+        result["next_action"] = serde_json::json!(
+            "The label tells the Project Manager that this is urgent. It neither queues the Issue nor moves it: the Project Manager decides the member and the place with issue.monitor.queue.push."
+        );
         *out = format!("{result}\n");
-        return Ok(queue_code);
     }
     Ok(code)
 }
@@ -8476,46 +8457,6 @@ fn finish_issue_create(
 
 /// The remote mutation already succeeded. A local enqueue failure must name
 /// that Issue instead of inviting the caller to create it again (#4819).
-fn enqueue_urgent_after_mutation<E: CliEnv>(env: &E, number: u64) -> (i32, serde_json::Value) {
-    let mut queue_out = String::new();
-    match run_monitor_queue_push(env, None, &[number], None, false, None, &mut queue_out) {
-        Ok(code) => (
-            code,
-            serde_json::from_str(&queue_out).expect("queue push emits JSON"),
-        ),
-        Err(error) => (
-            1,
-            serde_json::json!({
-                "accepted": [], "refused": [number], "error": error.to_string(),
-                "issue_mutation_succeeded": true, "retry_operation": "issue.monitor.queue.push",
-            }),
-        ),
-    }
-}
-
-fn finish_urgent_issue_mutation<E: CliEnv>(
-    env: &E,
-    snapshot: &IssueSnapshot,
-    code: i32,
-    out: &mut String,
-) -> i32 {
-    if code != 0
-        || snapshot.state != IssueState::Open
-        || !snapshot
-            .labels
-            .iter()
-            .any(|label| label.eq_ignore_ascii_case("urgent"))
-    {
-        return code;
-    }
-    let (queue_code, result) = enqueue_urgent_after_mutation(env, snapshot.number.0);
-    out.push_str(&format!("urgent queue: {result}\n"));
-    if queue_code != 0 {
-        out.push_str("The Issue exists; retry issue.monitor.queue.push, not issue.create.\n");
-    }
-    queue_code
-}
-
 /// Rewrite an Issue's cache entry and republish its validation receipt.
 ///
 /// Issue #4392 AC-3: `issue.spec.repair` routes through `write_snapshot`, which
@@ -13118,7 +13059,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_queue_list_exposes_saved_order_separately_from_urgent_display() {
+    fn issue_monitor_queue_list_shows_the_saved_order_and_marks_urgent_entries() {
         let tmp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
@@ -13148,7 +13089,8 @@ mod tests {
             let listed: serde_json::Value = serde_json::from_str(&out).unwrap();
             assert_eq!(listed["queue_order"], expected);
             if terminal.is_none() {
-                assert_eq!(listed["entries"][0]["number"], 3);
+                assert_eq!(listed["entries"][0]["number"], 1);
+                assert_eq!(listed["entries"][2]["priority"], "urgent");
             }
         }
         let saved =
@@ -13565,7 +13507,7 @@ mod tests {
     }
 
     #[test]
-    fn urgent_queue_create_and_label_confirm_membership_and_github_assignment() {
+    fn an_urgent_label_waits_for_the_pm_and_keeps_its_github_assignment() {
         let tmp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
@@ -13606,9 +13548,10 @@ mod tests {
                 assert_eq!(run_queue_push(&mut env, vec![1], false).0, 0);
             }
             if number == 2 {
-                assert!(
-                    out.contains("accepted"),
-                    "creation must confirm the urgent enqueue: {out}"
+                assert_eq!(
+                    queued_numbers(env.repo_path()),
+                    vec![1],
+                    "the label alone queues nothing"
                 );
             }
         }
@@ -13637,13 +13580,18 @@ mod tests {
             0
         );
         let labeled: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(labeled["urgent_queue"]["accepted"], serde_json::json!([3]));
+        assert!(labeled["next_action"]
+            .as_str()
+            .is_some_and(|next| next.contains("Project Manager")));
+        assert_eq!(queued_numbers(env.repo_path()), vec![1]);
+        assert_eq!(run_queue_push(&mut env, vec![2, 3], false).0, 0);
         out.clear();
         run_monitor_queue_list(&env, None, None, &mut out).unwrap();
         let mut listed: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(listed["entries"][0]["number"], 2);
-        assert_eq!(listed["entries"][0]["assigned_by"], "alice");
-        assert_eq!(listed["entries"][1]["assigned_at"], "2026-10-03T00:01:00Z");
+        assert_eq!(listed["entries"][0]["number"], 1);
+        assert_eq!(listed["entries"][1]["number"], 2);
+        assert_eq!(listed["entries"][1]["assigned_by"], "alice");
+        assert_eq!(listed["entries"][2]["assigned_at"], "2026-10-03T00:01:00Z");
         listed.as_object_mut().unwrap().remove("queue_order");
         listed.as_object_mut().unwrap().remove("urgent_queue_token");
         out.clear();
@@ -14141,8 +14089,8 @@ mod tests {
             vec![4803],
             "the accepted number is queued and the refused one is not"
         );
-        // #4831 AC-7: granting urgent succeeds remotely, but must not hide
-        // the same enqueue refusal or suggest recreating the Issue.
+        // Granting urgent only labels the Issue, so another host's claim on it
+        // is no reason for the operation to fail.
         let mut out = String::new();
         let code = run(
             &mut env,
@@ -14157,12 +14105,8 @@ mod tests {
         )
         .unwrap();
         let labeled: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(code, 1);
-        assert_eq!(
-            labeled["urgent_queue"]["refused"],
-            serde_json::json!([4812])
-        );
-        assert_eq!(labeled["retry_operation"], "issue.monitor.queue.push");
+        assert_eq!(code, 0);
+        assert!(labeled["urgent_queue"].is_null());
         assert_eq!(queued_numbers(&repo), vec![4803]);
     }
 
@@ -16267,7 +16211,7 @@ mod tests {
                     "last_seen_at": "2026-08-03T00:00:00Z",
                     "urgent_limit": 2,
                     "urgent_count": 0,
-                    "urgent_overflow": 0,
+                    "urgent_waiting_for_pm": [],
                 },
                 "active_launches": [9],
                 "occupied_slot_count": 1,

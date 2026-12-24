@@ -13612,18 +13612,6 @@ impl IssueMonitorState {
         &mut self,
         disk: &IssueMonitorPrefs,
     ) -> Vec<IssueMonitorTerminalQueueEntry> {
-        let urgent_proposals = self
-            .terminal_queues
-            .get(&crate::process::current_hostname())
-            .map(|queue| {
-                queue
-                    .entries
-                    .iter()
-                    .filter(|entry| entry.queued_by == "urgent")
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
         // Scans propose automatic additions before committing under the prefs
         // lock. Reapply only those proposals under the latest disk policy, so
         // concurrent manual removals, ordering and disabling refill still win.
@@ -13663,9 +13651,6 @@ impl IssueMonitorState {
         self.execution_environments = disk.execution_environments.clone();
         self.set_allowed_labels(disk.allowed_labels.clone());
         self.apply_terminal_queue_retirements();
-        for entry in urgent_proposals {
-            self.admit_observed_urgent(entry.number, &entry.queued_at);
-        }
         self.apply_priority_order_to_queue();
         self.apply_priority_order_to_inbox();
         self.rebase_agent_issue_schedule(disk);
@@ -22306,13 +22291,6 @@ impl IssueMonitorState {
 
     pub fn terminal_queue_move(&mut self, number: u64, position: usize, now: &str) -> bool {
         let host = crate::process::current_hostname();
-        let urgent_head = self
-            .urgent_queue_projection(&host)
-            .entries
-            .into_iter()
-            .filter(|entry| entry.priority.as_deref() == Some("urgent"))
-            .map(|entry| entry.number)
-            .collect::<BTreeSet<_>>();
         let Some(queue) = self.terminal_queues.get_mut(&host) else {
             return false;
         };
@@ -22324,23 +22302,15 @@ impl IssueMonitorState {
             return false;
         };
         let entry = queue.entries.remove(index);
-        // Clients send the displayed index. Translate its normal-order rank
-        // back into storage so an urgent head cannot swallow an Up/Down move.
-        let position = if urgent_head.contains(&number) {
-            position.min(queue.entries.len())
-        } else {
-            queue
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| {
-                    !urgent_head.contains(&entry.number)
-                        && !self.label_excluded_issues.contains(&entry.number)
-                })
-                .nth(position.saturating_sub(urgent_head.len()))
-                .map(|(index, _)| index)
-                .unwrap_or(queue.entries.len())
-        };
+        // Clients send the displayed index, which skips entries that the label
+        // filter hides.
+        let position = queue
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| !self.label_excluded_issues.contains(&entry.number))
+            .nth(position)
+            .map_or(queue.entries.len(), |(index, _)| index);
         queue
             .entries
             .insert(position.min(queue.entries.len()), entry);
@@ -30645,7 +30615,7 @@ pub fn scan_issue_monitor_candidates(
     }
     sub_issue_exclusions.sort_by_key(|exclusion| exclusion.issue_number);
     monitor.sub_issue_exclusions = sub_issue_exclusions;
-    monitor.admit_urgent_candidates(issues, now);
+    monitor.observe_urgent_labels(issues, now);
     monitor.auto_refill_terminal_queue(&refill, now);
     monitor.reconcile_terminal_queue();
     // Issue #7813 AC-2: capacity left after this scan means no candidate.
@@ -55274,18 +55244,18 @@ mod tests {
     }
 
     #[test]
-    fn urgent_queue_move_uses_displayed_positions_for_normal_entries() {
+    fn an_urgent_entry_moves_like_any_other_entry() {
         let now = "2026-10-03T00:00:00Z";
         let mut monitor = test_monitor(IssueMonitorConfig::default());
         monitor.terminal_queue_push(&[1, 2, 3], "operator", now);
         let mut urgent = issue(3);
         urgent.labels.push("urgent".to_string());
         scan_issue_monitor_candidates(&mut monitor, &[urgent], now);
+        assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 2, 3]);
+        monitor.terminal_queue_move(3, 0, now);
         assert_eq!(monitor.local_terminal_queue_numbers(), vec![3, 1, 2]);
-        monitor.terminal_queue_move(2, 1, now);
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![3, 2, 1]);
-        monitor.terminal_queue_move(2, 2, now);
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![3, 1, 2]);
+        monitor.terminal_queue_move(3, 1, now);
+        assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 3, 2]);
     }
 
     #[test]
@@ -55400,64 +55370,51 @@ mod tests {
         assert_eq!(monitor.attempt_count(1), attempts);
     }
 
+    // SPEC urgent-self-improvement-fast-lane AC-001, AC-002: the label tells
+    // the PM, and only the PM's queue order decides what starts.
     #[test]
-    fn urgent_queue_scan_uses_a_bounded_head_without_rewriting_normal_order() {
+    fn an_urgent_label_neither_queues_an_issue_nor_moves_it() {
         let now = "2026-10-03T00:00:00Z";
         let mut monitor = test_monitor(IssueMonitorConfig {
             enabled: true,
             max_active: 1,
             ..Default::default()
         });
-        monitor.terminal_queue_push(&[1, 2, 3, 4], "operator", now);
+        monitor.terminal_queue_push(&[1, 2, 3], "operator", now);
         let mut third = issue(3);
         third.labels.push("urgent".to_string());
-        let mut fourth = issue(4);
-        fourth.labels.push("URGENT".to_string());
+        let mut unqueued = issue(4);
+        unqueued.labels.push("URGENT".to_string());
         scan_issue_monitor_candidates(
             &mut monitor,
-            &[issue(1), issue(2), third.clone(), fourth.clone()],
+            &[issue(1), issue(2), third.clone(), unqueued.clone()],
             now,
         );
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![3, 4, 1, 2]);
+        assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 2, 3]);
+        assert_eq!(monitor.claim_probe_plan(1).0, 1);
 
-        monitor.prioritize_launch_now(1);
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![3, 4, 1, 2]);
+        let host = crate::process::current_hostname();
+        let view = monitor.urgent_queue_projection(&host);
+        assert_eq!(view.entries[2].priority.as_deref(), Some("urgent"));
+        assert_eq!(view.urgent_count, 1);
+        assert_eq!(view.urgent_waiting_for_pm, vec![4]);
 
-        let mut second = issue(2);
-        second.labels.push("urgent".to_string());
+        monitor.terminal_queue_push(&[4], "project-manager", now);
+        monitor.terminal_queue_move(4, 0, now);
         scan_issue_monitor_candidates(
             &mut monitor,
-            &[issue(1), second, third, fourth],
+            &[issue(1), issue(2), third, unqueued],
             "2026-10-03T00:01:00Z",
         );
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![3, 4, 1, 2]);
-        let status = serde_json::to_value(monitor.status_view()).unwrap();
-        assert_eq!(status["terminal_queue"][0]["priority_reason"], "urgent");
-        assert_eq!(
-            status["terminal_queue"][3]["priority_reason"],
-            "urgent_limit_reached"
-        );
-        let saved = monitor.prefs();
-        let ordinary = &saved.terminal_queues[&crate::process::current_hostname()];
-        assert_eq!(
-            ordinary
-                .entries
-                .iter()
-                .map(|entry| entry.number)
-                .collect::<Vec<_>>(),
-            vec![1, 2, 3, 4]
-        );
-        assert_eq!(monitor.claim_probe_plan(1).0, 1);
-        monitor.complete_active_launch_at(3, "tab::urgent", now);
-        assert_eq!(
-            monitor.claim_probe_plan(1).0,
-            0,
-            "urgent never bypasses max_active"
-        );
+        assert_eq!(monitor.local_terminal_queue_numbers(), vec![4, 1, 2, 3]);
+        assert!(monitor
+            .urgent_queue_projection(&host)
+            .urgent_waiting_for_pm
+            .is_empty());
     }
 
     #[test]
-    fn urgent_queue_scan_admits_labels_with_refill_disabled_and_honours_demotion() {
+    fn an_urgent_issue_the_pm_put_aside_is_reported_and_stays_in_place() {
         let now = "2026-10-03T00:00:00Z";
         let mut saved = serde_json::to_value(IssueMonitorPrefs::default()).unwrap();
         saved["urgent_queue"] = serde_json::json!({"limit": 1, "demoted": [3]});
@@ -55466,22 +55423,12 @@ mod tests {
             serde_json::from_value(saved).unwrap(),
         );
         monitor.terminal_queue_push(&[1, 3], "operator", now);
-        let mut second = issue(2);
-        second.labels.push("urgent".to_string());
         let mut third = issue(3);
         third.labels.push("urgent".to_string());
-        scan_issue_monitor_candidates(
-            &mut monitor,
-            &[issue(1), third.clone(), second.clone()],
-            now,
-        );
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![2, 1, 3]);
-        let prefs = monitor.prefs();
-        let mut resumed = test_monitor_with_prefs(IssueMonitorConfig::default(), prefs);
-        scan_issue_monitor_candidates(&mut resumed, &[third, second], "2026-10-03T00:01:00Z");
-        assert_eq!(resumed.local_terminal_queue_numbers(), vec![2, 1, 3]);
-        let status = serde_json::to_value(resumed.status_view()).unwrap();
-        assert_eq!(status["terminal_queue"][2]["priority_reason"], "pm_demoted");
+        scan_issue_monitor_candidates(&mut monitor, &[issue(1), third], now);
+        assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 3]);
+        let status = serde_json::to_value(monitor.status_view()).unwrap();
+        assert_eq!(status["terminal_queue"][1]["priority_reason"], "pm_demoted");
     }
 
     #[test]
@@ -55997,7 +55944,7 @@ mod tests {
         scan_issue_monitor_candidates(&mut monitor, &[issue(1), issue(2), urgent, issue(4)], now);
         // Nothing protected is displaced; Issue #7813: the active launch and
         // the pending claim hold slots, so #4 takes the free queue place.
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![3, 4, 1, 2]);
+        assert_eq!(monitor.local_terminal_queue_numbers(), vec![4, 1, 2, 3]);
         assert_eq!(monitor.pending_claim_issue_numbers(), BTreeSet::from([2]));
         assert!(monitor.active_launches.contains(&1));
     }
