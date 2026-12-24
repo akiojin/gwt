@@ -270,11 +270,14 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     };
   }
   // Issue #8526: decide who takes a queued issue that nobody was assigned.
-  function onAssign(issueNumber, memberId) {
+  function onAssign(issueNumber, memberId, displayed) {
     const { snapshot, pending, error } = scheduleState(), roster = rosterModel.read();
     if (pending || submittedSnapshot || error || !snapshot || roster.revision !== snapshot.roster_revision) return;
     const target = roster.members.find(member => member.member_id === memberId && !holdsPmRole(member));
-    if (!target || !snapshot.unassigned?.some(wait => wait.issue_number === issueNumber)) return;
+    // The choice was made on the plans the person saw, not on newer ones.
+    if (displayed !== snapshot || !target || !snapshot.unassigned?.some(wait => wait.issue_number === issueNumber)) {
+      scheduleNotice = "Plans changed. Refresh plans before reassigning."; sync(); return;
+    }
     submittedSnapshot = snapshot;
     onReassign({ kind: "assign", issue_number: issueNumber, member_id: target.member_id,
       expected_roster_revision: snapshot.roster_revision, expected_queue_revision: snapshot.queue_revision, expected_schedule_revision: snapshot.schedule_revision });

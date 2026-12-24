@@ -36,6 +36,7 @@ use std::{
     io::{self, ErrorKind},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -1524,6 +1525,123 @@ fn push_startup_scan_failure(
     });
 }
 
+/// Owner ledgers that a pass in this process validated and found to need no
+/// recovery, with the files each verdict was read from. The recovery pass runs
+/// every minute for each project, and re-validating every ledger the project
+/// ever wrote was most of its work (Issue #8121). An Active generation is never
+/// kept: its holder can die without a write to the ledger.
+static RECOVERED_OWNER_LEDGERS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, RecoveredOwnerLedger>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// A file written this recently can be written again without changing its
+/// stamp, on a filesystem with coarse timestamps.
+const AUTHORITY_STAMP_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Which version of a file a remembered result was read from. Authority files
+/// are replaced by rename, and on Unix the inode and the change time also tell
+/// apart a rewrite that keeps the length and the modification time.
+#[derive(Clone, PartialEq, Eq)]
+struct AuthorityFileStamp {
+    path: PathBuf,
+    modified: std::time::SystemTime,
+    len: u64,
+    #[cfg(unix)]
+    version: (u64, u64, i64, i64),
+}
+
+impl AuthorityFileStamp {
+    fn read(path: PathBuf) -> Option<Self> {
+        let metadata = fs::metadata(&path).ok()?;
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            modified: metadata.modified().ok()?,
+            len: metadata.len(),
+            #[cfg(unix)]
+            version: (
+                metadata.dev(),
+                metadata.ino(),
+                metadata.ctime(),
+                metadata.ctime_nsec(),
+            ),
+            path,
+        })
+    }
+
+    fn is_current(&self) -> bool {
+        Self::read(self.path.clone()).as_ref() == Some(self)
+    }
+
+    fn is_settled(&self) -> bool {
+        self.modified
+            .elapsed()
+            .is_ok_and(|age| age >= AUTHORITY_STAMP_SETTLE)
+    }
+}
+
+/// Why an owner ledger needs no recovery until one of these files changes.
+struct RecoveredOwnerLedger {
+    ledger: AuthorityFileStamp,
+    /// A reaped generation is recovered only while its worktree still publishes
+    /// it, so that verdict also rests on the worktree's pointer and projection.
+    publication: Option<(PathBuf, [AuthorityFileStamp; 2])>,
+}
+
+impl RecoveredOwnerLedger {
+    fn publication(
+        worktree: &Path,
+        owner: ExecutionOwnerKey,
+    ) -> Option<(PathBuf, [AuthorityFileStamp; 2])> {
+        let trusted = GenerationTransactionContext::resolve(worktree, owner)
+            .ok()?
+            .worktree_trusted_dir;
+        Some((
+            worktree.to_path_buf(),
+            [
+                AuthorityFileStamp::read(trusted.join(GENERATION_POINTER_FILE))?,
+                AuthorityFileStamp::read(trusted.join("execution-control.json"))?,
+            ],
+        ))
+    }
+
+    /// The stamps were read before the files, so a write in between leaves one
+    /// that the next pass does not match.
+    fn remember(self, owner_dir: &Path) {
+        let publication = self.publication.iter().flat_map(|(_, files)| files);
+        if std::iter::once(&self.ledger)
+            .chain(publication)
+            .all(AuthorityFileStamp::is_settled)
+        {
+            RECOVERED_OWNER_LEDGERS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(owner_dir.to_path_buf(), self);
+        }
+    }
+
+    fn holds(
+        owner_dir: &Path,
+        ledger: &AuthorityFileStamp,
+        worktrees: &std::collections::BTreeMap<String, PathBuf>,
+    ) -> bool {
+        RECOVERED_OWNER_LEDGERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(owner_dir)
+            .is_some_and(|recovered| {
+                recovered.ledger == *ledger
+                    && recovered
+                        .publication
+                        .as_ref()
+                        .is_none_or(|(worktree, files)| {
+                            worktrees.values().any(|known| known == worktree)
+                                && files.iter().all(AuthorityFileStamp::is_current)
+                        })
+            })
+    }
+}
+
 /// Inspect every repository owner tree exactly once for the supplied startup
 /// worktree inventory. Invalid roots/entries are fail-closed and isolated;
 /// only integrity-valid current Active generations whose worktree binding can
@@ -1633,6 +1751,12 @@ pub fn inspect_startup_active_generation_ledgers(
                 continue;
             };
             scan.owners_inspected += 1;
+            let stamp = AuthorityFileStamp::read(path.join(GENERATION_LEDGER_FILE));
+            if stamp.as_ref().is_some_and(|stamp| {
+                RecoveredOwnerLedger::holds(&path, stamp, &worktrees_by_binding)
+            }) {
+                continue;
+            }
             let contents = match read_owner_ledger_from_dir(&path) {
                 Ok(Some(contents)) => contents,
                 Ok(None) => {
@@ -1695,6 +1819,13 @@ pub fn inspect_startup_active_generation_ledgers(
                         })
                 });
             if effective_status != ExecutionControlStatus::Active && replay_event.is_none() {
+                if let Some(ledger) = stamp {
+                    RecoveredOwnerLedger {
+                        ledger,
+                        publication: None,
+                    }
+                    .remember(&path);
+                }
                 continue;
             }
             let Some(worktree) = worktrees_by_binding
@@ -1746,6 +1877,8 @@ pub fn inspect_startup_active_generation_ledgers(
                     continue;
                 }
             };
+            let publication = replay_event
+                .and_then(|_| RecoveredOwnerLedger::publication(&worktree, ledger.owner));
             if replay_event.is_some()
                 && load_generation_ledger(&worktree, ledger.owner)
                     .is_ok_and(|strict| strict.as_ref() == Some(&ledger))
@@ -1753,6 +1886,13 @@ pub fn inspect_startup_active_generation_ledgers(
                 // The owner ledger, projection, and pointer already agree.
                 // Replaying this operation on every startup would be logically
                 // idempotent but would still replace authority files/inodes.
+                if let (Some(ledger), Some(publication)) = (stamp, publication) {
+                    RecoveredOwnerLedger {
+                        ledger,
+                        publication: Some(publication),
+                    }
+                    .remember(&path);
+                }
                 continue;
             }
             scan.candidates.push(StartupActiveGenerationCandidate {
@@ -4677,12 +4817,12 @@ fn validate_generation_pointer(
 fn load_owner_generation_ledger_from_context(
     context: &GenerationTransactionContext,
 ) -> io::Result<Option<ExecutionGenerationLedger>> {
-    Ok(read_validated_owner_ledger(context)?.map(Rc::unwrap_or_clone))
+    Ok(read_validated_owner_ledger(context)?.map(Arc::unwrap_or_clone))
 }
 
 fn read_validated_owner_ledger(
     context: &GenerationTransactionContext,
-) -> io::Result<Option<Rc<ExecutionGenerationLedger>>> {
+) -> io::Result<Option<Arc<ExecutionGenerationLedger>>> {
     let Some(ledger) = read_decoded_owner_ledger(&context.owner_dir)? else {
         return Ok(None);
     };
@@ -4690,11 +4830,11 @@ fn read_validated_owner_ledger(
     if let Some(memo) = memo {
         let mut validated = memo.validated.borrow_mut();
         if validated.get(&context.owner_dir) != Some(&context.owner) {
-            validate_generation_ledger(&ledger, context.owner)?;
+            validate_read_owner_ledger(&context.owner_dir, &ledger, context.owner)?;
             validated.insert(context.owner_dir.clone(), context.owner);
         }
     } else {
-        validate_generation_ledger(&ledger, context.owner)?;
+        validate_read_owner_ledger(&context.owner_dir, &ledger, context.owner)?;
     }
     Ok(Some(ledger))
 }
@@ -4752,12 +4892,12 @@ pub(crate) fn session_generation_is_terminal(
 fn load_generation_ledger_from_context(
     context: &GenerationTransactionContext,
 ) -> io::Result<Option<ExecutionGenerationLedger>> {
-    Ok(read_strict_generation_ledger(context)?.map(Rc::unwrap_or_clone))
+    Ok(read_strict_generation_ledger(context)?.map(Arc::unwrap_or_clone))
 }
 
 fn read_strict_generation_ledger(
     context: &GenerationTransactionContext,
-) -> io::Result<Option<Rc<ExecutionGenerationLedger>>> {
+) -> io::Result<Option<Arc<ExecutionGenerationLedger>>> {
     let Some(ledger) = read_validated_owner_ledger(context)? else {
         return Ok(None);
     };
@@ -4798,13 +4938,13 @@ pub fn load_generation_ledger(
     worktree: &Path,
     owner: ExecutionOwnerKey,
 ) -> io::Result<Option<ExecutionGenerationLedger>> {
-    Ok(load_generation_ledger_shared(worktree, owner)?.map(Rc::unwrap_or_clone))
+    Ok(load_generation_ledger_shared(worktree, owner)?.map(Arc::unwrap_or_clone))
 }
 
 fn load_generation_ledger_shared(
     worktree: &Path,
     owner: ExecutionOwnerKey,
-) -> io::Result<Option<Rc<ExecutionGenerationLedger>>> {
+) -> io::Result<Option<Arc<ExecutionGenerationLedger>>> {
     let Some(memo) = PROJECTION_OWNER_LEDGERS.with_borrow(Clone::clone) else {
         return read_strict_ledger(worktree, owner);
     };
@@ -4823,7 +4963,7 @@ fn load_generation_ledger_shared(
 fn read_strict_ledger(
     worktree: &Path,
     owner: ExecutionOwnerKey,
-) -> io::Result<Option<Rc<ExecutionGenerationLedger>>> {
+) -> io::Result<Option<Arc<ExecutionGenerationLedger>>> {
     #[cfg(test)]
     STRICT_LEDGER_READ_COUNT.with(|count| count.set(count.get() + 1));
     let context = match GenerationTransactionContext::resolve(worktree, owner) {
@@ -7398,7 +7538,9 @@ struct ProjectionProjectLayout {
     missing_diagnosis: OnceCell<Option<ProjectionMissingWorktreeDiagnosis>>,
 }
 
-type SharedOwnerLedgers = Rc<[Rc<ExecutionGenerationLedger>]>;
+/// Each owner directory, in directory order, with the worktree binding of its
+/// ledger's current generation.
+type OwnerLedgerBindings = Rc<[(PathBuf, String)]>;
 type OwnerLedgerFileStamp = Option<(SystemTime, u64)>;
 
 #[derive(Default)]
@@ -7406,8 +7548,8 @@ struct ProjectionOwnerLedgerMemo {
     /// What the diagnosis in progress has read for its worktree. Emptied when
     /// the next diagnosis starts, so every row reads its own files.
     row_reads: RefCell<ProjectionRowReads>,
-    owners: RefCell<HashMap<PathBuf, SharedOwnerLedgers>>,
-    decoded: RefCell<HashMap<PathBuf, Rc<ExecutionGenerationLedger>>>,
+    owners: RefCell<HashMap<PathBuf, OwnerLedgerBindings>>,
+    decoded: RefCell<HashMap<PathBuf, Arc<ExecutionGenerationLedger>>>,
     validated: RefCell<HashMap<PathBuf, ExecutionOwnerKey>>,
     observed: RefCell<HashMap<PathBuf, io::Result<OwnerLedgerFileStamp>>>,
     runtime_stops: RefCell<ProjectionRuntimeStopMemo>,
@@ -7418,7 +7560,7 @@ struct ProjectionOwnerLedgerMemo {
 #[derive(Default)]
 struct ProjectionRowReads {
     records: HashMap<PathBuf, Option<ExecutionControlRecord>>,
-    strict_ledgers: HashMap<(PathBuf, String), Option<Rc<ExecutionGenerationLedger>>>,
+    strict_ledgers: HashMap<(PathBuf, String), Option<Arc<ExecutionGenerationLedger>>>,
 }
 
 struct ProjectionMissingWorktreeDiagnosis {
@@ -7625,28 +7767,71 @@ impl ProjectionOwnerLedgerMemo {
             .or_insert_with_key(|path| owner_ledger_dependency_stamp(path));
     }
 
-    /// Every readable, decodable owner ledger under `owners_root`, in directory
-    /// order. A missing root is an empty store; any other listing error is
-    /// returned uncached so each caller applies its own pointer rule.
-    fn ledgers(&self, owners_root: &Path) -> io::Result<SharedOwnerLedgers> {
-        if let Some(ledgers) = self.owners.borrow().get(owners_root) {
-            return Ok(Rc::clone(ledgers));
+    /// The bindings of every readable, decodable owner ledger under
+    /// `owners_root`. A missing root is an empty store; any other listing error
+    /// is returned uncached so each caller applies its own pointer rule.
+    fn bindings(&self, owners_root: &Path) -> io::Result<OwnerLedgerBindings> {
+        if let Some(bindings) = self.owners.borrow().get(owners_root) {
+            return Ok(Rc::clone(bindings));
         }
         self.observe(owners_root.to_path_buf());
-        let ledgers: Vec<_> = match fs::read_dir(owners_root) {
-            Ok(entries) => entries
-                .flatten()
-                .filter_map(|entry| read_decoded_owner_ledger(&entry.path()).ok().flatten())
-                .collect(),
-            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(error),
-        };
-        let ledgers: SharedOwnerLedgers = ledgers.into();
+        let bindings: OwnerLedgerBindings =
+            owner_ledger_bindings(owners_root, |path| self.observe(path))?.into();
         self.owners
             .borrow_mut()
-            .insert(owners_root.to_path_buf(), Rc::clone(&ledgers));
-        Ok(ledgers)
+            .insert(owners_root.to_path_buf(), Rc::clone(&bindings));
+        Ok(bindings)
     }
+}
+
+/// The binding each owner ledger's current generation has, by owner directory.
+/// A worktree without its own pointer looks through every ledger the
+/// repository ever wrote, and only this much of each decides which one it
+/// opens (Issue #8121).
+static OWNER_LEDGER_BINDINGS: std::sync::LazyLock<std::sync::Mutex<KnownOwnerBindings>> =
+    std::sync::LazyLock::new(Default::default);
+
+type KnownOwnerBindings = HashMap<PathBuf, (AuthorityFileStamp, Option<String>)>;
+
+fn owner_ledger_bindings(
+    owners_root: &Path,
+    observe: impl Fn(PathBuf),
+) -> io::Result<Vec<(PathBuf, String)>> {
+    let entries = match fs::read_dir(owners_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    Ok(entries
+        .flatten()
+        .filter_map(|entry| {
+            let owner_dir = entry.path();
+            let path = owner_dir.join(GENERATION_LEDGER_FILE);
+            observe(path.clone());
+            // Read before the ledger, so a write in between leaves a stamp the
+            // next reader does not match.
+            let stamp = AuthorityFileStamp::read(path)?;
+            if let Some((_, binding)) = OWNER_LEDGER_BINDINGS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&owner_dir)
+                .filter(|(known, _)| *known == stamp)
+            {
+                return binding.clone().map(|binding| (owner_dir, binding));
+            }
+            let ledger = decode_owner_ledger(&owner_dir).ok().flatten()?;
+            let binding = ledger
+                .current_generation()
+                .map(|current| current.identity.worktree_binding_hash.clone());
+            if stamp.is_settled() {
+                OWNER_LEDGER_BINDINGS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(owner_dir.clone(), (stamp, binding.clone()));
+            }
+            binding.map(|binding| (owner_dir, binding))
+        })
+        .collect())
 }
 
 fn owner_ledger_dependency_stamp(path: &Path) -> io::Result<OwnerLedgerFileStamp> {
@@ -7661,26 +7846,128 @@ fn owner_ledger_dependency_stamp(path: &Path) -> io::Result<OwnerLedgerFileStamp
 
 fn read_decoded_owner_ledger(
     owner_dir: &Path,
-) -> io::Result<Option<Rc<ExecutionGenerationLedger>>> {
+) -> io::Result<Option<Arc<ExecutionGenerationLedger>>> {
     let memo = PROJECTION_OWNER_LEDGERS.with_borrow(Clone::clone);
     if let Some(memo) = &memo {
         if let Some(ledger) = memo.decoded.borrow().get(owner_dir) {
-            return Ok(Some(Rc::clone(ledger)));
+            return Ok(Some(Arc::clone(ledger)));
         }
         memo.observe(owner_dir.join(GENERATION_LEDGER_FILE));
     }
-    let Some(contents) = read_owner_ledger_from_dir(owner_dir)? else {
-        return Ok(None);
+    let stamp = AuthorityFileStamp::read(owner_dir.join(GENERATION_LEDGER_FILE));
+    let retained = stamp.as_ref().and_then(|stamp| {
+        retained_owner_ledgers()
+            .get(stamp)
+            .map(|entry| Arc::clone(&entry.ledger))
+    });
+    let ledger = match retained {
+        Some(ledger) => ledger,
+        None => {
+            let Some(ledger) = decode_owner_ledger(owner_dir)?.map(Arc::new) else {
+                return Ok(None);
+            };
+            if let Some(stamp) = stamp.filter(AuthorityFileStamp::is_settled) {
+                retained_owner_ledgers().insert(stamp, Arc::clone(&ledger));
+            }
+            ledger
+        }
     };
-    let ledger = Rc::new(serde_json::from_str(&contents).map_err(|error| {
-        invalid_generation_data(format!("malformed generation ledger: {error}"))
-    })?);
     if let Some(memo) = memo {
         memo.decoded
             .borrow_mut()
-            .insert(owner_dir.to_path_buf(), Rc::clone(&ledger));
+            .insert(owner_dir.to_path_buf(), Arc::clone(&ledger));
     }
     Ok(Some(ledger))
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static OWNER_LEDGER_DECODE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn decode_owner_ledger(owner_dir: &Path) -> io::Result<Option<ExecutionGenerationLedger>> {
+    let Some(contents) = read_owner_ledger_from_dir(owner_dir)? else {
+        return Ok(None);
+    };
+    #[cfg(test)]
+    OWNER_LEDGER_DECODE_COUNT.with(|count| count.set(count.get() + 1));
+    serde_json::from_str(&contents)
+        .map(Some)
+        .map_err(|error| invalid_generation_data(format!("malformed generation ledger: {error}")))
+}
+
+/// Owner ledgers as last decoded, for the ledgers in use: the periodic readers
+/// of a seat ask for the same one several times every few seconds, and it
+/// carries the owner's whole history (Issue #8121). Every use compares the
+/// file's stamp again, so a write by any process is read.
+#[derive(Default)]
+struct RetainedOwnerLedgers(Vec<RetainedOwnerLedger>);
+
+struct RetainedOwnerLedger {
+    stamp: AuthorityFileStamp,
+    ledger: Arc<ExecutionGenerationLedger>,
+    validated: Option<ExecutionOwnerKey>,
+}
+
+const RETAINED_OWNER_LEDGERS: usize = 32;
+const RETAINED_OWNER_LEDGER_BYTES: u64 = 16 * 1024 * 1024;
+
+fn retained_owner_ledgers() -> std::sync::MutexGuard<'static, RetainedOwnerLedgers> {
+    static RETAINED: std::sync::LazyLock<std::sync::Mutex<RetainedOwnerLedgers>> =
+        std::sync::LazyLock::new(Default::default);
+    RETAINED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl RetainedOwnerLedgers {
+    /// The entry read from this version of the file, as the most recent one.
+    fn get(&mut self, stamp: &AuthorityFileStamp) -> Option<&mut RetainedOwnerLedger> {
+        let position = self.0.iter().position(|entry| entry.stamp == *stamp)?;
+        let entry = self.0.remove(position);
+        self.0.push(entry);
+        self.0.last_mut()
+    }
+
+    fn insert(&mut self, stamp: AuthorityFileStamp, ledger: Arc<ExecutionGenerationLedger>) {
+        self.0.retain(|entry| entry.stamp.path != stamp.path);
+        self.0.push(RetainedOwnerLedger {
+            stamp,
+            ledger,
+            validated: None,
+        });
+        while self.0.len() > RETAINED_OWNER_LEDGERS
+            || self.0.iter().map(|entry| entry.stamp.len).sum::<u64>() > RETAINED_OWNER_LEDGER_BYTES
+        {
+            self.0.remove(0);
+        }
+    }
+}
+
+/// Validate a ledger that [`read_decoded_owner_ledger`] returned, once for each
+/// decoding that is retained: the verdict depends on nothing else.
+fn validate_read_owner_ledger(
+    owner_dir: &Path,
+    ledger: &Arc<ExecutionGenerationLedger>,
+    owner: ExecutionOwnerKey,
+) -> io::Result<()> {
+    let path = owner_dir.join(GENERATION_LEDGER_FILE);
+    let retains = |entry: &&mut RetainedOwnerLedger| {
+        entry.stamp.path == path && Arc::ptr_eq(&entry.ledger, ledger)
+    };
+    if retained_owner_ledgers()
+        .0
+        .iter_mut()
+        .find(retains)
+        .is_some_and(|entry| entry.validated == Some(owner))
+    {
+        return Ok(());
+    }
+    validate_generation_ledger(ledger, owner)?;
+    if let Some(entry) = retained_owner_ledgers().0.iter_mut().find(retains) {
+        entry.validated = Some(owner);
+    }
+    Ok(())
 }
 
 /// The owner and projection `ledger` contributes to the authority fallback
@@ -7761,23 +8048,21 @@ fn generation_authority_hint(worktree: &Path) -> io::Result<Option<GenerationAut
         if let Some(trusted_root) = trusted_dir.parent() {
             let owners_root = trusted_root.join("execution-owners");
             // The first ledger in directory order whose valid current
-            // generation is bound to this worktree wins. A build-scoped cache
-            // only replaces the listing and decoding, never this match.
-            let matched = match PROJECTION_OWNER_LEDGERS.with_borrow(Clone::clone) {
-                Some(cache) => cache.ledgers(&owners_root).map(|ledgers| {
-                    ledgers.iter().find_map(|ledger| {
-                        owner_ledger_authority_for_binding(ledger, &worktree_binding)
-                    })
-                }),
-                None => fs::read_dir(&owners_root).map(|entries| {
-                    entries
-                        .flatten()
-                        .filter_map(|entry| read_decoded_owner_ledger(&entry.path()).ok().flatten())
-                        .find_map(|ledger| {
-                            owner_ledger_authority_for_binding(&ledger, &worktree_binding)
-                        })
-                }),
+            // generation is bound to this worktree wins. The binding only says
+            // which ledgers cannot match; the match reads the ledger itself.
+            let bindings = match PROJECTION_OWNER_LEDGERS.with_borrow(Clone::clone) {
+                Some(cache) => cache.bindings(&owners_root),
+                None => owner_ledger_bindings(&owners_root, |_| {}).map(Into::into),
             };
+            let matched = bindings.map(|bindings| {
+                bindings
+                    .iter()
+                    .filter(|(_, binding)| *binding == worktree_binding)
+                    .find_map(|(owner_dir, _)| {
+                        let ledger = read_decoded_owner_ledger(owner_dir).ok().flatten()?;
+                        owner_ledger_authority_for_binding(&ledger, &worktree_binding)
+                    })
+            });
             match matched {
                 Ok(Some((owner, projection))) => {
                     matched_owner = Some(owner);
@@ -13038,32 +13323,41 @@ pub fn materialize_at_launch(
     entrypoint: &str,
     resume: bool,
 ) -> io::Result<()> {
-    materialize_at_launch_with_permission_decision(
+    materialize_at_launch_with_facts(
         worktree,
         owner_kind,
         owner_number,
         session_id,
         entrypoint,
         resume,
-        None,
+        LaunchRecordFacts::default(),
     )
 }
 
+/// What only the launch itself knows about the record it stands up.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LaunchRecordFacts<'a> {
+    pub permission_decision: Option<&'a gwt_agent::PermissionModeDecision>,
+    /// The Issues bundled with the owner (Issues specification FR-091).
+    pub bundle: &'a [u64],
+}
+
 /// Issue #4543 AC-5: the same materialization, recording the Permission Mode
-/// Decision the launch was accepted under.
+/// Decision the launch was accepted under and the Issues bundled with its
+/// owner.
 ///
 /// Split from [`materialize_at_launch`] rather than added to it because every
 /// other caller — recovery, repair, and the tests that stand a record up
 /// directly — has no launch decision to record, and passing `None` at each of
 /// them would say the same thing more loudly.
-pub fn materialize_at_launch_with_permission_decision(
+pub fn materialize_at_launch_with_facts(
     worktree: &Path,
     owner_kind: ExecutionOwnerKind,
     owner_number: u64,
     session_id: &str,
     entrypoint: &str,
     resume: bool,
-    permission_decision: Option<&gwt_agent::PermissionModeDecision>,
+    facts: LaunchRecordFacts<'_>,
 ) -> io::Result<()> {
     // T-149: the load-modify-save cycle runs under the owner write lease so
     // concurrent launches cannot interleave into a lost update.
@@ -13075,7 +13369,7 @@ pub fn materialize_at_launch_with_permission_decision(
             session_id,
             entrypoint,
             resume,
-            permission_decision,
+            facts,
         )
     })?;
     // Issue #4544 AC-3: a permission-readiness record describes the launch
@@ -13107,13 +13401,18 @@ fn materialize_at_launch_locked(
     session_id: &str,
     entrypoint: &str,
     resume: bool,
-    permission_decision: Option<&gwt_agent::PermissionModeDecision>,
+    facts: LaunchRecordFacts<'_>,
 ) -> io::Result<()> {
     // Carry the audited transfer chain forward (P9a, T-118/T-123): taking
     // over another session's ACTIVE record — fresh launch or resume — is an
     // implicit, recorded transfer instead of a silent overwrite.
     let mut transfers: Vec<OwnershipTransfer> = Vec::new();
+    let mut bundled_required_owners = facts.bundle.to_vec();
     if let Ok(Some(existing)) = load(worktree) {
+        // A resumed launch goes on with the bundle it started with.
+        if resume && existing.owner_number == owner_number && bundled_required_owners.is_empty() {
+            bundled_required_owners.clone_from(&existing.bundled_required_owners);
+        }
         if resume
             && existing.owner_number == owner_number
             && existing.status != ExecutionControlStatus::Active
@@ -13150,7 +13449,7 @@ fn materialize_at_launch_locked(
             owner_number,
             primary_session_id: session_id.to_string(),
             entrypoint: entrypoint.to_string(),
-            bundled_required_owners: Vec::new(),
+            bundled_required_owners,
             status: ExecutionControlStatus::Active,
             blocked_reason: None,
             missing_verification: None,
@@ -13160,7 +13459,7 @@ fn materialize_at_launch_locked(
             transfers,
             recoveries: Vec::new(),
             content_hash: String::new(),
-            permission_decision: permission_decision.cloned(),
+            permission_decision: facts.permission_decision.cloned(),
         },
     )
 }
@@ -23754,6 +24053,237 @@ mod tests {
         assert_eq!(generation_authority_bytes(worktree.path(), owner), before);
     }
 
+    /// The recovery pass repeats every minute, so a ledger it already settled
+    /// is not validated again until it changes. A holder can die without any
+    /// write, so an Active generation is validated on every pass.
+    #[test]
+    fn issue_8121_recovery_validates_only_active_and_changed_owner_ledgers() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let worktree = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
+        let owner = ExecutionOwnerKey {
+            kind: generation_owner().kind,
+            number: generation_owner().number + 8121,
+        };
+        let (candidate, identity) =
+            startup_reaper_active_fixture(worktree.path(), owner, "issue-8121-recovery");
+        let pass = || {
+            GENERATION_LEDGER_VALIDATION_COUNT.with(|count| count.set(0));
+            let scan = inspect_startup_active_generation_ledgers(&[worktree.path().to_path_buf()]);
+            assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+            assert_eq!(scan.owners_inspected, 1);
+            (
+                scan.candidates.len(),
+                GENERATION_LEDGER_VALIDATION_COUNT.with(std::cell::Cell::get),
+            )
+        };
+        assert_eq!(pass().0, 1);
+        let (candidates, validations) = pass();
+        assert_eq!(candidates, 1, "an Active generation stays a candidate");
+        assert!(validations > 0, "an Active generation is always validated");
+
+        assert!(matches!(
+            reap_startup_defunct_active_generation(
+                &candidate,
+                &gwt_core::paths::gwt_sessions_dir(),
+                &identity,
+                &[]
+            )
+            .unwrap(),
+            StartupActiveGenerationReapOutcome::Reaped
+        ));
+        let context = GenerationTransactionContext::resolve(worktree.path(), owner).unwrap();
+        let ledger = context.owner_dir.join(GENERATION_LEDGER_FILE);
+        let pointer = context.worktree_trusted_dir.join(GENERATION_POINTER_FILE);
+        let projection = context.worktree_trusted_dir.join("execution-control.json");
+        let written = |path: &Path, seconds_ago: u64| {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(seconds_ago),
+                )
+                .unwrap();
+        };
+        let (candidates, validations) = pass();
+        assert_eq!(candidates, 0);
+        assert!(validations > 0, "a changed ledger is validated");
+        assert!(
+            pass().1 > 0,
+            "a ledger written a moment ago may still be rewritten under one stamp"
+        );
+        for path in [&ledger, &pointer, &projection] {
+            written(path, 60);
+        }
+        assert!(pass().1 > 0);
+        assert_eq!(pass(), (0, 0), "an unchanged settled ledger is not");
+
+        written(&ledger, 30);
+        assert!(
+            pass().1 > 0,
+            "a rewrite of the same length is validated again"
+        );
+        assert_eq!(pass(), (0, 0));
+
+        fs::remove_file(&pointer).unwrap();
+        let (candidates, validations) = pass();
+        assert_eq!(
+            candidates, 1,
+            "a lost publication is recovered though the ledger did not change"
+        );
+        assert!(validations > 0);
+    }
+
+    /// The periodic readers of a seat share one decoding of its ledger until
+    /// the file changes, and a worktree without a pointer opens only the
+    /// ledgers whose current generation is bound to it.
+    #[test]
+    fn issue_8121_unchanged_owner_ledgers_are_decoded_and_validated_once() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let worktree = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
+        let owner = ExecutionOwnerKey {
+            kind: generation_owner().kind,
+            number: generation_owner().number + 8122,
+        };
+        startup_reaper_active_fixture(worktree.path(), owner, "issue-8121-shared-ledger");
+        let context = GenerationTransactionContext::resolve(worktree.path(), owner).unwrap();
+        let ledger = context.owner_dir.join(GENERATION_LEDGER_FILE);
+        let settle = |seconds_ago: u64| {
+            fs::File::options()
+                .write(true)
+                .open(&ledger)
+                .unwrap()
+                .set_modified(
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(seconds_ago),
+                )
+                .unwrap();
+        };
+        let counted = |read: &dyn Fn()| {
+            OWNER_LEDGER_DECODE_COUNT.with(|count| count.set(0));
+            GENERATION_LEDGER_VALIDATION_COUNT.with(|count| count.set(0));
+            read();
+            (
+                OWNER_LEDGER_DECODE_COUNT.with(std::cell::Cell::get),
+                GENERATION_LEDGER_VALIDATION_COUNT.with(std::cell::Cell::get),
+            )
+        };
+        let strict = || {
+            assert!(load_generation_ledger(worktree.path(), owner)
+                .unwrap()
+                .is_some());
+        };
+        assert_eq!(counted(&strict), (1, 1));
+        assert_eq!(counted(&strict), (1, 1), "a ledger written a moment ago");
+        settle(60);
+        assert_eq!(counted(&strict), (1, 1));
+        assert_eq!(counted(&strict), (0, 0), "an unchanged ledger");
+        settle(30);
+        assert_eq!(counted(&strict), (1, 1), "a rewritten ledger");
+        #[cfg(unix)]
+        {
+            // Neither the length nor the modification time tells these two
+            // rewrites from the version that was read.
+            let modified = fs::metadata(&ledger).unwrap().modified().unwrap();
+            let bytes = fs::read(&ledger).unwrap();
+            let rewrite = |path: &Path| {
+                // test-hygiene: allow-short-duration one step of the file system clock
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                fs::write(path, &bytes).unwrap();
+                fs::File::options()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_modified(modified)
+                    .unwrap();
+            };
+            assert_eq!(counted(&strict), (0, 0));
+            rewrite(&ledger);
+            assert_eq!(counted(&strict), (1, 1), "overwritten in place");
+            assert_eq!(counted(&strict), (0, 0));
+            let replacement = ledger.with_extension("replacement");
+            rewrite(&replacement);
+            fs::rename(&replacement, &ledger).unwrap();
+            assert_eq!(counted(&strict), (1, 1), "replaced by a rename");
+            assert_eq!(fs::metadata(&ledger).unwrap().modified().unwrap(), modified);
+        }
+
+        fs::write(&ledger, b"{").unwrap();
+        assert!(load_generation_ledger(worktree.path(), owner).is_err());
+    }
+
+    #[test]
+    fn issue_8121_authority_fallback_opens_only_ledgers_bound_to_the_worktree() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let worktree = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
+        let owner = ExecutionOwnerKey {
+            kind: generation_owner().kind,
+            number: generation_owner().number + 8123,
+        };
+        startup_reaper_active_fixture(worktree.path(), owner, "issue-8121-authority");
+        let context = GenerationTransactionContext::resolve(worktree.path(), owner).unwrap();
+        let owners_root = context.owner_dir.parent().unwrap();
+        let ledger = context.owner_dir.join(GENERATION_LEDGER_FILE);
+        fs::File::options()
+            .write(true)
+            .open(&ledger)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+            .unwrap();
+        let decodes = |read: &dyn Fn()| {
+            OWNER_LEDGER_DECODE_COUNT.with(|count| count.set(0));
+            read();
+            OWNER_LEDGER_DECODE_COUNT.with(std::cell::Cell::get)
+        };
+        let expected = worktree_binding_hash(worktree.path());
+        let bindings = || {
+            assert_eq!(
+                owner_ledger_bindings(owners_root, |_| {}).unwrap(),
+                vec![(context.owner_dir.clone(), expected.clone())]
+            );
+        };
+        assert_eq!(decodes(&bindings), 1);
+        assert_eq!(decodes(&bindings), 0, "an unchanged ledger is not opened");
+
+        for path in [
+            context.worktree_trusted_dir.join(GENERATION_POINTER_FILE),
+            generation_pointer_path(worktree.path()),
+        ] {
+            let _ = fs::remove_file(path);
+        }
+        let authority = generation_authority_hint(worktree.path()).unwrap().unwrap();
+        assert_eq!(authority.owner, Some(owner));
+        assert!(authority.projection.is_some());
+
+        let other = tempfile::tempdir().unwrap();
+        let foreign = owner_ledger_bindings(owners_root, |_| {}).unwrap();
+        assert!(foreign
+            .iter()
+            .all(|(_, binding)| *binding != worktree_binding_hash(other.path())));
+
+        fs::write(&ledger, b"{").unwrap();
+        assert!(owner_ledger_bindings(owners_root, |_| {})
+            .unwrap()
+            .is_empty());
+    }
+
     /// Live and ambiguous exact runtime evidence are both zero-mutation
     /// outcomes, including every Session/runtime/authority byte.
     #[test]
@@ -30230,19 +30760,23 @@ mod tests {
             .build();
         assert!(config.skip_permissions);
 
-        materialize_at_launch_with_permission_decision(
+        materialize_at_launch_with_facts(
             dir.path(),
             ExecutionOwnerKind::Issue,
             4543,
             "sess-4543",
             "gwt-execute",
             false,
-            Some(&config.permission_decision),
+            LaunchRecordFacts {
+                permission_decision: Some(&config.permission_decision),
+                bundle: &[4544, 4545],
+            },
         )
         .unwrap();
 
         let record = load(dir.path()).unwrap().expect("record materialized");
         assert!(integrity_ok(&record));
+        assert_eq!(record.bundled_required_owners, vec![4544, 4545]);
         let decision = record
             .permission_decision
             .as_ref()

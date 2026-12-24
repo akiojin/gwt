@@ -1488,7 +1488,32 @@ impl DaemonSubscriber {
     }
 }
 
-pub(crate) async fn close_project_owner_for_quit<S>(mut stream: S) -> Result<(), String>
+pub(crate) async fn close_project_owner_for_quit<S>(stream: S) -> Result<(), String>
+where
+    S: futures_util::Sink<tokio_tungstenite::tungstenite::Message> + Unpin,
+    S::Error: std::fmt::Display,
+{
+    close_project_owner(
+        stream,
+        crate::project_runtime::presence::GUI_QUIT_CLOSE_REASON,
+    )
+    .await
+}
+
+/// Leave an owner for an updated GWT. Its hosted seats go on running.
+pub(crate) async fn close_project_owner_for_update<S>(stream: S) -> Result<(), String>
+where
+    S: futures_util::Sink<tokio_tungstenite::tungstenite::Message> + Unpin,
+    S::Error: std::fmt::Display,
+{
+    close_project_owner(
+        stream,
+        crate::project_runtime::presence::GUI_UPDATE_CLOSE_REASON,
+    )
+    .await
+}
+
+async fn close_project_owner<S>(mut stream: S, reason: &'static str) -> Result<(), String>
 where
     S: futures_util::Sink<tokio_tungstenite::tungstenite::Message> + Unpin,
     S::Error: std::fmt::Display,
@@ -1501,7 +1526,7 @@ where
     stream
         .send(Message::Close(Some(CloseFrame {
             code: CloseCode::Normal,
-            reason: crate::project_runtime::presence::GUI_QUIT_CLOSE_REASON.into(),
+            reason: reason.into(),
         })))
         .await
         .map_err(|error| error.to_string())

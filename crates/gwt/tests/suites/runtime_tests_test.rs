@@ -72,6 +72,8 @@ mod project_runtime_ownership_test;
 mod pty_start_gate_console_test;
 #[path = "../release_notes_protocol_test.rs"]
 mod release_notes_protocol_test;
+#[path = "../seat_host_test.rs"]
+mod seat_host_test;
 #[path = "../start_work_test.rs"]
 mod start_work_test;
 #[path = "../startup_failure_observability.rs"]

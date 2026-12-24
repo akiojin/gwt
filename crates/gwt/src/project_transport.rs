@@ -1479,6 +1479,22 @@ impl ClientHub {
         (self.browser_generation.load(Ordering::Relaxed), connected)
     }
 
+    /// The Hub and each project that a browser window shows now, once each.
+    pub fn browser_scopes(&self) -> Vec<ClientScope> {
+        let mut scopes = Vec::new();
+        for client in self
+            .clients
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+        {
+            if client.receives_broadcasts && !scopes.contains(&client.scope) {
+                scopes.push(client.scope.clone());
+            }
+        }
+        scopes
+    }
+
     /// SPEC-3107: lightweight queue pressure snapshot for runtime health.
     /// The registry lock is held only long enough to clone queue handles; each
     /// queue is sampled under its own mutex.
