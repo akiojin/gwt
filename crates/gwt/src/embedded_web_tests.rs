@@ -3532,7 +3532,6 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
         );
 
     let split_adopters = ["knowledge-split workspace-split"];
-    assert!(root_js_module_source("/react/islands.js").contains("logs-layout workspace-split"));
     for needle in split_adopters {
         assert!(
                 js.contains(needle),

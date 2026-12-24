@@ -1,5 +1,5 @@
 //! The Branches screen of a project (SPEC #7007,
-//! specs/gui/repository-browser-window.md).
+//! SPEC repository-browser-window).
 //!
 //! Git and the file system are read off the event loop, and the answers go to
 //! the asking client only.

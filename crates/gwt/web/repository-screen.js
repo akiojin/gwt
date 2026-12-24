@@ -1,7 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 
-// The Branches screen of a project (specs/gui/repository-browser-window.md
+// The Branches screen of a project (SPEC repository-browser-window
 // FR-077 to FR-093, SPEC 7007). Rendered by the React surface
 // `RepositoryScreen` (crates/gwt/web-react). This host asks the backend for
 // the repository, for what a cleanup would keep and for files, and keeps what

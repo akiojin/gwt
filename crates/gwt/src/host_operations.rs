@@ -409,6 +409,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("PoolAccountLoginInput", SIGN_IN),
     ("RenamePoolAccount", SIGN_IN_NAME),
     ("RepairPmRegistration", CHOOSE_PM),
+    (
+        "Repository",
+        "Choose what happens to the worktrees of completed tasks on gwt's Branches screen.",
+    ),
     ("SaveCopilotAccount", SIGN_IN),
     ("SaveFirstRunSetup", CHOOSE_PM),
     ("SetProjectSignIn", PROJECT_SIGN_INS),
@@ -420,10 +424,6 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("SignInPoolAccount", SIGN_IN),
     ("StartFirstRunSetup", CHOOSE_PM),
     ("StartGithubSignIn", SIGN_IN),
-    (
-        "StartGithubSignIn",
-        "Sign in to GitHub on this computer: gh auth login.",
-    ),
     (
         "StartMigration",
         "Open the project in gwt and choose Migrate in the dialog that shows the backup.",

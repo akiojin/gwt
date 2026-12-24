@@ -1,4 +1,4 @@
-/* SPEC #7007 (specs/gui/repository-browser-window.md FR-077..FR-093) — the
+/* SPEC #7007 (SPEC repository-browser-window FR-077..FR-093) — the
  * Branches screen: what it asks the backend, and how the answers show.
  */
 import { test } from "node:test";

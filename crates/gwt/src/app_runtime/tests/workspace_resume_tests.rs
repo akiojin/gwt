@@ -2809,7 +2809,7 @@ fn issues_window_cleans_up_a_merged_worktree_and_refreshes_the_rows() {
     assert!(!worktree.exists());
 }
 
-/// specs/gui/repository-browser-window.md FR-084 to FR-086: the Branches screen
+/// SPEC repository-browser-window FR-084 to FR-086: the Branches screen
 /// is not a window, and what it asks to delete is judged like every other
 /// cleanup: work nobody committed stays, whatever the page sent.
 #[test]

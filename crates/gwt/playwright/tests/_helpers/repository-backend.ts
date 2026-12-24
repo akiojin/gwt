@@ -1,4 +1,4 @@
-/* A stub backend for the Branches screen (specs/gui/repository-browser-window.md
+/* A stub backend for the Branches screen (SPEC repository-browser-window
  * FR-077 to FR-093). Installed in the page before the app loads, so it may only
  * use what it is given.
  */

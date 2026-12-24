@@ -1,4 +1,4 @@
-/* SPEC #7007, specs/gui/repository-browser-window.md FR-077 to FR-093 — the
+/* SPEC #7007, SPEC repository-browser-window FR-077 to FR-093 — the
  * Branches screen of a project.
  *
  * AC-039: one screen holds branches, worktrees and files.

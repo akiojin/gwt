@@ -122,6 +122,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `AttachmentUploadFailed` | GUI 内部 | — | ブラウザの添付アップロード失敗を操作 ID に対応づける。 |
 | `AttachFiles` | GUI 内部 | — | ブラウザから受け取った添付をペインへ渡す。接続に紐づく添付を照合する。 |
 | `LoadBranches` | 読み取り | — | プロジェクト表示用のブランチ一覧を取得する。 |
+| `Repository` | 人だけ | — | ブランチの画面。ブランチ、worktree、ファイルを読み、片付けで残るものを調べる。変えるのは、完了したタスクの worktree を自動で消すかどうかのこのプロジェクトの選択だけで、消えるものを利用者が画面で確かめて選ぶ。 |
 | `RequestRemoteStartWorkBranches` | 読み取り | — | Start Work の対象として選択可能なリモートブランチを取得する。 |
 | `LoadBoard` | 対応 | `board.show` | 現在のプロジェクトの Board を取得する。 |
 | `LoadBoardHistory` | 一部対応 | `board.show` | Board 履歴を読める。GUI は表示済みエントリーを起点としたページングを行う。 |

@@ -572,7 +572,7 @@ test("Issue #5531: branch resync reissues a lost read and preserves its cleanup 
   assert.equal(surface.ensureBranchListState("other-project").loading, true, "another scope's pending read stays intact");
 });
 
-// specs/gui/repository-browser-window.md FR-084 to FR-086: the dialog only
+// SPEC repository-browser-window FR-084 to FR-086: the dialog only
 // offers what the check let through and says why the rest stays.
 test("a checked cleanup lists what goes and what stays, and offers no way to drop changes", async () => {
   const surfaceModule = await loadBranchesCleanupSurfaceForTest();

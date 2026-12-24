@@ -1,5 +1,5 @@
 //! The Branches screen of a project: its local branches, its worktrees and a
-//! read-only look into their files (specs/gui/repository-browser-window.md
+//! read-only look into their files (SPEC repository-browser-window
 //! FR-077 to FR-091, SPEC #7007).
 //!
 //! Everything here reads, except the choice of the automatic cleanup. Cleaning
@@ -23,7 +23,7 @@ const TEXT_MAX_BYTES: u64 = 5 * 1024 * 1024;
 const DIRECTORY_MAX_ENTRIES: usize = 2000;
 
 /// Folders at the top of a worktree that are never listed or read
-/// (specs/workspace/file-tree-browser.md FR-005).
+/// (SPEC file-tree-browser FR-005).
 const DENIED_TOP_LEVEL: [&str; 12] = [
     ".git",
     ".claude",
