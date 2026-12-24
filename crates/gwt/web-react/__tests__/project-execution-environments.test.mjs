@@ -37,12 +37,13 @@ async function mount(current, error = null, Component = ProjectExecutionEnvironm
   const saved = [];
   const docker = [];
   const signIns = [];
+  const later = [];
   let same = 0;
   let managed = 0;
   const root = createRoot(document.body);
   await act(async () => root.render(React.createElement(Component, {
     store, onSave: ids => saved.push(ids), onSaveDocker: (id, change) => docker.push([id, change]),
-    onSameAsComputer: () => { same += 1; },
+    onLater: on => later.push(on), onSameAsComputer: () => { same += 1; },
     onSignIn: (id, on) => signIns.push([id, on]), onManage: () => { managed += 1; },
   })));
   const button = label => [...document.querySelectorAll("button")].find(item =>
@@ -55,7 +56,7 @@ async function mount(current, error = null, Component = ProjectExecutionEnvironm
       select.dispatchEvent(new window.Event("change", { bubbles: true }));
     });
   };
-  return { document, store, saved, docker, signIns, button, click, change, managed: () => managed, same: () => same };
+  return { document, store, saved, docker, signIns, later, button, click, change, managed: () => managed, same: () => same };
 }
 
 const names = document => [...document.querySelectorAll(".project-environments__name")].map(node => node.textContent);
@@ -128,7 +129,7 @@ test("a tool with two sign-ins names them in the order they are tried, and a mis
 
 // runtime-environment-model FR-015
 test("a project goes back to this computer's environments after the person confirms it", async () => {
-  const { document, store, same, click, button } = await mount(view(["codex"]));
+  const { document, store, same, later, click, button } = await mount(view(["codex"]));
   assert.match(document.body.textContent, /keeps its own choice\. An environment added to this computer later stays off here/);
   await click(button("Same as this computer"));
   assert.match(document.querySelector('[role="alertdialog"]').textContent, /Use every execution environment and sign-in/);
@@ -136,10 +137,17 @@ test("a project goes back to this computer's environments after the person confi
   await click(button("Use them all"));
   assert.equal(same(), 1);
   const all = view(ENVIRONMENTS.map(item => item.id));
-  all.project.follows = true;
+  Object.assign(all.project, { follows: true, takes_later: true });
   await act(async () => { store.update(() => ({ view: all, error: null })); });
-  assert.match(document.body.textContent, /added to this computer later is used here too/);
+  assert.match(document.querySelector("[data-later]").textContent, /add or sign in to later is used here too/);
   assert.equal(button("Same as this computer"), undefined, "nothing to go back from");
+  // It can also keep what it uses now and take nothing new.
+  await click(document.querySelector("[data-later] input"));
+  assert.deepEqual(later, [false]);
+  const closed = { ...all, project: { ...all.project, takes_later: false } };
+  await act(async () => { store.update(() => ({ view: closed, error: null })); });
+  assert.match(document.querySelector("[data-later]").textContent, /stays off here until you turn it on/);
+  assert.ok(button("Same as this computer"));
 });
 
 // runtime-environment-model FR-020

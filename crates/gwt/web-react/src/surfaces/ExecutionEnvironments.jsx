@@ -103,7 +103,7 @@ function Row({ row, model, onNavigate, onSignIn, onMove }) {
   );
 }
 
-function Environments({ model, headingRef, onNavigate, onSignIn, onMove, onOpenToolManagement, onResumeNextPoolAccount, onSetProjectEnvironments, onSetProjectSignIn, onUseComputerEnvironments, onSetProjectDocker }) {
+function Environments({ model, headingRef, onNavigate, onSignIn, onMove, onOpenToolManagement, onResumeNextPoolAccount, onSetProjectEnvironments, onSetProjectSignIn, onSetProjectLater, onUseComputerEnvironments, onSetProjectDocker }) {
   const rows = model.rows || [];
   const shared = rows.some((row, index) => rows[index + 1]?.tool === row.tool && row.account);
   return (
@@ -133,7 +133,7 @@ function Environments({ model, headingRef, onNavigate, onSignIn, onMove, onOpenT
       {/* Issue #7648 AC-6: the open project's priority list. A page without a project (the Hub) has none. */}
       {model.definitions?.project ? (
         <section className="exec-env__priority" aria-label="This project's priority">
-          <ProjectPriorityList view={model.definitions} onSave={onSetProjectEnvironments} onSaveDocker={onSetProjectDocker} onSignIn={onSetProjectSignIn} onSameAsComputer={onUseComputerEnvironments} />
+          <ProjectPriorityList view={model.definitions} onSave={onSetProjectEnvironments} onSaveDocker={onSetProjectDocker} onSignIn={onSetProjectSignIn} onLater={onSetProjectLater} onSameAsComputer={onUseComputerEnvironments} />
         </section>
       ) : null}
       <ProviderUsage rows={model.providerUsage} />
@@ -147,8 +147,23 @@ function Environments({ model, headingRef, onNavigate, onSignIn, onMove, onOpenT
   );
 }
 
+// launch-profile-candidate-pool FR-4153: which file, where, and what to do.
+function SettingsProblem({ tool, problem, saving, onCheckAgain }) {
+  return (
+    <section className="exec-env__detail" aria-label="Settings file" data-settings-problem>
+      <h2>{`${tool} cannot read its settings file`}</h2>
+      <dl className="exec-env__facts">
+        <div><dt>File</dt><dd><code>{problem.path}</code></dd></div>
+        <div><dt>What is wrong</dt><dd>{problem.line ? `${problem.reason} Look at line ${problem.line}.` : problem.reason}</dd></div>
+      </dl>
+      <p className="exec-env__hint">Open the file, correct it and save it. gwt does not change it.</p>
+      <div className="exec-env__actions"><button type="button" disabled={saving} onClick={onCheckAgain}>Check again</button></div>
+    </section>
+  );
+}
+
 function Detail({ model, row, headingRef, actions }) {
-  const { onNavigate, onRename, onUpdate, onSignIn, onDelete, onUsePoolAccount, onUseForPm, onOpenToolManagement, getAccountUsage, onSetUsageCollection } = actions;
+  const { onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUsePoolAccount, onUseForPm, onOpenToolManagement, getAccountUsage, onSetUsageCollection } = actions;
   const back = <button type="button" className="exec-env__back" onClick={() => onNavigate("environments")}>← Execution environments</button>;
   if (!row) {
     return (
@@ -175,6 +190,9 @@ function Detail({ model, row, headingRef, actions }) {
         <h1 ref={headingRef} tabIndex={-1}>{row.name}</h1>
         {row.state.label ? <p className="exec-env__lead" data-state={row.state.kind}>{row.state.label}</p> : null}
       </div>
+      {environment.settingsProblem ? (
+        <SettingsProblem tool={row.toolName} problem={environment.settingsProblem} saving={model.saving} onCheckAgain={onCheckAgain} />
+      ) : null}
       <EnvironmentName key={`${row.id}:${row.name}`} name={row.name} onSave={name => onRename(row.id, name)} />
       <section className="exec-env__detail" aria-label="Tool and connection">
         <dl className="exec-env__facts">
@@ -258,8 +276,8 @@ const nothing = () => {};
 
 export function ExecutionEnvironments({
   store, toolActions, getAccountUsage = nothing, onNavigate = nothing, onOpenToolManagement = nothing, onSetUsageCollection = nothing,
-  onAdd = nothing, onUpdate = nothing, onDelete = nothing, onMove = nothing, onRename = nothing, onUseForPm = nothing,
-  onSetProjectEnvironments = nothing, onSetProjectDocker = nothing, onSetProjectSignIn = nothing, onUseComputerEnvironments = nothing,
+  onAdd = nothing, onCheckAgain = nothing, onUpdate = nothing, onDelete = nothing, onMove = nothing, onRename = nothing, onUseForPm = nothing,
+  onSetProjectEnvironments = nothing, onSetProjectDocker = nothing, onSetProjectSignIn = nothing, onSetProjectLater = nothing, onUseComputerEnvironments = nothing,
   onAddPoolAccount = nothing, onSignInPoolAccount = nothing, onSaveCopilotAccount = nothing, onUsePoolAccount = nothing,
   onDeletePoolAccount = nothing, onResumeNextPoolAccount = nothing, onMountLoginTerminal = nothing, onCloseLogin = nothing,
 }) {
@@ -291,13 +309,13 @@ export function ExecutionEnvironments({
         <AddEnvironment model={model} headingRef={headingRef} onNavigate={onNavigate} onAdd={onAdd} onSignIn={onAddPoolAccount} onSaveCopilot={onSaveCopilotAccount} />
       ) : view.name === "detail" ? (
         <Detail model={model} row={row} headingRef={headingRef} actions={{
-          onNavigate, onRename, onUpdate, onUsePoolAccount, onUseForPm, onOpenToolManagement, getAccountUsage, onSetUsageCollection,
+          onNavigate, onCheckAgain, onRename, onUpdate, onUsePoolAccount, onUseForPm, onOpenToolManagement, getAccountUsage, onSetUsageCollection,
           onSignIn: signIn, onDelete: item => setDialog({ kind: "delete", id: item.id }),
         }} />
       ) : (
         <Environments model={model} headingRef={headingRef} onNavigate={onNavigate} onSignIn={signIn} onMove={onMove}
           onOpenToolManagement={onOpenToolManagement} onResumeNextPoolAccount={onResumeNextPoolAccount}
-          onSetProjectEnvironments={onSetProjectEnvironments} onSetProjectDocker={onSetProjectDocker} onSetProjectSignIn={onSetProjectSignIn} onUseComputerEnvironments={onUseComputerEnvironments} />
+          onSetProjectEnvironments={onSetProjectEnvironments} onSetProjectDocker={onSetProjectDocker} onSetProjectSignIn={onSetProjectSignIn} onSetProjectLater={onSetProjectLater} onUseComputerEnvironments={onUseComputerEnvironments} />
       )}
       {login ? (
         <AccountLogin login={login} row={rows.find(item => item.id === login.accountId)} error={model.error} onMount={onMountLoginTerminal} onClose={onCloseLogin} />

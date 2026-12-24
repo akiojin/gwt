@@ -105,7 +105,9 @@ pub use tiers::{
 mod environments;
 mod project_crew;
 mod quota;
-pub use environments::{normalize_project_execution_environments, ProjectExecutionEnvironment};
+pub use environments::{
+    normalize_project_execution_environments, ProjectEnvironmentChoice, ProjectExecutionEnvironment,
+};
 pub use project_crew::{
     change_project_crew, project_member_personality, ProjectCrew, ProjectCrewChange,
     ProjectCrewMember, ProjectCrewView,
@@ -1179,6 +1181,11 @@ pub struct IssueMonitorPrefs {
     /// (runtime-environment-model FR-020). A new sign-in is used at once.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub sign_ins_off: BTreeSet<String>,
+    /// Set while the project does not take what is added to this computer
+    /// later (runtime-environment-model FR-015, own): the environments and
+    /// sign-ins that were there when it chose. One that is not named is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environments_known: Option<BTreeSet<String>>,
     /// What this project changes about this computer's agents.
     #[serde(default, skip_serializing_if = "ProjectCrew::is_unset")]
     pub project_crew: ProjectCrew,
@@ -1535,6 +1542,7 @@ impl Default for IssueMonitorPrefs {
             execution_environments: Vec::new(),
             project_crew: ProjectCrew::default(),
             sign_ins_off: BTreeSet::new(),
+            environments_known: None,
             environments_off: None,
             legacy_git_launch_failure_migration_version:
                 LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION,
@@ -6097,6 +6105,8 @@ pub struct IssueMonitorState {
     project_crew: ProjectCrew,
     #[serde(default)]
     sign_ins_off: BTreeSet<String>,
+    /// See [`IssueMonitorPrefs::environments_known`].
+    environments_known: Option<BTreeSet<String>>,
     #[serde(default)]
     environments_off: Option<BTreeSet<String>>,
     /// SPEC #3914 FR-001: the ordered launch candidate pool (see
@@ -9750,6 +9760,7 @@ impl IssueMonitorState {
             execution_environments: Vec::new(),
             project_crew: ProjectCrew::default(),
             sign_ins_off: BTreeSet::new(),
+            environments_known: None,
             environments_off: None,
             launch_profiles: Vec::new(),
             launch_auto: false,
@@ -9869,6 +9880,7 @@ impl IssueMonitorState {
         state.execution_environments = prefs.execution_environments;
         state.project_crew = prefs.project_crew;
         state.sign_ins_off = prefs.sign_ins_off;
+        state.environments_known = prefs.environments_known;
         state.environments_off = prefs.environments_off;
         state.last_scan_at = prefs.last_scan_at;
         state.last_scan_error = prefs.last_scan_error;
@@ -10063,6 +10075,7 @@ impl IssueMonitorState {
             execution_environments: self.execution_environments.clone(),
             project_crew: self.project_crew.clone(),
             sign_ins_off: self.sign_ins_off.clone(),
+            environments_known: self.environments_known.clone(),
             environments_off: self.environments_off.clone(),
             legacy_git_launch_failure_migration_version: self
                 .legacy_git_launch_failure_migration_version,
@@ -13758,6 +13771,7 @@ impl IssueMonitorState {
         self.execution_environments = disk.execution_environments.clone();
         self.project_crew = disk.project_crew.clone();
         self.sign_ins_off = disk.sign_ins_off.clone();
+        self.environments_known = disk.environments_known.clone();
         self.environments_off = disk.environments_off.clone();
         self.set_allowed_labels(disk.allowed_labels.clone());
         self.apply_terminal_queue_retirements();

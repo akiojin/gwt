@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { accountPools, connectionRows, environmentRows } from "./execution-environments.js";
 
 // Opening a project for the first time (first-run-setup FR-024 to
 // FR-031): choose it, see what gwt found without changing anything, start.
@@ -57,6 +58,14 @@ const COPY = {
     taken: path => `${path} already exists. Choose another place, or open that folder instead.`,
     locked: list => `Git has locked ${list}, so the layout cannot change. Unlock it with "git worktree unlock", then check again.`,
     unread: "Could not be read",
+    environments: {
+      title: "Execution environments",
+      lead: "Choose the ones this project may use. You can change this later in the project's settings.",
+      later: "Also use the ones added to this computer later",
+      laterOn: "What you add or sign in to later is used here too.",
+      laterOff: "What you add or sign in to later stays off here until you turn it on.",
+      none: "Keep at least one. A project with none cannot start.",
+    },
   },
   offline: "The connection to gwt was lost. It continues when the connection is back.",
 };
@@ -91,6 +100,34 @@ function factsOf(found) {
   return facts.map(([label, value]) => ({ label, value }));
 }
 
+// What the project may use of this computer: one row per tool and sign-in, in
+// the order they are tried. With a single one there is nothing to choose, and
+// a project that was open before keeps its own choice.
+function environmentChoices(state) {
+  if (!state.environments || state.chosenBefore) return [];
+  const rows = connectionRows(state.environments, accountPools(state.environments, []), environmentRows(state.environments, null, null));
+  return rows.length < 2 ? [] : rows.map(row => ({
+    id: row.id, environment: row.environment.id, signIn: row.account?.id || null, name: row.name,
+    detail: [row.connection, ["not_installed", "settings", "signed_out"].includes(row.state.kind) && row.state.label].filter(Boolean).join(" · "), on: !state.left.includes(row.id),
+  }));
+}
+
+// What Start sends of the choice, or nothing while it is what every project
+// starts with.
+function chosenEnvironments(state) {
+  const rows = environmentChoices(state);
+  if (!rows.length || (state.later && rows.every(row => row.on))) return {};
+  const off = rows.filter(row => !row.on);
+  const used = new Set(rows.filter(row => row.on).map(row => row.environment));
+  return {
+    environments: {
+      environments_off: [...new Set(off.map(row => row.environment))].filter(id => !used.has(id)),
+      sign_ins_off: off.filter(row => row.signIn && used.has(row.environment)).map(row => row.signIn),
+      later: state.later,
+    },
+  };
+}
+
 function confirmView(state) {
   const { target, found } = state;
   const copy = COPY.confirm;
@@ -113,7 +150,14 @@ function confirmView(state) {
     },
     { id: "crew", label: copy.rows.crew, value: copy.crew },
   ];
+  const choices = noGit ? [] : environmentChoices(state);
+  const noneUsed = choices.length > 0 && choices.every(row => !row.on);
   return {
+    environments: choices.length ? {
+      ...copy.environments, rows: choices, laterOn: state.later,
+      laterHint: state.later ? copy.environments.laterOn : copy.environments.laterOff,
+      warning: noneUsed ? copy.environments.none : "",
+    } : null,
     title: noGit ? target.name : readOnly ? copy.readOnly(target.name) : copy.ready(target.name),
     lead: noGit ? copy.noGit : shape === "checkout" ? copy.checkout : copy.lead,
     note: noGit ? copy.noGitNext : readOnly ? copy.readOnlyNote : "",
@@ -124,7 +168,7 @@ function confirmView(state) {
     back: copy.back,
     start: state.opening ? state.progress || copy.starting : copy.start,
     again: short || locked.length || noGit ? copy.again : "",
-    canStart: !noGit && !blocked && !state.opening && state.connected && (Boolean(target.path) || Boolean(state.parent)),
+    canStart: !noGit && !blocked && !noneUsed && !state.opening && state.connected && (Boolean(target.path) || Boolean(state.parent)),
     showStart: !noGit,
     opening: state.opening,
     choosing: state.choosing,
@@ -156,9 +200,12 @@ function openProjectView(state) {
 const EMPTY = Object.freeze({
   connected: false, step: "pick", source: "github", query: "", url: "", path: "", searching: false, results: null,
   choosing: false, target: null, requestId: null, found: null, parent: "", taken: false, opening: false, progress: "", error: "", existingUrl: "",
+  // This computer's execution environments, the rows turned off, and whether
+  // later ones are used too.
+  environments: null, chosenBefore: false, left: [], later: true,
 });
 
-export function createOpenProject({ document, send, events, chooseFolder, onOpened, projectUrl }) {
+export function createOpenProject({ document, send, events, definitions, chooseFolder, onOpened, projectUrl }) {
   const state = createUiStateStore(EMPTY);
   const model = createUiStateStore(openProjectView(EMPTY));
   state.subscribe(current => current, current => model.update(() => openProjectView(current)));
@@ -168,7 +215,8 @@ export function createOpenProject({ document, send, events, chooseFolder, onOpen
 
   function inspect(target) {
     const requestId = nextRequest();
-    set({ step: "check", target, requestId, found: null, error: "", existingUrl: "", opening: false });
+    const same = state.read().target?.name === target.name;
+    set({ step: "check", target, requestId, found: null, error: "", existingUrl: "", opening: false, ...(!same && { left: [], later: true }) });
     send({
       kind: "inspect_project", request_id: requestId,
       ...(target.path ? { path: target.path } : { repository: target.repository }),
@@ -201,13 +249,16 @@ export function createOpenProject({ document, send, events, chooseFolder, onOpen
     select: inspectRepository,
     back: () => set({ step: "pick", target: null, requestId: null, found: null, error: "", existingUrl: "", opening: false }),
     again: () => inspect(state.read().target),
+    useEnvironment: (id, on) => state.update(current => ({ ...current, left: on ? current.left.filter(item => item !== id) : [...current.left, id] })),
+    useLater: later => set({ later }),
     start: () => {
       const { target, parent } = state.read();
+      const chosen = chosenEnvironments(state.read());
       if (!model.read().confirm?.canStart) return;
       const requestId = nextRequest();
       set({ opening: true, progress: "", error: "", existingUrl: "", requestId });
-      if (target.path) send({ kind: "reopen_recent_project", path: target.path, request_id: requestId });
-      else send({ kind: "clone_project_start", url: `https://github.com/${target.repository}`, parent_path: parent });
+      if (target.path) send({ kind: "reopen_recent_project", path: target.path, request_id: requestId, ...chosen });
+      else send({ kind: "clone_project_start", url: `https://github.com/${target.repository}`, parent_path: parent, ...chosen });
     },
   };
 
@@ -215,6 +266,8 @@ export function createOpenProject({ document, send, events, chooseFolder, onOpen
   mountIsland("open-project", element, { store: model, actions });
 
   events.subscribe(event => event, event => { if (event) apply(event, state.read()); });
+  // This computer's execution environments, as every screen gets them.
+  definitions.subscribe(current => current.view, environments => set({ environments }));
   function apply(event, current) {
     const mine = event.request_id && event.request_id === current.requestId;
     const cloning = current.opening && !current.target.path;
@@ -227,7 +280,7 @@ export function createOpenProject({ document, send, events, chooseFolder, onOpen
         break;
       case "project_inspected":
         if (!mine || current.step !== "check") break;
-        if (event.inspection) set({ step: "confirm", found: event.inspection, 
+        if (event.inspection) set({ step: "confirm", found: event.inspection, chosenBefore: Boolean(event.environments_chosen),
           parent: current.parent || event.clone_parent || "",
           // Known only for the place gwt proposed.
           taken: Boolean(event.clone_exists) && (!current.parent || current.parent === event.clone_parent),
@@ -257,7 +310,7 @@ export function createOpenProject({ document, send, events, chooseFolder, onOpen
   }
   function finish(event) {
     const { found } = state.read();
-    state.update(current => ({ ...EMPTY, connected: current.connected, parent: current.parent }));
+    state.update(current => ({ ...EMPTY, connected: current.connected, parent: current.parent, environments: current.environments }));
     onOpened(event, { changesLayout: found?.folder?.shape === "checkout" });
   }
 

@@ -278,6 +278,7 @@ export function environmentRows(view, snapshot, agents, now = Date.now()) {
       deleteBlockedReason: environment.delete_blocked_reason || null,
       readOnlyReason: environment.runtime_read_only_reason || null,
       toolSettings: environment.tool_settings || null,
+      settingsProblem: environment.settings_problem || null,
       projects: environment.projects || [],
       deleteImpact: environment.delete_impact,
     };
@@ -285,8 +286,9 @@ export function environmentRows(view, snapshot, agents, now = Date.now()) {
 }
 
 // What a row says about whether it can be used now. The first reason wins.
-function rowState({ installed, signIn, usage }) {
-  if (!installed) return { kind: "not_installed", label: "Tool not installed" };
+function rowState({ environment, signIn, usage }) {
+  if (!environment.installed) return { kind: "not_installed", label: "Tool not installed" };
+  if (environment.settingsProblem) return { kind: "settings", label: "Settings file needs a fix" };
   if (signIn.kind === "signed_out") return { kind: "signed_out", label: "Sign-in needed" };
   if (usage?.limitReached) return { kind: "limit", label: "Limit reached" };
   if (usage?.usingCredits) return { kind: "credits", label: `Using credits · ${usage.credits}` };
@@ -327,7 +329,7 @@ export function connectionRows(view, pools, environments) {
       return [{
         ...base, id: environment.id, account: null, name: environment.name,
         connection: `${service} plan, set up in ${environment.via}`, signIn, usage: null,
-        state: rowState({ installed: environment.installed, signIn, usage: null }),
+        state: rowState({ environment, signIn, usage: null }),
         canMoveUp: base.canMoveGroupUp, canMoveDown: base.canMoveGroupDown,
         deleteBlockedReason: environment.deleteBlockedReason, deleteImpact: environment.deleteImpact,
       }];
@@ -337,7 +339,7 @@ export function connectionRows(view, pools, environments) {
       name: pool.accounts.length === 1 ? environment.name : account.name,
       connection: `${services.get(account.id) || pool.toolName} sign-in`,
       signIn: account.signIn, usage: account.usage,
-      state: rowState({ installed: environment.installed, signIn: account.signIn, usage: account.usage }),
+      state: rowState({ environment, signIn: account.signIn, usage: account.usage }),
       canMoveUp: index > 0 || base.canMoveGroupUp,
       canMoveDown: index < pool.accounts.length - 1 || base.canMoveGroupDown,
       deleteBlockedReason: account.deleteBlockedReason, deleteImpact: account.deleteImpact,
@@ -419,7 +421,7 @@ export function createToolNavigation(parent, actions) {
 // the backend (`execution_environments`); the usage snapshot and the tool
 // catalog stay owned by their models. This host only derives rows.
 export function createExecutionEnvironments({
-  document, usageModel, supportedAgentsModel, getAccountUsage,
+  document, projectUrl = null, usageModel, supportedAgentsModel, getAccountUsage,
   toolActions, onOpenToolManagement, onSetUsageCollection, openLoginTerminal, loginEventModel, definitionsModel = null, send = () => {}, scheduleFrame,
 }) {
   let definitions = null;
@@ -435,6 +437,10 @@ export function createExecutionEnvironments({
       definitions,
       rows: connectionRows(definitions, accountPools(definitions, accounts), environmentRows(definitions, snapshot, agents)),
       choices: addChoices(definitions),
+      laterProjects: (definitions?.later_projects || []).map(project => ({
+        id: project.project_key, title: project.title, signInsOnly: Boolean(project.sign_ins_only),
+        url: projectUrl ? `${projectUrl(project.project_key)}?view=settings` : null,
+      })),
       activeSessions: definitions?.active_sessions || [],
       providerUsage: providerRows(snapshot),
     };
@@ -539,10 +545,12 @@ export function createExecutionEnvironments({
   const island = mountIsland("execution-environments", container, {
     store: model, getAccountUsage, onNavigate: open, toolActions, onOpenToolManagement, onSetUsageCollection,
     onAdd: input => request({ kind: "add_execution_environment", ...input }, { name: "environments", key: null }),
+    onCheckAgain: () => request({ kind: "get_execution_environments" }),
     onUpdate: (id, change) => request({ kind: "update_execution_environment", environment_id: id, ...change }),
     onDelete: id => request({ kind: "delete_execution_environment", environment_id: id }, { name: "environments", key: null }),
     onSetProjectEnvironments: ids => request({ kind: "set_project_execution_environments", environment_ids: ids }),
     onUseComputerEnvironments: () => request({ kind: "use_computer_environments" }),
+    onSetProjectLater: on => request({ kind: "set_project_takes_later", on }),
     onSetProjectSignIn: (id, on) => request({ kind: "set_project_sign_in", account_id: id, on }),
     onSetProjectDocker: (id, docker) => request({ kind: "set_project_environment_docker", environment_id: id, ...docker }),
     onMove: (id, direction) => {

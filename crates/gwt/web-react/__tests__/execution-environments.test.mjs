@@ -119,6 +119,7 @@ async function mount(reported, {
     onNavigate: navigate,
     onOpenToolManagement: () => { calls.tools += 1; },
     onSetUsageCollection: (provider, enabled) => calls.collection.push([provider, enabled]),
+    onCheckAgain: () => { calls.checked = (calls.checked || 0) + 1; },
     onAdd: input => calls.added.push(input),
     onUpdate: (id, change) => calls.updated.push([id, change]),
     onDelete: id => calls.deleted.push(id),
@@ -289,6 +290,36 @@ test("adding starts with the tool and explains what cannot be connected", async 
   assert.match(document.body.textContent, /gwt reads its settings and does not change them/);
   await submit(document);
   assert.deepEqual(calls.added, [{ account_id: "codex", via_tool: "openclaw", name: "ChatGPT (OpenClaw)" }]);
+});
+
+// launch-profile-candidate-pool FR-4153
+test("a mistake in a tool's settings file names the file, the line and the next step", async () => {
+  const problem = { path: "/home/dev/.codex/config.toml", line: 12, reason: "It does not follow the TOML format." };
+  const definitions = definitionsOf(definition("codex", { settings_problem: problem }));
+  const { document, click, button, calls } = await mount({ accounts: [] }, { definitions });
+  assert.match(document.querySelector(".gwt-env__row").textContent, /Settings file needs a fix/);
+  await click(document.querySelector(".gwt-env__open"));
+  const section = document.querySelector("[data-settings-problem]");
+  assert.match(section.textContent, /Codex cannot read its settings file.*config\.toml.*Look at line 12/);
+  await click(button("Check again"));
+  assert.equal(calls.checked, 1);
+});
+
+// runtime-environment-model FR-021
+test("the projects that would use a new one at once are named before it is added", async () => {
+  const laterProjects = [
+    { id: "a", title: "alpha", signInsOnly: false, url: "/p/a?view=settings" },
+    { id: "b", title: "beta", signInsOnly: true, url: "/p/b?view=settings" },
+  ];
+  const { document, click } = await mount({ accounts: [claude()] }, { view: { name: "add", key: null }, extra: { laterProjects } });
+  const choice = text => [...document.querySelectorAll(".gwt-env__choice")].find(item => item.querySelector("b").textContent === text);
+  assert.equal(document.querySelector("[data-later-projects]"), null);
+  await click(choice("Claude Code").querySelector("input"));
+  assert.match(document.querySelector("[data-later-projects]").textContent, /^2 projects will use it/);
+  assert.equal(document.querySelector("[data-later-projects] a").getAttribute("href"), "/p/a?view=settings");
+  // One that keeps its own list only takes another sign-in of what it has.
+  await click(choice("OpenClaw").querySelector("input"));
+  assert.match(document.querySelector("[data-later-projects]").textContent, /^1 project will use it as soon as you add it:alphaWhat/);
 });
 
 test("Copilot takes a masked token instead of a sign-in terminal", async () => {

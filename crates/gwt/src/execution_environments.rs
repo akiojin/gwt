@@ -473,10 +473,10 @@ impl Store {
     }
 
     pub(crate) fn for_project(mut self, root: &Path) -> io::Result<Self> {
-        let off =
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))?
-                .sign_ins_off;
-        self.accounts.retain(|account| !off.contains(&account.id));
+        let prefs =
+            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))?;
+        self.accounts
+            .retain(|account| prefs.uses_sign_in(&account.id));
         Ok(self)
     }
 
@@ -1256,6 +1256,78 @@ pub fn read_tool_settings(tool: &str, home: &Path) -> ToolSettings {
     }
 }
 
+/// A mistake that stops a tool from reading its own settings file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ToolSettingsProblem {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// What is wrong, without any text of the file: it can hold a key.
+    pub reason: String,
+}
+
+/// The mistake in the settings file of `tool` under `home`, if there is one.
+/// Only files whose format is strict are checked: OpenCode and OpenClaw also
+/// accept comments, so gwt cannot tell a mistake there.
+pub fn read_tool_settings_problem(tool: &str, home: &Path) -> Option<ToolSettingsProblem> {
+    let agent = gwt_agent::resolve_agent_id(tool)?;
+    let path = home.join(match agent {
+        gwt_agent::AgentId::Codex => ".codex/config.toml",
+        gwt_agent::AgentId::ClaudeCode => ".claude/settings.json",
+        gwt_agent::AgentId::Hermes => ".hermes/config.yaml",
+        _ => return None,
+    });
+    let text = match fs::read(&path) {
+        Ok(bytes) => String::from_utf8(bytes).ok(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(_) => {
+            return Some(ToolSettingsProblem {
+                path: path.display().to_string(),
+                line: None,
+                reason: "gwt could not open it. Check who may read it.".into(),
+            })
+        }
+    };
+    let (line, reason) = match text.as_deref() {
+        None => (None, "It is not saved as UTF-8 text."),
+        Some(text) => {
+            let text = text.trim_start_matches('\u{feff}');
+            let line = match agent {
+                gwt_agent::AgentId::Codex => text.parse::<toml::Table>().err().map(|error| {
+                    error
+                        .span()
+                        .and_then(|span| text.get(..span.start))
+                        .map(|before| before.matches('\n').count() + 1)
+                }),
+                gwt_agent::AgentId::Hermes => serde_yaml::from_str::<serde_yaml::Value>(text)
+                    .err()
+                    .map(|error| error.location().map(|place| place.line())),
+                // An empty file is no settings at all, not a mistake.
+                _ if text.trim().is_empty() => None,
+                _ => serde_json::from_str::<serde_json::Value>(text)
+                    .err()
+                    .map(|error| Some(error.line())),
+            }?;
+            let reason = match agent {
+                gwt_agent::AgentId::Codex => "It does not follow the TOML format.",
+                gwt_agent::AgentId::Hermes => "It does not follow the YAML format.",
+                _ => "It does not follow the JSON format.",
+            };
+            (line, reason)
+        }
+    };
+    Some(ToolSettingsProblem {
+        path: path.display().to_string(),
+        line,
+        reason: reason.into(),
+    })
+}
+
+/// [`read_tool_settings_problem`] for the signed-in user's home directory.
+pub fn tool_settings_problem(tool: &str) -> Option<ToolSettingsProblem> {
+    read_tool_settings_problem(tool, &home_dir()?)
+}
+
 /// [`read_tool_settings`] for the signed-in user's home directory.
 pub fn tool_settings(tool: &str) -> ToolSettings {
     home_dir().map_or_else(ToolSettings::default, |home| {
@@ -1313,6 +1385,12 @@ mod tests {
         // A sign-in added later is used without asking.
         mutate(|store| store.add_pool_account("codex").map(|_| ())).unwrap();
         assert_eq!(used(&root).len(), 2);
+        // Unless the project takes nothing new.
+        crate::mutate_issue_monitor_prefs(&path, |prefs| {
+            prefs.environments_known = Some(ids.iter().cloned().collect());
+        })
+        .unwrap();
+        assert_eq!(used(&root), ids[1..]);
     }
 
     #[test]
@@ -2184,6 +2262,42 @@ mod tests {
             "claude"
         );
         assert!(environment_for_candidate(&store, &[], "codex").is_none());
+    }
+
+    /// launch-profile-candidate-pool FR-4153: the file, the line and what is
+    /// wrong are named, and never what the file says.
+    #[test]
+    fn a_mistake_in_a_tools_settings_file_is_named_without_its_text() {
+        let home = tempfile::tempdir().unwrap();
+        let write = |file: &str, text: &str| {
+            let path = home.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let problem = |tool: &str| read_tool_settings_problem(tool, home.path());
+        assert_eq!(problem("codex"), None, "no file is no mistake");
+        write(".codex/config.toml", "model = \"x\"\n");
+        write(".claude/settings.json", "{}");
+        write(".hermes/config.yaml", "model:\n  default: x\n");
+        for tool in ["codex", "claude", "hermes", "opencode"] {
+            assert_eq!(problem(tool), None, "{tool}");
+        }
+        write(".codex/config.toml", "model = \"x\"\nkey = secret-value\n");
+        write(".claude/settings.json", "{\n\"a\": 1,\n}");
+        write(".hermes/config.yaml", "model: x\nkey: [secret-value\n");
+        for (tool, file) in [
+            ("codex", ".codex/config.toml"),
+            ("claude", ".claude/settings.json"),
+            ("hermes", ".hermes/config.yaml"),
+        ] {
+            let found = problem(tool).expect(tool);
+            assert!(found.path.ends_with(file), "{found:?}");
+            assert!(found.line.is_some_and(|line| line >= 2), "{found:?}");
+            assert!(!found.reason.contains("secret-value"));
+        }
+        assert_eq!(problem("codex").unwrap().line, Some(2));
+        write(".claude/settings.json", "\n");
+        assert_eq!(problem("claude"), None);
     }
 
     #[test]

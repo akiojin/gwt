@@ -114,13 +114,14 @@ impl AppRuntime {
             .zip(clone_parent.as_ref())
             .is_some_and(|(name, parent)| !name.is_empty() && parent.join(name).exists());
         let clone_parent = clone_parent.map(|path| path.display().to_string());
-        let answer = move |request_id: String, result: Result<_, String>| {
+        let answer = move |request_id: String, result: Result<_, String>, environments_chosen| {
             let (inspection, error) = match result {
                 Ok(inspection) => (Some(Box::new(inspection)), None),
                 Err(message) => (None, Some(message)),
             };
             BackendEvent::ProjectInspected {
                 request_id,
+                environments_chosen,
                 inspection,
                 error,
                 clone_parent: clone_parent.clone(),
@@ -136,16 +137,21 @@ impl AppRuntime {
                 let home = gwt_config::home::user_home()
                     .ok_or("Could not find your home folder. Check the HOME setting.")?;
                 inspect(&source, &checks::host_probe(&config?, &home)?)
+                    .map(|found| (found, environments_chosen(&source)))
             });
+            let (result, chosen) = match result {
+                Ok((found, chosen)) => (Ok(found), chosen),
+                Err(message) => (Err(message), false),
+            };
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 reply_to,
-                answer(id, result),
+                answer(id, result, chosen),
             )]));
         }) {
             Ok(_) => Vec::new(),
             Err(error) => vec![OutboundEvent::reply(
                 client_id,
-                refuse(request_id, Err(error.to_string())),
+                refuse(request_id, Err(error.to_string()), false),
             )],
         }
     }
@@ -266,6 +272,18 @@ impl AppRuntime {
             ..setup::view(tools, members, pm, has_projects)
         })
     }
+}
+
+/// Whether the project already has its own choice of execution environments.
+fn environments_chosen(source: &ProjectSource) -> bool {
+    let path = match source {
+        ProjectSource::Github(repository) => gwt_core::paths::gwt_project_dir(
+            &gwt_core::repo_hash::compute_repo_hash(&format!("https://github.com/{repository}")),
+        )
+        .join("project-state/issue-monitor.json"),
+        ProjectSource::Folder(path) => gwt::issue_monitor_prefs_path_for_repo_path(path),
+    };
+    super::execution_environments::environments_chosen(&path)
 }
 
 #[cfg(test)]

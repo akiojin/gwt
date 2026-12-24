@@ -346,7 +346,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const environmentDefinitions = createUiStateStore({ view: null, refusal: null });
   const poolLoginEvents = createUiStateStore(null);
   const environments = createExecutionEnvironments({
-    document: doc, usageModel, supportedAgentsModel, getAccountUsage, send,
+    document: doc, projectUrl: projectUrlPath, usageModel, supportedAgentsModel, getAccountUsage, send,
     definitionsModel: environmentDefinitions,
     loginEventModel: poolLoginEvents,
     openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),
@@ -392,7 +392,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   }
   const openEvents = createUiStateStore(null);
   const openProject = createOpenProject({
-    document: doc, send, events: openEvents,
+    document: doc, send, events: openEvents, definitions: environmentDefinitions,
     chooseFolder: () => beginFolder("open"),
     projectUrl: projectUrlPath,
     onOpened: (project, { changesLayout }) => {
@@ -416,6 +416,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     else tasks.dispose();
     projectsView.hidden = view !== "projects";
     setupView.hidden = view !== "setup";
+    if (openView.hidden && view === "open") send({ kind: "get_execution_environments" });
     openView.hidden = view !== "open";
     if (agentsView.hidden && view === "agents") crewSettings.reload();
     agentsView.hidden = view !== "agents";

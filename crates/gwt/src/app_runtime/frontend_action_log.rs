@@ -167,11 +167,11 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::GithubRepositorySearch { query } => {
             FrontendUserActionLog::new("github_repository_search", "project").count(query.len())
         }
-        FrontendEvent::CloneProjectStart { url, parent_path } => {
-            FrontendUserActionLog::new("clone_project_start", "project")
-                .count(url.len())
-                .mode(parent_path)
-        }
+        FrontendEvent::CloneProjectStart {
+            url, parent_path, ..
+        } => FrontendUserActionLog::new("clone_project_start", "project")
+            .count(url.len())
+            .mode(parent_path),
         FrontendEvent::ReopenRecentProject { path, .. } => {
             FrontendUserActionLog::new("reopen_recent_project", "project").target(path)
         }
@@ -637,6 +637,14 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::UseComputerEnvironments => {
             FrontendUserActionLog::new("use_computer_environments", "execution_environments")
         }
+        FrontendEvent::SetProjectTakesLater { on } => FrontendUserActionLog::new(
+            if *on {
+                "take_later_environments"
+            } else {
+                "refuse_later_environments"
+            },
+            "execution_environments",
+        ),
         FrontendEvent::SetProjectSignIn { account_id, on } => FrontendUserActionLog::new(
             if *on {
                 "use_project_sign_in"
