@@ -437,6 +437,26 @@ mod tests {
     }
 
     #[test]
+    fn generated_docker_override_does_not_prevent_refresh() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let (repo, worktree) = stale_worktree(temp.path());
+        gwt_skills::update_git_exclude_for_targets(
+            &worktree,
+            &[gwt_skills::ManagedAssetTarget::Codex],
+        )
+        .unwrap();
+        fs::write(
+            worktree.join("docker-compose.gwt.override.yml"),
+            "services: {}\n",
+        )
+        .unwrap();
+        launch(&repo, None);
+        assert_eq!(head(&worktree), head(&repo));
+        assert!(report(&worktree).contains("fast-forward"));
+    }
+
+    #[test]
     fn preset_from_another_repository_with_the_same_branch_is_untouched() {
         let temp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(temp.path());

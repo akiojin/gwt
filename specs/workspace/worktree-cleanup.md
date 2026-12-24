@@ -2,7 +2,7 @@
 id: worktree-cleanup
 title: "完了したタスクの worktree の片付け（消す条件・残す条件・記録の写し）"
 area: workspace
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on:
@@ -83,7 +83,7 @@ supersedes_issues: []
 
 ### 消すものと写すもの
 
-- **FR-008**: 作り直せるものは、写さずに消す。無視された `node_modules`、`__pycache__`、`*.pyc`、Cargo の印がある `target`、`.DS_Store`、`Thumbs.db`、gwt が配る `gwt-*` のスキルとコマンド、手書きの内容を含まない `.claude/settings.local.json` と `.codex/hooks.json`、`.gwt/index` に限る。
+- **FR-008**: 作り直せるものは、写さずに消す。無視された `node_modules`、`__pycache__`、`*.pyc`、Cargo の印がある `target`、`.DS_Store`、`Thumbs.db`、gwt が配る `gwt-*` のスキルとコマンド、手書きの内容を含まない `.claude/settings.local.json` と `.codex/hooks.json`、`.gwt/index`、`core.hooksPath` のフォルダーに gwt が作ったフック（gwt の印があるもの）と、その隣に gwt が書いたままの `.gitignore` に限る。同じフォルダーでも、gwt の印が無いフックは残す理由になる。
 - **FR-009**: 作業の記録は、消す前に `~/.gwt/projects/<repo-hash>/worktree-archive/` の、worktree ごとの新しいフォルダーへ写す。写した内容を読み戻し、元と一致したときだけ先へ進む。元のパス、ブランチ、HEAD、ファイルの一覧も置く。独自の状態を持つエージェントのホーム（`.gwt/hermes`、`.gwt/openclaw`、`.gwt/opencode`、`.gwt/mobile`）は、写さずに worktree を残す。
 - **FR-010**: すべての条件は、消す直前に、同じブランチの起動が worktree を選ぶときと同じ排他の中で調べ直す。先に調べた結果だけで消さない。ローカルブランチは、統合先に入っていると調べたコミットを指したままの場合だけ消す。gwt の外の Git は gwt の排他を取らないので、調べた後にコミットが足されることがある。足されたコミットを持つブランチは残し、worktree を消す前に気づいた場合は worktree も残す。
 - **FR-011**: 消すのは、その worktree とローカルブランチとする。gwt が登録した Codex の信頼も外す。リモートのブランチ、Issue、PR、作業履歴、セッションの記録は変えない。
@@ -131,3 +131,4 @@ supersedes_issues: []
 - v2 r1（2026-12-24、#5767）：意味変更。統合先に無い作業履歴を持つ worktree を残す条件を FR-007 に加え、FR-012 を合わせた。写しは取り込みの入力ではないため、写しだけでは、後の全件作り直しで履歴から落ちることが分かった。あわせて、`base` を指定した場合の統合先を用語に明記した。
 - v3 r1（2026-12-24）：意味変更。Issue 画面の「Clean Up」が同じ判定を使うことを FR-016〜FR-018 と AC-009 に加えた。Work ウィンドウが Issue 画面に統合された後、この操作は「Work の画面ではない」として常に断られていた。以前の消し方は、一覧の「安全」の表示を根拠に消すため、マージ後に足したコミットを失い得た。
 - v4 r1（2026-12-25、#9053）：意味変更。起動の準備中の worktree を残すこと（FR-019）と、調べたコミットのままのブランチだけを消すこと（FR-010）を加え、AC-010 で確かめる。以前は、起動が worktree を選んでからプロセスができるまでの間と、統合を調べてからブランチを消すまでの間に隙間があり、前者は起動の失敗、後者は調べていないコミットの消失につながった。FR-017 に、リベースと bisect の途中のブランチを残すことを加えた。
+- v5 r1（2026-12-25、#5767）：意味変更。`core.hooksPath` のフォルダー（`.husky/_` など）に gwt が作ったフックと `.gitignore` を、作り直せるもの（FR-008）に加えた。gwt は worktree を用意するたびにこれらを書くので、この形のプロジェクトでは、すべての worktree が「見分けられないファイル」を理由に残っていた。
