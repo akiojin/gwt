@@ -134,6 +134,52 @@ pub struct CacheEntry {
     pub spec_parse_error: Option<String>,
 }
 
+impl CacheEntry {
+    /// The view of a snapshot, whether it was read from the cache or from
+    /// GitHub.
+    pub fn from_snapshot(snapshot: IssueSnapshot) -> Self {
+        let parsed_comments: Vec<crate::body::Comment> = snapshot
+            .comments
+            .iter()
+            .map(|c| crate::body::Comment {
+                id: c.id.0,
+                body: c.body.clone(),
+            })
+            .collect();
+        // Plain Issue (no `<!-- gwt-spec id=... -->` header at all) and a
+        // body whose SPEC structure cannot be parsed (malformed sections
+        // index, missing referenced comment, a header quoted in prose) both
+        // surface with an empty SpecBody. The malformed case also carries
+        // the parse error: hiding it made every validated read fail forever
+        // (Issue #4392), and `SpecOps::write_section` refuses it so the empty
+        // section map never rewrites the index and orphans comment content.
+        let (spec_body, spec_parse_error) = match SpecBody::parse(&snapshot.body, &parsed_comments)
+        {
+            Ok(spec_body) => (spec_body, None),
+            Err(error) => {
+                let spec_parse_error = match error {
+                    ParseError::MissingHeader => None,
+                    error => Some(error.to_string()),
+                };
+                let empty = SpecBody {
+                    meta: SpecMeta {
+                        id: snapshot.number.0.to_string(),
+                        version: 1,
+                    },
+                    sections_index: crate::body::SectionsIndex::default(),
+                    sections: std::collections::BTreeMap::new(),
+                };
+                (empty, spec_parse_error)
+            }
+        };
+        Self {
+            snapshot,
+            spec_body,
+            spec_parse_error,
+        }
+    }
+}
+
 /// Issue fields needed by lists, without comment hydration or SPEC parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueSummary {
@@ -943,45 +989,7 @@ impl Cache {
             comments,
         };
 
-        let parsed_comments: Vec<crate::body::Comment> = snapshot
-            .comments
-            .iter()
-            .map(|c| crate::body::Comment {
-                id: c.id.0,
-                body: c.body.clone(),
-            })
-            .collect();
-        // Plain Issue (no `<!-- gwt-spec id=... -->` header at all) and a
-        // body whose SPEC structure cannot be parsed (malformed sections
-        // index, missing referenced comment, a header quoted in prose) both
-        // surface with an empty SpecBody. The malformed case also carries
-        // the parse error: hiding it made every validated read fail forever
-        // (Issue #4392), and `SpecOps::write_section` refuses it so the empty
-        // section map never rewrites the index and orphans comment content.
-        let (spec_body, spec_parse_error) = match SpecBody::parse(&snapshot.body, &parsed_comments)
-        {
-            Ok(spec_body) => (spec_body, None),
-            Err(error) => {
-                let spec_parse_error = match error {
-                    ParseError::MissingHeader => None,
-                    error => Some(error.to_string()),
-                };
-                let empty = SpecBody {
-                    meta: SpecMeta {
-                        id: meta.number.to_string(),
-                        version: 1,
-                    },
-                    sections_index: crate::body::SectionsIndex::default(),
-                    sections: std::collections::BTreeMap::new(),
-                };
-                (empty, spec_parse_error)
-            }
-        };
-        let entry = CacheEntry {
-            snapshot,
-            spec_body,
-            spec_parse_error,
-        };
+        let entry = CacheEntry::from_snapshot(snapshot);
         let mut loaded = loaded_entries()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

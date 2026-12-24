@@ -265,3 +265,31 @@ test("AC-046: closing says what happens first and stops the agents only after Gi
   assert.equal(page.action("close-issue"), null);
   assert.equal(page.action("rename-issue"), null);
 });
+
+test("AC-047: the pull request says which checks, review and merge conditions are open, and nothing it did not see", async t => {
+  const work = { id: "w", pr_number: 21, pr_url: "https://github.com/example/repo/pull/21", pr_state: "OPEN" };
+  const page = await mount({ surface: { getActiveWorkProjection: () => ({ active_works: [work] }) } });
+  t.after(page.close);
+  const entry = issue(6, null, { related_work_refs: [{ id: "w" }] });
+  page.show([entry]);
+  page.openDetail(entry);
+  const facts = () => [...page.body.querySelectorAll(".issue-pull-request dt")]
+    .map(node => [node.textContent, node.nextElementSibling.textContent]);
+  const status = record => {
+    page.surface.applyIssueMonitorStatus({ autonomous_issues: [{ issue_number: 6, attempts: 1, ...record }] });
+    page.surface.renderKnowledgeBridge("win-1");
+  };
+  assert.deepEqual(facts(), [["State", "Open"]]);
+  assert.equal(page.body.querySelector(".issue-pull-request a").href, work.pr_url);
+
+  status({ phase: "reviewing", attempts: 2, gate_hold: { since: "", scans: 1, reason:
+    "ci: required checks of develop not passed: Unit (failed), Lint (pending); review: the independent review did not pass; mergeability: PR has merge conflicts with its base branch" } });
+  assert.deepEqual(facts(), [["State", "Open"], ["Checks", "Failed: Unit. Not finished: Lint"], ["Review", "In progress"],
+    ["Merge", "On hold: PR has merge conflicts with its base branch"], ["Attempts", "2"]]);
+
+  status({ phase: "reviewing", review_failure: { reviewed_sha: "a", criteria: [{ id: "AC-1", evidence: "no test" }] } });
+  assert.deepEqual(facts(), [["State", "Open"], ["Review", "Changes needed\nAC-1: no test"]]);
+
+  status({ phase: "delivering" });
+  assert.deepEqual(facts().slice(1), [["Checks", "Passed"], ["Review", "Passed"], ["Merge", "Ready. Waiting for GitHub to merge it."]]);
+});

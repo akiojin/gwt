@@ -4453,6 +4453,71 @@ export function createKnowledgeKanbanSurface({
         return block;
       }
 
+      function issueAutonomousRecord(number) {
+        return issueMonitorModel.read().status.autonomous_issues?.find(record => record?.issue_number === number) || null;
+      }
+
+      // FR-053: what gwt already read about the pull request. Nothing is asked
+      // from GitHub here, and what was not observed is never shown as passed.
+      function issuePullRequestFacts(work, record) {
+        const state = String(work?.pr_state || "").trim();
+        const facts = [["State", state ? state[0].toUpperCase() + state.slice(1).toLowerCase() : "Not observed"]];
+        const settled = ["merged", "closed"].includes(state.toLowerCase());
+        if (!record || settled) return facts;
+        // The scheduler names each closed input as "<input>: <detail>".
+        const closed = new Map(String(record.gate_hold?.reason || "").split("; ").filter(Boolean).map(item => {
+          const at = item.indexOf(": ");
+          return at < 0 ? ["hold", item] : [item.slice(0, at), item.slice(at + 2)];
+        }));
+        const passed = record.phase === "delivering";
+        const checks = closed.get("ci")?.replace(/^required checks of \S+ not passed: /, "");
+        if (checks) {
+          const named = suffix => checks.split(", ").filter(check => check.endsWith(suffix)).map(check => check.slice(0, -suffix.length));
+          const failed = named(" (failed)"), waiting = [...named(" (pending)"), ...named(" (not reported)")];
+          facts.push(["Checks", [failed.length ? `Failed: ${failed.join(", ")}` : "", waiting.length ? `Not finished: ${waiting.join(", ")}` : ""]
+            .filter(Boolean).join(". ") || checks]);
+        } else if (passed || (record.gate_hold && !closed.has("branch protection"))) facts.push(["Checks", "Passed"]);
+        if (record.review_failure) {
+          const { criteria = [], findings = [] } = record.review_failure;
+          facts.push(["Review", ["Changes needed", ...criteria.map(item => `${item.id}: ${item.evidence}`), ...findings].join("\n")]);
+        } else if (passed || (record.gate_hold && !closed.has("review"))) facts.push(["Review", "Passed"]);
+        else if (record.review_dispatch_hold) facts.push(["Review", `Waiting to start: ${record.review_dispatch_hold.reason}`]);
+        else if (record.phase === "reviewing") facts.push(["Review", "In progress"]);
+        const merge = [
+          closed.get("mergeability"),
+          closed.has("acceptance") ? "The acceptance criteria changed after the work started" : "",
+          closed.has("sha") ? "New commits arrived after the review" : "",
+          closed.has("branch protection") ? "The base branch has no required checks gwt could confirm" : "",
+          closed.get("hold"),
+        ].filter(Boolean);
+        if (merge.length) facts.push(["Merge", `On hold: ${merge.join(". ")}`]);
+        else if (passed) facts.push(["Merge", "Ready. Waiting for GitHub to merge it."]);
+        if (record.attempts > 1) facts.push(["Attempts", String(record.attempts)]);
+        return facts;
+      }
+
+      function renderIssuePullRequest(work, number) {
+        if (!work?.pr_number) return null;
+        const block = createNode("section", "knowledge-section issue-pull-request");
+        block.setAttribute("aria-label", `Pull request of Issue #${number}`);
+        const heading = createNode("div", "knowledge-section-title", "Pull request ");
+        const url = String(work.pr_url || "").trim();
+        const id = createNode(url ? "a" : "span", null, `#${work.pr_number}`);
+        if (url) {
+          id.href = url;
+          id.target = "_blank";
+          id.rel = "noopener noreferrer";
+        }
+        heading.appendChild(id);
+        block.appendChild(heading);
+        const list = createNode("dl");
+        for (const [term, text] of issuePullRequestFacts(work, issueAutonomousRecord(number))) {
+          list.append(createNode("dt", null, term), createNode("dd", null, text));
+        }
+        block.appendChild(list);
+        return block;
+      }
+
       // An agent is a name, an icon and a character (owner decision,
       // 2026-12-24). The tool belongs to the run on this issue, not to the agent.
       function renderIssueAgentAvatar(target) {
@@ -4874,6 +4939,7 @@ export function createKnowledgeKanbanSurface({
         const key = JSON.stringify([
           state.detail, state.detailLoading, state.selectedNumber, state.previewHidden,
           state.issueDetailView, agentPreview, state.error, entry, work, attention, state.issueEdit,
+          work?.pr_number ? issueAutonomousRecord(Number(number)) : null,
           issueDraft(state, "title", Number(number)) !== undefined, issueDraft(state, "close", Number(number)),
           relatedActions, parent && [parent.number, parent.title, parent.url, parent.total, parent.completed],
           agentPreview && state.issueDetailView === "output" && Boolean(isAgentsSurfaceMounted()),
@@ -5183,7 +5249,13 @@ export function createKnowledgeKanbanSurface({
         }
         scroll.insertBefore(renderIssueDetailOperations(context, detail), scroll.firstChild);
         const agents = renderIssueDetailAgents(windowId, entry);
+        const pullRequest = renderIssuePullRequest(work, number);
+        if (pullRequest) scroll.insertBefore(pullRequest, scroll.firstChild);
         if (agents) scroll.insertBefore(agents, scroll.firstChild);
+        if (detail.state?.toLowerCase() === "closed") {
+          scroll.insertBefore(createNode("p", "issue-closed-note",
+            "This issue is closed. It is shown because you opened it."), scroll.firstChild);
+        }
         if (closing) scroll.insertBefore(renderIssueCloseConfirm(windowId, state, entry), scroll.firstChild);
         detailPane.appendChild(scroll);
       }

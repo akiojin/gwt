@@ -2056,13 +2056,24 @@ impl AppRuntime {
         let client_factory = Arc::clone(&self.issue_client_factory);
         self.blocking_tasks.spawn(move || {
             let detail = (|| {
-                if let Some(edit) = edit {
+                let connect = || {
                     let (owner, repo) =
                         gwt::issue_monitor_worker::github_remote_owner_and_repo(&project_root)
                             .map_err(|error| error.to_string())?;
-                    let client =
-                        client_factory(&owner, &repo).map_err(|error| error.to_string())?;
-                    edit(&project_root, client.as_ref())?;
+                    client_factory(&owner, &repo).map_err(|error| error.to_string())
+                };
+                if let Some(edit) = edit {
+                    edit(&project_root, connect()?.as_ref())?;
+                }
+                if kind == KnowledgeKind::Issue
+                    && project_root.is_dir()
+                    && !gwt::knowledge_bridge::issue_is_cached(&project_root, number)
+                {
+                    return gwt::knowledge_bridge::fetch_uncached_issue_detail(
+                        &project_root,
+                        connect()?.as_ref(),
+                        number,
+                    );
                 }
                 gwt::load_knowledge_bridge_detail(&project_root, kind, number)
             })();

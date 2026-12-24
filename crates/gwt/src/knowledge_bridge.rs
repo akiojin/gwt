@@ -502,6 +502,37 @@ pub fn load_knowledge_bridge(
     ))
 }
 
+/// SPEC issue-window-sole-work-surface FR-036: the detail of one Issue that a
+/// link points to and the cache does not hold, such as one closed long ago.
+/// It is read from GitHub once and kept nowhere.
+pub fn fetch_uncached_issue_detail(
+    repo_path: &Path,
+    client: &dyn gwt_github::IssueClient,
+    number: u64,
+) -> Result<KnowledgeDetailView, String> {
+    match client.fetch(gwt_github::IssueNumber(number), None) {
+        Ok(gwt_github::FetchResult::Updated(snapshot)) => Ok(work_item_detail_view(
+            &CacheEntry::from_snapshot(snapshot),
+            &load_linked_branches(repo_path),
+        )),
+        Ok(gwt_github::FetchResult::NotModified) => {
+            Err(format!("GitHub did not return Issue #{number}."))
+        }
+        Err(error) => Err(format!(
+            "Issue #{number} could not be read from GitHub: {error}"
+        )),
+    }
+}
+
+/// Whether the cache holds this Issue.
+pub fn issue_is_cached(repo_path: &Path, number: u64) -> bool {
+    issue_cache_root_for_repo_path(repo_path).is_some_and(|root| {
+        Cache::new(root)
+            .load_entry(gwt_github::IssueNumber(number))
+            .is_some()
+    })
+}
+
 /// Cache-backed single-entry detail (SPEC #3170 FR-102, T-947): reads
 /// exactly the selected cache entry and builds its detail view. Never syncs
 /// remotes, never rebuilds the list, never scans Sessions/Work.
@@ -1614,6 +1645,32 @@ exit 1\n",
                 origin: None,
             }],
         }
+    }
+
+    /// AC-048: a link to an Issue the cache does not hold shows it once.
+    #[test]
+    fn an_uncached_issue_is_read_from_github_and_not_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        init_repo(&repo);
+        let client = gwt_github::FakeIssueClient::new();
+        client.seed(issue_snapshot(
+            9,
+            "Closed long ago",
+            "Body",
+            &[],
+            IssueState::Closed,
+        ));
+        let detail = fetch_uncached_issue_detail(&repo, &client, 9).unwrap();
+        assert_eq!(detail.title, "Closed long ago");
+        assert_eq!(detail.sections.len(), 2);
+        assert_eq!(
+            detail.sections[1].comment,
+            Some(KnowledgeCommentView::default())
+        );
+        assert!(!issue_is_cached(&repo, 9));
+        assert!(fetch_uncached_issue_detail(&repo, &client, 10).is_err());
     }
 
     fn spec_snapshot(number: u64) -> IssueSnapshot {
