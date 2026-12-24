@@ -371,7 +371,7 @@ test.describe("Execution environment definitions", () => {
     await page.locator('.app-head [data-destination="environments"]').click();
     await surface(page).getByRole("button", { name: "Edit Claude Code 1" }).click();
     await expect(surface(page).getByRole("heading", { level: 1, name: "Edit Claude Code 1" })).toBeFocused();
-    await expect(surface(page)).toContainText("take effect from the next session");
+    await expect(surface(page)).toContainText("Changes are saved as you make them. Running sessions are not affected.");
 
     // Issue #4777: Fast mode is set on the agent.
     await expect(surface(page).getByRole("checkbox")).toHaveCount(0);
@@ -402,7 +402,8 @@ test.describe("Execution environment definitions", () => {
     await page.locator('.app-head [data-destination="environments"]').click();
     await surface(page).getByRole("button", { name: "Edit Claude Code 1" }).click();
     await expect(surface(page).getByRole("checkbox")).toHaveCount(0);
-    await expect(surface(page)).toContainText("Saved here earlier: Skip permissions, Fast mode.");
+    await expect(surface(page)).toContainText("Runtime options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.");
+    await expect(surface(page)).toContainText("Saved here earlier: Skip permissions, Fast mode. Skip permissions counts only when Issues starts an agent here. An agent's own Speed overrides Fast mode.");
     await page.screenshot({ path: info.outputPath("environment-saved-earlier.png"), fullPage: true });
     await surface(page).getByRole("button", { name: "Clear saved options" }).click();
     await expect(surface(page).getByRole("status")).toHaveText("Saved");

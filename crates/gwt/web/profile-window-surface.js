@@ -44,7 +44,7 @@ export function createProfileWindowSurface({
             selectedProfile: null,
             draft: null,
             saveTimer: null,
-            saveInFlight: false,
+            renderedContext: null,
             renamePending: false,
           });
         }
@@ -343,6 +343,20 @@ export function createProfileWindowSurface({
         } else if (data.loading || data.saving) {
           status.classList.add("info");
         }
+        updateProfileActions(windowId);
+      }
+
+      // Fields drawn while a request was open may outlive its reply, so enable
+      // their buttons again. A save must not disable them: it starts when a click
+      // on one of them leaves a field, and that click would be lost.
+      function updateProfileActions(windowId) {
+        if (profileData(windowId).loading) return;
+        const element = windowMap.get(windowId);
+        const selected = selectedProfileEntry(ensureProfileState(windowId));
+        const activate = element?.querySelector("[data-action='activate-profile']");
+        const remove = element?.querySelector("[data-action='delete-profile']");
+        if (activate) activate.disabled = !selected || selected.is_active;
+        if (remove) remove.disabled = !selected || selected.is_default || selected.is_active;
       }
 
       function profileHasEditableFocus(windowId) {
@@ -356,6 +370,26 @@ export function createProfileWindowSurface({
         );
       }
 
+      // What the window shows besides the draft being edited. The reply to an
+      // autosave changes none of it, however many saves overlap and whether
+      // their replies arrive one by one, merged, or never (Issue #8991).
+      function profileRenderContext(state) {
+        const { snapshot } = profileData(state.windowId);
+        return JSON.stringify([
+          state.selectedProfile,
+          snapshot?.os_env,
+          snapshot?.profiles?.map((profile) => profile.name === state.selectedProfile
+            ? { ...profile, description: null, env_vars: null, disabled_env: null }
+            : profile),
+        ]);
+      }
+
+      // Rebuilding the fields would drop the focus and the keys typed next.
+      function profileEditingIsCurrent(windowId, state) {
+        return profileHasEditableFocus(windowId) &&
+          state.renderedContext === profileRenderContext(state);
+      }
+
       function flushProfileSave(windowId) {
         const state = ensureProfileState(windowId);
         clearProfileSaveTimer(state);
@@ -367,7 +401,6 @@ export function createProfileWindowSurface({
           updateProfileData(windowId, { saving: false });
           return;
         }
-        state.saveInFlight = true;
         if (state.draft.name !== state.draft.currentName) state.renamePending = true;
         updateProfileData(windowId, { loading: true, saving: true, error: "" });
         const payload = profileDraftPayload(state.draft);
@@ -500,6 +533,7 @@ export function createProfileWindowSurface({
         if (!preserveDraft || !state.draft || state.draft.currentName !== state.selectedProfile) {
           syncProfileDraftFromSelection(state);
         }
+        state.renderedContext = profileRenderContext(state);
 
         updateProfileStatus(windowId);
         list.innerHTML = "";
@@ -580,12 +614,14 @@ export function createProfileWindowSurface({
         const actions = createNode("div", "profile-inline-actions");
         const activeButton = createNode("button", "wizard-button", "Use as device default");
         activeButton.type = "button";
+        activeButton.dataset.action = "activate-profile";
         activeButton.disabled = selected.is_active || data.loading;
         activeButton.addEventListener("click", () => setActiveProfile(windowId));
         actions.appendChild(activeButton);
 
         const deleteButton = createNode("button", "wizard-button", "Delete");
         deleteButton.type = "button";
+        deleteButton.dataset.action = "delete-profile";
         deleteButton.disabled = selected.is_default || selected.is_active || data.loading;
         if (selected.is_default) deleteButton.title = "The built-in set cannot be deleted.";
         else if (selected.is_active) deleteButton.title = "Choose another device default before deleting this set.";
@@ -771,8 +807,6 @@ export function createProfileWindowSurface({
             previousReply = reply;
             const state = ensureProfileState(windowId);
             const previousProfile = state.selectedProfile;
-            const wasSaveInFlight = state.saveInFlight;
-            state.saveInFlight = false;
             if (reply.kind === "snapshot") {
               state.selectedProfile = profileData(windowId).snapshot?.selected_profile || null;
               if (state.selectedProfile !== previousProfile) state.renamePending = false;
@@ -781,11 +815,11 @@ export function createProfileWindowSurface({
               const hasNewerDraft =
                 selectedProfileUnchanged && state.draft && profileDraftIsDirty(state);
               if (selectedProfileUnchanged &&
-                  ((wasSaveInFlight && profileHasEditableFocus(windowId)) || hasNewerDraft)) {
+                  (hasNewerDraft || profileEditingIsCurrent(windowId, state))) {
                 return;
               }
               renderProfile(windowId);
-            } else {
+            } else if (!profileEditingIsCurrent(windowId, state)) {
               renderProfile(windowId, true);
             }
           },

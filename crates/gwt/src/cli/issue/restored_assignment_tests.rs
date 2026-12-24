@@ -233,15 +233,20 @@ impl Project {
         let reservation = self
             .prepare(before, gwt_agent::SessionLaunchOrigin::AutomaticRestore)
             .unwrap();
-        let member = self.seat(&reservation).unwrap().0;
+        self.bind_restored(&reservation, before, after);
+        reservation
+    }
+
+    /// The prepared restore opens `after` in place of `before`.
+    fn bind_restored(&self, reservation: &str, before: &str, after: &str) {
+        let member = self.seat(reservation).unwrap().0;
         self.save_session(after, Some(member.clone()), Some(before));
-        crate::agent_names::bind_project_member_session(&self.root, &member, &reservation, after)
+        crate::agent_names::bind_project_member_session(&self.root, &member, reservation, after)
             .unwrap();
         crate::project_runtime::installation::mark_auto_resume_source_completed(
             &self.sessions,
             before,
         );
-        reservation
     }
 
     fn call(&self, session: &str, operation: &str, params: Value) -> Result<Value, String> {
@@ -390,6 +395,34 @@ fn a_restored_session_keeps_recording_its_pr_and_its_predecessor_cannot() {
     );
     // The other seat of the worktree is not affected.
     project.record_pr("second", PrState::Open).unwrap();
+
+    // Issue #8985: the next restore is prepared, and its Session is not bound.
+    project.restart();
+    let reservation = project
+        .prepare(
+            "first-restored",
+            gwt_agent::SessionLaunchOrigin::AutomaticRestore,
+        )
+        .unwrap();
+    assert_eq!(reservation, "first");
+    let before = project.work_row();
+    let refused = project.record_pr("first", PrState::Closed).unwrap_err();
+    assert!(refused.contains("first-restored"), "{refused}");
+    assert_eq!(project.work_row(), before);
+
+    project.bind_restored("first", "first-restored", "first-again");
+    for replaced in ["first", "first-restored"] {
+        let refused = project.record_pr(replaced, PrState::Closed).unwrap_err();
+        assert!(refused.contains("first-again"), "{refused}");
+    }
+    assert_eq!(project.work_row(), before);
+    project.record_pr("first-again", PrState::Closed).unwrap();
+    let row = project.work_row();
+    assert_eq!(row.execution_containers.len(), 1);
+    assert_eq!(
+        row.execution_containers[0].pr_state.as_deref(),
+        Some("CLOSED")
+    );
 }
 
 /// AC-4: a refused seat keeps its member away from other Issues, however long

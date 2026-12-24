@@ -45,9 +45,10 @@ Issues, SPECs, search, and Board context rather than from branch management.
   An environment is an account plus the tool agents reach it through. A tool
   that signs in to its own account (Claude Code, Codex, …) gets its environment
   automatically; add one for an account reached through Hermes Agent, OpenClaw,
-  or OpenCode. Edit an environment to set its model — changes apply from the
-  next session. Fast mode is set on each agent, with Speed on the Agents
-  screen. A new session that starts undelivered work on an Issue runs without
+  or OpenCode. Edit an environment to set its model. It applies only when Issues
+  starts an agent there, or when you assign an agent to an Issue in Launch
+  Agent; running sessions are not affected. Fast mode is set on each agent,
+  with Speed on the Agents screen. A new session that starts undelivered work on an Issue runs without
   permission prompts. A tool that cannot skip them, such as OpenClaw or a custom
   agent without skip arguments, is refused there. It is not refused, and keeps
   its own prompts, when you yourself open a delivered Issue, resume or continue
