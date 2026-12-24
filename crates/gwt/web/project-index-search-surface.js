@@ -431,7 +431,7 @@ export function createProjectIndexSearchSurface({
       matched,
       missing: result.missing_terms || [],
       openable: resultOpens(result.target),
-      opensLater: kind === "file",
+      opensLater: ["file", "spec_file"].includes(kind) && !resultOpens(result.target),
     };
   }
 
@@ -525,6 +525,8 @@ export function createProjectIndexSearchSurface({
       case "issue":
       case "spec":
         return indexResultTargetNumber(target) !== null;
+      case "spec_file":
+        return Boolean(target.issue_numbers?.length);
       case "work":
         return Number(target.issue_number) > 0;
       case "board":
@@ -545,6 +547,10 @@ export function createProjectIndexSearchSurface({
         break;
       case "spec":
         openKnowledgeIndexResultTarget("spec", target);
+        break;
+      // The Issue it was written from, until specifications have a screen.
+      case "spec_file":
+        openKnowledgeIndexResultTarget("issue", { number: target.issue_numbers[0] });
         break;
       case "work":
         openKnowledgeIndexResultTarget("issue", { number: target.issue_number });

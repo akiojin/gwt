@@ -556,10 +556,8 @@ pub(crate) fn search_project_index_attempt(
         append_scope_suggestions(&mut suggestions, *scope, sub_payload, &board_scope);
     }
 
-    results.sort_by(|left, right| distance_key(left).total_cmp(&distance_key(right)));
-    suggestions.sort_by(|left, right| distance_key(left).total_cmp(&distance_key(right)));
-    results.truncate(INDEX_SEARCH_LIMIT);
-    suggestions.truncate(INDEX_SEARCH_LIMIT);
+    rank_results(&mut results, INDEX_SEARCH_LIMIT);
+    rank_results(&mut suggestions, INDEX_SEARCH_LIMIT);
     phases.mark("assemble");
     if let Some(model_load) = model_load.get() {
         crate::perf::record_route(
@@ -1686,21 +1684,35 @@ fn issue_result(item: &Value) -> Option<IndexSearchResult> {
 }
 
 fn spec_result(item: &Value) -> Option<IndexSearchResult> {
-    let spec_id = value_u64(item.get("spec_id")?)?;
     let title = value_str(item.get("title")).unwrap_or_default();
+    // A result that names its Issues is a file; the others are SPEC Issues.
+    let (title, subtitle, target) = if let Some(numbers) = item.get("issue_numbers") {
+        let path = value_str(item.get("dir_name"))?;
+        let target = IndexSearchTarget::SpecFile {
+            id: value_str(item.get("spec_id"))?,
+            path: path.clone(),
+            issue_numbers: numbers.as_array()?.iter().filter_map(value_u64).collect(),
+        };
+        (title, path, target)
+    } else {
+        let spec_id = value_u64(item.get("spec_id")?)?;
+        let phase = value_str(item.get("phase"))
+            .filter(|phase| !phase.is_empty())
+            .unwrap_or_else(|| "spec".to_string());
+        let title = format!("SPEC #{spec_id} {title}");
+        (title, phase, IndexSearchTarget::Spec { spec_id })
+    };
     Some(IndexSearchResult {
         scope: IndexSearchScope::Specs,
-        title: format!("SPEC #{spec_id} {title}"),
-        subtitle: value_str(item.get("phase"))
-            .filter(|phase| !phase.is_empty())
-            .unwrap_or_else(|| "spec".to_string()),
+        title,
+        subtitle,
         preview: value_str(item.get("matched_section")).unwrap_or_default(),
         distance: item.get("distance").and_then(Value::as_f64),
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
         excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
-        target: IndexSearchTarget::Spec { spec_id },
+        target,
     })
 }
 
@@ -1980,6 +1992,19 @@ fn value_u64(value: &Value) -> Option<u64> {
 
 fn distance_key(result: &IndexSearchResult) -> f64 {
     result.distance.unwrap_or(f64::INFINITY)
+}
+
+/// Nearest first, cut to `limit`. A result found by its words alone has no
+/// distance and sorts last, so a third of the page stays open for those:
+/// other scopes must not push out a specification that holds every word.
+fn rank_results(results: &mut Vec<IndexSearchResult>, limit: usize) {
+    results.sort_by(|left, right| distance_key(left).total_cmp(&distance_key(right)));
+    let ranked = results.partition_point(|result| result.distance.is_some());
+    let kept_unranked = (results.len() - ranked).min((limit / 3).max(limit.saturating_sub(ranked)));
+    if ranked + kept_unranked > limit {
+        results.drain(limit - kept_unranked..ranked);
+    }
+    results.truncate(limit);
 }
 
 fn payload_error(payload: &Value) -> String {
@@ -2495,6 +2520,55 @@ mod tests {
             &board_scope,
         );
         assert!(results.is_empty());
+    }
+
+    #[test]
+    fn results_found_by_their_words_alone_keep_a_place_on_a_full_page() {
+        let page = |ranked: usize, unranked: usize| {
+            let mut results: Vec<_> = (0..ranked)
+                .map(|at| advisory_item(IndexSearchScope::Issues, "near", Some(at as f64 / 100.0)))
+                .chain((0..unranked).map(|_| advisory_item(IndexSearchScope::Specs, "word", None)))
+                .collect();
+            results.reverse();
+            rank_results(&mut results, 9);
+            let near = results.iter().filter(|result| result.distance.is_some());
+            assert!(near.clone().map(distance_key).is_sorted());
+            (near.count(), results.len())
+        };
+        assert_eq!(page(20, 5), (6, 9));
+        assert_eq!(page(20, 0), (9, 9));
+        assert_eq!(page(4, 20), (4, 9));
+        assert_eq!(page(2, 3), (2, 5));
+    }
+
+    #[test]
+    fn a_spec_result_that_names_its_issues_is_a_file_of_the_repository() {
+        let mut results = Vec::new();
+        append_scope_results(
+            &mut results,
+            IndexSearchScope::Specs,
+            &json!({"specResults": [
+                {"spec_id": "logs-window", "title": "Logs", "dir_name": "specs/gui/logs-window.md",
+                 "matched_section": "## Filters", "issue_numbers": [2019, 2011], "distance": 0.2},
+                {"spec_id": "new-window", "title": "New", "dir_name": "specs/gui/new-window.md",
+                 "issue_numbers": [], "distance": null},
+            ]}),
+            &BoardAudienceScope::All,
+        );
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].title, "Logs");
+        assert_eq!(results[0].subtitle, "specs/gui/logs-window.md");
+        assert_eq!(results[0].preview, "## Filters");
+        assert_eq!(
+            serde_json::to_value(&results[0].target).unwrap(),
+            json!({"kind": "spec_file", "id": "logs-window", "path": "specs/gui/logs-window.md",
+                   "issue_numbers": [2019, 2011]})
+        );
+        assert_eq!(results[1].distance, None);
+        assert_eq!(
+            serde_json::to_value(&results[1].target).unwrap(),
+            json!({"kind": "spec_file", "id": "new-window", "path": "specs/gui/new-window.md"})
+        );
     }
 
     #[test]

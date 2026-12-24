@@ -341,6 +341,8 @@ test("Up and Down choose, Enter opens, and each kind of result opens its own scr
   answer(submit('screens'), [
     { scope: 'issues', title: 'Issue', target: { kind: 'issue', number: 1 } },
     { scope: 'specs', title: 'Spec', target: { kind: 'spec', spec_id: 2 } },
+    { scope: 'specs', title: 'Spec file', target: { kind: 'spec_file', id: 'logs', path: 'specs/gui/logs.md', issue_numbers: [4, 5] } },
+    { scope: 'specs', title: 'New spec file', target: { kind: 'spec_file', id: 'new', path: 'specs/gui/new.md' } },
     { scope: 'works', title: 'Work', target: { kind: 'work', issue_number: 3 } },
     { scope: 'reports', title: 'Report', target: { kind: 'report', board_entry_id: 'post' } },
     { scope: 'works', title: 'Unlinked work', target: { kind: 'work' } },
@@ -350,17 +352,18 @@ test("Up and Down choose, Enter opens, and each kind of result opens its own scr
   press('ArrowUp');
   assert.equal(selected(), '0');
   press('Enter');
-  for (let index = 1; index < 6; index += 1) {
+  for (let index = 1; index < 8; index += 1) {
     press('ArrowDown');
     assert.equal(selected(), String(index));
     press('Enter');
+    if (index === 3) assert.match(text('.index-detail-note'), /Specifications without an issue can't be opened from search yet/);
   }
   assert.match(text('.index-detail-note'), /Files can't be opened from search yet/);
   press('ArrowDown');
-  assert.equal(selected(), '5');
-  assert.deepEqual(opened, ['issue', 'issue:1', 'spec', 'issue:2', 'issue', 'issue:3', 'board:post']);
+  assert.equal(selected(), '7');
+  assert.deepEqual(opened, ['issue', 'issue:1', 'spec', 'issue:2', 'issue', 'issue:4', 'issue', 'issue:3', 'board:post']);
   click('[data-result-index="0"]');
-  assert.equal(opened.length, 7, 'the first press chooses');
+  assert.equal(opened.length, 9, 'the first press chooses');
   click('[data-result-index="0"]');
   assert.equal(opened.at(-1), 'issue:1', 'a press on the chosen one opens it');
 });

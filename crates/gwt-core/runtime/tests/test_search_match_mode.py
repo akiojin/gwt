@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import chroma_index_runner as runner
@@ -229,6 +231,73 @@ class StrictRecallTests(unittest.TestCase):
                 record["id"]: {**record, "id": members[record["id"]]} for record in collection.records},
         )
         self.assertEqual([item["number"] for item in payload[runner._scope_result_key("issues")]], [334])
+
+
+class SpecFileTests(unittest.TestCase):
+    """G178: the search shows the SPEC files, not the Issues they came from."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.write("gui/logs-window.md", "id: logs-window\ntitle: \"Logs window\"\nstatus: current\n"
+                   "issues:\n  - 7007\nsupersedes_issues:\n  - 2019\n  - 2011",
+                   "## Purpose\n\nShows the log.\n\n## Filters\n\n- severity\n- keyword")
+        self.write("gui/board.md", "id: board\ntitle: Board\nissues: [2018]\nsupersedes_issues: []",
+                   "## Purpose\n\nShows posts.")
+        (self.root / "specs/README.md").write_text("severity keyword", encoding="utf-8")
+
+    def write(self, name, front_matter, body):
+        path = self.root / "specs" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"---\n{front_matter}\n---\n\n{body}\n", encoding="utf-8")
+
+    def issue(self, number, distance, title="Old text"):
+        return {"id": f"spec-{number}:chunk-0", "document": f"{title}\n(intro)\nold body", "distance": distance,
+                "metadata": {"record_kind": "spec", "spec_id": str(number), "title": title, "dir_name": f"#{number}"}}
+
+    def search(self, query, items=(), match_mode="all_terms"):
+        found = runner._spec_file_items(str(self.root), list(items), query, match_mode)
+        strict, suggestions = runner._apply_match_mode(found, query, match_mode)
+        return runner._format_spec_results(strict), runner._format_spec_results(suggestions)
+
+    def test_the_file_takes_the_place_of_its_issues(self):
+        results, _ = self.search("log filters", match_mode="semantic", items=[
+            self.issue(2011, 0.1), self.issue(2019, 0.2), self.issue(2018, 0.3), self.issue(555, 0.4)])
+        self.assertEqual([(item["spec_id"], item["distance"]) for item in results],
+                         [("logs-window", 0.1), ("board", 0.3), ("555", 0.4)])
+        self.assertEqual(results[0]["dir_name"], "specs/gui/logs-window.md")
+        self.assertEqual(results[0]["issue_numbers"], [2011, 2019], "every Issue it stands for is named")
+        self.assertNotIn("old body", results[0]["excerpt"])
+        self.assertNotIn("issue_numbers", results[2], "an Issue without a file stays as it was")
+
+    def test_every_word_is_found_in_the_files_without_an_index(self):
+        results, _ = self.search("severity KEYWORD")
+        self.assertEqual([item["spec_id"] for item in results], ["logs-window"], "a README is not a spec")
+        self.assertEqual(results[0]["matched_section"], "## Filters")
+        self.assertEqual(results[0]["issue_numbers"], [2019, 2011])
+        self.assertIsNone(results[0]["distance"])
+
+    def test_a_near_file_and_an_exact_file_are_one_result(self):
+        results, suggestions = self.search("severity", [self.issue(2019, 0.2)])
+        self.assertEqual([(item["spec_id"], item["distance"]) for item in results], [("logs-window", 0.2)])
+        self.assertEqual(suggestions, [])
+
+    def test_an_edited_file_is_read_again(self):
+        self.assertEqual(self.search("pagination")[0], [])
+        self.write("gui/board.md", "id: board\ntitle: Board", "## Purpose\n\nShows posts with pagination.")
+        self.assertEqual([item["spec_id"] for item in self.search("pagination")[0]], ["board"])
+
+    def test_a_repository_without_spec_files_keeps_its_issues(self):
+        items = [self.issue(1, 0.1)]
+        self.assertIs(runner._spec_file_items(str(self.root / "missing"), items, "old", "all_terms"), items)
+        self.assertIs(runner._spec_file_items(None, items, "old", "all_terms"), items)
+
+    def test_a_long_list_is_split_between_its_lines(self):
+        body = "## Rules\n\n" + "\n".join(f"- **FR-{index:03}**: {'rule ' * 40}" for index in range(60))
+        chunks = runner._spec_file_chunks(body)
+        self.assertTrue(all(len(chunk["body"]) <= 1800 for chunk in chunks))
+        self.assertEqual("\n".join(chunk["body"] for chunk in chunks).count("**FR-"), 60)
 
 
 if __name__ == "__main__":
