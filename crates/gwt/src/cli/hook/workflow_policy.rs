@@ -902,7 +902,10 @@ pub(crate) fn json_envelope(command: &str) -> Option<serde_json::Value> {
 }
 
 pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
-    if operation == "pm.approval.status" {
+    if operation == "pm.approval.status"
+        || crate::host_operations::find(operation)
+            .is_some_and(|operation| operation.access == crate::host_operations::Access::Read)
+    {
         return true;
     }
     matches!(

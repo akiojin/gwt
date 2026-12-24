@@ -1455,6 +1455,38 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 &envelope.params,
             )?)
         }
+        "agent.backend.delete"
+        | "agent.backend.list"
+        | "agent.custom.delete"
+        | "agent.custom.list"
+        | "agent.tool.auto_update.set"
+        | "agent.tool.list"
+        | "agent.tool.maintain"
+        | "metrics.landed"
+        | "pm.loop_interval.set"
+        | "pm.theme.delete"
+        | "project.clone"
+        | "project.environment_set.read"
+        | "project.environment_set.set"
+        | "repository.labels"
+        | "repository.search"
+        | "settings.agent_resource.set"
+        | "settings.autostart.read"
+        | "settings.autostart.set"
+        | "settings.board_auth.read"
+        | "settings.board_provider.set"
+        | "settings.system.read"
+        | "settings.system.set"
+        | "update.apply_when_idle"
+        | "update.auto_apply.cancel"
+        | "update.download"
+        | "update.download.cancel"
+        | "update.restart_impact"
+        | "usage.claude_account.set"
+        | "usage.refresh" => {
+            params.keys().for_each(|key| param_audit::note(key));
+            CliCommand::HostOperation(super::host_operation::parse(&envelope.operation, params)?)
+        }
         "issue.monitor.config.set" | "issue.monitor.config-set" => {
             let expected_config_token = lookup(params, "expected_config_token")
                 .map(|_| required_string(params, "expected_config_token"))
@@ -7032,6 +7064,53 @@ mod tests {
         let mut rollback = request;
         rollback["added_by"] = json!("cbd15e96-bc2b-478c-a354-302baf307de4");
         ok("actions.release_policy.rollback", rollback);
+    }
+
+    /// Issue #7518: the call is checked before gwt is contacted, and nobody
+    /// but the registered PM gets that far.
+    #[test]
+    fn host_operations_check_the_call_and_require_the_registered_pm() {
+        for (operation, params) in [
+            ("settings.system.set", json!({"language":"en"})),
+            ("usage.refresh", json!({})),
+            ("pm.theme.delete", json!({"number":12,"reason":"Finished"})),
+        ] {
+            assert!(matches!(
+                ok(operation, params),
+                CliCommand::HostOperation(_)
+            ));
+        }
+        for (operation, params) in [
+            ("pm.theme.delete", json!({"number":12})),
+            ("pm.theme.delete", json!({"number":12,"reason":" "})),
+            (
+                "pm.theme.delete",
+                json!({"number":12,"reason":"Finished","approved":true}),
+            ),
+            ("usage.refresh", json!({"reason":"not asked for"})),
+        ] {
+            err(operation, params);
+        }
+        for operation in crate::host_operations::TABLE {
+            assert_eq!(
+                crate::cli::hook::workflow_policy::is_read_only_json_envelope_operation(
+                    operation.name
+                ),
+                operation.access == crate::host_operations::Access::Read,
+                "{}",
+                operation.name
+            );
+        }
+        let temp = tempfile::TempDir::new().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "implementation-agent",
+        );
+        let mut env = TestEnv::new(temp.path().to_path_buf());
+        env.stdin = envelope("settings.system.set", json!({"language":"en"}));
+        assert_ne!(super::dispatch(&mut env, "gwtd"), 0);
+        assert!(String::from_utf8_lossy(&env.stderr).contains("registered PM"));
     }
 
     #[test]

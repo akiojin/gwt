@@ -1110,6 +1110,11 @@ Common windows include:
   Change the preference in the GUI or ask the PM to use `update.settings.set`
   with `auto_apply_updates`; `update.settings.status` reports its state.
   It is no longer a setting for Issues.
+  You can also ask the PM for other changes on these screens, such as
+  updating an AI tool, downloading a gwt update or cloning a project.
+  Deleting, installing, changing limits and similar changes put a card in
+  Decide first, and run once after you press `Approve`. Signing in, entering
+  keys and choosing the PM stay with you.
   The update check follows the channel of the running build: a release
   candidate (`vX.Y.Z-rc.N`) is offered the next release candidate and the
   formal release promoted from it; a formal release is offered formal releases
