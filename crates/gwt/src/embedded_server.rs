@@ -4535,9 +4535,9 @@ mod tests {
             .next()
             .unwrap();
         assert_eq!(usage.matches(".dispatch(").count(), 1);
-        assert!(usage.contains("OutboundEvent::broadcast("));
+        // Account rows are global, but past sessions go only to their project.
+        assert!(!usage.contains("OutboundEvent::broadcast("));
         assert!(usage.contains("BackendEvent::ProviderUsage {"));
-        assert!(usage.contains("sessions: snapshot.sessions"));
         let runtime = include_str!("app_runtime/runtime_events.rs");
         assert!(
             runtime.contains("BackendEvent::LogEntryAppended")
