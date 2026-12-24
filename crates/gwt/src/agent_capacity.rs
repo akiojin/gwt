@@ -83,9 +83,14 @@ impl CapacityUpdate {
         }
     }
 
-    pub fn read(project_root: &Path, previous: Option<&Self>) -> Self {
+    /// Derive one project's update from the census its tick already read.
+    pub fn read_from(
+        census: &CapacityCensus,
+        project_root: &Path,
+        previous: Option<&Self>,
+    ) -> Self {
         Self::read_with(project_root, previous, |root| {
-            project_capacity(root, &BTreeSet::new(), 0)
+            census.project_capacity(root, &BTreeSet::new(), 0)
         })
     }
 
@@ -530,18 +535,41 @@ pub fn project_capacity(
     monitored_session_ids: &BTreeSet<String>,
     own_monitor_review_count: usize,
 ) -> AgentCapacity {
-    match read_snapshot(&snapshot_path()) {
-        Ok(snapshot) => project_capacity_at(
-            &snapshot,
-            project_root,
-            monitored_session_ids,
-            own_monitor_review_count,
-            epoch_seconds(),
-        ),
-        Err(error) => AgentCapacity {
-            reason: format!("snapshot_unavailable: {error}"),
-            ..AgentCapacity::default()
-        },
+    CapacityCensus::read().project_capacity(
+        project_root,
+        monitored_session_ids,
+        own_monitor_review_count,
+    )
+}
+
+/// The shared census as one tick read it. Every open project derives its own
+/// capacity from the same bytes, so the tick decodes them once (Issue #8121).
+pub struct CapacityCensus(io::Result<MachineCapacitySnapshot>);
+
+impl CapacityCensus {
+    pub fn read() -> Self {
+        Self(read_snapshot(&snapshot_path()))
+    }
+
+    pub fn project_capacity(
+        &self,
+        project_root: &Path,
+        monitored_session_ids: &BTreeSet<String>,
+        own_monitor_review_count: usize,
+    ) -> AgentCapacity {
+        match &self.0 {
+            Ok(snapshot) => project_capacity_at(
+                snapshot,
+                project_root,
+                monitored_session_ids,
+                own_monitor_review_count,
+                epoch_seconds(),
+            ),
+            Err(error) => AgentCapacity {
+                reason: format!("snapshot_unavailable: {error}"),
+                ..AgentCapacity::default()
+            },
+        }
     }
 }
 
@@ -2130,6 +2158,38 @@ mod tests {
         assert!(snapshot
             .disk_observations
             .contains_key(&normalized(&second)));
+    }
+
+    /// Issue #8121: one tick reads the shared file once, however many projects
+    /// are open, and each project still gets its own capacity from it.
+    #[test]
+    fn one_census_read_serves_every_open_project() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let roots = ["first", "second"].map(|name| {
+            let root = temp.path().join(name);
+            std::fs::create_dir_all(root.join("target")).unwrap();
+            std::fs::write(root.join("target/artifact"), [0_u8; 1]).unwrap();
+            normalized(&root)
+        });
+        let mut probe = RuntimeProbe::default();
+        for root in &roots {
+            refresh_target_measurement(root, || probe.refresh_projects(&roots));
+        }
+        let direct = roots
+            .each_ref()
+            .map(|root| project_capacity(root, &BTreeSet::new(), 0));
+        let census = CapacityCensus::read();
+        std::fs::remove_file(snapshot_path()).unwrap();
+        for (root, direct) in roots.iter().zip(direct) {
+            let update = CapacityUpdate::read_from(&census, root, None);
+            assert_eq!(update.capacity, direct);
+        }
+        let missing = CapacityUpdate::read_from(&CapacityCensus::read(), &roots[0], None);
+        assert!(missing.capacity.reason.starts_with("snapshot_unavailable"));
     }
 
     #[test]
