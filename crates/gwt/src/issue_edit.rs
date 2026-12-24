@@ -126,6 +126,11 @@ fn describe(
         return Err("Write a description first.".to_string());
     }
     let current = read(client, number)?;
+    if gwt_github::body::is_spec_body(&current.body) {
+        return Err(
+            "gwt keeps this issue's description in sections. Ask the PM to change it.".to_string(),
+        );
+    }
     let shown = as_shown(&current.body);
     if shown == body {
         return store(cache, &current);
@@ -314,6 +319,14 @@ mod tests {
         assert!(refusal.contains("changed meanwhile"), "{refusal}");
         assert_eq!(cached(&cache).body, "One\nthree");
         assert!(apply(home.path(), &cache, &client, describe(" ", "One\nthree")).is_err());
+
+        let managed = "<!-- gwt-spec id=7 version=1 -->\nBody";
+        let (home, _guard, cache, client) = fixture("Title", managed);
+        assert!(apply(home.path(), &cache, &client, describe("Mine", managed)).is_err());
+        assert!(!client
+            .call_log()
+            .iter()
+            .any(|call| call.starts_with("patch_body")));
     }
 
     #[test]
