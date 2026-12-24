@@ -837,6 +837,8 @@ mod tests {
             .unwrap();
         }
 
+        #[cfg(unix)]
+        age_directory(&sessions_dir, 10);
         for expected_attempts in [2500, 0, 0] {
             let before = with_shared_cache(&sessions_dir, |cache| cache.parse_count).0;
             assert_eq!(load_sessions(&sessions_dir).unwrap().len(), 2500);
@@ -846,12 +848,13 @@ mod tests {
         }
 
         // A size change guarantees invalidation even on coarse timestamp filesystems.
+        // Save like every Session writer: a rename also changes the directory, which
+        // may have settled by now on a slow machine.
         session.model = Some("changed-model".to_string());
-        std::fs::write(
-            sessions_dir.join(format!("{}.toml", session.id)),
-            toml::to_string(&session).unwrap(),
-        )
-        .unwrap();
+        session.save(&sessions_dir).unwrap();
+        // The changed directory time, not the clock, decides what follows.
+        #[cfg(unix)]
+        age_directory(&sessions_dir, 5);
         let before = with_shared_cache(&sessions_dir, |cache| cache.parse_count).0;
         let updated = load_sessions(&sessions_dir).unwrap();
         assert_eq!(updated.len(), 2500);
