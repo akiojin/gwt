@@ -71,16 +71,16 @@ test("AC-039: every issue is under exactly one heading, in the order a person lo
   page.show([issue(1, "needs_human", { error_message: "Which format?" }), issue(2, "launch_failed", { error_message: "no such tool" }),
     issue(3, "launched"), issue(4, "blocked_by_claim"), issue(5, "queued", { queue_position: 1 }), issue(6),
     issue(7, null, { state: "closed" }), issue(8, "launched"), issue(9, "launched")]);
-  assert.deepEqual(page.headings(), [["Needs you · 2", [1, 8]], ["Error · 2", [2, 9]], ["Running · 1", [3]],
-    ["Stopped · 1", [4]], ["Waiting to start · 1", [5]], ["Not in the queue · 1", [6]]]);
+  assert.deepEqual(page.headings(), [["Needs you · 2", [1, 8]], ["Error · 2", [2, 9]], ["Stuck · 1", [4]],
+    ["Running · 1", [3]], ["Waiting to start · 1", [5]], ["Not in the queue · 1", [6]]]);
 });
 
 test("AC-040: the filters count what they show, and finished issues wait behind Done", async t => {
   const page = await mount();
   t.after(page.close);
   page.show([issue(1, "launch_failed"), issue(2), issue(3, null, { state: "closed" })]);
-  const labels = () => ["open", "active", "waiting", "done"].map(name => page.filter(name).textContent);
-  assert.deepEqual(labels(), ["Open 2", "Active 1", "Waiting 1", "Done 1"]);
+  const labels = () => ["open", "active", "waiting", "unqueued", "done"].map(name => page.filter(name).textContent);
+  assert.deepEqual(labels(), ["Open 2", "In progress 1", "Waiting to start 0", "Not in the queue 1", "Done 1"]);
   assert.equal(page.filter("open").getAttribute("aria-pressed"), "true");
   page.filter("done").click();
   assert.deepEqual(page.headings(), [["Done · 1", [3]]]);
@@ -95,6 +95,48 @@ test("AC-040: the filters count what they show, and finished issues wait behind 
   page.action("issue-list-search").click();
   assert.equal(search.value, "");
   assert.deepEqual(page.headings(), [["Error · 1", [1]]]);
+});
+
+test("AC-039: the detail names the state like the list, with the cause beside it", async t => {
+  const page = await mount();
+  t.after(page.close);
+  const claimed = issue(4, "blocked_by_claim"), failed = issue(2, "launch_failed");
+  page.show([claimed, failed, issue(6)]);
+  const status = entry => [...page.openDetail(entry).querySelectorAll(".issue-detail-state, .issue-detail-status .knowledge-row-badge")]
+    .map(node => node.textContent);
+  assert.deepEqual(status(claimed), ["Stuck", "Blocked by claim"]);
+  assert.deepEqual(status(failed), ["Error", "Launch failed"]);
+});
+
+test("AC-049: an issue in the queue says why it does not start, and says nothing when nothing holds it", async t => {
+  const page = await mount({ surface: { formatResume: value => ({ text: `today ${value.slice(11, 16)}`, title: value }) } });
+  t.after(page.close);
+  const waiting = issue(5, "queued", { queue_position: 1 });
+  const status = change => page.surface.applyIssueMonitorStatus({ enabled: true, state: "active", active_count: 0, max_active_agents: 2,
+    terminal_queue: [{ number: 5 }], ...change });
+  page.show([waiting]);
+  const rule = () => page.body.querySelector('[data-queue-column="queued"] .issue-queue-rule').textContent;
+  const detail = () => page.body.querySelector(".issue-detail-wait")?.textContent ?? null;
+  status({});
+  page.openDetail(waiting);
+  assert.equal(rule(), "Launches from top to bottom");
+  assert.equal(detail(), null);
+  for (const [change, text] of [
+    [{ enabled: false, state: "disabled" }, /project is stopped/],
+    [{ state: "auth_required" }, /sign in again/],
+    [{ github_budget: { core: { throttled: true, backoff_until: "2026-12-25T14:00:00Z" } } }, /GitHub's request limit is reached\. The queue goes on today 14:00\./],
+    [{ state: "quota_hold", quota_hold: { provider: "codex", reset_at: "2026-12-25T18:30:00Z" } }, /AI tool's limit is reached\. The queue goes on today 18:30\./],
+    [{ active_count: 2 }, /All 2 places are in use/],
+  ]) {
+    status(change);
+    assert.match(rule(), text);
+    assert.match(detail(), text);
+  }
+  status({});
+  page.show([issue(5, "not_ready", { queue_position: 1, exclusion_reason: "no acceptance criteria" })]);
+  assert.equal(rule(), "Launches from top to bottom", "one issue's reason is not the project's");
+  page.openDetail(issue(5, "not_ready", { queue_position: 1 }));
+  assert.equal(detail(), "no acceptance criteria");
 });
 
 test("a project without issues says how work starts and leads to Home", async t => {

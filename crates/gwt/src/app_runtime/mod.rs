@@ -1255,6 +1255,7 @@ fn issue_monitor_has_launch_profile(project_root: &Path) -> bool {
 }
 mod project_notifications;
 mod project_route;
+mod project_specs;
 mod project_tabs;
 mod pty_io;
 mod repository;
@@ -14007,6 +14008,9 @@ impl AppRuntime {
                 request_id,
                 request,
             } => self.repository_events(client_id, context, request_id, request),
+            FrontendEvent::LoadSpecs { request_id, spec } => {
+                self.project_spec_events(client_id, context, request_id, spec)
+            }
             FrontendEvent::LoadLandedMetric { request_id } => {
                 self.landed_metric_events(context, request_id)
             }

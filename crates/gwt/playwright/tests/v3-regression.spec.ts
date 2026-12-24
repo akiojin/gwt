@@ -16,6 +16,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { startExactRelaunchFixture } from './_helpers/exact-relaunch';
 import { gotoLiveGwt } from './_helpers/live-gwt';
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const QUESTIONS = ['Which storage should the queue use?', 'Where should the task list live?', 'Should the release wait?'];
 
@@ -222,13 +223,13 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       }
 
       // Header destinations on the project page.
-      const header = appHeader(project);
-      await header.getByRole('button', { name: 'Agent roster', exact: true }).click();
+      const navigation = project.locator('.workspace-tools');
+      await navigation.getByRole('button', { name: 'Agent roster', exact: true }).click();
       await expect(project.getByRole('heading', { name: 'Agent roster', exact: true })).toBeVisible();
       const registeredMembers = project.getByRole('meter', { name: 'Registered members', exact: true });
       await expect(registeredMembers).toBeVisible();
       await compare(project, 'agent-ledger', 'agents', 'agents-ledger');
-      await header.getByRole('button', { name: 'Environments', exact: true }).click();
+      await navigation.getByRole('button', { name: 'Environments', exact: true }).click();
       await expect(project.getByRole('heading', { name: 'Execution environments', exact: true })).toBeVisible();
       await compare(project, 'environments', 'tools', 'tools-env');
       await project.emulateMedia({ forcedColors: 'active' });
@@ -253,8 +254,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await accounts.getByRole('button', { name: 'Tool management' }).click();
       await expect(project.locator('.surface-area')).toContainText(/Tools/i);
       await compare(project, 'tool-management', 'tools', 'tools-supported');
-      await header.getByRole('button', { name: 'Menu ▾' }).click();
-      await project.getByRole('menuitem', { name: 'Settings' }).click();
+      await navigation.getByRole('button', { name: 'Settings', exact: true }).click();
       await expect(project.locator('.surface-area')).toContainText(/Settings/i);
       await project.locator('#op-notifications-button').click();
       await expect(project.locator('#notification-center')).toBeVisible();
@@ -282,7 +282,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
 
       // The PM view (design decision 29) is retired: no PM chat window, no
       // tab of it, and the header opens the Agent roster.
-      await project.locator('.app-head [data-destination=agents]').click();
+      await chooseInNavigation(project, '[data-destination=agents]');
       await expect(registeredMembers).toBeVisible();
       await expect(project.locator('.pm-chat')).toHaveCount(0);
       await expect(project.getByRole('tab', { name: /^(Reports|Chat|Log|Progress|Decide)$/ })).toHaveCount(0);

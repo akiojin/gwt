@@ -223,6 +223,7 @@ root_js_modules! {
     // list. app.js imports this at module top level, so the asset
     // MUST be registered or the ES module load 404s and the splash hangs.
     "project-execution-environments.js" => "renderProjectExecutionEnvironments",
+    "project-specs.js" => "createProjectSpecs",
     "project-themes.js" => "createProjectThemes",
     // SPEC #7007 — host of the Branches screen. app.js and
     // branches-cleanup-surface.js import this at module top level.

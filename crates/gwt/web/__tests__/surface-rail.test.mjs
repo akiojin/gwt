@@ -79,7 +79,7 @@ test("Issue #8708 separates project navigation from application tools", () => {
   const { document } = parseHTML(html);
   const surfacesGroup = document.getElementById("op-rail");
   assert.deepEqual(Array.from(surfacesGroup.querySelectorAll("button"), item =>
-    item.dataset.surface || item.dataset.cmd), ["themes", "issues", "works", "agents", "board", "open-index"]);
+    item.dataset.surface || item.dataset.cmd), ["themes", "issues", "works", "agents", "board", "specs", "open-index"]);
   const tools = document.getElementById("app-tools");
   assert.deepEqual(Array.from(tools.querySelectorAll("button"), item =>
     item.dataset.surface || item.dataset.cmd || item.id),
@@ -88,11 +88,11 @@ test("Issue #8708 separates project navigation from application tools", () => {
   const items = Array.from(surfacesGroup.querySelectorAll("[data-surface]"));
   assert.deepEqual(
     items.map((item) => item.dataset.surface),
-    ["themes", "issues", "works", "agents", "board"],
+    ["themes", "issues", "works", "agents", "board", "specs"],
   );
   assert.deepEqual(
     items.map((item) => item.querySelector(".op-rail__surface-label")?.textContent.trim()),
-    ["Themes", "Issues", "Monitor", "Agent history", "Board"],
+    ["Themes", "Issues", "Monitor", "Agent history", "Board", "Specs"],
   );
   for (const item of items) {
     assert.equal(item.tagName, "BUTTON");
@@ -138,12 +138,13 @@ test("installSurfaceRail asks the host to open the clicked surface", async () =>
   assert.deepEqual(opened, ["settings", "agents", "board", "issues"]);
 });
 
-test("the rail is 64px wide and turns into a top strip at 860px and below", () => {
-  assert.match(componentsCss, /grid-template-columns:\s*64px 1fr;/);
+test("the navigation is one column beside the page and a sheet above the tabs at 860px and below", () => {
+  assert.match(componentsCss, /grid-template-columns:\s*var\(--app-side-width\) 1fr;/);
   const narrow = componentsCss.match(/@media \(max-width: 860px\) \{([\s\S]*?)\n\}/);
   assert.ok(narrow, "expected a max-width: 860px block in components.css");
-  assert.match(narrow[1], /grid-template-areas:[\s\S]*"rail"/);
-  assert.match(narrow[1], /\.workspace-tools \{[^}]*flex-direction: row;/);
+  assert.match(narrow[1], /grid-template-areas:[\s\S]*"tabs"/);
+  assert.match(narrow[1], /\.workspace-tools \{\s*display: none;/);
+  assert.match(narrow[1], /\.workspace-tools:has\(~ \.app-tabs \[aria-expanded="true"\]\) \{[^}]*position: fixed;/);
 });
 
 test("the selected surface is marked by a 2px accent edge, not only by color", () => {

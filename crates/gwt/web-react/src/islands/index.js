@@ -39,9 +39,10 @@ import { RenderDegradationBanner } from "../surfaces/RenderDegradationBanner.jsx
 import { HomeTasks } from "../surfaces/HomeTasks.jsx";
 import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
-import { AppFooter, AppFooterPm, AppHeader, AppHeaderContext, AppHeaderNav } from "../surfaces/AppChrome.jsx";
+import { AppFooter, AppFooterPm, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs } from "../surfaces/AppChrome.jsx";
 import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
 import { HomePlaces } from "../surfaces/HomePlaces.jsx";
+import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
 import { RepositoryScreen } from "../surfaces/RepositoryScreen.jsx";
 import { MemberRemoval } from "../surfaces/MemberRemoval.jsx";
@@ -81,12 +82,15 @@ const islands = Object.freeze({
   "execution-environments": ExecutionEnvironments,
   "app-header": AppHeader,
   "app-header-nav": AppHeaderNav,
+  "app-side": AppSide,
+  "app-tabs": AppTabs,
   "app-header-context": AppHeaderContext,
   "app-footer": AppFooter,
   "app-footer-pm": AppFooterPm,
   "project-execution-environments": ProjectExecutionEnvironments,
   "pm-execution-environments": PmExecutionEnvironments,
   "home-conversation": HomePlaces,
+  "project-specs": ProjectSpecs,
   "project-themes": ProjectThemes,
   "repository-screen": RepositoryScreen,
   "member-removal": MemberRemoval,

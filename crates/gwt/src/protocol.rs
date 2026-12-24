@@ -800,6 +800,13 @@ pub enum FrontendEvent {
         #[serde(flatten)]
         request: crate::repository_screen::RepositoryRequest,
     },
+    /// SPEC specs-screen: read this project's spec files, or one of them in
+    /// full when `spec` names it.
+    LoadSpecs {
+        request_id: u64,
+        #[serde(default)]
+        spec: Option<String>,
+    },
     /// Read the current project's bounded landed-PR observation.
     LoadLandedMetric {
         request_id: String,
@@ -3307,6 +3314,22 @@ pub enum BackendEvent {
         #[serde(flatten)]
         reply: Box<crate::repository_screen::RepositoryReply>,
     },
+    /// SPEC specs-screen: client-scoped replies to [`FrontendEvent::LoadSpecs`].
+    /// The list, one spec in full, or why it could not be read.
+    Specs {
+        request_id: u64,
+        view: Box<crate::project_specs::SpecsView>,
+    },
+    SpecDetail {
+        request_id: u64,
+        view: Box<crate::project_specs::SpecDetailView>,
+    },
+    SpecsError {
+        request_id: u64,
+        message: String,
+        /// The spec that was asked for is not in the commit that was read.
+        missing: bool,
+    },
     /// Issue #7731: the first-run setup as its screen shows it.
     FirstRunSetup {
         view: Box<crate::first_run_setup::FirstRunSetupView>,
@@ -4127,6 +4150,21 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
     BackendEventPolicy::new(
+        "specs",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "spec_detail",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "specs_error",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    BackendEventPolicy::new(
         "first_run_setup",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -4862,6 +4900,9 @@ impl BackendEvent {
             BackendEvent::Themes { .. } => "themes",
             BackendEvent::ThemeError { .. } => "theme_error",
             BackendEvent::Repository { .. } => "repository",
+            BackendEvent::Specs { .. } => "specs",
+            BackendEvent::SpecDetail { .. } => "spec_detail",
+            BackendEvent::SpecsError { .. } => "specs_error",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
             BackendEvent::FirstRunSetupError { .. } => "first_run_setup_error",
             BackendEvent::ExecutionEnvironments { .. } => "execution_environments",

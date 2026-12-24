@@ -2,6 +2,7 @@ import { expect, test, type Page, type Locator } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 // #4499: real Chromium and checkout assets, deterministic protocol projections.
 // This suite proves the queue UI contract, not a real agent launch.
@@ -809,7 +810,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "agents" } })));
   await expect(candidates).toBeFocused();
   await expect(page.locator(".issue-bridge-root")).toHaveCount(1);
-  await issuesRail.click();
+  await chooseInNavigation(page, '.op-rail [data-surface="issues"]');
   await expect(root.locator(".knowledge-detail-title")).toHaveText("First backlog issue");
   await expect(search).toHaveValue("First");
   await expect(settings).toBeHidden();
@@ -817,7 +818,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   const left = page.getByRole("region", { name: "Left pane", exact: true });
   const right = page.getByRole("region", { name: "Right pane", exact: true });
   await right.getByRole("combobox", { name: "Right pane surface" }).focus();
-  await settingsTool.click();
+  await chooseInNavigation(page, '#app-tools [data-surface="settings"]');
   await settings.locator('[data-settings-tab="issues"]').click();
   await expect(left).toHaveAttribute("data-surface", "issues");
   await expect(right).toHaveAttribute("data-surface", "settings");
@@ -842,12 +843,12 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await capture("split");
   await page.getByRole("button", { name: "Close split", exact: true }).click();
   await page.setViewportSize({ width: 400, height: 900 });
-  await issuesRail.click();
+  await chooseInNavigation(page, '.op-rail [data-surface="issues"]');
   await expect(issues).toBeVisible();
   await expect(search).toHaveValue("First");
   await expect(issues.locator(".settings-tabs")).toHaveCount(0);
   await capture("issues-400");
-  await settingsTool.click();
+  await chooseInNavigation(page, '#app-tools [data-surface="settings"]');
   await expect(settings).toBeVisible();
   await expect(settings.locator(".issue-bridge-root")).toHaveCount(0);
   await settings.locator('[data-settings-tab="issues"]').click();
@@ -861,7 +862,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   }));
   expect(settingsWidth.content, "400px settings controls fit without horizontal scrolling").toBeLessThanOrEqual(settingsWidth.visible + 1);
   await capture("settings-400");
-  await issuesRail.click();
+  await chooseInNavigation(page, '.op-rail [data-surface="issues"]');
   await root.locator('[data-action="close-issue-preview"]').click();
   await expect(root).toHaveAttribute("data-preview-hidden", "true");
   await expect(root.locator(".knowledge-detail-pane")).toBeHidden();
@@ -1063,7 +1064,7 @@ test("Issue #5491 judgment holds stay outside Active and counts follow live laun
   }, reason);
   await expect(column(page, "active").locator("h3")).toHaveText("Running · 0");
   await expect(column(page, "needs").locator("h3")).toHaveText("Needs you · 1");
-  await expect(column(page, "stopped").locator("h3")).toHaveText("Stopped · 1");
+  await expect(column(page, "stopped").locator("h3")).toHaveText("Stuck · 1");
   await expect(page.locator('[data-metric="active"]')).toHaveText("Active 0 · 0 issues · PM 0");
   await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Idle · 1 queued · 0 of 2 active");
   await expect(row(page, 42).locator(".knowledge-row-badge")).toHaveText("Needs your attention");
@@ -1087,7 +1088,7 @@ test("Issue #5491 judgment holds stay outside Active and counts follow live laun
   await expect(column(page, "active").locator(".knowledge-row")).toHaveCount(1);
   await expect(column(page, "active").locator('[data-issue-number="44"]')).toBeVisible();
   await expect(column(page, "needs").locator("h3")).toHaveText("Needs you · 1");
-  await expect(column(page, "stopped").locator("h3")).toHaveText("Stopped · 1");
+  await expect(column(page, "stopped").locator("h3")).toHaveText("Stuck · 1");
   await expect(page.locator('[data-metric="active"]')).toHaveText("Active 1 · 1 issue · PM 0");
   await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Running · 1 queued · 1 of 2 active");
 });
@@ -1782,8 +1783,8 @@ test("the list groups issues by what they wait for and fits every width", async 
       { issue: { number: 13, state: "open" }, state: "blocked_by_claim" },
     ]);
   });
-  await expect(page.locator(".issue-queue-heading:visible")).toHaveText(["Needs you · 1", "Error · 1", "Running · 1",
-    "Stopped · 1", "Waiting to start · 2", "Not in the queue · 1"]);
+  await expect(page.locator(".issue-queue-heading:visible")).toHaveText(["Needs you · 1", "Error · 1", "Stuck · 1",
+    "Running · 1", "Waiting to start · 2", "Not in the queue · 1"]);
   await expect(page.locator('[data-issue-list-filter="open"]')).toHaveText("Open 7");
   await expect(page.locator('[data-issue-list-filter="done"]')).toHaveText("Done 1");
   await page.mouse.move(1590, 1090);

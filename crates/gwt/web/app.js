@@ -20,6 +20,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         HUB_PROJECTS_URL_PATH,
         HUB_DECISIONS_URL_PATH,
         HUB_URL_PATH,
+        PROJECT_SCREENS,
+        keepLastProject,
         parseFrontendRoute,
         projectUrlPath,
         renderRouteNotFound,
@@ -46,6 +48,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       } from "/agent-kanban-surface.js";
       import { createProviderUsageSurface } from "/provider-usage-surface.js";
       import { createExecutionEnvironments, createToolNavigation } from "/execution-environments.js";
+      import { createProjectSpecs } from "/project-specs.js";
       import { createProjectThemes } from "/project-themes.js";
       import { createRepositoryScreen, REPOSITORY_SCREEN_ID } from "/repository-screen.js";
       import { createAppChrome, projectPm } from "/app-chrome.js";
@@ -62,7 +65,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       } from "/launch-pending-controller.js";
       import { createConnectionOverlay } from "/connection-overlay.js";
       // Issue #3365 — render-key exception safety + degradation visibility.
-      import { formatObservedTime } from "/time-format.js";
+      import { formatObservedTime, formatResumeTime } from "/time-format.js";
       import { createWorkspaceRenderSync } from "/issue-render-sync.js";
       import { createRenderDegradationBanner } from "/render-degradation-banner.js";
       import { createWorkspaceStateNotice } from "/workspace-state-notice.js";
@@ -262,6 +265,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           agents: () => openAgents("ledger"),
           environments: () => openExecutionEnvironments(),
           settings: () => openSurface("settings"),
+          // The rail draws the project's screens; a phone's tabs reach two of them.
+          issues: () => openSurface("issues"),
+          works: () => openSurface("works"),
         },
       });
       appChrome.mountContext(document.getElementById("app-head-context"));
@@ -346,6 +352,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       let loadIssueThemes = () => {};
       let updateThemeConnection = () => {};
       let updateRepositoryConnection = () => {};
+      let projectSpecs = null;
       let worksSurface = null;
       let agentsSurface = null;
       let rosterHost = null;
@@ -489,6 +496,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // route, never from in-page selection, so reconnects rebind the same
       // Project and workspace actions never change the URL.
       const routeProjectKey = parseFrontendRoute(window.location.pathname).projectKey;
+      if (routeProjectKey) keepLastProject(window, routeProjectKey);
       // Issue #7654: the last decision-count read sent, and the counts of the
       // newest reply: every open project's total, and this project's own.
       let decisionCountsRequested = 0;
@@ -521,6 +529,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // Issue #7643: the last answer to a Themes screen request.
       const themeRepliesModel = createUiStateStore({ reply: null });
       const repositoryRepliesModel = createUiStateStore({ reply: null });
+      // SPEC specs-screen: the last answer to a Specs screen request.
+      const specRepliesModel = createUiStateStore({ reply: null });
       let routeProjectMissing = false;
       // Issue #2694 Phase C — per-connection dispatcher so queued messages
       // from a closed socket cannot flush into the next reconnect session
@@ -4037,7 +4047,17 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           projectThemes.openTheme(number);
           openSurface("themes");
         },
+        specsForIssue: number => {
+          // The first Issue detail of this page asks for the list, once.
+          projectSpecs?.loadOnce();
+          return projectSpecs?.specsForIssue(number) || [];
+        },
+        openSpec: (id, number) => {
+          projectSpecs.openSpec(id, { fromIssue: number });
+          openSurface("specs");
+        },
         formatTime: formatObservedTime,
+        formatResume: formatResumeTime,
         agentForWindow: windowData => {
           const member = windowData?.session_id && rosterModel.read().members.find(member =>
             !member.is_pm && member.assignment?.session_id === windowData.session_id);
@@ -5660,6 +5680,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "theme_error":
             themeRepliesModel.update(() => ({ reply: event }));
             break;
+          case "specs":
+          case "spec_detail":
+          case "specs_error":
+            specRepliesModel.update(() => ({ reply: event }));
+            break;
           case "execution_environment_error":
             applyExecutionEnvironmentError(event);
             failAgentEnvironmentPriority(event.message);
@@ -6443,7 +6468,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onHierarchyChange: renderAllKnowledgeBridgeWindows,
       });
       loadIssueThemes = projectThemes.loadHierarchy;
-      updateThemeConnection = projectThemes.updateConnection;
+      updateThemeConnection = connected => {
+        projectThemes.updateConnection(connected);
+        projectSpecs.updateConnection(connected);
+      };
       const themesElement = projectThemes.element;
       themesElement.hidden = true;
       document.querySelector(".surface-area").appendChild(themesElement);
@@ -6476,6 +6504,26 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (element.parentElement !== targetHost) targetHost.appendChild(element);
         if (host && changed) repositoryScreen.reload();
       }
+      // SPEC specs-screen: the project's spec files, read-only.
+      projectSpecs = createProjectSpecs({
+        document, send, repliesModel: specRepliesModel,
+        onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
+        onAskProjectManager: ({ id, title }) => {
+          keepHomeQuote(window, { project: activeProjectKey(), spec: id, title });
+          window.location.assign(`${HUB_URL_PATH}?${new URLSearchParams({ project: activeProjectKey() })}`);
+        },
+        onSpecsChange: renderAllKnowledgeBridgeWindows,
+      });
+      const specsElement = projectSpecs.element;
+      specsElement.hidden = true;
+      document.querySelector(".surface-area").appendChild(specsElement);
+      function setSpecsHost(host) {
+        const changed = specsElement.hidden === Boolean(host);
+        specsElement.hidden = !host;
+        const targetHost = host || document.querySelector(".surface-area");
+        if (specsElement.parentElement !== targetHost) targetHost.appendChild(specsElement);
+        if (host && changed) projectSpecs.reload();
+      }
       // Telemetry updates keep the current native terminal host.
       worksTelemetryModel.subscribeFrame(state => state, () => worksSurface.sync(false));
       splitSurfaces = createSplitSurfaces({
@@ -6491,6 +6539,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onEnvironmentsHost: setEnvironmentsHost,
         onThemesHost: setThemesHost,
         onBranchesHost: setBranchesHost,
+        onSpecsHost: setSpecsHost,
 
         openSurface: (surface) => {
           const preset = surface === "issues" ? "issue" : surface;
@@ -6519,7 +6568,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           if (splitSurfaces.containsWindow(id) || (worksHost && worksSurface.isVisible(id))) scheduleTerminalFit(id, true);
         }
       });
-      installSurfaceRail(document, { openSurface: surface => surface === "agents" ? openAgents("project") : openSurface(surface) });
+      installSurfaceRail(document, { openSurface: surface => {
+        if (surface === "specs") projectSpecs.forgetIssue();
+        return surface === "agents" ? openAgents("project") : openSurface(surface);
+      } });
       launchWizardVisibilityModel.subscribe(model => model.open, open => {
         if (open) openSurface("works");
       });
@@ -6544,10 +6596,12 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       {
         const url = new URL(window.location.href);
         const target = url.searchParams.get("view");
-        if (target === "agents" || target === "settings") {
+        if (target === "agents" || target === "settings" || PROJECT_SCREENS.includes(target)) {
           url.searchParams.delete("view");
           window.history?.replaceState?.(null, "", `${url.pathname}${url.search}${url.hash}`);
           if (target === "agents") openAgents("ledger");
+          else if (target === "index") focusOrSpawnPreset("index");
+          else if (target !== "settings") openSurface(target);
           else openSurface("settings");
         }
       }

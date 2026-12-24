@@ -31,7 +31,7 @@ test.describe("Agent history and planned assignments", () => {
   });
 
   const rail = (page: Page) => page.locator('.op-rail__surface[data-surface="agents"]');
-  const header = (page: Page) => page.locator('.app-head [data-destination="agents"]');
+  const header = (page: Page) => page.locator('[data-destination="agents"]');
   const surface = (page: Page) => page.locator(".split-pane .agents-surface");
 
   test("AC-1/AC-2: the rail's Agent history lists every member's history and the assignment plan", async ({ page }) => {

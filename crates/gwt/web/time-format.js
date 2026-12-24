@@ -22,13 +22,25 @@ export function formatObservedTime(value, { now = new Date(), timeZone } = {}) {
     : elapsed < HOUR ? `${Math.floor(elapsed / MINUTE)} min ago`
       : elapsed < DAY ? `${Math.floor(elapsed / HOUR)} h ago`
         : `${Math.floor(elapsed / DAY)} days ago`;
+  return { text: `${relative} (${localTime(date, now, timeZone)})`, title: value };
+}
+
+function localTime(date, now, timeZone) {
   const at = parts(date, timeZone), today = parts(now, timeZone);
-  const yesterday = parts(new Date(now.getTime() - DAY), timeZone);
+  const day = offset => dayKey(parts(new Date(now.getTime() + offset), timeZone));
   const clock = `${at.hour}:${at.minute}`;
-  const local = dayKey(at) === dayKey(today) ? `today ${clock}`
-    : dayKey(at) === dayKey(yesterday) ? `yesterday ${clock}`
-      : `${at.month} ${at.day}${at.year === today.year ? "" : `, ${at.year}`}, ${clock}`;
-  return { text: `${relative} (${local})`, title: value };
+  return dayKey(at) === dayKey(today) ? `today ${clock}`
+    : dayKey(at) === day(-DAY) ? `yesterday ${clock}`
+      : dayKey(at) === day(DAY) ? `tomorrow ${clock}`
+        : `${at.month} ${at.day}${at.year === today.year ? "" : `, ${at.year}`}, ${clock}`;
+}
+
+// When something goes on again: a moment ahead, told by the clock alone. It
+// reads the same until then, so nothing has to redraw it.
+export function formatResumeTime(value, { now = new Date(), timeZone } = {}) {
+  const time = typeof value === "string" && value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(time)) return { text: "when it resets", title: "" };
+  return { text: localTime(new Date(time), now, timeZone), title: value };
 }
 
 // A hash or ID is shown by its first eight characters; the full value is the title.
