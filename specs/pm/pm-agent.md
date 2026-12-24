@@ -2,7 +2,7 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 12
+version: 14
 revision: 1
 status: current
 depends_on:
@@ -87,7 +87,7 @@ Normative PM Capability Index（Current Baseline、原典）:
 - マルチプロジェクト横断の mutation（FR-062 は要求保持と別 SPEC routing まで。v1 はプロジェクト単位。ただし FR-3431-R8 の peer PM messages は明示的に認可された cross-project communication 例外）。
 - 既存 GUI サーフェスの撤去（GUI は観測・手動フォールバックとして残置する）。
 - 各 Addendum が定める個別の対象外（例: #3505 の GUI-only scheduled driver の scope boundary、#3492 の Out of Scope、Phase 31 の daemon transport / subscriber RAII / new worker 等）。
-- OpenCode / Hermes 等への PM 対応拡張（`PM_SUPPORTED_AGENTS` の claude/codex 制限解除と hook envelope 解釈の検証）は将来課題として tasks に seed のみ置く。（原典「Out of scope」のOut of scope）
+- OpenCode / Hermes 等への PM 対応拡張（`PM_SUPPORTED_AGENTS` の claude/codex 制限解除と hook envelope 解釈の検証）は将来課題として tasks に seed のみ置く。（原典「Out of scope」のOut of scope）（2026-12-24 のオーナー決定で置き換え：後継は FR-PM-1224-1〜FR-PM-1224-4。削除せず明記して残す）
 - #3492 の endpoint 登録そのものの修正（別 Issue のスコープ）。（原典「Out of scope」のOut of scope）
 - #3492 の endpoint scope、GUI が real daemon を起動する lifecycle、T-202、T-206、queue/inbox の一般永続化は本 corrective slice の対象外とする。（原典「Scope boundary」のScope boundary）
 - Finder / GUI の project-tab daemon bootstrap、registration、reuse、last-tab close を含む lifecycle。（原典「Out of Scope」のOut of Scope）
@@ -475,6 +475,13 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - 「変化の無いサイクルは黙る」（Issue #5306 の規律）、FR-151 の「全カテゴリが空のときだけ無出力終了できる」、AC-047 の「状態・影響・要求 action が同じ次 tick は Reports を新規投稿しない」、specs/pm/pm-window-chat-only.md FR-003 の「報告しないサイクルは画面に何も増やさない」は、「変化なし」という報告を出さない点で FR-204 と同じ向きである。
 - 開いている課題に動きが無いことを問題として報告する（FR-206）と、同じ状態の次のサイクルは投稿しない（AC-047）のあいだで、止まったままの課題をどの頻度で報告し直すかは、どちらにも定めが無い。FR-150（未解消待ちは毎サイクル再掲する）と RPT（報告頻度）の優先関係も含めて、裁定が無い。
 - FR-178（止まった作業は、理由と次の手つきで知らせる）は FR-206 と同じ向きである。
+
+### PM になれるツール（オーナー決定 2026-12-24）
+
+- **FR-PM-1224-1**: Hermes Agent、OpenClaw、OpenCode も、Claude Code、Codex、Grok Build と同じように PM になれる。gwt のスキルを読み、フックを受け、ターンの終わりに自分で続けられるツールだけを PM の候補にする。（根拠：オーナーの発言 2026-12-24「HermesもClaudeなどと同じ使い方にする」「PMにもなれる」）
+- **FR-PM-1224-2**: gwt は、PM のスキル、協調のスキル、共有のスキルを、そのツールが読む場所へ PM の実行用ディレクトリの中で書き出す。設定の置き場所を示す環境変数も、同じ実行用ディレクトリを指す。利用者のホームの設定やスキルは変えない。（導出。根拠にした決定：FR-PM-1224-1）
+- **FR-PM-1224-3**: PM を始める最初の指示は、そのツールが対話のまま受け取れる形で渡す。1 回だけ答えて終わる起動の仕方は使わない。gwt が渡した最初の指示は、利用者の発言として会話にも報告にも出さない。（導出。根拠にした決定：FR-PM-1224-1）
+- **FR-PM-1224-4**: 会話の保存形式を gwt が読めないツールでは、gwt が PM の会話（利用者の言葉とターンごとの答え）を端末の中に記録し、ホームの会話に使う。担当の会話は記録しない。（導出。根拠にした決定：FR-PM-1224-1、specs/gui/pm-conversation-home.md）
 
 ### 2026-12-10 のオーナー裁定・明言（原典 Issue には無い。出所は共有ボードのアビサル連絡 2026-12-10 01:55。報告の原則は FR-203〜FR-207 が持つ）
 
@@ -1215,6 +1222,8 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - **AC-121**: 開いている課題がある状態で、「変化なし」だけの報告が出ない。変化が無いと述べる報告には、対象が示されている。（検証方法：動きの無い時間帯の報告の確認）（FR-204、FR-205）
 - **AC-122**: 開いている課題に動きが無いとき、報告がそれを問題として挙げ、止まっている理由と次の一手を含む。（検証方法：課題を止めた状態での報告の確認）（FR-206）
 - **AC-123**: 対象の課題がすべて閉じているときにだけ、全体としての「変化なし」が報告される。（検証方法：課題が残っている状態と、すべて閉じた状態の報告の比較）（FR-207）
+- **AC-PM-1224-1**: Hermes Agent、OpenClaw、OpenCode のどれを選んでも、PM の実行用ディレクトリの、そのツールが読む場所に PM のスキルがあり、最初の指示がそのツールの受け取り方で渡る。（検証方法：起動の設定と書き出したファイルの確認）（FR-PM-1224-2、FR-PM-1224-3）
+- **AC-PM-1224-2**: その 3 つのツールの PM と話した内容が、gwt が渡した最初の指示を除いて、順番どおりにホームの会話に出る。同じターンの終わりが 2 回届いても、答えは 1 つだけ出る。（検証方法：フックの記録と会話の読み取りの確認）（FR-PM-1224-4）
 
 ### 段落単位の欠けの補完（2026-12-10、原典の「Acceptance:」段落、補完時に付番）
 
@@ -1273,3 +1282,4 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 - v10 r1（2026-12-14、#8576） FR-132・AS-PM-LOOP-INTERVAL-001 で、PM の実行間隔を端末共通の `pm-settings.json` に保存し、不正な値を拒否したときは同ファイルの内容を変えないことを明記した。
 - v11 r1（2026-12-24、#5767）：意味変更。FR-079 のうち、タスクの worktree の自動整理を specs/workspace/worktree-cleanup.md へ移した。根拠：オーナーの発言（2026-12-24）「タスクが完了したらworktreeを削除するとか」。
 - v12 r1（2026-12-25、#8149）：意味変更。ホームを 3 つの場所に分けるオーナー決定（2026-12-24）に合わせ、Task を PM の画面の中心に置く FR-164・FR-CHAT-1・FR-CHAT-5、AC-UTASK-011・AC-UTASK-OV1 に一部の置き換えを、FR-160 にテーマとの関係の補足を明記した。文面は変えていない。
+- v14 r1（2026-12-24、#8152）：意味変更。PM になれるツールに Hermes Agent、OpenClaw、OpenCode を加えた（FR-PM-1224-1〜FR-PM-1224-4、AC-PM-1224-1・AC-PM-1224-2）。根拠：オーナーの発言（2026-12-24）「HermesもClaudeなどと同じ使い方にする」「PMにもなれる」。対象外の行は、後継を示して残した。v12 は全体の PM の変更（PR #9068）が使う。

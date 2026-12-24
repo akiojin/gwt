@@ -970,6 +970,19 @@ pub fn prepare_agent_launch(
         if let Some(token) = copilot_token {
             spawn_env.insert(gwt::account_homes::COPILOT_TOKEN_ENV.into(), token);
         }
+        // The PM's config homes stand in its runtime directory, beside the
+        // skills and hooks that were just written there.
+        if let Some(runtime) = pm_provider_runtime_dir(&config) {
+            spawn_env.extend(
+                gwt_agent::launch::worktree_config_env(
+                    &config.agent_id,
+                    &runtime,
+                    config.skip_permissions,
+                )
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value)),
+            );
+        }
         let process_launch = ProcessLaunch {
             initial_prompt_file,
             command: config.command.clone(),

@@ -59,6 +59,7 @@ pub(crate) fn dispatch_observed(
     if is_no_news(native_event, &normalized.payload) {
         return (Ok(HookOutput::Silent), None);
     }
+    keep_turn(&normalized, current_session);
     let (output, completion) = event_dispatcher::dispatch_observed(
         &normalized.event,
         &payload,
@@ -68,6 +69,27 @@ pub(crate) fn dispatch_observed(
     let output =
         output.map(|output| native_output(provider, native_event, current_session, output));
     (output, completion)
+}
+
+/// gwt cannot read these tools' own stores, so the PM's conversation on Home
+/// comes from here.
+fn keep_turn(event: &NormalizedProviderEvent, session: Option<&str>) {
+    let (role, key) = match event.event.as_str() {
+        "UserPromptSubmit" => (crate::pm_conversation::PmConversationRole::User, "prompt"),
+        "Stop" => (
+            crate::pm_conversation::PmConversationRole::Assistant,
+            "last_assistant_message",
+        ),
+        _ => return,
+    };
+    let text = |key: &str| event.payload.get(key).and_then(Value::as_str);
+    let (Some(session), Some(conversation), Some(words)) = (session, text("session_id"), text(key))
+    else {
+        return;
+    };
+    if let Err(error) = crate::pm_conversation::recorded::keep(session, conversation, role, words) {
+        tracing::warn!(%error, "a turn is missing from the PM conversation on Home");
+    }
 }
 
 /// Hermes Agent runs the hooks of the agents it delegates to in the same way

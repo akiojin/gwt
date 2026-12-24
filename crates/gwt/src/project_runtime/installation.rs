@@ -830,9 +830,8 @@ pub(crate) fn prepare_owner_saved_session_restore(
         config.execution_account_id = Some(account_id.clone());
         config.execution_account_switch_reason = Some(*reason);
         if is_pm && session.exact_resume_session_id().is_some() {
-            config
-                .args
-                .retain(|arg| arg != crate::pm_registry::PM_BOOTSTRAP_PROMPT);
+            let prompt = crate::pm_registry::pm_bootstrap_prompt(&config.agent_id);
+            config.remove_initial_prompt(prompt);
         }
     } else if restore.origin == gwt_agent::SessionLaunchOrigin::UserRestart {
         config.launch_route = gwt_agent::LaunchRoute::Manual;
