@@ -1,4 +1,4 @@
-//! Why a queued Issue has not started (SPEC `specs/core/scheduler.md`
+//! Why a queued Issue has not started (SPEC `the scheduler specification`
 //! FR-072), as the queue row and the PM read it.
 //!
 //! The reasons are read from the same gates that hold the launch, so this
