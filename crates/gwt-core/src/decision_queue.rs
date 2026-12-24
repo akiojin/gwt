@@ -16,6 +16,7 @@ use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    pm_authorization::OperationScope,
     pm_report::{self, PmReportKind, ReportStatus},
     timestamp::UtcTimestamp,
     GwtError, Result,
@@ -199,6 +200,10 @@ pub struct DecisionItem {
     pub created_at: UtcTimestamp,
     #[serde(default)]
     pub deliveries: Vec<Delivery>,
+    /// The exact PM operation the user is asked to allow (Issue #7518). Only
+    /// [`register_operation_confirmation`] writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirms: Option<OperationScope>,
 }
 
 impl DecisionItem {
@@ -404,6 +409,7 @@ fn new_item(
         deferred_seq: None,
         created_at: UtcTimestamp::now(),
         deliveries: Vec::new(),
+        confirms: None,
     }
 }
 
@@ -609,6 +615,99 @@ pub fn register_pm_ratification(
         },
         true,
     )
+}
+
+/// Options of the card that asks the user to allow one exact PM operation.
+/// Only [`APPROVE_OPERATION`] is consent; any other answer leaves it unrun.
+pub const OPERATION_CONFIRMATION_OPTIONS: [&str; 2] = [APPROVE_OPERATION, DECLINE_OPERATION];
+pub const APPROVE_OPERATION: &str = "Approve — run it once";
+pub const DECLINE_OPERATION: &str = "Decline — do not run it";
+
+/// An approval is for the state the user just looked at, not a standing grant.
+const CONFIRMATION_VALID_HOURS: i64 = 24;
+
+/// Where one exact operation stands with the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OperationConfirmation {
+    /// Nobody has asked, or the last answer is no longer usable.
+    None,
+    Waiting(String),
+    Approved(String),
+    Declined(String),
+}
+
+fn confirmation_target(scope: &OperationScope) -> String {
+    let digest: String = scope.params_sha256.chars().take(12).collect();
+    format!("pm-confirm:{}:{digest}", scope.operation)
+}
+
+/// Read the user's own answer to one exact operation.
+///
+/// Consent is only the approve option, chosen by [`AnsweredBy::User`] through
+/// gwt's own screen on a card gwt wrote for this scope. An answer recorded by
+/// the PM, by a CLI call, in free text, on a bundled card or more than a day
+/// ago never authorizes anything.
+pub fn operation_confirmation(
+    repo_path: &Path,
+    scope: &OperationScope,
+) -> Result<OperationConfirmation> {
+    let queue = read_queue(&queue_path(repo_path))?;
+    let Some(item) = queue
+        .items
+        .iter()
+        .rev()
+        .find(|item| item.confirms.as_ref() == Some(scope))
+    else {
+        return Ok(OperationConfirmation::None);
+    };
+    let id = item.id.clone();
+    let answer = match (item.status, &item.answer) {
+        (DecisionStatus::Open, _) => return Ok(OperationConfirmation::Waiting(id)),
+        (DecisionStatus::Answered, Some(answer)) => answer,
+        _ => return Ok(OperationConfirmation::None),
+    };
+    let age = UtcTimestamp::now().timestamp() - answer.answered_at.timestamp();
+    if !(0..CONFIRMATION_VALID_HOURS * 3600).contains(&age) {
+        return Ok(OperationConfirmation::None);
+    }
+    Ok(match (answer.by, answer.text.as_str()) {
+        (AnsweredBy::User, APPROVE_OPERATION) => OperationConfirmation::Approved(id),
+        _ => OperationConfirmation::Declined(id),
+    })
+}
+
+/// Ask the user to allow one exact operation. An open card for the same scope
+/// is reused, so a repeated call never stacks a second one.
+pub fn register_operation_confirmation(
+    repo_path: &Path,
+    scope: &OperationScope,
+    materials: &str,
+    reason: &str,
+) -> Result<DecisionItem> {
+    let materials = materials.trim();
+    // Refused, not trimmed: the user must see every part of what they allow.
+    if materials.is_empty() || materials.len() > MAX_TEXT_BYTES {
+        return invalid("an operation confirmation requires 1 byte to 16 KiB of materials");
+    }
+    update(repo_path, |queue| {
+        if let Some(existing) = queue.items.iter().find(|item| {
+            item.status == DecisionStatus::Open && item.confirms.as_ref() == Some(scope)
+        }) {
+            return Ok((existing.clone(), false));
+        }
+        let mut item = new_item(
+            DecisionKind::PmDecision,
+            confirmation_target(scope),
+            format!("Allow the PM to run `{}` once?", scope.operation),
+            materials.to_string(),
+        );
+        item.options = OPERATION_CONFIRMATION_OPTIONS.map(str::to_owned).to_vec();
+        item.reason = Some(reason.to_string());
+        item.waiters.push(Waiter::Pm);
+        item.confirms = Some(scope.clone());
+        queue.items.push(item.clone());
+        Ok((item, true))
+    })
 }
 
 fn keep_tail(mut text: String) -> String {
@@ -1059,6 +1158,60 @@ mod tests {
         let guard = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         (home, guard, repo)
+    }
+
+    fn confirmed_scope() -> OperationScope {
+        crate::pm_authorization::OperationIntent {
+            operation: "pm.theme.delete".into(),
+            params: serde_json::json!({"number":12}),
+        }
+        .scope()
+        .unwrap()
+    }
+
+    /// Issue #7518: an approval is for what the user just saw. A day later, or
+    /// after the card was bundled into another decision, it is asked again.
+    #[test]
+    fn an_operation_approval_expires_and_is_never_inherited_by_bundling() {
+        let (_home, _guard, repo) = scoped();
+        let scope = confirmed_scope();
+        assert_eq!(
+            operation_confirmation(&repo, &scope).unwrap(),
+            OperationConfirmation::None
+        );
+        let card = register_operation_confirmation(&repo, &scope, "- number: 12", "why").unwrap();
+        let same = register_operation_confirmation(&repo, &scope, "other text", "why").unwrap();
+        assert_eq!(same, card, "an open card is reused as written");
+        answer(&repo, &card.id, APPROVE_OPERATION, AnsweredBy::User).unwrap();
+        assert_eq!(
+            operation_confirmation(&repo, &scope).unwrap(),
+            OperationConfirmation::Approved(card.id.clone())
+        );
+        update(&repo, |queue| {
+            let answer = queue.items[0].answer.as_mut().unwrap();
+            answer.answered_at =
+                UtcTimestamp::from_unix_seconds(answer.answered_at.timestamp() - 25 * 3600)
+                    .unwrap();
+            Ok(((), true))
+        })
+        .unwrap();
+        assert_eq!(
+            operation_confirmation(&repo, &scope).unwrap(),
+            OperationConfirmation::None
+        );
+
+        let bundled = register_operation_confirmation(&repo, &scope, "again", "why").unwrap();
+        let into = register(&repo, &registration(1, "scope", "harmless", "agent"))
+            .unwrap()
+            .item;
+        merge(&repo, &into.id, &[bundled.id]).unwrap();
+        answer(&repo, &into.id, APPROVE_OPERATION, AnsweredBy::User).unwrap();
+        assert_eq!(
+            operation_confirmation(&repo, &scope).unwrap(),
+            OperationConfirmation::None
+        );
+        let long = "x".repeat(MAX_TEXT_BYTES + 1);
+        assert!(register_operation_confirmation(&repo, &scope, &long, "why").is_err());
     }
 
     #[test]

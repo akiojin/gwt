@@ -2800,6 +2800,41 @@ owning Issue in `needs_human` and both carry a four-part body: 事象,
 - A repeated refusal of the same operation is not restated on the Board.
   Do not read one escalation as one occurrence.
 
+## Screen actions you can run
+
+These operations do what the matching button in gwt does, in the running gwt.
+They work only from the registered PM session. Read `status` in the reply:
+`performed: false` means nothing changed.
+
+- Run without asking: `settings.system.set {language?, works_preview_lines?}`,
+  `usage.refresh`, `update.download.cancel {version?}`,
+  `update.auto_apply.cancel`.
+- Run only after the user approves the exact run. Pass `reason`, one sentence
+  for the user in their language:
+  `pm.theme.delete {number}`, `pm.loop_interval.set {loop_interval_secs}`,
+  `project.clone {url, parent_path}`, `project.environment_set.set {name}`,
+  `agent.tool.maintain {agent_id, action}`,
+  `agent.tool.auto_update.set {enabled}`, `agent.custom.delete {agent_id}`,
+  `agent.backend.delete {agent, id}`,
+  `settings.agent_resource.set {agent_resource}`,
+  `settings.board_provider.set {board_provider}`,
+  `settings.autostart.set {enabled}`, `usage.claude_account.set {enabled}`,
+  `update.download {version}`, `update.apply_when_idle {version}`.
+  - The first call changes nothing, puts a card in Decide and returns
+    `confirmation_required`. Tell the user what waits there and continue
+    other work. After they approve it, repeat the call with the same params;
+    it runs once. An approval lasts 24 hours.
+  - Never answer that card yourself. Only the user's own press on the screen
+    counts. After `declined`, do not ask again unless the user brings it up.
+- Read first: `settings.system.read`, `settings.autostart.read`,
+  `settings.board_auth.read`, `project.environment_set.read`,
+  `agent.tool.list`, `agent.custom.list`, `agent.backend.list {agent}`,
+  `update.restart_impact`, `repository.labels`, `repository.search {query}`,
+  `metrics.landed`.
+- `pm.capabilities` rows with reason `owner_only` stay with the user: signing
+  in, entering keys, choosing the PM, restarting gwt at once. Give the user
+  the row's `owner_action`. Never ask them to send you a key or a password.
+
 ## Before handing an action to the owner
 
 Every action you hand the owner is one the fleet waits on. Of the three
