@@ -167,15 +167,21 @@ fn required_ci(
         .try_for_each(|required| required_check(rollup, &required, gate == CiGate::MergedProof))
 }
 
-/// What a merged PR must have passed when its base branch's policy cannot be
-/// read: nothing on an unprotected branch, and otherwise (the caller may not
-/// see the policy) every check that reported.
+/// What a merged PR must have passed when GitHub answers without its base
+/// branch's policy: nothing on an unprotected branch, and every check that
+/// reported when the caller may not see the policy. A read that failed says
+/// nothing about the policy, so it stays an error and is read again.
 fn required_without_policy(
     error: &str,
     rollup: &[serde_json::Value],
 ) -> Result<Vec<String>, String> {
     if error.contains("Branch not protected") {
         return Ok(Vec::new());
+    }
+    let hidden = error.contains("(HTTP 404)")
+        || (error.contains("(HTTP 403)") && !error.to_ascii_lowercase().contains("rate limit"));
+    if !hidden {
+        return Err(error.to_string());
     }
     let reported = rollup
         .iter()
@@ -751,6 +757,23 @@ mod tests {
             ["Both", "Lint", "Test", "Twice", "legacy"]
         );
         assert!(required_without_policy("gh: Not Found (HTTP 404)", &[]).is_err());
+        assert!(required_without_policy(
+            "gh: Resource not accessible by integration (HTTP 403)",
+            rollup
+        )
+        .is_ok());
+        for unread in [
+            "gh: API rate limit exceeded (HTTP 403)",
+            "gh: You have exceeded a secondary rate limit (HTTP 403)",
+            "gh: Bad Gateway (HTTP 502)",
+            "error connecting to api.github.com",
+            "CI readback invalid: EOF while parsing a value",
+        ] {
+            assert!(
+                required_without_policy(unread, rollup).is_err(),
+                "{unread}: a policy that was not read may require more"
+            );
+        }
     }
 
     #[test]

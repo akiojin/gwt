@@ -1041,6 +1041,8 @@ impl RuntimeProbe {
             targets,
             inventory,
             diagnostics,
+            // Counted again below; a reused sample already holds its counts.
+            projects: BTreeMap::new(),
             ..machine
         };
         let target = snapshot
@@ -2710,5 +2712,33 @@ mod tests {
         MEMORY_IS_CRITICAL.set(false);
         refreshed.unwrap();
         assert!(read_snapshot(&snapshot_path()).unwrap().memory_critical);
+    }
+
+    /// A new process reuses the sample another one just published, and its
+    /// counts of that sample's sessions are not added to the published ones.
+    #[test]
+    fn a_reused_sample_counts_its_sessions_once() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = normalized(&root);
+        let refresh = || {
+            RuntimeProbe::default()
+                .refresh_projects_with_scan(std::slice::from_ref(&root), |_, _, _| Ok(Some(0)))
+                .unwrap();
+            read_snapshot(&snapshot_path()).unwrap()
+        };
+        let mut published = refresh();
+        published.inventory.sessions = vec![row(&root, "pm", MachineSessionRole::Pm, false)];
+        let bytes = serde_json::to_vec(&published).unwrap();
+        gwt_github::cache::write_atomic(&snapshot_path(), &bytes).unwrap();
+        for _ in 0..2 {
+            let count = refresh().projects[&root].clone();
+            assert_eq!((count.total, count.pm), (1, 1));
+        }
     }
 }

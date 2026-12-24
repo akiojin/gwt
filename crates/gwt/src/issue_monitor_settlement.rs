@@ -208,36 +208,52 @@ pub fn save_certification(
     project_root: &Path,
     certification: &IssueCertification,
 ) -> io::Result<()> {
-    let path = certification_path(project_root, certification.issue_number);
+    update_certification(project_root, certification.issue_number, |_| {
+        Some(certification.clone())
+    })
+    .map(|_| ())
+}
+
+/// Replace one certification by what `update` makes of the saved one, while no
+/// other process can write it. `None` keeps it. Returns whether it was written.
+fn update_certification(
+    project_root: &Path,
+    issue_number: u64,
+    update: impl FnOnce(io::Result<Option<IssueCertification>>) -> Option<IssueCertification>,
+) -> io::Result<bool> {
+    let path = certification_path(project_root, issue_number);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    gwt_core::atomic_file::write_atomic(&path, &serde_json::to_vec_pretty(certification)?)
+    // Beside the record, which an atomic write replaces.
+    let lock = std::fs::File::create(path.with_extension("lock"))?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    let Some(updated) = update(load_certification(project_root, issue_number)) else {
+        return Ok(false);
+    };
+    gwt_core::atomic_file::write_atomic(&path, &serde_json::to_vec_pretty(&updated)?)?;
+    Ok(true)
 }
 
 /// Mark the certification used once its Issue changed state, and whether that
 /// completed the Issue. The state change already happened, so a failure is
 /// reported and never undoes it.
 pub fn retire_certification(project_root: &Path, issue_number: u64, completed: bool) {
-    let retired =
-        load_certification(project_root, issue_number).and_then(
-            |certification| match certification {
-                Some(certification)
-                    if !certification.settled || certification.completed != Some(completed) =>
-                {
-                    save_certification(
-                        project_root,
-                        &IssueCertification {
-                            settled: true,
-                            completed: Some(completed),
-                            ..certification
-                        },
-                    )
-                }
-                _ => Ok(()),
-            },
-        );
-    if let Err(error) = retired {
+    let mut unread = None;
+    let retired = update_certification(project_root, issue_number, |saved| match saved {
+        Ok(saved) => saved
+            .filter(|saved| !saved.settled || saved.completed != Some(completed))
+            .map(|saved| IssueCertification {
+                settled: true,
+                completed: Some(completed),
+                ..saved
+            }),
+        Err(error) => {
+            unread = Some(error);
+            None
+        }
+    });
+    if let Some(error) = unread.or(retired.err()) {
         tracing::warn!(issue_number, %error, "Issue certification could not be marked settled");
     }
 }
@@ -480,33 +496,99 @@ pub(crate) fn prove_certified_at_merge<C: IssueClient + ?Sized>(
     issue_number: u64,
     merged_ci_passed: impl FnMut(u64, &str) -> Result<(), String>,
 ) -> OwnerMutationResult<()> {
-    let Some(mut certification) = unsettled_certification(project_root, issue_number) else {
+    let Some(certification) = unsettled_certification(project_root, issue_number) else {
         return Ok(());
     };
-    let (_, proven) = prove_deliveries(
-        project_root,
-        issue_number,
-        &mut certification.criteria,
-        merged_ci_passed,
-    );
-    if proven.is_empty() {
+    let mut checked = certification.criteria.clone();
+    let (_, proven) = prove_deliveries(project_root, issue_number, &mut checked, merged_ci_passed);
+    // Reading the CI takes time, and the Project Manager may have judged a
+    // criterion again meanwhile. Only the judgment that was checked is proven.
+    let proofs = certification
+        .criteria
+        .into_iter()
+        .zip(checked)
+        .filter(|(_, checked)| proven.contains(&checked.id))
+        .collect::<Vec<_>>();
+    let proven_now = |saved: IssueCertification| {
+        let mut recorded = Vec::new();
+        let mut saved = saved;
+        for criterion in &mut saved.criteria {
+            if let Some((_, checked)) = proofs.iter().find(|(judged, _)| judged == criterion) {
+                criterion.clone_from(checked);
+                recorded.push(checked.clone());
+            }
+        }
+        (saved, recorded)
+    };
+    let recorded = unsettled_certification(project_root, issue_number)
+        .map(|saved| proven_now(saved).1)
+        .unwrap_or_default();
+    if recorded.is_empty() {
         return Ok(());
     }
-    let recorded = certification
-        .criteria
-        .iter()
-        .filter(|criterion| proven.contains(&criterion.id))
-        .cloned()
-        .collect::<Vec<_>>();
-    client.create_comment_mutation(
-        IssueNumber(issue_number),
-        &render_certification_comment(&recorded),
-    )?;
-    save_certification(project_root, &certification).map_err(|error| {
+    // An attempt whose save failed already showed the proof.
+    let comment = render_certification_comment(&recorded);
+    let shown = match client.fetch(IssueNumber(issue_number), None) {
+        Ok(FetchResult::Updated(issue)) => issue
+            .comments
+            .iter()
+            .any(|existing| existing.body.contains(&comment)),
+        Ok(FetchResult::NotModified) => false,
+        Err(error) => return Err(OwnerMutationError::PreSubmit(error)),
+    };
+    if !shown {
+        client.create_comment_mutation(IssueNumber(issue_number), &comment)?;
+    }
+    update_certification(project_root, issue_number, |saved| {
+        saved
+            .ok()
+            .flatten()
+            .filter(|saved| !saved.settled)
+            .map(|saved| proven_now(saved).0)
+    })
+    .map(|_| ())
+    .map_err(|error| {
         OwnerMutationError::PreSubmit(ApiError::Unexpected(format!(
             "the proven certification was not saved: {error}"
         )))
     })
+}
+
+/// Whether all that keeps the Issue open is the proof of criteria the Project
+/// Manager certified as met within the last day: a review passed each one, and
+/// only its PR's required CI could not be confirmed. Reading it again may
+/// close the Issue (FR-017).
+pub(crate) fn awaits_merged_ci(
+    project_root: &Path,
+    issue_number: u64,
+    criteria: &AcceptanceCriteria,
+    is_spec: bool,
+    now: gwt_core::timestamp::UtcTimestamp,
+) -> bool {
+    let Some(mut certification) = unsettled_certification(project_root, issue_number) else {
+        return false;
+    };
+    let recent = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&certification.certified_at)
+        .is_ok_and(|certified| now.whole_seconds_since(certified) < 24 * 60 * 60);
+    if !recent {
+        return false;
+    }
+    prove_deliveries(
+        project_root,
+        issue_number,
+        &mut certification.criteria,
+        |_, _| Ok(()),
+    );
+    let outstanding = outstanding_criteria(project_root, issue_number, criteria, is_spec);
+    !outstanding.is_empty()
+        && outstanding.iter().all(|id| {
+            criteria.criterion_texts.iter().any(|(known, text)| {
+                known == id
+                    && certification.criteria.iter().any(|judged| {
+                        judged.id == *id && judged.text == *text && judged.completes()
+                    })
+            })
+        })
 }
 
 /// The public record of a certification: which criteria, judged how, by what
@@ -877,6 +959,17 @@ pub fn settle_merged_issue<C: IssueClient + OwnerRepositoryClient>(
     };
     let wants_close = matches!(action, MergedIssueSettlementAction::Close { .. });
     if wants_close && snapshot.state == IssueState::Closed {
+        // An earlier attempt of this close announced it, then stopped before
+        // it marked the certification used.
+        let announced = render_settlement_comment(issue_number, pr_number, merge_sha, action);
+        if snapshot
+            .comments
+            .iter()
+            .any(|comment| comment.body == announced)
+            && unsettled_certification(repo_path, issue_number).is_some()
+        {
+            retire_certification(repo_path, issue_number, true);
+        }
         return Ok(MergedIssueSettlementOutcome {
             commented: false,
             closed: false,
@@ -1136,18 +1229,14 @@ mod tests {
         .is_empty());
     }
 
-    /// FR-017: certified before the merge, proven by it.
-    #[test]
-    fn a_criterion_certified_before_the_merge_closes_with_it() {
-        let client = FakeIssueClient::new();
-        let repo = delivery_repo();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path().join("home"));
-        certify(repo.path(), 42);
-        let mut unproven = load_certification(repo.path(), 42).unwrap().unwrap();
+    /// Issue 42, certified as met and reviewed, but without its proof.
+    fn certify_unproven(project_root: &Path) -> IssueCertification {
+        certify(project_root, 42);
+        let mut unproven = load_certification(project_root, 42).unwrap().unwrap();
         unproven.criteria[0].delivery = None;
-        save_certification(repo.path(), &unproven).unwrap();
+        save_certification(project_root, &unproven).unwrap();
         record_passed_review(
-            repo.path(),
+            project_root,
             42,
             PassedReview {
                 pr_number: 7,
@@ -1156,6 +1245,100 @@ mod tests {
             },
         )
         .unwrap();
+        unproven
+    }
+
+    /// The Project Manager may judge a criterion again while its CI is read.
+    #[test]
+    fn a_judgment_made_while_the_ci_is_read_stays() {
+        let client = FakeIssueClient::new();
+        let repo = delivery_repo();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path().join("home"));
+        seed_open_issue(&client, 42, vec![]);
+        for change in [
+            |saved: &mut IssueCertification| saved.criteria[0].met = false,
+            |saved: &mut IssueCertification| saved.settled = true,
+        ] {
+            let mut newer = certify_unproven(repo.path());
+            change(&mut newer);
+            prove_certified_at_merge(&client, repo.path(), 42, |_, _| {
+                save_certification(repo.path(), &newer).unwrap();
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(load_certification(repo.path(), 42).unwrap(), Some(newer));
+        }
+        assert!(
+            !client
+                .call_log()
+                .iter()
+                .any(|call| call.starts_with("create_comment")),
+            "nothing was proven"
+        );
+    }
+
+    /// An attempt that stopped after its comment shows the proof once.
+    #[test]
+    fn a_proof_already_shown_is_not_posted_again() {
+        let client = FakeIssueClient::new();
+        let repo = delivery_repo();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path().join("home"));
+        let unproven = certify_unproven(repo.path());
+        seed_open_issue(&client, 42, vec![]);
+        for _ in 0..2 {
+            save_certification(repo.path(), &unproven).unwrap();
+            prove_certified_at_merge(&client, repo.path(), 42, |_, _| Ok(())).unwrap();
+            let saved = load_certification(repo.path(), 42).unwrap().unwrap();
+            assert!(saved.criteria[0].delivery.is_some());
+        }
+        let FetchResult::Updated(issue) = client.fetch(IssueNumber(42), None).unwrap() else {
+            panic!("snapshot")
+        };
+        assert_eq!(issue.comments.len(), 1);
+    }
+
+    /// A close that stopped before it marked the certification used marks it
+    /// when the settlement runs again; a close by anyone else does not.
+    #[test]
+    fn a_repeated_close_marks_the_certification_completed() {
+        let client = FakeIssueClient::new();
+        let repo = delivery_repo();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path().join("home"));
+        let close = MergedIssueSettlementAction::Close { delegated: false };
+        let announced = render_settlement_comment(42, 7, Some("abc"), &close);
+        for (comments, completed) in [(vec![], None), (vec![announced.as_str()], Some(true))] {
+            certify(repo.path(), 42);
+            seed_open_issue(&client, 42, comments);
+            let FetchResult::Updated(mut issue) = client.fetch(IssueNumber(42), None).unwrap()
+            else {
+                panic!("snapshot")
+            };
+            issue.state = IssueState::Closed;
+            client.seed(issue);
+            let outcome = settle_merged_issue(
+                &client,
+                &repository(),
+                repo.path(),
+                42,
+                7,
+                Some("abc"),
+                &close,
+                || Ok(()),
+            )
+            .unwrap();
+            assert!(outcome.already_closed);
+            let saved = load_certification(repo.path(), 42).unwrap().unwrap();
+            assert_eq!(saved.completed, completed);
+        }
+    }
+
+    /// FR-017: certified before the merge, proven by it.
+    #[test]
+    fn a_criterion_certified_before_the_merge_closes_with_it() {
+        let client = FakeIssueClient::new();
+        let repo = delivery_repo();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path().join("home"));
+        certify_unproven(repo.path());
         seed_open_issue(&client, 42, vec![]);
         let settle = |ci: Result<(), String>| {
             prove_certified_at_merge(&client, repo.path(), 42, |_, _| ci.clone()).unwrap();
