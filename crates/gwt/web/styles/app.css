@@ -2121,6 +2121,12 @@ body {
   overflow: hidden;
 }
 
+.issue-detail-state {
+  color: var(--color-text-strong);
+  font-size: var(--type-sm);
+  font-weight: 600;
+}
+
 .issue-detail-status {
   display: flex;
   align-items: center;

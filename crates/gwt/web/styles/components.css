@@ -1752,7 +1752,7 @@ button.op-status-strip__cell {
 .op-runtime-health-detail__chip-label,
 .op-runtime-health-detail__queue-label {
   color: var(--color-text-muted);
-  font-size: 0.68rem;
+  font-size: var(--type-xs);
 }
 
 .op-runtime-health-detail__chip-value,
@@ -1797,7 +1797,7 @@ button.op-status-strip__cell {
   background: color-mix(in oklab, var(--color-surface) 80%, transparent);
   color: var(--color-text-muted);
   font: inherit;
-  font-size: 0.68rem;
+  font-size: var(--type-xs);
   font-weight: 600;
   letter-spacing: 0;
   text-align: center;
@@ -1840,7 +1840,7 @@ button.op-status-strip__cell {
   padding: 2px 0 5px;
   background: var(--color-surface-elevated);
   color: var(--color-text-muted);
-  font-size: 0.66rem;
+  font-size: var(--type-xs);
   border-bottom: 1px solid color-mix(in oklab, var(--color-border) 70%, transparent);
 }
 
