@@ -279,6 +279,18 @@ pub(crate) fn split_explicit_id(rest: &str) -> (Option<String>, &str) {
     (None, rest)
 }
 
+fn has_tag(text: &str, tag: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.contains(&format!("({tag})")) || text.contains(&format!("[{tag}]"))
+}
+
+/// Whether the project's owner judges this criterion: it is about how the
+/// product looks (`(visual)`) or what it is meant to be (`(owner)`)
+/// (issue-completion-settlement FR-013).
+pub fn owner_judges(criterion_text: &str) -> bool {
+    has_tag(criterion_text, "visual") || has_tag(criterion_text, "owner")
+}
+
 /// Deterministically classify the acceptance criteria in an Issue body (or
 /// any other text the Monitor treats as the acceptance source).
 ///
@@ -365,10 +377,7 @@ pub fn classify_acceptance_criteria(issue_body: &str) -> AcceptanceCriteria {
             })
             .collect()
     };
-    let visual_surface = accepted.iter().any(|(_, _, text)| {
-        let text = text.to_ascii_lowercase();
-        text.contains("(visual)") || text.contains("[visual]")
-    });
+    let visual_surface = accepted.iter().any(|(_, _, text)| has_tag(text, "visual"));
     // Issue #3917 AC-2: an item without a ticked box is outstanding work.
     let unchecked: Vec<String> = items
         .iter()

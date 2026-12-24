@@ -18,6 +18,10 @@ pub struct CriterionJudgment {
     pub id: String,
     pub met: bool,
     pub evidence: String,
+    /// The owner's latest message, word for word, when it approves a criterion
+    /// that only the owner judges.
+    #[serde(default)]
+    pub owner_approval: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

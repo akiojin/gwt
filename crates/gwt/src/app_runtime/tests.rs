@@ -12089,6 +12089,7 @@ fn commit_pm_worktree_change(worktree: &Path, file: &str, contents: &str, messag
 
 fn pm_wake_inbox_item(number: u64, state: gwt::MonitorInboxState) -> gwt::IssueMonitorInboxItem {
     gwt::IssueMonitorInboxItem {
+        start_waits: Vec::new(),
         dependency: None,
         issue: gwt::IssueMonitorIssue {
             author_login: None,

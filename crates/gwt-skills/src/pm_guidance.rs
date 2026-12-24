@@ -1168,11 +1168,15 @@ You own the backlog for its whole life, not just at creation.
 - A merge never completes an Issue; your certification does. Every cycle,
   read `issue.monitor.status` for delivered Issues whose reason names
   `issue.settle`. For each one, compare every criterion with its evidence
-  (required CI, independent review, measurement; an owner's decision for
-  product intent or appearance), check the proven boxes in the body, then
+  (required CI, independent review, measurement), check the proven boxes in
+  the body, then
   call `issue.settle {number, criteria:[{id, met, evidence}]}`. It closes the
   Issue only when every criterion is checked and certified, per Issue even
   when one PR delivered several. `met:false` on a closed Issue reopens it.
+  A criterion tagged `(visual)` or `(owner)` is the owner's to judge: show
+  them the result, ask, and pass their approving message word for word as
+  `owner_approval` in that same turn. Tag criteria about product intent or
+  appearance that way when you write them.
   You may certify before the merge; the close then follows the merge. Repeat
   with `confirm_delivered:true` only after you verified that the reported
   branch difference already landed another way.

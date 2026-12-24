@@ -2,7 +2,7 @@
 id: terminal-execution-successor-path
 title: terminal な実行の後継経路 — 終了した Work の再開・引き継ぎを正規の経路で行う
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on:
@@ -103,7 +103,7 @@ Discarded Work 追補（2026-09-14）の受け入れシナリオ:
 
 - **FR-001**: PM が呼べる JSON operation（仮称 `execution.successor`）で、Completed / Blocked の predecessor から successor generation を prepare → activate できる。Continue work と同じ transaction（`prepare_successor` / `prepare_fresh_linked_owner_launch_successor`）を使い、独自経路を作らない。（差異注記: D8 裁定により独立 operation `execution.successor` としては実装せず、`issue.monitor.requeue` が充足経路。）
 - **FR-002**: successor は Issue 番号・`work/issue-N` branch・worktree を継承し、generation id のみ進める（`predecessor_generation_id` で chain を保持）。
-- **FR-003**: Issue Monitor の FreshRequired launch は、launch ref に unique commits がある場合、needs_human ではなく既存 branch を継承した successor launch を行う。拒否するのは worktree が live Session に保持されている場合のみ。
+- **FR-003**: Issue Monitor の FreshRequired launch は、launch ref に unique commits がある場合、needs_human ではなく既存 branch を継承した successor launch を行う。worktree で live Session が作業中でも拒否せず、同じ worktree で始める（v4、2026-12-10 オーナー裁定 C07。specs/core/same-worktree-cohabitation.md FR-003）。
 - **FR-004**: `execution.status` の `available_recoveries` は現在の session / authority で実際に受理される operation のみを列挙する（#4029 の回帰防止契約）。
 - **FR-005**: 未着地 branch inventory を `pr.list` の応答に同居させて返す（branch、owner Issue、ahead 数、最終 commit 日付、open PR 有無）。専用 operation は作らない。
 - **FR-006**: gwt-pm guidance に「terminal record のみを理由に後継 Issue を起票しない」条件と、successor 操作の手順を追記する。
@@ -166,7 +166,7 @@ Discarded Work 追補（2026-09-14）の受け入れシナリオ:
 ### 基本節（原典 AC-1〜AC-7）
 
 - **AC-001**: Completed または Blocked の ECR を持つ Issue に対し、PM が JSON operation 1 回で同一 Issue 番号・同一 `work/issue-N` branch 上に successor generation を作成し、Issue Monitor がそれを launch できる（#4032 / #4064 相当の再現テストで、後継 Issue を作らずに完了する）（検証方法：原典 AC-1。D8 裁定により充足経路は `issue.monitor.requeue`）。
-- **AC-002**: Issue Monitor の FreshRequired launch は unique commits を持つ launch ref に対し needs_human ではなく既存 branch を継承した successor launch を行い、commit を失わない（`launch_runtime.rs` の guard に対する RED → GREEN テスト。live Session 保持時のみ拒否）（検証方法：原典 AC-2）。
+- **AC-002**: Issue Monitor の FreshRequired launch は unique commits を持つ launch ref に対し needs_human ではなく既存 branch を継承した successor launch を行い、commit を失わない（`launch_runtime.rs` の guard に対する RED → GREEN テスト。live Session 保持時も、その Session のファイルを変えずに起動する）（検証方法：原典 AC-2）。
 - **AC-003**: `execution.status` の `available_recoveries` に列挙された operation は、現在の session / authority で実際に受理される（列挙と受理の一致テスト）（検証方法：原典 AC-3）。
 - **AC-004**: `pr.list` の応答が「open PR 無し、または PR closed で ahead > 0 の `work/issue-*` branch」を owner Issue・ahead 数・最終 commit 日付付きで返し、PM の Stop reminder がその棚卸しを要求する（検証方法：原典 AC-4）。
 - **AC-005**: SPEC 本文に terminal 化契機の一覧（execution.complete / execution.blocked / reaper による Blocked 化 / Work terminal 化）と各契機の successor 経路が表で記載され、gwt-pm guidance（`pm_guidance.rs`）に後継 Issue 起票禁止条件が追記される（検証方法：原典 AC-5）。
@@ -285,3 +285,4 @@ Discarded Work 追補（2026-09-14）の受け入れシナリオ:
 - v1 r2（2026-12-04）：転記破損の修復。プレースホルダ文になっていた FR-013〜FR-019・FR-5053・FR-5288-R6〜R9・FR-5696-3・FR-5713-1／2 と対応する AC を、原典（Issue #4074 の spec コメント 6354068707 / 6354068974）の文面どおりに復元。あわせて原典 #4314 節の FR-016・AC-16・AC-17 の帰属を正し（AC-016 / AC-017 は #4964 節ではなく #4314 節・追加監査節の基準）、ID 衝突の注記を原典の実態に合わせて更新。要件の意味の変更なし。
 - v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #4074 のコメント 6354068707 / 6354068974）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001、FR-003〜FR-012、AC-001〜AC-012、目的・対象外・用語・振る舞い・依存仕様の参照。FR-002 は要約だった。設計節は無かった）。
 - v3 r1（2026-12-09、#8149）：原典に同じ ID の無い行と ID なしの規範的な箇条を、原典（Issue #4074 の spec コメント 6354068707 / 6354068974）と箇条単位で照合した。既存の行はいずれも原典と同文で、差し替えは 0 件。原典の子 Issue の節にあって本ファイルのどこにも無かった ID なしの本文 12 件を、FR-020〜FR-031 として原文のまま追加した（#4734 節の PM 裁定 1 件、#5254 節の Goal・要件と親 AC 対応 5 箇条・AC-1 root-cause finding・v9.116.0 recurrence の 8 件、#5288 節の fresh launch recurrence・再オープンの Goal・canonical assignment recurrence の 3 件）。対象外の #5053 節の項目に、落ちていた末尾の 1 文を戻した。#5254 節・#5288 再オープン節の「Non-goals / untouched:」の段落は、付け先が未決のため追加していない。既存の ID の付け替えはない。
+- v4 r1（2026-12-25、#8526）：意味変更。live Session が使っている worktree への起動を拒否する条文（FR-003、AC-002）を、起動を拒否しない裁定（2026-12-10 C07、specs/core/same-worktree-cohabitation.md FR-002〜FR-004）に合わせた。

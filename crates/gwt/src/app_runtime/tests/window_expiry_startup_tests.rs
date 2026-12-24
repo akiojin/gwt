@@ -2196,8 +2196,10 @@ fn open_project_empty_landed_cleanup_preserves_same_session_diagnostic_window() 
     owner_fixture_block_on(owner.shutdown());
 }
 
+/// execution-gate-removal FR-006: two agents a person started in one worktree
+/// both come back, each conversation once.
 #[test]
-fn startup_restore_queues_only_one_session_per_worktree() {
+fn startup_restore_brings_back_both_agents_a_person_started_in_one_worktree() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
@@ -2234,55 +2236,51 @@ fn startup_restore_queues_only_one_session_per_worktree() {
     assert_eq!(
         runtime.pending_startup_auto_resume_sessions.len(),
         2,
-        "source routing drafts do not grant a second physical owner"
+        "each saved conversation waits for its own restore"
     );
     // Opening the same project while startup restore is queued must not
-    // start a second process for that worktree.
+    // restore either conversation a second time.
     runtime.restore_open_project_windows("tab-duplicate");
     assert!(runtime.pending_auto_resume_sources.is_empty());
     drain_startup_auto_resume(&mut runtime);
     drain_queued_blocking_tasks(&tasks);
-    let mut installed = 0;
-    let mut refused = 0;
     for _ in 0..2 {
         let completion = take_remote_owner_launch_completion(&recorded);
-        match &completion.result {
-            Ok(super::super::RemoteOwnerLaunchOutcome::Runtime(..)) => installed += 1,
-            Err(_)
-                if completion
-                    .restore_refusal
-                    .as_ref()
-                    .is_some_and(|refusal| refusal.code == "worktree_already_restoring") =>
-            {
-                refused += 1
-            }
-            _ => panic!(
-                "actual same-worktree restore outcome: error={:?}; refusal={:?}",
-                completion.result.as_ref().err(),
-                completion.restore_refusal
+        assert!(
+            matches!(
+                completion.result,
+                Ok(super::super::RemoteOwnerLaunchOutcome::Runtime(..))
             ),
-        }
+            "error={:?}; refusal={:?}",
+            completion.result.as_ref().err(),
+            completion.restore_refusal
+        );
         runtime.handle_remote_owner_launch_complete(completion);
     }
-    assert_eq!((installed, refused), (1, 1));
     let actual = owner_fixture_block_on(
         owner.command(gwt::project_runtime::events::OwnerCommand::ListPanes),
     )
     .unwrap();
-    assert_eq!(
-        actual["panes"].as_array().unwrap().len(),
-        1,
-        "the physical owner admits exactly one saved conversation: {actual}"
-    );
+    assert_eq!(actual["panes"].as_array().unwrap().len(), 2, "{actual}");
     assert!(actual["pending"].as_array().unwrap().is_empty());
-    assert_eq!(runtime.runtimes.len(), 1);
-    let id = runtime.runtimes.keys().next().unwrap().clone();
-    let projection = &runtime.runtimes[&id];
-    let pane =
-        owner_fixture_block_on(owner.probe(&projection.owner_pane_id, projection.incarnation))
-            .unwrap();
-    assert!(pane.pty.try_wait().unwrap().is_none());
-    close_test_owner_runtime(&mut runtime, &id);
-    assert!(pane.pty.tree_exit_confirmed());
+    let ids = runtime.runtimes.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(ids.len(), 2);
+    let mut conversations = std::collections::BTreeSet::new();
+    for id in ids {
+        let projection = &runtime.runtimes[&id];
+        let pane =
+            owner_fixture_block_on(owner.probe(&projection.owner_pane_id, projection.incarnation))
+                .unwrap();
+        assert!(pane.pty.try_wait().unwrap().is_none());
+        conversations.insert(
+            pane.session
+                .as_ref()
+                .and_then(|session| session.exact_resume_session_id())
+                .map(str::to_string),
+        );
+        close_test_owner_runtime(&mut runtime, &id);
+        assert!(pane.pty.tree_exit_confirmed());
+    }
+    assert_eq!(conversations.len(), 2, "{conversations:?}");
     owner_fixture_block_on(owner.shutdown());
 }
