@@ -702,9 +702,17 @@ pub fn discussion_stop_blocker(
     Ok(None)
 }
 
-pub fn load_pending_goal(worktree: &Path) -> io::Result<Option<PendingDiscussionGoal>> {
-    for document in read_discussion_documents(worktree, None)? {
-        let proposals = parse_document_proposals(&document, None);
+/// The Goal Start this session has to settle before it changes anything.
+///
+/// The discussion log is shared by every session of the project, so the caller
+/// is scoped exactly as in [`discussion_stop_blocker`]: a goal another session
+/// is about to start is that session's, and must not stop this one.
+pub fn load_pending_goal(
+    worktree: &Path,
+    current_session_id: Option<&str>,
+) -> io::Result<Option<PendingDiscussionGoal>> {
+    for document in read_discussion_documents(worktree, current_session_id)? {
+        let proposals = parse_document_proposals(&document, current_session_id);
         if let Some(goal) = select_pending_goal(&proposals) {
             return Ok(Some(goal));
         }
@@ -712,10 +720,16 @@ pub fn load_pending_goal(worktree: &Path) -> io::Result<Option<PendingDiscussion
     Ok(None)
 }
 
+/// [`load_pending_goal`] without spawning a process.
 pub fn load_pending_goal_from_worktree_files(
     worktree: &Path,
+    current_session_id: Option<&str>,
 ) -> io::Result<Option<PendingDiscussionGoal>> {
-    PendingGoalReader::default().load(worktree)
+    PendingGoalReader {
+        session_id: current_session_id.map(str::to_string),
+        ..Default::default()
+    }
+    .load(worktree)
 }
 
 #[cfg(test)]
@@ -742,6 +756,8 @@ pub struct PendingGoalReader {
     canonical: std::cell::RefCell<
         std::collections::HashMap<PathBuf, std::sync::Arc<CanonicalPendingGoal>>,
     >,
+    /// The session asking. `None` reads the goals of every session.
+    session_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -766,7 +782,10 @@ impl PendingGoalReader {
         let canonical = match cached {
             Some(canonical) => canonical,
             None => {
-                let canonical = std::sync::Arc::new(read_canonical_pending_goal(&canonical_path)?);
+                let canonical = std::sync::Arc::new(read_canonical_pending_goal(
+                    &canonical_path,
+                    self.session_id.as_deref(),
+                )?);
                 self.canonical
                     .borrow_mut()
                     .insert(canonical_path, std::sync::Arc::clone(&canonical));
@@ -791,7 +810,10 @@ impl PendingGoalReader {
     }
 }
 
-fn read_canonical_pending_goal(canonical_path: &Path) -> io::Result<CanonicalPendingGoal> {
+fn read_canonical_pending_goal(
+    canonical_path: &Path,
+    current_session_id: Option<&str>,
+) -> io::Result<CanonicalPendingGoal> {
     if !canonical_path.exists() {
         return Ok(CanonicalPendingGoal {
             goal: None,
@@ -805,9 +827,10 @@ fn read_canonical_pending_goal(canonical_path: &Path) -> io::Result<CanonicalPen
         path: canonical_path.to_path_buf(),
         source: DiscussionSource::Canonical,
     };
-    let goal = select_pending_goal(&parse_document_proposals(&document, None));
+    let goal = select_pending_goal(&parse_document_proposals(&document, current_session_id));
     // The legacy fallback only matters when the canonical log yields nothing.
-    let allows_legacy = goal.is_none() && canonical_allows_legacy_fallback(&document.content, None);
+    let allows_legacy =
+        goal.is_none() && canonical_allows_legacy_fallback(&document.content, current_session_id);
     Ok(CanonicalPendingGoal {
         goal,
         allows_legacy,
@@ -1358,7 +1381,7 @@ Status: completed
         assert!(canonical.contains("## Legacy gwt-discussion state"));
         assert!(canonical.contains("- Goal State: pending"));
         assert_eq!(
-            load_pending_goal(dir.path())
+            load_pending_goal(dir.path(), None)
                 .unwrap()
                 .map(|goal| goal.condition),
             Some("complete the managed hook discussion handoff".to_string())
@@ -1986,7 +2009,7 @@ Origin Session: s1
         )
         .unwrap();
 
-        let pending = load_pending_goal(dir.path())
+        let pending = load_pending_goal(dir.path(), None)
             .unwrap()
             .expect("pending goal");
 
@@ -2022,14 +2045,14 @@ Origin Session: s1
         )
         .unwrap());
         assert_eq!(
-            load_pending_goal(dir.path())
+            load_pending_goal(dir.path(), None)
                 .unwrap()
                 .map(|goal| goal.condition),
             Some("tests green and verification handoff ready".to_string())
         );
 
         assert!(set_proposal_goal_state_by_label(dir.path(), "Proposal A", "started").unwrap());
-        assert_eq!(load_pending_goal(dir.path()).unwrap(), None);
+        assert_eq!(load_pending_goal(dir.path(), None).unwrap(), None);
         let updated = read_canonical_discussion(dir.path());
         assert!(updated.contains("- Goal State: started"));
         assert!(updated.contains("- Goal Condition: tests green and verification handoff ready"));
@@ -2073,6 +2096,38 @@ Owned by the work/issue-3460 session.
         assert!(
             discussion_stop_blocker(dir.path(), None).unwrap().is_some(),
             "a caller without a session id stays fail-closed"
+        );
+    }
+
+    /// One session waiting for its goal to start must not stop the others.
+    #[test]
+    fn a_pending_goal_belongs_to_the_session_that_recorded_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(dir.path().join("gwt-home"));
+        let entry = |origin: &str| {
+            format!(
+                "# Discussions\n\n## 2026-12-24 — goal handoff\n\nStatus: active\n{origin}\n\
+                 ### Proposal A - Goal handoff [chosen]\n\
+                 - Goal Condition: tests green\n\
+                 - Goal State: pending\n"
+            )
+        };
+        let seen_by = |session: Option<&str>| {
+            let git = load_pending_goal(dir.path(), session).unwrap();
+            let files = load_pending_goal_from_worktree_files(dir.path(), session).unwrap();
+            assert_eq!(git, files);
+            git.is_some()
+        };
+
+        write_canonical_discussion(dir.path(), &entry("Origin Session: sess-owner\n"));
+        assert!(seen_by(Some("sess-owner")));
+        assert!(!seen_by(Some("sess-unrelated")));
+        assert!(seen_by(None), "an unknown caller stays fail-closed");
+
+        write_canonical_discussion(dir.path(), &entry(""));
+        assert!(
+            seen_by(Some("sess-unrelated")),
+            "an entry that names no session applies to everyone"
         );
     }
 
@@ -2145,7 +2200,7 @@ Origin Session: sess-owner
         let updated = read_canonical_discussion(dir.path());
         assert!(updated.contains("- Goal State: pending"), "{updated}");
         assert_eq!(
-            load_pending_goal(dir.path())
+            load_pending_goal(dir.path(), None)
                 .unwrap()
                 .map(|goal| goal.condition),
             Some("tests green and verification handoff ready".to_string())

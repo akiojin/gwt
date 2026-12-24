@@ -2860,6 +2860,7 @@ fn append_event_to_segments_root_outcome(
 ) -> Result<EventAppendOutcome> {
     ensure_segment_storage(coordination_root)?;
     let segments_dir = coordination_events_segments_dir_from_root(coordination_root);
+    repair_unfinished_event(&segments_dir)?;
     let mut manifest = load_event_manifest_from_dir(coordination_root)?;
     let event_bytes = serialized_event_line(event)?;
 
@@ -2920,6 +2921,51 @@ fn append_event_to_segments_root_outcome(
             ),
         },
     })
+}
+
+/// Finish the last segment before the next event is appended behind it. A
+/// writer that stopped midway (power loss, full disk) leaves a last line
+/// without its newline. A whole event gets the newline. A cut one was never
+/// reported as posted, so it is dropped; behind another event it would make
+/// the whole Board unreadable.
+fn repair_unfinished_event(segments_dir: &Path) -> Result<()> {
+    let Some(path) = std::fs::read_dir(segments_dir)?
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|value| value == "jsonl"))
+        .max()
+    else {
+        return Ok(());
+    };
+    let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
+    let length = file.metadata()?.len();
+    if length == 0 {
+        return Ok(());
+    }
+    let mut last = [0];
+    file.seek(SeekFrom::End(-1))?;
+    file.read_exact(&mut last)?;
+    if last[0] == b'\n' {
+        return Ok(());
+    }
+    let bytes = std::fs::read(&path)?;
+    let start = bytes
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |index| index + 1);
+    if serde_json::from_slice::<CoordinationEvent>(&bytes[start..]).is_ok() {
+        file.seek(SeekFrom::End(0))?;
+        file.write_all(b"\n")?;
+    } else {
+        tracing::warn!(
+            path = %path.display(),
+            dropped_bytes = bytes.len() - start,
+            "dropped a Board event whose write never finished"
+        );
+        file.set_len(start as u64)?;
+    }
+    file.sync_all()?;
+    Ok(())
 }
 
 fn serialized_event_line(event: &CoordinationEvent) -> Result<Vec<u8>> {
@@ -3506,6 +3552,14 @@ fn load_events_from_path(path: &Path) -> Result<Vec<CoordinationEvent>> {
             break;
         }
         crate::operation_deadline::ensure_remaining("Board event decode")?;
+        // An unfinished last line is a write in progress or one that never
+        // completed. It is no event yet, and must not hide the ones before it.
+        if line.last() != Some(&b'\n')
+            && serde_json::from_slice::<CoordinationEvent>(&line).is_err()
+        {
+            tracing::warn!(path = %path.display(), "skipped an unfinished Board event");
+            break;
+        }
         let line = std::str::from_utf8(&line).map_err(|error| {
             GwtError::Other(format!(
                 "invalid UTF-8 in Board event log {}: {error}",
@@ -6845,6 +6899,68 @@ mod tests {
             manifest.segments
         );
         assert_eq!(manifest.total_entries(), 3);
+    }
+
+    #[test]
+    fn an_unfinished_event_neither_hides_nor_blocks_the_board() {
+        let event = |id: &str| {
+            let mut entry = BoardEntry::new(
+                AuthorKind::Agent,
+                "Codex",
+                BoardEntryKind::Status,
+                format!("本文 {id}"),
+                None,
+                None,
+                vec![],
+                vec![],
+            );
+            entry.id = id.into();
+            CoordinationEvent::MessageAppended { entry }
+        };
+        let whole = serialized_event_line(&event("cut")).unwrap();
+        // Cut inside the JSON, inside a UTF-8 character, and at the newline.
+        let inside_character = whole.iter().position(|byte| *byte == 0xe6).unwrap() + 1;
+        for (cut, survives) in [
+            (20, false),
+            (inside_character, false),
+            (whole.len() - 1, true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            ensure_repo_local_files(dir.path()).unwrap();
+            append_event(dir.path(), &event("before")).unwrap();
+            let root = coordination_dir(dir.path());
+            let manifest = load_event_manifest(dir.path()).unwrap();
+            let active =
+                coordination_events_segments_dir_from_root(&root).join(manifest.active_segment);
+            OpenOptions::new()
+                .append(true)
+                .open(&active)
+                .unwrap()
+                .write_all(&whole[..cut])
+                .unwrap();
+            let ids = || {
+                load_board_entries_from_segments_root(&root)
+                    .unwrap()
+                    .into_iter()
+                    .map(|entry| entry.id)
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            let mut expected = std::collections::BTreeSet::from(["before".to_string()]);
+            if survives {
+                expected.insert("cut".into());
+            }
+            assert_eq!(ids(), expected, "cut at {cut}");
+
+            append_event(dir.path(), &event("after")).unwrap();
+            expected.insert("after".into());
+            assert_eq!(ids(), expected, "cut at {cut}");
+            let events = std::fs::read(&active).unwrap();
+            assert_eq!(events.last(), Some(&b'\n'));
+            assert_eq!(
+                events.iter().filter(|byte| **byte == b'\n').count(),
+                expected.len()
+            );
+        }
     }
 
     #[test]

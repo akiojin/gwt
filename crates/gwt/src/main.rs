@@ -17,10 +17,10 @@ use gwt::project_transport::PreparedActiveWorkKind;
 use gwt::{
     cleanup_selected_branches_with_progress, collapse_duplicate_session_tabs,
     list_branch_entries_with_active_sessions, load_knowledge_bridge, load_restored_workspace_state,
-    load_session_state, migrate_legacy_workspace_state, AttachmentProgressPhase, BackendEvent,
-    BranchCleanupOptions, BranchEntriesPhase, BranchListEntry, ContentLimits, FrontendEvent,
-    KnowledgeKind, LaunchWizardState, LiveSessionEntry, ShellLaunchConfig, UiTracePayload,
-    WindowPreset, WindowProcessStatus, WindowRegistry, APP_NAME,
+    migrate_legacy_workspace_state, AttachmentProgressPhase, BackendEvent, BranchCleanupOptions,
+    BranchEntriesPhase, BranchListEntry, ContentLimits, FrontendEvent, KnowledgeKind,
+    LaunchWizardState, LiveSessionEntry, ShellLaunchConfig, UiTracePayload, WindowPreset,
+    WindowProcessStatus, WindowRegistry, APP_NAME,
 };
 use tao::{
     event::Event,

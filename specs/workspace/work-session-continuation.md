@@ -3,7 +3,7 @@ id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
 version: 3
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -2200,7 +2200,7 @@ Acceptance scenarios:
 
 - **FR-481**: Session attach conflict判定はincoming eventにgit identityがある場合、そのincoming execution containerを判定対象の正本としなければならない。既存target Workの過去containerとの一致によってincoming event自身のconflicting branch/worktreeを隠してはならない。incoming eventにidentityがない場合だけ既存target containerをfallbackとして使用してよい。
 
-- **FR-482**: Multi-source fold semanticsのversionが既存intake stateと異なる場合、consumerはfingerprint差分取込ではなく、全てのreadable shared event sourceとmachine-local close logを一つのdeterministic streamとして再構築しなければならない。旧foldで誤適用されたsession、status、title、metadata、containerを新しい拒否規則で除去し、machine-local Done / Pause / Discard状態とeventless legacy Workは保持しなければならない。再構築成功後だけversionとsource fingerprintsを更新する。
+- **FR-482**: Multi-source fold semanticsのversionが既存intake stateと異なる場合、consumerはfingerprint差分取込ではなく、全てのreadable shared event sourceとmachine-local close logを一つのdeterministic streamとして再構築しなければならない。旧foldで誤適用されたsession、status、title、metadata、containerを新しい拒否規則で除去し、machine-local Done / Pause / Discard状態とeventless legacy Workは保持しなければならない。再構築成功後だけversionとsource fingerprintsを更新する。（注：既定の取り込み方式では、元を読み直さず、取り込み済みの出来事の控えから再構築する。正本は specs/workspace/work-history-intake.md FR-015。）
 
 - **FR-483**: Source-context fingerprintはexecution containerの有無に関係なくfold semantics versionを含まなければならない。detached worktreeやcontainerを導出できないrefもversion更新時に一度だけ再評価する。
 
@@ -3626,3 +3626,4 @@ Acceptance scenarios:
 - v1 r2（2026-12-10、#8149）：位置づけを明記した（オーナー裁定：本ファイルは移行元の記録、正本は新仕様）。条文は変えていない。
 - v2 r2（2026-12-24、#5767）：FR-352・FR-464・FR-3447-2 に、完了したタスクの worktree の片付けの正本が specs/workspace/worktree-cleanup.md であることを注記した。条文は変えていない。
 - v3 r1（2026-12-24、#5767）：意味変更。FR-3447-2 の「自動では消さない」に、利用者が `auto` を選んだプロジェクトの完了したタスクという例外を認めた。`propose` では消さない。
+- v3 r2（2026-12-24、#8150）：FR-482 に、取り込みの正本が specs/workspace/work-history-intake.md であることを注記した。条文は変えていない。
