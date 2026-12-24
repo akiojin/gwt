@@ -315,6 +315,7 @@ pub fn cleanup_selected_branches_with_progress(
                 if let Some(worktree_path) = worktree_path.as_deref() {
                     manager.cleanup_branch_at_path_with_force_filesystem_delete(
                         &target_branch,
+                        None,
                         worktree_path,
                         options.force_filesystem_delete,
                     )

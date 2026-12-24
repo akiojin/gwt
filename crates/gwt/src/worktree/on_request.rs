@@ -209,48 +209,13 @@ fn remove_bare_branch(
             Ok(false) => return Err(format!("Kept: not merged into origin/{base}")),
             Err(error) => return Err(format!("Kept: merge state unknown: {error}")),
         }
-        delete_bare_branch_at(&manager, git_root, branch, tip.trim())?;
-        // `git branch -D` drops these settings too; there may be none.
-        let _ = worktree_gc::git_stdout(
-            git_root,
-            &["config", "--remove-section", &format!("branch.{branch}")],
-        );
+        match gwt_git::delete_local_branch_at(git_root, branch, tip.trim()) {
+            Ok(gwt_git::BranchDeletion::Deleted) => {}
+            Ok(gwt_git::BranchDeletion::Kept(reason)) => return Err(format!("Kept: {reason}")),
+            Err(error) => return Err(format!("Cleanup failed: {error}")),
+        }
         Ok(())
     })
-}
-
-/// Delete `branch` only while it still is `tip`, the commit that was judged,
-/// and no worktree has it checked out. Git's own `branch -D` cannot check the
-/// tip, and `update-ref` does not look at worktrees. A checkout by another
-/// program takes no gwt lock, so it is looked for after the deletion, and the
-/// branch is put back.
-fn delete_bare_branch_at(
-    manager: &gwt_git::WorktreeManager,
-    git_root: &Path,
-    branch: &str,
-    tip: &str,
-) -> Result<(), String> {
-    let refname = format!("refs/heads/{branch}");
-    // Not the branch a symbolic one points to.
-    worktree_gc::git_stdout(git_root, &["update-ref", "--no-deref", "-d", &refname, tip])
-        .map_err(|error| format!("Cleanup failed: {error}"))?;
-    let reason = match manager.list() {
-        Ok(worktrees) => {
-            let Some(held) = worktrees
-                .iter()
-                .find(|info| info.branch.as_deref() == Some(branch))
-            else {
-                return Ok(());
-            };
-            format!("it was just checked out in {}", held.path.display())
-        }
-        Err(error) => format!("git worktree list failed: {error}"),
-    };
-    // The empty old value: only if nobody made the branch again meanwhile.
-    worktree_gc::git_stdout(git_root, &["update-ref", &refname, tip, ""]).map_err(|error| {
-        format!("Cleanup failed: {reason}, and {tip} was not put back: {error}")
-    })?;
-    Err(format!("Kept: {reason}"))
 }
 
 #[cfg(test)]
