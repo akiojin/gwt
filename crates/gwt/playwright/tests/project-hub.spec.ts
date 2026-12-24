@@ -728,7 +728,8 @@ test.describe("shared header and footer", () => {
       await expect(page.locator(".app-head")).toHaveCSS("height", "52px");
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
         "the page itself must not scroll sideways").toBeLessThanOrEqual(0);
-      for (const selector of ['[data-destination="decisions"]', "#close-project-button"]) {
+      await expect(entry(page, "decisions")).toBeHidden();
+      for (const selector of ['[data-destination="notifications"]', '[data-destination="tab-decisions"]', "#close-project-button"]) {
         await page.locator(selector).scrollIntoViewIfNeeded();
         await expect(page.locator(selector)).toBeInViewport({ ratio: 0.95 });
       }
@@ -777,9 +778,10 @@ test.describe("shared header and footer", () => {
         const message = JSON.parse(raw);
         if (message.kind !== "get_execution_environments") return;
         (window as any).__gwtHubReply({ kind: "execution_environments", view: {
-          accounts: [{ id: "codex", tool: "codex", tool_name: "Codex", name: "Codex 1", sign_in: "signed_in" }],
+          accounts: [{ id: "codex", tool: "codex", tool_name: "Codex", service_name: "ChatGPT", name: "Codex 1", sign_in: "signed_in" }],
           environments: [{ id: "codex", name: "Codex 1", kind: "set", account_id: "codex", account_name: "Codex 1",
             via_tool: "codex", via_tool_name: "Codex", runtime: {}, tool_installed: true, projects: [] }],
+          pm: { saved: false, entries: [{ environment_id: "codex" }] },
           via_options: [],
         } });
         // SPEC #7347: the backend lists each provider with its default account.
@@ -800,12 +802,12 @@ test.describe("shared header and footer", () => {
     await expect(sections.getByText("Hooks")).toHaveAttribute("title", /project/i);
     await expect(sections.getByText("Distribution")).toBeDisabled();
     const card = screen.locator('[data-environment="codex"]');
-    await expect(card).toContainText("Using Codex 1 · 1 account in pool · Via Codex");
-    await expect(card).toContainText("42% used");
+    await expect(card).toContainText("Codex × ChatGPT sign-in");
+    await expect(card).toContainText(/Weekly\s*42%/);
     // Without a project there is no project priority list to edit here.
     await expect(screen.locator('[data-environment-list="project"]')).toHaveCount(0);
-    await screen.getByRole("button", { name: "Accounts", exact: true }).click();
-    await expect(screen.locator('[data-account="codex"]')).toContainText("Signed in");
+    await screen.getByRole("button", { name: "Details for Codex 1" }).click();
+    await expect(screen.getByRole("region", { name: "Tool and connection" })).toContainText("Signed in");
     await page.screenshot({ path: testInfo.outputPath("hub-environments.png"), fullPage: true });
     await entry(page, "pm").click();
     await expect(screen).toBeHidden();

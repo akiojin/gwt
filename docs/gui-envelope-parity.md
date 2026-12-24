@@ -80,18 +80,25 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `LoadPmConversation` | 読み取り | — | 正規 PM ペインに結び付く会話の履歴を表示用に読む。 |
 | `LoadHomeConversation` | 読み取り | — | ホームの会話に出す、開いている各プロジェクトの判断キューを読む。 |
 | `LoadDecisionCounts` | 読み取り | — | プロジェクト画面のヘッダーとステータスバーに出す、開いている各プロジェクトの判断キューの待ち件数を読む。 |
-| `HomePmSend` | 対象外 | — | ホームからプロジェクトを指定して、そのプロジェクトの登録済み PM ペインへ文を送る。宛先のセッションはホストが解決する。 |
+| `HomePmSend` | 対象外 | — | ホームからプロジェクトを指定して、そのプロジェクトの登録済み PM ペインへ文を送る。宛先のセッションはホストが解決する。プロジェクトの指定が無ければ、利用者の発言として記録し、全体の PM へ渡す。 |
 | `GetFirstRunSetup` | 読み取り | — | 初回セットアップに出す、登録済みのツール、台帳のエージェント、PM の指名、セットアップの要否を読む。`refresh` は導入済みツールを検出し直す。 |
 | `SaveFirstRunSetup` | 対象外 | — | この端末の PM の指名（台帳のエージェント、または新しいエージェントの名前）を保存する。初回セットアップの画面からの操作に限る（Issue #7731）。 |
 | `GetSetupChecks` | 読み取り | — | 初回セットアップに出す、AI ツール、GitHub、Git がそろっているかを確かめる。 |
 | `SaveGitIdentity` | 対象外 | — | Git の記録に使う名前とメールを、この端末の設定に保存する。初回セットアップの画面からの操作に限る。 |
 | `StartGithubSignIn` | 対象外 | — | 操作元のブラウザ専用のターミナルで、GitHub へのサインインか、足りない権限の追加を始める。 |
+| `StartToolSignIn` | 対象外 | — | 操作元のブラウザ専用のターミナルで、AI ツールそのもののサインインを始める。初回セットアップの画面からの操作に限る。 |
+| `StartFirstRunSetup` | 対象外 | — | 新しい端末の PM と担当をまとめて作り、始める。初回セットアップの画面からの操作に限る。 |
+| `ChangeCrew` | 対象外 | — | この端末の PM と担当の 1 人について、名前、アイコン、速さ、性格を変える、足す、外す。人の画面操作に限る。 |
+| `InspectProject` | 読み取り | — | プロジェクトを開く前に、書き込みの権限、ブランチ、必須の検査、課題、指示の文書、フォルダーの形を読む。何も変えない。 |
 | `LoadPmReports` | 一部対応 | `pm.report.list` | 永続化された PM レポートを取得できる。GUI の応答は PM の状態・テーマ・判断待ちと表示 revision を返し、レポートの一覧は載せない。 |
 | `LoadPmRequestTask` | 対応 | `pm.request_tasks.read` | PM への依頼タスクとその詳細を取得する。 |
 | `ReopenPmRequestTask` | 一部対応 | `pm.request_tasks.apply` | 再開するドメイン操作を共有する。GUI は操作者として、envelope は正規 PM として処理する。 |
 | `CancelPmRequestTask` | 一部対応 | `pm.request_tasks.apply` | 取消のドメイン操作を共有する。GUI は操作者として、envelope は正規 PM として処理する。 |
 | `UpdatePmRequestTask` | 一部対応 | `pm.request_tasks.apply` | 項目更新のドメイン操作を共有する。GUI は操作者として、envelope は正規 PM として処理する。 |
 | `CompletePmRequestTask` | 一部対応 | `pm.request_tasks.apply` | 完了のドメイン操作を共有する。GUI は操作者として、envelope は正規 PM として処理する。 |
+| `HomeMessageMove` | 対象外 | — | 利用者が、全体の PM へ送った発言の渡し先を直す。利用者の選択なので、PM の操作（`pm.forward`）とは分ける。 |
+| `HomeMessageCancel` | 対象外 | — | 利用者が、全体の PM へ送った発言を取り消す。元の発言は記録に残る。 |
+| `LoadHomeSessions` | 読み取り | — | 開いている全プロジェクトの、Issue ごとのセッションの一覧をホームへ返す。 |
 | `HomeAnswerDecision` | 対応 | `decision.answer` | ホームからプロジェクトを指定して、そのプロジェクトの判断キューの判断へ回答する。PM が動いていなくても記録され、gwtd が待機セッションへ配送する。 |
 | `HomeDeferDecision` | 対応 | `decision.defer` | ホームから、判断を判断待ちのままキューの末尾へ回す。件数は変わらない。 |
 | `AnswerDecision` | 対応 | `decision.answer` | 判断キューの判断へ回答する。GUI は操作者として、envelope は正規 PM または利用者の直接呼び出しとして記録し、どちらも gwtd が待機セッションへ配送する。 |
@@ -116,8 +123,8 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SearchProjectIndex` | 対応 | `search` | プロジェクトインデックスを指定スコープで検索する。 |
 | `RequestWorkAdvisory` | 読み取り | — | Start Work で重複作業を調べるための候補を取得する。 |
 | `SelectKnowledgeBridgeEntry` | GUI 内部 | — | Knowledge ウィンドウ内の選択とプレビューを更新する。 |
+| `EditIssue` | 対応 | `issue.edit`, `issue.comment`, `issue.close` | 選択中の課題の題名を変える、コメントを足す、閉じる。課題詳細を更新する。 |
 | `EditIssueSubtask` | 一部対応 | `issue.edit` | 課題本文の子課題を追加・削除し、選択中の課題詳細を更新する。エンベロープでは本文を編集できる。 |
-| `EditIssue` | 一部対応 | `issue.edit`, `issue.comment`, `issue.close` | 課題の件名を変える、コメントを足す、閉じる。GUI は読み直した課題詳細で答える。 |
 | `RunBranchCleanup` | 一部対応 | `branch.prune_merged` | マージ済みブランチの削除に対応する。GUI は候補選択、作業ツリーの削除オプションと進捗も扱う。 |
 | `RunWorkspaceCleanup` | 対象外 | — | ブランチに紐づく作業ツリーの除去を、利用中のセッションと削除オプションを確認して実行する。 |
 | `SyncBranchCleanup` | GUI 内部 | — | 再接続したブラウザへ実行中のクリーンアップの履歴を再配信する。 |
@@ -160,6 +167,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SaveCopilotAccount` | 対象外 | — | 認証主体を確認して Copilot の PAT を macOS Keychain に保存する。入力値は操作ログから除外する（Issue #7842）。 |
 | `MovePoolAccount` | 対象外 | — | 同じプロバイダー内でアカウントの優先順を変更する（Issue #7842）。 |
 | `UsePoolAccount` | 対象外 | — | サインイン済みのアカウントをプールの先頭に移す（Issue #7842）。 |
+| `RenamePoolAccount` | 対象外 | — | この端末の実行環境のうち、ツール自身のサインイン 1 件の名前を変える。人の画面操作に限る。 |
 | `DeletePoolAccount` | 対象外 | — | 確認画面を経て追加アカウントをプールから削除する（Issue #7842）。 |
 | `ResumeNextPoolAccount` | 対象外 | — | 対象のセッションのターン終了後に別のアカウントで再開する（Issue #7842）。 |
 | `PoolAccountLoginInput` | 対象外 | — | 操作元のブラウザ専用サインインターミナルへ入力する（Issue #7842）。 |

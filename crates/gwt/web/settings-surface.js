@@ -25,6 +25,8 @@ import { shortIdentifier } from "./time-format.js";
 //   the Profile surface, mounted when their tab opens for the first time.
 // - mountNotificationSettings(host): this computer's notifications, mounted
 //   when their tab opens for the first time. Returns the mounted island.
+// - mountProjectAgents(host): the agents of the open project, mounted like the
+//   notifications.
 // - getThemeManager(): the page's one theme preference, or nothing before it starts.
 // - getIndexStatus: per-project shared index status snapshot owned by the
 //   Project Index surface instance created in app.js (E3).
@@ -132,9 +134,18 @@ const TOOL_SETTINGS_TABS = [
   ["usage", "Usage & Limits"],
 ];
 const PROJECT_SETTINGS_TABS = [
-  ["issues", "Issues execution settings"],
+  ["issues", "This project"],
   ["hooks", "Hook Center"],
 ];
+
+// What limits this project now: its agents, or the limit of this computer.
+function projectCapacityNote(status) {
+  const limit = status?.max_active_agents, agents = status?.agent_roster_capacity;
+  if (!Number.isInteger(limit)) return "Not known yet.";
+  const things = count => `${count} thing${count === 1 ? "" : "s"}`;
+  if (!Number.isInteger(agents)) return `Up to ${things(limit)}, the limit of this computer.`;
+  return `Up to ${things(Math.min(limit, agents))}: the lower of ${agents} agent${agents === 1 ? "" : "s"} and this computer's limit of ${limit}.`;
+}
 
 // How long measurements can be kept, in days. Any other saved value stays
 // offered until another one is chosen.
@@ -445,60 +456,40 @@ function renderIssuesSettingsPanel(panel, options) {
   description.textContent = project?.project_root || "Open a project to configure Issues.";
   description.title = description.textContent;
   panel.appendChild(description);
-  const group = name => {
-    const section = document.createElement("fieldset");
-    section.className = "settings-section";
-    section.disabled = !status;
-    const legend = document.createElement("legend");
-    legend.textContent = name;
-    section.appendChild(legend);
-    panel.appendChild(section);
-    return section;
-  };
-  const row = (section, name, control) => {
-    const label = document.createElement("label");
-    label.className = "settings-field";
-    const caption = document.createElement("span");
-    caption.textContent = name;
-    label.appendChild(caption);
-    label.appendChild(control);
-    section.appendChild(label);
-    return label;
-  };
-  const field = (section, name, type, value) => {
+  panel.appendChild(Object.assign(document.createElement("h3"), { className: "settings-card-title", textContent: "How work runs" }));
+  const card = document.createElement("fieldset");
+  card.className = "settings-card settings-project-work";
+  card.setAttribute("aria-label", "How work runs");
+  card.disabled = !status;
+  panel.appendChild(card);
+  const row = options => card.appendChild(settingsRow(document, options));
+  const number = (name, value) => {
     const input = document.createElement("input");
-    input.type = type;
-    input.className = type === "checkbox" ? "settings-checkbox" : "settings-input";
+    input.type = "number";
+    input.className = "settings-input";
+    input.min = "0";
+    input.step = "1";
+    input.value = String(value ?? 0);
     input.setAttribute("aria-label", name);
-    if (type === "checkbox") input.checked = value === true;
-    else input.value = String(value ?? "");
-    row(section, name, input);
     return input;
   };
-  const launch = group("Launch control");
   // Issue #7728: monitoring has no switch of its own. It follows the one
   // project stop/start, shared with the Hub project list.
   if (autonomyControl) {
-    const field = document.createElement("div");
-    field.className = "settings-field";
-    field.dataset.settingsLaunchAction = "project-autonomy";
-    const caption = document.createElement("span");
-    caption.textContent = "Project";
-    field.append(caption, autonomyControl.element);
     setControlExplanation(autonomyControl.element, "Stop or start this project. Stopping halts new Issue assignments and the Project Manager patrol together; agents already working finish first.", "settings-project-autonomy");
-    launch.appendChild(field);
+    const project = row({
+      title: "Project", help: "Stopping starts nothing new. Agents already working finish first.", controls: [autonomyControl.element],
+    });
+    project.classList.add("settings-row-stacked");
+    project.dataset.settingsLaunchAction = "project-autonomy";
   }
   for (const [action, name, key, kind] of [
     ["monitor-autonomous", "Autonomous", "autonomous_mode", "set_issue_monitor_autonomous_mode"],
   ]) {
-    const slot = document.createElement("span");
     let control = launchControls.find(control => control.dataset.action === action);
     if (!control) {
-      control = document.createElement("input");
-      control.type = "checkbox";
-      control.className = "settings-checkbox";
+      control = settingsSwitch(document, { label: name });
       control.dataset.action = action;
-      control.setAttribute("aria-label", name);
       control.addEventListener("change", () => {
         const enabled = control.checked;
         control.checked = control.dataset.confirmed === "true";
@@ -509,33 +500,38 @@ function renderIssuesSettingsPanel(panel, options) {
     control.dataset.confirmed = String(control.checked);
     control.disabled = !status;
     setControlExplanation(control, "Allow eligible issues to run without waiting for human approval. Also send structured gwt feedback without a dialog; free text is excluded. This is separate from Auto capacity. Feedback needs existing GH_TOKEN/GITHUB_TOKEN credentials; GitHub CLI sign-in alone keeps it unsent.", `settings-${action}`);
-    slot.appendChild(control);
-    row(launch, name, slot).dataset.settingsLaunchAction = action;
+    row({ title: name, help: "Eligible issues start without waiting for your approval.", controls: [control] })
+      .dataset.settingsLaunchAction = action;
   }
-  const replenishment = group("Refill");
-  const refill = field(replenishment, "Auto-refill", "checkbox", status?.terminal_queue_auto_refill);
-  const limit = field(replenishment, "Refill limit", "number", status?.terminal_queue_auto_refill_limit ?? 0);
+  const openWork = document.createElement("button");
+  openWork.type = "button";
+  openWork.className = "wizard-button";
+  openWork.dataset.action = "open-work-settings";
+  openWork.textContent = "Change the limit";
+  openWork.addEventListener("click", () => document.dispatchEvent(
+    new document.defaultView.CustomEvent("settings:open", { detail: { section: "work" } })));
+  row({ title: "At the same time", help: projectCapacityNote(status), controls: [openWork] }).dataset.projectCapacity = "";
+  const refill = settingsSwitch(document, { label: "Auto-refill", checked: status?.terminal_queue_auto_refill === true });
+  row({ title: "Auto-refill", help: "Adds eligible issues to the queue when it runs low.", controls: [refill] });
+  const limit = number("Refill limit", status?.terminal_queue_auto_refill_limit);
+  row({ title: "Refill limit", help: "How many issues Auto-refill keeps waiting.", controls: [limit] });
   setControlExplanation(refill, "Automatically add eligible issues to the launch queue when it has fewer issues than the refill limit.", "settings-auto-refill");
   setControlExplanation(limit, "Target number of eligible issues kept in the launch queue by Auto-refill. Turning Auto-refill on with 0 uses the default limit of 3.", "settings-refill-limit");
-  limit.min = "0";
-  limit.step = "1";
   const saveRefill = () => {
     const value = Number(limit.value);
     if (Number.isInteger(value) && value >= 0) send({ kind: "set_issue_monitor_auto_refill", enabled: refill.checked, limit: value });
   };
   refill.addEventListener("change", saveRefill);
   limit.addEventListener("change", saveRefill);
-  const target = group("Target");
   const labels = document.createElement("div");
   labels.className = "settings-label-options";
   labels.setAttribute("role", "group");
   labels.setAttribute("aria-label", "Allowed labels");
   setControlExplanation(labels, "Only matching issues enter the launch queue. Select one or more repository labels, or clear all selections to allow every label.", "settings-allowed-labels");
-  const help = document.createElement("p");
-  help.className = "settings-help";
-  help.textContent = "Match any selected label. No selection allows all labels.";
-  target.appendChild(help);
-  target.appendChild(labels);
+  row({
+    title: "Labels", help: "Only issues with one of these labels start. No selection allows all labels.", controls: [labels],
+  }).classList.add("settings-row-stacked");
+  const target = labels.parentElement;
   const labelKey = name => name.replace(/[A-Z]/g, character => character.toLowerCase());
   const activeLabel = name => labelKey(name.trim()) !== "auto-merge";
   const selected = new Set((status?.allowed_labels || []).filter(activeLabel));
@@ -857,6 +853,7 @@ export function createSettingsSurface({
   renderPmEnvironments = null,
   mountEnvironmentSets = null,
   mountNotificationSettings = null,
+  mountProjectAgents = null,
   getThemeManager = null,
   projectEnvironmentSetsModel = createUiStateStore({}),
   // Issue #7728: the PM half of the project stop/start state.
@@ -1188,13 +1185,13 @@ export function createSettingsSurface({
         const select = body.querySelector("[data-project-environment-set]");
         if (!event || !select) return;
         const names = event.names || [];
-        const options = [createNode("option", "", "None"), ...names.map(name => createNode("option", "", name))];
+        const options = [createNode("option", "", "Pass nothing"), ...names.map(name => createNode("option", "", name))];
         options[0].value = "";
         select.replaceChildren(...options);
         select.value = event.assigned || "";
         select.disabled = Boolean(event.error && !names.length);
         body.querySelector("[data-project-environment-set-status]").textContent =
-          event.error || "Applies to new agent sessions in this project.";
+          event.error || "";
       }
       projectEnvironmentSetsModel.subscribe(state => state, state => {
         for (const body of settingsWindowBodies) {
@@ -1633,6 +1630,8 @@ export function createSettingsSurface({
         body.themeControl = null;
         body.notificationSettings?.unmount();
         body.notificationSettings = null;
+        body.projectAgents?.unmount();
+        body.projectAgents = null;
         body.projectAutonomyControl?.unmount?.();
         body.projectAutonomyControl = null;
         settingsWindowBodies.delete(body);
@@ -2003,31 +2002,31 @@ export function createSettingsSurface({
         bodyEl.appendChild(systemStatus);
         const controls = createDiv();
         controls.dataset.settingsIssuesControls = "";
-        panelIssues.appendChild(controls);
+        const agentsHost = createDiv();
+        const environments = createDiv();
+        environments.dataset.settingsEnvironments = "";
+        panelIssues.append(controls, agentsHost, environments);
         if (project?.project_root) {
-          const environmentSet = createNode("fieldset", "settings-section");
-          environmentSet.appendChild(createNode("legend", "", "Environment variables"));
-          const field = createNode("label", "settings-field");
-          field.appendChild(createNode("span", "", "Environment variable set"));
           const select = createNode("select", "settings-select");
           select.dataset.projectEnvironmentSet = "";
           select.disabled = true;
-          field.appendChild(select);
-          environmentSet.appendChild(field);
+          select.id = `settings-${windowData.id}-environment-set`;
           const status = createNode("p", "settings-help", "Loading environment variable sets…");
           status.setAttribute("role", "status");
           status.dataset.projectEnvironmentSetStatus = "";
-          environmentSet.appendChild(status);
           select.addEventListener("change", () => {
             if (activeProjectTab()?.project_root !== project.project_root) return;
             select.disabled = true;
             send({ kind: "set_project_environment_set", name: select.value || null });
           });
-          panelIssues.appendChild(environmentSet);
+          const variables = createDiv();
+          variables.append(createNode("h3", "settings-card-title", "Environment variables"), card(row({
+            title: "Environment variable set", labelFor: select.id,
+            help: "Agents that start in this project get these. With \"Pass nothing\" they get none. The Project Manager always gets the set \"default\".",
+            controls: [select], details: [status],
+          })));
+          panelIssues.appendChild(variables);
         }
-        const environments = createDiv();
-        environments.dataset.settingsEnvironments = "";
-        panelIssues.appendChild(environments);
 
         const layout = createDiv("settings-layout");
         layout.appendChild(tabs);
@@ -2067,6 +2066,7 @@ export function createSettingsSurface({
           // "Saved" belongs to the tab it was saved on.
           if (systemSettingsModel.read().statusKind === "success") setSystemStatus("", "");
           if (event.detail.section === "issues" && body.dataset.settingsProjectRoot) {
+            body.projectAgents ??= mountProjectAgents?.(agentsHost) || null;
             send({ kind: "get_project_environment_set" });
           }
         });

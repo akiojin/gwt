@@ -572,6 +572,21 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 None => action,
             }
         }
+        // What the person wrote about their agents stays out of the log.
+        FrontendEvent::StartFirstRunSetup { crew } => {
+            FrontendUserActionLog::new("start_first_run_setup", "first_run_setup")
+                .target(format!("agents:{}", crew.agents.len()))
+        }
+        FrontendEvent::ChangeCrew { change } => FrontendUserActionLog::new(
+            match change.as_ref() {
+                gwt::first_run_setup::CrewChange::Save { .. } => "save_agent",
+                gwt::first_run_setup::CrewChange::Remove { .. } => "remove_agent",
+            },
+            "agents",
+        ),
+        FrontendEvent::StartToolSignIn { tool } => {
+            FrontendUserActionLog::new("start_tool_sign_in", "first_run_setup").agent(tool)
+        }
         // The name and email address stay out of the log.
         FrontendEvent::SaveGitIdentity { .. } => {
             FrontendUserActionLog::new("save_git_identity", "first_run_setup")
@@ -731,6 +746,12 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         }
         FrontendEvent::HomePmSend { project_key, .. } => {
             FrontendUserActionLog::new("home_pm_send", "pm").target(project_key)
+        }
+        FrontendEvent::HomeMessageMove { message_id, .. } => {
+            FrontendUserActionLog::new("home_message_move", "pm").target(message_id)
+        }
+        FrontendEvent::HomeMessageCancel { message_id, .. } => {
+            FrontendUserActionLog::new("home_message_cancel", "pm").target(message_id)
         }
         FrontendEvent::HomeAnswerDecision { decision_id, .. } => {
             FrontendUserActionLog::new("home_answer_decision", "pm").target(decision_id)
@@ -906,6 +927,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::TerminalInput { .. }
         | FrontendEvent::LoadPmConversation { .. }
         | FrontendEvent::LoadHomeConversation { .. }
+        | FrontendEvent::LoadHomeSessions { .. }
         | FrontendEvent::LoadDecisionCounts { .. }
         | FrontendEvent::LoadThemes { .. }
         | FrontendEvent::LoadLandedMetric { .. }
@@ -918,6 +940,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::SaveCopilotAccount { .. }
         | FrontendEvent::MovePoolAccount { .. }
         | FrontendEvent::UsePoolAccount { .. }
+        | FrontendEvent::RenamePoolAccount { .. }
         | FrontendEvent::DeletePoolAccount { .. }
         | FrontendEvent::ResumeNextPoolAccount { .. }
         | FrontendEvent::PoolAccountLoginInput { .. }
@@ -926,6 +949,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::SetProjectEnvironmentSet { .. }
         | FrontendEvent::GetFirstRunSetup { .. }
         | FrontendEvent::GetSetupChecks
+        | FrontendEvent::InspectProject { .. }
         | FrontendEvent::PasteImage { .. }
         | FrontendEvent::PasteImageUploaded { .. }
         | FrontendEvent::AttachmentUploadFailed { .. }

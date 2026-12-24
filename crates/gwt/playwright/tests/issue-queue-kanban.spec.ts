@@ -792,7 +792,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(settingsTool).toHaveAttribute("aria-pressed", "true");
   await expect(settings.locator(".issue-bridge-root, .issue-queue-board, .knowledge-detail-pane")).toHaveCount(0);
   await expect(settings.locator('[data-settings-tab="issues"]')).toHaveAttribute("aria-selected", "true");
-  await expect(settings.locator('[data-settings-tab="issues"]')).toContainText("Issues execution settings");
+  await expect(settings.locator('[data-settings-tab="issues"]')).toContainText("This project");
   await expect(controls).toBeVisible();
   await expect(environments).toContainText("Available execution environments");
   // Issue #4777 AC-CAND1: Agents decides who starts, so this screen does not.

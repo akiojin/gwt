@@ -62,10 +62,10 @@ Issues, SPECs, search, and Board context rather than from branch management.
   a session, or launch without an Issue. An Issue is delivered when it is closed
   and no undelivered changes are found for it; one that is still open is not,
   even if all its changes are merged. Tools that read their own
-  settings file show those values read-only. In Settings → Issues execution
-  settings, and on the Environments screen of an open project,
-  **Available execution environments** lists the ones a project
-  uses in priority order: a session starts on the first one that can be used,
+  settings file show those values read-only. In Settings → This project,
+  and on the Environments screen of an open project,
+  **Available execution environments** switches on the ones a project
+  uses, in this computer's order: a session starts on the first one that can be used,
   skipping one that is held by a limit or signed out. Once a project has saved
   the list, a registered agent also starts on the environment chosen this way,
   whatever tool it was registered with.
@@ -297,7 +297,7 @@ design of #7007 (`docs/design/issue-7007/README.md`).
 | **Session** | One run of an agent on an issue in a terminal. |
 | **Board** (掲示板) | The record of posts by agents and you: status, decisions, handoffs, and blockers. It is a log, not where work is managed. |
 | **Notifications** | Events that need your attention, opened from the header. |
-| **Issues runtime** | The background loop that picks ready issues and starts agents on them, configured in **Issues execution settings**. |
+| **Issues runtime** | The background loop that picks ready issues and starts agents on them, configured in **Settings → This project**. |
 | **Reports** | The PM's status reports on a project. They appear on the project's **Board**, not in the Home conversation, which keeps replies, decisions, and completions. |
 
 ## Usage
@@ -1098,8 +1098,8 @@ Common windows include:
   or unavailable. The setting is global and persisted under `[ai].language`
   in `~/.gwt/config.toml`. UI labels stay English (see SPEC-1933 NFR-005).
   Application settings and project settings are labeled separately. Open
-  `Issues execution settings` for Autonomous, Monitoring, queue refill, and allowed
-  labels. The order of members in **Agent roster** decides who takes a new Issue first.
+  `This project` for Autonomous, Start / Stop, queue refill, allowed labels, the
+  execution environments the project uses, and its environment variables. The order of members in **Agent roster** decides who takes a new Issue first.
   Settings has grouped Application/Project navigation and names the target project.
   `System > Auto-apply updates` applies across all projects
   when at least one open project has Autonomous enabled. Legacy project
@@ -1206,9 +1206,9 @@ Running, Waiting (Full, Hold or Empty), Stopped, or Error, plus Active/Queue cou
 a linked capacity notice, Auto-refill beside Autonomous, Start / Stop, and
 **Issues settings**. The switches show the server-confirmed On / Off state.
 Only current failures appear red; error details and history stay in the notification center.
-Use **Issues settings** to open **Settings → Project → Issues execution settings**.
-It contains **Launch control** (Autonomous, Monitoring), **Refill**
-(Auto-refill and its limit), and **Target** (Allowed labels). The order of members
+Use **Issues settings** to open **Settings → Project → This project**.
+**How work runs** holds Start / Stop, Autonomous, Auto-refill and its limit,
+and the allowed labels. The order of members
 in **Agent roster** decides who takes a new Issue first. Issues and Settings have independent views and can appear side by side
 in Split view, preserving Issue search/selection and unfinished settings edits.
 Auto-apply updates is in **System**. Register members in **Agent roster**.
@@ -1269,7 +1269,7 @@ and the shared `agent_capacity` measurement. Roster projects also report
 `max_active_last_change` records the last explicit setting change with `changed_at`
 and `source` (`gui` or `json_operation`); automatic capacity updates preserve this record.
 
-**Allowed labels** in Settings → Issues execution settings offers checkboxes for the
+**Allowed labels** in Settings → This project offers checkboxes for the
 repository's GitHub labels, with their colors. Select one or more; an Issue needs
 any label in the saved list. The label catalog is cached; **Refresh labels** fetches
 the current list. A failed refresh displays an error and keeps the saved selection.
@@ -1490,7 +1490,8 @@ coordinator live on and carries a `warning` once one of them falls below
 20 GiB or 5% free, so a filling host is visible before `verify.run` fails with
 `No space left on device`. The `worktree.gc_build_artifacts` operation
 reclaims the space: it removes the `target/` build cache of every worktree
-whose HEAD is merged into `origin/<base>` (`base` defaults to `develop`) and
+whose HEAD is merged into `origin/<base>` (`base` defaults to `develop`, or to
+the remote default branch when `origin` has no `develop`) and
 that has neither a running process nor a live gwt launch. An unqualified call
 is a dry run that lists the candidates with their sizes and every kept
 worktree with its reason (`active process …`, `tracked launch …`, `not
@@ -1627,7 +1628,8 @@ that runs the review):
 Without the Keychain item the daemon publishes nothing. Agent sessions are
 blocked from reading the item.
 
-Once a work branch merges into `develop`, the monitor settles the delivered
+Once a work branch merges into `develop` (the remote default branch when
+`origin` has no `develop`), the monitor settles the delivered
 Issue itself (`Closes #N` only fires on the default branch). When every
 acceptance criterion is checked and the Project Manager has certified it, it
 posts a comment carrying the PR number and merge SHA and closes the Issue. A
@@ -3415,9 +3417,9 @@ authorize completion or a PR and requires a new run. The diagnostic copy at
 remains authoritative. The interruption reason says `signal unknown` when the
 exact signal cannot be observed.
 
-The `pre-push` hook deliberately runs only checks that do not compile the
-workspace: `cargo fmt --all -- --check`, Markdownlint, and the SKILL.md
-frontmatter validation. A Git hook runs under `git push` rather than under
+The `pre-push` hook deliberately runs only a check that does not compile the
+workspace: the SKILL.md frontmatter validation. Formatting and Markdown style
+are not checked. A Git hook runs under `git push` rather than under
 `gwtd`, so it cannot take the verification lease, and a heavy Cargo job
 started there saturates the host while another worktree holds the lease.
 Clippy, the test suites, and the 90% coverage threshold are enforced per
@@ -3576,9 +3578,9 @@ develop merges leave the release head and its CI unchanged. You can release from
 switching to `develop` locally. The `bump` input is `auto` (default),
 `patch`, `minor`, or `major`. `auto` never produces a major release:
 breaking markers in commits are only listed in the Release PR body, and a
-major bump requires choosing `major` explicitly. Review and merge the
-generated Release PR;
-merging to `main` then runs the release pipeline (tag, GitHub Release,
+major bump requires choosing `major` explicitly. The Release PR opens as a
+draft: review it and mark it Ready, and it merges once the required checks pass.
+Merging to `main` then runs the release pipeline (tag, GitHub Release,
 cross‑platform binaries). Release recovery instructions live in
 `.claude/commands/release.md`.
 
@@ -3612,12 +3614,6 @@ bash scripts/check-release-flow.sh
 
 ```bash
 cargo clippy --all-targets --all-features -- -D warnings
-```
-
-### Format
-
-```bash
-cargo fmt
 ```
 
 ## Project Structure

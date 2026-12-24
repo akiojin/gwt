@@ -1205,7 +1205,7 @@ struct BoardProjectionWatcherRegistry {
 impl BoardProjectionWatcherRegistry {
     fn sync(&mut self, app: &AppRuntime, proxy: AppEventProxy) {
         let mut active_roots = HashSet::new();
-        for tab in &app.tabs {
+        for tab in app.listed_tabs() {
             let project_root = tab.project_root.clone();
             let key = board_projection_watch_key(&project_root);
             active_roots.insert(key.clone());
@@ -1366,7 +1366,7 @@ struct WorkspaceProjectionWatcherRegistry {
 impl WorkspaceProjectionWatcherRegistry {
     fn sync(&mut self, app: &AppRuntime, proxy: AppEventProxy) {
         let mut active_roots = HashSet::new();
-        for tab in &app.tabs {
+        for tab in app.listed_tabs() {
             let Some(context) = app.project_context(&tab.id) else {
                 continue;
             };
@@ -2286,12 +2286,19 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::ReapOrphanDaemon { .. }
             | FrontendEvent::LoadHomeConversation { .. }
             | FrontendEvent::HomePmSend { .. }
+            | FrontendEvent::HomeMessageMove { .. }
+            | FrontendEvent::HomeMessageCancel { .. }
+            | FrontendEvent::LoadHomeSessions { .. }
             | FrontendEvent::HomeAnswerDecision { .. }
             | FrontendEvent::HomeDeferDecision { .. }
             | FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
             | FrontendEvent::GetSetupChecks
             | FrontendEvent::SaveGitIdentity { .. }
+            | FrontendEvent::InspectProject { .. }
+            | FrontendEvent::StartFirstRunSetup { .. }
+            | FrontendEvent::ChangeCrew { .. }
+            | FrontendEvent::StartToolSignIn { .. }
             | FrontendEvent::StartGithubSignIn { .. }
             | FrontendEvent::FrontendReady
             | FrontendEvent::StartupFirstFrame { .. }
@@ -2333,6 +2340,22 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::UpdateCustomAgent { .. }
             | FrontendEvent::DeleteCustomAgent { .. }
             | FrontendEvent::TestBackendConnection { .. }
+            // The execution environments belong to this machine, not a project.
+            | FrontendEvent::GetExecutionEnvironments
+            | FrontendEvent::AddPoolAccount { .. }
+            | FrontendEvent::SignInPoolAccount { .. }
+            | FrontendEvent::SaveCopilotAccount { .. }
+            | FrontendEvent::MovePoolAccount { .. }
+            | FrontendEvent::UsePoolAccount { .. }
+            | FrontendEvent::RenamePoolAccount { .. }
+            | FrontendEvent::DeletePoolAccount { .. }
+            | FrontendEvent::ResumeNextPoolAccount { .. }
+            | FrontendEvent::PoolAccountLoginInput { .. }
+            | FrontendEvent::ClosePoolAccountLogin { .. }
+            | FrontendEvent::AddExecutionEnvironment { .. }
+            | FrontendEvent::UpdateExecutionEnvironment { .. }
+            | FrontendEvent::DeleteExecutionEnvironment { .. }
+            | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::ListAgentBackends { .. }
             | FrontendEvent::AddAgentBackend { .. }
             | FrontendEvent::UpdateAgentBackend { .. }
@@ -2839,6 +2862,10 @@ enum UserEvent {
         current_error: Option<String>,
         decisions: Option<gwt_core::decision_queue::QueueSnapshot>,
     },
+    /// The overall PM's switch and what waits for any PM (#8152).
+    OverallPmObserved(app_runtime::overall_pm::OverallPmObservation),
+    /// A worker took one delivery out of the queue for its PM's pane.
+    PmDeliveryClaimed(Box<app_runtime::overall_pm::ClaimedPmDelivery>),
     /// Issue #7742: answers recorded in the decision queue that still have to
     /// reach their waiting sessions.
     DecisionAnswersPending {
@@ -3439,7 +3466,8 @@ mod tests {
         assert!(hub_frontend_event_allowed(
             &FrontendEvent::LoadHomeConversation {
                 request_id: 1,
-                history: Default::default()
+                history: Default::default(),
+                all_before: None,
             }
         ));
         assert!(hub_frontend_event_allowed(&FrontendEvent::HomePmSend {
@@ -3459,6 +3487,23 @@ mod tests {
             }
         ));
         assert!(hub_frontend_event_allowed(&FrontendEvent::GetSetupChecks));
+        // The Hub shows this machine's execution environments and their
+        // sign-in terminal; a project's own list stays with the project.
+        for request in [
+            r#"{"kind":"get_execution_environments"}"#,
+            r#"{"kind":"add_pool_account","tool":"claude"}"#,
+            r#"{"kind":"pool_account_login_input","login_id":"l","data":"x"}"#,
+            r#"{"kind":"close_pool_account_login","login_id":"l"}"#,
+            r#"{"kind":"set_pm_execution_environments","environment_ids":["claude"]}"#,
+        ] {
+            let request: FrontendEvent = serde_json::from_str(request).unwrap();
+            assert!(hub_frontend_event_allowed(&request), "{request:?}");
+        }
+        assert!(!hub_frontend_event_allowed(
+            &FrontendEvent::SetProjectExecutionEnvironments {
+                environment_ids: vec!["claude".to_string()]
+            }
+        ));
         assert!(!hub_frontend_event_allowed(
             &FrontendEvent::RestartPmAgent {
                 new_conversation: false
@@ -5669,6 +5714,7 @@ mod tests {
             pool_account_logins: HashMap::new(),
             decision_answers_sent: Default::default(),
             decision_answers_in_flight: Default::default(),
+            overall_pm: Default::default(),
             decision_answer_sequence: 0,
             terminal_close_candidates: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
@@ -11914,6 +11960,7 @@ fn main() -> std::io::Result<()> {
                                 window_id: None,
                                 error: Some("a project-scoped connection is required".to_string()),
                                 request_id: *request_id,
+                                message_id: None,
                             },
                         )],
                     };
@@ -12405,6 +12452,7 @@ fn main() -> std::io::Result<()> {
                 // Issue #7742: answers recorded outside this process (the PM
                 // closing a decision through gwtd) are delivered on this tick.
                 app.scan_decision_answers();
+                app.scan_overall_pm();
                 let mut events = app.terminal_convergence_tick_events();
                 // Issue #3906 AC-8: the 15 s convergence tick is also the
                 // update drain's clock (two clear ticks = quiescent).
@@ -12661,6 +12709,12 @@ fn main() -> std::io::Result<()> {
                     current_error,
                     decisions,
                 }));
+            }
+            Event::UserEvent(UserEvent::OverallPmObserved(observed)) => {
+                clients.dispatch(app.overall_pm_observed(observed));
+            }
+            Event::UserEvent(UserEvent::PmDeliveryClaimed(claimed)) => {
+                clients.dispatch(app.pm_delivery_claimed(*claimed));
             }
             Event::UserEvent(UserEvent::DecisionAnswersPending { project_root, deliveries }) => {
                 clients.dispatch(app.deliver_decision_answers(&project_root, deliveries));

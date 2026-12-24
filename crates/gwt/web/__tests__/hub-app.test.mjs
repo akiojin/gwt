@@ -111,7 +111,7 @@ test("open and recent Projects are path-free links that open a new tab", () => {
   assert.equal(pending.getAttribute("href"), null, "an unresolved Recent entry is not a link");
 });
 
-test("Projects are found by name", () => {
+test("Projects are found by name, and closed ones by their path without showing it", () => {
   const { document, sockets } = fixture();
   sockets[0].open();
   const many = Array.from({ length: 20 }, (_, index) => ({
@@ -130,6 +130,10 @@ test("Projects are found by name", () => {
   search.dispatchEvent(new document.defaultView.Event("input"));
   assert.deepEqual(open(), []);
   assert.equal(document.querySelector('[data-hub-list="recent"] a').textContent, "KeibaDB");
+  search.value = "me/kei";
+  search.dispatchEvent(new document.defaultView.Event("input"));
+  assert.equal(document.querySelector('[data-hub-list="recent"] a').textContent, "KeibaDB");
+  assert.doesNotMatch(document.body.innerHTML, /\/Users\/me/);
 });
 
 test("an action link lands on the Projects view", () => {
@@ -186,10 +190,12 @@ test("a project row says what waits, what runs and the last words, without rebui
   sockets[0].deliver({ kind: "home_conversation", request_id: 1,
     pm: { name: "Hikari" }, projects: [
       { project_key: projectA.project_key, title: "Alpha", waiting_count: 3, decisions: [],
-        conversation: { conversation_id: "c", messages: [{ id: "m1", role: "assistant", text: "The tests\npass now." }] } },
+        conversation: { conversation_id: "c", messages: [{ id: "m1", role: "assistant", text: "The tests\npass now.", at: "2020-01-02T03:04:00Z" }] } },
       { project_key: projectB.project_key, title: "Beta", waiting_count: null, decisions: [], error: "unreadable" },
     ] });
-  assert.deepEqual(facts(projectA.project_key), [["said", "The tests pass now."], ["waiting", "3 waiting for you"], ["working", "2 working"]]);
+  const [said, at, ...counts] = facts(projectA.project_key);
+  assert.match(at.join(), /^at,Last message Jan 0?[12], 2020, \d\d:\d\d$/);
+  assert.deepEqual([said, ...counts], [["said", "The tests pass now."], ["waiting", "3 waiting for you"], ["working", "2 working"]]);
   assert.deepEqual(facts(projectB.project_key), [["unknown", "Decisions unavailable"]], "an unread queue is not zero");
   assert.equal(row(projectA.project_key), before);
   assert.equal(sockets[0].sent.length, reads, "the list asks for nothing of its own");
@@ -414,8 +420,7 @@ test("the Hub reconnects after its socket closes", () => {
   const { sockets, timers } = fixture();
   sockets[0].open();
   sockets[0].handlers.close();
-  assert.equal(timers.length, 1);
-  timers[0]();
+  timers.at(-1)();
   assert.equal(sockets.length, 2);
   assert.equal(new URL(sockets[1].url).search, "");
 });
@@ -575,6 +580,21 @@ test("Hub Close Project requires a choice and keeps the project rows", () => {
   sockets[0].deliver({ kind: 'project_closed', project_key: projectA.project_key });
   assert.ok(document.querySelector(`[data-close-project="${projectA.project_key}"]`));
   assert.ok(document.querySelector(`[data-close-project="${projectB.project_key}"]`));
+});
+
+test("the Hub says that nothing reaches gwt while the connection is down, and only after a moment", () => {
+  const { document, sockets, timers } = fixture();
+  const offline = () => document.querySelector(".gwt-hub__offline").hidden;
+  sockets[0].open();
+  assert.equal(offline(), true);
+  const before = timers.length;
+  sockets[0].handlers.close();
+  assert.equal(offline(), true, "a quick reconnect shows nothing");
+  timers.slice(before).forEach(run => run());
+  assert.equal(offline(), false);
+  assert.match(document.querySelector(".gwt-hub__offline").textContent, /does not reach gwt/);
+  sockets.at(-1).open();
+  assert.equal(offline(), true);
 });
 
 test("Hub retries Close after its preview connection is lost", () => {

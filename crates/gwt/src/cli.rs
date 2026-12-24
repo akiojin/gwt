@@ -54,6 +54,7 @@ pub mod permission_readiness;
 mod plan;
 mod pm;
 pub mod pm_authorization;
+pub mod pm_overall;
 mod pr;
 mod project_execution_policy;
 mod provider_reset;

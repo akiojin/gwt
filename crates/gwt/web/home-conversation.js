@@ -184,6 +184,7 @@ function projectNotes(projects) {
     key: project.key,
     waiting: project.error ? null : project.waitingCount ?? null,
     said: String((project.history || []).at(-1)?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 200),
+    at: (project.history || []).at(-1)?.at ?? null,
   }));
 }
 

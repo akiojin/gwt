@@ -142,38 +142,29 @@ async function screenshot(page: Page, section: string, info: TestInfo): Promise<
 }
 
 async function assertIssuesLayout(page: Page): Promise<void> {
-  const narrow = page.viewportSize()!.width <= 400;
   const controls = panel(page, "issues").locator("[data-settings-issues-controls]");
   await controls.scrollIntoViewIfNeeded();
-  await expect(controls.locator("legend")).toHaveText(["Launch control", "Refill", "Target"]);
-  await expect(controls.locator(":scope > :first-child")).toContainText("Project settings");
-  const rows = controls.locator(".settings-field");
-  await expect(rows).toHaveCount(4);
-  const bounds = await rows.evaluateAll(elements => elements.map(element => {
+  await expect(controls.locator(".settings-row-title"))
+    .toHaveText(["Project", "Autonomous", "At the same time", "Auto-refill", "Refill limit", "Labels"]);
+  const bounds = await controls.locator(".settings-row").evaluateAll(elements => elements.map(element => {
     const row = element.getBoundingClientRect();
-    const label = element.firstElementChild!.getBoundingClientRect();
-    const value = element.lastElementChild!.getBoundingClientRect();
-    return { top: row.top, bottom: row.bottom, label: label.width, value: value.left, right: row.right };
+    const control = element.querySelector(".settings-row-control")!.getBoundingClientRect();
+    return { top: row.top, bottom: row.bottom, right: row.right, control: control.right };
   }));
   const visible = await controls.boundingBox();
   expect(visible).not.toBeNull();
-  expect(new Set(bounds.map(row => Math.round(row.label))).size).toBe(1);
-  expect(new Set(bounds.map(row => Math.round(row.value))).size).toBe(1);
   for (const row of bounds) {
-    if (!narrow) {
-      expect(row.top).toBeGreaterThanOrEqual(0);
-      expect(row.bottom).toBeLessThanOrEqual(page.viewportSize()!.height);
-    }
     expect(row.right).toBeLessThanOrEqual(page.viewportSize()!.width);
+    expect(row.control).toBeLessThanOrEqual(row.right);
     expect(row.top).toBeGreaterThanOrEqual(visible!.y);
     expect(row.bottom).toBeLessThanOrEqual(visible!.y + visible!.height);
   }
   for (const name of ["Autonomous", "Auto-refill", "Refill limit", "Allowed labels"]) {
-    if (narrow) await controls.getByLabel(name, { exact: true }).evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
+    await controls.getByLabel(name, { exact: true }).evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
     await expect(controls.getByLabel(name, { exact: true })).toBeInViewport({ ratio: 1 });
   }
   const project = controls.locator('[data-settings-launch-action="project-autonomy"]');
-  if (narrow) await project.evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
+  await project.evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
   await expect(project).toBeInViewport({ ratio: 1 });
 }
 
@@ -254,7 +245,7 @@ test.describe("Issue #5322 Settings", () => {
           .getByRole("checkbox", { name: "project-b", exact: true })).toBeChecked();
 
         // AC-1/2: opening an existing Settings window selects, focuses and
-        // reveals Issues execution settings. The Issues gear uses the same route.
+        // reveals This project. The Issues gear uses the same route.
         const originalWindow = await settings(page).getAttribute("data-id");
         expect(originalWindow).toBeTruthy();
         await openSettings(page, "general");

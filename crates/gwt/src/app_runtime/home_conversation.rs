@@ -32,15 +32,15 @@ impl AppRuntime {
         client_id: ClientId,
         request_id: u64,
         history: std::collections::BTreeMap<String, String>,
+        all_before: Option<String>,
     ) -> Vec<OutboundEvent> {
+        let overall = self.overall_home_request(all_before);
         let open_projects: Vec<_> = self
-            .tabs
-            .iter()
+            .listed_tabs()
             .filter_map(|tab| self.project_key_for_tab(&tab.id).cloned())
             .collect();
         let projects: Vec<_> = self
-            .tabs
-            .iter()
+            .listed_tabs()
             .filter_map(|tab| {
                 let pm_available = self.pm_session_for_root(&tab.project_root).is_some();
                 let reader = self
@@ -108,6 +108,7 @@ impl AppRuntime {
                     request_id,
                     pm: home_pm(&open_projects).ok(),
                     projects,
+                    all: overall.map(|request| Box::new(request.read())),
                 },
             )]));
         });
@@ -121,8 +122,7 @@ impl AppRuntime {
                     request_id,
                     pm: None,
                     projects: self
-                        .tabs
-                        .iter()
+                        .listed_tabs()
                         .filter_map(|tab| {
                             Some(gwt::HomeProjectConversationView::from_queue(
                                 self.project_key_for_tab(&tab.id)?.to_string(),
@@ -132,6 +132,7 @@ impl AppRuntime {
                             ))
                         })
                         .collect(),
+                    all: None,
                 },
             )],
         }
@@ -145,8 +146,7 @@ impl AppRuntime {
         request_id: u64,
     ) -> Vec<OutboundEvent> {
         let projects: Vec<_> = self
-            .tabs
-            .iter()
+            .listed_tabs()
             .filter_map(|tab| {
                 Some((
                     self.project_key_for_tab(&tab.id)?.to_string(),
@@ -251,6 +251,9 @@ impl AppRuntime {
         request_id: u64,
         attachments: Vec<gwt::FileAttachment>,
     ) -> Vec<OutboundEvent> {
+        if project_key.is_empty() {
+            return self.home_overall_send_events(client_id, text, request_id, attachments);
+        }
         let Some((key, session_id)) = self.home_pm_target(project_key) else {
             return home_send_refusal(&client_id, request_id, NOT_OPEN);
         };
@@ -345,7 +348,11 @@ impl AppRuntime {
     }
 }
 
-fn home_send_refusal(client_id: &ClientId, request_id: u64, error: &str) -> Vec<OutboundEvent> {
+pub(super) fn home_send_refusal(
+    client_id: &ClientId,
+    request_id: u64,
+    error: &str,
+) -> Vec<OutboundEvent> {
     vec![OutboundEvent::reply(
         client_id,
         BackendEvent::PaneSendResult {
@@ -353,6 +360,7 @@ fn home_send_refusal(client_id: &ClientId, request_id: u64, error: &str) -> Vec<
             window_id: None,
             error: Some(error.to_owned()),
             request_id: Some(request_id),
+            message_id: None,
         },
     )]
 }
@@ -363,9 +371,25 @@ fn stage_home_attachments(
     text: &str,
     files: &[gwt::FileAttachment],
 ) -> Result<String, String> {
-    use super::attachments::{
-        format_file_attachment_prompt, prepare_file_attachment, save_file_attachment_with_progress,
-    };
+    let paths = store_home_attachments(worktree, uploads, files)?
+        .into_iter()
+        .map(|(_, agent_path)| agent_path)
+        .collect::<Vec<_>>();
+    Ok(format!(
+        "{}\n\n{}\r",
+        text.trim_end_matches('\r'),
+        super::attachments::format_file_attachment_prompt(&paths)
+    ))
+}
+
+/// Save uploaded files below `worktree`. Returns where each one is, and how
+/// the agent that works there refers to it.
+pub(super) fn store_home_attachments(
+    worktree: &Path,
+    uploads: &crate::attachment_upload::AttachmentUploadStore,
+    files: &[gwt::FileAttachment],
+) -> Result<Vec<(Option<PathBuf>, String)>, String> {
+    use super::attachments::{prepare_file_attachment, save_file_attachment_with_progress};
     if files.len() > 16 {
         return Err("Choose up to 16 uploaded attachments.".into());
     }
@@ -394,13 +418,9 @@ fn stage_home_attachments(
         .map_err(|error| error.to_string())?;
         save_file_attachment_with_progress(&prepared, |_, _| {})
             .map_err(|error| error.to_string())?;
-        paths.push(prepared.agent_path);
+        paths.push((prepared.storage_path, prepared.agent_path));
     }
-    Ok(format!(
-        "{}\n\n{}\r",
-        text.trim_end_matches('\r'),
-        format_file_attachment_prompt(&paths)
-    ))
+    Ok(paths)
 }
 
 #[cfg(test)]

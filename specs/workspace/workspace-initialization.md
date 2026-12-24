@@ -2,8 +2,8 @@
 id: workspace-initialization
 title: ワークスペース初期化 — Clone ウィザード・リポジトリ検出・Bare 自動修復・Normal→Bare 移行・main 保護
 area: workspace
-version: 1
-revision: 2
+version: 2
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -119,7 +119,7 @@ bare リポジトリは存在するが develop worktree が欠落している場
 2. URL mode でユーザーが GitHub HTTPS/SSH URL と保存先親フォルダを指定して clone を開始すると、gwt は `<parent>/<repo>/` を Workspace Home として作成し、`<repo>.git/` bare repository を作成するが、local `main`／`develop` worktree は作成しない。
 3. Search mode でユーザーが query を入力すると、gwt は `gh search repos` で repository 候補を取得し、候補から選択した repository URL で同じ clone flow を実行する。
 4. remote に `develop` branch が存在する場合、clone が完了すると bare repo は wildcard fetch refspec と `refs/remotes/origin/develop` を持ち、Project は Workspace Home として開かれる。
-5. remote に `develop` branch が存在しない場合、clone が完了すると gwt は remote default branch から remote `develop` を自動作成し、local default worktree を作らず Workspace Home を開く。
+5. remote に `develop` branch が存在しない場合、clone が完了すると gwt は remote default branch から remote `develop` を自動作成し、local default worktree を作らず Workspace Home を開く。（2026-12-24 の決定で置き換え：develop が無い remote に、聞かずに develop を作らない。後継は FR-060〜FR-063。削除せず明記して残す）
 6. clone が完了し backend が `clone_project_done` を送信すると、project tab が作成され、active tab になり、recent projects に `<parent>/<repo>/` が登録される。
 7. `gh` が未導入、未認証、または search に失敗する場合、Search mode は user-facing error を表示し、URL mode は引き続き利用できる。
 8. target `<parent>/<repo>/` が既に存在する場合、clone は実行されず、上書きしない error が modal に表示される。
@@ -169,7 +169,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **FR-001**: 起動時にリポジトリ種別を検出する：`Normal`、`Bare { develop_worktree: Option<PathBuf>}`、`NonRepo`。検出は対象パス、その子ディレクトリ（`*.git` bare リポジトリと worktree マーカーのため）、および親ディレクトリをスキャンする。`Normal` は `.git/` ディレクトリを持つ checkout に限定し、`.git` が `gitdir:` を含む marker file の場合は linked worktree として扱い、migration を要求しない。※FR-051 により `develop_worktree` field の削除・unit variant 化が追加された。
 - **FR-002**: `ActiveLayer::Initialization` をモデルへ追加する — フルスクリーンモーダルであり Ctrl+G をブロックする。
 - **FR-003**: Initialization 画面：URL 入力フィールド、クローンの進捗、エラー表示。
-- **FR-004**: クローンは `git clone --bare --depth=1 <url> <repo-name>.git` のみを実行する。`git worktree add../develop develop` の自動実行は廃止する（FR-046〜FR-049 と整合）。`prepare_start_work_remote_develop` による remote `develop` ref の準備（FR-047）は維持する。（原典原文：クローンは `git clone --bare --depth=1 <url> <repo-name>.git` を実行し、続いて `git worktree add../develop develop` で develop worktree を作成する。`develop` ブランチが存在しない場合はデフォルトブランチで fallback する。2026-05-20 Update で上記へ改訂）
+- **FR-004**: クローンは `git clone --bare --depth=1 <url> <repo-name>.git` のみを実行する。`git worktree add../develop develop` の自動実行は廃止する（FR-046〜FR-049 と整合）。`prepare_start_work_remote_develop` による remote `develop` ref の準備（FR-047）は維持する。（原典原文：クローンは `git clone --bare --depth=1 <url> <repo-name>.git` を実行し、続いて `git worktree add../develop develop` で develop worktree を作成する。`develop` ブランチが存在しない場合はデフォルトブランチで fallback する。2026-05-20 Update で上記へ改訂）（2026-12-24 補足：`prepare_start_work_remote_develop` は `prepare_start_work_base` に替わり、`develop` を作らない。FR-060）
 - **FR-005**: クローン成功後、`Model::reset(develop_worktree_path)` がすべての状態をその場で再読み込みする。
 - **FR-006**: bare リポジトリで develop worktree が欠落している場合、worktree を自動作成して正常起動する。自動作成に失敗した場合のみエラー画面を表示する。※2026-05-20 Update で auto-repair を廃止。
 - **FR-007**: クローン後に pre-commit hook が自動インストールされ、main へのコミットのみをブロックする。Bare 構成では `<repo-name>.git/hooks/pre-commit` に配置される。
@@ -207,12 +207,12 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **FR-039**: GitHub search は `gh search repos` の JSON output を使い、repository の full name／description／URL／default branch／visibility／updated timestamp を表示できる形で frontend へ返す。（2026-05-13 Update）
 - **FR-040**: `gh` search が失敗しても clone URL path は degraded mode として利用可能であり、search failure は clone modal 内の error として扱う。（2026-05-13 Update）
 - **FR-041**: GitHub clone は Normal shallow checkout ではなく、SPEC-1934 正規 layout の Nested Bare Workspace Home（`<repo>.git/` + `.gwt/project.toml`）を直接作成する。Clone Project は local `main`／`develop` worktree を作成してはならない。（2026-05-13 Update）
-- **FR-042**: Clone Project は remote `develop` branch を必ず ensure する。remote に `develop` が無い場合は remote default branch から `develop` を自動作成し、作成に失敗した場合は clone を error として中止する。（2026-05-13 Update）
+- **FR-042**: Clone Project は remote `develop` branch を必ず ensure する。remote に `develop` が無い場合は remote default branch から `develop` を自動作成し、作成に失敗した場合は clone を error として中止する。（2026-05-13 Update）（2026-12-24 の決定で置き換え：develop が無い remote に、聞かずに develop を作らない。後継は FR-060〜FR-063。削除せず明記して残す）
 - **FR-043**: Clone flow は progress／done／error backend events を WebView に送信し、done 時に `open_project_path_events(<parent>/<repo>)` 相当の project activation を実行する。（2026-05-13 Update）
 - **FR-044**: Clone flow は既存 target directory を上書きしない。途中失敗時は作成途中の empty/partial target を best-effort cleanup し、cleanup できない場合は手動削除可能な path を error に含める。（2026-05-13 Update）
 - **FR-045**: README.md／README.ja.md は WebView Project Picker の `Open Project...` と `Clone from GitHub...` を正しい user-facing 導線として説明し、retired Initialization wizard wording を使わない。（2026-05-13 Update）
 - **FR-046**: Clone Project 後の bare repo は `remote.origin.fetch = +refs/heads/*:refs/remotes/origin/*` を持ち、`git fetch origin --prune` で remote-tracking refs を同期しなければならない。（2026-05-15 Update）
-- **FR-047**: Clone Project は remote `develop` が存在しない場合、remote default branch から remote `develop` を作成しなければならない。作成失敗時は user-facing error を返し、partial Workspace Home を cleanup する。（2026-05-15 Update）
+- **FR-047**: Clone Project は remote `develop` が存在しない場合、remote default branch から remote `develop` を作成しなければならない。作成失敗時は user-facing error を返し、partial Workspace Home を cleanup する。（2026-05-15 Update）（2026-12-24 の決定で置き換え：develop が無い remote に、聞かずに develop を作らない。後継は FR-060〜FR-063。削除せず明記して残す）
 - **FR-048**: Clone Project done event と AppRuntime activation は `initial_worktree_path` に依存せず、Workspace Home を active Git project として開かなければならない。（2026-05-15 Update）
 - **FR-049**: 既存の local `main`／`develop` worktree は自動削除しない。cleanup は既存の明示的な cleanup 導線に任せる。（2026-05-15 Update）
 - **FR-050**: `find_develop_worktree()` を削除する。bare repo 内の worktree 列挙は Workspace Overview 側で `git worktree list --porcelain` から直接取得する。（2026-05-20 Update）
@@ -230,6 +230,15 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **FR-057**: 移行の失敗時は、失敗したフェーズ・エラー内容・復旧状況（変更なし／巻き戻し完了／一部手動確認が必要）を示す。移行保留の状態は維持され、次に開いたときに再提示される（#7007 項目131）
 - **FR-058**: Git 管理されていないフォルダを開くときは、その理由と始め方（そのまま開く／Git 化して開く）を案内する画面をプロジェクト追加フローに置く（#7007 項目204）
 - **FR-059**: 閉じたプロジェクトは、プロジェクト一覧の「閉じたプロジェクト」から一覧に戻せるようにする。閉じたプロジェクトの扱いは project-tab-management と相互参照する（#7007 項目204）
+
+### 作業を始める元のブランチ（2026-12-24 の決定）
+
+これまでは、GitHub に `develop` が無いと、clone と作業の開始で gwt が既定のブランチから `develop` を作り、聞かずに push していた。利用者のリポジトリの形を、断りなく変えることになるので、やめる。
+
+- **FR-060（元のブランチ）**: 作業を始める元のブランチは、remote に `develop` があれば `develop`、無ければ remote の既定のブランチとする。clone、作業の開始、使い回す作業コピーの更新、担当に渡す指示（受け入れ基準を照合する相手と、取り込み先）、届いたかの判定、届いた作業の片付けは、同じ決め方を使う。`develop` がある時の動きは変えない
+- **FR-061（作らない）**: gwt は、元のブランチになる `develop` を、remote に聞かずに作らない。clone と作業の開始で remote に書き込むのは、その作業のブランチ（`work/*`）だけとする。`develop` を作るのは、利用者がそう選んだ時だけとする
+- **FR-062（既定のブランチが分からない時）**: `develop` が無く、remote の既定のブランチも確かめられない時は、推測した名前で進めない。clone と作業の開始を、理由を示して止める。clone で作りかけたものは片付ける（FR-044）
+- **FR-063（前に作られた develop）**: 前の gwt が作った `develop` は、そのまま元のブランチとして使う。gwt は消さない
 
 ## 受け入れ基準
 
@@ -260,10 +269,10 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **AC-025**: 初回 Project Picker に `Clone from GitHub...` が表示される。（検証方法：実機検証。原典 SC-025）
 - **AC-026**: URL mode から GitHub repository を clone すると、`<parent>/<repo>/<repo>.git` と `.gwt/project.toml` が作成され、local default worktree なしで Workspace Home project tab が active になる。（検証方法：実機検証。原典 SC-026）
 - **AC-027**: Search mode は `gh search repos` の JSON response を candidates として表示し、選択した candidate の URL で clone を開始できる。（検証方法：実機検証。原典 SC-027）
-- **AC-028**: `develop` が存在する remote では既存 `develop` が使われ、`develop` がない remote では remote default branch から `develop` が自動作成される。どちらの場合も local default worktree は作られない。（検証方法：実機検証。原典 SC-028）
+- **AC-028**: `develop` が存在する remote では既存 `develop` が使われ、`develop` がない remote では remote default branch から `develop` が自動作成される。どちらの場合も local default worktree は作られない。（検証方法：実機検証。原典 SC-028）（2026-12-24 の決定で、`develop` が無い remote の部分を置き換え。後継は AC-043。削除せず明記して残す）
 - **AC-029**: `gh` search failure は modal error に限定され、URL clone path は利用不能にならない。（検証方法：実機検証。原典 SC-029）
 - **AC-030**: 既存 target directory は上書きされず、clone error として報告される。（検証方法：実機検証。原典 SC-030）
-- **AC-031**: main-only remote を Clone Project した直後、remote `develop` が作成され、local bare repo に `refs/remotes/origin/develop` が存在する。（検証方法：実機検証。原典 SC-031、2026-05-15 Update）
+- **AC-031**: main-only remote を Clone Project した直後、remote `develop` が作成され、local bare repo に `refs/remotes/origin/develop` が存在する。（検証方法：実機検証。原典 SC-031、2026-05-15 Update）（2026-12-24 の決定で置き換え。後継は AC-043。削除せず明記して残す）
 - **AC-032**: Clone Project 後に `<parent>/<repo>/main` や `<parent>/<repo>/develop` は自動作成されない。（検証方法：実機検証。原典 SC-032）
 - **AC-033**: Clone Project done 後の recent project は Workspace Home（`<parent>/<repo>/`）を指し、Project tab も Workspace Home を Git project として扱う。（検証方法：実機検証。原典 SC-033）
 - **AC-034**: `~/Workbench/<project>/` を Open Project で選択した直後、表示画面は Workspace Overview であり、`~/Workbench/<project>/develop/` への redirect は発生しない（US-8（2026-05-20）シナリオ 1）。（検証方法：実機検証。原典 SC-034）
@@ -278,6 +287,13 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **AC-040**: 移行が失敗すると、失敗したフェーズ・エラー内容・復旧状況（変更なし／巻き戻し完了／一部手動確認が必要）が示され、移行保留のまま次に開いたときに確認画面が再提示される。（検証方法：実機検証）（#7007 項目131）
 - **AC-041**: Git 管理されていないフォルダを開くと、その理由と始め方（そのまま開く／Git 化して開く）を案内する画面がプロジェクト追加フローに出る。（検証方法：実機検証）（#7007 項目204）
 - **AC-042**: 閉じたプロジェクトがプロジェクト一覧の「閉じたプロジェクト」から一覧に戻せる。（検証方法：実機検証）（#7007 項目204）
+
+### 作業を始める元のブランチ（2026-12-24 の決定）
+
+- **AC-043**: `develop` が無い remote を clone すると、remote に `develop` ができず、既定のブランチの追跡 ref と `refs/remotes/origin/HEAD` が手元にできる。`develop` がある remote では、`develop` が元になる。（検証方法：実際の Git を使うテスト。clone の前後で remote のブランチの一覧を比べる）（FR-060、FR-061）
+- **AC-044**: `develop` が無いリポジトリで作業を始めると、`work/*` が既定のブランチの先頭から作られ、remote に増えるのは `work/*` だけである。既定のブランチの名前が `main` でなくても同じである。（検証方法：実際の Git を使うテスト）（FR-060、FR-061）
+- **AC-045**: `develop` が無いリポジトリで、既定のブランチへマージされた PR が、作業が届いた記録として扱われる。`develop` があるリポジトリでは、これまでどおり `main` へのマージを届いた記録として扱わない。（検証方法：単体テスト）（FR-060）
+- **AC-046**: `develop` が無く、既定のブランチも確かめられない remote では、clone が理由を示して失敗し、作りかけのフォルダーが残らない。（検証方法：実際の Git を使うテスト）（FR-062）
 
 ## 非機能要件
 
@@ -317,3 +333,4 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - v1 r1（2026-12-04）：Issue #1934 から転記。原典はコメント格納型（issuecomment-4240520373）で、2026-05-06（Workspace Home migration compatibility、FR-030・FR-031）・2026-05-13（Mandatory Migration：US-7、FR-032〜FR-035、AC-020〜AC-024／GitHub Repository Project Creation Revival：US-8、FR-036〜FR-045、AC-025〜AC-030）・2026-05-15（Branchless Clone Project：FR-046〜FR-049、AC-031〜AC-033）・2026-05-20（Open Project Auto-Select Retraction：US-7／US-8 の再定義、FR-050〜FR-054、AC-034〜AC-037、FR-004 改訂、FR-006・FR-018 廃止）の Update を含む。改訂・廃止の関係は各所に注記し、内容は原文どおりとした。番号の対応づけは転記注記と `specs/MIGRATION.md` の対応表に記録した。
 - 束ね記録（2026-12-04、#8148 第29弾）: Issue #1928（SPEC-10: プロジェクトワークスペース — 初期化・クローン・マイグレーション）の US-1（初回ワークスペースセットアップ）・US-2（Normal Clone）・US-3（既存リポジトリの検出）・US-4（レガシー bare リポジトリのマイグレーション案内）・US-5（develop ブランチのコミット保護）の CORE-TUI ドメイン分を本仕様へ束ねた。根拠は #1928 自身のドメイン分割コメントで、配分先として #1934 が明示されており、本仕様の転記注記にも「#1928（SPEC-10）の CORE-TUI 部分（workspace initialization）を分割したもの」と明記されている。#1928 の Phase 8（index lifecycle）は semantic-search-infrastructure（#1939）へ束ね済みであり、#1928 の範囲は全て後継が確定した。#1928 は COMPLETED クローズされたもので、不採用ではない。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B17 として、項目131・204 を統合し、FR-055〜FR-059・AC-038〜AC-042 を追記した。対応表は specs/MIGRATION.md を参照。
+- v2 r1（2026-12-24、#1934）：意味変更。`develop` が無い remote に、聞かずに `develop` を作る動きをやめ、既定のブランチから始める形へ変えた。FR-060〜FR-063・AC-043〜AC-046 を追加し、食い違う FR-042・FR-047・AC-028・AC-031 と US-8（2026-05-13）シナリオ 5 に置き換えを、FR-004 に補足を明記した。元の文面は消していない。

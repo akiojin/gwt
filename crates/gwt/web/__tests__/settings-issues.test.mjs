@@ -41,6 +41,8 @@ function selectValue(control, value) {
   option.selected = true;
 }
 function load(name, bindings = {}) {
+  if (name === "renderIssuesSettingsPanel") bindings = { ...bindings,
+    settingsRow: load("settingsRow"), settingsSwitch: load("settingsSwitch"), projectCapacityNote: load("projectCapacityNote") };
   bindings = { setControlExplanation, shortIdentifier, ultrafastUnavailableReason, createRepositoryLabelChip: uiContent.createRepositoryLabelChip, ...bindings };
   const start = source.indexOf(`function ${name}(`);
   assert.notEqual(start, -1, `missing ${name}`);
@@ -123,18 +125,16 @@ test("Issues Settings keeps labels and values together and sends existing projec
     autonomyControl: { element: Object.assign(document.createElement("span"), { textContent: "Running" }) },
   });
   assert.match(panel.textContent, /Project settings.*Project A/);
-  assert.deepEqual([...panel.querySelectorAll("legend")].map(el => el.textContent), ["Launch control", "Refill", "Target"]);
+  assert.deepEqual([...panel.querySelectorAll(".settings-row-title")].map(el => el.textContent),
+    ["Project", "Autonomous", "At the same time", "Auto-refill", "Refill limit", "Labels"]);
   assert.equal(panel.firstElementChild.tagName, "H3", "project identity precedes settings groups");
   assert.equal(panel.querySelectorAll('[aria-label="Max active"]').length, 0, "capacity is managed outside Project settings");
   assert.equal(panel.querySelector('[aria-label="Max active mode"]'), null);
   assert.equal(panel.querySelector('[aria-label="Apply Max active"]'), null);
   assert.equal(panel.querySelector(".settings-issues-capacity"), null);
-  assert.equal(panel.querySelector('[aria-label="Auto-refill"]').closest("fieldset").querySelector("legend").textContent, "Refill");
-  assert.equal(panel.querySelector('[aria-label="Allowed labels"]').closest("fieldset").querySelector("legend").textContent, "Target");
-  assert.deepEqual([...panel.querySelector("fieldset").querySelectorAll(".settings-field > :first-child")].map(el => el.textContent), ["Project", "Autonomous"]);
   // Issue #7728 AC-2: monitoring has no switch of its own; the project stop/start replaces it.
   assert.equal(panel.querySelector('[aria-label="Monitoring"]'), null);
-  assert.match(panel.querySelector('[data-settings-launch-action="project-autonomy"] > span:last-child').getAttribute("aria-description") || "", /Stopping halts new Issue assignments and the Project Manager patrol together/);
+  assert.match(panel.querySelector('[data-settings-launch-action="project-autonomy"] .settings-row-control > span').getAttribute("aria-description") || "", /Stopping halts new Issue assignments and the Project Manager patrol together/);
   const change = (name, value) => {
     const control = panel.querySelector(`[aria-label="${name}"]`);
     assert.ok(control, name);
@@ -164,14 +164,12 @@ test("Settings launch controls retain their nodes and save once across status re
   const render = load("renderIssuesSettingsPanel");
   const options = { project: { name: "A" }, status: { enabled: true }, send: message => sent.push(message) };
   render(panel, options);
-  const launchControls = [...panel.querySelectorAll('[data-action]')];
+  const launchControls = [...panel.querySelectorAll('[data-action="monitor-autonomous"]')];
   render(panel, { ...options, launchControls });
   assert.equal(panel.querySelector('[aria-label="Autonomous"]'), launchControls[0]);
   launchControls[0].checked = true;
   launchControls[0].dispatchEvent(new Event("change"));
   assert.deepEqual(sent, [{ kind: "set_issue_monitor_autonomous_mode", enabled: true }]);
-  const css = readFileSync(new URL("../styles/components.css", import.meta.url), "utf8");
-  assert.match(css, /\[data-settings-issues-controls\] \.settings-field\s*\{[^}]*grid-template-columns:\s*140px minmax\(0, 1fr\)/);
 });
 
 test("Issue #6922: Refill limit displays the saved zero and confirmed default after enabling", () => {
@@ -191,14 +189,16 @@ test("Project settings never writes capacity when opened, remounted or updated",
   const { document } = parseHTML("<section></section>");
   const panel = document.querySelector("section"), sent = [];
   const render = load("renderIssuesSettingsPanel");
-  for (const status of [
-    { max_active_agents: 0, max_active_agents_override: null },
-    { max_active_agents: 2, max_active_agents_override: 8 },
-    { agent_roster_capacity: 5, agent_roster_revision: 3, max_active_agents: 2 },
+  for (const [status, note] of [
+    [{ max_active_agents_override: null }, "Not known yet."],
+    [{ max_active_agents: 2, max_active_agents_override: 8 }, "Up to 2 things, the limit of this computer."],
+    [{ agent_roster_capacity: 5, agent_roster_revision: 3, max_active_agents: 2 }, "Up to 2 things: the lower of 5 agents and this computer's limit of 2."],
+    [{ agent_roster_capacity: 1, max_active_agents: 4 }, "Up to 1 thing: the lower of 1 agent and this computer's limit of 4."],
   ]) {
     render(panel, { project: { project_root: "/A" }, status, send: message => sent.push(message),
       launchControls: [...panel.querySelectorAll("[data-action]")] });
     assert.equal(panel.querySelectorAll('[aria-label^="Max active"], [aria-label="Apply Max active"], .settings-issues-capacity').length, 0);
+    assert.equal(panel.querySelector("[data-project-capacity] .settings-help").textContent, note);
     assert.doesNotMatch(panel.textContent, /This project allocation|Measuring capacity|All projects on this machine/);
     assert.equal(panel.querySelectorAll('[data-action="monitor-autonomous"]').length, 1);
     assert.equal(panel.querySelectorAll('[data-action="monitor-toggle"]').length, 0);
@@ -401,7 +401,7 @@ test("section-addressed Settings selects and focuses the requested project panel
 });
 
 test("Settings contains execution settings without mounting the Issues Kanban", () => {
-  assert.match(source, /\["issues", "Issues execution settings"\]/);
+  assert.match(source, /\["issues", "This project"\]/);
   assert.doesNotMatch(source, /mountIssues\(windowData, issuesHost\)/);
   assert.match(source, /Auto-apply updates/);
   assert.match(source, /at least one open project.*Autonomous/);

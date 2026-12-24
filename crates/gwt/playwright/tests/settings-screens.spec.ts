@@ -38,6 +38,18 @@ test.describe("Machine settings", () => {
             z_index: 1, geometry: { x: 40, y: 40, width: 900, height: 760 } }],
         } }],
       } };
+      let chosen = ["claude"];
+      const tools = [["claude", "Claude Code"], ["codex", "Codex"]];
+      const entry = (id: string) => ({ environment_id: id, tool: id, tool_name: tools.find(tool => tool[0] === id)![1],
+        name: `${tools.find(tool => tool[0] === id)![1]} 1` });
+      const environments = () => ({ kind: "execution_environments", view: {
+        model_choices: {}, active_sessions: [], via_options: [], pool_providers: [],
+        accounts: tools.map(([id, name]) => ({ id, tool: id, tool_name: name, name: `${name} 1`, sign_in: "signed_in" })),
+        environments: tools.map(([id, name]) => ({ id, name: `${name} 1`, account_id: id, account_name: `${name} 1`,
+          kind: "set", via_tool: id, via_tool_name: name, tool_installed: true, runtime: {}, projects: [] })),
+        pm: { saved: true, entries: ["claude", "codex"].map(entry) },
+        project: { project_root: "/fixture", saved: true, docker_services: [], entries: chosen.map(entry) },
+      } });
       const answers: Record<string, (message: any) => object> = {
         frontend_ready: () => workspace,
         get_system_settings: () => ({ kind: "system_settings", language: "auto", board_provider: "local",
@@ -62,6 +74,14 @@ test.describe("Machine settings", () => {
         get_update_settings: () => ({ kind: "update_settings", project_root: "/fixture", status: {
           auto_apply_updates: false, auto_apply_updates_effective: false, update_drain: null } }),
         check_for_updates: () => ({ kind: "update_check_result", checking: false, offer_update: true, result: { state: "up_to_date" } }),
+        get_execution_environments: () => environments(),
+        set_project_execution_environments: ({ environment_ids }) => { chosen = environment_ids; return environments(); },
+        agent_roster: ({ project_key, request_id }) => ({ kind: "agent_roster", request_id, roster: {
+          project_key, revision: 1, revision_decimal: "1", capacity: 2, by_session: {}, error: null, members: [
+            { agent_member_id: "pm", name: "Mio", traits: { dedicated_pm: true } },
+            { agent_member_id: "m1", name: "Ren", traits: { speed: "fast", personality: "Writes tests first." } },
+            { agent_member_id: "m2", name: "Sora", traits: {} },
+          ] } }),
         load_profile: message => ({ kind: "profile_snapshot", id: message.id, snapshot: {
           active_profile: "default", selected_profile: "review", profiles,
           os_env: [{ key: "HTTP_PROXY", value: secret }, { key: "PATH", value: secret }], merged_preview: [] } }),
@@ -101,12 +121,13 @@ test.describe("Machine settings", () => {
     const settings = page.locator(".settings-root");
     for (const [width, height] of WIDTHS) {
       await page.setViewportSize({ width, height });
-      for (const tab of ["general", "environment", "board", "metrics", "system"]) {
+      for (const tab of ["general", "environment", "board", "metrics", "system", "issues"]) {
         await settings.locator(`[data-settings-tab="${tab}"]`).click();
         const panel = settings.locator(`[data-settings-panel="${tab}"]`);
         await expect(panel).toBeVisible();
         if (tab === "environment") await expect(panel.getByText('Variables in "review"')).toBeVisible();
         if (tab === "board") await expect(panel.getByRole("switch", { name: "Quiet hours", exact: true })).toBeVisible();
+        if (tab === "issues") await expect(panel.getByRole("switch", { name: "Codex 1", exact: true })).toBeVisible();
         if (tab === "general") await expect(panel.getByText(/^Signed in as octo without/)).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
           `${tab} keeps the page still at ${width}px`).toBe(true);
@@ -155,6 +176,21 @@ test.describe("Machine settings", () => {
     expect(await sent(page, "native_notification_permission"), "opening the tab never asks")
       .toEqual([{ kind: "native_notification_permission", ask: false }]);
     await expect(panel.getByLabel("Board provider")).toBeVisible();
+  });
+
+  test("this project chooses its environments and shows the agents it shares", async ({ page }) => {
+    await page.locator('[data-settings-tab="issues"]').click();
+    const panel = page.locator('[data-settings-panel="issues"]');
+    await expect(panel.getByRole("switch", { name: "Claude Code 1", exact: true })).toBeDisabled();
+    await panel.getByRole("switch", { name: "Codex 1", exact: true }).check();
+    await expect(panel.getByRole("switch", { name: "Claude Code 1", exact: true })).toBeEnabled();
+    expect(await sent(page, "set_project_execution_environments")).toEqual([
+      { kind: "set_project_execution_environments", environment_ids: ["claude", "codex"] }]);
+    const agents = panel.locator(".project-agents");
+    await expect(agents.locator("[data-project-agent]")).toHaveCount(2);
+    await expect(agents).toContainText("a change on the Agents page applies to every project");
+    await expect(agents.getByRole("button")).toHaveText(["Open Agents"]);
+    expect(await sent(page, "change_project_crew")).toEqual([]);
   });
 
   test("environment values stay hidden, and are read only once their tab opens", async ({ page }) => {

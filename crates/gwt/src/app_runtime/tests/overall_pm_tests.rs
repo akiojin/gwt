@@ -1,0 +1,344 @@
+//! The overall PM in the running app (#8152).
+
+use super::*;
+use gwt::overall_pm::{self, conversation, delivery, record::Sent};
+
+/// Run every queued worker and every event it raised.
+fn settle(runtime: &mut AppRuntime) -> Vec<OutboundEvent> {
+    let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+        panic!("queued fixture workers");
+    };
+    let tasks = Arc::clone(tasks);
+    let AppEventProxy::Stub(raised) = &runtime.proxy else {
+        panic!("fixture event sink");
+    };
+    let raised = Arc::clone(raised);
+    let mut events = Vec::new();
+    loop {
+        let queued = std::mem::take(&mut *tasks.lock().unwrap());
+        let had_tasks = !queued.is_empty();
+        for task in queued {
+            task();
+        }
+        let completed = std::mem::take(&mut *raised.lock().unwrap());
+        if !had_tasks && completed.is_empty() {
+            return events;
+        }
+        for event in completed {
+            events.extend(match runtime.accept_project_completion(event) {
+                Some(UserEvent::OverallPmObserved(observed)) => {
+                    runtime.overall_pm_observed(observed)
+                }
+                Some(UserEvent::PmDeliveryClaimed(claimed)) => {
+                    runtime.pm_delivery_claimed(*claimed)
+                }
+                Some(UserEvent::ProjectNavigationPrepared(prepared)) => {
+                    runtime.handle_project_navigation_prepared(*prepared)
+                }
+                Some(UserEvent::RemoteRuntimeCommandComplete(completion)) => {
+                    runtime.handle_remote_runtime_command_complete(*completion)
+                }
+                Some(UserEvent::Dispatch(events)) => events,
+                _ => Vec::new(),
+            });
+        }
+    }
+}
+
+fn look(runtime: &mut AppRuntime) -> Vec<OutboundEvent> {
+    runtime.scan_overall_pm();
+    settle(runtime)
+}
+
+fn hub(runtime: &mut AppRuntime, event: serde_json::Value) -> Vec<serde_json::Value> {
+    let mut events = runtime.handle_frontend_event_in_scope(
+        "home".into(),
+        serde_json::from_value(event).expect("frontend event"),
+        &ClientScope::Hub,
+    );
+    events.extend(settle(runtime));
+    events
+        .iter()
+        .filter(|event| event.target == DispatchTarget::Client("home".into()))
+        .map(|event| serde_json::to_value(&event.event).unwrap())
+        .collect()
+}
+
+fn turn_on() {
+    overall_pm::prepare_home().unwrap();
+    overall_pm::set_enabled(true).unwrap();
+}
+
+#[test]
+fn a_machine_that_never_used_it_does_nothing() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    assert!(look(&mut runtime).is_empty());
+    assert_eq!(runtime.tabs.len(), 1);
+    let home = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "load_home_conversation", "request_id": 1}),
+    );
+    assert_eq!(home.len(), 1);
+    assert!(home[0].get("all").is_none(), "Home stays as it was");
+    let refused = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "home_pm_send", "text": "Hello", "request_id": 2}),
+    );
+    assert_eq!(refused[0]["ok"], false);
+    assert!(!overall_pm::directory().exists());
+}
+
+/// first-run-setup FR-017: on a new machine the PM starts with the person's
+/// Start, not with the switch.
+#[test]
+fn on_a_new_machine_it_waits_for_the_setup_to_start_it() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = sample_runtime(temp.path(), Vec::new(), None);
+    runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+    overall_pm::set_enabled(true).unwrap();
+    look(&mut runtime);
+    assert!(runtime.tabs.is_empty(), "nothing starts by itself");
+    gwt::agent_registry::prepare_agent_storage().unwrap();
+    assert!(gwt::first_run_setup::waits_for_start().unwrap());
+
+    let tools = [gwt::first_run_setup::SetupToolView {
+        name: "Claude Code 1".into(),
+        tool: "claude".into(),
+        installed: true,
+    }];
+    let offered = gwt::first_run_setup::SetupCrew::proposed().unwrap();
+    gwt::first_run_setup::start(&tools, offered).unwrap();
+    look(&mut runtime);
+    assert!(runtime.tabs.iter().any(|tab| tab.is_overall_pm_home()));
+}
+
+#[test]
+fn turning_it_on_opens_its_place_out_of_sight() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    overall_pm::set_enabled(true).unwrap();
+    let events = look(&mut runtime);
+    let homes = |runtime: &AppRuntime| {
+        runtime
+            .tabs
+            .iter()
+            .filter(|tab| tab.is_overall_pm_home())
+            .count()
+    };
+    assert_eq!(homes(&runtime), 1);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event.event, BackendEvent::ProjectOpened { .. })),
+        "nobody is taken to it"
+    );
+    assert_eq!(runtime.hub_state_view().projects.len(), 1);
+    assert!(runtime.recent_projects.is_empty());
+    let home = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "load_home_conversation", "request_id": 1}),
+    );
+    assert_eq!(home[0]["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(home[0]["all"]["messages"], serde_json::json!([]));
+
+    look(&mut runtime);
+    assert_eq!(homes(&runtime), 1, "it is opened once");
+    let tab = runtime
+        .tabs
+        .iter()
+        .find(|tab| tab.is_overall_pm_home())
+        .unwrap();
+    let context = runtime.project_context(&tab.id).unwrap();
+    assert!(
+        runtime
+            .project_execution_admission(&context, &["pm".into()])
+            .is_ok(),
+        "it runs without a window of its own"
+    );
+}
+
+#[test]
+fn a_project_pm_gets_the_message_when_it_is_free_and_only_once() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, window) = owner_browser_input_fixture(temp.path());
+    let shown = runtime.test_context().project_key.to_string();
+    turn_on();
+    look(&mut runtime);
+    let root = temp.path().join("browser-input-project");
+    let key = overall_pm::project_key(&root);
+    assert_eq!(
+        shown, key,
+        "the app and the record name a project the same way"
+    );
+    let said = conversation::say("Fix the login", None).unwrap();
+    conversation::forward(
+        vec![said.id.clone()],
+        vec![Sent {
+            project: key.clone(),
+            part: None,
+            theme: None,
+        }],
+        |_| false,
+    )
+    .unwrap();
+    let waits = || delivery::owner_waits_for(&key);
+
+    for busy in [WindowProcessStatus::Running, WindowProcessStatus::Waiting] {
+        runtime.runtimes.get_mut(&window).unwrap().status = busy;
+        look(&mut runtime);
+        assert!(waits(), "{busy:?}: it is not cut into a turn or a question");
+    }
+    runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Idle;
+    runtime.runtimes[&window]
+        .has_unsent_user_input
+        .store(true, std::sync::atomic::Ordering::Release);
+    look(&mut runtime);
+    assert!(waits(), "what a person is typing is left alone");
+    runtime.runtimes[&window]
+        .has_unsent_user_input
+        .store(false, std::sync::atomic::Ordering::Release);
+    look(&mut runtime);
+    assert!(!waits());
+    assert!(runtime.overall_pm_in_flight_is_empty());
+
+    // The overall PM itself is not running here, so its own copy stays.
+    assert!(delivery::owner_waits_for(
+        &overall_pm::load().unwrap().home_key.unwrap()
+    ));
+}
+
+#[test]
+fn home_records_a_message_and_lets_the_owner_put_it_right() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, window) = owner_browser_input_fixture(temp.path());
+    runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Idle;
+    let key = runtime.test_context().project_key.to_string();
+    turn_on();
+    look(&mut runtime);
+    let sent = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "home_pm_send", "text": "Make it faster\r", "request_id": 5}),
+    );
+    assert_eq!(sent[0]["kind"], "pane_send_result");
+    assert_eq!(sent[0]["ok"], true);
+    let id = sent[0]["message_id"].as_str().unwrap().to_owned();
+
+    let refused = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "home_message_move", "message_id": id,
+            "project_keys": ["ffffffffffffffff"], "request_id": 6}),
+    );
+    assert_eq!(refused[0]["ok"], false);
+    let moved = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "home_message_move", "message_id": id,
+            "project_keys": [key], "request_id": 7}),
+    );
+    assert_eq!(moved[0]["kind"], "home_message_result");
+    assert_eq!(moved[0]["ok"], true, "{moved:?}");
+    let all = |runtime: &mut AppRuntime| {
+        hub(
+            runtime,
+            serde_json::json!({"kind": "load_home_conversation", "request_id": 8}),
+        )
+        .remove(0)["all"]
+            .clone()
+    };
+    let shown = all(&mut runtime);
+    let message = &shown["messages"][0];
+    assert_eq!(message["text"], "Make it faster");
+    assert_eq!(message["sent_to"][0]["project_key"], key.as_str());
+    assert_eq!(message["sent_to"][0]["state"], "queued");
+    // It counts as passed on once that project's PM began on it.
+    conversation::begin_turn(
+        &overall_pm::Role::Project(key.clone()),
+        "pm",
+        "Make it faster",
+    )
+    .unwrap();
+    let shown = all(&mut runtime);
+    assert_eq!(shown["messages"][0]["sent_to"][0]["state"], "delivered");
+
+    let cancelled = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "home_message_cancel", "message_id": id, "request_id": 9}),
+    );
+    assert_eq!(cancelled[0]["ok"], true);
+    assert_eq!(all(&mut runtime)["messages"][0]["cancelled"], true);
+}
+
+#[test]
+fn home_shows_decisions_in_the_chat_and_tells_the_overall_pm_the_answer() {
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    let key = runtime.test_context().project_key.to_string();
+    turn_on();
+    look(&mut runtime);
+    let root = temp.path().join("browser-input-project");
+    let decision = queue::register(
+        &root,
+        &queue::Registration {
+            issue: Some(1),
+            kind: Some("product".into()),
+            target: Some("storage".into()),
+            question: Some("Which storage?".into()),
+            materials: Some("Both work.".into()),
+            options: vec!["Keep".into(), "Change".into()],
+            recommendation: Some("Keep".into()),
+            reason: None,
+            session_id: Some("gone".into()),
+        },
+    )
+    .unwrap()
+    .item;
+    let load = serde_json::json!({"kind": "load_home_conversation", "request_id": 1});
+    let shown = hub(&mut runtime, load.clone()).remove(0);
+    assert_eq!(shown["all"]["waiting_total"], 1);
+    let card = &shown["all"]["messages"][0]["decision"];
+    assert_eq!(card["project_key"], key.as_str());
+    assert_eq!(card["decision"]["question"], "Which storage?");
+
+    hub(
+        &mut runtime,
+        serde_json::json!({"kind": "home_answer_decision", "project_key": key,
+            "decision_id": decision.id, "answer": "Keep", "request_id": 2}),
+    );
+    let shown = hub(&mut runtime, load).remove(0);
+    assert_eq!(shown["all"]["waiting_total"], 0);
+    let card = &shown["all"]["messages"][0]["decision"]["decision"];
+    assert_eq!(card["answer"]["text"], "Keep", "the card stays in place");
+    let told = &overall_pm::record::conversation().unwrap().outcomes[0];
+    assert_eq!(told.asked.as_deref(), Some("Which storage?"));
+    assert_eq!(told.text, "Keep");
+}
+
+#[test]
+fn home_lists_the_issue_sessions_of_every_project_without_the_pms() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, window) = owner_browser_input_fixture(temp.path());
+    runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Idle;
+    let sessions = |runtime: &mut AppRuntime| {
+        hub(
+            runtime,
+            serde_json::json!({"kind": "load_home_sessions", "request_id": 3}),
+        )
+        .remove(0)["sessions"]
+            .clone()
+    };
+    assert_eq!(sessions(&mut runtime), serde_json::json!([]));
+    runtime.tabs[0]
+        .workspace
+        .set_linked_issue_number("agent", Some(42));
+    let listed = sessions(&mut runtime);
+    assert_eq!(listed[0]["issue_number"], 42);
+    assert_eq!(listed[0]["state"], "idle");
+}

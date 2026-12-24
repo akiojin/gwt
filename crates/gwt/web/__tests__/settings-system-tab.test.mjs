@@ -61,7 +61,7 @@ function loadFunctionWithDeps(name, deps) {
   )();
 }
 
-function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mountNotificationSettings, getThemeManager, activeProjectTab = () => ({ project_root: "/projects/A", title: "Project A" }) } = {}) {
+function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mountNotificationSettings, mountProjectAgents, getThemeManager, activeProjectTab = () => ({ project_root: "/projects/A", title: "Project A" }) } = {}) {
   const { document, window } = parseHTML("<html><body><main></main></body></html>");
   // linkedom exposes HTMLSelectElement.value as getter-only.
   Object.defineProperty(window.HTMLSelectElement.prototype, "value", { configurable: true, writable: true, value: "" });
@@ -88,7 +88,7 @@ function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mo
     },
     focusWindowLocally() {},
     activeProjectTab,
-    focusOrSpawnPreset() {}, renderUsagePanel() {}, mountEnvironmentSets, mountNotificationSettings, getThemeManager,
+    focusOrSpawnPreset() {}, renderUsagePanel() {}, mountEnvironmentSets, mountNotificationSettings, mountProjectAgents, getThemeManager,
     indexStatusByProjectRoot: new Map(), pmSettingsPanel: { mount() {} },
     mountIssues(_windowData, host) {
       host.innerHTML = '<div class="issue-bridge-root"><div class="knowledge-monitor-bar"></div><div class="workspace-toolbar"></div><button data-action="monitor-settings"></button></div>';
@@ -1274,7 +1274,7 @@ test("Settings opens on General with the machine tabs first, then tools and the 
   assert.deepEqual(groups, [
     ["General", "PM", "Work", "Environment variables", "Notifications & Board", "Measurement", "System"],
     ["Supported Agents", "Custom Agents", "Agent Backends", "Usage & Limits"],
-    ["Issues execution settings", "Hook Center"],
+    ["This project", "Hook Center"],
   ]);
   assert.match(body.querySelector('[data-settings-scope="project"]').textContent, /Project settings · Project A/);
   const shown = () => [...body.querySelectorAll('[role="tabpanel"]')]
@@ -2184,6 +2184,30 @@ test("this computer's notifications are placed when their tab first opens and re
   assert.equal(hosts.length, 1);
   assert.ok(body.querySelector('[data-settings-panel="board"]').contains(hosts[0]));
   assert.equal(body.querySelector('[data-settings-panel="board"] .settings-card-title').textContent, "Board");
+  surface.disposeSettingsBody(body);
+  assert.equal(released, 1);
+});
+
+test("project settings run from how work runs to the environment variables, and hold every earlier control", () => {
+  const hosts = [];
+  let released = 0;
+  const { surface, body, flush } = createSettingsHarness({ mountProjectAgents: host => {
+    hosts.push(host);
+    host.append(Object.assign(host.ownerDocument.createElement("h3"), { className: "settings-card-title", textContent: "Agents" }));
+    return { unmount: () => { released += 1; } };
+  } });
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  assert.equal(hosts.length, 0, "the agents are read when the tab opens");
+  body.querySelector('[data-settings-tab="issues"]').click();
+  surface.applyIssueSettingsStatus({ enabled: true, max_active_agents: 4, agent_roster_capacity: 2 }, "/projects/A");
+  flush();
+  const panel = body.querySelector('[data-settings-panel="issues"]');
+  assert.deepEqual([...panel.querySelectorAll(".settings-card-title")].map(title => title.textContent),
+    ["How work runs", "Agents", "Environment variables"], "the execution environments come from their own surface");
+  assert.ok(panel.querySelector("[data-settings-environments]").compareDocumentPosition(panel.querySelector("[data-project-environment-set]"))
+    & 4, "the variables come after the execution environments");
+  for (const name of ["Autonomous", "Auto-refill", "Refill limit", "Allowed labels"]) assert.ok(panel.querySelector(`[aria-label="${name}"]`), name);
+  assert.match(panel.textContent, /With "Pass nothing" they get none\. The Project Manager always gets the set "default"/);
   surface.disposeSettingsBody(body);
   assert.equal(released, 1);
 });

@@ -1,4 +1,5 @@
 import { createCloseProjectController } from "./close-project-confirm-modal.js";
+import { CONNECTION_OVERLAY_GRACE_MS } from "./connection-overlay.js";
 import { createProjectAutonomyControl } from "./project-autonomy.js";
 // The page served at `/` (Issue #4538 AC-3, Issue #7639). It has three views
 // and is never a workspace, dashboard, or tab strip:
@@ -9,10 +10,12 @@ import { createProjectAutonomyControl } from "./project-autonomy.js";
 //   below it (Issue #8079). Every Project entry is a real, path-free link.
 // - Setup: the first-run setup (Issue #7731). It opens by itself while this
 //   machine still needs it, and from Settings at any time.
+// - Open: choosing a project and what gwt found in it, before it starts.
 // - Environments: the execution environments and accounts of this machine
 //   (Issue #7648 AC-7), the same screen a project page opens from its header.
 import { renderProjectCloneModal, createFolderPickerController, createOpenProjectPathForm } from "./project-clone-modal.js";
 import { HUB_DECISIONS_URL_PATH, HUB_URL_PATH, PROJECT_SCREENS, projectUrlPath, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
+import { formatClockTime } from "./time-format.js";
 import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createAppChrome } from "./app-chrome.js";
@@ -21,11 +24,14 @@ import { createThemeToggleModel } from "./theme-toggle.js";
 import { createHomeConversation } from "./home-conversation.js";
 import { createHomeTasks } from "./home-tasks.js";
 import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js";
+import { createCrewSettings } from "./crew-settings.js";
+import { createInitialSetup } from "./initial-setup.js";
+import { createOpenProject, isOpenProjectRequest } from "./open-project.js";
 import { createExecutionEnvironments } from "./execution-environments.js";
 import { createProviderUsageSurface } from "./provider-usage-surface.js";
 
 // The view a `/?view=…` link opens; anything else is Home.
-const HUB_VIEWS = Object.freeze(["home", "tasks", "projects", "setup", "environments"]);
+const HUB_VIEWS = Object.freeze(["home", "tasks", "projects", "setup", "environments", "open", "agents"]);
 // Issue #8079: the Projects search appears once the list is this long.
 const SEARCH_MIN_PROJECTS = 8;
 
@@ -58,6 +64,28 @@ function openLoginTerminal(doc, element, onData) {
     },
   };
 }
+
+// What the setup in two steps waits for.
+const SETUP_EVENT_KINDS = new Set([
+  "setup_checks",
+  "first_run_setup_error",
+  "supported_agent_maintenance",
+  "pool_account_login_started",
+  "pool_account_login_output",
+  "pool_account_login_finished",
+]);
+
+// What opening a project waits for.
+const OPEN_EVENT_KINDS = new Set([
+  "project_inspected",
+  "github_repository_search_results",
+  "github_repository_search_error",
+  "clone_project_progress",
+  "clone_project_done",
+  "clone_project_error",
+  "project_opened",
+  "project_open_error",
+]);
 
 const HUB_RESULT_KINDS = new Set([
   "hub_state",
@@ -136,13 +164,17 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const addTitle = node("h2", "gwt-hub__section-title", "Add a project");
   addTitle.id = "gwt-hub-add-title";
   const actions = node("div", "gwt-hub__actions");
-  const openFolder = node("button", "wizard-button primary", "Open Folder…");
+  const openFolder = node("button", "wizard-button", "Open Folder…");
   openFolder.type = "button";
   openFolder.dataset.hubAction = "open-folder";
+  const openProjectButton = node("button", "wizard-button primary", "Open a project…");
+  openProjectButton.type = "button";
+  openProjectButton.dataset.hubAction = "open-project";
+  openProjectButton.addEventListener("click", () => showView("open"));
   const cloneButton = node("button", "wizard-button", "Clone from GitHub…");
   cloneButton.type = "button";
   cloneButton.dataset.hubAction = "clone";
-  actions.append(openFolder, cloneButton);
+  actions.append(openProjectButton, openFolder, cloneButton);
   addSection.append(addTitle, actions, createOpenProjectPathForm(doc, (path) => {
     beginOpenRequest();
     send({ kind: "reopen_recent_project", path });
@@ -151,6 +183,25 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const notice = node("p", "gwt-hub__notice");
   notice.setAttribute("role", "status");
   notice.hidden = true;
+  // While the connection is down this page can still be read, so it says
+  // what does not work instead of covering it. A quick reconnect shows nothing.
+  const offline = node("div", "gwt-hub__offline");
+  offline.setAttribute("role", "status");
+  offline.hidden = true;
+  const reconnect = node("button", "text-button", "Reconnect now");
+  reconnect.type = "button";
+  reconnect.addEventListener("click", () => connect());
+  offline.append(node("span", "", "Connection to gwt was lost. Reconnecting automatically. What you send or press now does not reach gwt."), reconnect);
+  let offlineTimer = null;
+  function setOffline(lost) {
+    if (!lost) {
+      if (offlineTimer) win.clearTimeout(offlineTimer);
+      offlineTimer = null;
+      offline.hidden = true;
+    } else if (offline.hidden && !offlineTimer) {
+      offlineTimer = win.setTimeout(() => { offlineTimer = null; offline.hidden = false; }, CONNECTION_OVERLAY_GRACE_MS);
+    }
+  }
   const error = node("p", "gwt-hub__error");
   error.setAttribute("role", "alert");
   error.hidden = true;
@@ -191,9 +242,17 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   cloneDialog.tabIndex = -1;
   cloneModal.append(cloneDialog);
 
+  // Which screen the folder being chosen is for.
+  let folderFor = null;
+  const beginFolder = asker => {
+    const begun = picker.begin("clone_parent");
+    if (begun) folderFor = asker;
+    return begun;
+  };
   const picker = createFolderPickerController({
     send,
     onChange: (pending, message) => {
+      if (!pending) openProject.folderChosen(null);
       openFolder.textContent = pending ? "Choosing folder…" : "Open Folder…";
       openFolder.setAttribute("aria-busy", String(Boolean(pending)));
       cloneState = { ...cloneState, pickerPending: Boolean(pending), pickerMessage: message };
@@ -202,6 +261,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     },
     onSelected: (event) => {
       if (event.purpose === "clone_parent") {
+        if (folderFor === "open") { openProject.folderChosen(event.path); return; }
         cloneState = { ...cloneState, parentPath: event.path, error: "" };
         renderClone();
       }
@@ -240,7 +300,44 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     // A machine that cannot start work yet lands on its setup.
     onRequired: needed => { if (needed) showView("setup"); },
   });
-  const setupView = setup.element;
+  // The same setup in two steps, for a machine that uses the overall Project
+  // Manager. Which one shows follows the machine, never a choice on the page.
+  const setupEvents = createUiStateStore(null);
+  const initialSetup = createInitialSetup({
+    document: doc, send, events: setupEvents,
+    onHome: () => showView("home"),
+    openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),
+    createCanvas: () => doc.createElement("canvas"),
+  });
+  const { element: earlierSetupView } = setup;
+  const { element: initialSetupView } = initialSetup;
+  initialSetupView.hidden = true;
+  const setupView = node("div", "gwt-hub__setup");
+  setupView.append(earlierSetupView, initialSetupView);
+  const setupSnapshots = createUiStateStore(null);
+  setupSnapshots.subscribe(snapshot => snapshot, snapshot => {
+    if (!snapshot) return;
+    const twoSteps = initialSetup.applyView(snapshot);
+    initialSetupView.hidden = !twoSteps;
+    earlierSetupView.hidden = twoSteps;
+    // A new machine sees nothing but its setup.
+    doc.body.classList.toggle("route-body--setup", twoSteps && Boolean(snapshot.needs_setup));
+  });
+  // The Project Manager and the agents, on such a machine. An earlier one has
+  // its ledger on a project's page.
+  const crewSettings = createCrewSettings({
+    document: doc, send, events: setupEvents, createCanvas: () => doc.createElement("canvas"),
+    toolActions: { tools: () => win.location.assign(firstRunSetupUrlPath("tools")), envs: () => showView("environments") },
+  });
+  const { element: agentsView } = crewSettings;
+  agentsView.classList.add("gwt-hub__environments");
+  agentsView.hidden = true;
+  let hasCrew = false;
+  setupSnapshots.subscribe(snapshot => snapshot, snapshot => {
+    if (!snapshot) return;
+    hasCrew = crewSettings.applyView(snapshot);
+    if (view === "agents" && !hasCrew) openLedger();
+  });
   // Issue #7648 AC-7: the execution environments screen. Its definitions,
   // the usage snapshot and the tool catalog reach this page as they reach a
   // project page; nothing here is project-scoped, so it has no priority list.
@@ -275,7 +372,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       case "pool_account_login_started":
       case "pool_account_login_output":
       case "pool_account_login_finished":
-        poolLoginEvents.update(() => event);
+        // A sign-in opened by the setup is not the environments screen's.
+        if (view !== "setup") poolLoginEvents.update(() => event);
         return true;
       case "provider_usage":
         applyProviderUsageUi({
@@ -292,8 +390,22 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
         return false;
     }
   }
+  const openEvents = createUiStateStore(null);
+  const openProject = createOpenProject({
+    document: doc, send, events: openEvents,
+    chooseFolder: () => beginFolder("open"),
+    projectUrl: projectUrlPath,
+    onOpened: (project, { changesLayout }) => {
+      // The project's own page asks before its folder changes.
+      if (changesLayout) { win.location.assign(projectUrlPath(project.project_key)); return; }
+      home.actions.openChannel(project.project_key);
+      showView("home");
+      showNotice(project);
+    },
+  });
+  const { element: openView } = openProject;
   projectsView.append(header, search, orphanSection.element, openSection.element, recentSection.element, addSection);
-  root.append(notice, error, homeView, tasksView, projectsView, setupView, environmentsView);
+  root.append(offline, notice, error, homeView, tasksView, projectsView, setupView, environmentsView, openView, agentsView);
 
   function showView(next) {
     view = HUB_VIEWS.includes(next) ? next : "home";
@@ -304,6 +416,10 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     else tasks.dispose();
     projectsView.hidden = view !== "projects";
     setupView.hidden = view !== "setup";
+    openView.hidden = view !== "open";
+    if (agentsView.hidden && view === "agents") crewSettings.reload();
+    agentsView.hidden = view !== "agents";
+    if (view !== "setup") initialSetup.leave();
     const showEnvironments = view === "environments";
     if (environmentsView.hidden === showEnvironments) {
       environmentsView.hidden = !showEnvironments;
@@ -317,7 +433,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     }
     // Home fills the screen and scrolls its own timeline.
     doc.body.classList.toggle("route-body--chat", view === "home");
-    setActiveSurface(view === "home" && decisionsRoute ? "decisions" : view);
+    setActiveSurface(view === "home" && decisionsRoute ? "decisions" : view === "open" ? "projects" : view);
   }
 
   function projectLink(project, className = "gwt-hub__project") {
@@ -332,8 +448,9 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   function renderList(list, all, emptyText, renderEntry) {
     list.replaceChildren();
     const needle = search.hidden ? "" : search.value.trim().toLowerCase();
+    // A closed project is found by its path too, which the page never shows.
     const entries = needle
-      ? all.filter(entry => projectDisplayName(entry).toLowerCase().includes(needle))
+      ? all.filter(entry => [projectDisplayName(entry), entry.path || ""].some(text => text.toLowerCase().includes(needle)))
       : all;
     if (entries.length === 0) {
       list.append(node("li", "gwt-hub__empty", all.length ? "No project matches." : emptyText));
@@ -375,6 +492,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       const working = project.autonomy?.active_agents;
       const parts = [
         note?.said ? ["said", note.said] : null,
+        note?.said && Number.isFinite(Date.parse(note.at)) ? ["at", `Last message ${formatClockTime(note.at).text}`] : null,
         note ? note.waiting === null ? ["unknown", "Decisions unavailable"]
           : note.waiting > 0 ? ["waiting", `${note.waiting} waiting for you`] : null : null,
         Number.isSafeInteger(working) ? ["working", `${working} working`] : null,
@@ -526,7 +644,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
         cloneState = { ...cloneState, url };
         renderClone();
       },
-      onParentSelect: () => picker.begin("clone_parent"),
+      onParentSelect: () => beginFolder("clone"),
       onParentChange: (parentPath) => {
         cloneState = { ...cloneState, parentPath };
         renderClone();
@@ -633,6 +751,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
 
   openResults.subscribe(state => state, result => {
     if (!result) return;
+    // An error of the open screen is said there.
+    if (result.kind === "project_open_error" && isOpenProjectRequest(result.request_id)) return;
     if (result.kind === "project_opened") showNotice(result);
     else if (result.kind === "orphan_daemon_result") showError(result.message);
     else if (result.kind === "issue_monitor_toast") {
@@ -648,6 +768,9 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (event && picker.receive(event)) return;
     if (event?.kind === 'home_conversation') tasksRefresh.update(() => event.request_id);
     if (event && home.receive(event)) return;
+    if (event?.kind === "first_run_setup") setupSnapshots.update(() => ({ ...event.view }));
+    if (OPEN_EVENT_KINDS.has(event?.kind)) openEvents.update(() => ({ ...event }));
+    if (SETUP_EVENT_KINDS.has(event?.kind)) setupEvents.update(() => ({ ...event }));
     if (event && setup.receive(event)) return;
     if (event && closeController.receive(event)) return;
     if (receiveEnvironments(event)) return;
@@ -678,7 +801,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     }
     if (["confirm_close_project", "cancel_close_project", "preview_close_project", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision",
       "load_home_sessions", "home_message_move", "home_message_cancel",
-      "get_first_run_setup", "save_first_run_setup"].includes(message.kind)) return "unavailable";
+      "get_first_run_setup", "save_first_run_setup", "get_setup_checks", "start_first_run_setup"].includes(message.kind)) return "unavailable";
     queued.push(message);
     return "queued";
   }
@@ -692,10 +815,14 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     connection.addEventListener("open", () => {
       if (socket !== connection) return;
       setConnection("connected");
+      setOffline(false);
       connection.send(JSON.stringify({ kind: "frontend_ready" }));
       closeController.reconnect();
       home.connected();
       setup.connected();
+      initialSetup.connected();
+      crewSettings.connected();
+      openProject.connected();
       const replayedCloneSearchQueries = [];
       for (const message of queued.splice(0)) {
         connection.send(JSON.stringify(message));
@@ -722,9 +849,13 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     connection.addEventListener("close", () => {
       if (socket !== connection) return;
       setConnection("disconnected");
+      setOffline(true);
       closeController.connectionLost();
       home.connectionLost();
       setup.connectionLost();
+      initialSetup.connectionLost();
+      crewSettings.connectionLost();
+      openProject.connectionLost();
       environments.connectionLost();
       closeCloneTab();
       if (cloneState.cloning) {
@@ -763,8 +894,12 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     const action = params.get("action");
     // An action link opens the picker's own flow, so it lands on Projects.
     showView(action === "open-folder" || action === "clone" ? "projects" : params.get("view"));
+    if (params.get("from")) openProject.show(params.get("from"));
     // A Settings link opens the setup on the step it names.
-    if (params.get("step")) setup.showStep(params.get("step"));
+    if (params.get("step")) {
+      setup.showStep(params.get("step"));
+      initialSetup.showStep(params.get("step"));
+    }
     if (action === "open-folder") openFolderDialog();
     else if (action === "clone") openCloneDialog();
   }
@@ -782,7 +917,10 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (!project) { showView("projects"); return; }
     win.location.assign(`${projectUrlPath(project.project_key)}?view=${target}`);
   }
-  function openLedger() { openInProject("agents"); }
+  function openLedger() {
+    if (hasCrew) showView("agents");
+    else openInProject("agents");
+  }
   // Settings are served by a project page too.
   function openSettings() { openInProject("settings"); }
   // Home and the decisions list are one screen on two addresses.

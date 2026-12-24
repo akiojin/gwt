@@ -519,6 +519,11 @@ impl AppRuntime {
             );
             return Vec::new();
         }
+        // Turned off, the overall PM is not brought back by a crash recovery or
+        // a restart of gwt (#8152).
+        if tab.is_overall_pm_home() && !gwt::overall_pm::enabled() {
+            return Vec::new();
+        }
         let project_root = tab.project_root.clone();
         if !matches!(
             trigger,

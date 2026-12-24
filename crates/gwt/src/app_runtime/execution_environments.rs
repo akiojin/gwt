@@ -44,6 +44,27 @@ fn tool_name(tool: &str) -> String {
     )
 }
 
+fn service_name(tool: &str) -> String {
+    environments::service_name(tool).map_or_else(|| tool_name(tool), str::to_string)
+}
+
+/// The tools a person can meet on these screens that gwt's hooks do not reach.
+fn tools_without_hooks(store: &Store) -> Vec<String> {
+    let tools: std::collections::BTreeSet<&str> = POOL_PROVIDER_CHOICES
+        .into_iter()
+        .chain(TOOLS_THAT_READ_THEIR_OWN_SETTINGS)
+        .chain(store.environments.iter().map(|item| item.via_tool.as_str()))
+        .collect();
+    tools
+        .into_iter()
+        .filter(|tool| {
+            gwt_agent::resolve_agent_id(tool)
+                .is_none_or(|agent| !gwt::managed_assets::has_managed_hooks(&agent))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 fn project_root(context: Option<&ProjectContext>) -> Option<String> {
     context.map(|context| context.project_root.display().to_string())
 }
@@ -120,8 +141,8 @@ pub(crate) fn execution_environments_view(
                 ExecutionEnvironmentViaOptionView {
                     account_id: account.id.clone(),
                     via_tool: tool.to_string(),
-                    blocked_reason: store
-                        .via_refusal(&account.id, tool)
+                    blocked_reason: environments::plan_refusal(&account.tool, tool)
+                        .or_else(|| store.via_refusal(&account.id, tool))
                         .map(|refusal| refusal.0)
                         .or_else(|| {
                             (!installed(tool)).then(|| {
@@ -185,6 +206,7 @@ pub(crate) fn execution_environments_view(
         pm,
         agent_priorities: store.agent_priorities.clone(),
         windows_shell_supported: cfg!(windows),
+        tools_without_hooks: tools_without_hooks(store),
         pool_providers: Vec::new(),
         active_sessions: Vec::new(),
         accounts: store
@@ -195,6 +217,7 @@ pub(crate) fn execution_environments_view(
                 name: account.name.clone(),
                 tool: account.tool.clone(),
                 tool_name: tool_name(&account.tool),
+                service_name: service_name(&account.tool),
                 sign_in: match signed_in(account) {
                     Some(true) => AccountSignInView::SignedIn,
                     Some(false) => AccountSignInView::SignedOut,
@@ -458,8 +481,7 @@ impl AppRuntime {
     /// is safe on the GUI event loop (Issue #7869 AC-1).
     fn known_project_roots(&self) -> Vec<(PathBuf, String)> {
         let mut seen = std::collections::BTreeSet::new();
-        self.tabs
-            .iter()
+        self.listed_tabs()
             .map(|tab| (tab.project_root.clone(), tab.title.clone()))
             .chain(
                 self.recent_projects
@@ -552,11 +574,12 @@ impl AppRuntime {
                     .map(|&tool| PoolAccountProviderView {
                         tool: tool.to_owned(),
                         tool_name: tool_name(tool),
+                        service_name: service_name(tool),
                         blocked_reason: Store::pool_add_refusal(tool)
                             .map(|reason| reason.0)
                             .or_else(|| {
                                 (!is_installed(tool))
-                                    .then(|| "Install this tool before adding an account.".into())
+                                    .then(|| "This tool is not installed. Install it first.".into())
                             }),
                     })
                     .collect();
@@ -842,6 +865,11 @@ impl AppRuntime {
                         .map(|_| ())
                 });
             }
+            FrontendEvent::RenamePoolAccount { account_id, name } => {
+                environments::mutate(|store| Ok(store.rename_account(&account_id, &name)?))
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            }
             FrontendEvent::DeletePoolAccount { account_id } => {
                 return match self.delete_pool_account(&account_id) {
                     Ok(()) => {
@@ -857,6 +885,12 @@ impl AppRuntime {
                 via_tool,
                 name,
             } => environments::mutate(|store| {
+                if let Some(refusal) = store
+                    .account(&account_id)
+                    .and_then(|account| environments::plan_refusal(&account.tool, &via_tool))
+                {
+                    return Err(refusal.into());
+                }
                 store.register_via(&account_id, &via_tool, name.as_deref())?;
                 Ok(())
             })
@@ -1100,6 +1134,34 @@ impl AppRuntime {
         client_id: &str,
         add_permission: bool,
     ) -> Vec<OutboundEvent> {
+        self.start_setup_sign_in(
+            client_id,
+            "github",
+            Ok(gwt::setup_checks::github_login(add_permission)),
+        )
+    }
+
+    /// Open the sign-in of an agent tool itself. The tool stores it at its
+    /// end, so leaving half way changes nothing either.
+    pub(super) fn start_tool_sign_in_events(
+        &mut self,
+        client_id: &str,
+        tool: &str,
+    ) -> Vec<OutboundEvent> {
+        let command = if gwt::setup_checks::SETUP_TOOLS.contains(&tool) {
+            account_homes::own_login_command(tool).map_err(|error| error.to_string())
+        } else {
+            Err("Sign in to this tool from its own command line.".into())
+        };
+        self.start_setup_sign_in(client_id, tool, command)
+    }
+
+    fn start_setup_sign_in(
+        &mut self,
+        client_id: &str,
+        id: &str,
+        command: Result<account_homes::AccountLogin, String>,
+    ) -> Vec<OutboundEvent> {
         self.close_pool_account_login(client_id);
         let login_id = uuid::Uuid::new_v4().to_string();
         self.pool_account_logins.insert(
@@ -1109,9 +1171,8 @@ impl AppRuntime {
                 active: None,
             },
         );
-        let command = gwt::setup_checks::github_login(add_permission);
-        let event = self
-            .open_login_terminal(client_id, &login_id, "github", command)
+        let event = command
+            .and_then(|command| self.open_login_terminal(client_id, &login_id, id, command))
             .unwrap_or_else(|message| {
                 self.close_pool_account_login(client_id);
                 BackendEvent::FirstRunSetupError { message }
@@ -1370,6 +1431,18 @@ mod tests {
 
     // Issue #7841 AC-1: each account says whether it is signed in, and says
     // so when gwt cannot tell.
+    // agents-and-environments-screens AC-008.
+    #[test]
+    fn tools_gwt_cannot_check_are_named() {
+        let named = view(&[], None).tools_without_hooks;
+        for tool in ["gh", "agy", "qwen"] {
+            assert!(named.iter().any(|item| item == tool), "{tool}: {named:?}");
+        }
+        for tool in ["claude", "codex", "grok", "hermes", "openclaw", "opencode"] {
+            assert!(!named.iter().any(|item| item == tool), "{tool}: {named:?}");
+        }
+    }
+
     #[test]
     fn each_account_reports_its_sign_in_state() {
         let mut store = store();

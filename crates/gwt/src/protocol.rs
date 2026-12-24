@@ -751,6 +751,24 @@ pub enum FrontendEvent {
         request_id: u64,
         #[serde(default)]
         history: std::collections::BTreeMap<String, String>,
+        /// The page of the overall PM's chat before this message (#8152).
+        #[serde(default)]
+        all_before: Option<String>,
+    },
+    /// The owner sends a message of the overall PM's chat to other projects.
+    HomeMessageMove {
+        message_id: String,
+        project_keys: Vec<String>,
+        request_id: u64,
+    },
+    /// The owner takes back a message of the overall PM's chat.
+    HomeMessageCancel {
+        message_id: String,
+        request_id: u64,
+    },
+    /// The Issue sessions of every open project, for Home.
+    LoadHomeSessions {
+        request_id: u64,
     },
     /// Issue #7654: read how many decisions every open project's queue has
     /// waiting, so a project page counts what Home shows without a PM window.
@@ -759,8 +777,9 @@ pub enum FrontendEvent {
     },
     /// Issue #7639: send one message from Home to the PM of an open project.
     /// The host resolves the PM pane from the project; the client never names
-    /// a session or a window.
+    /// a session or a window. Without a project it is for the overall PM.
     HomePmSend {
+        #[serde(default)]
         project_key: String,
         text: String,
         request_id: u64,
@@ -1238,6 +1257,17 @@ pub enum FrontendEvent {
         #[serde(default)]
         pm_name: Option<String>,
     },
+    /// Create the Project Manager and the agents of a new machine and start
+    /// (first-run-setup FR-017, FR-018). Nothing runs before it. Hub
+    /// connections only.
+    StartFirstRunSetup {
+        crew: Box<crate::first_run_setup::SetupCrew>,
+    },
+    /// Change one member of this machine's crew (agent-registry). Hub
+    /// connections only.
+    ChangeCrew {
+        change: Box<crate::first_run_setup::CrewChange>,
+    },
     /// Check the agent tools, GitHub and Git on this machine
     /// (first-run-setup FR-015). Response is [`BackendEvent::SetupChecks`].
     GetSetupChecks,
@@ -1247,12 +1277,28 @@ pub enum FrontendEvent {
         name: String,
         email: String,
     },
+    /// Read what a project is like before it is opened (first-run-setup
+    /// FR-026 to FR-031): a GitHub repository (`owner/name` or its address)
+    /// or a folder. Nothing changes. Hub connections only.
+    InspectProject {
+        request_id: String,
+        #[serde(default)]
+        repository: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
+    },
     /// Open the terminal that signs `gh` in to GitHub, or that adds the
     /// permissions a sign-in lacks. It is driven and closed like an account's
     /// sign-in terminal, under the account id `github`. Hub connections only.
     StartGithubSignIn {
         #[serde(default)]
         add_permission: bool,
+    },
+    /// Open the terminal that signs an agent tool in the way it does on its
+    /// own, under the tool's name as the account id. Leaving it half way
+    /// leaves nothing behind. Hub connections only.
+    StartToolSignIn {
+        tool: String,
     },
     /// Issue #7741: read the execution environments, their accounts, and the
     /// current project's priority list. Response is
@@ -1276,6 +1322,11 @@ pub enum FrontendEvent {
     },
     UsePoolAccount {
         account_id: String,
+    },
+    /// Rename one sign-in of a tool.
+    RenamePoolAccount {
+        account_id: String,
+        name: String,
     },
     DeletePoolAccount {
         account_id: String,
@@ -1989,6 +2040,20 @@ pub struct HomePmView {
     pub name: String,
     #[serde(skip_serializing_if = "crate::agent_names::AgentAvatar::is_unset")]
     pub avatar: crate::agent_names::AgentAvatar,
+}
+
+/// One Issue session on Home, whichever project it belongs to (#8152).
+#[derive(Debug, Clone, Serialize)]
+pub struct HomeSessionView {
+    pub project_key: String,
+    pub project_name: String,
+    pub issue_number: Option<u64>,
+    pub title: String,
+    pub theme: Option<String>,
+    pub agent: HomePmView,
+    pub state: crate::WindowProcessStatus,
+    pub window_id: Option<String>,
+    pub updated_at: Option<String>,
 }
 
 impl HomeProjectConversationView {
@@ -2765,6 +2830,8 @@ pub enum PoolAccountDirection {
 pub struct PoolAccountProviderView {
     pub tool: String,
     pub tool_name: String,
+    /// The service the tool signs in to.
+    pub service_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
 }
@@ -2808,6 +2875,8 @@ pub struct ExecutionAccountView {
     pub name: String,
     pub tool: String,
     pub tool_name: String,
+    /// The service the account belongs to.
+    pub service_name: String,
     pub sign_in: AccountSignInView,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign_in_identity: Option<String>,
@@ -2917,6 +2986,9 @@ pub struct ExecutionEnvironmentsView {
         std::collections::BTreeMap<String, crate::execution_environments::AgentEnvironmentPriority>,
     /// Whether this machine has the shells `windows_shell` names.
     pub windows_shell_supported: bool,
+    /// Tools that run without gwt's hooks: nothing gwt forbids is stopped
+    /// there.
+    pub tools_without_hooks: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectExecutionEnvironmentsView>,
 }
@@ -3087,6 +3159,23 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         pm: Option<Option<HomePmView>>,
         projects: Vec<HomeProjectConversationView>,
+        /// The chat with the overall PM. Omitted while it is off (#8152).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        all: Option<Box<crate::overall_pm::home::HomeOverallView>>,
+    },
+    /// What became of [`FrontendEvent::HomeMessageMove`] or
+    /// [`FrontendEvent::HomeMessageCancel`].
+    HomeMessageResult {
+        request_id: u64,
+        message_id: String,
+        ok: bool,
+        error: Option<String>,
+    },
+    /// Reply to [`FrontendEvent::LoadHomeSessions`].
+    HomeSessions {
+        request_id: u64,
+        sessions: Vec<HomeSessionView>,
+        unreadable: Vec<crate::overall_pm::home::Unreadable>,
     },
     /// Issue #7654: client-scoped reply to [`FrontendEvent::LoadDecisionCounts`].
     DecisionCounts {
@@ -3163,6 +3252,9 @@ pub enum BackendEvent {
         error: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u64>,
+        /// The recorded message, when it went to the overall PM.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
     },
     /// A refused window operation carries no child/PTY lifecycle evidence.
     WindowCommandError {
@@ -3325,6 +3417,22 @@ pub enum BackendEvent {
     /// Issue #7731: the first-run setup as its screen shows it.
     FirstRunSetup {
         view: Box<crate::first_run_setup::FirstRunSetupView>,
+    },
+    /// The answer to [`FrontendEvent::InspectProject`]: the inspection, or
+    /// why there is none.
+    ProjectInspected {
+        request_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        inspection: Option<Box<crate::project_inspection::ProjectInspection>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        /// Where a repository from GitHub would be put: next to the project
+        /// used last. The person can change it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        clone_parent: Option<String>,
+        /// Something with the repository's name is already in `clone_parent`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clone_exists: bool,
     },
     /// What the first setup found on this machine. `can_continue` is whether
     /// GitHub, Git and at least one agent tool are ready.
@@ -4155,6 +4263,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "project_inspected",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
         "setup_checks",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -4876,6 +4989,8 @@ impl BackendEvent {
             BackendEvent::PmConversation { .. } => "pm_conversation",
             BackendEvent::PmReports { .. } => "pm_reports",
             BackendEvent::HomeConversation { .. } => "home_conversation",
+            BackendEvent::HomeMessageResult { .. } => "home_message_result",
+            BackendEvent::HomeSessions { .. } => "home_sessions",
             BackendEvent::DecisionCounts { .. } => "decision_counts",
             BackendEvent::PmRequestTask { .. } => "pm_request_task",
             BackendEvent::DecisionResult { .. } => "decision_result",
@@ -4902,6 +5017,7 @@ impl BackendEvent {
             BackendEvent::Themes { .. } => "themes",
             BackendEvent::ThemeError { .. } => "theme_error",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
+            BackendEvent::ProjectInspected { .. } => "project_inspected",
             BackendEvent::SetupChecks { .. } => "setup_checks",
             BackendEvent::FirstRunSetupError { .. } => "first_run_setup_error",
             BackendEvent::ExecutionEnvironments { .. } => "execution_environments",
@@ -5703,6 +5819,7 @@ mod tests {
             window_id: None,
             error: Some("no pane bound to session session-1".to_string()),
             request_id: None,
+            message_id: None,
         };
 
         let value = serde_json::to_value(&event).expect("serialize pane_send_result");
@@ -6321,6 +6438,30 @@ mod tests {
 
     /// Issue #7731: the first-run setup's requests and its reply on the wire.
     #[test]
+    fn project_inspection_request_and_reply_keep_their_wire_shape() {
+        let request: FrontendEvent = serde_json::from_value(serde_json::json!({
+            "kind": "inspect_project", "request_id": "1", "repository": "example/app",
+        }))
+        .unwrap();
+        assert!(matches!(
+            request,
+            FrontendEvent::InspectProject { path: None, repository: Some(name), .. } if name == "example/app"
+        ));
+        let reply = BackendEvent::ProjectInspected {
+            request_id: "1".into(),
+            inspection: Some(Box::default()),
+            error: None,
+            clone_parent: None,
+            clone_exists: false,
+        };
+        assert_eq!(reply.delivery_policy().kind, "project_inspected");
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            serde_json::json!({ "kind": "project_inspected", "request_id": "1", "inspection": {} })
+        );
+    }
+
+    #[test]
     fn setup_check_requests_and_reply_keep_their_wire_shape() {
         use crate::setup_checks::{CheckReason, CheckState, SetupCheck};
         let parse = |value| serde_json::from_value::<FrontendEvent>(value).unwrap();
@@ -6338,6 +6479,18 @@ mod tests {
                 add_permission: false
             }
         ));
+        assert!(matches!(
+            parse(serde_json::json!({ "kind": "start_tool_sign_in", "tool": "claude" })),
+            FrontendEvent::StartToolSignIn { tool } if tool == "claude"
+        ));
+        assert!(matches!(
+            parse(serde_json::json!({
+                "kind": "start_first_run_setup",
+                "crew": { "pm": { "name": "Mio" }, "agents": [{ "name": "Ren", "avatar": { "color": 2 } }] },
+            })),
+            FrontendEvent::StartFirstRunSetup { crew }
+                if crew.pm.name == "Mio" && crew.agents[0].avatar.color == Some(2)
+        ));
         let reply = BackendEvent::SetupChecks {
             checks: vec![SetupCheck {
                 id: "github".into(),
@@ -6346,6 +6499,8 @@ mod tests {
                 account: Some("octo".into()),
                 email: None,
                 missing: vec!["workflow".into()],
+                install_command: None,
+                needs_first: None,
             }],
             can_continue: false,
         };
@@ -6424,7 +6579,8 @@ mod tests {
         .expect("Home reads every open project's decisions with one request");
         assert!(matches!(
             load,
-            FrontendEvent::LoadHomeConversation { request_id: 3, history } if history.is_empty()
+            FrontendEvent::LoadHomeConversation { request_id: 3, history, all_before: None }
+                if history.is_empty()
         ));
         let send: FrontendEvent = serde_json::from_value(serde_json::json!({
             "kind": "home_pm_send",
@@ -6468,6 +6624,7 @@ mod tests {
                     kind: crate::agent_names::AgentAvatarKind::Preset,
                     preset_id: Some("fox".into()),
                     image: None,
+                    ..Default::default()
                 },
             })),
             projects: vec![
@@ -6479,6 +6636,7 @@ mod tests {
                     Err("The decision queue is unreadable.".to_string()),
                 ),
             ],
+            all: None,
         };
         assert_eq!(event.delivery_policy().kind, "home_conversation");
         let value = serde_json::to_value(event).expect("serialize");
