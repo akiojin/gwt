@@ -1,0 +1,786 @@
+//! A phone and a PC finding each other through a GitHub stand-in, then
+//! talking directly over real sockets (Issue #6476, AC-022 to AC-026).
+
+#[path = "support/mobile_link.rs"]
+mod support;
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use gwt::mobile_host::handshake::check_code;
+use ring::{
+    hmac,
+    rand::SystemRandom,
+    signature::{EcdsaKeyPair, KeyPair as _, UnparsedPublicKey},
+    signature::{ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING},
+};
+use serde_json::{json, Value};
+use std::{
+    net::Ipv4Addr,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
+};
+use str0m::{
+    change::{SdpAnswer, SdpPendingOffer},
+    channel::ChannelId,
+    net::{Protocol, Receive},
+    Candidate, Event, IceConnectionState, Input, Output, Rtc,
+};
+use support::{hex_digest, own_repository, unix_now, GitHub, Pc, PAGE_ORIGIN, PANE, PROJECT};
+use tokio::{
+    net::UdpSocket,
+    sync::{mpsc, oneshot},
+};
+use uuid::Uuid;
+
+const PATIENCE: Duration = Duration::from_secs(30);
+
+struct Stage {
+    github: GitHub,
+    pc: Pc,
+    http: reqwest::Client,
+    endpoint: String,
+}
+
+async fn stage(now: fn() -> u64) -> Stage {
+    let github = GitHub::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let router = github.router();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    Stage {
+        github,
+        pc: Pc::new(endpoint.clone(), now),
+        http: reqwest::Client::builder().no_proxy().build().unwrap(),
+        endpoint,
+    }
+}
+
+impl Stage {
+    /// Ask the PC until `found` accepts its view.
+    async fn view<T>(&self, found: impl Fn(&Value) -> Option<T>) -> T {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let view = self.pc.panel(json!({"action": "status"})).unwrap();
+            if let Some(value) = found(&view) {
+                return value;
+            }
+            assert!(Instant::now() < deadline, "the PC stayed at {view}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    async fn pairing(&self, stage: &str) -> Value {
+        self.view(|view| {
+            let pairing = &view["pairing"];
+            (pairing["stage"] == stage).then(|| pairing.clone())
+        })
+        .await
+    }
+
+    async fn code(&self) -> Code {
+        self.pc
+            .panel(json!({"action": "pair", "project": PROJECT, "create_repository": true}))
+            .unwrap();
+        Code::read(self.pairing("scan").await["code"].as_str().unwrap())
+    }
+
+    async fn paired(&self) -> (Phone, Line) {
+        let code = self.code().await;
+        let mut phone = Phone::new(code);
+        let mut line = self.dial(&phone).await.unwrap();
+        let request_id = line.prove_pairing(&phone).await;
+        let waiting = self.pairing("waiting").await;
+        assert_eq!(waiting["request_id"], request_id.as_str());
+        self.pc
+            .panel(json!({"action": "approve", "request_id": request_id}))
+            .unwrap();
+        let paired = line.next("paired").await.unwrap();
+        phone.device_id = paired["device_id"].as_str().map(str::to_owned);
+        line.authenticate(&phone).await;
+        (phone, line)
+    }
+
+    /// Leave an offer, wait for the PC's signed answer and open the channel.
+    async fn dial(&self, phone: &Phone) -> Result<Line, String> {
+        let mut line = Line::prepare().await;
+        let body = phone.offer(&line.offer, line.connection_id, unix_now());
+        self.write_offer(&phone.code, &body).await?;
+        let answer = self.answer(&phone.code, line.connection_id).await?;
+        phone.verify(&answer, &line);
+        line.open(answer["sdp"].as_str().unwrap()).await;
+        Ok(line)
+    }
+
+    async fn write_offer(&self, code: &Code, body: &Value) -> Result<(), String> {
+        let url = format!(
+            "{}/repos/{}/issues/{}",
+            self.endpoint, code.repository, code.issue
+        );
+        let response = self
+            .http
+            .patch(url)
+            .bearer_auth(&code.token)
+            .json(&json!({"body": body.to_string()}))
+            .send()
+            .await
+            .unwrap();
+        match response.status().as_u16() {
+            200 => Ok(()),
+            status => Err(format!("GitHub answered {status}")),
+        }
+    }
+
+    async fn answer(&self, code: &Code, connection_id: Uuid) -> Result<Value, String> {
+        let deadline = Instant::now() + PATIENCE;
+        while Instant::now() < deadline {
+            if let Some(answer) = self.answered(code, connection_id) {
+                return Ok(answer);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Err("no answer".into())
+    }
+
+    fn answered(&self, code: &Code, connection_id: Uuid) -> Option<Value> {
+        let state = self.github.lock();
+        let mailbox = &state.mailboxes[code.issue as usize - 1];
+        serde_json::from_str::<Value>(&mailbox.answer)
+            .ok()
+            .filter(|answer| answer["connection_id"] == connection_id.to_string())
+    }
+
+    fn list_calls(&self) -> usize {
+        let calls = &self.github.lock().calls;
+        calls
+            .iter()
+            .filter(|call| call.starts_with("GET /repos/") && call.contains("/issues "))
+            .count()
+    }
+}
+
+#[derive(Clone)]
+struct Code {
+    repository: String,
+    issue: u64,
+    comment: u64,
+    token: String,
+    fingerprint: String,
+    secret: Vec<u8>,
+    host_id: String,
+    project: String,
+    expires_at: u64,
+}
+
+impl Code {
+    fn read(text: &str) -> Self {
+        let fields = serde_json::from_str(text.strip_prefix("gwt1:").unwrap()).unwrap();
+        let (repository, issue, comment, token, fingerprint, secret, host_id, project, expires_at): (
+            String,
+            u64,
+            u64,
+            String,
+            String,
+            String,
+            String,
+            String,
+            u64,
+        ) = fields;
+        Self {
+            repository,
+            issue,
+            comment,
+            token,
+            fingerprint,
+            secret: URL_SAFE_NO_PAD.decode(secret).unwrap(),
+            host_id,
+            project,
+            expires_at,
+        }
+    }
+}
+
+struct Phone {
+    code: Code,
+    key: EcdsaKeyPair,
+    device_id: Option<String>,
+}
+
+impl Phone {
+    fn new(code: Code) -> Self {
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        Self {
+            code,
+            key,
+            device_id: None,
+        }
+    }
+
+    fn sign(&self, message: &[u8]) -> String {
+        let signature = self.key.sign(&SystemRandom::new(), message).unwrap();
+        URL_SAFE_NO_PAD.encode(signature.as_ref())
+    }
+
+    fn offer(&self, sdp: &str, connection_id: Uuid, at: u64) -> Value {
+        let message = json!([
+            "gwt-mobile-offer-v1",
+            self.code.host_id,
+            PAGE_ORIGIN,
+            self.code.issue,
+            self.device_id.as_deref().unwrap_or("pair"),
+            connection_id,
+            at,
+            hex_digest(sdp),
+        ])
+        .to_string();
+        let sig = match self.device_id {
+            Some(_) => self.sign(message.as_bytes()),
+            None => {
+                let key = hmac::Key::new(hmac::HMAC_SHA256, &self.code.secret);
+                URL_SAFE_NO_PAD.encode(hmac::sign(&key, message.as_bytes()))
+            }
+        };
+        json!({
+            "v": 1, "type": "offer", "connection_id": connection_id, "at": at,
+            "device_id": self.device_id, "sdp": sdp, "sig": sig,
+        })
+    }
+
+    fn verify(&self, answer: &Value, line: &Line) {
+        let text = |name: &str| answer[name].as_str().unwrap();
+        let host_key = URL_SAFE_NO_PAD.decode(text("host_key")).unwrap();
+        let fingerprint = ring::digest::digest(&ring::digest::SHA256, &host_key);
+        assert_eq!(URL_SAFE_NO_PAD.encode(fingerprint), self.code.fingerprint);
+        let message = json!([
+            "gwt-mobile-answer-v1",
+            self.code.host_id,
+            PAGE_ORIGIN,
+            self.code.issue,
+            line.connection_id,
+            hex_digest(&line.offer),
+            hex_digest(text("sdp")),
+        ])
+        .to_string();
+        UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, host_key)
+            .verify(
+                message.as_bytes(),
+                &URL_SAFE_NO_PAD.decode(text("sig")).unwrap(),
+            )
+            .expect("the answer is the PC's");
+    }
+}
+
+/// The phone's end of one direct connection.
+struct Line {
+    prepared: Option<(Rtc, UdpSocket, ChannelId, SdpPendingOffer)>,
+    offer: String,
+    connection_id: Uuid,
+    write: mpsc::UnboundedSender<String>,
+    frames: mpsc::UnboundedReceiver<String>,
+}
+
+impl Line {
+    async fn prepare() -> Self {
+        // The address the PC's own candidates are reachable from.
+        let probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.unwrap();
+        probe.connect("192.0.2.1:9").await.unwrap();
+        let ip = probe.local_addr().unwrap().ip();
+        let socket = UdpSocket::bind((ip, 0)).await.unwrap();
+        let mut rtc = Rtc::new(Instant::now());
+        rtc.add_local_candidate(Candidate::host(socket.local_addr().unwrap(), "udp").unwrap())
+            .unwrap();
+        let mut changes = rtc.sdp_api();
+        let channel = changes.add_channel("gwt".to_owned());
+        let (offer, pending) = changes.apply().unwrap();
+        Self {
+            prepared: Some((rtc, socket, channel, pending)),
+            offer: offer.to_sdp_string(),
+            connection_id: Uuid::new_v4(),
+            write: mpsc::unbounded_channel().0,
+            frames: mpsc::unbounded_channel().1,
+        }
+    }
+
+    /// Connect with the PC's answer; the connection then runs by itself until
+    /// either side ends it.
+    async fn open(&mut self, answer: &str) {
+        let (mut rtc, socket, channel, pending) = self.prepared.take().unwrap();
+        rtc.sdp_api()
+            .accept_answer(pending, SdpAnswer::from_sdp_string(answer).unwrap())
+            .unwrap();
+        let (opened, open) = oneshot::channel();
+        let (write, written) = mpsc::unbounded_channel();
+        let (read, frames) = mpsc::unbounded_channel();
+        (self.write, self.frames) = (write, frames);
+        tokio::spawn(drive(rtc, socket, channel, opened, written, read));
+        tokio::time::timeout(PATIENCE, open)
+            .await
+            .expect("no direct connection")
+            .expect("closed before it opened");
+    }
+
+    fn send(&self, frame: &Value) {
+        self.write
+            .send(frame.to_string())
+            .expect("the connection is open");
+    }
+
+    /// The next frame, or `None` when the PC ended the connection.
+    async fn frame(&mut self) -> Option<Value> {
+        let next = tokio::time::timeout(PATIENCE, self.frames.recv());
+        let frame = next.await.expect("the PC went silent")?;
+        Some(serde_json::from_str(&frame).unwrap())
+    }
+
+    async fn next(&mut self, kind: &str) -> Option<Value> {
+        let frame = self.frame().await?;
+        assert_eq!(frame["type"], kind, "{frame}");
+        Some(frame)
+    }
+
+    /// Prove the phone's new key; returns the request the PC approves.
+    async fn prove_pairing(&mut self, phone: &Phone) -> String {
+        self.send(&json!({
+            "type": "pair_request",
+            "name": "Test phone",
+            "public_key": URL_SAFE_NO_PAD.encode(phone.key.public_key()),
+            "project": phone.code.project,
+        }));
+        let challenge = self.next("pair_challenge").await.unwrap();
+        let payload = challenge["signing_payload"].as_str().unwrap();
+        self.send(&json!({
+            "type": "pair_proof",
+            "request_id": challenge["request_id"],
+            "signature": phone.sign(payload.as_bytes()),
+        }));
+        challenge["request_id"].as_str().unwrap().to_owned()
+    }
+
+    async fn authenticate(&mut self, phone: &Phone) {
+        let challenge = self.next("auth_challenge").await.unwrap();
+        self.prove(phone, &challenge);
+    }
+
+    fn prove(&self, phone: &Phone, challenge: &Value) {
+        let payload = challenge["signing_payload"].as_str().unwrap();
+        self.send(&json!({
+            "type": "auth_proof",
+            "challenge_id": challenge["challenge_id"],
+            "signature": phone.sign(payload.as_bytes()),
+        }));
+    }
+
+    /// Read until the terminal has shown `text`.
+    async fn shows(&mut self, text: &str) {
+        use base64::engine::general_purpose::STANDARD;
+        loop {
+            let frame = self.frame().await.expect("the PC closed the session");
+            let Some(data) = frame["data_base64"].as_str() else {
+                continue;
+            };
+            let bytes = STANDARD.decode(data).unwrap();
+            let shown = match serde_json::from_slice::<Value>(&bytes) {
+                Ok(event) if event["kind"] == "terminal_snapshot" => STANDARD
+                    .decode(event["data_base64"].as_str().unwrap())
+                    .unwrap(),
+                Ok(_) => continue,
+                Err(_) => bytes,
+            };
+            if String::from_utf8_lossy(&shown).contains(text) {
+                return;
+            }
+        }
+    }
+
+    fn type_in(&self, data: &str, sequence: u64) {
+        self.send(&json!({
+            "type": "terminal_input", "window": PANE, "data": data,
+            "sequence": sequence.to_string(),
+        }));
+    }
+
+    async fn ended(&mut self) {
+        while self.frame().await.is_some() {}
+    }
+}
+
+async fn drive(
+    mut rtc: Rtc,
+    socket: UdpSocket,
+    channel: ChannelId,
+    opened: oneshot::Sender<()>,
+    mut written: mpsc::UnboundedReceiver<String>,
+    read: mpsc::UnboundedSender<String>,
+) {
+    let local = socket.local_addr().unwrap();
+    let mut opened = Some(opened);
+    let mut datagram = [0; 2048];
+    while rtc.is_alive() {
+        let deadline = loop {
+            match rtc.poll_output().unwrap() {
+                Output::Transmit(packet) => {
+                    let _ = socket.send_to(&packet.contents, packet.destination).await;
+                }
+                Output::Timeout(deadline) => break deadline,
+                Output::Event(Event::ChannelOpen(_, _)) => {
+                    let _ = opened.take().unwrap().send(());
+                }
+                Output::Event(
+                    Event::ChannelClose(_)
+                    | Event::IceConnectionStateChange(IceConnectionState::Disconnected),
+                ) => return,
+                Output::Event(Event::ChannelData(data)) => {
+                    let _ = read.send(String::from_utf8(data.data).unwrap());
+                }
+                Output::Event(_) => {}
+            }
+        };
+        tokio::select! {
+            frame = written.recv() => match frame {
+                Some(frame) => {
+                    let mut channel = rtc.channel(channel).unwrap();
+                    assert!(channel.write(false, frame.as_bytes()).unwrap());
+                }
+                None if opened.is_none() => return,
+                None => {}
+            },
+            received = socket.recv_from(&mut datagram) => {
+                let (len, source) = received.unwrap();
+                let received = Receive {
+                    proto: Protocol::Udp,
+                    source,
+                    destination: local,
+                    contents: datagram[..len].try_into().unwrap(),
+                };
+                rtc.handle_input(Input::Receive(Instant::now(), received)).unwrap();
+            }
+            () = tokio::time::sleep_until(deadline.into()) => {
+                rtc.handle_input(Input::Timeout(Instant::now())).unwrap();
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_pairs_by_code_and_later_reconnects_without_one() {
+    let stage = stage(unix_now).await;
+    assert_eq!(
+        stage.pc.panel(json!({"action": "status"})).unwrap()["enabled"],
+        false,
+        "phone connections start turned off"
+    );
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    // The private repository is made only after the person agreed to it.
+    stage
+        .pc
+        .panel(json!({"action": "pair", "project": PROJECT}))
+        .unwrap();
+    assert_eq!(
+        stage.pairing("ask_repository").await["name"],
+        "gwt-mobile-link"
+    );
+    assert!(stage.github.lock().repository.is_none());
+
+    let code = stage.code().await;
+    assert_eq!(code.comment, 9_001);
+    assert!(code.expires_at <= unix_now() + 300);
+    let mut phone = Phone::new(code);
+    let mut line = stage.dial(&phone).await.unwrap();
+    line.send(&json!({
+        "type": "pair_request",
+        "name": "Test phone",
+        "public_key": URL_SAFE_NO_PAD.encode(phone.key.public_key()),
+        "project": PROJECT,
+    }));
+    let challenge = line.next("pair_challenge").await.unwrap();
+    let payload = challenge["signing_payload"].as_str().unwrap().to_owned();
+    line.send(&json!({
+        "type": "pair_proof",
+        "request_id": challenge["request_id"],
+        "signature": phone.sign(payload.as_bytes()),
+    }));
+    let waiting = stage.pairing("waiting").await;
+    assert_eq!(waiting["name"], "Test phone");
+    assert_eq!(waiting["check_code"], check_code(payload.as_bytes()));
+    stage
+        .pc
+        .panel(json!({"action": "approve", "request_id": challenge["request_id"]}))
+        .unwrap();
+    let paired = line.next("paired").await.unwrap();
+    phone.device_id = paired["device_id"].as_str().map(str::to_owned);
+    line.authenticate(&phone).await;
+    line.shows("ready$ ").await;
+    line.type_in("type-check\r", 0);
+    line.shows("type-check").await;
+    drop(line);
+
+    // GitHub never carried the project's name, a key press or the output.
+    {
+        let state = stage.github.lock();
+        for mailbox in &state.mailboxes {
+            for text in [&mailbox.body, &mailbox.answer] {
+                for private in ["Kitchen garden", "type-check", "ready$", "Test phone"] {
+                    assert!(!text.contains(private));
+                }
+            }
+        }
+    }
+
+    stage.pc.turn_off_and_on().await;
+    let mut line = stage.dial(&phone).await.unwrap();
+    line.authenticate(&phone).await;
+    line.shows("ready$ ").await;
+    line.type_in("again\r", 0);
+    line.shows("again").await;
+    assert_eq!(stage.github.lock().mailboxes.len(), 1, "no new mailbox");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ending_a_phones_access_cuts_it_off_here_and_at_github() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (first, mut first_line) = stage.paired().await;
+    let (second, mut second_line) = stage.paired().await;
+    first_line.shows("ready$ ").await;
+    second_line.shows("ready$ ").await;
+
+    // GitHub is away while the person ends the access.
+    stage.github.lock().down = true;
+    let view = stage
+        .pc
+        .panel(json!({"action": "revoke", "device_id": first.device_id}))
+        .unwrap();
+    assert_eq!(view["link"]["revocations_left"], 1);
+    first_line.ended().await;
+    stage
+        .view(|view| view["link"]["github_problem"].as_str().map(str::to_owned))
+        .await;
+    second_line.type_in("still here\r", 0);
+    second_line.shows("still here").await;
+
+    stage.github.lock().down = false;
+    stage
+        .view(|view| (view["link"]["revocations_left"] == 0).then_some(()))
+        .await;
+    {
+        let state = stage.github.lock();
+        assert_eq!(state.revoked, [first.code.token.clone()]);
+        assert!(!state.mailboxes[0].open);
+        assert_eq!(state.mailboxes[0].body, "{}");
+        assert!(state.mailboxes[1].open);
+    }
+    assert_eq!(
+        stage.dial(&first).await.err().unwrap(),
+        "GitHub answered 401"
+    );
+    assert!(stage.dial(&second).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forged_moved_or_repeated_offer_is_never_answered() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (phone, line) = stage.paired().await;
+    drop(line);
+    let line = Line::prepare().await;
+    let now = unix_now();
+    let genuine = phone.offer(&line.offer, line.connection_id, now);
+    let stranger = Phone {
+        device_id: phone.device_id.clone(),
+        ..Phone::new(phone.code.clone())
+    };
+    let changed = |name: &str, value: Value| {
+        let mut body = phone.offer(&line.offer, Uuid::new_v4(), now);
+        body[name] = value;
+        body
+    };
+    let refused = [
+        stranger.offer(&line.offer, Uuid::new_v4(), now),
+        phone.offer(&line.offer, Uuid::new_v4(), now - 600),
+        phone.offer(&line.offer, Uuid::new_v4(), now + 600),
+        changed("sdp", json!(line.offer.replace("a=setup", "a=x-setup"))),
+        changed("device_id", json!(Uuid::new_v4())),
+        changed("device_id", Value::Null),
+    ];
+    for body in &refused {
+        let id: Uuid = serde_json::from_value(body["connection_id"].clone()).unwrap();
+        stage.write_offer(&phone.code, body).await.unwrap();
+        let seen = stage.list_calls();
+        wait_for(|| stage.list_calls() > seen + 2).await;
+        let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+        assert!(view["link"]["last_failure"].is_string());
+        assert!(stage.answered(&phone.code, id).is_none(), "{body}");
+    }
+    // The genuine one is answered once; written again it is not.
+    stage.write_offer(&phone.code, &genuine).await.unwrap();
+    let answer = stage.answer(&phone.code, line.connection_id).await.unwrap();
+    stage.write_offer(&phone.code, &refused[0]).await.unwrap();
+    let seen = stage.list_calls();
+    wait_for(|| stage.list_calls() > seen + 1).await;
+    stage.write_offer(&phone.code, &genuine).await.unwrap();
+    let seen = stage.list_calls();
+    wait_for(|| stage.list_calls() > seen + 1).await;
+    assert_eq!(
+        stage.answered(&phone.code, line.connection_id),
+        Some(answer)
+    );
+}
+
+async fn wait_for(met: impl Fn() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !met() {
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_code_admits_one_phone_and_only_in_its_time() {
+    static AHEAD: AtomicU64 = AtomicU64::new(0);
+    fn now() -> u64 {
+        unix_now() + AHEAD.load(Ordering::Acquire)
+    }
+    let stage = stage(now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+
+    // Refused on the PC: the phone is cut off and its key is dead.
+    let code = stage.code().await;
+    let phone = Phone::new(code.clone());
+    let mut line = stage.dial(&phone).await.unwrap();
+    let request_id = line.prove_pairing(&phone).await;
+    stage.pairing("waiting").await;
+    // The same code in a second phone gets no answer meanwhile.
+    let second = Phone::new(code.clone());
+    let other = Line::prepare().await;
+    let body = second.offer(&other.offer, other.connection_id, unix_now());
+    stage.write_offer(&code, &body).await.unwrap();
+    let seen = stage.list_calls();
+    wait_for(|| stage.list_calls() > seen + 1).await;
+    assert!(stage.answered(&code, other.connection_id).is_none());
+    stage
+        .pc
+        .panel(json!({"action": "refuse", "request_id": request_id}))
+        .unwrap();
+    line.ended().await;
+    wait_for(|| stage.github.lock().revoked.contains(&code.token)).await;
+
+    // Never used: it expires, and its key with it.
+    let code = stage.code().await;
+    AHEAD.store(301, Ordering::Release);
+    stage.pairing("failed").await;
+    wait_for(|| stage.github.lock().revoked.contains(&code.token)).await;
+    let state = stage.github.lock();
+    assert!(state.tokens.is_empty());
+    assert!(state.mailboxes.iter().all(|mailbox| !mailbox.open));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repository_or_token_that_is_not_right_is_never_used() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let pair = json!({"action": "pair", "project": PROJECT, "create_repository": true});
+    for repository in [
+        support::existing_repository(false, own_repository()["description"].as_str()),
+        support::existing_repository(true, Some("My own notes")),
+        support::existing_repository(true, None),
+    ] {
+        stage.github.lock().repository = Some(repository);
+        stage.pc.panel(pair.clone()).unwrap();
+        stage.pairing("failed").await;
+    }
+    assert!(stage.github.lock().mailboxes.is_empty());
+
+    stage.github.lock().repository = Some(own_repository());
+    for (too_broad, expiring) in [(true, false), (false, true)] {
+        {
+            let mut state = stage.github.lock();
+            state.too_broad = too_broad;
+            state.expiring_tokens = expiring;
+        }
+        stage.pc.panel(pair.clone()).unwrap();
+        stage.pairing("failed").await;
+        assert!(stage.github.lock().tokens.is_empty(), "revoked at once");
+    }
+    stage.github.lock().declined = true;
+    stage.pc.panel(pair).unwrap();
+    stage.pairing("failed").await;
+    assert!(stage.github.lock().mailboxes.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn waiting_for_a_phone_spends_nothing() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(stage.github.lock().calls.is_empty(), "no phone, no call");
+
+    let (_phone, mut line) = stage.paired().await;
+    line.shows("ready$ ").await;
+    // The answer to the pairing itself changed the mailbox list once more.
+    let seen = stage.list_calls();
+    wait_for(|| stage.list_calls() > seen + 1).await;
+    let (spent, seen) = (*stage.pc.spent.lock().unwrap(), stage.list_calls());
+    wait_for(|| stage.list_calls() > seen + 1).await;
+    assert_eq!(*stage.pc.spent.lock().unwrap(), spent);
+    assert!(stage.github.lock().calls.last().unwrap().ends_with(" 304"));
+
+    stage.pc.panel(json!({"action": "disable"})).unwrap();
+    line.ended().await;
+    let seen = stage.list_calls();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(stage.list_calls(), seen, "turned off, no call");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_lives_on_only_while_the_phone_proves_its_key() {
+    static AHEAD: AtomicU64 = AtomicU64::new(0);
+    fn now() -> u64 {
+        unix_now() + AHEAD.load(Ordering::Acquire)
+    }
+    let stage = stage(now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (phone, mut line) = stage.paired().await;
+    line.shows("ready$ ").await;
+    AHEAD.store(200, Ordering::Release);
+    let challenge = loop {
+        let frame = line.frame().await.unwrap();
+        if frame["type"] == "auth_challenge" {
+            break frame;
+        }
+    };
+    line.prove(&phone, &challenge);
+    line.type_in("kept\r", 0);
+    line.shows("kept").await;
+    // Past the first session's end, and no further proof is given.
+    AHEAD.store(400, Ordering::Release);
+    line.type_in("alive\r", 1);
+    line.shows("alive").await;
+    AHEAD.store(600, Ordering::Release);
+    line.ended().await;
+}
+
+/// For trying the phone's page by hand or from a browser test: serves the
+/// stand-in and the PC's controls (`POST /panel`) until stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "runs until stopped"]
+async fn serve_a_trial() {
+    let github = GitHub::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let pc = Pc::new(endpoint.clone(), unix_now);
+    let router = github.router().route(
+        "/login/trial/panel",
+        axum::routing::post(move |axum::Json(action): axum::Json<Value>| {
+            let pc = pc.clone();
+            async move {
+                axum::Json(
+                    pc.panel(action)
+                        .unwrap_or_else(|error| json!({"error": error})),
+                )
+            }
+        }),
+    );
+    println!("trial at {endpoint}");
+    axum::serve(listener, router).await.unwrap();
+}

@@ -2732,6 +2732,12 @@ fn validate_loopback_endpoint(endpoint: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// The token of the person's signed-in `gh`. Blocking. The caller must not log
+/// it or hand it to anything but GitHub.
+pub fn gh_auth_token() -> Result<String, ApiError> {
+    resolve_gh_token(OsStr::new("gh"))
+}
+
 fn resolve_gh_token(program: &OsStr) -> Result<String, ApiError> {
     let hub = gwt_core::process_console::global();
     let output = gwt_core::process_console::spawn_logged_blocking(

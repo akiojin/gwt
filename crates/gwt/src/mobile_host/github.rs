@@ -1,0 +1,550 @@
+//! The GitHub calls behind mobile connections (Issue #6476, FR-014 to FR-025).
+//!
+//! One private repository of the person's own holds one Issue per phone: the
+//! phone rewrites the Issue body, this PC rewrites the Issue's one comment.
+//! This PC uses the GitHub authentication gwt already has. A phone gets its
+//! own token, limited by GitHub to that repository; the PC keeps it only to
+//! revoke it. No error or log here carries a token, a body or a URL.
+
+use reqwest::{header, Client, Method, RequestBuilder, Response, StatusCode};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+use zeroize::Zeroizing;
+
+/// The repository's fixed name and mark. A repository of this name without
+/// the mark is somebody else's work and is never used.
+pub const LINK_REPOSITORY: &str = "gwt-mobile-link";
+pub const LINK_DESCRIPTION: &str =
+    "Used by gwt to connect your phone. Holds no code; do not make it public.";
+const ISSUE_TITLE: &str = "gwt mobile connection";
+const EMPTY_BODY: &str = "{}";
+const API_VERSION: &str = "2022-11-28";
+const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+/// Below this much of the hourly allowance, gwt's own work goes first.
+const LOW_ALLOWANCE: u64 = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum GitHubError {
+    #[error("GitHub could not be reached")]
+    Unreachable,
+    #[error("GitHub did not accept this PC's sign-in")]
+    Unauthorized,
+    #[error("GitHub no longer has the connection repository or its mailbox")]
+    NotFound,
+    #[error("GitHub asked gwt to wait {0} seconds")]
+    Limited(u64),
+    #[error("GitHub refused the request (HTTP {0})")]
+    Refused(u16),
+    #[error("GitHub answered in an unexpected form")]
+    Invalid,
+    #[error("a repository named gwt-mobile-link already exists and is not gwt's private one")]
+    ForeignRepository,
+    #[error("the phone's GitHub access reaches more than the connection repository")]
+    TokenTooBroad,
+    #[error("the GitHub approval was declined or expired")]
+    NotApproved,
+}
+
+/// gwt's public GitHub App. None of these values is a secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MobileApp {
+    pub client_id: String,
+    /// `https://github.com/apps/<slug>`.
+    pub slug: String,
+    /// The origin that serves the phone's page.
+    pub page_origin: String,
+}
+
+impl MobileApp {
+    /// Where the person lets the App into the connection repository only.
+    pub fn install_url(&self) -> String {
+        format!("https://github.com/apps/{}/installations/new", self.slug)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkRepository {
+    pub id: u64,
+    /// `owner/name`.
+    pub full_name: String,
+}
+
+/// One phone's place in the repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Slot {
+    pub issue: u64,
+    pub comment: u64,
+}
+
+/// What the person types at GitHub to approve one phone.
+pub struct DeviceApproval {
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in: u64,
+    device_code: Zeroizing<String>,
+    interval: u64,
+}
+
+/// One look at every open mailbox.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Look {
+    /// `None`: nothing changed since the last look, at no cost.
+    pub bodies: Option<Vec<(u64, String)>>,
+    /// GitHub's minimum wait before the next look, if it gave one.
+    pub wait: Option<u64>,
+    /// Little of the hourly allowance is left.
+    pub low: bool,
+}
+
+#[derive(Deserialize)]
+struct Login {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct RepositoryView {
+    id: u64,
+    full_name: String,
+    private: bool,
+    description: Option<String>,
+    owner: Login,
+}
+
+#[derive(Deserialize)]
+struct IssueView {
+    number: u64,
+    body: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Identified {
+    id: u64,
+}
+
+#[derive(Deserialize)]
+struct Installations {
+    installations: Vec<Identified>,
+}
+
+#[derive(Deserialize)]
+struct Repositories {
+    total_count: u64,
+    repositories: Vec<Identified>,
+}
+
+#[derive(Deserialize)]
+struct DeviceCodeView {
+    device_code: String,
+    user_code: String,
+    verification_uri: String,
+    expires_in: u64,
+    interval: u64,
+}
+
+#[derive(Deserialize)]
+struct TokenView {
+    access_token: Option<String>,
+    /// Present only when the App hands out tokens that expire.
+    expires_in: Option<u64>,
+    error: Option<String>,
+}
+
+/// GitHub's API and website origins.
+#[derive(Debug, Clone)]
+pub struct Endpoints {
+    pub api: String,
+    pub web: String,
+}
+
+impl Default for Endpoints {
+    fn default() -> Self {
+        Self {
+            api: "https://api.github.com".into(),
+            web: "https://github.com".into(),
+        }
+    }
+}
+
+/// Has no Debug implementation: it holds the PC's token.
+pub struct GitHub {
+    client: Client,
+    endpoints: Endpoints,
+    token: Zeroizing<String>,
+    etag: Option<String>,
+    /// Told of every call that spends the person's hourly allowance.
+    meter: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl GitHub {
+    pub fn new(
+        endpoints: Endpoints,
+        token: Zeroizing<String>,
+        meter: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Self, GitHubError> {
+        let client = Client::builder()
+            .user_agent("gwt")
+            .timeout(CALL_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| GitHubError::Invalid)?;
+        Ok(Self {
+            client,
+            endpoints,
+            token,
+            etag: None,
+            meter,
+        })
+    }
+
+    fn api(&self, method: Method, path: &str, token: Option<&str>) -> RequestBuilder {
+        let request = self
+            .client
+            .request(method, format!("{}{path}", self.endpoints.api))
+            .header(header::ACCEPT, "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", API_VERSION);
+        match token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        }
+    }
+
+    async fn own<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<T, GitHubError> {
+        (self.meter)();
+        let mut request = self.api(method, path, Some(&self.token));
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        read(send(request).await?).await
+    }
+
+    /// The person's connection repository, or `None` if there is none yet.
+    pub async fn find_repository(&self) -> Result<Option<LinkRepository>, GitHubError> {
+        let me: Login = self.own(Method::GET, "/user", None).await?;
+        let path = format!("/repos/{}/{LINK_REPOSITORY}", me.login);
+        match self.own::<RepositoryView>(Method::GET, &path, None).await {
+            Ok(found) => own_repository(found, &me.login).map(Some),
+            Err(GitHubError::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Create it. Only after the person agreed on this PC (FR-014).
+    pub async fn create_repository(&self) -> Result<LinkRepository, GitHubError> {
+        if let Some(found) = self.find_repository().await? {
+            return Ok(found);
+        }
+        let created: RepositoryView = self
+            .own(
+                Method::POST,
+                "/user/repos",
+                Some(serde_json::json!({
+                    "name": LINK_REPOSITORY,
+                    "description": LINK_DESCRIPTION,
+                    "private": true,
+                    "has_issues": true,
+                    "has_projects": false,
+                    "has_wiki": false,
+                })),
+            )
+            .await?;
+        let owner = created.owner.login.clone();
+        own_repository(created, &owner)
+    }
+
+    /// A new empty mailbox.
+    pub async fn open_slot(&self, repository: &LinkRepository) -> Result<Slot, GitHubError> {
+        let issues = format!("/repos/{}/issues", repository.full_name);
+        let issue: IssueView = self
+            .own(
+                Method::POST,
+                &issues,
+                Some(serde_json::json!({"title": ISSUE_TITLE, "body": EMPTY_BODY})),
+            )
+            .await?;
+        let comment: Identified = self
+            .own(
+                Method::POST,
+                &format!("{issues}/{}/comments", issue.number),
+                Some(serde_json::json!({"body": EMPTY_BODY})),
+            )
+            .await?;
+        Ok(Slot {
+            issue: issue.number,
+            comment: comment.id,
+        })
+    }
+
+    /// Empty and close a mailbox for good.
+    pub async fn close_slot(
+        &self,
+        repository: &LinkRepository,
+        slot: Slot,
+    ) -> Result<(), GitHubError> {
+        self.write_answer(repository, slot, EMPTY_BODY).await?;
+        let path = format!("/repos/{}/issues/{}", repository.full_name, slot.issue);
+        self.own::<serde::de::IgnoredAny>(
+            Method::PATCH,
+            &path,
+            Some(serde_json::json!({"body": EMPTY_BODY, "state": "closed"})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn write_answer(
+        &self,
+        repository: &LinkRepository,
+        slot: Slot,
+        body: &str,
+    ) -> Result<(), GitHubError> {
+        let path = format!(
+            "/repos/{}/issues/comments/{}",
+            repository.full_name, slot.comment
+        );
+        self.own::<serde::de::IgnoredAny>(
+            Method::PATCH,
+            &path,
+            Some(serde_json::json!({ "body": body })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Look at every open mailbox. An unchanged answer costs no allowance.
+    pub async fn look(&mut self, repository: &LinkRepository) -> Result<Look, GitHubError> {
+        let path = format!(
+            "/repos/{}/issues?state=open&sort=created&direction=desc&per_page=100",
+            repository.full_name
+        );
+        let mut request = self.api(Method::GET, &path, Some(&self.token));
+        if let Some(etag) = &self.etag {
+            request = request.header(header::IF_NONE_MATCH, etag);
+        }
+        let response = request.send().await.map_err(|_| GitHubError::Unreachable)?;
+        let number = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
+        };
+        let wait = number("x-poll-interval");
+        let low = number("x-ratelimit-remaining").is_some_and(|left| left < LOW_ALLOWANCE);
+        if response.status() == StatusCode::NOT_MODIFIED {
+            return Ok(Look {
+                bodies: None,
+                wait,
+                low,
+            });
+        }
+        (self.meter)();
+        let response = check(response)?;
+        let etag = response
+            .headers()
+            .get(header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let issues: Vec<IssueView> = read(response).await?;
+        self.etag = etag;
+        Ok(Look {
+            bodies: Some(
+                issues
+                    .into_iter()
+                    .map(|issue| (issue.number, issue.body.unwrap_or_default()))
+                    .collect(),
+            ),
+            wait,
+            low,
+        })
+    }
+
+    /// Ask GitHub for the code the person approves one phone with.
+    pub async fn start_approval(&self, app: &MobileApp) -> Result<DeviceApproval, GitHubError> {
+        let request = self
+            .client
+            .post(format!("{}/login/device/code", self.endpoints.web))
+            .header(header::ACCEPT, "application/json")
+            .form(&[("client_id", app.client_id.as_str())]);
+        let view: DeviceCodeView = read(send(request).await?).await?;
+        // Shown to the person as a link: never anywhere but GitHub.
+        let expected = format!("{}/login/device", self.endpoints.web);
+        if view.verification_uri != expected {
+            return Err(GitHubError::Invalid);
+        }
+        Ok(DeviceApproval {
+            user_code: view.user_code,
+            verification_uri: view.verification_uri,
+            expires_in: view.expires_in,
+            device_code: Zeroizing::new(view.device_code),
+            interval: view.interval.max(1),
+        })
+    }
+
+    /// Wait for the approval, then return a token proven to reach the
+    /// connection repository and nothing else. Any other token is revoked.
+    pub async fn finish_approval(
+        &self,
+        app: &MobileApp,
+        approval: DeviceApproval,
+        repository: &LinkRepository,
+        cancel: &AtomicBool,
+    ) -> Result<Zeroizing<String>, GitHubError> {
+        let repository_id = repository.id.to_string();
+        let mut interval = approval.interval;
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_secs(approval.expires_in.min(900));
+        loop {
+            tokio::time::sleep(Duration::from_secs(interval)).await;
+            if tokio::time::Instant::now() >= deadline || cancel.load(Ordering::Acquire) {
+                return Err(GitHubError::NotApproved);
+            }
+            let request = self
+                .client
+                .post(format!("{}/login/oauth/access_token", self.endpoints.web))
+                .header(header::ACCEPT, "application/json")
+                .form(&[
+                    ("client_id", app.client_id.as_str()),
+                    ("device_code", approval.device_code.as_str()),
+                    ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                    ("repository_id", repository_id.as_str()),
+                ]);
+            let view: TokenView = read(send(request).await?).await?;
+            if let Some(token) = view.access_token.map(Zeroizing::new) {
+                let checked = match view.expires_in {
+                    // The phone cannot renew a token, so an App set up to
+                    // expire them would silently stop working in hours.
+                    Some(_) => Err(GitHubError::Invalid),
+                    None => self.check_reach(&token, repository).await,
+                };
+                if let Err(error) = checked {
+                    let _ = self.revoke_token(&token).await;
+                    return Err(error);
+                }
+                return Ok(token);
+            }
+            match view.error.as_deref() {
+                Some("authorization_pending") => {}
+                Some("slow_down") => interval += 5,
+                Some("access_denied" | "expired_token") => return Err(GitHubError::NotApproved),
+                _ => return Err(GitHubError::Invalid),
+            }
+        }
+    }
+
+    /// GitHub silently ignores a `repository_id` the App cannot reach, so the
+    /// token's real reach is read back.
+    async fn check_reach(
+        &self,
+        token: &str,
+        repository: &LinkRepository,
+    ) -> Result<(), GitHubError> {
+        let request = self.api(Method::GET, "/user/installations?per_page=100", Some(token));
+        let found: Installations = read(send(request).await?).await?;
+        let mut reached = false;
+        for installation in found.installations {
+            let path = format!(
+                "/user/installations/{}/repositories?per_page=2",
+                installation.id
+            );
+            let list: Repositories =
+                read(send(self.api(Method::GET, &path, Some(token))).await?).await?;
+            match (list.total_count, list.repositories.as_slice()) {
+                (0, []) => {}
+                (1, [only]) if only.id == repository.id => reached = true,
+                _ => return Err(GitHubError::TokenTooBroad),
+            }
+        }
+        reached.then_some(()).ok_or(GitHubError::NotFound)
+    }
+
+    /// Revoke a phone's token. GitHub takes this call without a sign-in.
+    pub async fn revoke_token(&self, token: &str) -> Result<(), GitHubError> {
+        let request = self
+            .api(Method::POST, "/credentials/revoke", None)
+            .json(&serde_json::json!({ "credentials": [token] }));
+        send(request).await.map(|_| ())
+    }
+}
+
+fn own_repository(found: RepositoryView, login: &str) -> Result<LinkRepository, GitHubError> {
+    if !found.private
+        || !found.owner.login.eq_ignore_ascii_case(login)
+        || found.description.as_deref() != Some(LINK_DESCRIPTION)
+        || found.full_name.split_once('/').map(|(_, name)| name) != Some(LINK_REPOSITORY)
+    {
+        return Err(GitHubError::ForeignRepository);
+    }
+    Ok(LinkRepository {
+        id: found.id,
+        full_name: found.full_name,
+    })
+}
+
+async fn send(request: RequestBuilder) -> Result<Response, GitHubError> {
+    check(request.send().await.map_err(|_| GitHubError::Unreachable)?)
+}
+
+fn check(response: Response) -> Result<Response, GitHubError> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let number = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
+    };
+    if matches!(
+        status,
+        StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+    ) {
+        if let Some(wait) = number("retry-after") {
+            return Err(GitHubError::Limited(wait.clamp(1, 3600)));
+        }
+        if number("x-ratelimit-remaining") == Some(0) {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs());
+            let wait = number("x-ratelimit-reset").map_or(60, |reset| reset.saturating_sub(now));
+            return Err(GitHubError::Limited(wait.clamp(1, 3600)));
+        }
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return Err(GitHubError::Limited(60));
+        }
+    }
+    Err(match status {
+        StatusCode::UNAUTHORIZED => GitHubError::Unauthorized,
+        StatusCode::NOT_FOUND | StatusCode::GONE => GitHubError::NotFound,
+        status if status.is_server_error() => GitHubError::Unreachable,
+        status => GitHubError::Refused(status.as_u16()),
+    })
+}
+
+async fn read<T: DeserializeOwned>(mut response: Response) -> Result<T, GitHubError> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| GitHubError::Unreachable)?
+    {
+        if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
+            return Err(GitHubError::Invalid);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| GitHubError::Invalid)
+}
