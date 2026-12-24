@@ -2957,6 +2957,11 @@ pub struct AgentWorkFactsView {
     pub last_action: Option<String>,
     pub elapsed_seconds: Option<u64>,
     pub warning_count: Option<usize>,
+    /// The execution environment the project runs this tool on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    #[serde(default)]
+    pub started_at: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
