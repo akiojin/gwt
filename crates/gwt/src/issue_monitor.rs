@@ -22676,14 +22676,10 @@ impl IssueMonitorState {
             launches.insert(identity.to_owned(), now.to_owned());
             return true;
         }
-        let reason = "launch storm: five launches within 300 seconds; Monitor stopped. Inspect the repeated launches, then requeue the Issue and enable Monitor after the window expires.";
-        // Use the same epoch revocation and claim compensation as explicit OFF.
-        // Overflow must still close local admission; never emit another launch.
-        if self.set_enabled_with_effect_revocation(false).is_none() {
-            self.config.enabled = false;
-            self.pending_launches.clear();
-            self.pending_launch_deliveries.clear();
-        }
+        let reason = "launch storm: five launches within 300 seconds; this Issue is parked and the others continue. Inspect the repeated launches, then requeue the Issue after the window expires.";
+        // Parking removes this Issue from the queue, so it cannot launch again.
+        // Stopping the whole Monitor would also drop the window bindings,
+        // reviews and deliveries of Issues that did nothing wrong.
         self.escalate_to_needs_human(issue_number, NeedsHumanKind::UserChoiceRequired, reason);
         false
     }
@@ -24000,9 +23996,20 @@ impl IssueMonitorState {
         // Consume the recovery fence here, never by comparing timestamps.
         // Issue #4630: an operator's reason for that recovery travels on with
         // the delivery, which is what the launch prompt is built from.
-        let requeue_reason = self
-            .released_failures
-            .remove(&issue_number)
+        let release = self.released_failures.remove(&issue_number);
+        // Until this point the fence kept resetting the autonomous record, also
+        // the phase that the eligibility check of this very launch had set. An
+        // idle record is invisible to the review and merge steps, so state the
+        // phase again now that the fence is gone.
+        if release.is_some()
+            && self.autonomous_mode
+            && self.autonomous_record(issue_number).is_some_and(|record| {
+                record.phase == AutonomousPhase::Idle && record.acceptance_snapshot.is_some()
+            })
+        {
+            self.set_autonomous_phase(issue_number, AutonomousPhase::Implementing);
+        }
+        let requeue_reason = release
             .filter(|release| release.operator_requested && !release.reason.trim().is_empty())
             .map(|release| release.reason)
             .or(saved_context);
@@ -42622,19 +42629,18 @@ mod tests {
                 .collect(),
         );
         assert!(monitor.next_launch_request(now).is_none());
-        assert!(!monitor.config.enabled);
+        assert!(monitor.config.enabled);
         assert!(monitor.recent_launches[&42].values().all(|at| at == now));
         let later = "2026-11-11T00:05:01Z";
         assert!(matches!(
             monitor.requeue_failed_issue(42, "repaired clock", later),
             IssueMonitorRequeueOutcome::Requeued { .. }
         ));
-        monitor.set_enabled_with_effect_revocation(true).unwrap();
         assert_eq!(monitor.next_launch_request(later).unwrap().issue_number, 42);
     }
 
     #[test]
-    fn issue_4804_launch_storm_survives_restart_and_stops_monitor() {
+    fn issue_4804_launch_storm_survives_restart_and_parks_the_issue() {
         for durable in [false, true] {
             let now = "2026-11-11T00:00:00Z";
             let mut monitor = test_monitor(IssueMonitorConfig {
@@ -42680,11 +42686,8 @@ mod tests {
                 &effect.payload, IssueMonitorEffectPayload::ReleaseClaim { claim_id, .. }
                     if claim_id == "claim-overflow")));
             }
-            assert!(!monitor.config.enabled);
-            assert_eq!(
-                monitor.prepare_claim_effects_with_probe("owner", now, 2, |_| false),
-                0
-            );
+            assert!(monitor.config.enabled);
+            assert!(!monitor.queue.contains(&42));
             assert!(monitor.take_pending_launch_requests().is_empty());
             assert_eq!(
                 monitor.inbox_item(42).unwrap().state,
@@ -42699,7 +42702,7 @@ mod tests {
                 .contains("launch storm"));
             let mut restored = test_monitor_with_prefs(monitor.config.clone(), monitor.prefs());
             scan_queued_candidates(&mut restored, &[issue(42), issue(43)], now);
-            assert!(!restored.config.enabled);
+            assert!(restored.config.enabled);
             assert_eq!(
                 restored.inbox_item(42).unwrap().state,
                 MonitorInboxState::NeedsHuman
@@ -42709,13 +42712,49 @@ mod tests {
                 restored.requeue_failed_issue(42, "storm resolved", later),
                 IssueMonitorRequeueOutcome::Requeued { .. }
             ));
-            assert!(restored.set_enabled_with_effect_revocation(true).is_some());
             restored.set_gui_connected(true);
             assert_eq!(
                 restored.next_launch_request(later).unwrap().issue_number,
                 42
             );
         }
+    }
+
+    /// One Issue that keeps relaunching must not stop the Issues beside it.
+    #[test]
+    fn launch_storm_leaves_other_issues_running() {
+        let now = "2026-11-11T00:00:00Z";
+        let mut monitor = test_monitor(IssueMonitorConfig {
+            enabled: true,
+            max_active: 3,
+            ..IssueMonitorConfig::default()
+        });
+        monitor.set_gui_connected(true);
+        scan_queued_candidates(&mut monitor, &[issue(43), issue(42), issue(44)], now);
+        monitor.complete_active_launch(43, "tab-1::agent-43");
+        monitor.set_autonomous_phase(43, AutonomousPhase::Reviewing);
+        let epoch = monitor.effect_authority_epoch();
+        for attempt in 0..5 {
+            assert!(monitor.reserve_launch_attempt(42, &format!("attempt-{attempt}"), now));
+        }
+
+        assert!(!monitor.reserve_launch_attempt(42, "attempt-overflow", now));
+
+        assert!(monitor.config.enabled);
+        assert_eq!(monitor.effect_authority_epoch(), epoch);
+        assert_eq!(
+            monitor.inbox_item(42).unwrap().state,
+            MonitorInboxState::NeedsHuman
+        );
+        assert_eq!(
+            monitor.launched_windows.get(&43).map(String::as_str),
+            Some("tab-1::agent-43")
+        );
+        assert_eq!(
+            monitor.autonomous_record(43).unwrap().phase,
+            AutonomousPhase::Reviewing
+        );
+        assert_eq!(monitor.next_launch_request(now).unwrap().issue_number, 44);
     }
 
     /// Issue #4150 AC-1 / AC-2 / AC-3 / AC-4 / AC-5: the generation guard
@@ -44044,6 +44083,40 @@ mod tests {
         assert!(stale_observer.prefs().released_failures.is_empty());
         assert_eq!(stale_observer.active_issue_numbers(), vec![42]);
         assert_eq!(stale_observer.prefs().pending_launch_deliveries.len(), 1);
+    }
+
+    /// The daemon rebases on disk between the eligibility check and the claim.
+    /// Each rebase replays the release, and used to leave the relaunched Issue
+    /// idle: nothing then dispatched its review or merged its PR.
+    #[test]
+    fn a_requeued_issue_stays_visible_to_the_review_step_after_its_relaunch() {
+        let candidate = auto_issue(42, "## Acceptance Criteria\n- [ ] AC-1: x\n");
+        let mut monitor = launched_monitor_for_issue(candidate.clone(), "tab-1::agent-1");
+        monitor.set_autonomous_mode(true);
+        monitor.record_agent_issue_failed(42, "attempts exhausted");
+        assert!(matches!(
+            monitor.requeue_failed_issue(42, "operator recovery", "2026-08-26T00:10:00Z"),
+            IssueMonitorRequeueOutcome::Requeued { .. }
+        ));
+        let protection = gwt_git::branch_protection::BranchProtectionStatus::Verified {
+            required_checks: vec!["ci".to_string()],
+        };
+        assert_eq!(
+            monitor.prepare_autonomous_candidate(&candidate, &protection, "2026-08-26T00:11:00Z"),
+            EligibilityDecision::Eligible
+        );
+        let disk = monitor.prefs();
+        monitor.rebase_daemon_driver_prefs(&disk);
+
+        assert!(monitor.apply_confirmed_claim(
+            42,
+            "fresh-claim",
+            "host/session",
+            "fresh-effect",
+            "2026-08-26T00:12:00Z",
+        ));
+
+        assert_eq!(monitor.autonomous_in_flight_issues(), vec![42]);
     }
 
     /// Issue #3757 / SPEC #3165 FR-134: an AcquireClaim that crossed its
