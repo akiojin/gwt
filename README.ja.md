@@ -1380,6 +1380,25 @@ live な gwt launch も無い `work/*` worktree を、そのローカルブラ�
 引数無しの呼び出しは dry run で、候補と除外した worktree とその理由を報告します。
 削除するには `dry_run: false` を、対象を絞るには `branches: [...]` を渡します。
 共有の base ブランチ workspace と上記の保護対象 worktree は決して削除しません。
+`git status` に出ず、gwt が見分けられないファイル（無視された `.env` や試験結果など）を
+持つ worktree は残し、そのファイル名を示します。エージェントの作業の記録（`tasks/` と
+`.gwt/`）は、削除の前に `~/.gwt/projects/<repo-hash>/worktree-archive/` へ写します。
+
+タスクの Issue が閉じたら、gwt が自分でその worktree を削除することもできます。既定では
+オフです。`~/.gwt/config.toml` で、端末全体またはプロジェクトごとに有効にします。
+
+```toml
+[worktree_cleanup]
+mode = "auto" # "off"（既定）、"propose"（知らせるだけ）、"auto"
+
+[worktree_cleanup.projects]
+"owner/repository" = "off"
+```
+
+対象は、有効にした後に完了したタスクだけです。Issues が動いている必要があり、閉じてから
+10 分待って判定します。残す条件は `worktree.remove_merged` と同じです。直近の結果は
+`issue.monitor.status` の `worktree_cleanup` に出ます。条件の詳細は
+[worktree の片付けの仕様](specs/workspace/worktree-cleanup.md) にあります。
 
 低容量時の自動 GC は、マージ済みの idle キャッシュを先に回収します。それでも
 `[build_artifact_gc]` の設定閾値を下回る場合は、空き容量を1件ごとに確認しながら
@@ -1400,7 +1419,7 @@ Workspace パネルの `Clean Up Ready` 件数も、worktree 単位で同じ考�
 堆積した worktree を整理するには、`Issues` の `Other` を展開し、Workspace の
 `Clean Up` または候補をまとめる `Clean Up Ready` を使います。既存の Issue worktree は
 Work を閉じた後も一覧に残り、Work 履歴は閉じたまま、稼働中の owner を持ちません。
-削除前に確認画面を表示し、worktree 全体の
+削除前に確認画面を表示します。`[worktree_cleanup]` を有効にしない限り、worktree 全体の
 自動 prune は行いません。稼働中の agent / process や製品ファイルの変更がある
 Workspace は整理可能なグループから除外します。
 
@@ -3110,8 +3129,8 @@ ETA には `estimated_remaining_ms_uncertain: true` が併記されます。こ�
 trusted record を引き続き正本とします。正確な終了シグナルを観測できない場合は、
 理由に `signal unknown` と記録します。
 
-`pre-push` hook は、ワークスペースをコンパイルしない検査だけを実行します
-（`cargo fmt --all -- --check`、Markdownlint、SKILL.md frontmatter の検証）。
+`pre-push` hook は、ワークスペースをコンパイルしない検査（SKILL.md frontmatter
+の検証）だけを実行します。Rust の整形と Markdown の書式は検査しません。
 Git hook は `gwtd` ではなく `git push` の配下で動くため verification lease を
 取得できず、そこで重量級の Cargo ジョブを起動すると、別の worktree が lease を
 保持している間にホストを飽和させてしまいます。Clippy・テスト・カバレッジ 90%
@@ -3259,7 +3278,8 @@ release head とその CI は変わりません。ローカルで `develop` に�
 リリースできます。`bump` 入力は `auto`（既定）/ `patch` / `minor` / `major`。
 `auto` がメジャーになることはありません。コミットの breaking marker は
 Release PR 本文に列挙されるだけで、メジャー昇格は `major` を明示した場合のみです。
-生成された Release PR をレビューしてマージすると、`main` 側でリリース
+Release PR は Draft で作られます。内容を確認して Ready にすると、必須 CI の成功後に
+自動でマージされ、`main` 側でリリース
 パイプライン（タグ・GitHub Release・各プラットフォームのバイナリ）が走り
 ます。リリース復旧手順は `.claude/commands/release.md` にあります。
 
@@ -3292,12 +3312,6 @@ bash scripts/check-release-flow.sh
 
 ```bash
 cargo clippy --all-targets --all-features -- -D warnings
-```
-
-### フォーマット
-
-```bash
-cargo fmt
 ```
 
 ## プロジェクト構成

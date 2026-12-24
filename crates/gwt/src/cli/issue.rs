@@ -712,6 +712,7 @@ fn attach_build_artifact_gc(
     status: &mut crate::IssueMonitorAgentStatus,
 ) {
     status.build_artifact_gc = last_build_artifact_gc_record(project_root);
+    status.worktree_cleanup = crate::worktree::cleanup::recent_entries(project_root);
 }
 
 /// Issue #7694 AC-4: a live resident PM that no wake has reached for several
@@ -3225,15 +3226,29 @@ fn monitor_launch_admission_hold(
                 continue;
             }
             let path = entry.path().join("project-state/issue-monitor.json");
+            // Issue #7851: only a live authority can hold a launch, and almost
+            // every registered project has none. Look at that one file first:
+            // reading the shared registry for each of 20,000 projects spends
+            // the whole deadline and reports it as a torn registry read.
+            let fence = match crate::load_issue_monitor_authority_fence(&path) {
+                Ok(crate::IssueMonitorAuthorityFenceState::Active(fence)) => Some(fence),
+                Ok(_) => continue,
+                // An unreadable fence matters only to a project with a drain.
+                Err(_) => None,
+            };
             let candidate_prefs =
                 crate::load_issue_monitor_prefs(&path).map_err(io_as_api_error)?;
             let Some(candidate) = candidate_prefs.effective_update_drain().cloned() else {
                 continue;
             };
-            let crate::IssueMonitorAuthorityFenceState::Active(fence) =
-                crate::load_issue_monitor_authority_fence(&path).map_err(io_as_api_error)?
-            else {
-                continue;
+            let fence = match fence {
+                Some(fence) => fence,
+                None => match crate::load_issue_monitor_authority_fence(&path)
+                    .map_err(io_as_api_error)?
+                {
+                    crate::IssueMonitorAuthorityFenceState::Active(fence) => fence,
+                    _ => continue,
+                },
             };
             let live = if fence.version == 2 {
                 crate::issue_monitor::issue_monitor_daemon_lease_is_held(&path)
@@ -12178,9 +12193,10 @@ mod tests {
         let observed = commits.clone();
         crate::agent_registry::set_unlocked_read_observer_for_test(Some(Rc::new(move || {
             let count = observed.get();
-            // One optimistic attempt each for the status snapshot, saved
-            // configuration and host drain lookup in this single-project home.
-            assert!(count < 3, "status retried an optimistic registry read");
+            // One optimistic attempt each for the status snapshot and saved
+            // configuration; the host drain lookup skips a project without a
+            // live authority before it reaches the registry.
+            assert!(count < 2, "status retried an optimistic registry read");
             crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
                 prefs.priority_launch_now = prefs.priority_launch_now.is_none().then_some(7851);
                 Ok(())
@@ -12200,7 +12216,7 @@ mod tests {
         crate::agent_registry::set_unlocked_read_observer_for_test(None);
 
         result.expect("status answers under registry churn");
-        assert_eq!(commits.get(), 3, "each optimistic read crossed a commit");
+        assert_eq!(commits.get(), 2, "each optimistic read crossed a commit");
         let status: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert!(status.get("host_update_drain_error").is_none(), "{status}");
     }
@@ -12399,6 +12415,35 @@ mod tests {
                 .unwrap()
                 .is_some(),
             "a manual Update click retains its hold"
+        );
+    }
+
+    #[test]
+    fn issue_7851_admission_reads_only_projects_with_a_live_authority() {
+        let tmp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        crate::save_issue_monitor_prefs(&path, &crate::IssueMonitorPrefs::default()).unwrap();
+        let projects = gwt_core::paths::gwt_projects_dir();
+        for index in 0..64 {
+            std::fs::create_dir_all(projects.join(format!("{index:016x}/project-state"))).unwrap();
+        }
+        let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+        let observed = reads.clone();
+        crate::agent_registry::set_unlocked_read_observer_for_test(Some(std::rc::Rc::new(
+            move || {
+                observed.set(observed.get() + 1);
+            },
+        )));
+        let hold = monitor_launch_admission_hold(Some(&repo), &crate::IssueMonitorPrefs::default());
+        crate::agent_registry::set_unlocked_read_observer_for_test(None);
+        assert!(hold.unwrap().is_none());
+        assert_eq!(
+            reads.get(),
+            0,
+            "a project without a live authority cannot hold a launch, so its registry is not read"
         );
     }
 
@@ -15101,6 +15146,7 @@ mod tests {
             memory_pressure: None,
             spotlight: None,
             build_artifact_gc: None,
+            worktree_cleanup: Vec::new(),
             pm_wake_stall: None,
             needs_human_fleet: None,
             provider_usage: None,
@@ -15210,6 +15256,7 @@ mod tests {
             memory_pressure: None,
             spotlight: None,
             build_artifact_gc: None,
+            worktree_cleanup: Vec::new(),
             pm_wake_stall: None,
             needs_human_fleet: None,
             provider_usage: None,
@@ -15371,6 +15418,7 @@ mod tests {
                 memory_pressure: None,
                 spotlight: None,
                 build_artifact_gc: None,
+                worktree_cleanup: Vec::new(),
                 pm_wake_stall: None,
                 needs_human_fleet: None,
                 provider_usage: None,
@@ -15467,6 +15515,7 @@ mod tests {
             memory_pressure: None,
             spotlight: None,
             build_artifact_gc: None,
+            worktree_cleanup: Vec::new(),
             pm_wake_stall: None,
             needs_human_fleet: None,
             provider_usage: None,
@@ -20396,6 +20445,7 @@ command = "my-agent-cli"
             memory_pressure: None,
             spotlight: None,
             build_artifact_gc: None,
+            worktree_cleanup: Vec::new(),
             pm_wake_stall: None,
             needs_human_fleet: None,
             provider_usage: None,
