@@ -126,7 +126,12 @@ test("Issue #8526: queued issues without a member show why they wait and can be 
   await act(async () => select.dispatchEvent(new window.Event("change", { bubbles: true })));
   assert.equal(button.disabled, false);
   await act(async () => button.click());
-  assert.deepEqual(assigned, [[7101, "m2"]]);
+  assert.equal(assigned.length, 1);
+  assert.deepEqual(assigned[0].slice(0, 2), [7101, "m2"]);
+  assert.deepEqual(assigned[0][2].unassigned, unassigned, "the assignment names the plans it was chosen on");
+  await update(state => ({ ...state, members: state.members.filter(member => member.member_id !== "m2") }));
+  assert.equal(rows()[0].querySelector("button").disabled, true, "a removed member is no choice any more");
+  await update(state => ({ ...state, members }));
   await update(state => ({ ...state, assignBlockedReason: "Updating plans. Wait before assigning." }));
   assert.equal(rows()[0].querySelector("button").disabled, true);
   await update(state => ({ ...state, schedule: { snapshot } }));
