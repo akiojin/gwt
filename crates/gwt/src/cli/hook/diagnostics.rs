@@ -257,14 +257,34 @@ fn write_records(path: &Path, records: &[serde_json::Value]) {
 /// the canonical log instead, exactly as the index audit trail does. Every
 /// step is fail-open: logging never decides whether Stop is released.
 pub fn record_stop_gate_decision(worktree: &Path, fields: serde_json::Value) {
+    append_project_log(worktree, "WARN", "gwt::hook::stop_gate", fields);
+}
+
+/// Record an event that no session owns, with the reason. It counts for no
+/// session's results.
+pub(super) fn record_unattributed_event(worktree: &Path, event: &str, agent: &str) {
+    append_project_log(
+        worktree,
+        "INFO",
+        "gwt::hook::unattributed",
+        json!({
+            "message": format!("{event} came from a {agent} CLI running inside the session"),
+            "event": event,
+            "agent": agent,
+            "reason": "nested_cli",
+        }),
+    );
+}
+
+fn append_project_log(worktree: &Path, level: &str, target: &str, fields: serde_json::Value) {
     let log_dir = gwt_core::paths::gwt_project_logs_dir_for_project_path(worktree);
     if std::fs::create_dir_all(&log_dir).is_err() {
         return;
     }
     let record = json!({
         "timestamp": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis(),
-        "level": "WARN",
-        "target": "gwt::hook::stop_gate",
+        "level": level,
+        "target": target,
         "fields": fields,
     });
     let Ok(mut file) = OpenOptions::new()

@@ -2122,6 +2122,7 @@ fn sample_runtime_with_events(
 
         pending_workspace_resume_contexts: HashMap::new(),
         inflight_launches: HashMap::new(),
+        window_launches: HashMap::new(),
         initial_launch_workers: HashMap::new(),
         project_open_started: None,
         pending_startup_pm_tabs: Vec::new(),
@@ -2163,6 +2164,7 @@ fn sample_runtime_with_events(
         pending_startup_restore_log: None,
         pending_restore_summaries: Vec::new(),
         restore_launch_windows: HashMap::new(),
+        launch_first_message: Default::default(),
         pending_startup_auto_resume_sessions: Vec::new(),
         startup_admission_session_ids: Default::default(),
         startup_auto_resume_ready_pending: false,
@@ -13255,6 +13257,8 @@ mod issue_monitor_settings_tests;
 #[cfg(test)]
 mod knowledge_tests;
 #[cfg(test)]
+mod launch_stage_tests;
+#[cfg(test)]
 mod managed_codex_config_tests;
 #[cfg(test)]
 mod managed_launch_tests;
@@ -13280,6 +13284,8 @@ mod registry_sessions_tests;
 mod restore_launch_tests;
 #[cfg(test)]
 mod runtime_contract_tests;
+#[cfg(test)]
+mod session_history_tests;
 #[cfg(test)]
 mod startup_status_tests;
 #[cfg(test)]

@@ -629,6 +629,27 @@ pub fn worktree_config_env(
 /// (`.gwt/hermes/plugins/gwt-hook-bridge`).
 pub const HERMES_INITIAL_PROMPT_ENV: &str = "GWT_INITIAL_PROMPT";
 
+/// How each tool takes the first prompt of an interactive session: arguments,
+/// or an environment variable that gwt's own plugin reads.
+fn initial_prompt_transport(
+    agent_id: &AgentId,
+    prompt: String,
+) -> (Vec<String>, Option<(String, String)>) {
+    match agent_id {
+        // A bare argument names the project to open.
+        AgentId::OpenCode => (vec!["--prompt".to_string(), prompt], None),
+        // A bare argument names the session to open.
+        AgentId::OpenClaw => (vec!["--message".to_string(), prompt], None),
+        // `--query` answers once and exits. gwt's plugin gives the session its
+        // first prompt instead.
+        AgentId::Hermes => (
+            Vec::new(),
+            Some((HERMES_INITIAL_PROMPT_ENV.to_string(), prompt)),
+        ),
+        _ => (vec![prompt], None),
+    }
+}
+
 impl LaunchConfig {
     /// Issue #3910: apply the worktree config env for the resolved
     /// `working_dir`. Keys already present (set by the builder for a known
@@ -645,21 +666,27 @@ impl LaunchConfig {
     /// Append an initial task using the provider's interactive CLI syntax.
     /// File-backed tasks use this same path for their short reading instruction.
     pub fn append_initial_prompt(&mut self, prompt: String) {
-        match self.agent_id {
-            // A bare argument names the project to open.
-            AgentId::OpenCode => self.args.push("--prompt".to_string()),
-            // A bare argument names the session to open.
-            AgentId::OpenClaw => self.args.push("--message".to_string()),
-            // `--query` answers once and exits. gwt's plugin gives the session
-            // its first prompt instead.
-            AgentId::Hermes => {
-                self.env_vars
-                    .insert(HERMES_INITIAL_PROMPT_ENV.to_string(), prompt);
-                return;
+        let (args, env) = initial_prompt_transport(&self.agent_id, prompt);
+        self.args.extend(args);
+        self.env_vars.extend(env);
+    }
+
+    /// Take back what [`Self::append_initial_prompt`] or
+    /// [`AgentLaunchBuilder::initial_prompt`] added for `prompt`.
+    pub fn remove_initial_prompt(&mut self, prompt: &str) {
+        let (args, env) = initial_prompt_transport(&self.agent_id, prompt.to_string());
+        if !args.is_empty() {
+            while let Some(at) = self
+                .args
+                .windows(args.len())
+                .position(|window| window == args)
+            {
+                self.args.drain(at..at + args.len());
             }
-            _ => {}
         }
-        self.args.push(prompt);
+        if let Some((key, _)) = env {
+            self.env_vars.remove(&key);
+        }
     }
 
     /// Revalidate captured provenance against the final child environment and cwd.
@@ -972,6 +999,14 @@ impl AgentLaunchBuilder {
     /// user config / rules / plugins, which also disables gwt hooks.
     pub fn safe_mode(mut self, enabled: bool) -> Self {
         self.safe_mode = enabled;
+        self
+    }
+
+    /// The first prompt, in the form this tool takes it.
+    pub fn initial_prompt(mut self, prompt: &str) -> Self {
+        let (args, env) = initial_prompt_transport(&self.agent_id, prompt.to_string());
+        self.extra_args.extend(args);
+        self.env_overrides.extend(env);
         self
     }
 
