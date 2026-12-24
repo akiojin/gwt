@@ -23988,9 +23988,20 @@ impl IssueMonitorState {
         // Consume the recovery fence here, never by comparing timestamps.
         // Issue #4630: an operator's reason for that recovery travels on with
         // the delivery, which is what the launch prompt is built from.
-        let requeue_reason = self
-            .released_failures
-            .remove(&issue_number)
+        let release = self.released_failures.remove(&issue_number);
+        // Until this point the fence kept resetting the autonomous record, also
+        // the phase that the eligibility check of this very launch had set. An
+        // idle record is invisible to the review and merge steps, so state the
+        // phase again now that the fence is gone.
+        if release.is_some()
+            && self.autonomous_mode
+            && self.autonomous_record(issue_number).is_some_and(|record| {
+                record.phase == AutonomousPhase::Idle && record.acceptance_snapshot.is_some()
+            })
+        {
+            self.set_autonomous_phase(issue_number, AutonomousPhase::Implementing);
+        }
+        let requeue_reason = release
             .filter(|release| release.operator_requested && !release.reason.trim().is_empty())
             .map(|release| release.reason)
             .or(saved_context);
@@ -44031,6 +44042,40 @@ mod tests {
         assert!(stale_observer.prefs().released_failures.is_empty());
         assert_eq!(stale_observer.active_issue_numbers(), vec![42]);
         assert_eq!(stale_observer.prefs().pending_launch_deliveries.len(), 1);
+    }
+
+    /// The daemon rebases on disk between the eligibility check and the claim.
+    /// Each rebase replays the release, and used to leave the relaunched Issue
+    /// idle: nothing then dispatched its review or merged its PR.
+    #[test]
+    fn a_requeued_issue_stays_visible_to_the_review_step_after_its_relaunch() {
+        let candidate = auto_issue(42, "## Acceptance Criteria\n- [ ] AC-1: x\n");
+        let mut monitor = launched_monitor_for_issue(candidate.clone(), "tab-1::agent-1");
+        monitor.set_autonomous_mode(true);
+        monitor.record_agent_issue_failed(42, "attempts exhausted");
+        assert!(matches!(
+            monitor.requeue_failed_issue(42, "operator recovery", "2026-08-26T00:10:00Z"),
+            IssueMonitorRequeueOutcome::Requeued { .. }
+        ));
+        let protection = gwt_git::branch_protection::BranchProtectionStatus::Verified {
+            required_checks: vec!["ci".to_string()],
+        };
+        assert_eq!(
+            monitor.prepare_autonomous_candidate(&candidate, &protection, "2026-08-26T00:11:00Z"),
+            EligibilityDecision::Eligible
+        );
+        let disk = monitor.prefs();
+        monitor.rebase_daemon_driver_prefs(&disk);
+
+        assert!(monitor.apply_confirmed_claim(
+            42,
+            "fresh-claim",
+            "host/session",
+            "fresh-effect",
+            "2026-08-26T00:12:00Z",
+        ));
+
+        assert_eq!(monitor.autonomous_in_flight_issues(), vec![42]);
     }
 
     /// Issue #3757 / SPEC #3165 FR-134: an AcquireClaim that crossed its
