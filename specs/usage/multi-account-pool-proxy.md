@@ -2,7 +2,7 @@
 id: multi-account-pool-proxy
 title: "アカウントプールとプロキシ方式による複数アカウント運用（独立要件）"
 area: usage
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on: []
@@ -43,8 +43,8 @@ gwt（#7007 GUI 全画面刷新）の設計作業の中で生まれた要件だ�
 
 ### 前提：3つの軸と接続の型（2026-11-18 統合整理）
 
-- ツール（ハーネス）：セット型 CLI＝Claude Code／Codex／Grok Build／Antigravity CLI／GitHub Copilot／Qwen Code／ZCode、フロントエンド型＝Hermes Agent／OpenCode／OpenClaw。ツール種別は合計10種。
-- プロバイダー（アカウント・契約）：Anthropic／OpenAI／xAI／Google／GitHub Copilot／Z.ai（GLM）／Alibaba（Qwen）の7種。Z.ai の特別扱いは廃止し、全プロバイダーを均一に扱う。プール対象の6種は、プロバイダーでは Anthropic／OpenAI／xAI／Google／GitHub Copilot／Z.ai（GLM）に対応する。Alibaba（Qwen）はプール対象から外す（理由は後述）。
+- ツール（ハーネス）：セット型 CLI＝Claude Code／Codex／Grok Build／Antigravity CLI／GitHub Copilot／Qwen Code／ZCode／Muse Code、フロントエンド型＝Hermes Agent／OpenCode／OpenClaw。ツール種別は合計11種。
+- プロバイダー（アカウント・契約）：Anthropic／OpenAI／xAI／Google／GitHub Copilot／Z.ai（GLM）／Alibaba（Qwen）／Meta（Muse Code）の8種。Z.ai の特別扱いは廃止し、全プロバイダーを均一に扱う。プール対象の6種は、プロバイダーでは Anthropic／OpenAI／xAI／Google／GitHub Copilot／Z.ai（GLM）に対応する。Alibaba（Qwen）はプール対象から外す（理由は後述）。Meta もプール対象にせず、単一アカウントの実行環境として扱う（2026-12-09 のオーナー裁定。サブスクの資格情報を Muse Code の外で使うことが規約で禁じられ、複数アカウントの切り替えの可否が規約で答えられていないため）。
 - 接続の型は3つに分ける：
   - OAuth サブスク型：サブスク枠は各社のハーネスの OAuth 経路でのみ消費でき、API 課金とは別系統（Claude／Codex／Grok／Copilot／Qwen Plus・Pro）。
   - Coding Plan 型：サブスク枠を APIキー＋専用エンドポイントで公式に使える（GLM Coding Plan／Alibaba Coding Plan）。
@@ -203,6 +203,7 @@ gwt（#7007 GUI 全画面刷新）の設計作業の中で生まれた要件だ�
 
 ## 変更履歴
 
+- v5 r1（2026-12-24、#9054）：ツールに Muse Code、プロバイダに Meta を加えた。Meta はプール対象にしない（2026-12-09 のオーナー裁定）。
 - v4 r1（2026-12-15、#8574）：意味変更。Claude の会話所有者を記録し、同じ本人と照合できた場合に既定フォルダの会話を自動 Resume する要件を追加した。
 - v3 r1（2026-12-10、#8149）：意味変更。実行環境から実行時指定を無くす決定（DECISIONS.md に記録済みとの伝達。原文との突き合わせは未了）に合わせ、実行環境の単位を「プロバイダー × 経由ツール × 実行時指定」から「プロバイダー × 経由ツール」へ改めた（振る舞い、FR-003、設計、AC-004 の 4 箇所）。同じモデルの違う指定ごとに実行環境が分かれることは無くなる。変更要求ドラフト。正本の変更は specs/core/runtime-environment-model.md v2（PR #8263）。
 - v2 r2（2026-12-10、#8149）：受け入れ基準の 19 箇条に、文書の順で AC-001〜AC-019 を付番した（元は ID なし。文面は変えていない）。
