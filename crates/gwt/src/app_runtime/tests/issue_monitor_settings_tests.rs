@@ -3919,3 +3919,69 @@ fn issue8903_daemon_reports_pending_then_stopped_once_per_transition() {
     assert_eq!(monitor.requeue_exact_window(&target), Some(42));
     receive(&monitor, 0);
 }
+
+/// Issue #4777 AC-DKS1 to AC-DKS3: a Docker change carries only the value that
+/// changed, so a screen that shows an old value cannot put it back.
+#[test]
+fn a_project_docker_change_keeps_the_value_it_does_not_name() {
+    use gwt_agent::DockerLifecycleIntent::{Recreate, Restart};
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    init_repo_with_initial_commit(&root);
+    let path = gwt::issue_monitor_prefs_path_for_repo_path(&root);
+    let prefs = gwt::IssueMonitorPrefs {
+        execution_environments: vec![gwt::ProjectExecutionEnvironment {
+            environment_id: "codex".into(),
+            tool: "codex".into(),
+            docker_service: Some("db".into()),
+            docker_lifecycle_intent: Some(Recreate),
+        }],
+        ..Default::default()
+    };
+    gwt::save_issue_monitor_prefs(&path, &prefs).unwrap();
+    let tab = sample_project_tab("tab-a", "A", root, ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-a"));
+    let mut change = |docker: serde_json::Value| {
+        let mut event = serde_json::json!({
+            "kind": "set_project_environment_docker", "environment_id": "codex",
+        });
+        event
+            .as_object_mut()
+            .unwrap()
+            .extend(docker.as_object().unwrap().clone());
+        runtime.handle_frontend_event("client-1".into(), serde_json::from_value(event).unwrap());
+        let saved = gwt::load_issue_monitor_prefs(&path).unwrap();
+        let entry = saved.execution_environments[0].clone();
+        (entry.docker_service, entry.docker_lifecycle_intent)
+    };
+    let app = || Some("app".to_string());
+
+    assert_eq!(
+        change(serde_json::json!({"docker_service": "app"})),
+        (app(), Some(Recreate))
+    );
+    assert_eq!(
+        change(serde_json::json!({"docker_lifecycle_intent": "Restart"})),
+        (app(), Some(Restart))
+    );
+    assert_eq!(
+        change(serde_json::json!({"docker_lifecycle_intent": null})),
+        (app(), None)
+    );
+    change(serde_json::json!({"docker_lifecycle_intent": "Restart"}));
+    // Clearing the service clears the lifecycle, and a late lifecycle change
+    // does not bring either of them back.
+    assert_eq!(
+        change(serde_json::json!({"docker_service": null})),
+        (None, None)
+    );
+    assert_eq!(
+        change(serde_json::json!({"docker_lifecycle_intent": "Restart"})),
+        (None, None)
+    );
+}

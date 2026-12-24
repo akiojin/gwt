@@ -385,19 +385,23 @@ pub(crate) fn project_list_for_ids(
     Ok(normalized)
 }
 
-/// `list` with the Docker values of one entry replaced.
+/// `list` with the given Docker values of one entry replaced.
 pub(crate) fn project_list_with_docker(
     mut list: Vec<ProjectExecutionEnvironment>,
     environment_id: &str,
-    docker_service: Option<String>,
-    docker_lifecycle_intent: Option<gwt_agent::DockerLifecycleIntent>,
+    docker_service: Option<Option<String>>,
+    docker_lifecycle_intent: Option<Option<gwt_agent::DockerLifecycleIntent>>,
 ) -> Result<Vec<ProjectExecutionEnvironment>, String> {
     let entry = list
         .iter_mut()
         .find(|entry| entry.environment_id == environment_id)
         .ok_or("This execution environment is no longer on the list. Reload and try again.")?;
-    entry.docker_service = docker_service;
-    entry.docker_lifecycle_intent = docker_lifecycle_intent;
+    if let Some(service) = docker_service {
+        entry.docker_service = service;
+    }
+    if let Some(lifecycle) = docker_lifecycle_intent {
+        entry.docker_lifecycle_intent = lifecycle;
+    }
     Ok(gwt::normalize_project_execution_environments(list))
 }
 
@@ -1573,7 +1577,7 @@ mod tests {
                 .collect()
         };
         let set = |list, id: &str, service: Option<&str>, lifecycle| {
-            project_list_with_docker(list, id, service.map(str::to_string), lifecycle)
+            project_list_with_docker(list, id, Some(service.map(str::to_string)), Some(lifecycle))
         };
         let saved = set(current.clone(), "codex", Some("app"), Some(Restart)).unwrap();
         let claude = ("claude".to_string(), None, None);
