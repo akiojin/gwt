@@ -373,9 +373,9 @@ test.describe("Execution environment definitions", () => {
     await expect(surface(page).getByRole("heading", { level: 1, name: "Edit Claude Code 1" })).toBeFocused();
     await expect(surface(page)).toContainText("take effect from the next session");
 
-    // Issue #4777: Skip permissions and Fast mode are set on the agent.
+    // Issue #4777: Fast mode is set on the agent.
     await expect(surface(page).getByRole("checkbox")).toHaveCount(0);
-    await expect(surface(page)).toContainText("Skip permissions and Fast mode are set on each agent.");
+    await expect(surface(page)).toContainText("Fast mode is set on each agent.");
     await expect(surface(page).getByRole("button", { name: "Clear saved options" })).toHaveCount(0);
     const model = surface(page).getByLabel("Model");
     await model.fill("sonnet");

@@ -245,12 +245,12 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
             Leave empty to use the tool&apos;s default model. Automatic tiers choose their own model.
           </p>
           <p className="exec-env__hint">
-            Skip permissions and Fast mode are set on each agent. Open Agents and choose Permissions and Speed.
+            Fast mode is set on each agent. Open Agents and choose Speed.
           </p>
           {savedEarlier.length > 0 && (
             <>
               <p className="exec-env__hint">
-                {`Saved here earlier: ${savedEarlier.join(", ")}. Agents without a Permissions or Speed choice of their own still start with it.`}
+                {`Saved here earlier: ${savedEarlier.join(", ")}. Sessions here still start this way. An agent's own Speed overrides Fast mode.`}
               </p>
               <button type="button" disabled={model.saving} onClick={() => saveRuntime({ skip_permissions: false, fast_mode: false })}>
                 Clear saved options

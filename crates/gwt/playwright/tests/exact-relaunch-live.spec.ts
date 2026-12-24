@@ -1256,7 +1256,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         request.request_id).then(handle => handle.jsonValue());
         expect(reply.error).toBeNull();
         const saved = reply.members.find(member => member.agent_member_id === memberId).saved_implementation_core;
-        expect(saved[field]).toBe(field === "skip_permissions" ? value === "" ? null : value === "true" : value || null);
+        expect(saved[field]).toBe(value || null);
         if (field === "agent_id") expect(saved).toMatchObject({ model: null, reasoning: null });
         await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
         expect(await sessionRecord(fixture.home, launch.gwt_session_id)).toBe(liveRecord);
@@ -1264,11 +1264,11 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         expect(await fixture.launches()).toEqual(liveLaunches);
         await expect(surface.locator(".roster-current-config")).toHaveText(expected);
       };
-      // Issue #7647: the ledger offers where a member runs and its permissions,
-      // not its tool.
+      // Issue #7647: the ledger offers where a member runs, not its tool.
+      // Issue #4777: permissions are not an agent's setting.
+      await expect(detail.locator('[data-member-tuning-field="skip_permissions"]')).toHaveCount(0);
       await expect(detail.locator('[data-member-tuning-field="agent_id"]')).toBeHidden();
-      for (const [field, value] of [["runtime_target", "Docker"],
-        ["skip_permissions", "false"], ["runtime_target", ""], ["skip_permissions", ""]])
+      for (const [field, value] of [["runtime_target", "Docker"], ["runtime_target", ""]])
         await saveLiveField(field, value);
       const beforeLiveReset = await cursor(page);
       await sendLiveGwtEvent(page, { kind: "issue_monitor_profiles_set", request_id: 477754, profiles: [savedCandidate] });
@@ -1573,14 +1573,12 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         .toMatchObject({ agent_id: "claude", model: null, reasoning: null });
       expect(await sessionRecord(fixture.home, launch.gwt_session_id)).toBe(originalBytes);
       await saveExecution("runtime_target", "Docker", { runtime_target: "Docker" });
-      await saveExecution("skip_permissions", "false", { runtime_target: "Docker", skip_permissions: false });
       await page.reload(); await page.locator('.app-head [data-destination=agents]').click();
       await surface.locator(`.roster-row[data-member-id="${memberId}"]`).click();
       await expect(detail.locator('[data-member-tuning-field="agent_id"]')).toHaveValue("claude");
       await expect(detail.locator('[data-member-tuning-field="runtime_target"]')).toHaveValue("Docker");
-      await expect(detail.locator('[data-member-tuning-field="skip_permissions"]')).toHaveValue("false");
       const executionMember = await saveExecution("runtime_target", "Host", { agent_id: "claude", model: null,
-        reasoning: null, runtime_target: "Host", skip_permissions: false });
+        reasoning: null, runtime_target: "Host" });
       expect(executionMember.history).toEqual(beforeExecutionMember.history);
       const sharedExecution = (await readRoster(secondPage)).members.find(member => member.agent_member_id === memberId)!;
       expect(sharedExecution.saved_implementation_core).toEqual(executionMember.saved_implementation_core);
@@ -1595,8 +1593,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       let newWizard = await wizardAction(page, { kind: "set_agent", agent_id: "claude" });
       expect(newWizard.wizard.selected_model).not.toBe(savedCandidate.model);
       expect(newWizard.wizard.selected_runtime_target).toBe("host");
-      // The generic wizard keeps its existing prompt-free policy. Saved false
-      // is tested above; the profile-preserving owner route is covered in Rust.
+      // The generic wizard keeps its existing prompt-free policy.
       expect(newWizard.wizard.skip_permissions).toBe(true);
       for (let step = 0; step < 12 && newWizard.wizard; step++) {
         expect(newWizard.wizard.error).toBeFalsy();

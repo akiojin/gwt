@@ -684,7 +684,7 @@ impl Store {
                 || (runtime.fast_mode && !saved.fast_mode)
             {
                 return Err(Refusal(
-                    "Skip permissions and Fast mode are set on each agent. Open Agents and choose Permissions and Speed.".into(),
+                    "Skip permissions and Fast mode cannot be turned on here. Fast mode is set on each agent: open Agents and choose Speed.".into(),
                 ));
             }
             runtime.model = runtime
@@ -930,8 +930,8 @@ pub fn apply_runtime(
 
 /// A launch candidate as its session starts: the agent's fixed traits first
 /// (Issue #7647), then the runtime options of the execution environment it
-/// runs on. The agent's own permissions and speed win over what that
-/// environment saved earlier (Issue #4777). Definitions that cannot be read
+/// runs on. The agent's own speed wins over what that environment saved
+/// earlier (Issue #4777). Definitions that cannot be read
 /// change nothing, so a damaged file never stops a launch.
 pub fn candidate_as_started(
     prefs: &crate::issue_monitor::IssueMonitorPrefs,
@@ -940,25 +940,17 @@ pub fn candidate_as_started(
 ) -> crate::issue_monitor::IssueMonitorLaunchProfile {
     crate::agent_names::apply_member_traits(prefs, &mut profile);
     let member_id = profile.agent_member_id.as_deref();
-    let own_permissions = member_id
-        .and_then(|id| prefs.agent_registry_profiles.get(id))
-        .and_then(|core| core.skip_permissions);
     let own_speed = prefs.agent_roster.iter().any(|roster| {
         roster.members.iter().any(|member| {
             Some(member.agent_member_id.as_str()) == member_id && member.traits.speed.is_some()
         })
     });
-    // An Auto tier row carries its own permissions, so the agent's go on top.
-    if let Some(skip) = own_permissions {
-        profile.skip_permissions = skip;
-    }
     match load() {
         Ok(store) => {
             if let Some(environment) =
                 environment_for_candidate(&store, &prefs.execution_environments, &profile.agent_id)
             {
                 let mut runtime = environment.runtime.clone();
-                runtime.skip_permissions &= own_permissions.is_none();
                 runtime.fast_mode &= !own_speed;
                 apply_runtime(&mut profile, &runtime, model_chosen_by_tier);
             }
@@ -1613,10 +1605,11 @@ mod tests {
     }
 
     /// Issue #4777, agent-registry FR-042 / AC-028: two agents on one environment
-    /// each start with their own settings; what the environment saved earlier
-    /// reaches only an agent that has none.
+    /// each start with their own speed; what the environment saved earlier
+    /// reaches only an agent that has none. Permissions are not an agent's
+    /// setting, so one an earlier version saved changes nothing.
     #[test]
-    fn an_agents_own_permissions_and_speed_win_over_its_environment() {
+    fn an_agents_own_speed_wins_over_its_environment_and_permissions_are_not_its_own() {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         mutate(|store| {
@@ -1671,7 +1664,7 @@ mod tests {
             (started.skip_permissions, started.fast_mode)
         };
 
-        assert_eq!(started("own"), (false, false), "the agent's settings win");
+        assert_eq!(started("own"), (true, false), "the agent's speed wins");
         assert_eq!(started("unset"), (true, true), "earlier launches are kept");
 
         // What the launch really carries, not the profile on the way to it.
@@ -1730,16 +1723,26 @@ mod tests {
         };
         // `None` is the agent's own profile, `Some` an Auto tier row, which
         // carries its own permissions.
-        for tier_row in [None, Some(true), Some(false)] {
-            assert!(!skips("own", None, tier_row), "asks: {tier_row:?}");
-            assert!(skips("skips", None, tier_row), "skips: {tier_row:?}");
-            // issue-auto-improve-monitor FR-029: work on an Issue never waits
-            // at a permission prompt, whatever the agent chose.
-            for member in ["own", "skips", "unset"] {
-                assert!(
-                    skips(member, Some(4777), tier_row),
-                    "{member}: {tier_row:?}"
-                );
+        for environment_skips in [true, false] {
+            mutate(|store| {
+                store.environments[0].runtime.skip_permissions = environment_skips;
+                Ok(())
+            })
+            .unwrap();
+            for tier_row in [None, Some(true), Some(false)] {
+                for member in ["own", "skips", "unset"] {
+                    assert_eq!(
+                        skips(member, None, tier_row),
+                        environment_skips || tier_row == Some(true),
+                        "{member}: {tier_row:?}"
+                    );
+                    // issue-auto-improve-monitor FR-029: work on an Issue never
+                    // waits at a permission prompt.
+                    assert!(
+                        skips(member, Some(4777), tier_row),
+                        "{member}: {tier_row:?}"
+                    );
+                }
             }
         }
 
@@ -1783,6 +1786,8 @@ mod tests {
             .update_environment("claude", None, Some(on.clone()))
             .unwrap_err();
         assert!(refusal.0.contains("each agent"), "{refusal}");
+        // Agents offer Speed only (agent-registry FR-042).
+        assert!(!refusal.0.contains("choose Permissions"), "{refusal}");
         assert_eq!(
             store.environment("claude").unwrap().runtime,
             RuntimeOptions::default()

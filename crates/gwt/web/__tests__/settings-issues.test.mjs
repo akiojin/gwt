@@ -864,45 +864,35 @@ test("shared member tuning preserves custom values and target revision without c
   assert.doesNotMatch(panel.textContent, /exact-token/);
 });
 
-test("implementation execution controls preserve inheritance and offer only supported permission skipping", () => {
+test("implementation execution controls preserve inheritance and offer no Permissions choice", () => {
   const { document, Event } = parseHTML('<section></section>');
   const panel = document.querySelector('section'), edits = [], navigations = [], commands = [];
   document.addEventListener('settings:open', event => navigations.push(event.detail));
   document.addEventListener('op:command', event => commands.push(event.detail));
   const target = { canonical: { role: 'implementation', member_id: 'm', revision: 'r1' },
-    draft: { agent_id: 'codex', model: null, reasoning: null, runtime_target: null, skip_permissions: null }, status: 'saved' };
+    draft: { agent_id: 'codex', model: null, reasoning: null, runtime_target: null }, status: 'saved' };
   const render = () => load('renderMemberTuningControls')(panel, { target, choices: candidateChoices, onEdit: patch => edits.push(patch) });
   render();
   const tool = panel.querySelector('[data-member-tuning-field="agent_id"]');
   const runtime = panel.querySelector('[data-member-tuning-field="runtime_target"]');
-  const permissions = panel.querySelector('[data-member-tuning-field="skip_permissions"]');
+  const support = panel.querySelector('[data-permissions-support]');
   assert.equal(tool.tagName, 'SELECT'); assert.equal(tool.disabled, false);
   assert.deepEqual([...tool.options].map(option => option.value), candidateChoices.agents.map(agent => agent.id));
-  assert.equal(runtime.value, ''); assert.equal(permissions.value, '');
-  // #4777: with a tool that can skip prompts, work on an Issue never waits at one.
-  assert.equal(panel.querySelector('[data-permissions-support]').textContent,
-    'A new session that starts undelivered work on an Issue runs without permission prompts, whatever Permissions says.');
-  // The rest of the panel must hold for every tool, so it promises no prompt-free start.
-  assert.doesNotMatch(panel.textContent, /prompt-free/);
+  assert.equal(runtime.value, '');
+  // #4777: no launch reads an agent's own Permissions, so none is offered.
+  assert.equal(panel.querySelectorAll('[data-member-tuning-field="skip_permissions"]').length, 0);
+  assert.doesNotMatch(panel.textContent, /Permissions/);
+  assert.equal(support.hidden, true);
   selectValue(runtime, 'Docker'); runtime.dispatchEvent(new Event('change'));
-  selectValue(permissions, 'false'); permissions.dispatchEvent(new Event('change'));
   selectValue(tool, 'claude'); tool.dispatchEvent(new Event('change'));
-  assert.deepEqual(edits, [{ runtime_target: 'Docker' }, { skip_permissions: false }, { agent_id: 'claude' }]);
-  target.draft = { ...target.draft, agent_id: 'custom', runtime_target: 'Docker', skip_permissions: true }; render();
+  assert.deepEqual(edits, [{ runtime_target: 'Docker' }, { agent_id: 'claude' }]);
+  target.draft = { ...target.draft, agent_id: 'custom', runtime_target: 'Docker' }; render();
   assert.equal(panel.querySelector('[data-member-tuning-field="runtime_target"]'), runtime);
-  assert.equal([...permissions.options].find(option => option.value === 'true').disabled, true);
-  assert.equal(permissions.disabled, false, 'inherit and require remain available to clear unsupported skipping');
-  assert.match(panel.querySelector('[data-permissions-support]').textContent, /does not support/i);
-  // #4777: a tool that cannot skip prompts is refused for work on an Issue, so
-  // the guidance must not offer another Permissions choice as a way around it.
-  const support = panel.querySelector('[data-permissions-support]');
-  assert.match(support.textContent, /a new session cannot start undelivered work on an Issue with it/);
-  assert.doesNotMatch(support.textContent, /Use inherited settings|require prompts/);
-  assert.doesNotMatch(panel.textContent, /Work on an Issue always starts/);
-  selectValue(permissions, 'true'); permissions.dispatchEvent(new Event('change'));
-  assert.equal(edits.length, 3, 'unsupported synthetic selection is refused');
-  selectValue(permissions, ''); permissions.dispatchEvent(new Event('change'));
-  assert.deepEqual(edits.at(-1), { skip_permissions: null });
+  // A tool that cannot skip prompts is refused for new, undelivered Issue work.
+  assert.equal(support.hidden, false);
+  assert.equal(support.textContent,
+    'This tool does not support skipping permission prompts, so a new session cannot start undelivered work on an Issue with it.');
+  assert.doesNotMatch(panel.textContent, /prompt-free/);
   const model = panel.querySelector('[data-member-tuning-field="model"]');
   model.dispatchEvent(new Event('compositionstart')); edits.length = 0;
   selectValue(tool, 'claude'); tool.dispatchEvent(new Event('change'));

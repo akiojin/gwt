@@ -367,8 +367,7 @@ export function createMemberTuningModel(projectKey, { onSave = () => {}, schedul
     let reasoning = profile.reasoning?.trim() || null;
     if (role === "pm" && agent_id === "grok" && /^[aA][uU][tT][oO]$/.test(reasoning || "")) reasoning = null;
     return { agent_id, model: profile.model?.trim() || null, reasoning,
-      ...(role === "implementation" ? { runtime_target: profile.runtime_target ?? null,
-        skip_permissions: typeof profile.skip_permissions === "boolean" ? profile.skip_permissions : null } : {}),
+      ...(role === "implementation" ? { runtime_target: profile.runtime_target ?? null } : {}),
       ...(role === "pm" && agent_id === "codex" && profile.codex_speed ? { codex_speed: profile.codex_speed } : {}),
       ...(role === "pm" && agent_id === "claude" && typeof profile.fast_mode === "boolean" ? { fast_mode: profile.fast_mode } : {}) };
   };
@@ -389,11 +388,10 @@ export function createMemberTuningModel(projectKey, { onSave = () => {}, schedul
           action: { kind: "set_tuning", member_id: canonical.member_id, model: profile.model,
             reasoning: profile.reasoning, expected_core_revision: canonical.revision,
             ...(profile.agent_id !== canonical.agent_id ? { agent_id: profile.agent_id } : {}),
-            ...Object.fromEntries(["runtime_target", "skip_permissions"].filter(field =>
-              profile[field] !== values(canonical)[field]).map(field => [field, profile[field]])) } };
+            ...(profile.runtime_target !== values(canonical).runtime_target ? { runtime_target: profile.runtime_target } : {}) } };
       setTarget(key, { ...target, status: "saving", error: "", field: null,
         pending: { request_id: requestId, profile, baseRevision: canonical.revision,
-          fields: canonical.role === "implementation" ? ["runtime_target", "skip_permissions"].filter(field => Object.hasOwn(request.action, field)) : [] } });
+          fields: canonical.role === "implementation" ? ["runtime_target"].filter(field => Object.hasOwn(request.action, field)) : [] } });
       try { onSave(request); } catch (_error) {
         applyTuningError({ project_key: projectKey, role: canonical.role, member_id: canonical.member_id,
           request_id: requestId, message: "Profile could not be sent. Retry when connected." });
@@ -420,8 +418,7 @@ export function createMemberTuningModel(projectKey, { onSave = () => {}, schedul
           error: "Profile confirmation is incomplete. Reload the current profile, review your draft and retry." };
       }
       const next = { ...current, available: snapshot.role === "pm" ? current.available : true, canonical: { ...current.canonical, ...snapshot,
-        ...(snapshot.role === "implementation" ? { runtime_target: snapshot.runtime_target ?? null,
-          skip_permissions: typeof snapshot.skip_permissions === "boolean" ? snapshot.skip_permissions : null } : {}) } };
+        ...(snapshot.role === "implementation" ? { runtime_target: snapshot.runtime_target ?? null } : {}) } };
       if (requestId && current.pending) {
         next.pending = null;
         if (!equal(snapshot, current.pending.profile, snapshot.role)) {
@@ -439,8 +436,8 @@ export function createMemberTuningModel(projectKey, { onSave = () => {}, schedul
 
   function editTuning(role, memberId, patch, { composing = false } = {}) {
     const key = keyFor(role, memberId), target = model.read().targets[key];
-    if (!target || target.available === false || !patch || Object.keys(patch).some(field => !["agent_id", "model", "reasoning", ...(role === "pm" ? ["speed"] : ["runtime_target", "skip_permissions"])].includes(field)
-      || patch[field] !== null && typeof patch[field] !== (field === "skip_permissions" ? "boolean" : "string"))) return;
+    if (!target || target.available === false || !patch || Object.keys(patch).some(field => !["agent_id", "model", "reasoning", ...(role === "pm" ? ["speed"] : ["runtime_target"])].includes(field)
+      || patch[field] !== null && typeof patch[field] !== "string")) return;
     if (patch.runtime_target != null && !["Host", "Docker"].includes(patch.runtime_target)) return;
     const { speed, ...profilePatch } = patch;
     const draft = { ...target.draft, ...profilePatch };
@@ -522,7 +519,7 @@ export function createMemberTuningModel(projectKey, { onSave = () => {}, schedul
       const acknowledgement = pending?.canonical.member_id === memberId ? requestId : undefined;
       if (core && revision) applyTuningSnapshot({ project_key: projectKey, role: "implementation", member_id: memberId,
         agent_id: core.agent_id, model: core.model, reasoning: core.reasoning, revision,
-        ...Object.fromEntries(["runtime_target", "skip_permissions"].filter(field => Object.hasOwn(core, field)).map(field => [field, core[field]])) }, roster.error ? undefined : acknowledgement);
+        ...(Object.hasOwn(core, "runtime_target") ? { runtime_target: core.runtime_target } : {}) }, roster.error ? undefined : acknowledgement);
       if (!core || !revision) {
         setTuningAvailable("implementation", memberId, false);
         if (acknowledgement) applyTuningError({ project_key: projectKey, role: "implementation", member_id: memberId,

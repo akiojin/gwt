@@ -5811,7 +5811,7 @@ mod owner_admission_tests {
         assert!(
             matches!(prepare_owner_agent_admission(make_input(), &mut stale_permissions),
                 Err(ref error) if error.contains(ISSUE_MONITOR_SPAWN_ADMISSION_STALE)),
-            "a changed member permission preference must be rejected before allocation"
+            "changed launch permissions must be rejected before allocation"
         );
         for (runtime, skip) in [
             (gwt_agent::LaunchRuntimeTarget::Host, false),
@@ -5823,11 +5823,18 @@ mod owner_admission_tests {
                 .unwrap();
             let tuning = serde_json::from_value(serde_json::json!({"member_id":id,
                 "model":"new-model", "reasoning":"medium", "runtime_target":runtime,
-                "skip_permissions":skip, "expected_core_revision":core.1}))
+                "expected_core_revision":core.1}))
             .unwrap();
             assert!(crate::agent_registry::set_member_tuning(&tuning)
                 .error
                 .is_none());
+            crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+                let mut profiles = prefs.launch_profile_pool();
+                profiles[0].skip_permissions = skip;
+                prefs.set_launch_profile_pool(profiles);
+                Ok(())
+            })
+            .unwrap();
             let prefs = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
             let profile = crate::agent_registry::member_profile(&prefs, &id).unwrap();
             let mut configured = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)

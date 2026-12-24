@@ -52,8 +52,20 @@ pub struct AgentProfileCore {
     pub codex_speed: gwt_agent::CodexSpeed,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_target: Option<gwt_agent::LaunchRuntimeTarget>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub skip_permissions: Option<bool>,
+    /// Agents once saved permissions here (Issue #4777, agent-registry FR-042).
+    /// An old file still loads; the value is dropped and never written.
+    #[serde(default, rename = "skip_permissions", skip_serializing)]
+    pub(crate) retired_permissions: RetiredPermissions,
+}
+
+/// Accepts whatever permissions an old file holds and keeps nothing of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RetiredPermissions;
+
+impl<'de> Deserialize<'de> for RetiredPermissions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        serde::de::IgnoredAny::deserialize(deserializer).map(|_| Self)
+    }
 }
 
 impl AgentProfileCore {
@@ -66,7 +78,7 @@ impl AgentProfileCore {
             fast_mode: profile.fast_mode,
             codex_speed: profile.codex_speed,
             runtime_target: None,
-            skip_permissions: None,
+            retired_permissions: RetiredPermissions,
         }
     }
 
@@ -80,15 +92,11 @@ impl AgentProfileCore {
         if let Some(runtime_target) = self.runtime_target {
             profile.runtime_target = runtime_target;
         }
-        if let Some(skip_permissions) = self.skip_permissions {
-            profile.skip_permissions = skip_permissions;
-        }
     }
 
     fn retaining_overrides(mut self, previous: Option<&Self>) -> Self {
         if let Some(previous) = previous {
             self.runtime_target = previous.runtime_target;
-            self.skip_permissions = previous.skip_permissions;
         }
         self
     }
@@ -1722,7 +1730,7 @@ fn ensure_cores(registry: &mut Registry) {
                     fast_mode: false,
                     codex_speed: gwt_agent::CodexSpeed::Off,
                     runtime_target: None,
-                    skip_permissions: None,
+                    retired_permissions: RetiredPermissions,
                 });
         }
     }
@@ -4132,15 +4140,10 @@ pub fn set_member_tuning(request: &crate::agent_names::MemberTuning) -> MemberTu
             let agent =
                 gwt_agent::resolve_agent_id(request.agent_id.as_deref().unwrap_or(&core.agent_id))
                     .ok_or_else(|| invalid("Unknown Agent tool"))?;
-            let custom = if let gwt_agent::AgentId::Custom(id) = &agent {
-                Some(
-                    crate::issue_monitor::custom_coding_agent_definition(id).ok_or_else(|| {
-                        invalid("Choose a known coding tool when editing an Agent")
-                    })?,
-                )
-            } else {
-                None
-            };
+            if let gwt_agent::AgentId::Custom(id) = &agent {
+                crate::issue_monitor::custom_coding_agent_definition(id)
+                    .ok_or_else(|| invalid("Choose a known coding tool when editing an Agent"))?;
+            }
             let model = normalize(&request.model);
             let reasoning = normalize(&request.reasoning);
             gwt_agent::validate_native_tuning(
@@ -4162,14 +4165,6 @@ pub fn set_member_tuning(request: &crate::agent_names::MemberTuning) -> MemberTu
             }
             if let Some(runtime) = request.runtime_target {
                 next.runtime_target = runtime;
-            }
-            if let Some(skip) = request.skip_permissions {
-                next.skip_permissions = skip;
-            }
-            if next.skip_permissions == Some(true)
-                && !gwt_agent::provider_skip_mapping(&agent, custom.as_ref()).supported
-            {
-                return Err(invalid("This tool does not support skipping permissions. Choose normal permissions or inherit the project setting."));
             }
             if *core == next {
                 return Ok(());
@@ -7626,7 +7621,6 @@ mod tests {
             expected_core_revision: implementation_core_revision(&target, core),
             agent_id: None,
             runtime_target: None,
-            skip_permissions: None,
         };
         registry.profiles.insert(
             other.agent_member_id.clone(),
@@ -7638,7 +7632,7 @@ mod tests {
                 fast_mode: false,
                 codex_speed: gwt_agent::CodexSpeed::Off,
                 runtime_target: None,
-                skip_permissions: None,
+                retired_permissions: RetiredPermissions,
             },
         );
         save(&registry).unwrap();
@@ -7679,7 +7673,7 @@ mod tests {
         );
         let extended: crate::agent_names::MemberTuning = serde_json::from_value(serde_json::json!({
             "member_id": target, "model": null, "reasoning": null, "agent_id": "claude",
-            "runtime_target": "Docker", "skip_permissions": false,
+            "runtime_target": "Docker",
             "expected_core_revision": implementation_core_revision(&target, after.profiles.get(&target).unwrap())
         })).expect("new execution settings use the same tuning request");
         assert!(set_member_tuning(&extended).error.is_none());
@@ -7687,7 +7681,6 @@ mod tests {
         let core = serde_json::to_value(edited.profiles.get(&target).unwrap()).unwrap();
         assert_eq!(core["agent_id"], "claude");
         assert_eq!(core["runtime_target"], "Docker");
-        assert_eq!(core["skip_permissions"], false);
         assert_eq!(core["version"], serde_json::Value::Null);
         assert_eq!(core["fast_mode"], false);
         assert_eq!(edited.project_assignments, after.project_assignments);
@@ -7707,7 +7700,6 @@ mod tests {
             resolved.runtime_target,
             gwt_agent::LaunchRuntimeTarget::Docker
         );
-        assert!(!resolved.skip_permissions);
         let retained: crate::agent_names::MemberTuning =
             serde_json::from_value(serde_json::json!({
                 "member_id": target, "model": "changed-model", "reasoning": null,
@@ -7721,16 +7713,14 @@ mod tests {
             retained_core.runtime_target,
             Some(gwt_agent::LaunchRuntimeTarget::Docker)
         );
-        assert_eq!(retained_core.skip_permissions, Some(false));
         let carried = AgentProfileCore::from_profile(&IssueMonitorLaunchProfile::from(
             &gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::ClaudeCode).build(),
         ))
         .retaining_overrides(Some(&retained_core));
         assert_eq!(carried.runtime_target, retained_core.runtime_target);
-        assert_eq!(carried.skip_permissions, retained_core.skip_permissions);
         let reset: crate::agent_names::MemberTuning = serde_json::from_value(serde_json::json!({
             "member_id": target, "model": null, "reasoning": null,
-            "runtime_target": null, "skip_permissions": null,
+            "runtime_target": null,
             "expected_core_revision": retained_snapshot.implementation_core(&target).unwrap().1
         }))
         .unwrap();
@@ -7740,21 +7730,53 @@ mod tests {
             .implementation_core(&target)
             .unwrap()
             .0;
-        assert!(reset_core.runtime_target.is_none() && reset_core.skip_permissions.is_none());
+        assert!(reset_core.runtime_target.is_none());
         assert!(serde_json::to_value(&reset_core)
             .unwrap()
             .get("runtime_target")
             .is_none());
-        let invalid: crate::agent_names::MemberTuning = serde_json::from_value(serde_json::json!({
-            "member_id": target, "model": null, "reasoning": null, "agent_id": "openclaw",
-            "skip_permissions": true, "expected_core_revision": implementation_core_revision(&target, &reset_core)
-        })).unwrap();
-        let before_invalid = fs::read(path()).unwrap();
-        assert!(set_member_tuning(&invalid)
-            .error
-            .unwrap()
-            .contains("permissions"));
-        assert_eq!(fs::read(path()).unwrap(), before_invalid);
+        // Issue #4777, FR-042: permissions are not an agent's setting. A value an
+        // earlier version saved still loads, but is neither used nor written.
+        assert!(
+            serde_json::from_value::<crate::agent_names::MemberTuning>(serde_json::json!({
+                "member_id": target, "model": null, "reasoning": null,
+                "skip_permissions": true, "expected_core_revision": "any"
+            }))
+            .is_err()
+        );
+        for saved in [true, false] {
+            let mut file: serde_json::Value =
+                serde_json::from_slice(&fs::read(path()).unwrap()).unwrap();
+            file["profiles"][&target]["skip_permissions"] = serde_json::json!(saved);
+            fs::write(path(), serde_json::to_vec_pretty(&file).unwrap()).unwrap();
+            let snapshot = SessionMemberSnapshot::load().unwrap();
+            let (core, revision) = snapshot.implementation_core(&target).unwrap();
+            assert_eq!(revision, implementation_core_revision(&target, &reset_core));
+            let mut profile = resolved.clone();
+            profile.skip_permissions = !saved;
+            core.apply(&mut profile);
+            assert_eq!(profile.skip_permissions, !saved);
+            let edit: crate::agent_names::MemberTuning =
+                serde_json::from_value(serde_json::json!({
+                    "member_id": target, "model": format!("model-{saved}"), "reasoning": null,
+                    "expected_core_revision": revision
+                }))
+                .unwrap();
+            assert!(set_member_tuning(&edit).error.is_none());
+            let file: serde_json::Value =
+                serde_json::from_slice(&fs::read(path()).unwrap()).unwrap();
+            let written = &file["profiles"][&target];
+            assert_eq!(written["model"], format!("model-{saved}"));
+            assert!(written.get("skip_permissions").is_none());
+            let undo: crate::agent_names::MemberTuning =
+                serde_json::from_value(serde_json::json!({
+                    "member_id": target, "model": null, "reasoning": null,
+                    "expected_core_revision": SessionMemberSnapshot::load()
+                        .unwrap().implementation_core(&target).unwrap().1
+                }))
+                .unwrap();
+            assert!(set_member_tuning(&undo).error.is_none());
+        }
         // Keep the original invalid/stale regression based on the pre-extension state.
         save(&after).unwrap();
         let bytes = fs::read(path()).unwrap();
@@ -7919,7 +7941,6 @@ mod tests {
                 .1,
             agent_id: None,
             runtime_target: None,
-            skip_permissions: None,
         };
         assert!(
             set_member_tuning(&tuning).error.is_none(),
@@ -8366,7 +8387,6 @@ mod tests {
             expected_core_revision: core.1,
             agent_id: None,
             runtime_target: None,
-            skip_permissions: None,
         });
         assert_eq!(tuned.error, None);
         let reserved = crate::agent_names::reserve_project_member(
@@ -8492,7 +8512,6 @@ mod tests {
             expected_core_revision: core.1,
             agent_id: Some("claude".into()),
             runtime_target: None,
-            skip_permissions: None,
         });
         assert_eq!(tuned.error, None);
         assert_eq!(of(&read()), fox, "a tool change leaves the avatar alone");

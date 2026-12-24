@@ -2591,9 +2591,6 @@ fn serialize_member_core_view<S: serde::Serializer>(
         value
             .entry("runtime_target")
             .or_insert(serde_json::Value::Null);
-        value
-            .entry("skip_permissions")
-            .or_insert(serde_json::Value::Null);
     }
     value.serialize(serializer)
 }
@@ -8244,11 +8241,9 @@ mod member_tuning_wire_tests {
         let mut extended = valid.clone();
         extended["action"]["agent_id"] = serde_json::json!("claude");
         extended["action"]["runtime_target"] = serde_json::json!("Docker");
-        extended["action"]["skip_permissions"] = serde_json::json!(false);
         assert!(serde_json::from_value::<super::FrontendEvent>(extended).is_ok());
         let mut inherited = valid.clone();
         inherited["action"]["runtime_target"] = serde_json::Value::Null;
-        inherited["action"]["skip_permissions"] = serde_json::Value::Null;
         let inherited_event = serde_json::from_value::<super::FrontendEvent>(inherited).unwrap();
         let super::FrontendEvent::AgentRoster { action, .. } = inherited_event else {
             panic!("expected roster");
@@ -8259,10 +8254,6 @@ mod member_tuning_wire_tests {
             inherited_wire["action"]["runtime_target"],
             serde_json::Value::Null
         );
-        assert_eq!(
-            inherited_wire["action"]["skip_permissions"],
-            serde_json::Value::Null
-        );
         let super::FrontendEvent::AgentRoster { action, .. } =
             serde_json::from_value::<super::FrontendEvent>(valid.clone()).unwrap()
         else {
@@ -8271,7 +8262,6 @@ mod member_tuning_wire_tests {
         let legacy_wire = serde_json::json!({"action": action});
         assert!(legacy_wire["action"].get("agent_id").is_none());
         assert!(legacy_wire["action"].get("runtime_target").is_none());
-        assert!(legacy_wire["action"].get("skip_permissions").is_none());
         let view: super::AgentRosterMemberView = serde_json::from_value(serde_json::json!({
             "agent_member_id":"member", "name":"Member", "enabled":true,
             "created_at":"2026-11-16T00:00:00Z", "provider":"codex", "model":null,
@@ -8288,10 +8278,9 @@ mod member_tuning_wire_tests {
             rendered["saved_implementation_core"].get("runtime_target"),
             Some(&serde_json::Value::Null)
         );
-        assert_eq!(
-            rendered["saved_implementation_core"].get("skip_permissions"),
-            Some(&serde_json::Value::Null)
-        );
+        assert!(rendered["saved_implementation_core"]
+            .get("skip_permissions")
+            .is_none());
         let mut foreign = valid;
         foreign["action"]["version"] = serde_json::json!("old");
         assert!(serde_json::from_value::<super::FrontendEvent>(foreign).is_err());
