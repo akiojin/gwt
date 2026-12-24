@@ -290,8 +290,9 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
       const surface = (await page.locator(".surface-area").boundingBox())!;
       expect(surface.y, "the surface starts right below the header").toBe(bar.y + bar.height);
       if (width === 390) {
-        const screen = (await agentTile(page, "agent-1").locator(".xterm-screen").boundingBox())!;
-        expect(screen.height, "the terminal keeps the rows a rail across the top took").toBeGreaterThanOrEqual(412);
+        await releaseTouchKeys(page);
+        await expect.poll(() => screenHeight(page, "agent-1"), "the terminal keeps the rows a rail across the top took")
+          .toBeGreaterThanOrEqual(412);
       }
       await more.tap();
       const items = page.locator(".op-rail__item:visible");
@@ -375,8 +376,9 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
       }
       await page.screenshot({ path: info.outputPath(`works-header-${width}.png`) });
     }
-    const screen = (await agentTile(page, "agent-1").locator(".xterm-screen").boundingBox())!;
-    expect(screen.height, "the terminal gains the header rows (412px before)").toBeGreaterThanOrEqual(460);
+    await releaseTouchKeys(page);
+    await expect.poll(() => screenHeight(page, "agent-1"), "the terminal gains the header rows (412px before)")
+      .toBeGreaterThanOrEqual(460);
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
@@ -608,6 +610,18 @@ async function expectDragCopiesRenderedRows(page: Page, info: TestInfo, phase: s
 function agentTile(page: Page, windowId: string) {
   if (windowId === "shell-1") return page.locator('.workspace-window[data-id="shell-1"]');
   return page.locator(`.works-surface:not(.works-surface--preview) .works-terminal[data-window-id='${windowId}']`);
+}
+
+/// Esc, Tab, the arrows and Ctrl+C take a row below a focused terminal on a
+/// touch screen, where they stand on top of the software keyboard. Without the
+/// keyboard the terminal has that row.
+async function releaseTouchKeys(page: Page) {
+  await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  await expect(page.locator(".works-full-keys:visible")).toHaveCount(0);
+}
+
+async function screenHeight(page: Page, windowId: string): Promise<number> {
+  return (await agentTile(page, windowId).locator(".xterm-screen").boundingBox())!.height;
 }
 
 async function openAgentsFixture(page: Page, projectName: string): Promise<string[]> {
