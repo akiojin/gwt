@@ -4178,25 +4178,18 @@ fn embedded_web_retires_the_autonomous_notifications_log_region() {
 }
 
 #[test]
-fn embedded_web_issue_monitor_candidate_pool_contract() {
+fn embedded_web_issues_settings_offer_no_launch_candidates() {
+    // Issue #4777 AC-CAND1: the Agents list decides who starts first.
     let surface = settings_surface_js();
-    for contract in [
-        "settings-section",
-        "settings-field",
-        "issue_monitor_profiles_set",
+    for removed in [
+        "issue_monitor_profiles",
         "Add candidate",
         "prefer_for",
-        "agent_member_id",
-        "Only selected members using that tool are tried in order",
-        "tools never switch automatically",
+        "data-settings-candidates",
+        "Usage threshold (%)",
     ] {
-        assert!(
-            surface.contains(contract),
-            "missing pool contract: {contract}"
-        );
+        assert!(!surface.contains(removed), "removed setting: {removed}");
     }
-    assert!(!surface.contains("usage_threshold_percent"));
-    assert!(!surface.contains("Usage threshold (%)"));
     let css = static_asset_text("/styles/components.css");
     let control_styles = js_braced_block_after(css, ":root[data-theme] .settings-input")
         .expect("Settings input styles");

@@ -6131,7 +6131,7 @@ mod profiles_patch_contract_tests {
         assert_eq!(status.last_error_source.as_deref(), Some("monitor"));
         assert_eq!(
             status.last_error.as_deref(),
-            Some("Agent Sato has a fixed tool. In Settings → Issues → Candidates, select “Use registered profiles” to apply Sato (codex).")
+            Some("Agent Sato uses codex, but this project's saved launch settings start it with claude. Ask the Project Manager to save the launch settings for Sato with codex.")
         );
 
         let repair = patch_control(

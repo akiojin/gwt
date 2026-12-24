@@ -4767,11 +4767,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         applyIssueSettingsStatus,
         applySettingsRepositoryLabels,
         applySettingsLabelsFailure,
-        applyIssueMonitorProfiles,
         applyExecutionEnvironments,
         applyExecutionEnvironmentError,
-        refreshProfilesAfterRoster,
-        applyIssueMonitorProfilesError,
         applyAgentBackendsReceiveEvent,
         systemSettingsInteractionGuard,
         applySystemSettingsEvent,
@@ -4805,7 +4802,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         renderUsagePanel,
         getIndexStatus,
         onOpenAgents: () => pmSettingsPanel.openAgents(),
-        rosterModel, tuningController, onReloadProfile: () => requestAgentRoster(),
         renderProjectEnvironments: renderProjectExecutionEnvironments,
         renderPmEnvironments: renderPmExecutionEnvironments,
         projectEnvironmentSetsModel,
@@ -5535,7 +5531,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "agent_roster": {
             const accepted = applyAgentRosterSnapshot(event.roster, event.request_id);
             tuningController.applyRosterTuningSnapshot(event.roster, event.request_id, { accepted });
-            if (accepted) refreshProfilesAfterRoster(event.roster);
             break;
           }
           case "agent_switch":
@@ -5600,9 +5595,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             applySettingsRepositoryLabels(event);
             applyRepositoryLabels(event);
             break;
-          case "issue_monitor_profiles":
-            applyIssueMonitorProfiles(event);
-            break;
           case "execution_environments":
             applyExecutionEnvironments(event.view);
             executionEnvironmentsModel.update(state => ({ ...state, view: event.view, agentPriorityPending: null, agentPriorityError: null }));
@@ -5623,9 +5615,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             applyExecutionEnvironmentError(event);
             failAgentEnvironmentPriority(event.message);
             executionEnvironmentsModel.update(state => ({ ...state, refusal: { message: event.message } }));
-            break;
-          case "issue_monitor_profiles_write_failed":
-            applyIssueMonitorProfilesError(event);
             break;
           case "issue_monitor_allowed_labels_write_failed":
             applySettingsLabelsFailure(event);

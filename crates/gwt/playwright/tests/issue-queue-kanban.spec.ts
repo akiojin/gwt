@@ -766,7 +766,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   const settingsTool = page.locator('#app-tools [data-surface="settings"]');
   const settings = page.locator('.workspace-window[data-preset="settings"]');
   const controls = settings.locator("[data-settings-issues-controls]");
-  const candidates = settings.locator("[data-settings-candidates]");
+  const environments = settings.locator("[data-settings-environments]");
   const capture = async (name: string) => {
     const path = info.outputPath(`independent-issues-settings-${name}.png`);
     await page.screenshot({ path });
@@ -793,7 +793,13 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(settings.locator('[data-settings-tab="issues"]')).toHaveAttribute("aria-selected", "true");
   await expect(settings.locator('[data-settings-tab="issues"]')).toContainText("Issues execution settings");
   await expect(controls).toBeVisible();
-  await expect(candidates).toBeVisible();
+  await expect(environments).toContainText("Available execution environments");
+  // Issue #4777 AC-CAND1: Agents decides who starts, so this screen does not.
+  const executionSettings = settings.locator('[data-settings-panel="issues"]');
+  await expect(executionSettings).not.toContainText(/candidate|Prefer for/i);
+  await expect(executionSettings.locator("[data-profile-field]")).toHaveCount(0);
+  await environments.scrollIntoViewIfNeeded();
+  await capture("execution-settings");
   await expect(page.locator(".issue-bridge-root")).toHaveCount(1);
   await expect(settings.getByRole("tablist", { name: "Settings sections" })).toHaveAttribute("aria-orientation", "vertical");
   await expect(settings.locator(".settings-tabs")).toContainText("Application settings");
@@ -806,8 +812,8 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(controls.locator('[data-settings-launch-action="project-autonomy"]')).toBeVisible();
   await expect(settings.locator('[data-settings-panel="system"]').getByLabel("Auto-apply updates", { exact: true })).toHaveCount(1);
   await expect(settings.locator('[data-settings-panel="issues"]').getByLabel("Auto-apply updates", { exact: true })).toHaveCount(0);
-  await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "agents" } })));
-  await expect(candidates).toBeFocused();
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "issues" } })));
+  await expect(executionSettings).toBeFocused();
   await expect(page.locator(".issue-bridge-root")).toHaveCount(1);
   await issuesRail.click();
   await expect(root.locator(".knowledge-detail-title")).toHaveText("First backlog issue");
@@ -866,50 +872,6 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(root).toHaveAttribute("data-preview-hidden", "true");
   await expect(root.locator(".knowledge-detail-pane")).toBeHidden();
 });
-test("Issue #4777 a candidate saves Fast mode as the speed its own tool launches with", async ({ page }, info) => {
-  test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
-  await page.locator('.issue-bridge-root [data-action="monitor-settings"]').click();
-  const candidates = page.locator('.workspace-window[data-preset="settings"] [data-settings-candidates]');
-  // The fixture answers the opening reads first; replace them only afterwards.
-  await expect(candidates.getByLabel("Agent Aster", { exact: true })).toBeVisible();
-  const reply = (profile: object, request_id?: number) => page.evaluate(({ profile, request_id }) => {
-    const agent = (id: string, name: string) => ({ id, name, is_custom: false, default_model: "", models: [],
-      session_modes: ["Normal"], supports_fast_mode: true, supports_skip_permissions: true });
-    (window as any).__queueEvent({ kind: "issue_monitor_profiles", request_id, project_root: "/fixture", profiles: [profile],
-      choices: { agents: [agent("codex", "Codex"), agent("claude", "Claude Code")], docker_services: [], default_docker_service: null } });
-  }, { profile, request_id });
-  const saves = () => page.evaluate(() => (window as any).__queueMessages.filter((message: any) => message.kind === "issue_monitor_profiles_set"));
-  await page.evaluate(() => {
-    const member = (agent_member_id: string, name: string, agent_id: string) =>
-      ({ agent_member_id, name, agent_id, provider: agent_id, assignment: null });
-    (window as any).__queueEvent({ kind: "agent_roster", roster: { project_key: (window as any).__queueWorkspace.tabs[0].project_key,
-      revision: 2, capacity: 2, past_contributors: [], by_session: {},
-      members: [member("queue-member", "Aster", "codex"), member("claude-member", "Cedar", "claude")] } });
-  });
-  const codex = { agent_member_id: "queue-member", agent_id: "codex", model: "gpt-6-sol", prefer_for: [], fast_mode: false, codex_speed: "off" };
-  await reply(codex);
-  const fast = candidates.locator('[data-profile-field="fast_mode"]');
-  await expect(fast).toBeEnabled();
-  await expect(fast).not.toBeChecked();
-  await fast.click();
-  await expect.poll(async () => (await saves()).length).toBe(1);
-  const first = (await saves())[0];
-  expect(first.profiles[0]).toMatchObject({ agent_id: "codex", codex_speed: "fast", fast_mode: false });
-  await fast.blur();
-  await reply({ ...codex, codex_speed: "fast" }, first.request_id);
-  await expect(candidates).toHaveAttribute("data-saving", "false");
-  await expect(fast).toBeChecked();
-  await fast.scrollIntoViewIfNeeded();
-  await info.attach("candidate-fast-mode", { body: await page.screenshot({ path: info.outputPath("candidate-fast-mode.png") }), contentType: "image/png" });
-
-  await candidates.locator('[data-profile-field="agent_member_id"]').selectOption("claude-member");
-  await expect.poll(async () => (await saves()).length).toBe(2);
-  const second = (await saves())[1].profiles[0];
-  expect(second).toMatchObject({ agent_member_id: "claude-member", agent_id: "claude" });
-  expect(Object.keys(second)).not.toEqual(expect.arrayContaining(["codex_speed"]));
-  expect(Object.keys(second)).not.toEqual(expect.arrayContaining(["fast_mode"]));
-});
-
 test("Issue #5321 preview keyboard focus opens and returns with Escape", async ({ page }) => {
   const select = row(page, 1).locator(".knowledge-row-select");
   const detail = page.locator(".knowledge-detail-pane");
@@ -2246,10 +2208,6 @@ async function installBackend(page: Page, { includeAgent = false, observeSkipped
           this.emit({kind:"agent_roster",roster:{project_key:projectKey,revision:1,capacity:1,members:[
             {agent_member_id:"queue-member",name:"Aster",agent_id:"codex",provider:"codex",enabled:true,assignment:null}
           ],past_contributors:[],by_session:{}}});
-        }
-        else if(message.kind==="get_issue_monitor_profiles") {
-          this.emit({kind:"issue_monitor_profiles",request_id:message.request_id,project_root:"/fixture",
-            profiles:[{agent_member_id:"queue-member",agent_id:"codex",model:"gpt-6-sol",prefer_for:[]}],usage_threshold_percent:80});
         }
         else if(message.kind==="list_issue_monitor") {
           if (!holdMonitorStatus) this.emit({kind:"issue_monitor_status",status});
