@@ -2,7 +2,7 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 12
+version: 13
 revision: 1
 status: current
 depends_on:
@@ -370,11 +370,11 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-157（nonblocking subscribe and snapshot recovery）**: resident cycle は bounded `daemon.subscribe` を background で最大 5 秒起動できるが、その完了を await / synchronous poll してはならない。起動直後に fresh authoritative snapshots を読み、stream event の欠落・遅延は current/next cycle の snapshot で回収する。background capability が無い場合は subscribe を foreground 化せず snapshot path を続行する。
 - **FR-158（canonical injection parity）**: full policy は `crates/gwt-skills/src/pm_guidance.rs`、短い wake policy は `pm_registry` の shared clause、Stop-specific command は `pm_loop_stop_check` が所有する。Phase 30 FR-154 の `PM_GWTD_EXECUTION_CLAUSE` 非変更制約は、5 秒への corrective update に限り本要件が改訂する。個別経路へ別の deadline policy を複製せず、section-local / wake / Stop / materialization tests で parity を固定する。
 - **FR-159**: authenticated human PM turn の既判定・source id を再利用して要望/変更/不具合を自動 capture する。質問/雑談/自動 tick は実行 Task へ変換しない。PM 回答/Reports 投稿前の capacity・停止でも受理済み入力が失われないよう、原文 source と pending intake を先に永続化し、次の PM で冪等に Task 化を再開する。未処理/失敗を Task 0 件と偽らない。（前提契約: 登録済み PM は現在の登録 Session の既 native reader が Ready として識別した bounded window の人間入力を ID 一覧・指定単件で読み、会話 ID・メッセージ ID・本文 SHA256 を指定して未分類 pending source へ保存できる。本文・provider・actor・source id・authority・path は server 側で解決し、caller が原文や権限を指定しない。provider/native 会話/message 由来の stable identity で、同文別 turn は別 source、resume/再試行は同 source となり、分類済み source を再 pending へ戻さない。選択後の別会話・同 ID 本文変更・未到着/表示 window 外・non-Ready/foreign/交代 PM は拒否し、既状態を変更しない。内部通知/tool/明示非 human origin は人間入力にしない。保存不明/CAS は既 typed 診断と read/同 request 再試行を保持する。）
-- **FR-160**: 原依頼/source id・原文は不変。Task は stable id、parent、短い title、purpose、完了条件、状態、関連 source/goal/Issue、担当/待ち理由と次 action を持つ。1 依頼対多 task、多 task 対同 Issue、Issue 未登録を許容し、リンクは実行権限と区別する。
+- **FR-160**: 原依頼/source id・原文は不変。Task は stable id、parent、短い title、purpose、完了条件、状態、関連 source/goal/Issue、担当/待ち理由と次 action を持つ。1 依頼対多 task、多 task 対同 Issue、Issue 未登録を許容し、リンクは実行権限と区別する。（2026-12-25 補足：Task は PM の手元の依頼の記録であり、作業の単位でもテーマでもない。作業の単位は GitHub の Issue、それを束ねるテーマも GitHub の Issue である（specs/gui/theme-management.md））
 - **FR-161**: 必要に応じて子 Task を作る。親の完了は子の完了だけで自動成立せず、元の依頼の達成確認・完了理由/根拠を必要とする。子追加/条件訂正後の旧完了判定は新 revision へ自動転用しない。
 - **FR-162**: PM は完了条件を確認して check でき、ユーザーも保存された Task 状態を変更/訂正できる。完了・解除・訂正・取消・関連変更は actor/time/reason と適用対象 revision、参照根拠を保持する。取消は達成完了ではない。
 - **FR-163**: check 解除は未完了＋PM 再評価待ちへ移し、PM が新しい確認結果と必要作業の判断を保存するまで再 check しない。旧 completion evidence は履歴として残し、そのまま現在の完了認定へ使わない。必要作業判断だけでは Issue を自動再起動しない。
-- **FR-164**: PM 主画面を Tasks 中心とし、会話と同時に確認できる。短い title/checkbox/子進捗/担当/状態/待ちを一覧へ、原文/条件/証拠/変更履歴を詳細へ置く。Reports は履歴として到達可能なまま残す。未完了が既定、完了/取消は参照できる。
+- **FR-164**: PM 主画面を Tasks 中心とし、会話と同時に確認できる。短い title/checkbox/子進捗/担当/状態/待ちを一覧へ、原文/条件/証拠/変更履歴を詳細へ置く。Reports は履歴として到達可能なまま残す。未完了が既定、完了/取消は参照できる。（一部置き換え、2026-12-25 に明記：PM の専用の画面は、ホームに替わった。ホームは「すべて」（全体の PM との会話）、「チャンネル」（プロジェクト）、「セッション」（作業）の 3 つからなる（オーナー決定 2026-12-24。specs/gui/pm-conversation-home.md）。依頼の記録（Task）を主の画面の中心に置く部分は廃止済み。記録そのもの（FR-159〜FR-163・FR-165〜FR-171）は、PM が頼まれたことを忘れないための記録として有効。削除せず明記して残す）
 - **FR-165**: 過去の未完了・完了未確認依頼だけをPMが整理して取り込む。MVVM/Agent改善等の目的、既sourceid・原文・goal/Issueリンクを保ち、同じ取込みを再実行しても重複しない。取込みpolicy版や再試行keyが変わってもsourceid↔Taskのstable関係を維持し、同sourceを再作成しない。完了不明を完了扱いせず、根拠付き既完了は対象外。元履歴は変更/削除しない。
 - **FR-166**: Task/pending intake/audit は端末内 project に永続保存し、PM 再起動・モデル/provider 変更・再接続でも保持する。project 境界を越えた読書きや共有は行わない。端末間共有は v2 以降の独立拡張。
 - **FR-167**: revision/CAS、idempotency と typed refusal を用い、古い操作/遅延応答・重複 capture/取込み・並行更新で最新条件や check 解除を上書きしない。保存失敗は成功 ACK/表示にせず、既知の旧状態と未適用/再試行方法を正直に示す。recoverable pending から再処理可能にする。
@@ -397,11 +397,11 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-3932-001**: composed Running → Idle transition は Monitor scan tick を待たずに登録済み quiet PM を wake しなければならない（MUST）。prompt は `[gwt] Agent idle: <window title> (#N)`（unlinked manual pane では Issue suffix を省略）とし、既存 protected submit path を使い、960 UTF-8 bytes に bounded な単一 physical line とする。
 - **FR-3932-002**: Dedupe は pane-scoped でなければならない（MUST）。連続する Idle observations は再通知せず、新しい Running → Idle edge がその pane を rearm する。Waiting（quota または human prompt）、PM 自身の pane、non-Agent panes は idle notification を作ってはならない（MUST NOT）。
 - **FR-3932-003**: Pending idle edges は busy PM、recent loop clocks、unsent composer input を生き延び、別 pane の notification を失わずに coalesce しなければならない（MUST）。Monitor tick から独立に再評価し、最初の quiet eligibility で 1 回配送する。既存 quiet timestamps と permission/submit boundaries は権威のままである。
-- **FR-CHAT-1**: PM ウィンドウは Issue #7007 FR-001 に従い Home を既定とし、Home からツールバーの Chat または Home の作成入口を 1 操作で選ぶとチャット形式へ到達できる。PM セッション再束縛時も Home 既定を維持し、新しいセッションの会話へ切り替える。ユーザー発言は右寄せ、PM 応答は左寄せの会話バブルで時系列に並べ、PM 応答の Markdown（見出し・箇条書き・表・コード・リンク）を整形して描画する。
+- **FR-CHAT-1**: PM ウィンドウは Issue #7007 FR-001 に従い Home を既定とし、Home からツールバーの Chat または Home の作成入口を 1 操作で選ぶとチャット形式へ到達できる。PM セッション再束縛時も Home 既定を維持し、新しいセッションの会話へ切り替える。ユーザー発言は右寄せ、PM 応答は左寄せの会話バブルで時系列に並べ、PM 応答の Markdown（見出し・箇条書き・表・コード・リンク）を整形して描画する。（一部置き換え、2026-12-25 に明記：PM の専用の画面は、ホームに替わった。ホームは「すべて」（全体の PM との会話）、「チャンネル」（プロジェクト）、「セッション」（作業）の 3 つからなる（オーナー決定 2026-12-24。specs/gui/pm-conversation-home.md）。PM ウィンドウの Home と Chat を切り替える部分、Tasks 欄を同じ画面に置く部分は廃止済み。会話の並べ方と Markdown の表示は有効。削除せず明記して残す）
 - **FR-CHAT-2**: チャット表示には provider のターミナル出力（ANSI 制御列、スピナー、ツール呼び出しの `⏺ Bash(...)` / `⎿` 行、hook 注入文、Stop hook の feedback、自動 tick のプロンプト）を出さない。会話は構造化された会話記録（ユーザー発言と、ユーザー向けの PM 応答本文）から描画する。
 - **FR-CHAT-3**: 入力欄（下部固定）から送信したテキストと添付画像は PM に届く。添付画像はユーザー側のバブルにサムネイルで表示する。
 - **FR-CHAT-4**: 生のターミナル表示は Works 側の PM 行から開ける（#4777 の Works / タブ面）。PM ウィンドウのチャット表示とは別の面とする。
-- **FR-CHAT-5**: チャット形式の PM 主画面は、既承認の「ユーザー依頼タスク / 継続追跡（2026-11-02 interview）」の Tasks 中心表示と一体とする。会話中に受理した依頼は同じ画面の Tasks 欄（状態・担当・完了チェック）に反映し、Task から該当する会話へ戻れる。PM 主画面を 2 つ作らない。
+- **FR-CHAT-5**: チャット形式の PM 主画面は、既承認の「ユーザー依頼タスク / 継続追跡（2026-11-02 interview）」の Tasks 中心表示と一体とする。会話中に受理した依頼は同じ画面の Tasks 欄（状態・担当・完了チェック）に反映し、Task から該当する会話へ戻れる。PM 主画面を 2 つ作らない。（一部置き換え、2026-12-25 に明記：PM の専用の画面は、ホームに替わった。ホームは「すべて」（全体の PM との会話）、「チャンネル」（プロジェクト）、「セッション」（作業）の 3 つからなる（オーナー決定 2026-12-24。specs/gui/pm-conversation-home.md）。PM ウィンドウの Home と Chat を切り替える部分、Tasks 欄を同じ画面に置く部分は廃止済み。会話の並べ方と Markdown の表示は有効。削除せず明記して残す）
 - **FR-CHAT-6**: 判断依頼（kind decision）は AC-3431-ASK-3 の選択ボタンとしてチャット内に描画する。
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B11）
@@ -1103,7 +1103,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - **AC-UTASK-008**: [US-UTASK-4 / FR-166] Given 保存済み親子/解除/待ち/pending intake、When PM restart/model/provider変更・UI再接続、Then 同projectで状態/原文/audit/再評価対象を保持し、別projectへ混在しない。
 - **AC-UTASK-009**: [US-UTASK-4 / FR-167] Given 同revisionから2操作と重複operation id、When CAS競合・同一retry・異内容id再利用、Then 正規1更新だけ適用し、残りは既receiptまたは明確な拒否となる。旧条件/旧checkの上書き0。
 - **AC-UTASK-010**: [US-UTASK-4 / FR-167] Given 書込/rename/readback失敗または応答喪失、When 更新する、Then 旧確定状態と失敗/未確認を表示し成功を捏造しない。read/reconcile後の同id再処理で欠落/重複/完了巻戻りなし。
-- **AC-UTASK-011**: (visual) [US-UTASK-3 / FR-164] Given PM画面、When 一覧/親子/詳細/会話/Reportsへ移る、Then Tasksを主表示に原依頼/条件/担当/待ち/証拠へ辿れる。既PM会話・Reports・Execution log・同terminal runtime/scrollを壊さない。
+- **AC-UTASK-011**: (visual) [US-UTASK-3 / FR-164] Given PM画面、When 一覧/親子/詳細/会話/Reportsへ移る、Then Tasksを主表示に原依頼/条件/担当/待ち/証拠へ辿れる。既PM会話・Reports・Execution log・同terminal runtime/scrollを壊さない。（一部置き換え、2026-12-25 に明記：PM の専用の画面は、ホームに替わった。ホームは「すべて」（全体の PM との会話）、「チャンネル」（プロジェクト）、「セッション」（作業）の 3 つからなる（オーナー決定 2026-12-24。specs/gui/pm-conversation-home.md）。依頼の記録（Task）を主の画面の中心に置く部分は廃止済み。記録そのもの（FR-159〜FR-163・FR-165〜FR-171）は、PM が頼まれたことを忘れないための記録として有効。削除せず明記して残す）
 - **AC-UTASK-012**: (visual) [US-UTASK-3 / FR-168] Given 有効/無効の常設方針と達成Task、When 一覧表示・Task checkを操作、Then 有効方針をbadge/checkboxなしで区別し、方針のsupersessionや権限をTask操作で変えない。
 - **AC-UTASK-013**: [US-UTASK-3/4 / FR-167/FR-170] Given 多窓/遅延/欠落revision/断線、When task projectionを更新/再同期、Then 同project最新版のみ表示し、focus/draft/scroll/selectionを同identityで維持。旧ACKを新Taskへ流用しない。
 - **AC-UTASK-014**: (visual) [US-UTASK-3 / FR-164/FR-170] Given 実Chromium dark/light・既狭幅profile、When keyboard/checkbox/詳細/子進捗を操作、Then 到達性・label/focus/状態を実測しconsole/page error0、Agent Visual Checkを保存する。fixtureと実PM/consumer受入を区別する。
@@ -1132,7 +1132,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 
 ### UTASK overview — finite acceptance (2026-11-09, チアキ・ウエダ)（原典）
 
-- **AC-UTASK-OV1**: 保存済みTaskをPM既定Tasks表示から確認。未完了が既定、title/状態/親子/担当/待ち/次action/再評価待ちを表示、完了/取消は任意表示。最大50件の境界・全件数・未分類pending数を明示し、省略を全件/0件と偽らない。
+- **AC-UTASK-OV1**: 保存済みTaskをPM既定Tasks表示から確認。未完了が既定、title/状態/親子/担当/待ち/次action/再評価待ちを表示、完了/取消は任意表示。最大50件の境界・全件数・未分類pending数を明示し、省略を全件/0件と偽らない。（一部置き換え、2026-12-25 に明記：PM の専用の画面は、ホームに替わった。ホームは「すべて」（全体の PM との会話）、「チャンネル」（プロジェクト）、「セッション」（作業）の 3 つからなる（オーナー決定 2026-12-24。specs/gui/pm-conversation-home.md）。依頼の記録（Task）を主の画面の中心に置く部分は廃止済み。記録そのもの（FR-159〜FR-163・FR-165〜FR-171）は、PM が頼まれたことを忘れないための記録として有効。削除せず明記して残す）
 - **AC-UTASK-OV2**: TaskStore変更だけでも既Reports versionが進み、同内容pollは再描画しない。missingと破損/initialized後欠落を区別。失敗で既知Taskを消さずstale/回復案内を示す。旧Session/epoch/requestは既modelで拒否。
 - **AC-UTASK-OV3**: Reports/log/同terminal runtime/scrollを保持。実Chromium headed dark/light・狭幅/keyboardでTasks切替・子/待ち/再評価/完了filter・保存変更/失敗、console/page error0を検証。Operator tokens/共有model使用。
 - **AC-UTASK-OV4**: baseline/期待RED/最小GREEN/独立review/fresh canonical pre-pr/通常commit/push/Ready Refs PR/requiredCI/scoped coverage/auto-merge/fetched develop包含後、この有限ACのみ精算。親OPEN/元tasks/旧FAIL保持。
@@ -1272,4 +1272,5 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 - v9 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定・明言を反映し、FR-PM-1210-1〜FR-PM-1210-8 と AC-PM-1210-1・AC-PM-1210-2 を追加した（割当は PM が決める、コスト判断の材料、失敗後の扱い、応答できないときは待つ、復元時は PM を先に起動、PM は専用に固定、完了の認定）。FR-026 に「置き換え」を明記した。 既存の文面は変えていない。
 - v10 r1（2026-12-14、#8576） FR-132・AS-PM-LOOP-INTERVAL-001 で、PM の実行間隔を端末共通の `pm-settings.json` に保存し、不正な値を拒否したときは同ファイルの内容を変えないことを明記した。
 - v11 r1（2026-12-24、#5767）：意味変更。FR-079 のうち、タスクの worktree の自動整理を specs/workspace/worktree-cleanup.md へ移した。根拠：オーナーの発言（2026-12-24）「タスクが完了したらworktreeを削除するとか」。
-- v12 r1（2026-12-24、#8526）：意味変更。割当と順序を PM が決めて登録する形（2026-12-10 オーナー裁定）に合わせ、FR-200・FR-201 を置き換えた。自律駆動の間も PM が積む・外す・割り当てることができ、占有を奪う積み方だけを拒否する。
+- v12 r1（2026-12-25、#8149）：意味変更。ホームを 3 つの場所に分けるオーナー決定（2026-12-24）に合わせ、Task を PM の画面の中心に置く FR-164・FR-CHAT-1・FR-CHAT-5、AC-UTASK-011・AC-UTASK-OV1 に一部の置き換えを、FR-160 にテーマとの関係の補足を明記した。文面は変えていない。
+- v13 r1（2026-12-24、#8526）：意味変更。割当と順序を PM が決めて登録する形（2026-12-10 オーナー裁定）に合わせ、FR-200・FR-201 を置き換えた。自律駆動の間も PM が積む・外す・割り当てることができ、占有を奪う積み方だけを拒否する。
