@@ -14,6 +14,7 @@ pub enum AgentId {
     OpenClaw,
     Hermes,
     Copilot,
+    MuseCode,
     Custom(String),
 }
 
@@ -72,7 +73,7 @@ impl AgentId {
     ///
     /// SPEC-2014 2026-05-18 amendment FR-C.
     pub fn supports_resume_picker(&self) -> bool {
-        matches!(self, Self::ClaudeCode | Self::Codex)
+        matches!(self, Self::ClaudeCode | Self::Codex | Self::MuseCode)
     }
 
     /// Whether this agent can continue the latest session without an explicit
@@ -100,6 +101,7 @@ impl AgentId {
                 | Self::OpenCode
                 | Self::OpenClaw
                 | Self::Hermes
+                | Self::MuseCode
         )
     }
 
@@ -137,10 +139,30 @@ impl AgentId {
     /// Whether this agent takes a free-text model string rather than a fixed
     /// gwt model list, because the available models are owned by the selected
     /// CLI or provider (Grok Build `--model`, Hermes `--model`, OpenCode
-    /// `--model provider/model`). SPEC-1921 T483 / SPEC-3152 / SPEC-3151
-    /// FR-008.
+    /// `--model provider/model`, Muse Code `--model`). SPEC-1921 T483 /
+    /// SPEC-3152 / SPEC-3151 FR-008 / Issue #9054.
     pub fn supports_freetext_model(&self) -> bool {
-        matches!(self, Self::GrokBuild | Self::Hermes | Self::OpenCode)
+        matches!(
+            self,
+            Self::GrokBuild | Self::Hermes | Self::OpenCode | Self::MuseCode
+        )
+    }
+
+    /// What the operator must know before launching an agent gwt cannot guard.
+    ///
+    /// Issue #9054: Muse Code publishes its hook events but not the hook
+    /// configuration, payload or blocking contract, and it clears the
+    /// environment gwt's managed hooks identify a session by. Until that is
+    /// measured on the real CLI, gwt writes no hooks for it and says so.
+    pub fn safety_hooks_notice(&self) -> Option<&'static str> {
+        match self {
+            Self::MuseCode => Some(
+                "gwt's safety hooks do not run in Muse Code, so gwt cannot stop dangerous \
+                 commands or follow this session's progress. gwt leaves Muse Code's own \
+                 approval and sandbox settings unchanged, and does not start Issue work with it.",
+            ),
+            _ => None,
+        }
     }
 }
 
@@ -345,6 +367,22 @@ const BUILTIN_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
         cache_key: "copilot",
         version_flag: "--version",
         version_prefix_args: &["copilot"],
+    },
+    BuiltinAgentDescriptor {
+        id: AgentId::MuseCode,
+        command: "muse",
+        display_name: "Muse Code",
+        // Issue #9054: Meta ships a native binary through its own installer.
+        // `@muse-code/sdk` on npm is a client library, not the CLI.
+        distribution: DistributionRoute::Installer {
+            shell_command: "curl -fsSL https://dev.meta.ai/install.sh | bash",
+        },
+        setup_args: &[],
+        color: AgentColor::Blue,
+        aliases: &["muse", "musecode", "muse code", "muse-code"],
+        cache_key: "muse-code",
+        version_flag: "--version",
+        version_prefix_args: &[],
     },
 ];
 
@@ -604,7 +642,7 @@ mod tests {
     #[test]
     fn builtin_agent_descriptors_drive_agent_info_contract() {
         let descriptors = builtin_agent_descriptors();
-        assert_eq!(descriptors.len(), 8);
+        assert_eq!(descriptors.len(), 9);
 
         for descriptor in descriptors {
             let info = AgentInfo::from_id(descriptor.id.clone());
@@ -770,6 +808,12 @@ mod tests {
                     repository: "github/gh-copilot",
                 },
             ),
+            (
+                AgentId::MuseCode,
+                DistributionRoute::Installer {
+                    shell_command: "curl -fsSL https://dev.meta.ai/install.sh | bash",
+                },
+            ),
         ];
         assert_eq!(cases.len(), builtin_agent_descriptors().len());
         for (id, expected) in cases {
@@ -859,10 +903,11 @@ mod tests {
 
     #[test]
     fn supports_resume_picker_only_for_picker_capable_builtins() {
-        // SPEC-2014 2026-05-18 amendment FR-C: Claude Code と Codex のみ
-        // interactive picker (`claude --resume` / `codex resume`) を持つ。
+        // SPEC-2014 2026-05-18 amendment FR-C: Claude Code・Codex・Muse Code のみ
+        // interactive picker (`claude --resume` / `codex resume` / `muse resume`) を持つ。
         assert!(AgentId::ClaudeCode.supports_resume_picker());
         assert!(AgentId::Codex.supports_resume_picker());
+        assert!(AgentId::MuseCode.supports_resume_picker());
         for non_picker in [
             AgentId::Antigravity,
             AgentId::GrokBuild,
@@ -897,6 +942,7 @@ mod tests {
         for unsupported in [
             AgentId::OpenClaw,
             AgentId::Copilot,
+            AgentId::MuseCode,
             AgentId::Custom("aider".into()),
         ] {
             assert!(
@@ -916,6 +962,7 @@ mod tests {
             AgentId::OpenCode,
             AgentId::OpenClaw,
             AgentId::Hermes,
+            AgentId::MuseCode,
         ] {
             assert!(
                 supported.supports_resume_session_id(),
@@ -941,6 +988,7 @@ mod tests {
             AgentId::OpenClaw,
             AgentId::Hermes,
             AgentId::Copilot,
+            AgentId::MuseCode,
             AgentId::Custom("aider".into()),
         ] {
             assert!(
@@ -955,6 +1003,21 @@ mod tests {
         // SPEC-1921 T483: Grok Build accepts an arbitrary launch model name;
         // an empty value delegates model selection to the CLI/config.
         assert!(AgentId::GrokBuild.supports_freetext_model());
+    }
+
+    /// Issue #9054: what the vendor does not document stays unsupported, and an
+    /// agent without gwt's hooks tells the operator so.
+    #[test]
+    fn muse_code_claims_only_documented_capabilities() {
+        assert!(AgentId::MuseCode.supports_freetext_model());
+        assert!(!AgentId::MuseCode.supports_monitor_initial_prompt());
+        assert!(!AgentId::MuseCode.supports_provider_selection());
+        assert!(!AgentId::MuseCode.supports_profile_selection());
+        let notice = AgentId::MuseCode.safety_hooks_notice().expect("notice");
+        assert!(notice.contains("safety hooks do not run"), "{notice}");
+        for hooked in [AgentId::ClaudeCode, AgentId::Codex, AgentId::GrokBuild] {
+            assert_eq!(hooked.safety_hooks_notice(), None, "{hooked:?}");
+        }
     }
 
     #[test]
@@ -1018,6 +1081,9 @@ mod tests {
         assert_eq!(resolve_agent_id("gh"), Some(AgentId::Copilot));
         assert_eq!(resolve_agent_id("copilot"), Some(AgentId::Copilot));
         assert_eq!(resolve_agent_id("GitHub Copilot"), Some(AgentId::Copilot));
+        for raw in ["muse", "Muse Code", "muse-code", "MuseCode"] {
+            assert_eq!(resolve_agent_id(raw), Some(AgentId::MuseCode), "{raw}");
+        }
     }
 
     #[test]
@@ -1081,6 +1147,7 @@ mod tests {
             ("openclaw", AgentColor::Blue),
             ("hermes", AgentColor::Magenta),
             ("gh", AgentColor::Blue),
+            ("muse", AgentColor::Blue),
             ("my-custom", AgentColor::Gray),
         ];
         for (raw, expected) in cases {
@@ -1102,6 +1169,7 @@ mod tests {
             AgentId::OpenClaw,
             AgentId::Hermes,
             AgentId::Copilot,
+            AgentId::MuseCode,
             AgentId::Custom("test".into()),
         ];
         for id in ids {

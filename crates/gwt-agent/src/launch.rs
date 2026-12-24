@@ -222,6 +222,7 @@ pub fn canonical_launch_args(agent: &AgentId) -> Vec<String> {
         | AgentId::OpenClaw
         | AgentId::Hermes
         | AgentId::Copilot
+        | AgentId::MuseCode
         | AgentId::Custom(_) => Vec::new(),
     }
 }
@@ -1042,7 +1043,7 @@ impl AgentLaunchBuilder {
 
     /// Build the final `LaunchConfig`.
     pub fn build(mut self) -> LaunchConfig {
-        if self.agent_id == AgentId::GrokBuild {
+        if matches!(self.agent_id, AgentId::GrokBuild | AgentId::MuseCode) {
             let normalize = |value: Option<String>| {
                 value.and_then(|value| {
                     let trimmed = value.trim();
@@ -1181,6 +1182,9 @@ impl AgentLaunchBuilder {
             }
             AgentId::Copilot => {
                 self.build_copilot_args(&mut args);
+            }
+            AgentId::MuseCode => {
+                self.build_muse_code_args(&mut args);
             }
             AgentId::Custom(_) => {
                 // No special args for custom agents
@@ -1693,6 +1697,36 @@ impl AgentLaunchBuilder {
         args.insert(0, "copilot".to_string());
         if self.skip_permissions {
             args.push("--yolo".to_string());
+        }
+    }
+
+    /// Issue #9054 / SPEC muse-code-agent-alignment.
+    ///
+    /// `skip_permissions` is never forwarded: Muse Code's `--yolo` also turns
+    /// off the sandbox and trusts the workspace, and gwt has no hooks there to
+    /// stand in for them. [`crate::permission_mode`] reports it as unsupported.
+    fn build_muse_code_args(&self, args: &mut Vec<String>) {
+        match self.session_mode {
+            // `muse resume` opens the session picker. The CLI documents no
+            // "latest session" argument, so Continue also asks which one.
+            // Whether `resume` takes the model flags is undocumented; the
+            // resumed session keeps its own.
+            SessionMode::Continue | SessionMode::Resume => {
+                args.push("resume".to_string());
+                if self.session_mode == SessionMode::Resume {
+                    args.extend(self.resume_session_id.clone());
+                }
+            }
+            SessionMode::Normal => {
+                if let Some(model) = self.model.as_deref() {
+                    args.push("--model".to_string());
+                    args.push(model.to_string());
+                }
+                if let Some(effort) = self.reasoning_level.as_deref() {
+                    args.push("--reasoning-effort".to_string());
+                    args.push(effort.to_string());
+                }
+            }
         }
     }
 }
@@ -2436,6 +2470,62 @@ mod tests {
             .args
             .windows(2)
             .any(|pair| pair[0] == "resume" && pair[1] == "--last"));
+    }
+
+    /// Issue #9054 AC-2.
+    #[test]
+    fn build_muse_code_passes_only_documented_arguments() {
+        let normal = AgentLaunchBuilder::new(AgentId::MuseCode)
+            .model(" muse-wonder-1.0 ")
+            .reasoning_level("xhigh")
+            .build();
+        assert_eq!(normal.command, "muse");
+        assert_eq!(
+            normal.args,
+            ["--model", "muse-wonder-1.0", "--reasoning-effort", "xhigh"]
+        );
+
+        let defaults = AgentLaunchBuilder::new(AgentId::MuseCode)
+            .model("  ")
+            .reasoning_level("auto")
+            .build();
+        assert!(defaults.args.is_empty(), "{:?}", defaults.args);
+
+        let resume = AgentLaunchBuilder::new(AgentId::MuseCode)
+            .model("muse-wonder-1.0")
+            .reasoning_level("high")
+            .session_mode(SessionMode::Resume)
+            .resume_session_id("b0c1")
+            .build();
+        assert_eq!(resume.args, ["resume", "b0c1"]);
+        for mode in [SessionMode::Continue, SessionMode::Resume] {
+            let picker = AgentLaunchBuilder::new(AgentId::MuseCode)
+                .session_mode(mode)
+                .build();
+            assert_eq!(picker.args, ["resume"], "{mode:?}");
+        }
+    }
+
+    /// Issue #9054 AC-3: no stored preference turns Muse Code's approvals or
+    /// sandbox off while gwt's hooks cannot stand in for them.
+    #[test]
+    fn build_muse_code_never_weakens_its_approvals_or_sandbox() {
+        for mode in [SessionMode::Normal, SessionMode::Resume] {
+            let config = AgentLaunchBuilder::new(AgentId::MuseCode)
+                .skip_permissions(true)
+                .linked_issue_number(9054)
+                .session_mode(mode)
+                .build();
+            for flag in [
+                "--yolo",
+                "--disable-approval",
+                "--disable-sandbox",
+                "--trust-workspace",
+            ] {
+                assert!(!config.args.iter().any(|arg| arg == flag), "{flag}");
+            }
+            assert!(!config.permission_decision.effective_skip_permissions);
+        }
     }
 
     #[test]
