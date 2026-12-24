@@ -32,7 +32,7 @@ test("surface navigation and launches carry no world coordinates or canvas visib
 
 
 test("initial navigation honors pending choices and containment owners", () => {
-  const flags = app.match(/      let initialSurfaceTabId = null;\n      let initialSurfaceSelected = false;\n/)?.[0];
+  const flags = app.match(/      let initialSurfaceTabId = null;\n      let initialSurfaceSelected = false;\n      let requestedSession = null;\n/)?.[0];
   const start = app.indexOf("      windowCatalogModel.subscribe(model => model.catalog, catalog => {");
   const end = app.indexOf("      // SPEC-2356 — keyboard equivalent", start);
   const openStart = app.indexOf("      function openSurface(surface) {");
@@ -64,6 +64,7 @@ test("initial navigation honors pending choices and containment owners", () => {
     let hubCatalog = null;
     const routeProjectKey = "project-A";
     let pendingFrameWindowId = null, pendingPmFrame = false, reconcilingWindowCatalog = false;
+    const appChrome = { setDevice() {} };
     const dismissOperatorBriefing = () => {}, connectSocket = () => {}, applyStatus = () => {};
     const traceMeasure = (_event, _detail, render) => render();
     const UI_TRACE_EVENT = {}, versionState = {}, detailMap = new Map();

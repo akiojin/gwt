@@ -150,7 +150,7 @@
   color: var(--color-canvas);
   font-family: var(--font-mono);
   font-size: var(--type-xs);
-  font-weight: 700;
+  font-weight: 600;
 }
 .works-surface .work-name {
   display: block;
@@ -169,6 +169,40 @@
 .works-surface button.work-name { color: var(--color-link); text-align: start; }
 .work-purpose { max-width: 100%; overflow-x: auto; white-space: nowrap; }
 .work-identity { overflow-wrap: anywhere; }
+/* Mock v4: why an agent is not moving, in its own words. */
+.work-reason {
+  display: -webkit-box;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--color-state-needs-input);
+  font-size: var(--type-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.work-row:is([data-state="error"], [data-state="interrupted"]) .work-reason { color: var(--color-state-blocked); }
+.work-row[data-state="stopped"] .work-reason { color: var(--color-text-muted); }
+.works-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  color: var(--color-text-muted);
+  font-size: var(--type-caption);
+}
+.works-full-reason { flex: 1 1 100%; color: var(--color-state-needs-input); font-size: var(--type-caption); overflow-wrap: anywhere; }
+.works-full-confirm { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--type-caption); }
+.agent-history__issue {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-link);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.agent-history__issue:hover { text-decoration: underline; }
 .works-surface :is(.work-open, .work-board) { margin-top: var(--space-1); color: var(--color-link); font-size: var(--type-xs); }
 .work-tail {
   position: relative;
@@ -204,7 +238,7 @@
 .works-fleet circle,
 .work-spark circle { fill: currentColor; }
 .work-state,
-.roster-state { display: inline-flex; align-items: center; gap: var(--space-1); border-radius: var(--radius-pill); padding: var(--space-0-5) var(--space-2); background: var(--color-accent-soft); color: var(--color-state-active); }
+.roster-state { display: inline-flex; align-items: center; gap: var(--space-1); border-radius: var(--radius-pill); padding: var(--space-0-5) var(--space-2); background: var(--color-success-soft); color: var(--color-state-active); }
 .work-state::before,
 .roster-state::before { content: ""; flex: 0 0 6px; width: 6px; height: 6px; border-radius: var(--radius-pill); background: currentColor; }
 .work-row[data-state="waiting"] .work-state,
@@ -242,7 +276,7 @@
 .roster-pm-name:enabled { color: var(--color-link); }
 .roster-pm-name { border: 0; background: transparent; text-align: start; min-width: 0; overflow-wrap: anywhere; font-size: var(--type-base); font-weight: 600; }
 .roster-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); }
-.roster-tabs button[aria-selected="true"] { border-color: var(--color-state-active); color: var(--color-text); background: var(--color-surface-elevated); }
+.roster-tabs button[aria-selected="true"] { border-color: var(--color-accent); color: var(--color-text); background: var(--color-surface-elevated); }
 .roster-tabs button { color: var(--color-text-muted); }
 .roster-team,
 .roster-past { min-width: 0; }
@@ -252,7 +286,7 @@
 .roster-count { font-family: var(--font-mono); font-size: var(--type-2xl); }
 .roster-capacity-scale { flex: 1 1 180px; min-width: 0; }
 .roster-capacity-bar { position: relative; height: var(--space-2); margin: var(--space-1) 0 var(--space-2); background: var(--color-border); }
-.roster-capacity-fill { position: absolute; inset: 0 auto 0 0; background: var(--color-state-active); }
+.roster-capacity-fill { position: absolute; inset: 0 auto 0 0; background: var(--color-accent); }
 .roster-capacity-limit { position: absolute; top: calc(-1 * var(--space-1)); bottom: calc(-1 * var(--space-1)); width: 2px; background: var(--color-state-needs-input); }
 .roster-capacity-note { color: var(--color-text-muted); overflow-wrap: anywhere; }
 .roster-description { margin: var(--space-3) 0; color: var(--color-text-muted); font-size: var(--type-xs); }
@@ -271,8 +305,8 @@
 .roster-row:last-child { border-bottom: 0; }
 .roster-row:hover,
 .roster-row[aria-selected="true"] { background: var(--color-surface-elevated); }
-.roster-row[aria-selected="true"] { box-shadow: inset 3px 0 0 var(--color-state-active); }
-.roster-avatar { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid var(--color-state-active); border-radius: var(--radius-pill); background: var(--color-surface-elevated); color: var(--color-state-active); font-size: var(--type-base); font-weight: 600; }
+.roster-row[aria-selected="true"] { box-shadow: inset 3px 0 0 var(--color-accent); }
+.roster-avatar { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid var(--color-accent); border-radius: var(--radius-pill); background: var(--color-surface-elevated); color: var(--color-accent); font-size: var(--type-base); font-weight: 600; }
 .roster-who { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .roster-who h3 { margin: 0; max-width: 100%; font-size: var(--type-base); white-space: nowrap; overflow-x: auto; }
 .roster-purpose { color: var(--color-text-muted); max-width: 100%; font-size: var(--type-xs); white-space: nowrap; overflow-x: auto; }
@@ -296,7 +330,7 @@
 .roster-avatar-picker h4 { margin: 0 0 var(--space-1); font-size: var(--type-sm); }
 .roster-avatar-choices { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .agents-surface button.roster-avatar-choice { padding: 0; border-color: var(--color-border); border-radius: var(--radius-pill); font-size: var(--type-md); }
-.agents-surface button.roster-avatar-choice[aria-checked="true"] { border-color: var(--color-state-active); box-shadow: 0 0 0 2px var(--color-focus-ring); }
+.agents-surface button.roster-avatar-choice[aria-checked="true"] { border-color: var(--color-accent); box-shadow: 0 0 0 2px var(--color-focus-ring); }
 .agents-surface button.roster-avatar-choice:disabled { cursor: not-allowed; opacity: 0.6; }
 /* Issue 7636: a refused upload says why, under the choices. */
 .roster-avatar { overflow: hidden; }
@@ -405,6 +439,10 @@
   .works-full-header > [data-action="previous"],
   .works-full-header > [data-action="next"] { order: 1; }
   .works-full-name { flex: 1 1 0; }
+  /* The rest of a label stays for assistive technology. */
+  .works-full-wide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .works-full-header :is(.works-full-confirm, .works-full-reason) { flex: 1 1 100%; order: 4; }
+  .works-full-confirm > button { min-width: 44px; min-height: 44px; }
   .works-full-name .work-name,
   .works-full-meta,
   .works-full-usage { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

@@ -2392,21 +2392,21 @@ export function createSettingsSurface({
         section.appendChild(help);
 
         const worksSection = createDiv("settings-section");
-        const worksLabel = createNode("label", "settings-label", "Works output lines");
+        const worksLabel = createNode("label", "settings-label", "Monitor output lines");
         worksLabel.setAttribute("for", "settings-works-preview-lines");
         const worksLines = document.createElement("input");
         worksLines.id = "settings-works-preview-lines";
         worksLines.className = "settings-input";
         worksLines.type = "number";
         worksLines.setAttribute("min", "3"); worksLines.setAttribute("max", "10"); worksLines.setAttribute("step", "1");
-        worksLines.setAttribute("aria-label", "Works output lines");
+        worksLines.setAttribute("aria-label", "Monitor output lines");
         worksLines.value = String(state.worksPreviewLines);
         worksLines.disabled = !state.loaded;
         worksLines.addEventListener("change", () => {
           const next = Number(worksLines.value);
           if (!worksLines.value.trim() || !Number.isInteger(next) || next < 3 || next > 10) {
             systemSettingsModel.update(state => ({ ...state,
-              statusMessage: "Works output lines must be a whole number from 3 to 10.", statusKind: "error" }));
+              statusMessage: "Monitor output lines must be a whole number from 3 to 10.", statusKind: "error" }));
             renderSystemPanelInAllSettingsWindows();
             return;
           }
@@ -2415,7 +2415,7 @@ export function createSettingsSurface({
           send({ kind: "update_system_settings", language: systemSettingsModel.read().language || "auto", works_preview_lines: next });
         });
         worksSection.append(worksLabel, worksLines, createNode("p", "settings-help",
-          "Show 3–10 lines of terminal output in Works and its read-only list. Default: 3. Applies across projects."));
+          "Show 3–10 lines of terminal output in Monitor and its read-only list. Default: 3. Applies across projects."));
 
         const trustSection = createDiv("settings-section");
         const trustLabel = document.createElement("label");

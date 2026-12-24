@@ -49665,6 +49665,7 @@ mod tests {
                 id: CommentId(9),
                 body: render_claim_comment(&claim),
                 updated_at: UpdatedAt::new("t1"),
+                origin: None,
             }],
         });
 

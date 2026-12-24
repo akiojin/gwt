@@ -109,12 +109,12 @@ const frontendStyle = `${inlineStyle}\n${componentsStyle}`;
 test("Issue #6476: narrow project chrome keeps Operator tokens and shared controls", () => {
   const mobile = extractMediaBlocks(componentsStyle, "max-width: 600px");
   assert.match(mobile, /\.project-bar/, "project actions need a narrow-screen layout");
-  assert.match(mobile, /\.op-rail__group\s*\{[^}]*width:\s*100%/, "each scope gets its own row on phones");
-  assert.match(mobile, /\.op-rail__item\s*\{[^}]*min-height:\s*44px/, "rail entries keep 44px touch targets");
+  const sheet = extractMediaBlocks(componentsStyle, "max-width: 860px");
+  assert.match(sheet, /\.workspace-tools \.op-rail__surface,\s*\.workspace-tools \.app-head__item\s*\{[^}]*min-height:\s*44px/, "navigation entries keep 44px touch targets");
   assert.doesNotMatch(mobile, /\.workspace-tools\s*\{[^}]*overflow-x:\s*(auto|scroll)/, "rail entries are never hidden behind a sideways scroll");
   assert.match(mobile, /var\(--space-/);
   assert.doesNotMatch(mobile, /#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
-  assert.ok(document.querySelector(".project-actions > #theme-toggle-island.react-island"));
+  assert.ok(document.querySelector(".app-side__pm > #theme-toggle-island.react-island"));
   assert.ok(document.querySelector("#split-view-button"));
   assert.ok(document.querySelector("#close-project-button"));
 });
@@ -439,7 +439,7 @@ test("Command Rail retains navigation and direct surface entries without retired
   const groups = Array.from(document.querySelectorAll(".workspace-tools > .op-rail__group")).map(
     (group) => group.getAttribute("aria-label"),
   );
-  assert.deepEqual(groups, ["Project screens", "Application tools"]);
+  assert.deepEqual(groups, ["Home", "Project screens", "Application tools"]);
   for (const id of ["window-list-button", "window-list-panel", "op-rail-window-count", "add-button", "preset-modal"]) {
     assert.equal(Boolean(document.getElementById(id)), false, `${id} must be removed`);
   }
@@ -1479,11 +1479,11 @@ test("modal buttons follow the ghost / primary / destructive hierarchy (SPEC-303
     /:root\[data-theme\] \.wizard-button\s*\{[^}]*background:\s*transparent/,
     "base .wizard-button must be ghost (transparent background)",
   );
-  // Primary stays the single solid accent.
+  // Primary stays the single solid fill.
   assert.match(
     css,
-    /:root\[data-theme\] \.wizard-button\.primary\s*\{[^}]*var\(--color-state-active\)/,
-    ".wizard-button.primary keeps the solid accent treatment",
+    /:root\[data-theme\] \.wizard-button\.primary\s*\{[^}]*background:\s*var\(--color-button-bg\)/,
+    ".wizard-button.primary keeps the solid button treatment",
   );
   // Destructive becomes a red-tinted ghost on the WCAG-checked blocked token.
   assert.match(
@@ -4584,7 +4584,7 @@ test("SPEC #3206 v2: the notification bell lives in the shared header, not the r
   const groups = Array.from(document.querySelectorAll(".workspace-tools > .op-rail__group")).map(
     (group) => group.getAttribute("aria-label"),
   );
-  assert.deepEqual(groups, ["Project screens", "Application tools"]);
+  assert.deepEqual(groups, ["Home", "Project screens", "Application tools"]);
 });
 
 test("SPEC #3206 v2: bell → op:command toggle-notifications → drawer toggle, Esc closes, badge is wired (FR-009 / FR-014)", () => {
@@ -4697,7 +4697,7 @@ test("Status strip stays on one line, ellipsizes long values and hides secondary
   assert.match(rule(".op-status-strip"), /white-space:\s*nowrap/);
   assert.match(rule(".op-status-strip__cell"), /min-width:\s*0/);
   assert.match(rule(".op-status-strip__value"), /text-overflow:\s*ellipsis/);
-  assert.match(css, /@media \(max-width: 1100px\)\s*\{\s*\.op-status-strip__cell--secondary\s*\{\s*display:\s*none/);
+  assert.match(css, /@container status-strip \(max-width: 1100px\)\s*\{\s*\.op-status-strip__cell--secondary\s*\{\s*display:\s*none/);
   const { document } = parseHTML(indexHtml);
   for (const id of ["op-strip-idle", "op-strip-branches", "op-strip-clock"]) {
     assert.ok(document.getElementById(id).closest(".op-status-strip__cell").classList.contains("op-status-strip__cell--secondary"), id);

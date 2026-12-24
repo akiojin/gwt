@@ -126,6 +126,58 @@ pub struct CommentSnapshot {
     pub id: CommentId,
     pub body: String,
     pub updated_at: UpdatedAt,
+    /// Who wrote the comment and when; absent in caches written before gwt
+    /// kept it.
+    pub origin: Option<CommentOrigin>,
+}
+
+/// The author and creation time GitHub reports for a comment.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CommentOrigin {
+    /// Absent when the account was deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_login: Option<String>,
+    pub created_at: String,
+}
+
+impl CommentOrigin {
+    /// Read the origin from a REST or GraphQL comment. `None` when the answer
+    /// carries no creation time.
+    pub fn from_json(comment: &serde_json::Value) -> Option<Self> {
+        let created_at = comment
+            .get("createdAt")
+            .or_else(|| comment.get("created_at"))?
+            .as_str()
+            .filter(|value| !value.is_empty())?;
+        Some(Self {
+            author_login: comment
+                .pointer("/user/login")
+                .and_then(serde_json::Value::as_str)
+                .filter(|login| !login.is_empty())
+                .map(str::to_string)
+                .or_else(|| graphql_author_login(comment)),
+            created_at: created_at.to_string(),
+        })
+    }
+}
+
+/// The `author` of a GraphQL node. GraphQL names a bot without the `[bot]`
+/// suffix REST gives the same account. Author trust compares one spelling, so
+/// this returns the REST one.
+pub(crate) fn graphql_author_login(node: &serde_json::Value) -> Option<String> {
+    let login = node
+        .pointer("/author/login")
+        .and_then(serde_json::Value::as_str)
+        .filter(|login| !login.is_empty())?;
+    let bot = node
+        .pointer("/author/__typename")
+        .and_then(serde_json::Value::as_str)
+        == Some("Bot");
+    Some(if bot && !login.ends_with("[bot]") {
+        format!("{login}[bot]")
+    } else {
+        login.to_string()
+    })
 }
 
 /// Result of a conditional [`IssueClient::fetch`].

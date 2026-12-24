@@ -803,6 +803,7 @@ impl IssueClient for FakeIssueClient {
             id: new_id,
             body: stored_body,
             updated_at: self.tick(),
+            origin: None,
         };
         issue.comments.push(snapshot.clone());
         issue.updated_at = snapshot.updated_at.clone();

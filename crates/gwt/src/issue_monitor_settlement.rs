@@ -645,6 +645,30 @@ pub fn certify_completion<C: IssueClient + ?Sized>(
     Ok(CertifiedCompletion(()))
 }
 
+/// Issue #5043: a completed close while `work/issue-<N>` still holds source
+/// that origin/develop lacks would strand that source. The check is advisory:
+/// an equivalent change may have landed through another PR, so a confirmed
+/// difference is posted on the Issue once and an unknown one is only returned.
+pub fn post_delivery_warning<C: IssueClient + ?Sized>(
+    client: &C,
+    repo_path: &Path,
+    snapshot: &IssueSnapshot,
+) -> Result<Option<String>, ApiError> {
+    let delivery = fetched_issue_owner_delivery(repo_path, snapshot.number.0);
+    let confirmed = delivery.as_ref().is_ok_and(|changes| !changes.is_empty());
+    let warning = render_issue_delivery_warning(snapshot.number.0, "直接 close 前検査", delivery);
+    if let Some(warning) = warning.as_deref().filter(|_| confirmed) {
+        if !snapshot
+            .comments
+            .iter()
+            .any(|comment| comment.body == warning)
+        {
+            client.create_comment(snapshot.number, warning)?;
+        }
+    }
+    Ok(warning)
+}
+
 /// [`outstanding_criteria`], and the ones whose hand-over no longer stands.
 fn outstanding_with_lapsed<C: IssueClient + ?Sized>(
     client: &C,
@@ -1384,6 +1408,7 @@ mod tests {
                     id: CommentId(index as u64 + 1),
                     body: body.to_string(),
                     updated_at: UpdatedAt::new("2026-09-01T00:00:00Z"),
+                    origin: None,
                 })
                 .collect(),
         });
@@ -1443,7 +1468,7 @@ mod tests {
         snapshot.comments.push(CommentSnapshot {
             id: CommentId(1),
             body: "<!-- artifact:spec BEGIN -->\n## Acceptance Criteria\n- [x] AC-1: done\n<!-- artifact:spec END -->".to_string(),
-            updated_at: UpdatedAt::new("2026-09-01T00:00:00Z"),
+            updated_at: UpdatedAt::new("2026-09-01T00:00:00Z"), origin: None,
         });
         client.seed(snapshot);
         let outcome = settle_merged_issue(

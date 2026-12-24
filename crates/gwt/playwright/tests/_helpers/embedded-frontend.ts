@@ -32,6 +32,7 @@ const ROOT_MODULES = new Set([
   "app-chrome.js",
   // Issue #7639 — Home conversation host imported by hub-app.js.
   "home-conversation.js",
+  "home-quote.js",
   "home-tasks.js",
   "home-tasks-model.js",
   "attachment-upload.js",
