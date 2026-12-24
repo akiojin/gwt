@@ -1206,14 +1206,18 @@ body cannot hold `plan` / `tasks` sections.
   `issue.monitor.queue.push` with `numbers`, `position` and `agent_member_id`,
   and with what its work needs: `kind`, `level` and `reasoning`. Without
   `agent_member_id` it is queued unassigned.
-- Choose `level` and `reasoning` for each Issue; they matter more than which
-  member takes it. `kind` is `implementation`, `bug_fix`, `design` or
-  `verification`. `level` runs from `level_1` to `level_3` and names the strength
-  of the model: use a lower one for routine work with a clear answer, and
-  `level_3`, the default, when a mistake is expensive or the approach is open.
-  `reasoning` is `low`, `standard`, `high` or `max`. Left out, it follows the
-  kind: `high` for design, verification and bug fixes, `standard` for
-  implementation. gwt picks an AI tool of that level that is usable now.
+- You set the `level` of each Issue; no person chooses a model. `kind` is
+  `implementation`, `bug_fix`, `design` or `verification`. `level` runs from
+  `level_1` to `level_3` and names the strength of the model. Always give one,
+  and start low: `level_1` for a small Issue with a clear answer, `level_2` for
+  ordinary work. Only design starts at `level_3`. When a review or verification
+  sends the work back, raise it by one level and assign the retry; gwt never
+  raises it by itself. When a kind is often sent back from a level, start the
+  next Issue of that kind one level higher.
+- `reasoning` follows the kind when you leave it out: `high` for design,
+  verification and bug fixes, `standard` for implementation. Set `low`,
+  `standard`, `high` or `max` only when this Issue needs something else. gwt
+  picks the execution environment and the model of that level.
 - Every cycle, read `assignment_waits` in `issue.monitor.status`. Each entry is
   a queued Issue that waits for you (a wake names it as `assign:N`), with
   `since` and a `cause`: `undecided`,
@@ -1236,8 +1240,8 @@ body cannot hold `plan` / `tasks` sections.
   when another member takes over, and a running session keeps what it started
   with.
 - For `work_failed`, read the failure first. Then decide whether the same member
-  retries, another member takes over, the Issue needs a higher `level` or
-  `reasoning`, or its text needs a correction. gwt never raises them by itself.
+  retries or another member takes over, raise the `level` by one when the work
+  was too hard for it, and correct the Issue's text when that was the cause.
   Host, network and vanished-window failures are not yours to assign: they
   return to the same member by themselves after a backoff.
 - Dependencies need no action from you. Issues reads the markers itself and
@@ -3740,6 +3744,9 @@ mod tests {
                 "it never chooses a member",
                 "`assignment_waits`",
                 "`issue.monitor.schedule.assign`",
+                "You set the `level` of each Issue; no person chooses a model",
+                "Only design starts at `level_3`",
+                "raise it by one level and assign the retry",
                 "`recommended_member_id` is only a",
                 "You may resume it twice",
                 "Use `issue.monitor.priority.move`",
