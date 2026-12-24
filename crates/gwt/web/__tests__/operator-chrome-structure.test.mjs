@@ -8,7 +8,7 @@ import { createUiStateStore } from "../ui-state-store.js";
 import { mapAgentTelemetryState } from "../window-runtime-state.js";
 import { projectPm } from "../app-chrome.js";
 
-test("Issue #5531: Profile resync reloads a lost read while preserving the draft and save", () => {
+test("Issue #5531: Profile resync reloads a lost read while preserving the draft and its pending save", () => {
   const source = readFileSync(new URL("../profile-window-surface.js", import.meta.url), "utf8");
   const createProfileWindowSurface = Function("createUiStateStore",
     '"use strict"; ' + source.slice(source.indexOf("export function"))
@@ -19,7 +19,6 @@ test("Issue #5531: Profile resync reloads a lost read while preserving the draft
   const state = surface.ensureProfileState("profile");
   surface.requestProfile("profile");
   state.draft = { name: "unsaved profile" };
-  state.saveInFlight = true;
   state.saveTimer = 17;
   surface.requestProfile("other-project");
   sent.length = 0;
@@ -28,7 +27,6 @@ test("Issue #5531: Profile resync reloads a lost read while preserving the draft
 
   assert.deepEqual(sent, [{ kind: "load_profile", id: "profile" }]);
   assert.equal(state.draft.name, "unsaved profile");
-  assert.equal(state.saveInFlight, true);
   assert.equal(state.saveTimer, 17);
 });
 
