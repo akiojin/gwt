@@ -1639,35 +1639,45 @@ fn gwtd_hook_fail_open_diagnostic_survives_a_closed_stderr() {
 #[test]
 fn gwtd_provider_hook_event_remains_argv_transport_exception() {
     let (home, worktree, session_id) = prepared_hook_session();
-    let mut child = isolated_gwtd_command()
-        .current_dir(worktree.path())
-        .args(["hook", "provider-event", "opencode", "session.created"])
-        .env("HOME", home.path())
-        .env("USERPROFILE", home.path())
-        .env("GWT_SESSION_ID", &session_id)
-        .env_remove("GWT_SESSION_RUNTIME_PATH")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("run gwtd provider hook event");
-    child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(br#"{"sessionId":"provider-session"}"#)
-        .expect("write provider event payload");
-    let output = child.wait_with_output().expect("wait provider hook event");
+    let hook = |event: &str, payload: &[u8]| {
+        let mut child = isolated_gwtd_command()
+            .current_dir(worktree.path())
+            .args(["hook", "provider-event", "opencode", event])
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("GWT_SESSION_ID", &session_id)
+            .env_remove("GWT_SESSION_RUNTIME_PATH")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run gwtd provider hook event");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(payload)
+            .expect("write provider event payload");
+        let output = child.wait_with_output().expect("wait provider hook event");
+        assert!(
+            output.status.success(),
+            "provider hook transport should exit 0, stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
 
-    assert!(
-        output.status.success(),
-        "provider hook transport should exit 0, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+    // OpenCode takes no context when a session starts, so it comes with the
+    // first prompt.
+    let started = hook("session.created", br#"{"sessionId":"provider-session"}"#);
+    assert_eq!(started, "");
+    let prompted = hook(
+        "chat.message",
+        br#"{"sessionId":"provider-session","prompt":"Hello"}"#,
     );
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("hookSpecificOutput"),
-        "provider SessionStart should keep the hook stdout contract, got: {}",
-        String::from_utf8_lossy(&output.stdout)
+        prompted.contains("hookSpecificOutput"),
+        "the first prompt should keep the hook stdout contract, got: {prompted}"
     );
 }
 

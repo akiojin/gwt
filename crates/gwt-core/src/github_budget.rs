@@ -373,6 +373,36 @@ impl BudgetLedger {
         });
     }
 
+    /// Record one `gh` run with `args`. A conditional read starts without a
+    /// charge (SPEC #4093 FR-003); see [`Self::record_changed_response`].
+    pub fn record_gh_spawn<S: AsRef<str>>(&self, args: &[S], source: &str, now: UtcTimestamp) {
+        let Some(resource) = github_quota::classify_gh_args(args).resource_name() else {
+            return;
+        };
+        self.append_record(SpawnRecord {
+            at: now,
+            resource: resource.to_string(),
+            source: source.to_string(),
+            calls: 1,
+            cost: u64::from(!crate::github_conditional::is_conditional(args)),
+        });
+    }
+
+    /// Charge the conditional read `args` whose response had changed. A `304`
+    /// is never charged.
+    pub fn record_changed_response<S: AsRef<str>>(&self, args: &[S], now: UtcTimestamp) {
+        let Some(resource) = github_quota::classify_gh_args(args).resource_name() else {
+            return;
+        };
+        self.append_record(SpawnRecord {
+            at: now,
+            resource: resource.to_string(),
+            source: spawn_source(args),
+            calls: 0,
+            cost: 1,
+        });
+    }
+
     /// SPEC #4093 FR-001: settle the points a GraphQL response reported for a
     /// call already recorded by [`Self::record_spawn_from`] (which charged
     /// one point), and refresh the primary window from the same block so the

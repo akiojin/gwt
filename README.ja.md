@@ -208,7 +208,7 @@ Ultrafast は、Codex のモデル一覧がお使いのアカウントと選択�
   - `GOOGLE_API_KEY` または `GEMINI_API_KEY`
   - `XAI_API_KEY`
 - shared project index runtime の bootstrap / repair が必要な場合は
-  Python 3.10+ が使えること
+  Python 3.10〜3.14 が使えること
 
 Linux デスクトップ版のビルドには WebKitGTK 系の依存が必要です。CI と同じ依存は
 [docs/docker-usage.md](docs/docker-usage.md) を参照してください。
@@ -1049,6 +1049,10 @@ signal で停止できます。
   PM に `update.settings.set` の `auto_apply_updates` で変更を依頼できます。
   `update.settings.status` で状態を読み取れます。
   この設定は Issues の設定から除外されています。
+  AI ツールの更新、gwt の更新のダウンロード、プロジェクトのクローンなど、ほかの
+  画面の変更も PM に頼めます。削除、導入、上限の変更などは、先に Decide に
+  カードが出て、`Approve` を押した後に 1 回だけ動きます。サインイン、鍵の入力、
+  PM の指名は、自分で行います。
   更新の確認は、起動している版のチャンネルに従います。RC 版
   （`vX.Y.Z-rc.N`）には次の RC と、そこから昇格した正式版が候補に出ます。
   正式版には正式版だけが候補に出ます。チャンネルを自分で選ぶには、
@@ -1447,7 +1451,10 @@ Workspace パネルの `Clean Up Ready` 件数も、worktree 単位で同じ考�
 堆積した worktree を整理するには、`Issues` の `Other` を展開し、Workspace の
 `Clean Up` または候補をまとめる `Clean Up Ready` を使います。既存の Issue worktree は
 Work を閉じた後も一覧に残り、Work 履歴は閉じたまま、稼働中の owner を持ちません。
-削除前に確認画面を表示します。`[worktree_cleanup]` を有効にしない限り、worktree 全体の
+削除前に確認画面を表示します。実行すると、
+[worktree の片付けの仕様](specs/workspace/worktree-cleanup.md) の条件で 1 件ずつ調べ直し、
+コミットが統合先に無いもの（squash マージを含む）や、消すと失うものがある worktree は、
+理由を結果に示して残します。`[worktree_cleanup]` を有効にしない限り、worktree 全体の
 自動 prune は行いません。稼働中の agent / process や製品ファイルの変更がある
 Workspace は整理可能なグループから除外します。
 
