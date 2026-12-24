@@ -2,13 +2,18 @@
 //!
 //! OpenCode, OpenClaw, and Hermes expose different native hook names and
 //! payload shapes. This adapter normalizes those native events into gwt's
-//! canonical hook vocabulary, then delegates to the existing event dispatcher.
+//! canonical hook vocabulary, delegates to the existing event dispatcher, and
+//! turns the answer into something the provider acts on.
+//!
+//! None of the three takes context when a session starts, and Hermes Agent
+//! cannot be kept from ending a turn. What gwt has to say there waits for the
+//! session's next prompt.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use super::{event_dispatcher, HookError, HookOutput};
+use super::{event_dispatcher, HookError, HookOutput, IntentBoundaryEvent};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NormalizedProviderEvent {
@@ -43,16 +48,135 @@ pub(crate) fn dispatch_observed(
     Result<HookOutput, HookError>,
     Option<super::runtime_state::HookCompletionContext>,
 ) {
-    match normalize_provider_payload(provider, native_event, input).and_then(|normalized| {
-        Ok((
-            normalized.event,
-            serde_json::to_string(&normalized.payload)?,
-        ))
-    }) {
-        Ok((event, payload)) => {
-            event_dispatcher::dispatch_observed(&event, &payload, worktree_root, current_session)
+    let normalized = normalize_provider_payload(provider, native_event, input)
+        .and_then(|normalized| Ok((serde_json::to_string(&normalized.payload)?, normalized)));
+    let (payload, normalized) = match normalized {
+        Ok(normalized) => normalized,
+        Err(error) => return (Err(error), None),
+    };
+    if is_no_news(native_event, &normalized.payload) {
+        return (Ok(HookOutput::Silent), None);
+    }
+    let (output, completion) = event_dispatcher::dispatch_observed(
+        &normalized.event,
+        &payload,
+        worktree_root,
+        current_session,
+    );
+    let output =
+        output.map(|output| native_output(provider, native_event, current_session, output));
+    (output, completion)
+}
+
+/// Hermes Agent runs the hooks of the agents it delegates to in the same way
+/// as its own, and ends every turn with `on_session_end`, although
+/// `post_llm_call` already reported a turn with an answer.
+fn is_no_news(native_event: &str, payload: &Value) -> bool {
+    let extra = |key: &str| value_at(payload, &["extra", key]);
+    let flag = |key: &str| extra(key).and_then(Value::as_bool);
+    let native_event = native_event.trim();
+    if matches!(
+        native_event,
+        "on_session_start" | "pre_llm_call" | "post_llm_call" | "on_session_end"
+    ) && extra("platform").and_then(Value::as_str) == Some("subagent")
+    {
+        return true;
+    }
+    native_event == "on_session_end"
+        && flag("completed") == Some(true)
+        && flag("interrupted") != Some(true)
+}
+
+/// Shape an answer for the provider, and keep what it has no place for.
+fn native_output(
+    provider: &str,
+    native_event: &str,
+    current_session: Option<&str>,
+    output: HookOutput,
+) -> HookOutput {
+    let hermes = ProviderKind::parse(provider) == Some(ProviderKind::Hermes);
+    let takes_context = matches!(
+        native_event.trim(),
+        "pre_llm_call" | "before_prompt_build" | "chat.message"
+    );
+    if takes_context {
+        let mut texts: Vec<String> = take_waiting_context(current_session).into_iter().collect();
+        return match output {
+            HookOutput::HookSpecificAdditionalContext { text, .. } => {
+                texts.push(text);
+                prompt_context(hermes, texts)
+            }
+            HookOutput::Silent => prompt_context(hermes, texts),
+            other => {
+                keep_for_next_prompt(current_session, &texts.join("\n\n"));
+                other
+            }
+        };
+    }
+    match output {
+        HookOutput::HookSpecificAdditionalContext {
+            event: IntentBoundaryEvent::SessionStart,
+            text,
+        } => {
+            keep_for_next_prompt(current_session, &text);
+            HookOutput::Silent
         }
-        Err(error) => (Err(error), None),
+        HookOutput::StopBlock { reason } if hermes => {
+            keep_for_next_prompt(
+                current_session,
+                &format!("gwt could not keep your last turn open. Do this first:\n{reason}"),
+            );
+            HookOutput::Silent
+        }
+        // Hermes Agent reads `{"decision":"block","reason":…}` for a tool.
+        HookOutput::PreToolUsePermission { deny_reason, .. } if hermes => {
+            HookOutput::stop_block(deny_reason)
+        }
+        other => other,
+    }
+}
+
+fn prompt_context(hermes: bool, texts: Vec<String>) -> HookOutput {
+    let text = texts.join("\n\n");
+    match (text.is_empty(), hermes) {
+        (true, _) => HookOutput::Silent,
+        (false, true) => HookOutput::HermesContext(text),
+        (false, false) => HookOutput::hook_specific_additional_context(
+            IntentBoundaryEvent::UserPromptSubmit,
+            text,
+        ),
+    }
+}
+
+fn waiting_context_path(session: Option<&str>) -> Option<PathBuf> {
+    let session = session?;
+    gwt_agent::validate_session_id_path_component(session).ok()?;
+    Some(gwt_core::paths::gwt_sessions_dir().join(format!("{session}.next-prompt-context")))
+}
+
+fn take_waiting_context(session: Option<&str>) -> Option<String> {
+    let path = waiting_context_path(session)?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    if let Err(error) = std::fs::remove_file(&path) {
+        tracing::warn!(%error, "context for a prompt may be given twice");
+    }
+    Some(text).filter(|text| !text.trim().is_empty())
+}
+
+fn keep_for_next_prompt(session: Option<&str>, text: &str) {
+    let Some(path) = waiting_context_path(session).filter(|_| !text.trim().is_empty()) else {
+        return;
+    };
+    let earlier = std::fs::read_to_string(&path).unwrap_or_default();
+    let text = if earlier.contains(text) {
+        earlier
+    } else if earlier.is_empty() {
+        text.to_owned()
+    } else {
+        format!("{earlier}\n\n{text}")
+    };
+    if let Err(error) = gwt_config::atomic::write_atomic(&path, &text) {
+        tracing::warn!(%error, "context for the next prompt was lost");
     }
 }
 
@@ -103,7 +227,8 @@ impl ProviderKind {
     fn canonical_event(self, native_event: &str) -> Option<&'static str> {
         match (self, native_event.trim()) {
             (Self::OpenCode, "session.created") => Some("SessionStart"),
-            (Self::OpenCode, "message.updated") => Some("UserPromptSubmit"),
+            (Self::OpenCode, "session.compacted") => Some("SessionStart"),
+            (Self::OpenCode, "chat.message") => Some("UserPromptSubmit"),
             (Self::OpenCode, "tool.execute.before") => Some("PreToolUse"),
             (Self::OpenCode, "tool.execute.after") => Some("PostToolUse"),
             (Self::OpenCode, "session.idle") => Some("Stop"),
@@ -111,12 +236,12 @@ impl ProviderKind {
             (Self::OpenClaw, "before_prompt_build") => Some("UserPromptSubmit"),
             (Self::OpenClaw, "before_tool_call") => Some("PreToolUse"),
             (Self::OpenClaw, "after_tool_call") => Some("PostToolUse"),
-            (Self::OpenClaw, "session_end") => Some("Stop"),
+            (Self::OpenClaw, "before_agent_finalize" | "agent_end" | "session_end") => Some("Stop"),
             (Self::Hermes, "on_session_start") => Some("SessionStart"),
             (Self::Hermes, "pre_llm_call") => Some("UserPromptSubmit"),
             (Self::Hermes, "pre_tool_call") => Some("PreToolUse"),
             (Self::Hermes, "post_tool_call") => Some("PostToolUse"),
-            (Self::Hermes, "on_session_end") => Some("Stop"),
+            (Self::Hermes, "post_llm_call" | "on_session_end") => Some("Stop"),
             _ => None,
         }
     }
@@ -151,8 +276,32 @@ fn normalize_payload(provider: ProviderKind, native_event: &str, raw: Value) -> 
         "transcript_path",
         string_at_any(&raw, &[&["transcript_path"], &["transcriptPath"]]).as_deref(),
     );
+    insert_string_if_missing(&mut out, "prompt", prompt(&raw).as_deref());
+    insert_string_if_missing(
+        &mut out,
+        "last_assistant_message",
+        string_at_any(&raw, &[&["extra", "assistant_response"]]).as_deref(),
+    );
+    if native_event.trim() == "session.compacted" {
+        insert_string_if_missing(&mut out, "source", Some("compact"));
+    }
 
     Value::Object(out)
+}
+
+/// The words of the prompt. Hermes Agent hands over text, or a list of parts
+/// when something is attached.
+fn prompt(raw: &Value) -> Option<String> {
+    let message = value_at(raw, &["extra", "user_message"])?;
+    let text = match message {
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other => other.as_str()?.to_owned(),
+    };
+    Some(text).filter(|text| !text.trim().is_empty())
 }
 
 fn insert_string_if_missing(map: &mut Map<String, Value>, key: &str, value: Option<&str>) {
@@ -428,5 +577,126 @@ mod tests {
         assert_eq!(normalized.payload["tool_input"]["command"], "git status");
         assert_eq!(normalized.payload["session_id"], "claw-1");
         assert_eq!(normalized.payload["cwd"], "/repo");
+    }
+
+    fn output(provider: &str, native_event: &str, output: HookOutput) -> Value {
+        let mut text = Vec::new();
+        native_output(provider, native_event, Some("seat"), output)
+            .serialize_to(&mut text)
+            .unwrap();
+        serde_json::from_slice(&text).unwrap_or_default()
+    }
+
+    fn context(event: IntentBoundaryEvent, text: &str) -> HookOutput {
+        HookOutput::hook_specific_additional_context(event, text)
+    }
+
+    #[test]
+    fn hermes_gets_answers_it_can_read() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        std::fs::create_dir_all(gwt_core::paths::gwt_sessions_dir()).unwrap();
+        assert_eq!(
+            output(
+                "hermes",
+                "pre_tool_call",
+                HookOutput::pre_tool_use_permission("No", "")
+            ),
+            serde_json::json!({"decision": "block", "reason": "No"})
+        );
+        // Neither place takes text, so it comes with the next prompt, once.
+        assert_eq!(
+            output(
+                "hermes",
+                "on_session_start",
+                context(IntentBoundaryEvent::SessionStart, "Where you are")
+            ),
+            Value::Null
+        );
+        assert_eq!(
+            output(
+                "hermes",
+                "post_llm_call",
+                HookOutput::stop_block("Report first")
+            ),
+            Value::Null
+        );
+        let prompt = || {
+            output(
+                "hermes",
+                "pre_llm_call",
+                context(IntentBoundaryEvent::UserPromptSubmit, "Now"),
+            )
+        };
+        let first = prompt()["context"].as_str().unwrap().to_owned();
+        for part in ["Where you are", "Report first", "Now"] {
+            assert!(first.contains(part), "{first}");
+        }
+        assert_eq!(prompt(), serde_json::json!({"context": "Now"}));
+    }
+
+    #[test]
+    fn the_others_get_the_start_of_a_session_with_its_first_prompt() {
+        for (provider, start, prompt) in [
+            ("opencode", "session.created", "chat.message"),
+            ("openclaw", "session_start", "before_prompt_build"),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            std::fs::create_dir_all(gwt_core::paths::gwt_sessions_dir()).unwrap();
+            let kept = output(
+                provider,
+                start,
+                context(IntentBoundaryEvent::SessionStart, "Where you are"),
+            );
+            assert_eq!(kept, Value::Null, "{provider}");
+            assert_eq!(
+                output(provider, prompt, HookOutput::Silent)["hookSpecificOutput"]
+                    ["additionalContext"],
+                "Where you are"
+            );
+            assert_eq!(output(provider, prompt, HookOutput::Silent), Value::Null);
+            // Both can be asked to go on.
+            let blocked = output(provider, "stop", HookOutput::stop_block("Report first"));
+            assert_eq!(blocked["reason"], "Report first");
+        }
+    }
+
+    #[test]
+    fn a_hermes_turn_ends_once_and_with_its_words() {
+        let end = |native_event: &str, extra: Value| {
+            let input = serde_json::json!({"session_id": "h-1", "extra": extra}).to_string();
+            normalize_provider_payload("hermes", native_event, &input).unwrap()
+        };
+        let answered = end(
+            "post_llm_call",
+            serde_json::json!({"user_message": "Fix it", "assistant_response": "Fixed."}),
+        );
+        assert_eq!(answered.event, "Stop");
+        assert_eq!(answered.payload["last_assistant_message"], "Fixed.");
+        assert!(!is_no_news("post_llm_call", &answered.payload));
+        let done = end(
+            "on_session_end",
+            serde_json::json!({"completed": true, "interrupted": false}),
+        );
+        assert!(is_no_news("on_session_end", &done.payload));
+        let helper = end(
+            "post_llm_call",
+            serde_json::json!({"assistant_response": "Found it.", "platform": "subagent"}),
+        );
+        assert!(is_no_news("post_llm_call", &helper.payload));
+        let broken_off = end(
+            "on_session_end",
+            serde_json::json!({"completed": false, "interrupted": true}),
+        );
+        assert!(!is_no_news("on_session_end", &broken_off.payload));
+
+        let asked = end(
+            "pre_llm_call",
+            serde_json::json!({"user_message": [
+                {"type": "text", "text": "Look at"}, {"type": "image_url"},
+                {"type": "text", "text": "this"}]}),
+        );
+        assert_eq!(asked.payload["prompt"], "Look at\nthis");
     }
 }

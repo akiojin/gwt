@@ -535,12 +535,12 @@ function canonicalPayload(nativeEvent, input = {{}}, output = {{}}, context = {{
   }};
 }}
 
-function dispatch(nativeEvent, input, output, context) {{
+function dispatch(nativeEvent, input, output, context, extra = {{}}) {{
   const result = spawnSync(
     GWT_HOOK_BIN,
     ["hook", "provider-event", "opencode", nativeEvent],
     {{
-      input: JSON.stringify(canonicalPayload(nativeEvent, input, output, context)),
+      input: JSON.stringify({{ ...canonicalPayload(nativeEvent, input, output, context), ...extra }}),
       encoding: "utf8",
       stdio: ["pipe", "pipe", "ignore"],
     }},
@@ -556,16 +556,94 @@ function blockReason(result) {{
   return result.hookSpecificOutput?.permissionDecisionReason ?? result.reason;
 }}
 
-export const GwtHooks = async (context) => ({{
-  "session.created": async (input, output) => dispatch("session.created", input, output, context),
-  "message.updated": async (input, output) => dispatch("message.updated", input, output, context),
-  "tool.execute.before": async (input, output) => {{
-    const reason = blockReason(dispatch("tool.execute.before", input, output, context));
-    if (reason) throw new Error(reason);
-  }},
-  "tool.execute.after": async (input, output) => dispatch("tool.execute.after", input, output, context),
-  "session.idle": async (input, output) => dispatch("session.idle", input, output, context),
-}});
+// A turn the user stopped stays stopped.
+const wasStopped = (message) => message?.info?.error?.name === "MessageAbortedError";
+const textOf = (parts) =>
+  (parts ?? [])
+    .filter((part) => part.type === "text" && !part.synthetic && !part.ignored)
+    .map((part) => part.text)
+    .join("\n");
+
+export const GwtHooks = async (context) => {{
+  const {{ client }} = context;
+  const started = new Set();
+  // Sessions of subagents. Their turns are not the user's.
+  const children = new Set();
+  // What gwt asked a session to go on with. It comes back as a message.
+  const continued = new Map();
+
+  function start(sessionID) {{
+    if (!sessionID || started.has(sessionID)) return;
+    started.add(sessionID);
+    dispatch("session.created", {{ sessionID }}, {{}}, context);
+  }}
+
+  async function idle(sessionID) {{
+    if (!sessionID || children.has(sessionID)) return;
+    const reply = await client?.session?.messages?.({{ path: {{ id: sessionID }} }});
+    const last = (reply?.data ?? []).filter((message) => message.info?.role === "assistant").pop();
+    const result = dispatch(
+      "session.idle",
+      {{ sessionID }},
+      {{}},
+      context,
+      {{ last_assistant_message: textOf(last?.parts), stop_hook_active: continued.has(sessionID) }},
+    );
+    if (result.decision !== "block" || !result.reason || wasStopped(last)) return;
+    continued.set(sessionID, result.reason);
+    await client.session.promptAsync({{
+      path: {{ id: sessionID }},
+      body: {{ parts: [{{ type: "text", text: result.reason }}] }},
+    }});
+  }}
+
+  return {{
+    event: async ({{ event }}) => {{
+      try {{
+        const properties = event?.properties ?? {{}};
+        if (event?.type === "session.created") {{
+          const session = properties.info ?? {{}};
+          if (session.parentID) children.add(session.id);
+          else start(session.id);
+        }} else if (event?.type === "session.compacted") {{
+          if (!children.has(properties.sessionID)) {{
+            dispatch("session.compacted", properties, {{}}, context);
+          }}
+        }} else if (event?.type === "session.idle") {{
+          await idle(properties.sessionID);
+        }}
+      }} catch {{
+        // The session goes on without gwt.
+      }}
+    }},
+    "chat.message": async (input, output) => {{
+      const sessionID = input?.sessionID;
+      if (children.has(sessionID)) return;
+      const prompt = textOf(output?.parts);
+      if (prompt && continued.get(sessionID) === prompt) return;
+      continued.delete(sessionID);
+      start(sessionID);
+      const result = dispatch("chat.message", {{ sessionID }}, {{}}, context, {{ prompt }});
+      const text = result.hookSpecificOutput?.additionalContext;
+      const last = output?.parts?.at(-1);
+      if (!text || !last) return;
+      // Parts are kept in the order of their ids.
+      output.parts.push({{
+        id: `${{last.id}}0`,
+        sessionID: last.sessionID,
+        messageID: last.messageID,
+        type: "text",
+        text,
+        synthetic: true,
+      }});
+    }},
+    "tool.execute.before": async (input, output) => {{
+      const reason = blockReason(dispatch("tool.execute.before", input, output, context));
+      if (reason) throw new Error(reason);
+    }},
+    "tool.execute.after": async (input, output) => dispatch("tool.execute.after", input, output, context),
+  }};
+}};
 "#
     )
 }
@@ -582,6 +660,7 @@ fn hermes_config_content(script_path: &Path) -> String {
     let pre_llm_call = hermes_hook_command(script_path, "pre_llm_call");
     let pre_tool_call = hermes_hook_command(script_path, "pre_tool_call");
     let post_tool_call = hermes_hook_command(script_path, "post_tool_call");
+    let post_llm_call = hermes_hook_command(script_path, "post_llm_call");
     let on_session_end = hermes_hook_command(script_path, "on_session_end");
     format!(
         r#"hooks:
@@ -599,9 +678,12 @@ fn hermes_config_content(script_path: &Path) -> String {
     - matcher: ".*"
       command: {post_tool_call}
       timeout: 10
+  post_llm_call:
+    - command: {post_llm_call}
+      timeout: 60
   on_session_end:
     - command: {on_session_end}
-      timeout: 10
+      timeout: 60
 hooks_auto_accept: true
 "#
     )
@@ -651,7 +733,8 @@ fn openclaw_config(plugin_dir: &Path) -> Value {
                     "enabled": true,
                     "hooks": {
                         "allowPromptInjection": true,
-                        "allowConversationAccess": false,
+                        // The final answer of a turn is part of the conversation.
+                        "allowConversationAccess": true,
                     },
                 },
             },
@@ -693,16 +776,19 @@ import {{ definePluginEntry }} from "openclaw/plugin-sdk/plugin-entry";
 
 const GWT_HOOK_BIN = process.env.GWT_BIN_PATH || {bin};
 
-function dispatch(nativeEvent, event = {{}}, ctx = {{}}) {{
+// Turns of subagents, and the ones OpenClaw starts by itself, are not the user's.
+const isUsersTurn = (ctx = {{}}) =>
+  !String(ctx.sessionKey ?? "").includes(":subagent:") && (ctx.trigger ?? "user") === "user";
+
+function dispatch(nativeEvent, event = {{}}, ctx = {{}}, extra = {{}}) {{
   const payload = {{
     provider: "openclaw",
     native_event: nativeEvent,
     tool_name: event.toolName ?? event.tool_name,
     tool_input: event.params ?? event.args ?? event.toolInput ?? event.tool_input ?? {{}},
     session_id: event.sessionId ?? event.session_id ?? ctx.sessionId ?? ctx.sessionKey,
-    cwd: event.cwd ?? ctx.cwd ?? ctx.workspaceRoot,
-    event,
-    ctx,
+    cwd: event.cwd ?? ctx.cwd ?? ctx.workspaceDir ?? ctx.workspaceRoot,
+    ...extra,
   }};
   const result = spawnSync(
     GWT_HOOK_BIN,
@@ -737,11 +823,45 @@ export default definePluginEntry({{
   name: "gwt Hook Bridge",
   description: "Routes OpenClaw hook events into gwtd.",
   register(api) {{
-    api.on("session_start", async (event, ctx) => dispatch("session_start", event, ctx));
-    api.on("before_prompt_build", async (event, ctx) => promptContextResult(dispatch("before_prompt_build", event, ctx)));
+    api.on("session_start", async (event, ctx) => {{
+      if (isUsersTurn(ctx)) dispatch("session_start", event, ctx);
+    }});
+    // What gwt asked a session to go on with. The pass it starts builds a prompt too.
+    const continued = new Map();
+    const sessionOf = (event, ctx) => event?.sessionId ?? ctx?.sessionId ?? ctx?.sessionKey;
+    api.on("before_prompt_build", async (event, ctx) => {{
+      if (!isUsersTurn(ctx)) return undefined;
+      const prompt = event?.currentUserMessage ?? event?.prompt ?? "";
+      const reason = continued.get(sessionOf(event, ctx));
+      if (reason && String(event?.prompt ?? "").includes(reason)) return undefined;
+      continued.delete(sessionOf(event, ctx));
+      return promptContextResult(dispatch("before_prompt_build", {{}}, ctx, {{ prompt }}));
+    }});
+    api.on("before_agent_finalize", async (event, ctx) => {{
+      if (!isUsersTurn(ctx)) return undefined;
+      const session = sessionOf(event, ctx);
+      const result = dispatch("before_agent_finalize", {{}}, ctx, {{
+        session_id: session,
+        last_assistant_message: event?.lastAssistantMessage,
+        stop_hook_active: Boolean(event?.stopHookActive) || continued.has(session),
+      }});
+      if (result.decision !== "block" || !result.reason) return undefined;
+      continued.set(session, result.reason);
+      return {{
+        action: "revise",
+        reason: result.reason,
+        retry: {{ instruction: result.reason, idempotencyKey: `gwt:${{result.reason}}`, maxAttempts: 10 }},
+      }};
+    }});
+    // A turn that failed or was stopped never gets to its final answer.
+    api.on("agent_end", async (event, ctx) => {{
+      if (event?.success === false && isUsersTurn(ctx)) dispatch("agent_end", {{}}, ctx);
+    }});
     api.on("before_tool_call", async (event, ctx) => blockResult(dispatch("before_tool_call", event, ctx)));
     api.on("after_tool_call", async (event, ctx) => dispatch("after_tool_call", event, ctx));
-    api.on("session_end", async (event, ctx) => dispatch("session_end", event, ctx));
+    api.on("session_end", async (event, ctx) => {{
+      if (isUsersTurn(ctx)) dispatch("session_end", event, ctx);
+    }});
   }},
 }});
 "#
@@ -872,6 +992,168 @@ mod runtime_resolution_tests {
             .expect("run OpenCode bridge");
 
         assert!(status.success());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod turn_tests {
+    use super::*;
+    use gwt_core::process::hidden_command;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Run a bridge under node against a gwtd that writes down what it gets
+    /// and answers from `answers/<native event>`.
+    fn run(plugin: &str, answers: &[(&str, &str)], script: &str) -> (Vec<Value>, Value) {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("gwtd");
+        fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\ncd '{}'\ncat >> seen\necho >> seen\ncat \"answers/$4\" 2>/dev/null\nexit 0\n",
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir(dir.path().join("answers")).unwrap();
+        for (event, answer) in answers {
+            fs::write(dir.path().join("answers").join(event), answer).unwrap();
+        }
+        let module = dir.path().join("bridge.mjs");
+        fs::write(&module, format!("{plugin}\n{script}")).unwrap();
+        let output = hidden_command("node")
+            .arg(&module)
+            .env("GWT_BIN_PATH", &bin)
+            .output()
+            .expect("run the bridge");
+        assert!(output.status.success(), "{output:?}");
+        let seen = fs::read_to_string(dir.path().join("seen")).unwrap_or_default();
+        (
+            seen.lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect(),
+            serde_json::from_slice(&output.stdout).unwrap_or_default(),
+        )
+    }
+
+    fn events(seen: &[Value]) -> Vec<&str> {
+        seen.iter()
+            .map(|payload| payload["native_event"].as_str().unwrap())
+            .collect()
+    }
+
+    const CONTEXT: &str = r#"{"hookSpecificOutput":{"additionalContext":"Know this"}}"#;
+    const BLOCK: &str = r#"{"decision":"block","reason":"Report first"}"#;
+
+    #[test]
+    fn opencode_reports_turns_and_goes_on_when_gwt_asks() {
+        let (seen, out) = run(
+            &opencode_plugin_content("/missing/gwtd"),
+            &[("chat.message", CONTEXT), ("session.idle", BLOCK)],
+            r#"
+const sent = [];
+let error;
+const client = { session: {
+  messages: async () => ({ data: [
+    { info: { role: "user" }, parts: [{ type: "text", text: "Fix it" }] },
+    { info: { role: "assistant", error }, parts: [{ type: "text", text: "Fixed." }] },
+  ] }),
+  promptAsync: async (request) => { sent.push(request); },
+} };
+const hooks = await GwtHooks({ client, directory: "/repo" });
+const event = (type, properties) => hooks.event({ event: { type, properties } });
+const say = async (sessionID, text) => {
+  const output = { parts: [{ id: "prt_1", sessionID, messageID: "msg_1", type: "text", text }] };
+  await hooks["chat.message"]({ sessionID }, output);
+  return output.parts;
+};
+await event("session.created", { info: { id: "main" } });
+await event("session.created", { info: { id: "helper", parentID: "main" } });
+const parts = await say("main", "Fix it");
+await say("helper", "Look around");
+await event("session.idle", { sessionID: "helper" });
+await event("session.idle", { sessionID: "main" });
+await say("main", "Report first");
+error = { name: "MessageAbortedError" };
+await event("session.idle", { sessionID: "main" });
+await event("session.compacted", { sessionID: "main" });
+await say("resumed", "Hello");
+console.log(JSON.stringify({ parts, sent }));
+"#,
+        );
+        assert_eq!(
+            events(&seen),
+            [
+                "session.created",
+                "chat.message",
+                "session.idle",
+                "session.idle",
+                "session.compacted",
+                "session.created",
+                "chat.message",
+            ],
+            "subagents and gwt's own words are not the user's turns"
+        );
+        assert_eq!(seen[0]["session_id"], "main");
+        assert_eq!(seen[0]["cwd"], "/repo");
+        assert_eq!(seen[1]["prompt"], "Fix it");
+        assert_eq!(seen[2]["last_assistant_message"], "Fixed.");
+        assert_eq!(seen[2]["stop_hook_active"], false);
+        assert_eq!(seen[3]["stop_hook_active"], true);
+        assert_eq!(out["parts"][1]["text"], "Know this");
+        assert_eq!(out["parts"][1]["synthetic"], true);
+        assert_eq!(out["parts"][1]["messageID"], "msg_1");
+        let sent = out["sent"].as_array().unwrap();
+        assert_eq!(sent.len(), 1, "a turn the user stopped stays stopped");
+        assert_eq!(sent[0]["path"]["id"], "main");
+        assert_eq!(sent[0]["body"]["parts"][0]["text"], "Report first");
+    }
+
+    #[test]
+    fn openclaw_reports_turns_and_goes_on_when_gwt_asks() {
+        let plugin = openclaw_plugin_content("/missing/gwtd").replace(
+            r#"import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";"#,
+            "const definePluginEntry = (entry) => { globalThis.entry = entry; return entry; };",
+        );
+        let (seen, out) = run(
+            &plugin,
+            &[
+                ("before_prompt_build", CONTEXT),
+                ("before_agent_finalize", BLOCK),
+            ],
+            r#"
+const on = {};
+globalThis.entry.register({ on: (name, handler) => { on[name] = handler; } });
+const ctx = { sessionId: "main", sessionKey: "agent:main:main", trigger: "user", workspaceDir: "/repo" };
+const helper = { ...ctx, sessionId: "helper", sessionKey: "agent:main:subagent:1" };
+await on.session_start({ sessionId: "main" }, ctx);
+const prompt = await on.before_prompt_build({ prompt: "Fix it", currentUserMessage: "Fix it" }, ctx);
+await on.before_prompt_build({ prompt: "Look around" }, helper);
+await on.before_prompt_build({ prompt: "Check in" }, { ...ctx, trigger: "heartbeat" });
+await on.before_agent_finalize({ sessionId: "helper", lastAssistantMessage: "Seen" }, helper);
+const final = await on.before_agent_finalize({ sessionId: "main", lastAssistantMessage: "Fixed." }, ctx);
+await on.before_prompt_build({ prompt: "Fix it. Report first" }, ctx);
+await on.agent_end({ success: true, messages: [] }, ctx);
+await on.agent_end({ success: false, messages: [] }, ctx);
+console.log(JSON.stringify({ prompt, final }));
+"#,
+        );
+        assert_eq!(
+            events(&seen),
+            [
+                "session_start",
+                "before_prompt_build",
+                "before_agent_finalize",
+                "agent_end",
+            ]
+        );
+        assert_eq!(seen[1]["prompt"], "Fix it");
+        assert_eq!(seen[1]["session_id"], "main");
+        assert_eq!(seen[1]["cwd"], "/repo");
+        assert_eq!(seen[2]["last_assistant_message"], "Fixed.");
+        assert_eq!(out["prompt"]["prependContext"], "Know this");
+        assert_eq!(out["final"]["action"], "revise");
+        assert_eq!(out["final"]["retry"]["instruction"], "Report first");
     }
 }
 
