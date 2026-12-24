@@ -45,17 +45,18 @@ Issues, SPECs, search, and Board context rather than from branch management.
   An environment is an account plus the tool agents reach it through. A tool
   that signs in to its own account (Claude Code, Codex, …) gets its environment
   automatically; add one for an account reached through Hermes Agent, OpenClaw,
-  or OpenCode. Edit an environment to set its model. It applies only when Issues
-  starts an agent there, or when you assign an agent to an Issue in Launch
-  Agent; running sessions are not affected. An environment also sets whether
-  its agents run on the host or in Docker, and the Windows shell. These two
+  or OpenCode. Edit an environment to set whether its agents run on the host or
+  in Docker, and the Windows shell; running sessions are not affected. These two
   apply only when Issues starts an agent there; Launch Agent keeps its own
   choices. An agent's own Runtime overrides the environment, and a project
   without a Docker setup runs on the host. A project with a Docker setup also
   chooses a Docker service and lifecycle for each entry of its Available
   execution environments; they apply only when Issues starts an agent in
-  Docker there. Fast mode is set on each agent,
-  with Speed on the Agents screen. A new session that starts undelivered work on an Issue runs without
+  Docker there. Model and Fast mode are set on each agent,
+  with Model and Speed on the Agents screen. A model saved on an environment
+  earlier is used instead of the agent's own Model until you clear it on that
+  environment's edit screen. It applies only when Issues starts an agent there,
+  or when you assign an agent to an Issue in Launch Agent. A new session that starts undelivered work on an Issue runs without
   permission prompts. A tool that cannot skip them, such as OpenClaw or a custom
   agent without skip arguments, is refused there. It is not refused, and keeps
   its own prompts, when you yourself open a delivered Issue, resume or continue
