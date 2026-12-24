@@ -267,7 +267,6 @@ mod tests {
         let selection = select_launch_profile(
             &pool,
             &prefs.launch_admission_provider_quota_holds(),
-            &[],
             None,
             now,
         );

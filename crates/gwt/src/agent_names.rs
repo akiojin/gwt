@@ -825,7 +825,7 @@ pub fn validate_registered_profiles(
         };
         if registered_tool != tool {
             return Err(RegisteredProfileError(format!(
-                "Agent {name} has a fixed tool. In Settings → Issues → Candidates, select “Use registered profiles” to apply {name} ({registered_tool})."
+                "Agent {name} uses {registered_tool}, but this project's saved launch settings start it with {tool}. Ask the Project Manager to save the launch settings for {name} with {registered_tool}."
             )));
         }
     }

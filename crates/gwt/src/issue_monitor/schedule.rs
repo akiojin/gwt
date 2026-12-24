@@ -2720,14 +2720,14 @@ mod tests {
             "permission readiness must check the reserved profile rather than the primary"
         );
         assert_eq!(
-            select_launch_profile(&profiles, &BTreeMap::new(), &[], None, now).selected,
+            select_launch_profile(&profiles, &BTreeMap::new(), None, now).selected,
             Some(0)
         );
         let mut prefs = monitor.prefs();
         prefs.launch_auto = true;
         let automatic = prefs
             .select_auto_launch_profile(41, false, None, |pool| {
-                select_launch_profile(pool, &BTreeMap::new(), &[], None, now)
+                select_launch_profile(pool, &BTreeMap::new(), None, now)
             })
             .expect("Auto tiers must use the explicitly selected member's tool");
         assert_eq!(automatic.profile.agent_id, "claude");
@@ -2921,7 +2921,7 @@ mod tests {
                 && rejected
                     .as_ref()
                     .err()
-                    .is_some_and(|error| error.to_string().contains("fixed tool"))
+                    .is_some_and(|error| error.to_string().contains("saved launch settings"))
                 && fs::read(&path).unwrap() == before
                 && fs::read(crate::agent_registry::path()).unwrap() == registry_before
                 && reason.contains("provider mismatch")
