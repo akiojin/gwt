@@ -3382,6 +3382,7 @@ pub fn scan_loaded_issue_monitor_candidates_for_project_tab(
     if let Some(observed_at) = &loaded.open_pr_observed_at {
         monitor.reconcile_open_pr_holds(&loaded.open_pr_observations, observed_at);
     }
+    monitor.require_known_authors();
     // The scan reconciles credential identity before planning claims. The
     // usage poller reads transcripts separately for usage telemetry.
     let usage_config = gwt_config::Settings::load().unwrap_or_default().usage;
@@ -5267,6 +5268,25 @@ pub fn bind_issue_monitor_source_repository(monitor: &mut IssueMonitorState, pro
             .as_ref()
             .map(|(owner, repo)| (owner.as_str(), repo.as_str())),
     );
+}
+
+/// Take over what the user answered, and who can write, before a scan plans.
+/// A failed read keeps what is known; it never lets an unknown author through.
+pub fn refresh_start_gate_for_scan(
+    monitor: &mut IssueMonitorState,
+    project_root: &Path,
+    owner: &str,
+    repo: &str,
+) {
+    let refreshed = crate::issue_monitor::refresh_start_gate(project_root, monitor, || {
+        run_budgeted_readback_stage(IssueMonitorScanStage::CandidateLoad, || {
+            gwt_git::repository_writers::fetch(owner, repo)
+        })
+        .map_err(|error| error.to_string())
+    });
+    if let Err(error) = refreshed {
+        tracing::warn!(%error, "what waits for the user's answer could not be refreshed");
+    }
 }
 
 /// Issue #6096: resolve a GitHub `origin` from the repository's Git config

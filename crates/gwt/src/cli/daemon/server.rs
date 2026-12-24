@@ -9849,6 +9849,22 @@ fn execute_merged_issue_settlement<
     else {
         unreachable!("settlement executor requires a settlement effect")
     };
+    if matches!(action, crate::MergedIssueSettlementAction::Close { .. }) {
+        let slug = format!("{}/{}", repository.owner(), repository.name());
+        crate::issue_monitor_settlement::prove_certified_at_merge(
+            client,
+            &scope.project_root,
+            *issue_number,
+            |pr_number, reviewed_sha| {
+                crate::issue_monitor_review::merged_required_ci_passed(
+                    &scope.project_root,
+                    &slug,
+                    pr_number,
+                    reviewed_sha,
+                )
+            },
+        )?;
+    }
     crate::issue_monitor_settlement::settle_merged_issue(
         client,
         repository,
@@ -10552,6 +10568,12 @@ fn scan_issue_monitor_from_source(
         || crate::issue_monitor_worker::github_remote_owner_and_repo(&scope.project_root),
     )?;
     monitor.set_source_repository(Some((&owner, &repo)));
+    crate::issue_monitor_worker::refresh_start_gate_for_scan(
+        &mut monitor,
+        &scope.project_root,
+        &owner,
+        &repo,
+    );
     timing.next("candidate-load");
     // Issue #8651 (FR-8651-1): every stage before launch preparation shares the
     // scan deadline minus the launch reserve.

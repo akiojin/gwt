@@ -5603,8 +5603,8 @@ impl RegistryWrite {
             ));
         }
         let previous = source.transaction_id.clone();
-        let kept =
-            closed_history::kept_by_commit(&source.after_json, &next.sources[key].after_json)?;
+        let histories =
+            closed_history::histories_of_commit(&source.after_json, &next.sources[key].after_json)?;
         self.registry = Some(next.clone());
         self.committed = Some(proven);
         // `acquire` proved both mirrors under the locks this transaction still holds.
@@ -5621,7 +5621,7 @@ impl RegistryWrite {
         })?;
         self.mirrors_current = true;
         self.before = Some(saved.clone());
-        if let Some(Err(error)) = kept.map(|kept| closed_history::collect_superseded(key, &kept)) {
+        if let Err(error) = closed_history::collect_superseded(key, &histories) {
             tracing::warn!(target: "gwt::storage", project = key, %error, "superseded closed Issue histories stay on disk");
         }
         Ok(Some(saved))
