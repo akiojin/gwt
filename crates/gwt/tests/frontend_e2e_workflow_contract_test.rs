@@ -164,7 +164,7 @@ fn the_frontend_job_runs_the_embedded_e2e_suite() {
     );
 }
 
-/// Issue #5170: the two themes overlap, each in its own container. Each
+/// Issue #5170: the two runs overlap, each in its own container. Each
 /// container starts its own Xvfb, so a single worker still owns its display.
 #[test]
 fn the_embedded_e2e_themes_overlap_on_separate_displays() {
@@ -172,15 +172,18 @@ fn the_embedded_e2e_themes_overlap_on_separate_displays() {
     assert_eq!(
         step.matches("docker run --rm").count(),
         1,
-        "one container definition must serve both themes:\n{step}"
+        "one container definition must serve every run:\n{step}"
     );
     for required in [
-        "for theme in dark light; do",
-        "--project=\"chromium-$theme\" --workers=1 --retries=0 --headed",
-        "GWT_HEADED_E2E_REPORT=\"/workspace/$evidence/report-$theme.json\"",
-        "--output=\"/workspace/$evidence/browser/$theme\"",
-        // Both themes finish before either result fails the step, so the
-        // surviving theme's evidence is retained.
+        // pr-ci-throughput FR-026: a develop pull request runs every case
+        // once, in two halves; every other run covers both themes.
+        "'dark:1/2 dark:2/2' || 'dark:1/1 light:1/1'",
+        "for run in $BROWSER_RUNS; do",
+        "--project=\"chromium-$theme\" --shard=\"$shard\" --workers=1 --retries=0 --headed",
+        "GWT_HEADED_E2E_REPORT=\"/workspace/$evidence/report-$name.json\"",
+        "--output=\"/workspace/$evidence/browser/$name\"",
+        // Both runs finish before either result fails the step, so the
+        // surviving run's evidence is retained.
         "for pid in \"${pids[@]}\"; do wait \"$pid\" || failed=1; done",
         "test \"$failed\" -eq 0",
     ] {
