@@ -2,7 +2,7 @@
 id: canonical-verification-throughput
 title: canonical 検証のスループット（verification lease family の owner）
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on:
@@ -43,7 +43,7 @@ canonical `verify.run` はホスト全体で同時 1 本しか走れない（ver
 ## 振る舞い
 
 - canonical 検証はホスト資源に応じて N 並列（このホストでは N=4）で admission される。互いに干渉しない run（別 worktree・別 `CARGO_TARGET_DIR`）は同時に走る。
-- pre-PR のローカルゲートは速い部分集合（fmt、変更クレートの clippy、当該 Issue の AC を固定するテスト、CI に無い検証）だけになり、重量級は PR の CI が担う。
+- pre-PR のローカルゲートは速い部分集合（変更クレートの clippy、当該 Issue の AC を固定するテスト、CI に無い検証）だけになり、重量級は PR の CI が担う。
 - `verify.lease.status` は並列スロットごとの holder・待ち行列・推定残り時間を返し、PM と agent が 1 回の read で順位を判断できる。
 - 待ち行列は FIFO を保ち、順位保存・取消・GC の契約は並列化でも壊れない。
 
@@ -55,7 +55,7 @@ canonical `verify.run` はホスト全体で同時 1 本しか走れない（ver
 - **FR-004**: 性能比較は同じ実canonical run 4本の直列baselineとN=4同時実行を比較し、総所要時間と各runのPASS/FAIL一致を記録する。12 claimant admission合成ベンチは補助とする。1/3以下の目標未達なら実測値をそのまま報告し、達成を偽らない。（原典 FR-4）。
 - **FR-005**: slot allocator → 干渉防止 → status 拡張の順で最小 slice を作る。status の見た目改善は後続に回せる。証跡 integrity・Ready Gate・Heavy／Light 分類・reclaim 条件を維持する（原典 FR-5）。
 - **FR-006**: **coverage を PR ブランチで測れるようにする。** `coverage.yml` の `ref: develop` 固定と schedule 限定を解き、PR 上で（または test.yml の job として）PR head を測る。閾値判定（90% / 80%）は CI 側で行い、失敗は PR の赤として出す。（原典 FR-6、CI-first スライス）。
-- **FR-007**: pre-PR のローカルゲートを「速い部分集合」に縮める。残すのは (a) `cargo fmt` (b) 変更クレートの clippy (c) 当該 Issue の AC を固定する RED→GREEN テスト (d) CI に存在しない検証のみ。CI が PR で実行する項目をローカル必須から外す（原典 FR-7）。
+- **FR-007**: pre-PR のローカルゲートを「速い部分集合」に縮める。残すのは (a) 変更クレートの clippy (b) 当該 Issue の AC を固定する RED→GREEN テスト (c) CI に存在しない検証のみ。整形は検査しない（pr-ci-throughput FR-027）。CI が PR で実行する項目をローカル必須から外す（原典 FR-7）。
 - **FR-008**: ローカル必須から外してよいのは、**`required_status_checks.contexts` に含まれる job が覆っている項目だけ**とする。required でない job は赤でも auto-merge が先行するため、外すと検証の穴になる。対応表は「ローカル必須から外した項目 → それを覆う required context 名」の写像とし、required に存在しない context を指していたら落ちるテストまたは lint を置く。required の context 名と job 名の一致が前提なので、job 名を変更してはならない（原典 FR-8、2026-10-06 10:33Z の厳格化で確定した文面）。
 - **FR-009**: Ready／auto-merge の既存ゲート（CI 緑・マージ可能・未解決レビュー 0・Agent Visual Check）は一切緩めない。変えるのは「PR 作成前にローカルで何を要求するか」だけ（原典 FR-9）。
 - **FR-010**: 有効なpool容量を持つverification laneでは、非resident予約が最終refreshから3分（既存retry cadence）戻らない場合、FIFO順位/TTLを保存したまま後続の入場を許す。shared slotとunknown exclusive双方を対象とし、生存holderは停止しない。resident復帰は元順位を回復する。短い再提出間隔とmodel/legacy laneの排他は保持する。（原典 FR-10、先頭予約停滞の自動復旧）。
@@ -168,3 +168,4 @@ canonical `verify.run` はホスト全体で同時 1 本しか走れない（ver
 - v1 r1（2026-12-04）：初版。Issue #5082 から転記（#8148 第13弾）。基底 FR／AC の連番を FR-001〜FR-027／AC-001〜AC-026 へそろえ、AC-22 の番号衝突を出典併記で解消した。子 Issue 由来の FR／AC は原典 ID のまま保持。
 - v2 r1（2026-12-08、#8149）：機能要件 19 行・受け入れ基準 7 行（計 26 行）の文面を、原典（Issue #5082 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
 - v3 r1（2026-12-08、#8149）：原典（Issue #5082 の spec コメント 7137693117＋7137693821）と照合し、切り詰めだった機能要件 2 行（FR-004／FR-022）を原典の全文へ差し替え、原典の ID なしの規範箇条 15 件を追加した（機能要件 5 行 FR-028〜FR-032、受け入れ基準 10 行 AC-027〜AC-036）。あわせて転記注記の plan／tasks コメント件数、対象外の欠落 1 項目（PM 専用 cancel 権限）、設計節の CI-first 変更境界の欠落項目を原典に合わせた。既存の ID は変更なし。
+- v4 r1（2026-12-24、#5170）：整形の検査をやめる決定（pr-ci-throughput FR-027）に合わせ、FR-007 と振る舞いのローカルゲートから `cargo fmt` を外した。
