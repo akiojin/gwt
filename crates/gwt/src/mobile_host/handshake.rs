@@ -568,7 +568,7 @@ mod tests {
 
     #[test]
     fn only_candidates_hidden_behind_a_name_are_left_out() {
-        let sdp = "v=0\r\n            a=candidate:1 1 udp 2113937151 0b1a2c3d.local 54400 typ host\r\n            a=candidate:2 1 udp 1677729535 203.0.113.7 54400 typ srflx raddr 0.0.0.0 rport 0\r\n            a=candidate:3 1 udp 2113937151 2001:db8::7 54401 typ host\r\n";
+        let sdp = "v=0\r\na=candidate:1 1 udp 2113937151 0b1a2c3d.local 54400 typ host\r\na=candidate:2 1 udp 1677729535 203.0.113.7 54400 typ srflx raddr 0.0.0.0 rport 0\r\na=candidate:3 1 udp 2113937151 2001:db8::7 54401 typ host\r\n";
         let kept = without_named_candidates(sdp);
         assert!(!kept.contains(".local"));
         assert_eq!(kept.lines().count(), 3);
