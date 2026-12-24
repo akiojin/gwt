@@ -458,8 +458,7 @@ impl AppRuntime {
     /// is safe on the GUI event loop (Issue #7869 AC-1).
     fn known_project_roots(&self) -> Vec<(PathBuf, String)> {
         let mut seen = std::collections::BTreeSet::new();
-        self.tabs
-            .iter()
+        self.listed_tabs()
             .map(|tab| (tab.project_root.clone(), tab.title.clone()))
             .chain(
                 self.recent_projects
@@ -505,7 +504,10 @@ impl AppRuntime {
                     &|account| {
                         let signed_in = sign_ins[account.id.as_str()].is_some();
                         match gwt_agent::resolve_agent_id(&account.tool)? {
-                            gwt_agent::AgentId::Antigravity | gwt_agent::AgentId::MuseCode => None,
+                            gwt_agent::AgentId::Antigravity
+                            | gwt_agent::AgentId::MuseCode
+                            | gwt_agent::AgentId::QwenCode
+                            | gwt_agent::AgentId::ZCode => None,
                             _ => Some(signed_in),
                         }
                     },

@@ -109,6 +109,9 @@ pub trait CliEnv {
         &mut self,
         number: u64,
     ) -> io::Result<gwt_git::pr_status::PrCompletionSnapshot>;
+    /// Whether this PR merged `reviewed_sha` with every required check passed.
+    /// The error names what is missing.
+    fn merged_required_ci_passed(&mut self, number: u64, reviewed_sha: &str) -> Result<(), String>;
     /// Fresh evidence pinned to this project's canonical GitHub repository.
     fn fetch_auto_merge_pr(
         &mut self,

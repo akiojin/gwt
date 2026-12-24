@@ -185,6 +185,9 @@ impl<E: CliEnv> CliEnv for StdoutCaptureEnv<'_, E> {
     ) -> io::Result<crate::cli::pr::ci_delivery::CiSnapshot> {
         self.inner.fetch_ci_delivery_snapshot(base, head)
     }
+    fn merged_required_ci_passed(&mut self, number: u64, reviewed_sha: &str) -> Result<(), String> {
+        self.inner.merged_required_ci_passed(number, reviewed_sha)
+    }
     fn fetch_completion_pr(
         &mut self,
         number: u64,

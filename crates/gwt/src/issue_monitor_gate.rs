@@ -154,6 +154,26 @@ pub struct AcceptanceSnapshot {
 }
 
 impl AcceptanceSnapshot {
+    /// The snapshot of an Issue whose criteria read `texts`.
+    pub(crate) fn of(texts: &[(String, String)]) -> Self {
+        Self {
+            ids: texts.iter().map(|(id, _)| id.clone()).collect(),
+            criterion_texts: Some(texts.to_vec()),
+            visual_surface: texts.iter().any(|(_, text)| has_tag(text, "visual")),
+        }
+    }
+
+    /// The criteria an independent review of the source can judge: not the
+    /// owner's, and not a measurement.
+    pub(crate) fn reviewed_ids(&self) -> Vec<String> {
+        self.criterion_texts
+            .iter()
+            .flatten()
+            .filter(|(_, text)| criterion_proof(text) == CriterionProof::ChecksAndReview)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     /// Issue #7954: externally verified ids of the launch snapshot. A legacy
     /// snapshot without criterion text defers nothing (fail-closed).
     pub fn external_verification_ids(&self) -> Vec<String> {
@@ -284,10 +304,34 @@ fn has_tag(text: &str, tag: &str) -> bool {
     text.contains(&format!("({tag})")) || text.contains(&format!("[{tag}]"))
 }
 
+/// What proves one acceptance criterion (issue-completion-settlement FR-011
+/// to FR-013).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CriterionProof {
+    /// Required CI and an independent review of the delivered source.
+    ChecksAndReview,
+    /// A measurement on a real machine or release, certified by the PM.
+    Measurement,
+    /// The owner's own word.
+    Owner,
+}
+
+pub fn criterion_proof(criterion_text: &str) -> CriterionProof {
+    if owner_judges(criterion_text) {
+        CriterionProof::Owner
+    } else if has_tag(criterion_text, "measurement")
+        || is_external_verification_text(criterion_text)
+    {
+        CriterionProof::Measurement
+    } else {
+        CriterionProof::ChecksAndReview
+    }
+}
+
 /// Whether the project's owner judges this criterion: it is about how the
 /// product looks (`(visual)`) or what it is meant to be (`(owner)`)
 /// (issue-completion-settlement FR-013).
-pub fn owner_judges(criterion_text: &str) -> bool {
+fn owner_judges(criterion_text: &str) -> bool {
     has_tag(criterion_text, "visual") || has_tag(criterion_text, "owner")
 }
 

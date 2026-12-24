@@ -60,6 +60,8 @@ pub struct TestEnv {
     pub linked_pr_call_log: Vec<u64>,
     pub current_pr: Option<PrStatus>,
     pub completion_prs: HashMap<u64, gwt_git::pr_status::PrCompletionSnapshot>,
+    /// The `(PR, head SHA)` pairs that merged with every required check passed.
+    pub merged_ci_passed: Vec<(u64, String)>,
     pub completion_prs_after_ready: HashMap<u64, gwt_git::pr_status::PrCompletionSnapshot>,
     pub completion_pr_call_log: Vec<u64>,
     pub completion_pr_read_hook: Option<Box<dyn FnMut(usize) + Send>>,
@@ -143,6 +145,7 @@ impl TestEnv {
             current_pr: None,
             completion_prs: HashMap::new(),
             completion_prs_after_ready: HashMap::new(),
+            merged_ci_passed: Vec::new(),
             completion_pr_call_log: Vec::new(),
             completion_pr_read_hook: None,
             completion_pr_candidates_call_count: 0,
@@ -455,6 +458,16 @@ impl CliEnv for TestEnv {
             .split_whitespace()
             .next()
             .map(str::to_string))
+    }
+    fn merged_required_ci_passed(&mut self, number: u64, reviewed_sha: &str) -> Result<(), String> {
+        if self
+            .merged_ci_passed
+            .contains(&(number, reviewed_sha.to_string()))
+        {
+            Ok(())
+        } else {
+            Err(format!("PR #{number} has no passed required CI"))
+        }
     }
     fn fetch_completion_pr(
         &mut self,
