@@ -359,6 +359,34 @@ fn a_restored_session_continues_its_reservation() {
     assert_eq!(replay["reservation"]["session_id"], restored.id.as_str());
 }
 
+/// Issue #8986: the instruction of a seat somebody took over is over. It must
+/// not answer for the Session that runs now.
+#[test]
+fn an_overtaken_launch_reservation_is_settled() {
+    let project = Project::new();
+    project.launch_now(json!({"number": NEXT, "reservation_id": "kept"}));
+    let before = project.open("before", NEXT, Some("first-delivery"), 0);
+    let mut saved =
+        gwt_agent::Session::load(&project.sessions.join(format!("{before}.toml"))).unwrap();
+    saved.agent_session_id = Some("conversation".into());
+    saved.restore_window_on_startup = true;
+    saved.save(&project.sessions).unwrap();
+    project.edit(|prefs| {
+        let members = &mut prefs.agent_roster.as_mut().unwrap().members;
+        let assignment = members[0].assignment.as_mut().unwrap();
+        assignment.host_pid = u32::MAX - 7;
+        assignment.host_started_at = Some(1);
+    });
+    let (_, waiting) = project.launch_now(json!({"number": NEXT}));
+    assert_eq!(waiting["reservation"]["status"], "restorable", "{waiting}");
+
+    project.open("after", NEXT, Some("second-delivery"), 1);
+    let (_, replay) = project.launch_now(json!({"number": NEXT, "reservation_id": "kept"}));
+    assert_eq!(replay["reservation"]["status"], "failed", "{replay}");
+    let (_, added) = project.launch_now(json!({"number": NEXT}));
+    assert_ne!(reservation_id(&added), "kept", "{added}");
+}
+
 /// AC-4: the named member starts, or nobody does and the PM learns why.
 #[test]
 fn a_nominated_launch_starts_only_that_member() {

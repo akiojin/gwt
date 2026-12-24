@@ -21,6 +21,10 @@ struct Project {
 impl Project {
     /// Members `first` and `second` implement Issue 42 in one worktree.
     fn new() -> Self {
+        Self::with_members(3)
+    }
+
+    fn with_members(size: usize) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let home = ScopedGwtHome::set(temp.path().join("home"));
         let root = temp.path().join("repo");
@@ -36,7 +40,7 @@ impl Project {
         crate::agent_names::mutate_project_roster(
             &root,
             &sessions,
-            crate::agent_names::AgentRosterAction::Resize { size: 3 },
+            crate::agent_names::AgentRosterAction::Resize { size },
             None,
         )
         .unwrap();
@@ -80,6 +84,40 @@ impl Project {
             None,
         )
         .map(|member| member.agent_member_id)
+    }
+
+    /// Reserve a member for one more launch of Issue 42.
+    fn reserve_launch(&self, reservation: &str, delivery: Option<&str>) -> String {
+        crate::agent_names::reserve_project_member(
+            &self.root,
+            &self.sessions,
+            reservation,
+            Some(ISSUE),
+            None,
+            delivery,
+            None,
+        )
+        .unwrap()
+        .agent_member_id
+    }
+
+    /// Open a new conversation for the reserved `member`.
+    fn open(&self, reservation: &str, member: &str) {
+        self.save_session(reservation, Some(member.into()), None);
+        crate::agent_names::bind_project_member_session(
+            &self.root,
+            member,
+            reservation,
+            reservation,
+        )
+        .unwrap();
+    }
+
+    fn holds(&self, reservations: &[&str]) -> Vec<bool> {
+        reservations
+            .iter()
+            .map(|reservation| self.seat(reservation).is_some())
+            .collect()
     }
 
     fn assign(&self, seat: &str) {
@@ -251,6 +289,27 @@ impl Project {
         .map_err(|error| error.to_string())
     }
 
+    /// `session` starts the Work whose row records the PR.
+    fn start_work(&self, session: &str) {
+        let mut start = work::WorkEvent::new(
+            work::WorkEventKind::Start,
+            "work-42",
+            "2026-12-23T00:00:00Z".parse().unwrap(),
+        );
+        start.agent_session_id = Some(session.into());
+        start.execution_container = Some(work::WorkspaceExecutionContainerRef {
+            branch: Some(BRANCH.into()),
+            worktree_path: Some(self.root.clone()),
+            pr_number: None,
+            pr_url: None,
+            pr_state: None,
+        });
+        work::record_workspace_work_event(&self.root, start).unwrap();
+        let mut current = work::WorkspaceProjection::default_for_project(&self.root);
+        current.id = "work-42".into();
+        work::save_workspace_projection(&self.root, &current).unwrap();
+    }
+
     fn work_row(&self) -> work::WorkItem {
         work::load_workspace_work_items(&self.root)
             .unwrap()
@@ -306,23 +365,7 @@ fn cohabiting_seats_are_restored_under_the_same_reservation() {
 fn a_restored_session_keeps_recording_its_pr_and_its_predecessor_cannot() {
     use gwt_git::pr_status::PrState;
     let project = Project::new();
-    let mut start = work::WorkEvent::new(
-        work::WorkEventKind::Start,
-        "work-42",
-        "2026-12-23T00:00:00Z".parse().unwrap(),
-    );
-    start.agent_session_id = Some("first".into());
-    start.execution_container = Some(work::WorkspaceExecutionContainerRef {
-        branch: Some(BRANCH.into()),
-        worktree_path: Some(project.root.clone()),
-        pr_number: None,
-        pr_url: None,
-        pr_state: None,
-    });
-    work::record_workspace_work_event(&project.root, start).unwrap();
-    let mut current = work::WorkspaceProjection::default_for_project(&project.root);
-    current.id = "work-42".into();
-    work::save_workspace_projection(&project.root, &current).unwrap();
+    project.start_work("first");
     project.record_pr("first", PrState::Open).unwrap();
     assert_eq!(
         project.work_row().execution_containers[0].pr_number,
@@ -401,4 +444,162 @@ fn a_refused_seat_keeps_its_member_until_restored_or_released() {
     assert_eq!(project.reserve("third", 8).unwrap(), waiting);
     // Only a seat that waits for its restore can be released this way.
     assert!(release(PM, "third").is_err());
+}
+
+/// Issue #8986 AC-1 / AC-2: the Session of another member ends the wait of
+/// every seat of its Issue. The conversations stay on record as past windows.
+#[test]
+fn a_takeover_gives_up_the_waiting_seats_of_its_issue() {
+    use gwt_git::pr_status::PrState;
+    let project = Project::new();
+    project.start_work("first");
+    project.record_pr("first", PrState::Open).unwrap();
+    let before = ["first", "second"].map(|seat| project.seat(seat).unwrap().0);
+    project.restart();
+
+    let member = project.reserve_launch("takeover", Some("queue-delivery"));
+    assert!(!before.contains(&member));
+    assert_eq!(project.holds(&["first", "second"]), [true, true]);
+    project.open("takeover", &member);
+    assert_eq!(
+        project.holds(&["first", "second", "takeover"]),
+        [false, false, true]
+    );
+
+    let row = project.work_row();
+    for seat in ["first", "second"] {
+        let refused = project.record_pr(seat, PrState::Closed).unwrap_err();
+        assert!(refused.contains("takeover"), "{refused}");
+        assert_eq!(
+            project.prepare(seat, gwt_agent::SessionLaunchOrigin::AutomaticRestore),
+            Err("worktree_already_restoring".into())
+        );
+        assert_eq!(
+            project.session(seat).agent_session_id,
+            Some(format!("conversation-{seat}"))
+        );
+    }
+    assert_eq!(project.work_row(), row);
+    project.record_pr("takeover", PrState::Closed).unwrap();
+
+    let mut next = [7, 8].map(|issue| project.reserve(&format!("next-{issue}"), issue).unwrap());
+    let mut before = before;
+    next.sort();
+    before.sort();
+    assert_eq!(next, before);
+}
+
+/// Issue #8986 AC-3 / AC-4: a launch that ends before its Session is bound, an
+/// additional one next to a running seat and a reviewer replace nobody.
+#[test]
+fn a_launch_that_takes_nothing_over_keeps_the_waiting_seat() {
+    for case in ["failed", "marked", "by hand", "resumed", "reviewer"] {
+        let project = Project::new();
+        project.restart();
+        if matches!(case, "marked" | "by hand") {
+            project.restore("second", "second-restored");
+        }
+        if case == "marked" {
+            crate::try_mutate_issue_monitor_prefs(&project.prefs_path(), |prefs| {
+                prefs.launch_reservations.push(
+                    serde_json::from_value(json!({
+                        "reservation_id": "added", "issue_number": ISSUE, "alongside": true,
+                        "requested_at": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                    }))
+                    .unwrap(),
+                );
+                Ok(())
+            })
+            .unwrap();
+        }
+        if case == "reviewer" {
+            let agent = project.session("first").agent_id;
+            let reviewer = crate::agent_names::reserve_review_member(
+                &project.root,
+                &project.sessions,
+                "new",
+                ISSUE,
+                agent.command(),
+                &Default::default(),
+            )
+            .unwrap();
+            project.open("new", &reviewer.agent_member_id);
+        } else {
+            let delivery = match case {
+                "failed" => Some("queue-delivery"),
+                "marked" => Some("added"),
+                _ => None,
+            };
+            let member = project.reserve_launch("new", delivery);
+            if case == "failed" {
+                crate::agent_names::release_project_member(
+                    &project.root,
+                    &project.sessions,
+                    &member,
+                    "new",
+                )
+                .unwrap();
+            } else if case == "resumed" {
+                // A past conversation continues; it takes over nobody's work.
+                project.save_session("past", Some(member.clone()), None);
+                let mut past = project.session("past");
+                past.session_mode = gwt_agent::SessionMode::Resume;
+                past.save(&project.sessions).unwrap();
+                crate::agent_names::bind_project_member_session(
+                    &project.root,
+                    &member,
+                    "new",
+                    "past",
+                )
+                .unwrap();
+            } else {
+                project.open("new", &member);
+            }
+        }
+        assert_eq!(
+            project.holds(&["first", "second", "new"]),
+            [true, true, case != "failed"],
+            "{case}"
+        );
+        assert_eq!(
+            project.restore("first", "first-restored"),
+            "first",
+            "{case}"
+        );
+    }
+}
+
+/// Issue #8986 AC-5: only a seat that still waits when the Session is bound is
+/// given up. A running one and one being restored go on.
+#[test]
+fn a_takeover_leaves_running_and_opening_seats_alone() {
+    let project = Project::with_members(4);
+    project.assign("third");
+    project.restart();
+    let member = project.reserve_launch("takeover", Some("queue-delivery"));
+    project.restore("first", "first-restored");
+    project
+        .prepare("second", gwt_agent::SessionLaunchOrigin::AutomaticRestore)
+        .unwrap();
+    let before = ["first", "second"].map(|seat| project.seat(seat).unwrap());
+
+    project.open("takeover", &member);
+    assert_eq!(
+        ["first", "second"].map(|seat| project.seat(seat).unwrap()),
+        before
+    );
+    assert!(project.seat("third").is_none());
+    let (restoring, _) = &before[1];
+    project.save_session("second-restored", Some(restoring.clone()), Some("second"));
+    crate::agent_names::bind_project_member_session(
+        &project.root,
+        restoring,
+        "second",
+        "second-restored",
+    )
+    .unwrap();
+    assert_eq!(
+        project.holds(&["first", "second", "takeover"]),
+        [true, true, true]
+    );
 }

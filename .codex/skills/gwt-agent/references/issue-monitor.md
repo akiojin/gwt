@@ -110,8 +110,11 @@ A refused write leaves the record as it was and stops nobody.
 A gwt restart restores each assigned member under the same reservation, with its
 scope. While `assignment.read` shows `waiting_for_restore: true`, nothing runs and
 the member takes no other Issue, also after a refused restore. Restart it from its
-window to continue its conversation, or let the registered PM give it up so the
-member is free again. A running member is refused; end it with `pane.close`:
+window to continue its conversation. Launching the Issue with another member takes
+it over: once that Session is bound, the waiting members are free again and their
+conversations become past windows. An additional launch next to a running member
+and a reviewer free nobody. Otherwise the registered PM gives it up. A running
+member is refused; end it with `pane.close`:
 
 ```bash
 "$GWT_BIN" <<'JSON'

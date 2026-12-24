@@ -472,6 +472,20 @@ impl IssueMonitorPrefs {
         }
     }
 
+    /// Another member took over the Issue while this seat waited for its
+    /// restore, so its instruction no longer stands for a Session.
+    pub(crate) fn end_overtaken_launch_reservation(&mut self, seat: &AgentMemberAssignment) {
+        for reservation in self.launch_reservations.iter_mut().filter(|reservation| {
+            reservation.session_id.is_some() && reservation.session_id == seat.session_id
+        }) {
+            reservation.session_id = None;
+            reservation.failure = Some(format!(
+                "another member took over Issue #{} while this seat waited for its restore",
+                reservation.issue_number
+            ));
+        }
+    }
+
     fn fail_launch_reservation(&mut self, id: &str, reason: &str) {
         if let Some(reservation) = self.launch_reservations.iter_mut().find(|reservation| {
             reservation.reservation_id == id

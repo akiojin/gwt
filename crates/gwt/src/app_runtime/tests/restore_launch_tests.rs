@@ -1396,6 +1396,8 @@ fn startup_restore_collapses_duplicate_owner_issue_windows() {
 }
 
 /// Give `session_id` the assignment `reservation`, held by a host that is gone.
+/// It was added next to the other seats: a plain launch would take over the
+/// seats of the Issue that already wait (Issue #8986).
 fn assign_restore_fixture_seat(
     project: &Path,
     sessions: &Path,
@@ -1403,13 +1405,28 @@ fn assign_restore_fixture_seat(
     reservation: &str,
     issue: u64,
 ) {
+    gwt::mutate_issue_monitor_prefs(
+        &gwt::issue_monitor_prefs_path_for_repo_path(project),
+        |prefs| {
+            prefs.launch_reservations.push(
+                serde_json::from_value(serde_json::json!({
+                    "reservation_id": reservation,
+                    "issue_number": issue,
+                    "alongside": true,
+                    "requested_at": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                }))
+                .unwrap(),
+            );
+        },
+    )
+    .unwrap();
     let member = gwt::agent_names::reserve_project_member(
         project,
         sessions,
         reservation,
         Some(issue),
         None,
-        None,
+        Some(reservation),
         None,
     )
     .unwrap();
