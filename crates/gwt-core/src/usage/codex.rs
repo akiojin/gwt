@@ -343,6 +343,7 @@ pub fn parse_codex_session(session_id: &str, jsonl: &str) -> SessionUsage {
         session_id: session_id.to_string(),
         provider: UsageProvider::Codex,
         model,
+        substituted_for: None,
         input_tokens: input,
         output_tokens: output,
         total_tokens,

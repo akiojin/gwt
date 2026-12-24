@@ -17,6 +17,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::launch_wizard::model_ranks::{model_for, RankedModel};
+
 const SCHEMA_VERSION: u32 = 1;
 const ADOPTABLE_TOOLS: [&str; 5] = ["claude", "codex", "grok", "gh", "agy"];
 
@@ -950,18 +952,76 @@ pub fn apply_runtime(
     }
 }
 
-/// A launch candidate as its session starts: the agent's fixed traits first
-/// (Issue #7647), then the runtime options of the execution environment it
-/// runs on and the project's own Docker values for it. The agent's own speed
-/// and Runtime win over what that environment saved (Issue #4777).
-/// Definitions that cannot be read change nothing, so a damaged file never
-/// stops a launch.
+/// Why `tool` cannot start work of `level` now, or `None` when it can. A model
+/// saved on the environment is the user's own choice and is used at any level.
+/// A tool with no row in the table is no reason here: its level is unknown.
+pub(crate) fn level_unavailable(
+    store: &Store,
+    prefs: &crate::issue_monitor::IssueMonitorPrefs,
+    level: crate::agent_names::Proficiency,
+    tool: &str,
+) -> Option<String> {
+    let RankedModel::Unavailable { series } = model_for(tool, level) else {
+        return None;
+    };
+    if environment_for_candidate(store, &prefs.execution_environments, tool)
+        .is_some_and(|environment| environment.runtime.model.is_some())
+    {
+        return None;
+    }
+    let tool = gwt_agent::resolve_agent_id(tool)?;
+    Some(format!(
+        "{} lists no {series} model, which Level {} needs",
+        tool.display_name(),
+        level as usize + 1
+    ))
+}
+
+/// A launch candidate as its session starts: the model and reasoning of the
+/// Issue's own level (Issue #9052), then the runtime options of the execution
+/// environment it runs on and the project's own Docker values for it. The
+/// agent's own Runtime wins over what that environment saved (Issue #4777).
+///
+/// The level and reasoning saved on the agent are not read, only its speed.
+/// Work without an Issue starts at the values nobody decided. A candidate that
+/// names no agent keeps its saved model until someone decides the Issue's
+/// level. Definitions that cannot be read change nothing, so a damaged file
+/// never stops a launch.
 pub fn candidate_as_started(
     prefs: &crate::issue_monitor::IssueMonitorPrefs,
     mut profile: crate::issue_monitor::IssueMonitorLaunchProfile,
-    model_chosen_by_tier: bool,
+    issue_number: Option<u64>,
+    mut model_chosen_by_tier: bool,
 ) -> crate::issue_monitor::IssueMonitorLaunchProfile {
-    crate::agent_names::apply_member_traits(prefs, &mut profile);
+    let store = load();
+    let work = prefs.issue_work_settings(issue_number.unwrap_or_default());
+    let is_agent = profile.agent_member_id.is_some();
+    if is_agent || work.level_decided {
+        model_chosen_by_tier = false;
+        profile.model = match model_for(&profile.agent_id, work.level) {
+            RankedModel::Model(model) => Some(model),
+            // Selection skips an environment without the level's model, so only
+            // a list that changed since then ends here, and the launch check
+            // refuses it as stale.
+            RankedModel::ToolChooses | RankedModel::Unavailable { .. } => None,
+        };
+    }
+    // The reasoning step is one the final model has, so the model the
+    // environment saved comes first.
+    if !model_chosen_by_tier {
+        if let Some(model) = store.as_ref().ok().and_then(|store| {
+            environment_for_candidate(store, &prefs.execution_environments, &profile.agent_id)?
+                .runtime
+                .model
+                .clone()
+        }) {
+            profile.model = Some(model);
+        }
+    }
+    if is_agent || work.reasoning_decided || work.kind.is_some() {
+        crate::launch_wizard::apply_reasoning(&mut profile, work.reasoning);
+    }
+    crate::agent_names::apply_member_speed(prefs, &mut profile);
     let member_id = profile.agent_member_id.as_deref();
     let own_runtime = member_id
         .and_then(|id| prefs.agent_registry_profiles.get(id))
@@ -971,7 +1031,7 @@ pub fn candidate_as_started(
             Some(member.agent_member_id.as_str()) == member_id && member.traits.speed.is_some()
         })
     });
-    match load() {
+    match store {
         Ok(store) => {
             // Issue #4777: Docker services differ by project, so these come
             // from the project's own list and not from the environment.
@@ -1650,6 +1710,90 @@ mod tests {
         assert!(tiered.skip_permissions && tiered.fast_mode);
     }
 
+    /// Issue #9052 (model-capability-mapping AC-001, AC-003, AC-004): the
+    /// Issue's level chooses the model, the reasoning step fits that model,
+    /// and a model saved on the environment stays the user's choice.
+    #[test]
+    fn an_issue_starts_with_the_model_of_its_level() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        mutate(|store| {
+            for tool in ["claude", "codex", "grok"] {
+                store.register_account(tool);
+            }
+            Ok(())
+        })
+        .unwrap();
+        let start = |tool: &str, member: Option<&str>, work: serde_json::Value, in_auto: bool| {
+            let mut prefs = crate::IssueMonitorPrefs::default();
+            if work != serde_json::json!({}) {
+                prefs
+                    .set_issue_work_settings(
+                        42,
+                        serde_json::from_value(work).unwrap(),
+                        crate::issue_monitor::WorkSettingsAuthor::Pm,
+                    )
+                    .unwrap();
+            }
+            let candidate = serde_json::from_value(serde_json::json!({
+                "agent_id": tool, "agent_member_id": member, "model": "saved",
+            }))
+            .unwrap();
+            let profile = candidate_as_started(&prefs, candidate, Some(42), in_auto);
+            (profile.model, profile.reasoning)
+        };
+        let started = |tool: &str, work: serde_json::Value| start(tool, Some("m"), work, false);
+        let of =
+            |model: &str, reasoning: &str| (Some(model.to_string()), Some(reasoning.to_string()));
+
+        for (level, claude, codex) in [
+            ("level_1", "sonnet", "gpt-6.1-terra"),
+            ("level_2", "opus", "gpt-6.1-sol"),
+            ("level_3", "fable", "gpt-6.3-astra"),
+        ] {
+            for (kind, reasoning) in [("implementation", "medium"), ("design", "high")] {
+                for in_auto in [false, true] {
+                    let work = serde_json::json!({"level": level, "kind": kind});
+                    assert_eq!(
+                        start("claude", Some("m"), work.clone(), in_auto),
+                        of(claude, reasoning)
+                    );
+                    assert_eq!(
+                        start("codex", None, work, in_auto),
+                        of(codex, reasoning),
+                        "a decided level holds for any candidate"
+                    );
+                }
+            }
+        }
+        let max = |level: &str| serde_json::json!({"level": level, "reasoning": "max"});
+        assert_eq!(started("claude", max("level_3")), of("fable", "max"));
+        assert_eq!(
+            started("claude", max("level_1")),
+            of("sonnet", "high"),
+            "the step fits the chosen model, not the saved one"
+        );
+        // No row: the tool chooses.
+        assert_eq!(started("grok", max("level_3")).0, None);
+        // Nobody decided: an agent starts at the first values, and a saved
+        // candidate that names no agent starts as it was saved.
+        let nobody = || serde_json::json!({});
+        assert_eq!(started("claude", nobody()), of("opus", "medium"));
+        assert_eq!(
+            start("claude", None, nobody(), true),
+            (Some("saved".to_string()), None)
+        );
+
+        mutate(|store| {
+            for environment in &mut store.environments {
+                environment.runtime.model = Some("sonnet".into());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(started("claude", max("level_3")), of("sonnet", "high"));
+    }
+
     /// Issue #4777, agent-registry FR-042 / AC-028: two agents on one environment
     /// each start with their own speed; what the environment saved earlier
     /// reaches only an agent that has none. Permissions are not an agent's
@@ -1707,7 +1851,7 @@ mod tests {
                 serde_json::json!({"agent_id": "claude", "agent_member_id": member}),
             )
             .unwrap();
-            let started = candidate_as_started(&prefs, profile, false);
+            let started = candidate_as_started(&prefs, profile, None, false);
             (started.skip_permissions, started.fast_mode)
         };
 
@@ -1721,7 +1865,7 @@ mod tests {
                 "skip_permissions": tier_row.unwrap_or_default(),
             }))
             .unwrap();
-            let started = candidate_as_started(&prefs, row, tier_row.is_some());
+            let started = candidate_as_started(&prefs, row, issue, tier_row.is_some());
             let mut wizard = crate::LaunchWizardState::open_with_previous_profile(
                 crate::LaunchWizardContext {
                     selected_branch: crate::BranchListEntry {
@@ -1894,7 +2038,7 @@ mod tests {
                 "docker_service": "app", "windows_shell": "command_prompt",
             }))
             .unwrap();
-            let started = candidate_as_started(&prefs, candidate, in_auto);
+            let started = candidate_as_started(&prefs, candidate, None, in_auto);
             assert_eq!(started.docker_service.as_deref(), Some("app"));
             (started.runtime_target, started.windows_shell)
         };

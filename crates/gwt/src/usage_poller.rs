@@ -1036,6 +1036,9 @@ fn collect_sessions_with_clock(
             && (session.agent_session_id.as_deref() == Some(agent_sid.as_str())
                 || agent_sid.is_empty());
         usage.eligible = session.backend_id.is_none();
+        if usage.active && usage.eligible {
+            note_model_substitution(&dir, &session, &mut usage);
+        }
         out.push((usage, telemetry_home));
     }
     // Every transcript is frozen before one common clock, including across a
@@ -1049,6 +1052,41 @@ fn collect_sessions_with_clock(
             usage
         })
         .collect()
+}
+
+/// Show that another model stands in for the requested one, and keep it with
+/// the Session (Issue #9052). The Session is written once per change.
+fn note_model_substitution(
+    dir: &std::path::Path,
+    session: &gwt_agent::Session,
+    usage: &mut SessionUsage,
+) {
+    usage.substituted_for = session.model_substituted_for(usage.model.as_deref());
+    let Some(requested) = usage.substituted_for.clone() else {
+        return;
+    };
+    // Nothing observed yet leaves what the launch recorded.
+    let Some(used) = usage.model.clone() else {
+        return;
+    };
+    let substitution = Some(gwt_agent::ModelSubstitution {
+        requested,
+        used: Some(used),
+    });
+    if session.model_substitution == substitution {
+        return;
+    }
+    if let Err(error) = gwt_agent::update_session_if_changed(dir, &session.id, |current| {
+        // A Session relaunched since the ledger was read is judged next time.
+        if current.model == session.model
+            && current.model_substitution == session.model_substitution
+        {
+            current.model_substitution = substitution;
+        }
+        Ok(())
+    }) {
+        tracing::warn!(session_id = %session.id, %error, "the model substitution was not recorded");
+    }
 }
 
 #[cfg(test)]
@@ -1431,6 +1469,68 @@ mod tests {
             .unwrap();
         assert_eq!(missing.state, UsageState::NoData);
         assert!(missing.telemetry.is_none());
+    }
+
+    /// Issue #9052 (model-capability-mapping AC-011): Claude Code replaces a
+    /// model the account cannot use by itself. The row names both models and
+    /// the Session keeps them, also after the requested model returns.
+    #[test]
+    fn collect_sessions_shows_and_records_a_model_that_stands_in() {
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let claude_home = home.path().join("claude");
+        let _claude =
+            gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &claude_home);
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let transcripts = claude_home.join("projects/project");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        let config = UsageConfig {
+            codex_enabled: true,
+            claude_account_enabled: false,
+        };
+
+        let mut session = gwt_agent::Session::new(home.path(), "work", AgentId::ClaudeCode);
+        session.agent_member_id = Some("member".into());
+        session.agent_session_id = Some("conversation".into());
+        session.model = Some("fable".into());
+        session.status = AgentStatus::Running;
+        session.save(&sessions_dir).unwrap();
+        let observe = |model: &str| {
+            let line = serde_json::json!({"type": "assistant", "timestamp": now().to_rfc3339(),
+                "message": {"model": model, "usage": {"input_tokens": 1, "output_tokens": 1}}});
+            std::fs::write(transcripts.join("conversation.jsonl"), line.to_string()).unwrap();
+            let row = collect_sessions_at(&config, &mut UsageCache::default(), now()).remove(0);
+            let path = sessions_dir.join(format!("{}.toml", session.id));
+            let recorded = gwt_agent::Session::load(&path).unwrap();
+            assert_eq!(recorded.model.as_deref(), Some("fable"));
+            (row.substituted_for, recorded.model_substitution)
+        };
+        let stood_in = Some(gwt_agent::ModelSubstitution {
+            requested: "fable".into(),
+            used: Some("claude-opus-5-6".into()),
+        });
+        assert_eq!(observe("claude-fable-5-2"), (None, None));
+        assert_eq!(
+            observe("claude-opus-5-6"),
+            (Some("fable".into()), stood_in.clone())
+        );
+        assert_eq!(observe("claude-fable-5-2"), (None, stood_in));
+
+        // A downgrade is shown from the launch, before any measured turn.
+        let mut lower = gwt_agent::Session::new(home.path(), "lower", AgentId::Codex);
+        lower.model = Some("gpt-7-terra".into());
+        lower.model_substitution = Some(gwt_agent::ModelSubstitution {
+            requested: "astra".into(),
+            used: lower.model.clone(),
+        });
+        lower.status = AgentStatus::Running;
+        lower.save(&sessions_dir).unwrap();
+        let rows = collect_sessions_at(&config, &mut UsageCache::default(), now());
+        let row = rows.iter().find(|row| row.session_id == lower.id).unwrap();
+        assert_eq!(row.substituted_for.as_deref(), Some("astra"));
     }
 
     #[test]

@@ -1952,6 +1952,25 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(speed.locator('option[value="ultrafast"]')).toHaveText("Ultrafast (unavailable)");
   });
 
+  test("Issue #9052 Traits name the model each tool starts for the chosen proficiency", async ({ page }, info) => {
+    await page.setViewportSize({ width: 400, height: 1000 });
+    await page.evaluate(() => (window as any).__worksAgentsFixture.setCodexPm(null));
+    await openRail(page, "agents");
+    await page.locator(".app-head [data-destination=agents]").click();
+    await roster(page).locator('.roster-row[data-member-id="m-idle"]').click();
+    const detail = roster(page).locator('.roster-detail');
+    const proficiency = detail.locator('[data-trait="proficiency"]'), models = detail.locator("[data-level-models]");
+    await expect(models).toBeHidden();
+    await proficiency.selectOption("level_2");
+    await expect(models).toHaveText("Model for Level 2. Claude Code: opus. Codex: gpt-8-sol. Other tools use the model set in the tool. A higher level uses up the plan's limits faster; choose a lower level for this agent to save them.");
+    await proficiency.selectOption("level_3");
+    await expect(models).toContainText("Claude Code: fable. Codex: no model listed now.");
+    await models.scrollIntoViewIfNeeded();
+    await expect(models).toBeInViewport();
+    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
+    await page.screenshot({ path: info.outputPath("agents-proficiency-models-400.png") });
+  });
+
 });
 
 async function installWorksAgentsBackend(page: Page) {
@@ -2203,7 +2222,7 @@ async function installWorksAgentsBackend(page: Page) {
         } else socket.emit(phase === "catalog" ? workspace() : activity());
       },
       setCodexTiers(reason: string | null) {
-        tuningChoices = [{ id: "claude", name: "Claude Code", models: [] }, { id: "codex", name: "Codex", default_model: "tiered",
+        tuningChoices = [{ id: "claude", name: "Claude Code", models: [], level_models: { level_1: "sonnet", level_2: "opus", level_3: "fable" } }, { id: "codex", name: "Codex", default_model: "tiered", level_models: { level_1: "gpt-7-terra", level_2: "gpt-8-sol", level_3: null },
           models: [{ value: "tiered", label: "Tiered", reasoning_options: [], ultrafast_unavailable_reason: reason }] }];
         socket.emit(rosterSnapshot());
       },

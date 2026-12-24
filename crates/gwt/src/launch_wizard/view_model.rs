@@ -110,6 +110,7 @@ impl LaunchWizardState {
                     id: agent.id.clone(),
                     name: agent.name.clone(),
                     is_custom: agent.custom_agent.is_some(),
+                    level_models: super::model_ranks::level_models(&agent.id),
                     model_catalog_warning: (agent.id == "codex"
                         && super::codex_models::cached_rows().is_none())
                     .then(|| "The live Codex model catalog is unavailable. Saved values are kept; built-in suggestions remain available. Retry after Codex refreshes its catalog.".to_string()),

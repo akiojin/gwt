@@ -617,7 +617,7 @@ fn member_runner_health(
             probes.entry(key).or_insert_with(|| probe(profile)).clone()
         };
         let mut rejected = None;
-        let profile = prefs.member_candidate_with_store(&store, &pool, member, |tool| {
+        let profile = prefs.member_candidate_with_store(&store, &pool, member, None, |tool| {
             let candidate = prefs.member_candidate_on_environment(&pool, id, tool);
             match check(&candidate) {
                 Ok(()) => true,
@@ -1040,7 +1040,14 @@ impl IssueMonitorState {
                 )
             })
             .unwrap_or_else(|| "absent".into());
-        let current = format!("{current}{own}");
+        let tools = self
+            .shared_prefs(prefs)
+            .unavailable_models_reason(number, Some(id));
+        let tools = match tools.as_str() {
+            "" => String::new(),
+            reason => format!("; this Issue cannot start on its tools now: {reason}"),
+        };
+        let current = format!("{current}{own}{tools}");
         let excluded = self
             .agent_schedule_ineligible
             .iter()
@@ -3110,6 +3117,46 @@ mod tests {
             .reservations
             .iter()
             .any(|entry| entry.agent_member_id == unhealthy));
+    }
+
+    /// Issue #9052: the level belongs to the Issue, so an agent is planned
+    /// whatever its tool offers, and the Issue that cannot start says why.
+    #[test]
+    fn an_issue_whose_level_no_tool_offers_waits_with_that_reason() {
+        let (temp, _home, roster, mut prefs) = issue_7027_busy_plan();
+        let catalog = temp.path().join("models_cache.json");
+        std::fs::write(
+            &catalog,
+            r#"{"models":[{"slug":"gpt-8-terra","visibility":"list"}]}"#,
+        )
+        .unwrap();
+        let _catalog = crate::launch_wizard::codex_models::test_override::set(catalog);
+        crate::execution_environments::mutate(|store| {
+            store.register_account("codex");
+            Ok(())
+        })
+        .unwrap();
+        assert!(member_runner_health(&prefs, |_| Ok(())).is_empty());
+        prefs.agent_issue_schedule.reservations[0]
+            .agent_member_id
+            .clone_from(&roster.members[1].agent_member_id);
+        let waits = |prefs: &IssueMonitorPrefs| {
+            IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs.clone())
+                .agent_schedule_launch_exclusion(41)
+        };
+        let reason = waits(&prefs).unwrap();
+        assert!(
+            reason.contains("Codex lists no sol model, which Level 2 needs"),
+            "{reason}"
+        );
+        prefs
+            .set_issue_work_settings(
+                41,
+                serde_json::from_value(serde_json::json!({"level": "level_1"})).unwrap(),
+                WorkSettingsAuthor::Pm,
+            )
+            .unwrap();
+        assert_eq!(waits(&prefs), None);
     }
 
     #[test]

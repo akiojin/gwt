@@ -161,7 +161,7 @@ pub enum PresetKind {
     Verification,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Proficiency {
     #[serde(rename = "level_1")]
     Level1,
@@ -215,27 +215,37 @@ impl AgentTraits {
     }
 }
 
-/// Start a registered agent's candidate with that agent's fixed traits.
+/// Start a registered agent's candidate with that agent's fixed speed. The
+/// reasoning belongs to the Issue (Issue #9052).
 ///
 /// Call it before the execution environment's runtime options and before any
 /// value chosen for one launch, which wins over the traits (item 189). A
 /// candidate that names no registered agent is left as it is.
-pub fn apply_member_traits(
+pub(crate) fn apply_member_speed(
     prefs: &crate::IssueMonitorPrefs,
     profile: &mut crate::IssueMonitorLaunchProfile,
 ) {
-    let traits = profile.agent_member_id.as_deref().and_then(|member_id| {
-        prefs
-            .agent_roster
-            .as_ref()?
-            .members
-            .iter()
-            .find(|member| member.agent_member_id == member_id)
-            .map(|member| &member.traits)
-    });
+    let traits = profile
+        .agent_member_id
+        .as_deref()
+        .and_then(|member_id| member_traits(prefs, member_id));
     if let Some(traits) = traits {
-        crate::launch_wizard::apply_agent_traits(profile, traits);
+        crate::launch_wizard::apply_agent_speed(profile, traits);
     }
+}
+
+/// The fixed traits of a registered agent.
+pub(crate) fn member_traits<'prefs>(
+    prefs: &'prefs crate::IssueMonitorPrefs,
+    member_id: &str,
+) -> Option<&'prefs AgentTraits> {
+    prefs
+        .agent_roster
+        .as_ref()?
+        .members
+        .iter()
+        .find(|member| member.agent_member_id == member_id)
+        .map(|member| &member.traits)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2113,7 +2123,7 @@ fn reserve_project_member_inner(
             !requested_tool.as_ref().is_some_and(|tool| {
                 prefs.launch_profile_pool().iter().any(|profile| {
                     profile.agent_member_id.as_deref() == Some(id) && runs(profile, tool)
-                }) || prefs.member_launch_candidate(id).is_some_and(|profile| runs(&profile, tool))
+                }) || prefs.member_launch_candidate(id, issue_number).is_some_and(|profile| runs(&profile, tool))
             })
         }) {
             return Err(std::io::Error::other("Selected registered Agent profile changed; wait and reload before launching"));

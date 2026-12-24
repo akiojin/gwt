@@ -125,6 +125,7 @@ pub mod web_protocol_enums;
 pub mod window_registry;
 pub mod window_state;
 pub mod work_notes;
+pub mod work_results;
 pub(crate) mod workspace_update_receipt;
 pub mod worktree;
 pub mod worktree_form;
@@ -211,14 +212,15 @@ pub use issue_monitor::{
     claim_alongside_launch, clear_issue_monitor_authority_fence, clear_wait_on_record,
     decide_merged_issue_settlement, declare_wait_on_record,
     establish_issue_monitor_authority_fence, fail_launch_reservation,
-    fail_waiting_alongside_launch, invalidate_wait_on_record, is_auto_improve_candidate,
-    is_legacy_git_launch_failure_for_project, issue_monitor_authority_fence_path,
-    issue_monitor_launch_delivery_requeue_reason, issue_monitor_launch_plan,
-    issue_monitor_launch_profile_pool_summary, issue_monitor_launch_profile_summary,
-    issue_monitor_launch_prompt, issue_monitor_launch_prompt_for_base,
-    issue_monitor_launch_prompt_with_requeue_reason, issue_monitor_owner_branch_delivery,
-    issue_monitor_prefs_path_for_repo_path, load_issue_monitor_authority_fence,
-    load_issue_monitor_prefs, mark_autonomous_handoff_delivered_from_prefs,
+    fail_waiting_alongside_launch, first_reasoning, invalidate_wait_on_record,
+    is_auto_improve_candidate, is_legacy_git_launch_failure_for_project,
+    issue_monitor_authority_fence_path, issue_monitor_launch_delivery_requeue_reason,
+    issue_monitor_launch_plan, issue_monitor_launch_profile_pool_summary,
+    issue_monitor_launch_profile_summary, issue_monitor_launch_prompt,
+    issue_monitor_launch_prompt_for_base, issue_monitor_launch_prompt_with_requeue_reason,
+    issue_monitor_owner_branch_delivery, issue_monitor_prefs_path_for_repo_path,
+    load_issue_monitor_authority_fence, load_issue_monitor_prefs,
+    mark_autonomous_handoff_delivered_from_prefs,
     mark_autonomous_handoff_delivery_ambiguous_from_prefs, merge_issue_monitor_profiles_set,
     mutate_issue_monitor_prefs, mutate_issue_monitor_prefs_recovering,
     normalize_project_execution_environments, pending_autonomous_handoff_resumption_from_prefs,
@@ -259,9 +261,10 @@ pub use issue_monitor::{
     IssueMonitorStopTarget, IssueMonitorTerminalWindowFacts, IssueMonitorUpdateDrain,
     IssueMonitorUpdateDrainControl, IssueMonitorUpdateDrainReason, IssueMonitorWaitSummary,
     IssueMonitorWindowObservation, IssueMonitorWindowSnapshot, IssueReadinessFailure,
-    LaunchProfileSelection, LaunchProfileSkip, MergedIssueDelivery, MergedIssueSettlement,
-    MergedIssueSettlementAction, MonitorInboxState, NeedsHumanKind, PendingIssueMonitorEffect,
-    ProjectExecutionEnvironment, AUTONOMOUS_WAIT_MAX_SECS, IDLE_WINDOW_SNAPSHOT_MAX_AGE_SECS,
+    IssueWorkSettings, IssueWorkSettingsChange, IssueWorkSettingsRecord, LaunchProfileSelection,
+    LaunchProfileSkip, MergedIssueDelivery, MergedIssueSettlement, MergedIssueSettlementAction,
+    MonitorInboxState, NeedsHumanKind, PendingIssueMonitorEffect, ProjectExecutionEnvironment,
+    WorkSettingsAuthor, AUTONOMOUS_WAIT_MAX_SECS, IDLE_WINDOW_SNAPSHOT_MAX_AGE_SECS,
     LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION, STRANDED_LAUNCHED_ROW_GRACE_SECS,
     UPDATE_DRAIN_RELEASE_OPERATION,
 };

@@ -677,6 +677,9 @@ pub struct PtyHandle {
     /// Issue #5839: published by the parsed active screen. Protected prompt
     /// injection must not feed Codex's Transcript/Find input surface.
     transcript_overlay: AtomicBool,
+    /// Issue #9052: published by the parsed active screen. An automated
+    /// prompt ends with Enter, which would accept the selected choice.
+    usage_credits_choice: AtomicBool,
     /// Positive evidence from the current parsed screen, consulted only for
     /// Grok PM delivery. Unknown and blocking surfaces are never prompt-ready.
     grok_prompt_readiness: AtomicU8,
@@ -998,6 +1001,7 @@ impl PtyHandle {
             startup_cursor_report_sent: AtomicBool::new(false),
             bracketed_paste: AtomicBool::new(false),
             transcript_overlay: AtomicBool::new(false),
+            usage_credits_choice: AtomicBool::new(false),
             grok_prompt_readiness: AtomicU8::new(GrokPromptReadiness::Unknown as u8),
             tree_exit_confirmed: AtomicBool::new(false),
             finalizer_stop_requested: AtomicBool::new(false),
@@ -1023,6 +1027,10 @@ impl PtyHandle {
 
     pub(crate) fn set_transcript_overlay(&self, visible: bool) {
         self.transcript_overlay.store(visible, Ordering::Release);
+    }
+
+    pub(crate) fn set_usage_credits_choice(&self, visible: bool) {
+        self.usage_credits_choice.store(visible, Ordering::Release);
     }
 
     pub(crate) fn set_grok_prompt_readiness(&self, readiness: GrokPromptReadiness) {
@@ -1060,6 +1068,17 @@ impl PtyHandle {
         if self.transcript_overlay.load(Ordering::Acquire) {
             return Err(TerminalError::PtyIoError {
                 details: "Codex Transcript overlay is open; close it before sending a prompt"
+                    .to_string(),
+            });
+        }
+        self.ensure_no_usage_credits_choice()
+    }
+
+    /// Only a person may agree to spend usage credits (Issue #9052).
+    fn ensure_no_usage_credits_choice(&self) -> Result<(), TerminalError> {
+        if self.usage_credits_choice.load(Ordering::Acquire) {
+            return Err(TerminalError::PtyIoError {
+                details: "the agent is asking whether to use usage credits; answer it in the terminal before sending a prompt"
                     .to_string(),
             });
         }
@@ -1103,6 +1122,7 @@ impl PtyHandle {
     /// Preserve ordinary input ordering/composer protection without treating
     /// an automated write as human activity.
     pub fn write_machine_input(&self, data: &[u8]) -> Result<(), TerminalError> {
+        self.ensure_no_usage_credits_choice()?;
         self.write_ordinary_input(data, false)
     }
 

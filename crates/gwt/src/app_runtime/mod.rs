@@ -14081,6 +14081,9 @@ impl AppRuntime {
             FrontendEvent::LoadLandedMetric { request_id } => {
                 self.landed_metric_events(context, request_id)
             }
+            FrontendEvent::LoadWorkResults { request_id } => {
+                self.work_results_events(client_id, context, request_id)
+            }
             FrontendEvent::GetProjectEnvironmentSet => {
                 self.project_environment_set_events(&client_id, &context.project_root, None)
             }

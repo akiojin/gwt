@@ -923,6 +923,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::LoadSpecs { .. }
         | FrontendEvent::Repository { .. }
         | FrontendEvent::LoadLandedMetric { .. }
+        | FrontendEvent::LoadWorkResults { .. }
         | FrontendEvent::LoadPmReports { .. }
         | FrontendEvent::LoadPmRequestTask { .. }
         | FrontendEvent::GetIssueMonitorProfiles

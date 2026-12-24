@@ -4954,15 +4954,18 @@ fn agent_roster_view_from_snapshot(
         .as_ref()
         .map(|store| gwt::execution_environments::project_list(store, prefs).1)
         .unwrap_or_default();
-    let history_for = |session: &gwt_agent::Session| {
-        let posts = posts_for(&session.id);
-        let environment = environments.as_ref().and_then(|store| {
+    let environment_for = |session: &gwt_agent::Session| {
+        environments.as_ref().and_then(|store| {
             gwt::execution_environments::environment_for_candidate(
                 store,
                 &project_environments,
                 session.agent_id.command(),
             )
-        });
+        })
+    };
+    let history_for = |session: &gwt_agent::Session| {
+        let posts = posts_for(&session.id);
+        let environment = environment_for(session);
         let title = posts
             .iter()
             .filter(|entry| entry.title_summary.is_some())
@@ -4984,7 +4987,14 @@ fn agent_roster_view_from_snapshot(
                 }
                 .to_string(),
             ),
-            model: session.model.clone(),
+            model: match &session.model_substitution {
+                Some(substitution) => Some(format!(
+                    "{} (instead of {})",
+                    substitution.used.as_deref().unwrap_or("Tool default"),
+                    substitution.requested
+                )),
+                None => session.model.clone(),
+            },
             reasoning: session.reasoning_level.clone(),
             environment: environment.map(|environment| environment.name.clone()),
             environment_model: environment
@@ -5203,6 +5213,17 @@ fn agent_roster_view_from_snapshot(
                         .max(0) as u64
                 }),
                 warning_count: None,
+                kind: session
+                    .linked_issue_number
+                    .and_then(|number| prefs.issue_work_settings(number).kind),
+                // The record is `level_3@<table revision>`.
+                level: session.model_rank.as_deref().and_then(|rank| {
+                    let level = rank.split('@').next().unwrap_or(rank);
+                    serde_json::from_value(serde_json::Value::String(level.into())).ok()
+                }),
+                reasoning: session.reasoning_level.clone(),
+                environment: environment_for(session).map(|environment| environment.name.clone()),
+                started_at: session.created_at.to_rfc3339(),
             },
         );
     }
@@ -5840,6 +5861,42 @@ impl AppRuntime {
                     count: None,
                     valid_for_ms: 0,
                 },
+            )],
+        }
+    }
+
+    pub(super) fn work_results_events(
+        &self,
+        client_id: super::ClientId,
+        context: &ProjectContext,
+        request_id: u64,
+    ) -> Vec<OutboundEvent> {
+        let root = context.project_root.clone();
+        let proxy = self.proxy.for_project(context.clone());
+        let reply_client = client_id.clone();
+        let failed = move |message: String| BackendEvent::WorkResults {
+            request_id,
+            rows: Vec::new(),
+            error: Some(message),
+        };
+        match self.blocking_tasks.try_spawn(move || {
+            let event = match gwt::work_results::summarize(&root) {
+                Ok(rows) => BackendEvent::WorkResults {
+                    request_id,
+                    rows,
+                    error: None,
+                },
+                Err(error) => failed(format!("Results could not be read: {error}")),
+            };
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                &reply_client,
+                event,
+            )]));
+        }) {
+            Ok(()) => Vec::new(),
+            Err(error) => vec![OutboundEvent::reply(
+                &client_id,
+                failed(format!("The request could not start: {error}")),
             )],
         }
     }
@@ -8012,6 +8069,22 @@ mod bounded_cache_merge_tests {
             recorded["model"].is_null(),
             "the environment's model never rewrites the session's recorded model"
         );
+        // Issue #9052: a model that stood in is named with the requested one.
+        let mut substituted = unregistered.clone();
+        substituted.model = Some("fable".into());
+        for (used, shown) in [
+            (
+                Some("claude-opus-5-6"),
+                "claude-opus-5-6 (instead of fable)",
+            ),
+            (None, "Tool default (instead of fable)"),
+        ] {
+            substituted.model_substitution = Some(gwt_agent::ModelSubstitution {
+                requested: "fable".into(),
+                used: used.map(str::to_string),
+            });
+            assert_eq!(history(substituted.clone())["model"], shown);
+        }
         // A tool with no registered environment stays unknown.
         let unknown = history(unregistered);
         assert!(unknown["reasoning"].is_null());
@@ -8801,6 +8874,8 @@ mod bounded_cache_merge_tests {
         session.id = "local-activity-session".into();
         session.project_state_root = Some(root.clone());
         session.linked_issue_number = Some(4777);
+        session.model_rank = Some("level_2@2026-12-24".into());
+        session.reasoning_level = Some("high".into());
         session.save(&sessions_dir).unwrap();
         let host_pid = std::process::id();
         let started_at = gwt::process::host_process_start_time(host_pid).unwrap();
@@ -8825,12 +8900,24 @@ mod bounded_cache_merge_tests {
                 "schema_version": 1, "revision": 1, "members": []
             }))
             .unwrap();
+            let mut prefs = gwt::IssueMonitorPrefs {
+                agent_roster: Some(roster),
+                ..Default::default()
+            };
+            // Raised after the start: the running Session keeps its own level.
+            prefs
+                .set_issue_work_settings(
+                    4777,
+                    serde_json::from_value(
+                        serde_json::json!({"kind": "bug_fix", "level": "level_3"}),
+                    )
+                    .unwrap(),
+                    gwt::WorkSettingsAuthor::Pm,
+                )
+                .unwrap();
             let view = fixture_roster_view(
                 &context,
-                &gwt::IssueMonitorPrefs {
-                    agent_roster: Some(roster),
-                    ..Default::default()
-                },
+                &prefs,
                 std::slice::from_ref(&source_session),
                 &[],
                 true,
@@ -8845,6 +8932,11 @@ mod bounded_cache_merge_tests {
             "read the branch from the same worktree as divergence"
         );
         assert_eq!(facts["ahead_of_develop"], 0);
+        assert_eq!(facts["kind"], "bug_fix");
+        assert_eq!(facts["level"], "level_2");
+        assert_eq!(facts["reasoning"], "high");
+        assert_eq!(facts["started_at"], source_session.created_at.to_rfc3339());
+        assert!(facts.get("environment").is_none(), "none is registered");
         std::fs::remove_dir_all(context.project_root.join(".git")).unwrap();
         let unavailable = work_facts();
         assert!(

@@ -295,25 +295,21 @@ export function createLaunchWizardSurface({
       // Issue #7771 (SPEC #7007 mock v3): a new launch on an Issue is planned
       // in three stages. These draw the parts the settings form does not
       // have: the registered agents with their traits, and the rows of the
-      // plan. An agent's traits are fixed, so nothing here edits them.
+      // plan. An agent is a name and a personality: the model and the
+      // reasoning come from the Issue, and nobody chooses them here.
       function appendIssuePlanTraits(parent, agent) {
-        const traits = createNode("div", "assignee-traits");
-        const add = (label, value, modifier) => {
-          const chip = createNode(
-            "span",
-            modifier ? `assignee-trait ${modifier}` : "assignee-trait",
-            `${label} `,
-          );
-          chip.appendChild(createNode("b", "", value));
-          traits.appendChild(chip);
-        };
-        add("Reasoning", agent.reasoning || "Tool default");
-        add("Speed", agent.speed || "Tool default");
-        if (agent.personality) {
-          add("Personality", agent.personality, "assignee-trait--personality");
+        if (!agent.personality) {
+          return;
         }
+        const traits = createNode("div", "assignee-traits");
+        const chip = createNode(
+          "span",
+          "assignee-trait assignee-trait--personality",
+          "Personality ",
+        );
+        chip.appendChild(createNode("b", "", agent.personality));
+        traits.appendChild(chip);
         parent.appendChild(traits);
-        return traits;
       }
 
       function appendIssuePlanAssignees(parent, plan, onAssign) {
@@ -324,7 +320,7 @@ export function createLaunchWizardSurface({
         parent.appendChild(issue);
         const section = createLaunchSection(
           "Assignee candidates",
-          "Registered agents in roster order. The first one that can take the launch is chosen; pick another to change it. Traits belong to the agent and are not changed here.",
+          "Registered agents in roster order. The first one that can take the launch is chosen; pick another to change it.",
         );
         const list = createNode("div", "start-method-list assignee-list");
         for (const agent of plan.assignees || []) {
@@ -360,7 +356,7 @@ export function createLaunchWizardSurface({
         const agent = (plan.assignees || []).find((candidate) => candidate.selected);
         const section = createLaunchSection(
           "Assignee",
-          "The agent this launch starts as. Its traits are fixed and this plan does not override them.",
+          "The agent this launch starts as.",
         );
         const row = createNode("div", "launch-note issue-plan-assignee");
         row.appendChild(

@@ -272,6 +272,9 @@ root_js_modules! {
     "agent-avatar.js" => "agentAvatar",
     "agents-surface.js" => "createAgentsSurface",
     "works-surface.js" => "createWorksSurface",
+    // Imported by app.js and works-surface.js at module top level.
+    "monitor-issues.js" => "monitorIssuePanels",
+    "terminal-links.js" => "createTerminalLinkProvider",
     "terminal-text-preview.js" => "createTerminalTextPreview",
 }
 

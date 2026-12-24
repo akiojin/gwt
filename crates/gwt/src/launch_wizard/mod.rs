@@ -9,6 +9,7 @@ pub mod codex_models;
 mod issue_plan;
 mod launch_request;
 mod memory_cache;
+pub(crate) mod model_ranks;
 mod options;
 mod profiles;
 mod quick_start;
@@ -20,7 +21,9 @@ mod view_model;
 use options::*;
 
 pub use memory_cache::LaunchWizardMemoryCache;
-pub(crate) use options::{apply_agent_traits, default_launch_tuning};
+pub(crate) use options::{
+    apply_agent_speed, apply_agent_traits, apply_reasoning, default_launch_tuning,
+};
 
 pub use options::{
     agent_setup_affordance, build_agent_options, build_builtin_agent_options, load_agent_options,
@@ -151,6 +154,10 @@ pub struct IssueMonitorAgentChoices {
     pub name: String,
     pub is_custom: bool,
     pub models: Vec<IssueMonitorModelChoices>,
+    /// Issue #9052: the model of each proficiency level, `null` where the
+    /// tool does not list one. Empty when gwt does not choose its model.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub level_models: std::collections::BTreeMap<String, Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_catalog_warning: Option<String>,
     pub model_suggestions: Vec<String>,
@@ -438,8 +445,6 @@ pub struct LaunchWizardAssigneeView {
     pub selected: bool,
     pub available: bool,
     pub status: String,
-    pub reasoning: String,
-    pub speed: String,
     pub personality: Option<String>,
 }
 

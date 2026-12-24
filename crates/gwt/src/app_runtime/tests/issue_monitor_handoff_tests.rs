@@ -4685,8 +4685,8 @@ fn app_runtime_monitor_fresh_required_switches_to_current_provider_profile() {
     assert_eq!(successor.agent_id, gwt_agent::AgentId::ClaudeCode);
     assert_eq!(successor.session_mode, gwt_agent::SessionMode::Normal);
     assert!(successor.agent_session_id.is_none());
-    assert_eq!(successor.model.as_deref(), Some("sonnet"));
-    assert_eq!(successor.reasoning_level.as_deref(), Some("low"));
+    assert_eq!(successor.model.as_deref(), Some("opus"));
+    assert_eq!(successor.reasoning_level.as_deref(), Some("medium"));
     assert_eq!(successor.tool_version.as_deref(), Some("1.2.3"));
     assert!(successor.tool_version_selector.is_none());
     assert!(successor.skip_permissions);
@@ -4752,7 +4752,7 @@ fn app_runtime_monitor_resume_if_safe_skips_provider_mismatched_session() {
     assert_eq!(successor.agent_id, gwt_agent::AgentId::ClaudeCode);
     assert_eq!(successor.session_mode, gwt_agent::SessionMode::Normal);
     assert!(successor.agent_session_id.is_none());
-    assert_eq!(successor.model.as_deref(), Some("sonnet"));
+    assert_eq!(successor.model.as_deref(), Some("opus"));
     authenticate_monitor_owner_readiness(&owner, &pane);
     close_test_owner_runtime(&mut fixture.runtime, &window_id);
 }
