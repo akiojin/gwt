@@ -287,6 +287,61 @@ test.describe("Profile environment variable grid", () => {
       .filter((message) => message.kind === "set_active_profile").length)).toBe(1);
   });
 
+  // Issue #8998: the replies arrive before the new row's key field is chosen.
+  for (const { name, texts, errors } of [
+    { name: "a save is answered", texts: ["/a"], errors: [""] },
+    { name: "two saves are answered", texts: ["/a", "b"], errors: ["", ""] },
+    { name: "a save fails", texts: ["/a"], errors: ["fixture save failed"] },
+  ]) {
+    test(`keeps an added row nobody has focused yet when ${name}`, async ({ page }) => {
+      const profile = await openHeldProfile(page);
+      const rows = profile.locator(".profile-env-row");
+      const before = await rows.count();
+      await typeWithSavesHeld(page, profile, texts);
+      await profile.getByRole("button", { name: "+ Add variable" }).click();
+      await expect(rows).toHaveCount(before + 1);
+      // Leaving the value field may have sent one more save.
+      const pending = await page.evaluate(() => (window as any).__profileFixturePendingSaves.length);
+      expect(pending).toBeGreaterThanOrEqual(texts.length);
+      for (let reply = 0; reply < pending; reply += 1) await replyToSave(page, errors[reply] ?? errors.at(-1));
+      await expect(rows).toHaveCount(before + 1);
+
+      await profile.locator('input[aria-label^="Environment variable key"]').click();
+      await page.keyboard.insertText("ADDED");
+      const value = rows.last().locator('input[aria-label^="Set value"]');
+      await value.click();
+      await page.keyboard.insertText("1");
+      await expect.poll(() => page.evaluate(() => (window as any).__profileFixtureSends
+        .filter((message) => message.kind === "save_profile").at(-1).env_vars))
+        .toEqual([{ key: "ADDED", value: "1" }, { key: "PATH", value: texts.join("") }]);
+    });
+  }
+
+  test("neither saves an added empty row nor carries it to another set", async ({ page }) => {
+    const profile = await openHeldProfile(page);
+    await page.evaluate(() => (window as any).__profileFixtureAddSet("other"));
+    const sets = profile.locator(".profile-row");
+    await expect(sets).toHaveCount(2);
+    const emptyKeys = profile.locator('input[aria-label^="Environment variable key"]');
+    await typeWithSavesHeld(page, profile, ["/a"]);
+    await profile.getByRole("button", { name: "+ Add variable" }).click();
+    await expect(emptyKeys).toHaveCount(1);
+
+    await sets.filter({ hasText: "other" }).click();
+    await expect(profile.locator(".profile-row.selected")).toContainText("other");
+    while (await page.evaluate(() => (window as any).__profileFixturePendingSaves.length)) await replyToSave(page);
+    await expect(profile.locator(".profile-row.selected")).toContainText("other");
+    await expect(emptyKeys).toHaveCount(0);
+
+    const saves = await page.evaluate(() => (window as any).__profileFixtureSends
+      .filter((message) => message.kind === "save_profile"));
+    expect(saves.length).toBeGreaterThan(0);
+    for (const save of saves) {
+      expect(save.env_vars).toEqual([{ key: "PATH", value: "/a" }]);
+      expect(save.disabled_env).toEqual(["GITHUB_TOKEN"]);
+    }
+  });
+
   for (const failed of [0, 1]) {
     test(`keeps typing and saving when overlapping save ${failed + 1} fails`, async ({ page }) => {
       const { profile, value } = await openWithOverlappingSaves(page);
@@ -715,6 +770,15 @@ async function openWithOverlappingSaves(page) {
   return { profile, value };
 }
 
+/** Each text leaves in its own unanswered save, all from the PATH field. */
+async function typeWithSavesHeld(page, profile, texts: string[]) {
+  await profile.locator('.profile-env-row[data-env-key="PATH"] input').click();
+  for (const [index, text] of texts.entries()) {
+    await page.keyboard.insertText(text);
+    await waitForPendingSaves(page, index + 1);
+  }
+}
+
 async function waitForPendingSaves(page, count: number) {
   await page.waitForFunction((count) => (window as any).__profileFixturePendingSaves.length === count, count);
 }
@@ -826,6 +890,10 @@ async function installProfileBackend(page, { holdSaves = false } = {}) {
       pendingSaves.length = 0;
       liveSocket.close();
     };
+    window.__profileFixtureAddSet = (name) => {
+      snapshot.profiles.push({ ...snapshot.profiles[0], name, env_vars: [], disabled_env: [], is_default: false, is_active: false });
+      liveSocket.emit({ kind: "profile_snapshot", id: profileWindow.id, snapshot });
+    };
     window.__profileFixtureDeactivate = () => {
       snapshot.profiles[0].is_active = false;
       liveSocket.emit({ kind: "profile_snapshot", id: profileWindow.id, snapshot });
@@ -860,6 +928,11 @@ async function installProfileBackend(page, { holdSaves = false } = {}) {
           return;
         }
         if (message.kind === "load_profile") {
+          this.emit({ kind: "profile_snapshot", id: message.id, snapshot });
+          return;
+        }
+        if (message.kind === "select_profile") {
+          snapshot.selected_profile = message.profile_name;
           this.emit({ kind: "profile_snapshot", id: message.id, snapshot });
           return;
         }
