@@ -6616,7 +6616,7 @@ pub fn autonomous_eligibility(
             gwt_git::branch_protection::BranchProtectionStatus::Unreadable(detail) => {
                 format!("branch protection could not be verified (permissions): {detail}")
             }
-            _ => "branch protection absent or structurally insufficient: the base branch needs at least one required status check (repository.required_checks.update) and force pushes disabled (repository.branch_protection.update with allow_force_pushes:false)".to_string(),
+            _ => "branch protection absent or structurally insufficient: the base branch needs at least one required status check and force pushes disabled; the owner sets both on GitHub under Settings > Branches".to_string(),
         };
         return EligibilityDecision::NotReady(reason);
     }
@@ -16667,6 +16667,20 @@ impl IssueMonitorState {
                 None => warning.to_string(),
             });
         }
+    }
+
+    /// The inbox with the waits for an assignment named, as the PM is woken by
+    /// them. The stored rows do not carry that reason.
+    pub fn inbox_with_assignment_waits(&self) -> Vec<IssueMonitorInboxItem> {
+        let mut rows = self.inbox.clone();
+        for item in &mut rows {
+            if item.state == MonitorInboxState::Queued && item.exclusion_reason.is_none() {
+                item.exclusion_reason = self
+                    .assignment_wait(item.issue.number)
+                    .map(|wait| wait.describe());
+            }
+        }
+        rows
     }
 
     /// Read-only projection; dependency waits preserve stored queue membership.
@@ -28340,6 +28354,19 @@ impl IssueMonitorState {
                 .insert(release.issue_number, release.clone());
             self.merge_requeue_audit(std::iter::once(release.clone()));
             self.apply_failure_release(release.issue_number, true);
+            // The release and the PM's resume count were written together. A
+            // person's resume sets the count back to zero the same way.
+            let saved = disk
+                .autonomous_records
+                .iter()
+                .find(|record| record.issue_number == release.issue_number);
+            if let Some((local, saved)) = self
+                .autonomous_records
+                .get_mut(&release.issue_number)
+                .zip(saved)
+            {
+                local.pm_resumes = saved.pm_resumes;
+            }
         }
         self.failure_release_version = observed.max(disk.failure_release_version);
     }
@@ -43759,6 +43786,36 @@ mod tests {
         assert_eq!(monitor.pm_resume_refusal(42), None);
     }
 
+    /// Issue #8526: the daemon holds its own copy of the record. It takes the
+    /// resume count together with the release, or its next save would erase it.
+    #[test]
+    fn issue_8526_the_daemon_takes_the_resume_count_with_the_release() {
+        let now = "2026-12-24T00:00:00Z";
+        let mut daemon = launched_monitor(42, "tab-1::agent-1");
+        daemon.set_autonomous_mode(true);
+        daemon.autonomous_tuning.max_attempts = 1;
+        let caller = |prefs: IssueMonitorPrefs| {
+            test_monitor_with_prefs(
+                IssueMonitorConfig::default(),
+                serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap(),
+            )
+        };
+        let resumes = |monitor: &IssueMonitorState| monitor.autonomous_records[&42].pm_resumes;
+        for expected in 1..=PM_RESUME_LIMIT {
+            daemon.record_autonomous_failure(42, "still failing", now);
+            let mut pm = caller(daemon.prefs());
+            pm.requeue_failed_issue_by_pm(42, "try again", now);
+            daemon.rebase_daemon_driver_prefs(&pm.prefs());
+            assert_eq!(resumes(&daemon), expected);
+        }
+        daemon.record_autonomous_failure(42, "still failing", now);
+        assert!(daemon.pm_resume_refusal(42).is_some());
+        let mut person = caller(daemon.prefs());
+        person.requeue_failed_issue(42, "the owner looked at it", now);
+        daemon.rebase_daemon_driver_prefs(&person.prefs());
+        assert_eq!(resumes(&daemon), 0);
+    }
+
     /// Issue #8526: with registered members, a failure of the work ends the
     /// assignment, and a fault of the host keeps it.
     #[test]
@@ -50828,14 +50885,14 @@ mod tests {
                     reason.contains("branch protection"),
                     "names branch protection: {reason}"
                 );
-                // Issue #7311: the reason names the checked conditions and the
-                // canonical operations that clear them, so the PM does not
-                // guess at unrelated protection fields.
+                // Issue #7311 / #8617: the reason names the checked conditions
+                // and where the owner clears them, so nobody guesses at
+                // unrelated protection fields.
                 for needle in [
                     "required status check",
                     "force pushes",
-                    "repository.required_checks.update",
-                    "repository.branch_protection.update",
+                    "owner",
+                    "Settings > Branches",
                 ] {
                     assert!(reason.contains(needle), "names {needle}: {reason}");
                 }

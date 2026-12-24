@@ -20993,6 +20993,8 @@ exit 0
 
     #[test]
     fn issue_8651_cold_and_ready_candidate_scans_never_read_github() {
+        // The verdict is what survives the fence, not how fast the prefs write ran.
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -21109,6 +21111,7 @@ exit 0
             MonitorWorkingSetScope,
         };
         use crate::issue_monitor_worker::CandidateSnapshot;
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -27414,6 +27417,7 @@ exit 1
     /// The live refresh and the commit need the same evidence moments apart.
     #[test]
     fn accepting_a_full_scan_observes_executions_once() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let prefs_path = temp.path().join("issue-monitor.json");

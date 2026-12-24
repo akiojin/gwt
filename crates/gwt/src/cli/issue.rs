@@ -2288,7 +2288,16 @@ fn run_monitor_queue_push<E: CliEnv>(
     if let Some(member) = agent_member_id {
         guard_assignment_authority(&root, "issue.monitor.queue.push with agent_member_id")?;
         crate::load_issue_monitor_prefs(&path)
-            .and_then(|prefs| prefs.check_assignable_member(member))
+            .and_then(|prefs| {
+                prefs.check_assignable_member(member)?;
+                // Refuse before any GitHub claim is written for the Issues.
+                let host = crate::process::current_hostname();
+                numbers.iter().try_for_each(|number| {
+                    prefs
+                        .check_issue_assignment(&host, *number, member)
+                        .map(|_| ())
+                })
+            })
             .map_err(io_as_api_error)?;
     }
     let decided_by = if super::pm::caller_is_registered_pm(&root) {
@@ -4953,7 +4962,9 @@ fn run_monitor_requeue<E: CliEnv>(
     // Issue #3992 AC-5: the same projection is the only place a stranded
     // `launched` row is visible from here, so one read answers both.
     let projection = monitor_status_projection(&project_root);
-    let by_pm = super::pm::caller_is_registered_pm(&project_root);
+    // Only a person resumes past the PM's limit, so every agent session counts
+    // toward it, not just the PM's.
+    let by_agent = super::pm::ambient_session_id().is_some();
     let blocked_by_claim = projection
         .as_ref()
         .and_then(|status| agent_status_blocked_by_claim(status, number));
@@ -4987,10 +4998,12 @@ fn run_monitor_requeue<E: CliEnv>(
                     completed_stop_reason,
                 ));
             }
-            let outcome = if by_pm {
+            if by_agent {
                 if let Some(refusal) = monitor.pm_resume_refusal(number) {
                     return Err(io::Error::new(io::ErrorKind::PermissionDenied, refusal));
                 }
+            }
+            let outcome = if by_agent {
                 monitor.requeue_failed_issue_by_pm(number, reason, &now)
             } else {
                 monitor.requeue_failed_issue(number, reason, &now)
@@ -14348,6 +14361,19 @@ mod tests {
         );
         assert_eq!(run(&mut env, push(&member), &mut String::new()).unwrap(), 0);
         let saved = crate::load_issue_monitor_prefs(&path).unwrap();
+        // An Issue that cannot be assigned now is refused before a claim too.
+        let mut running = saved.clone();
+        running
+            .launching_issues
+            .push(crate::IssueMonitorLaunchingIssue {
+                issue_number: 42,
+                claimed_at: None,
+            });
+        crate::save_issue_monitor_prefs(&path, &running).unwrap();
+        let calls = env.client.call_log();
+        assert!(run(&mut env, push(&member), &mut String::new()).is_err());
+        assert_eq!(env.client.call_log(), calls);
+        crate::save_issue_monitor_prefs(&path, &saved).unwrap();
         assert_eq!(
             saved
                 .agent_issue_schedule
@@ -21431,6 +21457,64 @@ command = "my-agent-cli"
     /// and never expires, so releasing the failure hold would answer
     /// `requeued` and let the next scan record the identical failure. The
     /// operation has to refuse now and name the release route instead.
+    /// Issue #8526: only a person resumes past the PM's limit. Any other agent
+    /// session is held to it like the PM.
+    #[test]
+    fn issue_8526_no_agent_session_resumes_past_the_limit() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let spend = |mut monitor: crate::IssueMonitorState| {
+            let spent = (0..20).any(|_| {
+                matches!(
+                    monitor.record_autonomous_failure(42, "still failing", "2026-12-24T00:00:00Z"),
+                    crate::issue_monitor::AutonomousFailureOutcome::NeedsHuman { .. }
+                )
+            });
+            assert!(spent);
+            crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        };
+        let requeue = |env: &mut crate::cli::TestEnv| {
+            run(
+                env,
+                IssueCommand::MonitorRequeue {
+                    project_root: Some(repo.clone()),
+                    number: 42,
+                    reason: "try again".to_string(),
+                    force: false,
+                },
+                &mut String::new(),
+            )
+        };
+        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        monitor.set_autonomous_mode(true);
+        spend(monitor);
+        {
+            let _worker = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                "worker-session",
+            );
+            for _ in 0..2 {
+                requeue(&mut env).unwrap();
+                spend(crate::IssueMonitorState::with_prefs(
+                    crate::IssueMonitorConfig::default(),
+                    crate::load_issue_monitor_prefs(&path).unwrap(),
+                ));
+            }
+            let error = requeue(&mut env).unwrap_err().to_string();
+            assert!(error.contains("a person must resume it"), "{error}");
+        }
+        let _person =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        requeue(&mut env).unwrap();
+    }
+
     #[test]
     fn monitor_requeue_refuses_while_a_prepared_transaction_fences_the_generation() {
         let tmp = TempDir::new().expect("tempdir");

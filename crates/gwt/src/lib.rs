@@ -23,6 +23,8 @@ pub mod autonomous_handoff;
 pub mod backend_service;
 pub mod board_audience;
 pub mod board_discussion_sync;
+pub mod board_discussion_view;
+pub mod board_discussions;
 pub mod board_provider;
 pub mod board_read_receipts;
 pub mod board_remote;
