@@ -818,7 +818,9 @@ export function createProfileWindowSurface({
                   (hasNewerDraft || profileEditingIsCurrent(windowId, state))) {
                 return;
               }
-              renderProfile(windowId);
+              // Here the draft of the same set matches the reply, except for added
+              // rows that have no key yet and are not part of any save (#8998).
+              renderProfile(windowId, selectedProfileUnchanged);
             } else if (!profileEditingIsCurrent(windowId, state)) {
               renderProfile(windowId, true);
             }
