@@ -6995,6 +6995,10 @@ fn exact_session_runtime_fences_active_launch(
     };
     for namespace in entries {
         let namespace = namespace?;
+        let host_pid = namespace
+            .file_name()
+            .to_str()
+            .and_then(|value| value.parse::<u32>().ok());
         let sidecar = namespace
             .path()
             .join(format!("{}.json", expected.session_id));
@@ -7008,6 +7012,14 @@ fn exact_session_runtime_fences_active_launch(
                 ))
             }
         };
+        // Issue #3934: a Host that is gone runs nothing. When it stopped
+        // before it had recorded the child, no later reading can add that
+        // record, so this sidecar would refuse the Session for good.
+        let child_recorded = runtime.child_pid.is_some_and(|pid| pid > 0)
+            && runtime.child_started_at.is_some_and(|started| started > 0);
+        if !child_recorded && host_pid.is_some_and(|pid| !sidecar_host_is_alive(pid, &runtime)) {
+            continue;
+        }
         if runtime.execution_identity.as_ref() != Some(expected) {
             // Issue #4207: a sidecar written for a *different* identity is
             // either a launch that is still live under another generation —
@@ -22135,6 +22147,28 @@ mod tests {
             .expect("dead Host plus exact terminal runtime permits audited fence recovery");
         assert_ne!(recovered.nonce, abandoned.nonce);
         assert!(finish_active_session_launch_handshake(&sessions_dir, &recovered).unwrap());
+
+        // A Host that ended between its start and its first record of the
+        // child leaves this. Nothing will ever complete it.
+        let mut unfinished = gwt_agent::SessionRuntimeState::load(&stale_runtime_path).unwrap();
+        unfinished.child_pid = None;
+        unfinished.child_started_at = None;
+        unfinished.save(&stale_runtime_path).unwrap();
+        let started = begin_active_session_launch_handshake(&sessions_dir, &identity)
+            .unwrap()
+            .expect("a Host that is gone cannot hold the Session");
+        assert!(finish_active_session_launch_handshake(&sessions_dir, &started).unwrap());
+
+        // The same record under a Host that still runs may yet be completed.
+        unfinished.host_started_at = Some(child_started_at);
+        unfinished
+            .save(&gwt_agent::runtime_state_path(&sessions_dir, session_id))
+            .unwrap();
+        assert!(
+            begin_active_session_launch_handshake(&sessions_dir, &identity)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

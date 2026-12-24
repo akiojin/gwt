@@ -7779,8 +7779,11 @@ def _validate_work_event_schema(event: Any, source: Path) -> bool:
     return event["kind"] in _KNOWN_WORK_EVENT_KINDS
 
 
-def _is_work_event_writer_temp_residue(path: Path) -> bool:
-    if re.fullmatch(r"\.[0-9a-f]{64}\.jsonl\.create-.+", path.name) is None:
+def _is_ignorable_work_event_store_entry(path: Path) -> bool:
+    """A writer's own temporary file or a file manager's marker."""
+    if path.name not in (".DS_Store", "Thumbs.db") and re.fullmatch(
+        r"\.[0-9a-f]{64}\.jsonl\.create-.+", path.name
+    ) is None:
         return False
     try:
         return stat.S_ISREG(path.lstat().st_mode)
@@ -7871,7 +7874,7 @@ def _enumerate_work_event_shards(shard_dir: Path) -> List[Path]:
 
     shards: List[Path] = []
     for entry in entries:
-        if _is_work_event_writer_temp_residue(entry):
+        if _is_ignorable_work_event_store_entry(entry):
             continue
         try:
             mode = entry.lstat().st_mode
@@ -7898,7 +7901,7 @@ def _enumerate_work_event_shards(shard_dir: Path) -> List[Path]:
                 f"failed to enumerate Work event shard bucket: {entry}"
             ) from error
         for shard in bucket_entries:
-            if _is_work_event_writer_temp_residue(shard):
+            if _is_ignorable_work_event_store_entry(shard):
                 continue
             try:
                 shard_mode = shard.lstat().st_mode
