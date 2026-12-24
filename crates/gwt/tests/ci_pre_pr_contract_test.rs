@@ -87,7 +87,7 @@ fn exact_head_home_guards_skip_unavailable_pre_feature_helpers() {
             "test.yml",
             &["test-windows-rust", "test-windows-rust-lib"][..],
         ),
-        ("coverage.yml", &["coverage-shard"][..]),
+        ("coverage.yml", &["rust-coverage"][..]),
     ] {
         let document = workflow(file);
         for job in jobs {
@@ -137,13 +137,10 @@ fn pr_coverage_and_lint_run_independently_under_stable_check_names() {
         .is_none());
     assert_eq!(coverage["jobs"]["rust-coverage"]["name"], "Rust Coverage");
     // Issue #5170: a specs-only change is the one case that skips it.
-    assert_eq!(
-        coverage["jobs"]["rust-coverage"]["needs"],
-        serde_yaml::from_str::<Value>("[coverage-shard, specs-only]").unwrap()
-    );
+    assert_eq!(coverage["jobs"]["rust-coverage"]["needs"], "specs-only");
     assert_eq!(
         coverage["jobs"]["rust-coverage"]["if"],
-        "${{ always() && needs.specs-only.outputs.specs_only != 'true' }}"
+        "${{ !cancelled() && needs.specs-only.outputs.specs_only != 'true' }}"
     );
     assert!(coverage["jobs"]["rust-coverage"]
         .get("continue-on-error")
@@ -166,20 +163,6 @@ fn coverage_measures_the_requested_source_without_cancelling_its_caller() {
     let steps = coverage["jobs"]["rust-coverage"]["steps"]
         .as_sequence()
         .unwrap();
-    let download = steps
-        .iter()
-        .find(|s| s["name"] == "Download pre-shard head summary")
-        .unwrap();
-    assert_eq!(download["with"]["name"], "workspace-tests-1");
-    assert_eq!(
-        download["with"]["path"],
-        "target/coverage-shards/workspace-tests-1"
-    );
-    assert!(steps
-        .iter()
-        .any(|s| s["run"].as_str() == Some("test \"$COVERAGE_SHARDS_RESULT\" = success")));
-    assert!(steps.iter().any(|s| s["run"].as_str()
-        == Some("python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 2")));
     let checkout = steps
         .iter()
         .find(|s| {
@@ -200,73 +183,39 @@ fn coverage_measures_the_requested_source_without_cancelling_its_caller() {
     }
 }
 
+/// pr-ci-throughput FR-025: one job builds, runs the whole inventory and
+/// enforces both thresholds. A second coverage job would repeat the build or
+/// wait for a runner of its own.
 #[test]
-fn coverage_keeps_pre_shard_pr_heads_on_their_supported_full_workspace_transport() {
+fn coverage_is_measured_and_enforced_by_one_job() {
     let coverage = workflow("coverage.yml");
-    for job in ["coverage-shard", "rust-coverage"] {
-        let steps = coverage["jobs"][job]["steps"].as_sequence().unwrap();
-        let mode = steps.iter().find(|s| s["id"] == "transport").unwrap();
-        let run = mode["run"].as_str().unwrap();
-        assert!(run.contains("git show HEAD:.github/workflows/coverage.yml"));
-        assert!(run.contains("grep -q '^  coverage-shard:'"));
-        assert!(run.contains("sharded=true") && run.contains("sharded=false"));
-        assert!(!run.contains("|| true"));
-    }
-    let steps = coverage["jobs"]["coverage-shard"]["steps"]
-        .as_sequence()
-        .unwrap();
-    let legacy = steps
-        .iter()
-        .find(|s| s["name"] == "Run pre-shard head coverage")
-        .unwrap();
-    assert_eq!(
-        legacy["if"],
-        "${{ steps.transport.outputs.sharded == 'false' && matrix.shard == 1 }}"
-    );
-    let run = legacy["run"].as_str().unwrap();
-    assert!(run.contains("node scripts/coverage-summary.mjs --output-path target/coverage-export/coverage-summary.json --nextest -- --workspace --all-features"));
-    assert!(!run.contains("--partition") && !run.contains("--export-dir"));
-    assert_eq!(legacy["env"]["NEXTEST_PROFILE"], "coverage");
-    let legacy_lcov = steps
-        .iter()
-        .find(|s| s["name"] == "Generate pre-shard head lcov")
-        .unwrap();
-    let run = legacy_lcov["run"].as_str().unwrap();
-    assert!(run.contains("coverage-summary.json.profiles.json"));
-    assert!(run.contains("--failure-mode all"));
-    assert!(run.contains("--lcov --output-path target/coverage-export/lcov.info"));
-    let steps = coverage["jobs"]["rust-coverage"]["steps"]
-        .as_sequence()
-        .unwrap();
+    let mut jobs: Vec<_> = coverage["jobs"]
+        .as_mapping()
+        .unwrap()
+        .keys()
+        .map(|id| id.as_str().unwrap())
+        .collect();
+    jobs.sort_unstable();
+    assert_eq!(jobs, ["rust-coverage", "specs-only"]);
+    let job = &coverage["jobs"]["rust-coverage"];
+    assert!(job.get("strategy").is_none());
+    let steps = job["steps"].as_sequence().unwrap();
+    let position = |name: &str| steps.iter().position(|s| s["name"] == name).unwrap();
+    let measure = position("Measure workspace coverage");
     for name in [
-        "Verify the complete workspace test union",
-        "Generate workspace summary",
+        "Enforce coverage threshold (gwt-core + gwt @ 90%)",
+        "Enforce coverage floor (domain crates @ 80%)",
     ] {
-        let step = steps.iter().find(|s| s["name"] == name).unwrap();
-        assert_eq!(
-            step["if"],
-            "${{ steps.transport.outputs.sharded == 'true' }}"
-        );
+        assert!(measure < position(name));
     }
-    let legacy = steps
-        .iter()
-        .find(|s| s["name"] == "Restore pre-shard head summary")
-        .unwrap();
-    assert_eq!(
-        legacy["if"],
-        "${{ steps.transport.outputs.sharded == 'false' }}"
+    for step in &steps[measure..=position("Enforce coverage floor (domain crates @ 80%)")] {
+        assert!(step.get("if").is_none() && step.get("continue-on-error").is_none());
+    }
+    // A cache published from a failing tree would hand it to every branch.
+    assert!(
+        position("Enforce coverage floor (domain crates @ 80%)")
+            < position("Save instrumented workspace")
     );
-    assert_eq!(legacy["run"], "cp target/coverage-shards/workspace-tests-1/coverage-summary.json target/coverage-summary.json");
-    for step in steps.iter().filter(|s| {
-        s["name"]
-            .as_str()
-            .is_some_and(|n| n.starts_with("Enforce coverage"))
-    }) {
-        assert!(
-            step.get("if").is_none(),
-            "both transports must enforce the same thresholds"
-        );
-    }
 }
 
 #[test]
@@ -319,15 +268,10 @@ fn rust_ci_uses_the_exact_repository_toolchain() {
 #[test]
 fn coverage_caches_instrumented_builds_and_runs_the_full_inventory_with_nextest() {
     let coverage = workflow("coverage.yml");
-    let shard = &coverage["jobs"]["coverage-shard"];
-    assert_eq!(shard["strategy"]["fail-fast"], false);
-    assert_eq!(
-        shard["strategy"]["matrix"]["shard"],
-        serde_yaml::from_str::<Value>("[1, 2]").unwrap()
-    );
+    let job = &coverage["jobs"]["rust-coverage"];
     assert_eq!(coverage["env"]["CARGO_PROFILE_DEV_DEBUG"], "0");
     assert_eq!(coverage["env"]["CARGO_PROFILE_TEST_DEBUG"], "0");
-    let steps = shard["steps"].as_sequence().unwrap();
+    let steps = job["steps"].as_sequence().unwrap();
     assert!(
         steps.iter().any(|step| {
             step["uses"]
@@ -359,7 +303,6 @@ fn coverage_caches_instrumented_builds_and_runs_the_full_inventory_with_nextest(
     assert!(saves.contains("github.ref == 'refs/heads/develop'"));
     assert!(saves.contains("github.event_name == 'schedule'"));
     assert!(saves.contains("github.event_name == 'workflow_dispatch'"));
-    assert!(saves.contains("matrix.shard == 1"));
     assert!(cache["if"]
         .as_str()
         .unwrap()
@@ -396,27 +339,19 @@ fn coverage_caches_instrumented_builds_and_runs_the_full_inventory_with_nextest(
     let guard = save["if"].as_str().unwrap();
     assert!(guard.contains("steps.cache-source.outputs.cacheable == 'true'"));
     assert!(guard.contains("github.ref == 'refs/heads/develop'"));
-    assert!(guard.contains("matrix.shard == 1"));
     assert!(steps
         .iter()
         .any(|s| s["with"]["tool"].as_str() == Some("cargo-nextest@0.9.146")));
     let summary = steps
         .iter()
-        .find(|s| s["name"] == "Run and export coverage shard")
+        .find(|s| s["name"] == "Measure workspace coverage")
         .unwrap();
     assert_eq!(
         summary["run"].as_str().unwrap(),
-        concat!(
-            "GWT_COVERAGE_REVISION=\"$(git rev-parse HEAD)\"\n",
-            "export GWT_COVERAGE_REVISION\n",
-            "node scripts/coverage-summary.mjs --nextest --partition slice:${{ matrix.shard }}/2 --export-dir target/coverage-export -- --workspace --all-features\n"
-        )
+        "node scripts/coverage-summary.mjs --output-path target/coverage-summary.json --nextest -- --workspace --all-features"
     );
     assert_eq!(summary["env"]["LLVM_PROFILE_FILE_NAME"], "gwt-%8m.profraw");
     assert_eq!(summary["env"]["NEXTEST_PROFILE"], "coverage");
-    assert!(steps
-        .iter()
-        .any(|s| s["with"]["name"].as_str() == Some("workspace-tests-${{ matrix.shard }}")));
     let nextest: toml::Value =
         toml::from_str(include_str!("../../../.config/nextest.toml")).unwrap();
     assert_eq!(
