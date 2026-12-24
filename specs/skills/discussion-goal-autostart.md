@@ -2,7 +2,7 @@
 id: discussion-goal-autostart
 title: gwt-discussion 確定時の /goal 自動開始 — Codex native Goal と gwtd pane send 自己注入
 area: skills
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -76,7 +76,7 @@ gwt 上で gwt-discussion を実行した user は、議論が Action Bundle ま
 - **FR-012**（2026-07-17 Amendment）: Agent pane traffic MUST use the dedicated authenticated listener and a minimal internal request model. Pane clients MUST NOT authenticate as browser clients or subscribe to browser-global state/event broadcasts.
 - **FR-013**（2026-07-17 Amendment）: Pane input remains self-Session only. Agent lifecycle close MAY target another window only after runtime proves it belongs to the authenticated canonical project. Initial snapshots, later workspace snapshots, and terminal snapshots MUST be filtered to that project and its authorized window ids.
 - **FR-014**（2026-07-17 Amendment）: Generated managed hooks MUST replace the exact gwt-owned command while preserving unrelated hooks, and Host/Docker/Podman launches MUST receive the project+Session bridge URL/token through environment-only transport with runtime-specific host reachability.
-- **FR-015**: 開始待ちの Goal による制限と案内（FR-009・FR-010）は、その Goal を記録したセッションにだけ適用する。議論の記録はプロジェクトの全セッションで共有するため、記録の `Origin Session` と自分のセッションが違う場合は対象にしない。`Origin Session` の無い記録と、自分のセッションを特定できない場合は、これまでどおり対象にする。
+- **FR-015**: 開始待ちの Goal による制限と案内（FR-009・FR-010）は、その Goal を記録したセッションにだけ適用する。議論の記録はプロジェクトの全セッションで共有するため、記録の `Origin Session` と自分のセッションが違う場合は対象にしない。`Origin Session` の無い記録と、自分のセッションを特定できない場合は、これまでどおり対象にする。Goal の状態と次の質問を書き換える操作（FR-007）も同じ範囲に限る。同じ名前の提案が複数ある時は、開始待ちのもの、次に自分のセッションが記録したものを選ぶ。別のセッションが記録したものしか無い時は、何も書き換えずに断る。
 
 差異注記（2026-07-28 コメント、原文どおり転記し前提変更を記録する）：ユーザー判断（#3214）により Intake/Execution の行動レーンが廃止される。FR-010 は lane 廃止後も有効だが、同じ `PreToolUse` チェーンから lane 別の code-edit guard（`evaluate_lane_code_edit_guard`、pending-goal guard より前に評価されていた）が削除されるため、gate の並び順と相互作用の再確認が必要とされた。FR-004 については、`autonomous_mode` 既定 ON + `auto-merge` 既定付与という新方針と整合性の確認が必要とされた（無人運用では user verification ゲート自体の位置づけが変わる。#3200 の amendment と合わせて、どこに人間の確認が残るのかを明示すること）。本仕様自体は存続する（gwt-discussion 確定時の Goal 自動開始は lane 非依存の機能であり廃止対象ではない）。
 
@@ -111,5 +111,6 @@ gwt 上で gwt-discussion を実行した user は、議論が Action Bundle ま
 
 ## 変更履歴
 
+- v3 r1（2026-12-25、#3050）：意味変更。FR-015 に、Goal の状態と次の質問を書き換える操作も、記録したセッションの提案だけを対象にすることを足した。
 - v2 r1（2026-12-24、#3050）：意味変更。FR-015 と AC-017 を追加。開始待ちの Goal による制限を、記録したセッションだけに適用する。
 - v1（2026-12-04、#8148）：Issue #3050 から転記。受け入れシナリオ・Amendment の SC・成功基準へ AC 番号を付番した。

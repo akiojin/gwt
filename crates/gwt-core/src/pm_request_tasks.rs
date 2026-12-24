@@ -1338,9 +1338,11 @@ impl Snapshot {
                     require_text(reference)?;
                 }
                 self.check_fresh_evidence(task_id, *review_generation, evidence)?;
+                // A cancelled child has nothing left to finish. The parent still
+                // needs its own review and evidence, checked above.
                 if self.tasks.values().any(|child| {
                     child.parent_id.as_deref() == Some(task_id)
-                        && child.status != TaskStatus::Completed
+                        && !matches!(child.status, TaskStatus::Completed | TaskStatus::Cancelled)
                 }) {
                     return Err(TaskError::UnfinishedChildren);
                 }
@@ -2318,6 +2320,35 @@ mod tests {
         assert_eq!(state.tasks["parent"].status, TaskStatus::Pending);
         assert!(state.tasks["parent"].review_required);
         assert_eq!(state.receipts[3].tasks[0].status, TaskStatus::Completed);
+    }
+
+    #[test]
+    fn a_cancelled_child_does_not_keep_its_parent_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        let add = json!({"kind":"add_child","parent_id":"parent","child":draft("other")});
+        apply(&db, "add", 2, add).unwrap();
+        let cancel = json!({"kind":"cancel","task_id":"child"});
+        apply(&db, "cancel", 3, cancel).unwrap();
+        // Cancelling completes nothing: the parent has to be reviewed again.
+        assert!(matches!(
+            apply(&db, "unreviewed", 4, complete("parent", 1, 3)),
+            Err(TaskError::ReassessmentRequired)
+        ));
+        let reassess = json!({"kind":"reassess","task_id":"parent",
+            "condition_revision":1,"review_generation":3,"next_action":"Verify outcome"});
+        apply(&db, "review", 4, reassess).unwrap();
+        assert!(matches!(
+            apply(&db, "early", 5, complete("parent", 1, 3)),
+            Err(TaskError::UnfinishedChildren)
+        ));
+        apply(&db, "finish-other", 5, complete("other", 1, 1)).unwrap();
+        apply(&db, "finish-parent", 6, complete("parent", 1, 3)).unwrap();
+
+        let state = store(&dir).read().unwrap().unwrap();
+        assert_eq!(state.tasks["parent"].status, TaskStatus::Completed);
+        assert_eq!(state.tasks["child"].status, TaskStatus::Cancelled);
     }
 
     fn legacy_reused_store(dir: &tempfile::TempDir, finish_parent: bool) -> (Snapshot, Request) {

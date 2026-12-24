@@ -1732,13 +1732,20 @@ pub(crate) struct BoardDecisionNotice {
     pub session_id: String,
 }
 
-pub(crate) fn board_notification_operation_id(entry_id: &str, session_id: &str) -> String {
+/// Attempts for one decision and Session while none of them typed anything.
+const BOARD_NOTIFICATION_ATTEMPTS: u32 = 3;
+
+fn board_notification_operation_id(entry_id: &str, session_id: &str, attempt: u32) -> String {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
     digest.update(b"gwt-board-notification-v1");
     for value in [entry_id, session_id] {
         digest.update((value.len() as u64).to_le_bytes());
         digest.update(value.as_bytes());
+    }
+    // The first attempt keeps the identity of receipts already on disk.
+    if attempt > 0 {
+        digest.update(attempt.to_le_bytes());
     }
     let mut bytes = [0; 16];
     bytes.copy_from_slice(&digest.finalize()[..16]);
@@ -1748,6 +1755,7 @@ pub(crate) fn board_notification_operation_id(entry_id: &str, session_id: &str) 
     uuid::Uuid::from_bytes(bytes).to_string()
 }
 
+/// Deliver one pointer, or say why this Session did not get it.
 pub(crate) fn deliver_board_notification(
     root: &Path,
     window_id: String,
@@ -1756,7 +1764,7 @@ pub(crate) fn deliver_board_notification(
     expected: Arc<super::agent_dispatch::PtyWriterEntry>,
     writers: super::agent_dispatch::PtyWriterRegistry,
     ordinary_revision: u64,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     use gwt_core::coordination::{BoardEntryKind, BoardMentionTargetKind};
     use std::time::{Duration, Instant};
     let saved = crate::board_provider::load_snapshot(root).map_err(|error| error.to_string())?;
@@ -1773,8 +1781,6 @@ pub(crate) fn deliver_board_notification(
     let receipt_path = pm_registry::pm_delivery_receipts_path_for_repo_path(root);
     let deadline = Instant::now() + Duration::from_secs(2);
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(deadline);
-    let operation_id =
-        board_notification_operation_id(&notification.entry_id, &notification.session_id);
     let short_id = notification
         .entry_id
         .chars()
@@ -1787,28 +1793,49 @@ pub(crate) fn deliver_board_notification(
     // Hash the complete Board source label too. The shared exact
     // UserPromptSubmit ACK already accepts this protected marker.
     let body_sha256 = pm_registry::pm_delivery_prompt_sha256(&body);
-    let prompt = format!("{body} [gwt-delivery:{operation_id}:{body_sha256}]\r");
-    let prepared = pm_registry::PmDeliveryReceipt {
-        grok_prompt: None,
-        operation_id: operation_id.clone(),
-        recorded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
-        status: pm_registry::PmDeliveryReceiptStatus::Prepared,
-        principal_session_id: format!("gwt-board:{}", notification.entry_id),
-        target_window_id: window_id.clone(),
-        target_session_id: notification.session_id.clone(),
-        body_sha256: body_sha256.clone(),
-        reason: None,
-    };
-    match pm_registry::prepare_pm_delivery_receipt(&receipt_path, &prepared) {
-        Ok(pm_registry::PmDeliveryPrepareOutcome::Prepared) => {}
-        // Watcher/daemon duplicates and restarts never stage a second
-        // body, including when a prior attempt was unconfirmed.
-        Ok(pm_registry::PmDeliveryPrepareOutcome::Existing(_)) => return Ok(()),
-        Err(error) => {
-            tracing::warn!(%error, operation_id, "Board notification receipt prepare failed");
-            return Ok(());
+    let mut attempt = 0;
+    let operation_id = loop {
+        let operation_id = board_notification_operation_id(
+            &notification.entry_id,
+            &notification.session_id,
+            attempt,
+        );
+        let prepared = pm_registry::PmDeliveryReceipt {
+            grok_prompt: None,
+            operation_id: operation_id.clone(),
+            recorded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+            status: pm_registry::PmDeliveryReceiptStatus::Prepared,
+            principal_session_id: format!("gwt-board:{}", notification.entry_id),
+            target_window_id: window_id.clone(),
+            target_session_id: notification.session_id.clone(),
+            body_sha256: body_sha256.clone(),
+            reason: None,
+        };
+        match pm_registry::prepare_pm_delivery_receipt(&receipt_path, &prepared) {
+            Ok(pm_registry::PmDeliveryPrepareOutcome::Prepared) => break operation_id,
+            Ok(pm_registry::PmDeliveryPrepareOutcome::Existing(
+                pm_registry::PmDeliveryReceiptStatus::Verified,
+            )) => return Ok(None),
+            // Refused means that nothing was typed, so the next Board change
+            // may try again. The bound keeps a pane that always refuses from
+            // adding receipts forever.
+            Ok(pm_registry::PmDeliveryPrepareOutcome::Existing(
+                pm_registry::PmDeliveryReceiptStatus::Refused,
+            )) if attempt + 1 < BOARD_NOTIFICATION_ATTEMPTS => attempt += 1,
+            // Watcher/daemon duplicates and restarts never stage a second
+            // body, including when a prior attempt was unconfirmed.
+            Ok(pm_registry::PmDeliveryPrepareOutcome::Existing(status)) => {
+                return Ok(Some(format!(
+                    "Board notification was already attempted ({status:?})"
+                )));
+            }
+            Err(error) => {
+                tracing::warn!(%error, operation_id, "Board notification receipt prepare failed");
+                return Ok(Some(error.to_string()));
+            }
         }
-    }
+    };
+    let prompt = format!("{body} [gwt-delivery:{operation_id}:{body_sha256}]\r");
     let mut attempted = false;
     let mut lost = false;
     let result = (|| {
@@ -1899,17 +1926,23 @@ pub(crate) fn deliver_board_notification(
             Some(error),
         ),
     };
-    if let Err(error) = pm_registry::finish_pm_delivery_receipt(
+    let settled = pm_registry::finish_pm_delivery_receipt(
         &receipt_path,
         &operation_id,
         &notification.session_id,
         &body_sha256,
         status,
         reason.as_deref(),
-    ) {
+    )
+    .unwrap_or_else(|error| {
         tracing::warn!(%error, operation_id, "Board notification receipt finish failed");
+        status
+    });
+    // The Session may acknowledge between the last look and this receipt.
+    if settled == pm_registry::PmDeliveryReceiptStatus::Verified {
+        return Ok(None);
     }
-    Ok(())
+    Ok(reason)
 }
 
 /// Issue #7701: an unconfirmed PM wake must never keep the PTY input

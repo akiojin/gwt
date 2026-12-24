@@ -6024,7 +6024,7 @@ fn activate_prepared(registry: &mut Registry) -> io::Result<()> {
         crate::machine_agent_settings::migration_before_project_save(&prefs_path(key)?)?;
         // Initialize the existing global update preference even for an empty
         // first project, so modern autonomous mode is never mistaken for legacy ON.
-        crate::update_settings::migrate()?;
+        crate::update_settings::set(None)?;
     }
     for (key, source) in &registry.sources {
         let path = prefs_path(key)?;

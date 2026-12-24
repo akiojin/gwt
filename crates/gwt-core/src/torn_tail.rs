@@ -58,6 +58,7 @@ pub(crate) fn settle(file: &mut File, path: &Path) -> io::Result<()> {
     let mut kept = OpenOptions::new().create(true).append(true).open(&aside)?;
     kept.write_all(&torn)?;
     kept.sync_all()?;
+    sync_parent(&aside)?;
     tracing::warn!(
         path = %path.display(),
         bytes = torn.len() - 1,
@@ -66,6 +67,18 @@ pub(crate) fn settle(file: &mut File, path: &Path) -> io::Result<()> {
     );
     file.set_len(complete)?;
     file.sync_all()
+}
+
+/// A new file is only sure to be there after a power loss once its folder is
+/// on disk, and the bytes leave the record right after this.
+#[cfg(unix)]
+pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
+    File::open(path.parent().expect("a record has a parent"))?.sync_all()
+}
+
+#[cfg(not(unix))]
+pub(crate) fn sync_parent(_path: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 fn aside_path(path: &Path) -> PathBuf {
