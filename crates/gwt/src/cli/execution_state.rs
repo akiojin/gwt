@@ -24177,6 +24177,32 @@ mod tests {
         assert_eq!(counted(&strict), (0, 0), "an unchanged ledger");
         settle(30);
         assert_eq!(counted(&strict), (1, 1), "a rewritten ledger");
+        #[cfg(unix)]
+        {
+            // Neither the length nor the modification time tells these two
+            // rewrites from the version that was read.
+            let modified = fs::metadata(&ledger).unwrap().modified().unwrap();
+            let bytes = fs::read(&ledger).unwrap();
+            let rewrite = |path: &Path| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                fs::write(path, &bytes).unwrap();
+                fs::File::options()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_modified(modified)
+                    .unwrap();
+            };
+            assert_eq!(counted(&strict), (0, 0));
+            rewrite(&ledger);
+            assert_eq!(counted(&strict), (1, 1), "overwritten in place");
+            assert_eq!(counted(&strict), (0, 0));
+            let replacement = ledger.with_extension("replacement");
+            rewrite(&replacement);
+            fs::rename(&replacement, &ledger).unwrap();
+            assert_eq!(counted(&strict), (1, 1), "replaced by a rename");
+            assert_eq!(fs::metadata(&ledger).unwrap().modified().unwrap(), modified);
+        }
 
         fs::write(&ledger, b"{").unwrap();
         assert!(load_generation_ledger(worktree.path(), owner).is_err());
