@@ -80,7 +80,9 @@ pub use restore_wait::{
     refuse_issue_restores, IssueMonitorRestoreCandidate, IssueMonitorRestoreWait, RestoreHost,
 };
 mod retention;
+mod start_wait;
 mod tiers;
+pub use start_wait::{grouping_issue_refusal, IssueStartWait, IssueStartWaitCode, GROUPS_ISSUES};
 pub(crate) use tiers::record_work_done_tier_landing;
 pub use tiers::{
     IssueMonitorConfirmedLaunchTier, IssueMonitorTierFacts, IssueMonitorTierLandingStats,
@@ -3521,6 +3523,10 @@ pub struct IssueMonitorInboxItem {
     pub error_message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusion_reason: Option<String>,
+    /// Scheduler FR-072: every gate holding this queued Issue now, the ones
+    /// about the Issue itself first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_waits: Vec<IssueStartWait>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency: Option<IssueMonitorDependencyStatus>,
 }
@@ -5698,6 +5704,10 @@ pub struct IssueMonitorInboxSummary {
     /// both "what state" and "why".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusion_reason: Option<String>,
+    /// Scheduler FR-072: every gate holding this queued Issue now, the ones
+    /// about the Issue itself first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_waits: Vec<IssueStartWait>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launched_window_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14284,6 +14294,7 @@ impl IssueMonitorState {
         }
         self.queue.retain(|queued| *queued != issue.number);
         self.upsert_inbox(IssueMonitorInboxItem {
+            start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(issue_monitor_launch_plan(&issue)),
             issue,
@@ -16560,6 +16571,7 @@ impl IssueMonitorState {
 
     /// Read-only projection; dependency waits preserve stored queue membership.
     pub fn inbox_view_at(&self, now: &str) -> Vec<IssueMonitorInboxItem> {
+        let prefs = SharedPrefs::new();
         self.inbox
             .iter()
             .cloned()
@@ -16573,6 +16585,7 @@ impl IssueMonitorState {
                 item.error_message = item
                     .error_message
                     .or_else(|| self.pending_session_start_diagnosis_at(item.issue.number, now));
+                item.start_waits = self.start_waits_in(&prefs, item.issue.number, now);
                 item
             })
             .collect()
@@ -17668,6 +17681,7 @@ impl IssueMonitorState {
                     let (recoverable_merged, completion_reason) = self.completion_anomaly(item);
                     let runtime = self.runtime_consistency_at(item.issue.number, now);
                     IssueMonitorInboxSummary {
+                        start_waits: self.start_wait_summaries(&prefs, item.issue.number, now),
                         dependency: item.dependency.clone(),
                         issue_number: item.issue.number,
                         needs_human_reason: item
@@ -21394,6 +21408,7 @@ impl IssueMonitorState {
             MonitorInboxState::Queued
         };
         let item = IssueMonitorInboxItem {
+            start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(issue_monitor_launch_plan(&issue)),
             issue,
@@ -21513,6 +21528,7 @@ impl IssueMonitorState {
         }
         let mut existing = self.inbox_item(issue_number).cloned();
         let exclusion = issue_monitor_candidate_exclusion(&issue, self.source_repository)
+            .or_else(|| self.grouping_exclusion(&issue))
             .or_else(|| {
                 (!allowed).then(|| {
                     (
@@ -21681,6 +21697,7 @@ impl IssueMonitorState {
                     .and_then(|item| item.exclusion_reason.clone())
             });
         let item = IssueMonitorInboxItem {
+            start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(issue_monitor_launch_plan(&issue)),
             issue,
@@ -21939,6 +21956,7 @@ impl IssueMonitorState {
             None => format!("blocked by claim owned by {owner} until {expires_at}"),
         });
         self.upsert_inbox(IssueMonitorInboxItem {
+            start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(issue_monitor_launch_plan(&issue)),
             issue,
@@ -30568,6 +30586,7 @@ pub fn scan_issue_monitor_candidates(
             issue.state == IssueMonitorIssueState::Open
                 && monitor.allows_issue_labels(issue)
                 && issue_monitor_candidate_exclusion(issue, monitor.source_repository).is_none()
+                && monitor.grouping_exclusion(issue).is_none()
                 && monitor.scan_dependency_exclusion(issue.number).is_none()
         })
         .map(|issue| issue.number)
@@ -32509,6 +32528,31 @@ mod tests {
                 needs_human_count: Some(0),
                 released: Vec::new(),
                 inbox: vec![IssueMonitorInboxSummary {
+                    start_waits: [
+                        (
+                            IssueStartWaitCode::ClaimedElsewhere,
+                            "Another gwt is working on this issue.",
+                            Some("2026-08-03T00:05:00Z"),
+                        ),
+                        (
+                            IssueStartWaitCode::WindowClosed,
+                            "Open the project window to start issues.",
+                            None,
+                        ),
+                        (
+                            IssueStartWaitCode::SettingsMissing,
+                            "Agent settings are missing for this project.",
+                            None,
+                        ),
+                    ]
+                    .map(|(code, message, until)| IssueStartWait {
+                        code,
+                        message: message.into(),
+                        until: until.map(Into::into),
+                        blocked_by: Vec::new(),
+                        detail: None,
+                    })
+                    .into(),
                     needs_human_reason: None,
                     dependency: None,
                     launch_tier: None,

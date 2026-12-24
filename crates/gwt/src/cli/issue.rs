@@ -1467,6 +1467,11 @@ fn mark_degraded_cache_projection(status: &mut crate::IssueMonitorAgentStatus) {
     // whether a GUI is attached — and every gate after it — is not.
     if status.stall_reason != Some(crate::IssueMonitorStallReason::Disabled) {
         status.stall_reason = Some(crate::IssueMonitorStallReason::Unknown);
+        // No live monitor answered, so whether a window is open is not known.
+        for row in &mut status.inbox {
+            row.start_waits
+                .retain(|wait| wait.code != crate::issue_monitor::IssueStartWaitCode::WindowClosed);
+        }
         status.gui_action = None;
     }
     status.last_error = status.last_error.take().map(degraded_projection_error);
@@ -2227,6 +2232,20 @@ fn run_monitor_queue_push<E: CliEnv>(
             });
             continue;
         }
+        if let Some(reason) = snapshot.as_ref().and_then(|snapshot| {
+            crate::issue_monitor::grouping_issue_refusal(
+                &monitor_issue_from_snapshot(*number, Some(snapshot)),
+                &[],
+            )
+        }) {
+            outcomes.push(QueuePushOutcome {
+                number: *number,
+                accepted: false,
+                refusal_code: Some(QUEUE_PUSH_REFUSAL_GROUPS_ISSUES),
+                refusal_detail: Some(reason),
+            });
+            continue;
+        }
         if let Some(snapshot) = snapshot {
             let claims =
                 if snapshot.labels.iter().any(|label| {
@@ -2531,6 +2550,8 @@ impl QueuePushOutcome {
 const QUEUE_PUSH_REFUSAL_CLAIMED_BY_OTHER_OWNER: &str = "claimed_by_other_owner";
 const QUEUE_PUSH_REFUSAL_NOT_IN_QUEUE_AFTER_WRITE: &str = "not_in_queue_after_write";
 const QUEUE_PUSH_REFUSAL_UNTRUSTED_SOURCE: &str = "untrusted_issue_source";
+/// Scheduler FR-040: the Issue only groups other Issues.
+const QUEUE_PUSH_REFUSAL_GROUPS_ISSUES: &str = crate::issue_monitor::GROUPS_ISSUES;
 
 /// A client fixed to another cwd cannot supply upstream author evidence for
 /// the requested project. Ordinary projects keep their existing local path.
@@ -2561,20 +2582,27 @@ fn monitor_snapshot_source_exclusion(
     snapshot: Option<&IssueSnapshot>,
 ) -> Option<String> {
     monitor
-        .source_exclusion(&crate::IssueMonitorIssue {
-            number,
-            author_login: snapshot.and_then(|snapshot| snapshot.author_login.clone()),
-            title: String::new(),
-            labels: snapshot
-                .map(|snapshot| snapshot.labels.clone())
-                .unwrap_or_default(),
-            state: crate::IssueMonitorIssueState::Open,
-            body: snapshot.map(|snapshot| snapshot.body.clone()),
-            url: None,
-            readiness: crate::IssueMonitorReadiness::NotApplicable,
-            updated_at: None,
-        })
+        .source_exclusion(&monitor_issue_from_snapshot(number, snapshot))
         .map(|(_, reason)| reason)
+}
+
+fn monitor_issue_from_snapshot(
+    number: u64,
+    snapshot: Option<&IssueSnapshot>,
+) -> crate::IssueMonitorIssue {
+    crate::IssueMonitorIssue {
+        number,
+        author_login: snapshot.and_then(|snapshot| snapshot.author_login.clone()),
+        title: String::new(),
+        labels: snapshot
+            .map(|snapshot| snapshot.labels.clone())
+            .unwrap_or_default(),
+        state: crate::IssueMonitorIssueState::Open,
+        body: snapshot.map(|snapshot| snapshot.body.clone()),
+        url: None,
+        readiness: crate::IssueMonitorReadiness::NotApplicable,
+        updated_at: None,
+    }
 }
 
 /// Render a claim status as the word the refusal detail names it by.
@@ -9112,6 +9140,7 @@ mod tests {
         launched_window_id: Option<&str>,
     ) -> crate::issue_monitor::IssueMonitorInboxSummary {
         crate::issue_monitor::IssueMonitorInboxSummary {
+            start_waits: Vec::new(),
             needs_human_reason: None,
             dependency: None,
             launch_tier: None,
@@ -13929,6 +13958,41 @@ mod tests {
         }
     }
 
+    /// Scheduler FR-040 / AC-007: an Issue that only groups others is refused
+    /// with the reason, before anything is written to GitHub.
+    #[test]
+    fn queue_push_refuses_an_issue_that_only_groups_others() {
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        queue_push_issue(&mut env, 4803, None);
+        env.client.seed(gwt_github::IssueSnapshot {
+            author_login: None,
+            number: IssueNumber(4900),
+            title: "theme".into(),
+            body: "## Acceptance Criteria\n- [ ] AC-1: every child is done\n".into(),
+            labels: vec![gwt_github::client::THEME_LABEL.to_string()],
+            state: IssueState::Open,
+            updated_at: UpdatedAt::new("2026-12-24T09:00:00Z"),
+            comments: Vec::new(),
+        });
+
+        let (code, payload) = run_queue_push(&mut env, vec![4900, 4803], false);
+
+        assert_eq!(code, 1);
+        assert_eq!(payload["accepted"], serde_json::json!([4803]));
+        let refusal = &payload["results"][0];
+        assert_eq!(refusal["number"], 4900);
+        assert!(refusal.to_string().contains("groups_issues"), "{refusal}");
+        assert!(
+            refusal.to_string().contains("queue the Issues under it"),
+            "{refusal}"
+        );
+        assert_eq!(queued_numbers(&repo), vec![4803]);
+    }
+
     /// Issue #4819 AC-4 / AC-1 / AC-3: the 2026-09-30 observation. #4803 and
     /// #4812 were pushed in one call; #4803 landed in the queue and #4812 did
     /// not, and the operation answered `ok: true` with no reason either time.
@@ -15379,6 +15443,7 @@ mod tests {
             needs_human_count: Some(1),
             released: Vec::new(),
             inbox: vec![crate::issue_monitor::IssueMonitorInboxSummary {
+                start_waits: Vec::new(),
                 needs_human_reason: None,
                 dependency: None,
                 launch_tier: None,
@@ -15542,6 +15607,7 @@ mod tests {
                 needs_human_count: Some(1),
                 released: Vec::new(),
                 inbox: vec![crate::issue_monitor::IssueMonitorInboxSummary {
+                    start_waits: Vec::new(),
                     needs_human_reason: None,
                     dependency: None,
                     launch_tier: None,
@@ -16061,6 +16127,15 @@ mod tests {
                 .remove("caller_host_identity"),
             Some(serde_json::json!(crate::process::current_host_identity()))
         );
+        for row in status["inbox"].as_array_mut().unwrap().iter_mut().take(2) {
+            assert_eq!(
+                row.as_object_mut().unwrap().remove("start_waits"),
+                Some(serde_json::json!([{
+                    "code": "settings_missing",
+                    "message": "Agent settings are missing for this project.",
+                }]))
+            );
+        }
         assert_eq!(
             status,
             serde_json::json!({
@@ -20569,6 +20644,7 @@ command = "my-agent-cli"
             needs_human_count: Some(0),
             released: Vec::new(),
             inbox: vec![crate::issue_monitor::IssueMonitorInboxSummary {
+                start_waits: Vec::new(),
                 needs_human_reason: None,
                 dependency: None,
                 launch_tier: None,
