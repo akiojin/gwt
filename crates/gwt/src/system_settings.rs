@@ -1132,6 +1132,7 @@ mod tests {
                 started_rx.recv().unwrap();
                 // Gives a save that reads outside the lock time to do so. The
                 // assertions hold for the locked one however long this takes.
+                // test-hygiene: allow-short-duration Only widens the window an unlocked save would use; the locked one passes at any length.
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 release_tx.send(()).unwrap();
             });
