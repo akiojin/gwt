@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{io, path::Path};
 
+pub(super) mod administration;
 mod delegated;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -429,6 +430,7 @@ fn execute<E: CliEnv>(
     authorization: &Authorization,
 ) -> io::Result<Value> {
     validate(intent)?;
+    administration::require_delegated(env, intent)?;
     if matches!(
         intent.operation.as_str(),
         "actions.release_policy.add"
@@ -1093,10 +1095,11 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         let _session = registered_pm(&repo);
         let mut env = crate::cli::TestEnv::new(repo.clone());
-        env.required_checks = json!({"strict":false,"checks":[{"context":"Rust","app_id":7},{"context":"Old","app_id":null}]});
+        env.isolated_administration = true;
+        env.required_checks = json!({"strict":false,"checks":[{"context":"Rust","app_id":7}]});
         let intent = OperationIntent {
             operation: "repository.required_checks.update".into(),
-            params: json!({"branch":"develop","add":["Test (Frontend + WebView E2E)"],"remove":["Old"]}),
+            params: json!({"branch":"develop","add":["Test (Frontend + WebView E2E)"]}),
         };
         let approval = pm_authorization::record_approval(
             &repo,
@@ -1130,7 +1133,7 @@ mod tests {
             "Test (Frontend + WebView E2E)"
         );
         let audit = std::fs::read_to_string(pm_authorization::audit_path(&repo)).unwrap();
-        assert!(audit.contains("Old") && audit.contains("Frontend"));
+        assert!(audit.contains("Rust") && audit.contains("Frontend"));
         env.stdin =
             json!({"operation":intent.operation,"params":{"branch":"feature","add":["Other"]}})
                 .to_string();
