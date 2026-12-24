@@ -777,7 +777,24 @@ mod tests {
             .as_array()
             .expect("monitoring rules");
 
-        assert_eq!(rules.len(), PerfRoute::ALL.len() + 2);
+        let paths: Vec<_> = super::super::path_budget::PATH_BUDGETS
+            .iter()
+            .filter_map(|path| match path.measured_by {
+                super::super::path_budget::MeasuredBy::PerfLog(target) => {
+                    Some((target, path.budget_ms))
+                }
+                super::super::path_budget::MeasuredBy::BrowserDriver(_) => None,
+            })
+            .collect();
+        assert_eq!(rules.len(), PerfRoute::ALL.len() + paths.len() + 2);
+        for (target, budget) in paths {
+            let rule = rules
+                .iter()
+                .find(|rule| rule["target"] == target)
+                .expect("every recorded path has a rule even when unmeasured");
+            assert_eq!(rule["budget"], budget);
+            assert_eq!(rule["budget_source"], "path_specific");
+        }
         for route in PerfRoute::ALL {
             let rule = rules
                 .iter()
