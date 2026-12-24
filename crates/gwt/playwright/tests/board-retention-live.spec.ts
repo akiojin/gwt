@@ -74,7 +74,7 @@ test("ordinary reconnect recovers Board and Logs reads without losing drafts or 
     await expect(board.locator(".board-destination-text")).toHaveText("Slack #stale-reconnect");
     await page.evaluate(() => (window as any).__boardLogsReconnect.old.close());
     await expect.poll(() => page.evaluate(() => (window as any).__boardLogsReconnect.recovered))
-      .toEqual([{ kind: "load_board", id: boardId, all: false },
+      .toEqual([{ kind: "load_board", id: boardId, all: true },
         { kind: "load_logs", id: logsId, scope: "project" }]);
     await expect.poll(() => page.evaluate(({ boardId, logsId }) => {
       const state = (window as any).__boardLogsReconnect;

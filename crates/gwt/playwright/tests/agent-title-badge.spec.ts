@@ -92,11 +92,11 @@ test.describe("Agent title role and worktree badges", () => {
     const board = page.locator(".workspace-window[data-id='board-1']");
     await expect(board).toBeVisible();
     const authored = board.locator("[data-board-entry-id='named-post']");
-    await expect(authored.locator(".board-message-meta")).toContainText("ミオ (Codex)");
-    await expect(board.locator(".board-reply-quote")).toContainText("Reply to ミオ (Codex)");
-    await authored.locator(".board-reply-button").click();
-    await expect(board.locator(".board-reply-banner-text")).toContainText("Replying to ミオ (Codex)");
-    await authored.locator(".board-message-meta").scrollIntoViewIfNeeded();
+    await expect(authored.locator(".board-message-meta").first()).toContainText("ミオ (Codex)");
+    await expect(authored.locator(".board-replies [data-board-entry-id='reply-post']")).toContainText("了解です。");
+    await authored.locator(":scope > .board-message-actions .board-reply-button").click();
+    await expect(authored.getByRole("textbox", { name: "Reply to ミオ (Codex)" })).toBeFocused();
+    await authored.locator(".board-message-meta").first().scrollIntoViewIfNeeded();
     const screenshot = info.outputPath("board-agent-names.png");
     await board.screenshot({ path: screenshot });
     await info.attach("Board agent names", { path: screenshot, contentType: "image/png" });

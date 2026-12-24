@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { installEmbeddedRoutes, ORIGIN_URL } from "./_helpers/embedded-frontend";
 
-test("Board preserves posts across incremental updates and supports replies and lane folding", async ({ page }, info) => {
+test("Board preserves posts across incremental updates and supports replies", async ({ page }, info) => {
   const theme = info.project.name.endsWith("light") ? "light" : "dark";
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -55,41 +55,37 @@ test("Board preserves posts across incremental updates and supports replies and 
   });
   await expect(page.locator(".board-message.user .is-plaintext")).toHaveText("<b>Thanks</b>");
   await expect(page.locator(".board-message.user .agent-dot")).toHaveCount(0);
-  await expect(first.locator(".board-reply-button")).toBeFocused();
+  await expect(first.locator(":scope > .board-message-actions .board-reply-button")).toBeFocused();
   expect(await page.evaluate(() => getSelection()?.toString())).toBe("Ready");
-  await page.locator(".board-reply-quote").click();
-  await expect(first).toBeFocused();
-  await first.locator(".board-reply-button").click();
-  await expect(page.locator(".board-textarea")).toBeFocused();
-  await expect(page.locator(".board-reply-banner")).toContainText("Agent");
+  await expect(first.locator('.board-replies [data-board-entry-id="b"]')).toBeVisible();
+  const answer = first.locator(":scope > .board-message-actions .board-reply-button");
+  const reply = first.getByRole("textbox", { name: "Reply to Agent" });
+  await answer.click();
+  await expect(reply).toBeFocused();
+  await reply.fill(" Draft reply ");
   const body = page.locator(".board-textarea");
   const title = page.locator(".board-title-input");
   await expect(title).toHaveAttribute("maxlength", "150");
   await title.fill(" Subject ");
   await body.fill(" Draft ");
   await page.getByRole("button", { name: "Cancel reply" }).click();
-  await expect(page.locator(".board-reply-banner")).toHaveCount(0);
-  await first.locator(".board-reply-button").click();
+  await expect(reply).toHaveCount(0);
+  await answer.click();
+  await expect(reply).toHaveValue(" Draft reply ");
   await expect(body).toHaveValue(" Draft ");
   await expect(title).toHaveValue(" Subject ");
-  await page.getByRole("button", { name: "Load earlier entries" }).click();
+  await page.getByRole("button", { name: "Load earlier posts" }).click();
   await expect(page.locator(".board-load-older")).toHaveCount(0);
   await expect(first).toBeVisible();
   await page.screenshot({ path: info.outputPath("board.png") });
-  const lane = page.locator(".board-lane-header");
-  await lane.click();
-  await expect(lane).toHaveAttribute("aria-expanded", "false");
-  await expect(first).toBeHidden();
-  await lane.click();
-  await expect(first).toBeVisible();
+  await reply.dispatchEvent("keydown", { key: "Enter", shiftKey: true, isComposing: true });
   await body.dispatchEvent("keydown", { key: "Enter", shiftKey: true, isComposing: true });
   expect(await page.evaluate(() => (window as any).posts)).toEqual([]);
-  await body.press("Shift+Enter");
-  await expect(page.getByRole("button", { name: "Saving..." })).toBeDisabled();
+  await reply.press("Shift+Enter");
+  await expect(first.getByRole("button", { name: "Saving..." })).toBeDisabled();
   await body.press("Shift+Enter");
   expect(await page.evaluate(() => (window as any).posts)).toEqual([
-    expect.objectContaining({ body: "Draft", title: "Subject", parent_id: "a",
-      broadcast: true, target_workspace: null }),
+    expect.objectContaining({ entry_kind: "status", body: "Draft reply", parent_id: "a" }),
   ]);
   expect(errors).toEqual([]);
 });

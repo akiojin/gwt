@@ -1,6 +1,6 @@
 import { AgentKanban } from "../surfaces/AgentKanban.jsx";
 import { WorkTerminalHeader, WorksOverview } from "../surfaces/WorksOverview.jsx";
-import { BoardToolbar } from "../surfaces/BoardToolbar.jsx";
+import { BoardToolbar, BoardWorks } from "../surfaces/BoardToolbar.jsx";
 import { LogsWindow } from "../surfaces/LogEntries.jsx";
 import { BoardComposer } from "../surfaces/BoardComposer.jsx";
 import { BoardTimeline } from "../surfaces/BoardTimeline.jsx";
@@ -67,6 +67,7 @@ const islands = Object.freeze({
   "works-overview": WorksOverview,
   "work-terminal-header": WorkTerminalHeader,
   "board-toolbar": BoardToolbar,
+  "board-works": BoardWorks,
   "board-composer": BoardComposer,
   "board-timeline": BoardTimeline,
   "pm-chat": PmChat,

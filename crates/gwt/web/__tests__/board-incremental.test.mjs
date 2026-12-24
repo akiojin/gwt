@@ -161,7 +161,7 @@ test("Issue #5531: resync reissues lost Board and Logs reads without clearing th
   surface.resyncBoardLogs(["board", "logs"]);
 
   assert.deepEqual(sent, [
-    { kind: "load_board", id: "board", all: false },
+    { kind: "load_board", id: "board", all: true },
     { kind: "load_logs", id: "logs", scope: "global" },
   ]);
   assert.equal(state.loadingOlder, false);
@@ -219,6 +219,7 @@ test("Issue #5531: a lost post reply settles from the recovered Board without lo
 
 test("Board scope changes request a fresh projection through the existing all flag", () => {
   const { surface, state, receive, sent } = fixture();
+  state.audienceFilter = "workspace";
   surface.requestBoard("board");
   receive([entry("1")]);
   state.audienceFilter = "all";
@@ -305,4 +306,45 @@ test("Board live pushes preserve an in-flight history cursor without leaving an 
   assert.deepEqual(state.entries.map((entry) => entry.id),
     Array.from({ length: 1000 }, (_, i) => `post-${950 + i}`));
   assert.equal(state.hasNewerEntries, true);
+});
+
+// SPEC board-window FR-043 / AC-023.
+test("posts that arrive after the first read are unread; history and your own posts are not", () => {
+  const { surface, state, receive } = fixture();
+  receive([longRunEntry(10)], true);
+  assert.equal(state.unread.size, 0, "opening the Board marks nothing");
+  receive([longRunEntry(11), { ...longRunEntry(12), author_kind: "user" }]);
+  surface.applyBoardLogsReceiveEvent({ kind: "board_history_page", id: "board", entries: [longRunEntry(5)], has_more_before: false });
+  receive([longRunEntry(6)]);
+  assert.deepEqual([...state.unread], [["post-11", true]]);
+});
+
+// SPEC board-window FR-042 / AC-024.
+test("a reply goes to the Work and the author of its post and leaves the new post's draft alone", () => {
+  const { surface, state, receive, sent } = fixture();
+  receive([{ ...entry("1"), author: "Codex", author_kind: "agent", origin_agent_id: "codex", audience: ["work-a"] }]);
+  Object.assign(state, { composerBody: "Unsent post", composerTitle: "Subject", replyParentId: "1" });
+  state.replyDrafts.set("1", " Agreed ");
+  surface.submitBoardEntry("board", true);
+  surface.submitBoardEntry("board", true);
+  assert.equal(sent.length, 1, "one reply is sent once");
+  assert.deepEqual(sent[0], { kind: "post_board_entry", id: "board", entry_kind: "status", body: "Agreed", title: null,
+    parent_id: "1", topics: [], owners: [], mentions: [{ target_kind: "agent", target: "codex", label: "Codex" }],
+    target_workspace: "work-a", broadcast: false });
+  receive([{ ...entry("2", "Agreed"), author_kind: "user", parent_id: "1" }]);
+  assert.equal(state.replyParentId, null);
+  assert.equal(state.replyDrafts.size, 0);
+  assert.equal(state.focusEntryId, "2");
+  assert.deepEqual([state.composerBody, state.composerTitle], ["Unsent post", "Subject"]);
+});
+
+test("the post types you choose are stored as their kinds, and a hidden post returns to all posts", () => {
+  const { surface, state, receive, sent } = fixture();
+  receive([entry("1")]);
+  Object.assign(state, { composerBody: "Found it", composerType: "finding", typeFilter: "question" });
+  surface.submitBoardEntry("board");
+  assert.equal(sent[0].entry_kind, "impact");
+  receive([{ ...entry("2", "Found it"), author_kind: "user", kind: "impact" }]);
+  assert.equal(state.typeFilter, "");
+  assert.equal(state.composerBody, "");
 });

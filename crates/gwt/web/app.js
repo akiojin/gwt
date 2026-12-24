@@ -4071,6 +4071,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         deriveCurrentProjectWorkspaceIds,
         syncCurrentProjectWorkspaceIds,
         refreshBoardCurrentWorkspaceId,
+        refreshBoardWorks,
         mountBoardWindow,
         mountLogsWindow,
         applyBoardLogsReceiveEvent,
@@ -4101,6 +4102,23 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         activeProjectTab,
         getActiveWorkProjection: () => activeWorkProjection,
         projectWindowContextById,
+        boardAvatars: () => {
+          const members = rosterModel.read().members;
+          return {
+            version: members.map(({ name, avatar }) => `${name}:${avatar?.preset_id || avatar?.image?.length || ""}`).join("|"),
+            find: entry => {
+              const name = String(entry.origin_agent_name || "").trim();
+              const member = members.find(item => item.assignment?.session_id && item.assignment.session_id === entry.origin_session_id)
+                || (name && members.find(item => item.name === name));
+              return member ? agentAvatar(member) : null;
+            },
+          };
+        },
+        askProjectManager: text => {
+          keepHomeQuote(window, { project: activeProjectKey(), text });
+          window.location.assign(`${HUB_URL_PATH}?${new URLSearchParams({ project: activeProjectKey() })}`);
+        },
+        openIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
       });
 
       function openIssueLaunchWizard(windowId, issueNumber) {
@@ -5107,6 +5125,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
                     disposeProfileWindow(windowId);
                     branchListStateMap.delete(windowId);
                     boardStateMap.get(windowId)?.toolbarIsland?.unmount();
+                    boardStateMap.get(windowId)?.worksIsland?.unmount();
                     boardStateMap.get(windowId)?.timelineIsland?.unmount();
                     boardStateMap.get(windowId)?.composerIsland?.unmount();
                     boardStateMap.delete(windowId);
@@ -5438,6 +5457,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           deriveCurrentProjectWorkspaceIds(activeWorkspace() || {}),
         );
         refreshBoardCurrentWorkspaceId();
+        refreshBoardWorks();
         workspaceOverviewSurface.renderWindows();
         scheduleKnowledgeRelatedWorkRefresh();
         recomputeOperatorTelemetry();

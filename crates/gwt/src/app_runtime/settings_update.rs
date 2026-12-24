@@ -497,6 +497,7 @@ impl AppRuntime {
             resolved_channel: routing.channel,
             signed_in: routing.signed_in,
             message,
+            discussion: gwt::board_discussion_sync::view(path),
         }
     }
 

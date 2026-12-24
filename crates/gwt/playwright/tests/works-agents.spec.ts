@@ -95,10 +95,10 @@ test.describe("Works and Agents approved baseline", () => {
     await board.locator(".board-load-older").click();
     await expect(board.getByText("Before handoff", { exact: true })).toBeVisible();
     expect(await sent(page)).toContainEqual(expect.objectContaining({ kind: "load_board_history", all: true }));
-    await expect(board.locator(".board-status")).toHaveText("3 entries", { timeout: 3000 });
+    await expect(board.locator(".board-status")).toBeEmpty({ timeout: 3000 });
     await expect(board.locator(".board-composer-to-select")).toHaveValue("current");
     await board.locator('[data-board-entry-id="old"] .board-reply-button').click();
-    await expect(board.locator(".board-reply-banner")).toContainText("Before handoff");
+    await expect(board.locator('[data-board-entry-id="old"] .board-reply-textarea')).toBeFocused();
     await page.screenshot({ path: info.outputPath("work-board-history.png") });
     await board.getByRole("button", { name: "Cancel reply" }).click();
     await board.locator(".board-all-filter").click();

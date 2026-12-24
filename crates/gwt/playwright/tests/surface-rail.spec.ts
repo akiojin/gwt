@@ -1122,26 +1122,28 @@ test.describe("Surface rail", () => {
       kind: "board_entries", id: "board-window", entries: [], has_more_before: false,
     }));
     await receive();
-    await expect(status).toHaveText("0 entries");
-    await draft.fill("Unsent draft");
-    await board.locator(".board-all-filter").click();
+    await expect(status).toBeEmpty();
     await expect(board.locator(".board-all-filter")).toHaveAttribute("aria-pressed", "true");
-    await expect(status).toHaveText("Loading coordination...");
+    await draft.fill("Unsent draft");
+    const active = board.locator(".board-workspace-filter");
+    await active.click();
+    await expect(active).toHaveAttribute("aria-pressed", "true");
+    await expect(status).toHaveText("Loading posts...");
     await page.evaluate(() => (window as any).__surfaceRailSocket().emit({
       kind: "board_error", id: "board-window", message: "Read failed",
     }));
     await expect(board.locator(".board-status.error")).toHaveText("Read failed");
     await board.getByRole("button", { name: "Refresh board" }).click();
-    await expect(status).toHaveText("Loading coordination...");
+    await expect(status).toHaveText("Loading posts...");
     await receive();
-    await expect(status).toHaveText("0 entries");
+    await expect(status).toBeEmpty();
     const forYou = board.locator(".board-for-you-filter");
     await forYou.click();
     await expect(forYou).toHaveAttribute("aria-pressed", "true");
-    await forYou.click();
-    await expect(board.locator(".board-workspace-filter")).toHaveAttribute("aria-pressed", "true");
+    await board.locator(".board-all-filter").click();
+    await expect(board.locator(".board-all-filter")).toHaveAttribute("aria-pressed", "true");
     await expect(draft).toHaveValue("Unsent draft");
-    const controls = ".board-root:visible :is(.workspace-toolbar-actions button, .board-composer-bar :is(button, input, select, textarea)):visible";
+    const controls = ".board-root:visible :is(.board-toolbar button, .board-destination-chip, .board-composer-bar :is(button, input, select, textarea)):visible";
     const sizes = () => page.locator(controls).evaluateAll(nodes => nodes.filter(node => node.isConnected).map(node => {
       const box = node.getBoundingClientRect();
       return { name: node.getAttribute("aria-label") || node.textContent!.trim().slice(0, 30) || node.className, width: box.width, height: box.height };
@@ -1155,18 +1157,18 @@ test.describe("Surface rail", () => {
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });
       const measured = await sizes();
-      expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(["All", "For you", "Work", "Refresh board", "Board destination settings", "Post"]));
+      expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(["For you", "Questions", "Refresh board", "Board destination settings, currently Local", "Send to", "Post"]));
       for (const control of measured) {
         expect(control.height, `${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
         expect(control.width, `${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
         "the page itself must not scroll sideways").toBeLessThanOrEqual(0);
-      const heading = (await board.locator(".workspace-toolbar-main").boundingBox())!;
-      const actions = (await board.locator(".workspace-toolbar-actions").boundingBox())!;
-      expect(actions.y, "the controls sit below the Board heading, not over it").toBeGreaterThanOrEqual(heading.y + heading.height - 1);
-      expect(await board.locator(".workspace-toolbar-main .knowledge-heading").evaluate(element => element.scrollWidth <= element.clientWidth + 1),
-        "the Board heading is not clipped").toBe(true);
+      const toolbar = (await board.locator(".board-toolbar").boundingBox())!;
+      const works = (await board.locator(".board-works").boundingBox())!;
+      expect(works.y, "the Works select sits below the filters, not over them").toBeGreaterThanOrEqual(toolbar.y + toolbar.height - 1);
+      expect(await board.evaluate(element => element.scrollWidth - element.clientWidth),
+        "the Board itself must not scroll sideways").toBeLessThanOrEqual(0);
       await page.screenshot({ path: info.outputPath(`board-controls-${width}.png`) });
     }
     expect(errors, "zero console/page errors").toEqual([]);
