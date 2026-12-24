@@ -1603,7 +1603,11 @@ impl LaunchWizardState {
             .docker_lifecycle_options()
             .iter()
             .any(|option| option.intent == self.docker_lifecycle_intent);
-        if !supported {
+        // Issue #4777: the service's state is unknown until launch, so the
+        // choice list cannot rule out what was saved for these launches.
+        let saved = self.preserve_profile_launch_preferences
+            && self.context.docker_service_status == gwt_docker::ComposeServiceStatus::Unknown;
+        if !supported && !saved {
             self.docker_lifecycle_intent =
                 default_docker_lifecycle_intent(self.context.docker_service_status);
         }
