@@ -1989,6 +1989,9 @@ pub(crate) struct ProjectRuntimeState {
     /// entry is consumed by native launch completion to project the owner's
     /// durable PM registration into the GUI's read-only cache.
     pub(crate) pending_pm_launches: HashMap<String, PathBuf>,
+    /// Restarts after a PM that could not be resumed. The registration, and
+    /// the crash count with it, is released on that path (#8121).
+    pub(crate) pm_fallback_restarts: pm::PmFallbackRestarts,
     pub(crate) startup_pm_wait_until: Option<std::time::Instant>,
     pub(crate) startup_pm_wait_issues: HashSet<u64>,
     /// Repositories whose explicit PM-capable pane close has been accepted but
@@ -2059,6 +2062,7 @@ pub(crate) fn initial_project_states(
                     close_project_nonces: HashMap::new(),
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
+                    pm_fallback_restarts: Default::default(),
                     startup_pm_wait_until: None,
                     startup_pm_wait_issues: Default::default(),
                     pending_pm_closes: Default::default(),
@@ -5227,6 +5231,7 @@ impl AppRuntime {
                     close_project_nonces: HashMap::new(),
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
+                    pm_fallback_restarts: Default::default(),
                     startup_pm_wait_until: None,
                     startup_pm_wait_issues: Default::default(),
                     pending_pm_closes: Default::default(),

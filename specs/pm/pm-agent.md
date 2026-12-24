@@ -2,7 +2,7 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 11
+version: 12
 revision: 1
 status: current
 depends_on:
@@ -496,6 +496,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - **AC-005**（原典 AS-PM-005）: PM プロセスが死亡したとき、次の復旧契機で PM は resume で自動再開し、会話履歴と判断文脈を引き継ぐ。
 - **AS-PM-STALE-RESTORE**（FR-002・003、#8121）: 自動復元中に旧セッションの登録が失われ、所有者が未登録として復元を拒否した場合は、そのセッションに権限を与えず、現行の登録と自動起動設定で起動を再判定する。新しい登録を解除せず、自動起動が無効なら新規起動しない。
 - **AS-PM-RESTART-RESTORE-FAILURE**（#8623、FR-026）: 保存 Session が自動復元対象外でも、Agents の明示的な `Restart with New Conversation` で古い登録を解除し、新しい Session の起動を要求できる。保存 Session にネイティブ会話 ID がなければ、通常の Restart は理由を通知して新しい会話を要求する。保存済みの起動失敗を表示するときも、失敗理由と初回観測時刻を保持し、再開できない場合の次の操作として `Restart with New Conversation` を示す。
+- **AS-PM-RESTART-FAST-EXIT**（#8121、FR-003）: 会話を記録する前に終わった PM は再開できないので、gwt は登録を解除して新しい Session を起動する。10 分以内にこれが続いたら、連続クラッシュと同じ間隔（0 秒、30 秒、120 秒、以後 300 秒）を空けて自動で起動し直す。待っている間は起動の失敗として表示し、オペレーターの明示的な Restart は待たずに実行する。
 - **AC-006**（原典 AS-PM-006）: Monitor がある Issue を NeedsHuman へ escalate したとき、PM がイベントを受信すると、PM は会話でユーザーに状況と選択肢を提示し、回答を反映（再キュー・hold・クローズ提案等）する。
 - **AC-007**（原典 AS-PM-GUI-001）: rail/floating launcher から 1 click で PM を ensure/focus/center でき、PM badge/token と running/stopped/not-started が判別できる。
 - **AC-008**（原典 AS-PM-GUI-002）: close confirmation が「次回 project open まで停止」を示し、profile 変更は pending restart と新規 conversation を示す。
@@ -1272,3 +1273,4 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 - v9 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定・明言を反映し、FR-PM-1210-1〜FR-PM-1210-8 と AC-PM-1210-1・AC-PM-1210-2 を追加した（割当は PM が決める、コスト判断の材料、失敗後の扱い、応答できないときは待つ、復元時は PM を先に起動、PM は専用に固定、完了の認定）。FR-026 に「置き換え」を明記した。 既存の文面は変えていない。
 - v10 r1（2026-12-14、#8576） FR-132・AS-PM-LOOP-INTERVAL-001 で、PM の実行間隔を端末共通の `pm-settings.json` に保存し、不正な値を拒否したときは同ファイルの内容を変えないことを明記した。
 - v11 r1（2026-12-24、#5767）：意味変更。FR-079 のうち、タスクの worktree の自動整理を specs/workspace/worktree-cleanup.md へ移した。根拠：オーナーの発言（2026-12-24）「タスクが完了したらworktreeを削除するとか」。
+- v12 r1（2026-12-24、#8121）：意味変更。AS-PM-RESTART-FAST-EXIT を追加した。会話を記録する前に終わる PM の自動の起動し直しも、連続クラッシュと同じ間隔を空ける。
