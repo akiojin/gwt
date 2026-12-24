@@ -1694,7 +1694,7 @@ impl AgentLaunchBuilder {
         }
     }
 
-    /// Issue #9072 / specs/core/qwen-code-and-zcode-alignment.md.
+    /// Issue #9072 / SPEC qwen-code-and-zcode-alignment.
     ///
     /// `skip_permissions` is never forwarded: on the command line `--yolo`
     /// also approves the project's own hooks, and gwt has no hooks there.
@@ -1716,7 +1716,7 @@ impl AgentLaunchBuilder {
         }
     }
 
-    /// Issue #9072 / specs/core/qwen-code-and-zcode-alignment.md.
+    /// Issue #9072 / SPEC qwen-code-and-zcode-alignment.
     ///
     /// ZCode takes neither a model nor an effort at launch. `--mode` and
     /// `--prompt` are never passed: the first can turn approvals off, and the
