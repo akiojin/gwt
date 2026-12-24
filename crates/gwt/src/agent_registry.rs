@@ -4294,6 +4294,16 @@ impl SessionMemberSnapshot {
             .unwrap_or_default()
     }
 
+    /// The icon of the member with this name, or the default one.
+    pub fn avatar_of(&self, name: &str) -> crate::agent_names::AgentAvatar {
+        self.registry
+            .as_ref()
+            .and_then(|registry| registry.roster.as_ref())
+            .and_then(|roster| roster.members.iter().find(|member| member.name == name))
+            .map(|member| member.avatar.clone())
+            .unwrap_or_default()
+    }
+
     pub fn designated_pm(
         &self,
         designation: &crate::first_run_setup::PmDesignation,

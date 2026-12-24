@@ -11293,9 +11293,7 @@ impl OwnerState {
                 .runtimes
                 .get(window_id)
                 .and_then(|runtime| runtime.policy.api_error.as_ref())
-                .is_some_and(|error| {
-                    error.transient && error.summary.starts_with("Selected model is at capacity")
-                })
+                .is_some_and(gwt_core::usage::ProviderApiError::is_codex_at_capacity)
         {
             return;
         }
@@ -11345,10 +11343,7 @@ impl OwnerState {
                     .runtimes
                     .get(&window_id)
                     .and_then(|runtime| runtime.policy.api_error.as_ref())
-                    .is_some_and(|error| {
-                        error.transient
-                            && error.summary.starts_with("Selected model is at capacity")
-                    })
+                    .is_some_and(gwt_core::usage::ProviderApiError::is_codex_at_capacity)
             {
                 self.cancel_policy_capacity_resume(&window_id);
                 continue;

@@ -22,6 +22,7 @@ pub fn observe_hook_operation(_kind: &'static str, _path: &std::path::Path) {
 mod guidance;
 pub mod hooks;
 pub mod inspection_guidance;
+pub mod overall_pm_guidance;
 pub mod pm_guidance;
 pub mod provider_hooks;
 pub mod registry;

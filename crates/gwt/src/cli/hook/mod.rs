@@ -36,6 +36,7 @@ pub mod forward;
 pub mod health;
 mod identity;
 pub mod known_workarounds;
+mod overall_pm;
 pub mod pm_loop_stop_check;
 pub(crate) mod pm_reporting;
 pub mod pm_spec_survey;
