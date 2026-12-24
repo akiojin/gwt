@@ -21,6 +21,7 @@
 //! tree enumeration is checkout-free and unique-commit deduplicated. Callers
 //! run this off the UI thread.
 
+mod incremental;
 mod local_payloads;
 mod surviving_copies;
 
@@ -820,6 +821,63 @@ pub fn ingest_project_work_events_paths_with_inventory(
             republished_after_conflict: true,
         };
     }
+    record_ingest_perf(&summary, started.elapsed());
+    summary
+}
+
+/// Take the Work history in with the engine `[work_history]` names.
+pub fn ingest_project_work_events(
+    project_root: &Path,
+    work_items_path: &Path,
+    state_path: &Path,
+    inventory: Option<&[crate::worktree_inventory::WorktreeEntry]>,
+    engine: gwt_config::WorkHistoryEngine,
+) -> WorkEventsIngestSummary {
+    let complete = || {
+        ingest_project_work_events_paths_with_inventory(
+            project_root,
+            work_items_path,
+            state_path,
+            inventory,
+        )
+    };
+    if engine == gwt_config::WorkHistoryEngine::Full {
+        return complete();
+    }
+    let started = std::time::Instant::now();
+    let pass = || incremental::ingest(project_root, work_items_path, state_path, inventory);
+    let mut outcome = pass();
+    if matches!(&outcome, Ok(incremental::Outcome::NeedsRecovery)) {
+        // The recovery folds what the sources still hold; the pass after it
+        // adds what only the corpus does.
+        let recovered = complete();
+        if recovered.load_error.is_some() {
+            return recovered;
+        }
+        outcome = pass().map(|outcome| match outcome {
+            incremental::Outcome::Done(summary) => {
+                incremental::Outcome::Done(WorkEventsIngestSummary {
+                    projection_rebuilt: true,
+                    rebuild_trigger: recovered.rebuild_trigger.clone(),
+                    events_applied: summary.events_applied + recovered.events_applied,
+                    ..summary
+                })
+            }
+            incremental::Outcome::NeedsRecovery => incremental::Outcome::Done(recovered.clone()),
+        });
+    }
+    let summary = match outcome {
+        Ok(incremental::Outcome::Done(summary)) => summary,
+        Ok(incremental::Outcome::NeedsRecovery) => WorkEventsIngestSummary::default(),
+        Err(gwt_core::error::GwtError::WorkspaceStateLoad(error)) => WorkEventsIngestSummary {
+            load_error: Some(error),
+            ..WorkEventsIngestSummary::default()
+        },
+        Err(error) => {
+            tracing::warn!(%error, "work history: pass failed; the next one starts over");
+            WorkEventsIngestSummary::default()
+        }
+    };
     record_ingest_perf(&summary, started.elapsed());
     summary
 }
@@ -4026,7 +4084,7 @@ mod tests {
     use sha2::Digest;
     use std::process::Command;
 
-    fn run(cmd: &mut Command) {
+    pub(super) fn run(cmd: &mut Command) {
         let output = cmd.output().expect("git command should run");
         assert!(
             output.status.success(),
@@ -4036,7 +4094,7 @@ mod tests {
         );
     }
 
-    fn init_repo(path: &Path) {
+    pub(super) fn init_repo(path: &Path) {
         run(gwt_core::process::hidden_command("git")
             .args(["init", "--initial-branch=main"])
             .current_dir(path));
@@ -4051,7 +4109,7 @@ mod tests {
             .current_dir(path));
     }
 
-    fn event_line(id: &str, work_id: &str, title: &str, updated_at: &str) -> String {
+    pub(super) fn event_line(id: &str, work_id: &str, title: &str, updated_at: &str) -> String {
         format!(
             "{{\"id\":\"{id}\",\"work_item_id\":\"{work_id}\",\"kind\":\"start\",\"updated_at\":\"{updated_at}\",\"title\":\"{title}\",\"status_category\":\"active\"}}"
         )
@@ -5480,7 +5538,7 @@ mod tests {
         std::fs::create_dir_all(repo.join(".gwt/work")).expect("complete local source discovery");
     }
 
-    fn folded_work_items(work_items_path: &Path) -> serde_json::Value {
+    pub(super) fn folded_work_items(work_items_path: &Path) -> serde_json::Value {
         let projection =
             gwt_core::workspace_projection::load_workspace_work_items_from_path(work_items_path)
                 .unwrap()
@@ -5750,7 +5808,7 @@ mod tests {
         files
     }
 
-    fn write_shard(worktree: &Path, id: &str, work_id: &str) -> PathBuf {
+    pub(super) fn write_shard(worktree: &Path, id: &str, work_id: &str) -> PathBuf {
         let event = event_line(id, work_id, "Grouped intake work", "2026-09-15T01:00:00Z");
         let digest = format!("{:x}", sha2::Sha256::digest(id.as_bytes()));
         let shard = worktree

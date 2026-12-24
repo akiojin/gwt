@@ -776,7 +776,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }
         "workspace.projection_prune" | "workspace.projection-prune" => {
             CliCommand::Workspace(WorkspaceCommand::ProjectionPrune {
-                dry_run: optional_bool(params, "dry_run")?.unwrap_or(false),
+                dry_run: optional_bool(params, "dry_run")?.unwrap_or(true),
                 ids: optional_string_vec(params, "ids")?,
             })
         }
@@ -6370,7 +6370,11 @@ mod tests {
         ));
         assert!(matches!(
             ok("workspace.projection-prune", json!({})),
-            CliCommand::Workspace(WorkspaceCommand::ProjectionPrune { .. })
+            CliCommand::Workspace(WorkspaceCommand::ProjectionPrune { dry_run: true, .. })
+        ));
+        assert!(matches!(
+            ok("workspace.projection_prune", json!({"dry_run": false})),
+            CliCommand::Workspace(WorkspaceCommand::ProjectionPrune { dry_run: false, .. })
         ));
     }
 

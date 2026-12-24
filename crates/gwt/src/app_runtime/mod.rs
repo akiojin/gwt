@@ -5901,11 +5901,16 @@ impl AppRuntime {
                 listed.as_slice()
             }
         };
-        let summary = crate::work_events_ingest::ingest_project_work_events_paths_with_inventory(
+        // Read per pass, so `[work_history]` takes effect without a restart.
+        let engine = gwt_config::Settings::load()
+            .map(|settings| settings.work_history.engine)
+            .unwrap_or_default();
+        let summary = gwt::project_work_events::ingest_project_work_events(
             &project_root,
             work_items_path,
             state_path,
             Some(worktree_inventory),
+            engine,
         );
         if let Some(error) = summary.load_error.as_ref() {
             return Some(UserEvent::WorkspaceStateLoadFailed {

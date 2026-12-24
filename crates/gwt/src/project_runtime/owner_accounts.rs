@@ -171,6 +171,12 @@ impl OwnerState {
             return Err("The account used by the pane has changed.".into());
         }
         let account_id = account.account_id.clone();
+        if deleted.is_none() && self.pane_conversation_is_bound_to_its_account(id) {
+            return Err(
+                "A Claude Code conversation can only continue with the account that started it."
+                    .into(),
+            );
+        }
         let state = self.account_switches.entry(id.into()).or_default();
         if let Some(request) = &mut state.request {
             request.account_deleted |= deleted.is_some();
@@ -189,6 +195,16 @@ impl OwnerState {
         Ok(())
     }
 
+    /// Whether the pane's saved conversation can only go on where it is.
+    fn pane_conversation_is_bound_to_its_account(&mut self, id: &str) -> bool {
+        // The conversation may have been saved after the pane was launched.
+        self.refresh_owner_session_snapshot(id);
+        self.runtimes
+            .get(id)
+            .and_then(|runtime| runtime.agent.as_ref())
+            .is_some_and(|agent| conversation_is_bound_to_its_account(&agent.snapshot))
+    }
+
     pub(super) fn request_quota_account_switch(
         &mut self,
         id: &str,
@@ -201,12 +217,15 @@ impl OwnerState {
         let Some(runtime) = self.runtimes.get(id) else {
             return false;
         };
+        let incarnation = runtime.incarnation;
         let Some(agent) = runtime.agent.as_ref() else {
             return false;
         };
         let Some(account) = agent.snapshot.execution_account.as_ref() else {
             return false;
         };
+        let account_id = account.account_id.clone();
+        let has_feedback = agent.feedback.is_some();
         if self.account_switches.get(id).is_some_and(|state| {
             state.request.as_ref().is_some_and(|request| {
                 request.incarnation == runtime.incarnation
@@ -227,15 +246,18 @@ impl OwnerState {
         {
             return false;
         }
+        if self.pane_conversation_is_bound_to_its_account(id) {
+            return false;
+        }
         let state = self.account_switches.entry(id.into()).or_default();
         let resets_at = resets_at
             .as_deref()
             .and_then(UtcTimestamp::parse_rfc3339)
             .filter(|reset| *reset > now);
-        state.attempts.record_limit(&account.account_id, resets_at);
+        state.attempts.record_limit(&account_id, resets_at);
         state.request = Some(SwitchRequest {
-            incarnation: runtime.incarnation,
-            account_id: account.account_id.clone(),
+            incarnation,
+            account_id,
             reason: AccountSwitchReason::RateLimit,
             account_deleted: false,
             selected: None,
@@ -244,7 +266,7 @@ impl OwnerState {
         state.next_check = None;
         state.replay_incarnation = None;
         if state.replay.is_none() {
-            state.replay = if agent.feedback.is_some() {
+            state.replay = if has_feedback {
                 Some("Please continue the work.\r".into())
             } else {
                 state.input.submitted.clone()
@@ -824,6 +846,14 @@ fn deleted_account_hold(other_environments: &[String]) -> String {
     )
 }
 
+/// Claude Code keeps a conversation in the account that started it, and
+/// resuming it under another account is refused. Stopping its pane for a
+/// switch would only lose the work that waiting for the reset continues.
+fn conversation_is_bound_to_its_account(session: &gwt_agent::Session) -> bool {
+    session.agent_id == gwt_agent::AgentId::ClaudeCode
+        && session.exact_resume_session_id().is_some()
+}
+
 fn ready_to_switch(runtime: &WindowRuntime, request: &SwitchRequest) -> bool {
     runtime.incarnation == request.incarnation
         && runtime.agent.as_ref().is_some_and(|agent| {
@@ -842,6 +872,28 @@ fn ready_to_switch(runtime: &WindowRuntime, request: &SwitchRequest) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{AccountSwitchState, Instant, SubmittedInput};
+
+    #[test]
+    fn only_a_saved_claude_conversation_stays_with_its_account() {
+        let session = |agent: gwt_agent::AgentId, conversation: Option<&str>| {
+            let mut session = gwt_agent::Session::new(std::path::Path::new("/work"), "work", agent);
+            session.agent_session_id = conversation.map(str::to_string);
+            session
+        };
+        let id = "11111111-1111-4111-8111-111111111111";
+        use gwt_agent::AgentId::{ClaudeCode, Codex};
+        assert!(super::conversation_is_bound_to_its_account(&session(
+            ClaudeCode,
+            Some(id)
+        )));
+        assert!(!super::conversation_is_bound_to_its_account(&session(
+            ClaudeCode, None
+        )));
+        assert!(!super::conversation_is_bound_to_its_account(&session(
+            Codex,
+            Some(id)
+        )));
+    }
 
     #[test]
     fn account_switch_deletion_hold_names_other_tools_without_resuming() {
