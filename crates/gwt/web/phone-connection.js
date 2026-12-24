@@ -1,0 +1,94 @@
+// Settings > Phone connection (Issue #6476): turn it on, show a phone its
+// code, allow the phone, and end a phone's access. Served only to the screen
+// on this computer; agents have no command for it.
+
+import { createIslandContainer, mountIsland, removeIslandContainer } from "./react/islands.js";
+import { createUiStateStore } from "./ui-state-store.js";
+import { qrPath } from "./qr-code.js";
+
+const ENDPOINT = "/internal/mobile/panel";
+// Asked only while the person waits for the next step of a pairing.
+const WAITING_MS = 1_000;
+const MOVING = new Set(["preparing", "approve_at_github", "scan", "waiting"]);
+
+export function createPhoneConnection({ window, project }) {
+  const model = createUiStateStore({ view: null, qr: null, error: "", now: 0 });
+  let shown = 0;
+  let timer = null;
+  let request = 0;
+  let drawn = null;
+
+  // The code holds a key: it stays in this closure and reaches the page only
+  // as a picture, or on the person's own clipboard.
+  let code = "";
+  const update = change => model.update(state => ({ ...state, ...change, now: Math.floor(Date.now() / 1000) }));
+
+  function accept(view) {
+    code = view.pairing.code ?? "";
+    if (drawn?.code !== code) drawn = code ? { code, qr: qrPath(code) } : null;
+    const { code: _key, ...pairing } = view.pairing;
+    update({ view: { ...view, pairing }, qr: drawn?.qr ?? null, error: "" });
+  }
+
+  async function act(action) {
+    const mine = (request += 1);
+    window.clearTimeout(timer);
+    let answer;
+    try {
+      const response = await window.fetch(ENDPOINT, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(action),
+        cache: "no-store",
+      });
+      const body = await response.json().catch(() => ({}));
+      answer = response.ok ? { view: body } : { error: body.error || "gwt could not do this. Try again." };
+    } catch {
+      answer = { error: "Not connected to gwt. Try again once the connection is back." };
+    }
+    // A later press already asked for something newer.
+    if (mine !== request) return;
+    if (answer.view) accept(answer.view);
+    else update({ error: answer.error });
+    if (shown && moving()) timer = window.setTimeout(() => act({ action: "status" }), WAITING_MS);
+  }
+
+  const moving = () => MOVING.has(model.read().view?.pairing.stage);
+
+  const actions = Object.freeze({
+    turnOn: () => act({ action: "enable" }),
+    turnOff: () => act({ action: "disable" }),
+    pair(createRepository = false) {
+      const key = project();
+      if (!key) return update({ error: "Open a project first. A phone is allowed for one project." });
+      return act({ action: "pair", project: key, create_repository: createRepository });
+    },
+    cancelPairing: () => act({ action: "cancel_pairing" }),
+    approve: requestId => act({ action: "approve", request_id: requestId }),
+    refuse: requestId => act({ action: "refuse", request_id: requestId }),
+    endAccess: deviceId => act({ action: "revoke", device_id: deviceId }),
+    copyCode: () => window.navigator.clipboard.writeText(code),
+  });
+
+  return Object.freeze({
+    model,
+    actions,
+    /// Show the panel in `container` and read the state once. The returned
+    /// function takes it away again.
+    mount(container) {
+      const host = createIslandContainer(container);
+      const island = mountIsland("phone-connection", host, { store: model, actions });
+      shown += 1;
+      act({ action: "status" });
+      return () => {
+        shown -= 1;
+        island.unmount();
+        removeIslandContainer(host);
+        if (shown) return;
+        window.clearTimeout(timer);
+        // A code left on a screen nobody looks at could be photographed.
+        if (moving()) actions.cancelPairing();
+      };
+    },
+  });
+}

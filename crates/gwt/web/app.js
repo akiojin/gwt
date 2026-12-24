@@ -96,6 +96,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // every Settings window and owns both navigation entry points.
       import { createPmSettingsPanel } from "/pm-settings-panel.js";
       import { createProjectAutonomyControl } from "/project-autonomy.js";
+      import { createPhoneConnection } from "/phone-connection.js";
       import { createToastStack } from "/toast-host.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
       import { createNotificationCenter } from "/notification-center.js";
@@ -4993,6 +4994,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         renderPmEnvironments: renderPmExecutionEnvironments,
         projectEnvironmentSetsModel,
         projectAutonomyPmModel,
+        phoneConnection: createPhoneConnection({ window, project: () => activeProjectTab()?.project_key ?? null }),
         // Issue #8511: the project execution state lives with the project
         // stop/start control, not on Agents.
         createProjectAutonomyControl: options => {

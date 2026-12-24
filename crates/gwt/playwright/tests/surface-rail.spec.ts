@@ -980,11 +980,19 @@ test.describe("Surface rail", () => {
     test.use({ hasTouch: true });
     const settingsPanelIds = [
       "system", "supported-agents", "custom-agents", "agent-backends",
-      "usage", "issues", "hooks",
+      "usage", "phone", "issues", "hooks",
     ];
+    // Issue #6476: a turned-on phone connection, so its buttons are measured too.
+    // Registered after the embedded routes, which otherwise answer 404 first.
+    const installPhoneConnection = (page: Page) => page.route("**/internal/mobile/panel", route => route.fulfill({ json: {
+      available: true, enabled: true, page: "https://phone.example", pairing: { stage: "none" },
+      devices: [{ device_id: "d1", name: "Phone", project: "p", expires_at: 1893456000, revoked: false }],
+      link: { repository: "owner/gwt-mobile-link", github_problem: null, revocations_left: 0, last_failure: null },
+    } }));
     test("Settings navigation tabs are 44px tap targets on a phone", async ({ page }, info) => {
       const errors = captureBrowserErrors(page);
       await installSurfaceAssets(page);
+      await installPhoneConnection(page);
       await installSurfaceRailBackend(page);
       await page.goto(surfaceAppUrl);
       await page.locator("#app-tools [data-surface='settings']").click();
@@ -1028,6 +1036,7 @@ test.describe("Surface rail", () => {
     test("Settings panel form controls are 44px tap targets on a phone", async ({ page }, info) => {
       const errors = captureBrowserErrors(page);
       await installSurfaceAssets(page);
+      await installPhoneConnection(page);
       await installSurfaceRailBackend(page);
       await page.goto(surfaceAppUrl);
       await page.locator("#app-tools [data-surface='settings']").click();
@@ -1042,6 +1051,8 @@ test.describe("Surface rail", () => {
         mode_args: { normal: [], continue: [], resume: [] }, skip_permissions_args: [], env: {} }] }));
       await tabs.filter({ hasText: "Custom Agents" }).click();
       await expect(settings.locator(".icon-button:visible")).not.toHaveCount(0);
+      await tabs.filter({ hasText: "Phone connection" }).click();
+      await expect(settings.getByRole("button", { name: "Show QR code" })).toBeVisible();
       const targets = () => settings.evaluate(root => [...root.querySelectorAll(":is(button, input, select, textarea)")]
         .filter(node => !node.closest(".settings-tabs") && (node as HTMLElement).offsetParent !== null)
         .map(node => {

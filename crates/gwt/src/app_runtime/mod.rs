@@ -4,6 +4,7 @@ use std::time::Instant;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 mod mobile_input;
+mod mobile_panel;
 
 #[derive(Default)]
 pub(crate) struct AppEventQueue {
@@ -166,6 +167,8 @@ fn user_event_priority(event: &UserEvent) -> AppEventPriority {
         },
         UserEvent::MobileControl(..)
         | UserEvent::MobileInput(_)
+        | UserEvent::MobileResync(_)
+        | UserEvent::MobilePanel(..)
         | UserEvent::AgentFrontend { .. }
         | UserEvent::PmConversationLoaded { .. }
         | UserEvent::MenuEvent(_)
@@ -16254,6 +16257,7 @@ impl AppRuntime {
             };
             let event = if let Some(client_id) = client_id {
                 OutboundEvent::reply(client_id, event)
+                    .with_terminal_project(context.project_key.clone())
             } else {
                 OutboundEvent::project(context.project_key.clone(), event)
             };
@@ -16456,6 +16460,7 @@ impl AppRuntime {
         for target in targets {
             let event = if let Some(client_id) = &target {
                 OutboundEvent::reply(client_id, snapshot_event.clone())
+                    .with_terminal_project(context.project_key.clone())
             } else {
                 OutboundEvent::project(context.project_key.clone(), snapshot_event.clone())
             };
