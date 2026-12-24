@@ -99,6 +99,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   };
 
   let releaseRowControls = [];
+  let projectNotes = new Map();
   let catalog = { app_version: "", projects: [], recent_projects: [] };
   let cloneState = initialCloneState();
   let socket = null;
@@ -210,6 +211,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const home = createHomeConversation({
     document: doc, window: win, send,
     onPmChange: setPm,
+    onProjectsChange: notes => { projectNotes = new Map(notes.map(note => [note.key, note])); drawProjectFacts(); },
     onOpenFolder: () => openFolderDialog(),
     onClone: mode => openCloneDialog(mode),
     onOpenProjects: () => showView("projects"),
@@ -290,7 +292,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
         return false;
     }
   }
-  projectsView.append(header, search, openSection.element, recentSection.element, orphanSection.element, addSection);
+  projectsView.append(header, search, orphanSection.element, openSection.element, recentSection.element, addSection);
   root.append(notice, error, homeView, tasksView, projectsView, setupView, environmentsView);
 
   function showView(next) {
@@ -363,6 +365,28 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     return control.element;
   }
 
+  // What a row says under the name: the last thing said with its PM, who waits
+  // and how much runs. Home's own read brings it, so the list asks for nothing.
+  function drawProjectFacts() {
+    for (const project of catalog.projects) {
+      const facts = openSection.list.querySelector(`[data-project-facts="${project.project_key}"]`);
+      if (!facts) continue;
+      const note = projectNotes.get(project.project_key);
+      const working = project.autonomy?.active_agents;
+      const parts = [
+        note?.said ? ["said", note.said] : null,
+        note ? note.waiting === null ? ["unknown", "Decisions unavailable"]
+          : note.waiting > 0 ? ["waiting", `${note.waiting} waiting for you`] : null : null,
+        Number.isSafeInteger(working) ? ["working", `${working} working`] : null,
+      ].filter(Boolean);
+      facts.replaceChildren(...parts.map(([kind, text]) => {
+        const part = node("span", "gwt-hub__fact", text);
+        part.dataset.fact = kind;
+        return part;
+      }));
+    }
+  }
+
   const HEALTH_LABELS = Object.freeze({ healthy: "Ready", wedged: "Wedged", degraded: "Unavailable" });
   // One Project row: its name opens it; its states sit apart from the name
   // and from each other (Issue #8079 AC-3).
@@ -371,6 +395,16 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     row.dataset.projectRow = project.project_key;
     row.append(projectLink(project), ...trailing);
     return row;
+  }
+
+  // A link to one of the project's screens, beside the name that opens it.
+  function screenLink(project, screen, label) {
+    const link = node("a", "text-button", label);
+    link.href = `${projectUrlPath(project.project_key)}?view=${screen}`;
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.setAttribute("aria-label", `${label} of ${projectDisplayName(project)}`);
+    return link;
   }
 
   function render() {
@@ -400,8 +434,13 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       close.type = "button";
       close.dataset.closeProject = project.project_key;
       close.addEventListener("click", () => closeController.request(project.project_key, { projectWide: true }));
-      return projectRow(project, status, close);
+      const facts = node("p", "gwt-hub__facts");
+      facts.dataset.projectFacts = project.project_key;
+      const screens = node("span", "gwt-hub__screens");
+      screens.append(screenLink(project, "issues", "Issues"), screenLink(project, "settings", "Settings"), close);
+      return projectRow(project, status, screens, facts);
     });
+    drawProjectFacts();
     const orphans = catalog.orphan_daemons || [];
     orphanSection.element.hidden = orphans.length === 0;
     renderList(orphanSection.list, orphans, "", (project) => {

@@ -97,6 +97,8 @@ test("open and recent Projects are path-free links that open a new tab", () => {
   const links = [...document.querySelectorAll(".gwt-hub a")];
   assert.deepEqual(links.map((link) => link.getAttribute("href")), [
     "/p/0123456789abcdef",
+    "/p/0123456789abcdef?view=issues",
+    "/p/0123456789abcdef?view=settings",
     "/p/fedcba9876543210",
   ]);
   for (const link of links) {
@@ -116,7 +118,7 @@ test("Projects are found by name", () => {
     id: `tab-${index}`, project_key: index.toString(16).padStart(16, "0"), title: `Project ${index + 1}`, kind: "git",
   }));
   sockets[0].deliver(hubState(many, [{ path: "/Users/me/keiba", title: "KeibaDB", kind: "git", project_key: projectB.project_key }]));
-  const open = () => [...document.querySelectorAll('[data-hub-list="open"] a')].map(link => link.textContent);
+  const open = () => [...document.querySelectorAll('[data-hub-list="open"] a.gwt-hub__project')].map(link => link.textContent);
   assert.equal(open().length, 20);
   const search = document.querySelector("[data-hub-search]");
   assert.equal(search.hidden, false, "many projects bring the search");
@@ -166,6 +168,33 @@ test("Issue #8079: Projects is a name-and-open list with one add group and a sea
   const link = row.querySelector("a");
   assert.equal(link.textContent, "Alpha");
   assert.equal(link.getAttribute("href"), `/p/${projectA.project_key}`);
+});
+
+// Mock v4: a row says who waits, how much runs and what was said last, from
+// the read Home already makes, and leads to the project's Issues and Settings.
+test("a project row says what waits, what runs and the last words, without rebuilding the list", () => {
+  const { app, document, sockets } = fixture();
+  app.showView("projects");
+  sockets[0].open();
+  const autonomy = { monitor_enabled: true, pm_paused: false, active_agents: 2 };
+  sockets[0].deliver(hubState([{ ...projectA, autonomy }, projectB]));
+  const row = key => document.querySelector(`[data-project-row="${key}"]`);
+  const facts = key => [...row(key).querySelectorAll("[data-fact]")].map(node => [node.dataset.fact, node.textContent]);
+  assert.deepEqual(facts(projectA.project_key), [["working", "2 working"]], "nothing is claimed before Home's read arrives");
+  const before = row(projectA.project_key);
+  const reads = sockets[0].sent.length;
+  sockets[0].deliver({ kind: "home_conversation", request_id: 1,
+    pm: { name: "Hikari" }, projects: [
+      { project_key: projectA.project_key, title: "Alpha", waiting_count: 3, decisions: [],
+        conversation: { conversation_id: "c", messages: [{ id: "m1", role: "assistant", text: "The tests\npass now." }] } },
+      { project_key: projectB.project_key, title: "Beta", waiting_count: null, decisions: [], error: "unreadable" },
+    ] });
+  assert.deepEqual(facts(projectA.project_key), [["said", "The tests pass now."], ["waiting", "3 waiting for you"], ["working", "2 working"]]);
+  assert.deepEqual(facts(projectB.project_key), [["unknown", "Decisions unavailable"]], "an unread queue is not zero");
+  assert.equal(row(projectA.project_key), before);
+  assert.equal(sockets[0].sent.length, reads, "the list asks for nothing of its own");
+  assert.deepEqual([...before.querySelectorAll(".gwt-hub__screens a")].map(link => link.getAttribute("href")),
+    [`/p/${projectA.project_key}?view=issues`, `/p/${projectA.project_key}?view=settings`]);
 });
 
 // Issue #8079 AC-2: no internal state strings, no project listed twice, and
@@ -541,7 +570,7 @@ test("Hub Close Project requires a choice and keeps the project rows", () => {
   sockets[0].deliver({ kind: 'close_project_preview', token, title: 'Alpha', running_agents: [], choice_required: true,
     policy_revision: 1, view_set_revision: 2, view_count: 2, project_wide: true });
   assert.equal(sockets[0].sent.length, 2);
-  document.querySelector('[data-role="close-project-continue"]').click();
+  document.querySelector('[data-role="close-project-confirm"]').click();
   assert.equal(sockets[0].sent.at(-1).choice, 'continue');
   sockets[0].deliver({ kind: 'project_closed', project_key: projectA.project_key });
   assert.ok(document.querySelector(`[data-close-project="${projectA.project_key}"]`));

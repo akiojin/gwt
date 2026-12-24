@@ -192,8 +192,14 @@ test("live Project view close, Continue, ACK reconciliation and Stop preserve th
       const close = reopened.locator('#close-project-button');
       await close.click(); await expect(dialog).toBeVisible();
       const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
-      const stop = dialog.getByRole('button', { name: 'Stop', exact: true });
-      await expect(cancel).toBeFocused(); await reopened.keyboard.press('Shift+Tab'); await expect(stop).toBeFocused();
+      const keep = dialog.getByRole('radio', { name: /Let the agents keep working/ });
+      const stop = dialog.getByRole('radio', { name: /Stop the work too/ });
+      const confirm = dialog.getByRole('button', { name: 'Close project', exact: true });
+      await expect(keep).toBeFocused(); await expect(keep).toBeChecked();
+      await reopened.keyboard.press('Shift+Tab'); await expect(confirm).toBeFocused();
+      await reopened.keyboard.press('Tab'); await expect(keep).toBeFocused();
+      await reopened.keyboard.press('ArrowDown'); await expect(stop).toBeChecked();
+      await expect(dialog.getByRole('button', { name: 'Stop and close', exact: true })).toBeVisible();
       await reopened.keyboard.press('Tab'); await expect(cancel).toBeFocused();
       await reopened.keyboard.press('Escape'); await expect(dialog).toBeHidden(); await expect(close).toBeFocused();
       await command(reopened, agent, "printf 'GWT_%s\\n' 'AFTER_CANCEL'", "GWT_AFTER_CANCEL");
@@ -202,7 +208,7 @@ test("live Project view close, Continue, ACK reconciliation and Stop preserve th
       expect(await dialog.evaluate(element => element.getBoundingClientRect().width)).toBeLessThanOrEqual(400);
       await reopened.screenshot({ path: testInfo.outputPath(`project-choice-400-${theme}.png`) });
       dropAck = true;
-      await dialog.getByRole('button', { name: 'Continue', exact: true }).click();
+      await dialog.getByRole('button', { name: 'Close project', exact: true }).click();
       await expect.poll(() => dropped).toBeGreaterThan(0);
       // The server committed the exact intent. Reload drops the ACK and
       // restores only its read-only status reconciliation, never a new choice.
@@ -232,7 +238,8 @@ test("live Project view close, Continue, ACK reconciliation and Stop preserve th
       await command(reopened, agent, "printf 'GWT_%s\\n' 'AFTER_HUB_CANCEL'", "GWT_AFTER_HUB_CANCEL");
       await hub.bringToFront();
       await hub.locator(`[data-close-project="${a.project_key}"]`).click();
-      await hubDialog.getByRole('button', { name: 'Stop', exact: true }).click();
+      await hubDialog.getByRole('radio', { name: /Stop the work too/ }).check();
+      await hubDialog.getByRole('button', { name: 'Stop and close', exact: true }).click();
       await expect(reopened.locator('[data-hub]')).toBeVisible({ timeout: 30_000 });
       await expect(hub.locator(`[data-hub-list="open"] [data-project-row="${a.project_key}"]`)).toHaveCount(0);
       const reconcileDialog = hub.getByRole('dialog', { name: 'Check Project Choice' });

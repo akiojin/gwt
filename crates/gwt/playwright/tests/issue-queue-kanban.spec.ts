@@ -1025,7 +1025,7 @@ test("Issue #5491 judgment holds stay outside Active and counts follow live laun
   }, reason);
   await expect(column(page, "active").locator("h3")).toHaveText("Running · 0");
   await expect(column(page, "needs").locator("h3")).toHaveText("Needs you · 1");
-  await expect(column(page, "stopped").locator("h3")).toHaveText("Stopped · 1");
+  await expect(column(page, "stopped").locator("h3")).toHaveText("Stuck · 1");
   await expect(page.locator('[data-metric="active"]')).toHaveText("Active 0 · 0 issues · PM 0");
   await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Idle · 1 queued · 0 of 2 active");
   await expect(row(page, 42).locator(".knowledge-row-badge")).toHaveText("Needs your attention");
@@ -1049,7 +1049,7 @@ test("Issue #5491 judgment holds stay outside Active and counts follow live laun
   await expect(column(page, "active").locator(".knowledge-row")).toHaveCount(1);
   await expect(column(page, "active").locator('[data-issue-number="44"]')).toBeVisible();
   await expect(column(page, "needs").locator("h3")).toHaveText("Needs you · 1");
-  await expect(column(page, "stopped").locator("h3")).toHaveText("Stopped · 1");
+  await expect(column(page, "stopped").locator("h3")).toHaveText("Stuck · 1");
   await expect(page.locator('[data-metric="active"]')).toHaveText("Active 1 · 1 issue · PM 0");
   await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Running · 1 queued · 1 of 2 active");
 });
@@ -1744,8 +1744,8 @@ test("the list groups issues by what they wait for and fits every width", async 
       { issue: { number: 13, state: "open" }, state: "blocked_by_claim" },
     ]);
   });
-  await expect(page.locator(".issue-queue-heading:visible")).toHaveText(["Needs you · 1", "Error · 1", "Running · 1",
-    "Stopped · 1", "Waiting to start · 2", "Not in the queue · 1"]);
+  await expect(page.locator(".issue-queue-heading:visible")).toHaveText(["Needs you · 1", "Error · 1", "Stuck · 1",
+    "Running · 1", "Waiting to start · 2", "Not in the queue · 1"]);
   await expect(page.locator('[data-issue-list-filter="open"]')).toHaveText("Open 7");
   await expect(page.locator('[data-issue-list-filter="done"]')).toHaveText("Done 1");
   await page.mouse.move(1590, 1090);
