@@ -126,6 +126,7 @@ pub fn set_status_from_path(
         .truncate(false)
         .open(path)?;
     file.lock_exclusive()?;
+    crate::torn_tail::settle(&mut file, path)?;
     let history = read_status_history(&mut file, path)?;
     if let Some(previous) = history.last() {
         if previous.items == input.items
@@ -296,20 +297,14 @@ fn sync_status_parent(_path: &Path) -> io::Result<()> {
 }
 
 fn read_status_history(file: &mut File, path: &Path) -> Result<Vec<PmCurrentStatus>> {
+    let (complete, _unfinished) = crate::torn_tail::find(file)?;
     file.seek(SeekFrom::Start(0))?;
     let mut history = Vec::new();
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::new(Read::take(file, complete));
     let mut line = String::new();
     let mut line_number = 0;
     while reader.read_line(&mut line)? != 0 {
         line_number += 1;
-        if !line.ends_with('\n') {
-            return Err(invalid_status_data(format!(
-                "{} line {line_number}: incomplete PM status record (missing newline)",
-                path.display()
-            ))
-            .into());
-        }
         if !line.trim().is_empty() {
             let status: PmCurrentStatus = serde_json::from_str(&line).map_err(|error| {
                 invalid_status_data(format!("{} line {line_number}: {error}", path.display()))
@@ -376,6 +371,22 @@ mod tests {
     }
 
     #[test]
+    fn a_status_the_writer_never_finished_does_not_hide_the_others() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("pm-status.jsonl");
+        let first = set_status_from_path(&path, input(), Some("one".into())).unwrap();
+        let mut stopped = std::fs::read(&path).unwrap();
+        stopped.extend_from_slice(b"{\"items\":[");
+        std::fs::write(&path, stopped).unwrap();
+        assert_eq!(latest_status_from_path(&path).unwrap(), Some(first.clone()));
+        let second = set_status_from_path(&path, input(), Some("two".into())).unwrap();
+        assert_eq!(
+            load_status_history_from_path(&path).unwrap(),
+            [first, second]
+        );
+    }
+
+    #[test]
     fn an_unchanged_history_is_parsed_once_for_its_latest_status() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("pm-status.jsonl");
@@ -407,7 +418,8 @@ mod tests {
         assert_eq!(latest_status_from_path(&path).unwrap(), Some(first.clone()));
         let metadata = std::fs::metadata(&path).unwrap();
         let unreadable = |target: &Path| {
-            let damaged = vec![b'x'; metadata.len() as usize];
+            let mut damaged = vec![b'x'; metadata.len() as usize];
+            *damaged.last_mut().unwrap() = b'\n';
             std::fs::write(target, damaged).unwrap();
             let file = File::options().write(true).open(target).unwrap();
             file.set_modified(metadata.modified().unwrap()).unwrap();
@@ -526,7 +538,7 @@ mod tests {
         std::fs::remove_dir(&path).unwrap();
         set_status(&repo, input(), None).unwrap();
         let mut damaged = std::fs::read_to_string(&path).unwrap();
-        damaged.pop();
+        damaged.push_str("{not a record}\n");
         std::fs::write(&path, &damaged).unwrap();
         assert!(load_status_history(&repo).is_err());
         assert!(set_status(&repo, input(), Some("changed".into())).is_err());

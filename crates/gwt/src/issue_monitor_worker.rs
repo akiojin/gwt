@@ -658,6 +658,23 @@ impl CandidateSnapshot {
         result
     }
 
+    /// The confirmed candidates at the head of the queue whose revision is the
+    /// one the last complete reconciliation applied (FR-8651-3). One behind a
+    /// candidate that has to wait never overtakes it (FR-8651-13).
+    pub fn confirmed_as_reconciled(&self, monitor: &IssueMonitorState) -> BTreeSet<u64> {
+        self.queue
+            .iter()
+            .filter(|number| self.confirmed.contains(number))
+            .take_while(|number| {
+                self.rows
+                    .get(number)
+                    .and_then(|row| row.evidence.launch.as_ref())
+                    .is_some_and(|launch| is_reconciled_revision(monitor, &launch.value.issue))
+            })
+            .copied()
+            .collect()
+    }
+
     pub fn current_for(
         &self,
         set: &crate::issue_cache::MonitorWorkingSet,
@@ -3484,17 +3501,19 @@ pub fn revision_confirmed_candidates(
     loaded
         .issues
         .iter()
-        .filter(|live| {
-            live.state == IssueMonitorIssueState::Open
-                && live.updated_at.is_some()
-                && monitor.inbox_item(live.number).is_some_and(|item| {
-                    item.issue.updated_at == live.updated_at
-                        && item.issue.state == live.state
-                        && item.issue.labels == live.labels
-                })
-        })
+        .filter(|live| is_reconciled_revision(monitor, live))
         .map(|live| live.number)
         .collect()
+}
+
+fn is_reconciled_revision(monitor: &IssueMonitorState, live: &IssueMonitorIssue) -> bool {
+    live.state == IssueMonitorIssueState::Open
+        && live.updated_at.is_some()
+        && monitor.inbox_item(live.number).is_some_and(|item| {
+            item.issue.updated_at == live.updated_at
+                && item.issue.state == live.state
+                && item.issue.labels == live.labels
+        })
 }
 
 /// Issue #3933 AC-2 (review follow-up): read one candidate's authoritative state
