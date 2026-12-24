@@ -4151,191 +4151,168 @@ body {
   background: var(--color-danger);
 }
 
+.logs-root { display: flex; flex-direction: column; min-width: 0; container-type: inline-size; }
 .logs-filter-bar {
+  flex: none;
   display: flex;
-  align-items: flex-end;
-  gap: 10px;
   flex-wrap: wrap;
-  padding: 10px 12px;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--color-border);
 }
 
-.logs-filter-field {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
-  color: var(--color-text-muted);
-}
-
-.logs-filter-field span {
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
-  font-weight: 600;
-  color: var(--color-text-muted);
-}
-
-.logs-filter-field select,
-.logs-filter-field input {
-  min-width: 0;
-  height: 32px;
-  padding: 0 10px;
+.logs-choice { display: flex; flex-wrap: wrap; }
+.logs-choice button {
+  padding: 6px 10px;
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
-  border: 1px solid var(--color-border-strong);
-  background: var(--color-surface);
-  color: var(--color-text);
-  font: inherit;
-}
-
-.logs-status {
+  background: transparent;
+  color: var(--color-text-muted);
   font-family: var(--font-body);
   font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
-  color: var(--color-text-muted);
-}
-
-.logs-status.info {
-  color: var(--color-accent);
-}
-
-.logs-status.error {
-  color: var(--color-state-blocked);
-}
-
-.logs-layout {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(260px, 0.95fr) minmax(0, 1.05fr);
-}
-
-.logs-timeline,
-.logs-detail-pane {
-  min-width: 0;
-  min-height: 0;
-}
-
-.logs-timeline {
-  overflow: auto;
-  border-right: 1px solid var(--color-border);
-}
-
-.logs-detail-pane {
-  overflow: auto;
-  padding: 12px;
-  display: grid;
-  align-content: start;
-  gap: 10px;
-}
-
-.logs-entry {
-  display: grid;
-  gap: 8px;
-  width: 100%;
-  padding: 12px;
-  border: none;
-  border-bottom: 1px solid var(--color-border);
-  background: transparent;
-  text-align: left;
-  color: var(--color-text);
   cursor: pointer;
 }
 
-.logs-entry:hover {
-  background: color-mix(in oklab, var(--color-accent) 8%, transparent);
-}
-
-.logs-entry.selected {
-  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
-}
-
-.logs-entry-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.logs-severity-chip {
-  padding: 4px 8px;
-  border-radius: var(--radius-pill);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  font-weight: 600;
-  letter-spacing: var(--tracking-normal);
-}
-
-.logs-severity-chip.debug {
-  background: color-mix(in oklab, var(--color-text-muted) 18%, transparent);
-  color: var(--color-text-muted);
-}
-
-.logs-severity-chip.info {
-  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
-  color: var(--color-accent);
-}
-
-.logs-severity-chip.warn {
-  background: color-mix(in oklab, var(--agent-claude) 18%, transparent);
-  color: var(--agent-claude);
-}
-
-.logs-severity-chip.error {
-  background: color-mix(in oklab, var(--color-state-blocked) 18%, transparent);
-  color: var(--color-state-blocked);
-}
-
-.logs-entry-source,
-.logs-entry-time,
-.logs-entry-detail,
-.logs-detail-meta {
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
-  color: var(--color-text-muted);
-}
-
-.logs-entry-time {
-  margin-left: auto;
-}
-
-.logs-entry-message,
-.logs-detail-message {
-  font-family: var(--font-body);
-  font-size: var(--type-sm);
+.logs-scope { border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); overflow: hidden; }
+.logs-scope button { flex: 1; border: 0; border-radius: 0; white-space: nowrap; }
+.logs-choice button:hover { color: var(--color-text); }
+.logs-choice button[aria-pressed="true"] { background: var(--color-surface-elevated); color: var(--color-text); font-weight: 600; }
+.logs-level button[aria-pressed="true"] { border-color: var(--color-border-strong); }
+.logs-choice button:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
+.logs-count { font-family: var(--font-mono); font-weight: 400; color: var(--color-text-muted); }
+.logs-process-kind-select { min-width: 0; }
+.logs-search-input {
+  flex: 1 1 200px;
+  min-width: 0;
+  max-width: 320px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
   color: var(--color-text);
-  white-space: pre-wrap;
+  font-family: var(--font-body);
+  font-size: var(--type-xs);
+}
+
+.logs-search-input::placeholder { color: var(--color-text-muted); }
+.logs-search-input:focus { outline: none; border-color: var(--color-focus-ring); }
+.logs-tools { display: flex; align-items: center; gap: var(--space-2); margin-left: auto; }
+.logs-tools .logs-unread-button { color: var(--color-state-blocked); font-weight: 600; }
+.logs-status.error {
+  flex: none;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-state-blocked);
+  font-size: var(--type-sm);
   overflow-wrap: anywhere;
 }
 
+.logs-timeline { flex: 1; min-width: 0; min-height: 0; overflow: auto; }
+/* The surface keeps an open record in place itself. */
+.logs-timeline:has(.logs-entry.selected) { overflow-anchor: none; }
+.logs-entry { border-bottom: 1px solid var(--color-border); }
+.logs-entry.error { background: color-mix(in oklab, var(--color-state-blocked) 8%, transparent); }
+.logs-entry-main {
+  display: grid;
+  grid-template-columns: 124px 52px 168px minmax(0, 1fr);
+  gap: 0 var(--space-3);
+  align-items: baseline;
+  width: 100%;
+  padding: 7px var(--space-4);
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--type-xs);
+  line-height: 1.5;
+  text-align: left;
+  user-select: text;
+  cursor: pointer;
+}
+
+.logs-entry-main:hover { background: color-mix(in oklab, var(--color-text) 5%, transparent); }
+.logs-entry-main:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
+.logs-entry.selected { background: var(--color-surface-elevated); }
+.logs-entry-time,
+.logs-entry-source,
+.logs-entry-command,
+.logs-detail-meta,
+.logs-severity { color: var(--color-text-muted); }
+.logs-entry-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.logs-entry.warn .logs-severity { color: var(--color-warning); font-weight: 600; }
+.logs-entry.error .logs-severity { color: var(--color-state-blocked); font-weight: 600; }
+.logs-entry-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--space-2); min-width: 0; }
+.logs-entry-text > * { min-width: 0; overflow-wrap: anywhere; }
+.logs-entry-message { white-space: pre-wrap; }
+.logs-exit-code {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid color-mix(in oklab, var(--color-state-blocked) 45%, transparent);
+  border-radius: var(--radius-sm);
+  color: var(--color-state-blocked);
+  font-family: var(--font-body);
+  font-size: var(--type-xs);
+}
+
+/* Under the text column: the three columns before it, their gaps and the row's padding. */
+:is(.logs-entry-more, .logs-entry-actions) { margin-left: calc(344px + 3 * var(--space-3) + var(--space-4)); padding: 0 var(--space-4) var(--space-2) 0; }
+.logs-entry-more { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+.logs-entry-actions { display: flex; align-items: center; gap: var(--space-3); }
+.logs-detail-meta { font-family: var(--font-mono); font-size: var(--type-xs); }
 .logs-detail-block {
   margin: 0;
   padding: 10px;
-  border-radius: var(--radius-md);
-  background: var(--color-surface-elevated);
   border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
   font-family: var(--font-mono);
   font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
-  color: var(--color-text);
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* SPEC #6476 T-005lg: on a phone the Logs refresh was 24px and the filters
-   32px tall, and the two columns left the detail pane a sliver. Make them 44px
-   tap targets and stack the timeline above the detail below 601px; a short
-   screen scrolls the surface instead of collapsing either pane. */
+.logs-empty { padding: var(--space-6) var(--space-4); }
+.logs-empty h3 { margin: 0 0 var(--space-1); font-size: var(--type-sm); }
+.logs-empty p { margin: 0 0 var(--space-3); color: var(--color-text-muted); font-size: var(--type-sm); }
+.logs-foot {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--space-4);
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+
+@container (max-width: 700px) {
+  .logs-filter-bar { padding: var(--space-2) var(--space-3); }
+  .logs-scope { flex: 1 0 100%; }
+  .logs-level { flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; }
+  .logs-level button { flex: none; }
+  .logs-process-kind-select { flex: 1 1 0; }
+  .logs-search-input { flex: 1 1 0; max-width: none; }
+  .logs-entry-main { grid-template-columns: auto auto minmax(0, 1fr); padding-inline: var(--space-3); }
+  .logs-entry-source { text-align: right; }
+  .logs-entry-text { grid-column: 1 / -1; }
+  :is(.logs-entry-more, .logs-entry-actions) { margin-left: var(--space-3); padding-right: var(--space-3); }
+  .logs-foot { padding-inline: var(--space-3); }
+}
+
+/* SPEC #6476 T-005lg: 44px tap targets below 601px. */
 @media (max-width: 600px) {
-  .logs-root { overflow-y: auto; }
-  .logs-root .workspace-toolbar-actions button,
-  .logs-filter-field :is(select, input) { min-width: 44px; min-height: 44px; }
-  .logs-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, 1fr) minmax(120px, 1fr); }
-  .logs-timeline { border-right: 0; border-bottom: 1px solid var(--color-border); }
+  .logs-choice button,
+  .logs-tools button,
+  .logs-copy-button,
+  .logs-process-kind-select,
+  .logs-search-input { min-width: 44px; min-height: 44px; }
+  .logs-entry-main { min-height: 44px; }
+  /* A smaller font makes iOS zoom the page when the field takes focus. */
+  .logs-search-input { font-size: var(--type-md); }
 }
 
 /* SPEC #6476 T-005ix: on a phone the Index search controls were 24-32px,

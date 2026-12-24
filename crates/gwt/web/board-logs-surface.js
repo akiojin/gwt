@@ -28,6 +28,7 @@
 //   { version, find(entry) }; `version` changes when a face does.
 // - askProjectManager(text): start a Home message with a quote (FR-044).
 // - openIssue(number): show one issue's detail.
+// - copyText(text): put text on the clipboard; resolves to whether it did.
 import {
   applyBoardMentionNotificationFocus,
   BOARD_POST_TYPES,
@@ -67,6 +68,7 @@ export function createBoardLogsSurface({
   boardAvatars = () => null,
   askProjectManager,
   openIssue,
+  copyText,
   scheduleFrame = defaultScheduleFrame,
 }) {
       const boardStateMap = new Map();
@@ -102,15 +104,14 @@ export function createBoardLogsSurface({
           state.unreadAlerts = state.readsAlerts ? 0 : state.unreadAlerts + recovered;
           state.readsAlerts = false;
           state.loaded = true;
+          const open = state.entries.find((entry) => entry.id === state.selectedEntryId);
           state.entries = entries;
           state.error = "";
           // Snapshot ids differ from live ids; the jump falls back to the
           // latest alert.
           state.unreadEntryId = null;
-          if (!state.selectedEntryId || !state.entries.some((entry) => entry.id === state.selectedEntryId)) {
-            state.selectedEntryId =
-              state.entries.length > 0 ? state.entries[state.entries.length - 1].id : null;
-          }
+          state.selectedEntryId = (open && (entries.find((entry) => entry.id === open.id)
+            || entries.find((entry) => entry.timestamp === open.timestamp && entry.message === open.message)))?.id ?? null;
         }
         if (state.gapPending) recoverLogGap(response.windowId);
         renderLogs(response.windowId);
@@ -206,6 +207,7 @@ export function createBoardLogsSurface({
             // summary events (target = "gwt.process.summary").
             processKind: "",
             selectedEntryId: null,
+            copyResult: null,
             unreadAlerts: 0,
             unreadEntryId: null,
           });
@@ -818,15 +820,14 @@ export function createBoardLogsSurface({
         );
       }
 
-      function filteredLogEntries(state) {
-        const minimumRank = logSeverityRank(state.severity);
+      // Everything but the level, which also counts what each level would show.
+      function matchingLogEntries(state) {
         const query = String(state.query || "").trim().toLowerCase();
         const processKind = String(state.processKind || "");
         return (state.entries || [])
           .filter(
             (entry) =>
               logMatchesScope(entry, state) &&
-              logSeverityRank(entry.severity) >= minimumRank &&
               logMatchesQuery(entry, query) &&
               logMatchesProcessKind(entry, processKind),
           )
@@ -886,6 +887,10 @@ export function createBoardLogsSurface({
         });
       }
 
+      function clearLogFilters(state) {
+        Object.assign(state, { severity: "debug", processKind: "", query: "" });
+      }
+
       function jumpToUnreadLogs(windowId) {
         const state = ensureLogState(windowId);
         const unreadEntry =
@@ -896,6 +901,9 @@ export function createBoardLogsSurface({
             .find((entry) => logSeverityRank(entry.severity) >= logSeverityRank("warn"));
         if (unreadEntry) {
           state.selectedEntryId = unreadEntry.id;
+          state.revealSelected = true;
+          if (!matchingLogEntries(state).includes(unreadEntry)
+            || logSeverityRank(unreadEntry.severity) < logSeverityRank(state.severity)) clearLogFilters(state);
         }
         state.unreadAlerts = 0;
         state.unreadEntryId = null;
@@ -905,16 +913,12 @@ export function createBoardLogsSurface({
       function renderLogs(windowId, mountBody) {
         const state = logStateMap.get(windowId);
         if (!state || (!state.logsIsland && !mountBody)) return;
-        const filteredEntries = filteredLogEntries(state);
-        const selectedEntry =
-          state.entries.find((entry) => entry.id === state.selectedEntryId) ||
-          filteredEntries[0] ||
-          null;
-        if (selectedEntry) {
-          state.selectedEntryId = selectedEntry.id;
-        } else {
-          state.selectedEntryId = null;
-        }
+        const matchingEntries = matchingLogEntries(state);
+        const entries = matchingEntries.filter(
+          (entry) => logSeverityRank(entry.severity) >= logSeverityRank(state.severity));
+        // FR-015: the open record stays where it is while newer ones arrive.
+        const openRow = () => windowMap.get(windowId)?.querySelector(".logs-entry.selected");
+        const openTop = state.logsIsland && openRow()?.getBoundingClientRect().top;
 
         const props = {
           ...state.controls,
@@ -923,16 +927,26 @@ export function createBoardLogsSurface({
           unreadAlerts: state.unreadAlerts,
           scope: state.scope,
           severity: state.severity,
+          levelCounts: Object.fromEntries(["debug", "info", "warn", "error"].map((level) => [level,
+            matchingEntries.filter((entry) => logSeverityRank(entry.severity) >= logSeverityRank(level)).length])),
           processKind: state.processKind,
           query: state.query,
-          entries: filteredEntries,
-          selectedEntry,
+          entries,
+          selectedEntryId: state.selectedEntryId,
+          copyResult: state.copyResult,
           loading: state.loading,
           normalizeSeverity: normalizeLogSeverity,
-          timestampLabel: boardTimestampLabel,
         };
         if (state.logsIsland) state.logsIsland.update(props);
         else state.logsIsland = mountIsland("logs-window", mountBody, props);
+        const row = openRow();
+        if (row && state.revealSelected) {
+          row.scrollIntoView?.({ block: "center" });
+          row.querySelector(".logs-entry-main").focus({ preventScroll: true });
+        } else if (row && openTop != null) {
+          row.closest(".logs-timeline").scrollTop += row.getBoundingClientRect().top - openTop;
+        }
+        state.revealSelected = false;
       }
 
       // SPEC-2959: the known Work lanes available to the Board, derived from
@@ -1479,8 +1493,16 @@ export function createBoardLogsSurface({
             state.query = query;
             renderLogs(id);
           },
+          onClearFilters() {
+            clearLogFilters(state);
+            renderLogs(id);
+          },
+          onCopy: copyText && (async (entry, text) => {
+            state.copyResult = { id: entry.id, done: await copyText(text) };
+            renderLogs(id);
+          }),
           onSelect(entry) {
-            state.selectedEntryId = entry.id;
+            state.selectedEntryId = state.selectedEntryId === entry.id ? null : entry.id;
             if (logSeverityRank(entry.severity) >= logSeverityRank("warn")) {
               state.unreadAlerts = 0;
               state.unreadEntryId = null;

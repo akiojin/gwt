@@ -3103,6 +3103,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
 
       const {
+        writeClipboardText,
         updateTerminalOverlayCopyState,
         copyTerminalOverlayMessage,
         installTerminalCopyHandlers,
@@ -4119,6 +4120,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           window.location.assign(`${HUB_URL_PATH}?${new URLSearchParams({ project: activeProjectKey() })}`);
         },
         openIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
+        copyText: text => writeClipboardText(text),
       });
 
       function openIssueLaunchWizard(windowId, issueNumber) {

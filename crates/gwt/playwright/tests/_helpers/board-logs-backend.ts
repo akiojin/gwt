@@ -41,6 +41,22 @@ export const boardEntries = [
   post("user", 64, "status", "Please finish the setting names before the import.", { author_kind: "user", author: "You" }),
 ];
 
+const log = (id: number, minute: number, severity: string, source: string, message: string, extra: Record<string, unknown> = {}) => ({
+  id, severity, source, message, timestamp: at(minute), project_scope: "0123456789abcdef", fields: {}, ...extra,
+});
+
+// Oldest first, as the host sends them. The last one belongs to gwt itself.
+export const logEntries = [
+  log(1, 0, "info", "gwt::app_runtime", "Project opened"),
+  log(2, 11, "info", "gwt.process.summary", "process end", { fields: { kind: "git", label: "git fetch origin", phase: "end", exit_code: 0, duration_ms: 1240, success: true } }),
+  log(3, 18, "debug", "gwt::scheduler", "Queue read", { fields: { waiting: 2 } }),
+  log(4, 24, "warn", "gwt_github::client", "GitHub answered slowly", { detail: "The issue list took 4.8 s.", fields: { kind: "gh", duration_ms: 4800 } }),
+  log(5, 31, "error", "gwt::launch", "The agent did not start: the terminal could not be opened", { detail: "openpty: Device not configured", fields: { issue_number: 212, kind: "agent", exit_code: 1 } }),
+  log(6, 37, "info", "gwt.process.summary", "process end", { fields: { kind: "docker", label: "docker compose up --detach", phase: "end", exit_code: 125, duration_ms: 15400, success: false } }),
+  log(7, 44, "info", "gwt::board", "Two new Board posts were read"),
+  log(8, 50, "info", "gwt::update", "gwt is up to date", { project_scope: undefined }),
+];
+
 export async function installBoardLogsBackend(page: Pick<Page, "addInitScript">, fixture: BoardLogsFixture) {
   await page.addInitScript(boardLogsBackend, fixture);
 }
@@ -89,7 +105,7 @@ export function boardLogsBackend(fixture: BoardLogsFixture) {
       page.__sent.push(message);
       if (message.kind === "load_board") this.emit({ kind: "board_entries", id: message.id, entries: fixture.entries, has_more_before: Boolean(fixture.hasMoreBefore) });
       if (message.kind === "load_board_history") this.emit({ kind: "board_history_page", id: message.id, entries: [], has_more_before: false });
-      if (message.kind === "load_logs") this.emit({ kind: "log_entries", id: message.id, entries: fixture.logs ?? [] });
+      if (message.kind === "load_logs") this.emit({ kind: "log_entries", id: message.id, entries: (fixture.logs ?? []).filter(entry => Boolean(entry.project_scope) === (message.scope === "project")) });
       if (message.kind === "get_project_board_config" && fixture.config) this.emit({ kind: "project_board_config", project_root: message.project_root, ...fixture.config });
       if (message.kind === "focus_window") {
         const target = windows.find(data => data.id === message.id);
