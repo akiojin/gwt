@@ -1518,7 +1518,8 @@ coordinator live on and carries a `warning` once one of them falls below
 20 GiB or 5% free, so a filling host is visible before `verify.run` fails with
 `No space left on device`. The `worktree.gc_build_artifacts` operation
 reclaims the space: it removes the `target/` build cache of every worktree
-whose HEAD is merged into `origin/<base>` (`base` defaults to `develop`) and
+whose HEAD is merged into `origin/<base>` (`base` defaults to `develop`, or to
+the remote default branch when `origin` has no `develop`) and
 that has neither a running process nor a live gwt launch. An unqualified call
 is a dry run that lists the candidates with their sizes and every kept
 worktree with its reason (`active process …`, `tracked launch …`, `not
@@ -1671,7 +1672,8 @@ that runs the review):
 Without the Keychain item the daemon publishes nothing. Agent sessions are
 blocked from reading the item.
 
-Once a work branch merges into `develop`, the monitor settles the delivered
+Once a work branch merges into `develop` (the remote default branch when
+`origin` has no `develop`), the monitor settles the delivered
 Issue itself (`Closes #N` only fires on the default branch). When every
 acceptance criterion is checked and the Project Manager has certified it, it
 posts a comment carrying the PR number and merge SHA and closes the Issue. A
