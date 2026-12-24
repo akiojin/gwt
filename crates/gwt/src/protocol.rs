@@ -4185,7 +4185,8 @@ pub enum BackendEvent {
         project_root: String,
         branch: Option<String>,
         has_dirty: bool,
-        has_locked: bool,
+        /// The folders to unlock first. The migration cannot run before.
+        locked_worktrees: Vec<String>,
         has_submodules: bool,
     },
     /// SPEC-1934 FR-029: incremental progress while

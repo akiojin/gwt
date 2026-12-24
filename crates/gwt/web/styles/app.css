@@ -5617,8 +5617,30 @@ summary.profile-group-title:focus-visible {
   color: var(--color-text);
   font-size: var(--type-xs);
 }
-.migration-modal-details li.blocked {
+.migration-modal-locked {
+  margin: 0 0 12px;
+  font-family: var(--font-body);
+  color: var(--color-text);
+  font-size: var(--type-sm);
+}
+.migration-modal-locked p {
+  margin: 0 0 var(--space-2);
+}
+.migration-modal-locked .blocked {
   color: var(--color-state-blocked);
+}
+.migration-modal-locked pre {
+  max-height: 30vh;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-elevated);
+  font-family: var(--font-mono);
+  font-size: var(--type-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .migration-modal-hint {
   background: color-mix(in oklab, var(--agent-claude) 14%, transparent);
