@@ -38,6 +38,11 @@ pub enum UsageProvider {
     /// `muse usage` exists, but its output format is undocumented (Issue
     /// #9054): reported as [`UsageState::Unknown`].
     MuseCode,
+    /// Documents no way to read its plan quota (Issue #9072).
+    QwenCode,
+    /// Documents no way to read its plan quota (Issue #9072).
+    #[serde(rename = "zcode")]
+    ZCode,
 }
 
 impl UsageProvider {
@@ -53,6 +58,8 @@ impl UsageProvider {
             UsageProvider::OpenClaw => "openclaw",
             UsageProvider::Hermes => "hermes",
             UsageProvider::MuseCode => "muse_code",
+            UsageProvider::QwenCode => "qwen_code",
+            UsageProvider::ZCode => "zcode",
         }
     }
 
@@ -69,6 +76,8 @@ impl UsageProvider {
             UsageProvider::OpenClaw => "openclaw",
             UsageProvider::Hermes => "hermes",
             UsageProvider::MuseCode => "muse",
+            UsageProvider::QwenCode => "qwen",
+            UsageProvider::ZCode => "zcode",
         }
     }
 }
@@ -456,6 +465,8 @@ mod tests {
             (UsageProvider::OpenCode, "opencode", "opencode"),
             (UsageProvider::OpenClaw, "openclaw", "openclaw"),
             (UsageProvider::MuseCode, "muse_code", "muse"),
+            (UsageProvider::QwenCode, "qwen_code", "qwen"),
+            (UsageProvider::ZCode, "zcode", "zcode"),
             (UsageProvider::Hermes, "hermes", "hermes"),
         ] {
             assert_eq!(provider.as_str(), wire);

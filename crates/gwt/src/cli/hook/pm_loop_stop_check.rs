@@ -558,6 +558,13 @@ fn handle_at(
         end_own_chain(&state);
         return HookOutput::Silent;
     }
+    // The owner's words from Home go before another round of supervision.
+    if crate::overall_pm::enabled()
+        && crate::overall_pm::delivery::owner_waits_for(&crate::overall_pm::project_key(worktree))
+    {
+        end_own_chain(&state);
+        return HookOutput::Silent;
+    }
     // Issue #3607: the resident loop belongs to the *registered* PM. This gate
     // keys on the worktree's path shape alone, so a PM that `pm.stop` retired —
     // or that another PM superseded — otherwise kept forcing itself into the
