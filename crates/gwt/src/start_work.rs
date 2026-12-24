@@ -1,16 +1,15 @@
 use gwt_core::timestamp::UtcTimestamp;
 use std::{
-    collections::HashSet,
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
 };
 
-pub const START_WORK_BASE_BRANCH_CANDIDATES: [&str; 1] = ["origin/develop"];
+/// Shown where no repository is at hand yet; see [`resolve_start_work_base_branch`].
+pub const DEFAULT_START_WORK_BASE_BRANCH: &str = "origin/develop";
 pub const START_WORK_REMOTE_HEAD_REF: &str = "origin/HEAD";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartWorkError {
-    MissingBaseBranch,
     ReservationIo(String),
     Lookup(String),
 }
@@ -18,7 +17,6 @@ pub enum StartWorkError {
 impl std::fmt::Display for StartWorkError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::MissingBaseBranch => f.write_str("No default base branch found (origin/develop)"),
             Self::ReservationIo(error) => {
                 write!(f, "Failed to reserve Start Work branch name: {error}")
             }
@@ -31,60 +29,8 @@ impl std::fmt::Display for StartWorkError {
 
 impl std::error::Error for StartWorkError {}
 
-/// Resolve the canonical Start Work base branch (FR-PERF-001).
-///
-/// The closure is invoked **once** with every candidate in
-/// [`START_WORK_BASE_BRANCH_CANDIDATES`] and must return the subset of
-/// candidates that resolve to existing refs (or a `StartWorkError::Lookup`
-/// on failure). The first candidate in the ordered list that appears in the
-/// returned set wins. The wrapper [`resolve_start_work_base_branch`] supplies
-/// a closure backed by [`gwt_git::list_existing_refs`], collapsing the four
-/// historical `git show-ref` invocations into a single
-/// `git for-each-ref`. This is the dominant cold-open cost on Windows where
-/// `CreateProcess` and Defender real-time scanning add several hundred
-/// milliseconds per spawn (SPEC-2014 Phase B).
-pub fn resolve_start_work_base_branch_with(
-    remote_branches_existing: impl FnOnce(&[&str]) -> Result<HashSet<String>, StartWorkError>,
-) -> Result<String, StartWorkError> {
-    let existing = remote_branches_existing(&START_WORK_BASE_BRANCH_CANDIDATES)?;
-    START_WORK_BASE_BRANCH_CANDIDATES
-        .iter()
-        .copied()
-        .find(|candidate| existing.contains(*candidate))
-        .map(str::to_string)
-        .ok_or(StartWorkError::MissingBaseBranch)
-}
-
-pub fn refallback_start_work_base_branch_with<E>(
-    branch_name: &str,
-    selected_base_branch: &str,
-    mut remote_branch_exists: impl FnMut(&str) -> Result<bool, E>,
-) -> Result<Option<String>, E> {
-    if !is_start_work_branch_name(branch_name)
-        || !START_WORK_BASE_BRANCH_CANDIDATES.contains(&selected_base_branch)
-    {
-        return Ok(None);
-    }
-    if remote_branch_exists(selected_base_branch)? {
-        return Ok(Some(selected_base_branch.to_string()));
-    }
-    for candidate in START_WORK_BASE_BRANCH_CANDIDATES {
-        if candidate == selected_base_branch {
-            continue;
-        }
-        if remote_branch_exists(candidate)? {
-            return Ok(Some(candidate.to_string()));
-        }
-    }
-    Ok(None)
-}
-
-fn is_start_work_branch_name(branch_name: &str) -> bool {
-    branch_name
-        .strip_prefix("work/")
-        .is_some_and(|name| !name.is_empty())
-}
-
+/// Refresh `origin` and resolve the branch new work starts from: `develop`, or
+/// the remote default branch without one (workspace-initialization FR-060).
 pub fn resolve_start_work_base_branch(repo_path: &Path) -> Result<String, StartWorkError> {
     let git_root = gwt_git::worktree::main_worktree_root(repo_path)
         .unwrap_or_else(|_| repo_path.to_path_buf());
@@ -98,9 +44,8 @@ pub fn resolve_start_work_base_branch(repo_path: &Path) -> Result<String, StartW
 /// (FR-PERF-003).
 pub fn resolve_start_work_base_branch_in(git_root: &Path) -> Result<String, StartWorkError> {
     gwt_git::WorktreeManager::new(git_root)
-        .prepare_start_work_remote_develop()
-        .map_err(|error| StartWorkError::Lookup(error.to_string()))?;
-    resolve_start_work_base_branch_with(|candidates| lookup_short_refs(git_root, candidates))
+        .prepare_start_work_base()
+        .map_err(|error| StartWorkError::Lookup(error.to_string()))
 }
 
 /// Resolve the existing local branch that Launch Agent should use as its base.
@@ -313,27 +258,6 @@ fn has_usable_worktree_for_branch(worktrees: &[gwt_git::WorktreeInfo], branch_na
     })
 }
 
-/// Wrap [`gwt_git::list_existing_refs`] to translate short candidate names
-/// (for example `origin/develop`) into the fully qualified refs needed by
-/// `for-each-ref`, then translate the existing-set back to short names.
-fn lookup_short_refs(
-    repo_path: &Path,
-    candidates: &[&str],
-) -> Result<HashSet<String>, StartWorkError> {
-    let qualified: Vec<String> = candidates
-        .iter()
-        .map(|candidate| remote_tracking_ref(candidate))
-        .collect();
-    let qualified_refs: Vec<&str> = qualified.iter().map(String::as_str).collect();
-    let existing_full = gwt_git::list_existing_refs(repo_path, &qualified_refs)
-        .map_err(|error| StartWorkError::Lookup(error.to_string()))?;
-    Ok(candidates
-        .iter()
-        .filter(|candidate| existing_full.contains(&remote_tracking_ref(candidate)))
-        .map(|candidate| (*candidate).to_string())
-        .collect())
-}
-
 pub fn reserve_start_work_branch_name_with(
     now: UtcTimestamp,
     mut branch_exists: impl FnMut(&str) -> Result<bool, StartWorkError>,
@@ -449,28 +373,14 @@ fn reservation_path(reservations_dir: &Path, branch_name: &str) -> PathBuf {
         })
 }
 
-fn remote_tracking_ref(remote_ref: &str) -> String {
-    if remote_ref.starts_with("refs/remotes/") {
-        remote_ref.to_string()
-    } else {
-        format!("refs/remotes/{remote_ref}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::{cell::RefCell, collections::HashSet, fs, path::Path, rc::Rc};
 
     use super::{
-        local_branches_resolving_to_commits, refallback_start_work_base_branch_with,
-        remote_tracking_ref, reserve_start_work_branch_name_with,
-        reserve_start_work_branch_name_with_reservations, resolve_start_work_base_branch_with,
-        StartWorkError, START_WORK_BASE_BRANCH_CANDIDATES,
+        local_branches_resolving_to_commits, reserve_start_work_branch_name_with,
+        reserve_start_work_branch_name_with_reservations, StartWorkError,
     };
-
-    fn ok_existing(existing: &HashSet<String>) -> HashSet<String> {
-        existing.clone()
-    }
 
     fn run_git(cwd: &Path, args: &[&str]) {
         let output = gwt_core::process::hidden_command("git")
@@ -569,116 +479,6 @@ exit 1
         assert_eq!(
             local_branches_resolving_to_commits(&repo, "refs/heads/"),
             Ok(vec!["main".to_string()])
-        );
-    }
-
-    #[test]
-    fn start_work_base_branch_uses_develop() {
-        let existing = HashSet::from([
-            "origin/HEAD".to_string(),
-            "origin/develop".to_string(),
-            "origin/main".to_string(),
-        ]);
-        let resolved = resolve_start_work_base_branch_with(|_| Ok(ok_existing(&existing)))
-            .expect("resolve base branch");
-
-        assert_eq!(resolved, "origin/develop");
-    }
-
-    #[test]
-    fn start_work_base_branch_reports_missing_when_develop_is_missing() {
-        let existing = HashSet::from(["origin/HEAD".to_string(), "origin/main".to_string()]);
-        let error = resolve_start_work_base_branch_with(|_| Ok(ok_existing(&existing)))
-            .expect_err("missing base");
-
-        assert_eq!(error, StartWorkError::MissingBaseBranch);
-    }
-
-    #[test]
-    fn start_work_base_branch_does_not_refallback_after_selected_develop_is_pruned() {
-        let existing = HashSet::from(["origin/HEAD".to_string(), "origin/main".to_string()]);
-        let resolved = refallback_start_work_base_branch_with(
-            "work/20260507-0734",
-            "origin/develop",
-            |candidate| Ok::<_, std::convert::Infallible>(existing.contains(candidate)),
-        )
-        .expect("refallback");
-
-        assert!(resolved.is_none());
-    }
-
-    #[test]
-    fn start_work_base_branch_refallback_preserves_non_start_work_base_errors() {
-        let existing = HashSet::from(["origin/HEAD".to_string(), "origin/main".to_string()]);
-        let resolved =
-            refallback_start_work_base_branch_with("feature/demo", "origin/develop", |candidate| {
-                Ok::<_, std::convert::Infallible>(existing.contains(candidate))
-            })
-            .expect("refallback");
-
-        assert!(resolved.is_none());
-    }
-
-    #[test]
-    fn start_work_base_branch_ignores_main_and_master() {
-        let existing = HashSet::from(["origin/main".to_string(), "origin/master".to_string()]);
-        let error = resolve_start_work_base_branch_with(|_| Ok(ok_existing(&existing)))
-            .expect_err("missing base");
-
-        assert_eq!(error, StartWorkError::MissingBaseBranch);
-    }
-
-    #[test]
-    fn start_work_base_branch_reports_recoverable_missing_base() {
-        let error =
-            resolve_start_work_base_branch_with(|_| Ok(HashSet::new())).expect_err("missing base");
-
-        assert_eq!(error, StartWorkError::MissingBaseBranch);
-    }
-
-    #[test]
-    fn start_work_base_branch_invokes_lookup_only_once_for_all_candidates() {
-        let calls = Rc::new(RefCell::new(0usize));
-        let captured: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
-        let calls_clone = Rc::clone(&calls);
-        let captured_clone = Rc::clone(&captured);
-        let existing = HashSet::from(["origin/develop".to_string()]);
-
-        let resolved = resolve_start_work_base_branch_with(|candidates| {
-            *calls_clone.borrow_mut() += 1;
-            *captured_clone.borrow_mut() = candidates.iter().map(|c| (*c).to_string()).collect();
-            Ok(existing.clone())
-        })
-        .expect("resolve base branch");
-
-        assert_eq!(*calls.borrow(), 1, "bulk lookup must run exactly once");
-        assert_eq!(
-            captured.borrow().as_slice(),
-            START_WORK_BASE_BRANCH_CANDIDATES
-                .iter()
-                .map(|c| (*c).to_string())
-                .collect::<Vec<_>>()
-                .as_slice(),
-            "the closure must receive every Start Work candidate in order"
-        );
-        assert_eq!(resolved, "origin/develop");
-    }
-
-    #[test]
-    fn start_work_base_branch_propagates_lookup_errors() {
-        let error = resolve_start_work_base_branch_with(|_| {
-            Err(StartWorkError::Lookup("git crashed".into()))
-        })
-        .expect_err("must surface lookup failures");
-
-        assert_eq!(error, StartWorkError::Lookup("git crashed".into()));
-    }
-
-    #[test]
-    fn start_work_remote_tracking_ref_does_not_double_origin_prefix() {
-        assert_eq!(
-            remote_tracking_ref("origin/develop"),
-            "refs/remotes/origin/develop"
         );
     }
 

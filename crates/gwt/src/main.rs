@@ -1313,7 +1313,7 @@ struct BoardProjectionWatcherRegistry {
 impl BoardProjectionWatcherRegistry {
     fn sync(&mut self, app: &AppRuntime, proxy: AppEventProxy) {
         let mut active_roots = HashSet::new();
-        for tab in &app.tabs {
+        for tab in app.listed_tabs() {
             let project_root = tab.project_root.clone();
             let key = board_projection_watch_key(&project_root);
             active_roots.insert(key.clone());
@@ -1474,7 +1474,7 @@ struct WorkspaceProjectionWatcherRegistry {
 impl WorkspaceProjectionWatcherRegistry {
     fn sync(&mut self, app: &AppRuntime, proxy: AppEventProxy) {
         let mut active_roots = HashSet::new();
-        for tab in &app.tabs {
+        for tab in app.listed_tabs() {
             let Some(context) = app.project_context(&tab.id) else {
                 continue;
             };
@@ -2397,6 +2397,9 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::ReapOrphanDaemon { .. }
             | FrontendEvent::LoadHomeConversation { .. }
             | FrontendEvent::HomePmSend { .. }
+            | FrontendEvent::HomeMessageMove { .. }
+            | FrontendEvent::HomeMessageCancel { .. }
+            | FrontendEvent::LoadHomeSessions { .. }
             | FrontendEvent::HomeAnswerDecision { .. }
             | FrontendEvent::HomeDeferDecision { .. }
             | FrontendEvent::GetFirstRunSetup { .. }
@@ -2947,6 +2950,10 @@ enum UserEvent {
         current_error: Option<String>,
         decisions: Option<gwt_core::decision_queue::QueueSnapshot>,
     },
+    /// The overall PM's switch and what waits for any PM (#8152).
+    OverallPmObserved(app_runtime::overall_pm::OverallPmObservation),
+    /// A worker took one delivery out of the queue for its PM's pane.
+    PmDeliveryClaimed(Box<app_runtime::overall_pm::ClaimedPmDelivery>),
     /// Issue #7742: answers recorded in the decision queue that still have to
     /// reach their waiting sessions.
     DecisionAnswersPending {
@@ -3579,7 +3586,8 @@ mod tests {
         assert!(hub_frontend_event_allowed(
             &FrontendEvent::LoadHomeConversation {
                 request_id: 1,
-                history: Default::default()
+                history: Default::default(),
+                all_before: None,
             }
         ));
         assert!(hub_frontend_event_allowed(&FrontendEvent::HomePmSend {
@@ -5827,6 +5835,8 @@ mod tests {
             pool_account_logins: HashMap::new(),
             decision_answers_sent: Default::default(),
             decision_answers_in_flight: Default::default(),
+            overall_pm: Default::default(),
+            known_themes: Default::default(),
             decision_answer_sequence: 0,
             terminal_close_candidates: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
@@ -10358,7 +10368,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_launch_worktree_recreates_remote_develop_when_start_work_ref_is_stale() {
+    fn resolve_launch_worktree_starts_from_the_default_branch_when_remote_develop_is_gone() {
         // Issue #5782: Git readers must serialize with process-wide PATH fixtures.
         let _env_lock = crate::env_test_lock()
             .lock()
@@ -10415,24 +10425,20 @@ mod tests {
             &mut working_dir,
             &mut env_vars,
         )
-        .expect("stale Start Work base should recreate origin/develop after fetch");
+        .expect("a Start Work base that left the remote falls back to the default branch");
 
         let worktree = working_dir.expect("materialized worktree");
-        assert_eq!(base_branch.as_deref(), Some("origin/develop"));
+        assert_eq!(base_branch.as_deref(), Some("origin/main"));
         assert!(worktree.exists());
-        let restored_develop = gwt_core::process::hidden_command("git")
-            .args([
-                "show-ref",
-                "--verify",
-                "--quiet",
-                "refs/remotes/origin/develop",
-            ])
-            .current_dir(&repo)
+        // workspace-initialization FR-061: a launch writes nothing to the remote.
+        let remote_develop = gwt_core::process::hidden_command("git")
+            .args(["show-ref", "--verify", "--quiet", "refs/heads/develop"])
+            .current_dir(&origin)
             .status()
-            .expect("check restored origin/develop");
+            .expect("check the remote's develop");
         assert!(
-            restored_develop.success(),
-            "origin/develop tracking ref must be restored"
+            !remote_develop.success(),
+            "develop must not come back on the remote"
         );
         assert!(env_vars
             .get("GWT_PROJECT_ROOT")
@@ -12075,6 +12081,7 @@ fn main() -> std::io::Result<()> {
                                 window_id: None,
                                 error: Some("a project-scoped connection is required".to_string()),
                                 request_id: *request_id,
+                                message_id: None,
                             },
                         )],
                     };
@@ -12566,6 +12573,7 @@ fn main() -> std::io::Result<()> {
                 // Issue #7742: answers recorded outside this process (the PM
                 // closing a decision through gwtd) are delivered on this tick.
                 app.scan_decision_answers();
+                app.scan_overall_pm();
                 let mut events = app.terminal_convergence_tick_events();
                 // Issue #3906 AC-8: the 15 s convergence tick is also the
                 // update drain's clock (two clear ticks = quiescent).
@@ -12827,6 +12835,12 @@ fn main() -> std::io::Result<()> {
                     current_error,
                     decisions,
                 }));
+            }
+            Event::UserEvent(UserEvent::OverallPmObserved(observed)) => {
+                clients.dispatch(app.overall_pm_observed(observed));
+            }
+            Event::UserEvent(UserEvent::PmDeliveryClaimed(claimed)) => {
+                clients.dispatch(app.pm_delivery_claimed(*claimed));
             }
             Event::UserEvent(UserEvent::DecisionAnswersPending { project_root, deliveries }) => {
                 clients.dispatch(app.deliver_decision_answers(&project_root, deliveries));

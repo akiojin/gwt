@@ -2347,7 +2347,12 @@ fn terminal_work_integration_delivery(
         return None;
     }
     let mut comparisons = Vec::new();
-    for branch in ["develop", "main"] {
+    let base = gwt_git::integration_base_branch(worktree);
+    let mut branches = vec!["develop", "main"];
+    if !branches.contains(&base.as_str()) {
+        branches.push(&base);
+    }
+    for branch in branches {
         let Ok(tip) = fetch_upstream_tip(worktree, remote, &format!("refs/heads/{branch}")) else {
             continue;
         };

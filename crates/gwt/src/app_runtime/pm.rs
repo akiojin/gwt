@@ -596,6 +596,11 @@ impl AppRuntime {
             );
             return Vec::new();
         }
+        // Turned off, the overall PM is not brought back by a crash recovery or
+        // a restart of gwt (#8152).
+        if tab.is_overall_pm_home() && !gwt::overall_pm::enabled() {
+            return Vec::new();
+        }
         let project_root = tab.project_root.clone();
         if !matches!(
             trigger,
@@ -1704,9 +1709,7 @@ impl AppRuntime {
         }
         self.provider_api_error_holds
             .get(window_id)
-            .filter(|error| {
-                error.transient && error.summary.starts_with("Selected model is at capacity")
-            })
+            .filter(|error| error.is_codex_at_capacity() || error.is_codex_interrupted())
             .map(|error| error.summary.as_str())
     }
 
