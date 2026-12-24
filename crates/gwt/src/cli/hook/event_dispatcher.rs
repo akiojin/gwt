@@ -907,6 +907,7 @@ fn additional_context_bytes(output: &HookOutput) -> usize {
         | HookOutput::PreToolUseAdditionalContext(text) => text.len(),
         HookOutput::PreToolUsePermission { .. }
         | HookOutput::SystemMessage(_)
+        | HookOutput::HermesContext(_)
         | HookOutput::Silent
         | HookOutput::StopBlock { .. } => 0,
     }
