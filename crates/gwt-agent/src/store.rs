@@ -8,7 +8,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-use gwt_config::atomic::write_atomic as write_atomic_shared;
+use gwt_config::settings::SettingsWriteGuard;
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 use tracing::warn;
@@ -181,12 +181,38 @@ pub fn save_stored_custom_agents_to_path(
     path: &Path,
     agents: &[StoredCustomAgent],
 ) -> Result<(), String> {
+    write_stored_custom_agents(&lock_config(path)?, agents)
+}
+
+/// Change the stored custom agents in one step: no other writer can change the
+/// file between the read that `edit` sees and the write. When `edit` fails,
+/// nothing is written. `edit` must not touch the config itself.
+pub fn edit_stored_custom_agents_at_path<T, E: From<String>>(
+    path: &Path,
+    edit: impl FnOnce(&mut Vec<StoredCustomAgent>) -> Result<T, E>,
+) -> Result<T, E> {
+    let guard = lock_config(path)?;
+    let mut agents = load_stored_custom_agents_from_path(guard.target())?;
+    let edited = edit(&mut agents)?;
+    write_stored_custom_agents(&guard, &agents)?;
+    Ok(edited)
+}
+
+/// Other settings live in the same file, so every writer takes their lock.
+fn lock_config(path: &Path) -> Result<SettingsWriteGuard, String> {
+    SettingsWriteGuard::acquire(path)
+        .map_err(|err| format!("failed to lock config {}: {err}", path.display()))
+}
+
+fn write_stored_custom_agents(
+    guard: &SettingsWriteGuard,
+    agents: &[StoredCustomAgent],
+) -> Result<(), String> {
     validate_unique_custom_agents(agents)?;
 
-    let mut root = load_root_document(path)?;
-    let root_table = root
-        .as_table_mut()
-        .ok_or_else(|| format!("config {} must contain a TOML table root", path.display()))?;
+    let path = guard.target();
+    let before = load_root_document(path)?;
+    let mut root_table = before.clone();
 
     let tools_entry = root_table
         .entry("tools".to_string())
@@ -213,13 +239,12 @@ pub fn save_stored_custom_agents_to_path(
         root_table.remove("tools");
     }
 
-    let content = toml::to_string_pretty(&root)
-        .map_err(|err| format!("failed to serialize config {}: {err}", path.display()))?;
     // Delegate to the shared atomic writer so custom-agent configs pick up
     // the same `0o600` permissions hardening that `gwt-config` applies to
     // other secret-bearing files on Unix. SPEC-1921 FR-063: api_key values
     // are persisted here.
-    write_atomic_shared(path, &content)
+    guard
+        .write_changes(&before, &root_table)
         .map_err(|err| format!("failed to write config {}: {err}", path.display()))
 }
 
@@ -282,9 +307,9 @@ fn custom_agents_table(root: &Value) -> Option<&Table> {
         .or_else(|| tools.get("custom_coding_agents").and_then(Value::as_table))
 }
 
-fn load_root_document(path: &Path) -> Result<Value, String> {
+fn load_root_document(path: &Path) -> Result<Table, String> {
     if !path.exists() {
-        return Ok(Value::Table(Table::new()));
+        return Ok(Table::new());
     }
 
     let content = std::fs::read_to_string(path)
@@ -533,5 +558,40 @@ command = "old-cli"
             DISABLE_GLOBAL_CUSTOM_AGENTS_ENV,
             "GWT_DISABLE_GLOBAL_CUSTOM_AGENTS"
         );
+    }
+
+    #[test]
+    fn save_waits_for_the_shared_settings_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "debug = true\n").unwrap();
+        // A lock file that cannot be opened stands in for a held lock.
+        std::fs::create_dir(path.with_extension("settings.lock")).unwrap();
+
+        save_stored_custom_agents_to_path(&path, &[])
+            .expect_err("the save must not bypass the settings lock");
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "debug = true\n");
+    }
+
+    #[test]
+    fn saving_custom_agents_keeps_comments_and_untouched_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = "# operator comment\ndebug   = true # why\n\n[tools.customCodingAgents.mine]\n# my agent\nid = \"mine\"\ndisplayName = \"Mine\"\nagentType = \"command\"\ncommand = \"mine\"\n";
+        std::fs::write(&path, original).unwrap();
+
+        edit_stored_custom_agents_at_path(&path, |agents| {
+            agents[0].agent.display_name = "Renamed".into();
+            Ok::<_, String>(())
+        })
+        .unwrap();
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        for kept in ["# operator comment\ndebug   = true # why\n", "# my agent\n"] {
+            assert!(content.contains(kept), "{content}");
+        }
+        let agents = load_custom_agents_from_path(&path).unwrap();
+        assert_eq!(agents[0].display_name, "Renamed");
     }
 }

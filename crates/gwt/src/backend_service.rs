@@ -65,13 +65,13 @@ pub fn add_agent_backend(
         .validate(agent)
         .map_err(|err| BackendServiceError::InvalidInput(err.to_string()))?;
 
-    let mut profiles = backend_store::load_backends_for_agent(config_path, agent)?;
-    if profiles.iter().any(|p| p.id == profile.id) {
-        return Err(BackendServiceError::Duplicate(profile.id));
-    }
-    profiles.push(profile.clone());
-    backend_store::save_backends_for_agent(config_path, agent, &profiles)?;
-    Ok(profile)
+    backend_store::edit_backends_for_agent(config_path, agent, |profiles| {
+        if profiles.iter().any(|p| p.id == profile.id) {
+            return Err(BackendServiceError::Duplicate(profile.id));
+        }
+        profiles.push(profile.clone());
+        Ok(profile)
+    })
 }
 
 /// Update an existing Backend Override profile in place. The profile id
@@ -91,24 +91,24 @@ pub fn update_agent_backend(
             patch.id, id
         )));
     }
-    let mut profiles = backend_store::load_backends_for_agent(config_path, agent)?;
-    let Some(entry_idx) = profiles.iter().position(|p| p.id == id) else {
-        return Err(BackendServiceError::NotFound(id.to_string()));
-    };
+    backend_store::edit_backends_for_agent(config_path, agent, |profiles| {
+        let Some(entry) = profiles.iter_mut().find(|p| p.id == id) else {
+            return Err(BackendServiceError::NotFound(id.to_string()));
+        };
 
-    // Preserve the existing api_key when the caller sends the redaction
-    // placeholder. Mirrors the secret-env handling in custom_agents_service.
-    if patch.api_key == REDACTED_PLACEHOLDER {
-        patch.api_key = profiles[entry_idx].api_key.clone();
-    }
+        // Preserve the existing api_key when the caller sends the redaction
+        // placeholder. Mirrors the secret-env handling in custom_agents_service.
+        if patch.api_key == REDACTED_PLACEHOLDER {
+            patch.api_key = entry.api_key.clone();
+        }
 
-    patch
-        .validate(agent)
-        .map_err(|err| BackendServiceError::InvalidInput(err.to_string()))?;
+        patch
+            .validate(agent)
+            .map_err(|err| BackendServiceError::InvalidInput(err.to_string()))?;
 
-    profiles[entry_idx] = patch.clone();
-    backend_store::save_backends_for_agent(config_path, agent, &profiles)?;
-    Ok(patch)
+        *entry = patch.clone();
+        Ok(patch)
+    })
 }
 
 /// Remove the backend with the given id from the given agent's section.
@@ -118,14 +118,14 @@ pub fn delete_agent_backend(
     agent: BuiltinAgentId,
     id: &str,
 ) -> Result<(), BackendServiceError> {
-    let mut profiles = backend_store::load_backends_for_agent(config_path, agent)?;
-    let original = profiles.len();
-    profiles.retain(|p| p.id != id);
-    if profiles.len() == original {
-        return Err(BackendServiceError::NotFound(id.to_string()));
-    }
-    backend_store::save_backends_for_agent(config_path, agent, &profiles)?;
-    Ok(())
+    backend_store::edit_backends_for_agent(config_path, agent, |profiles| {
+        let original = profiles.len();
+        profiles.retain(|p| p.id != id);
+        if profiles.len() == original {
+            return Err(BackendServiceError::NotFound(id.to_string()));
+        }
+        Ok(())
+    })
 }
 
 /// Replace the `api_key` with [`REDACTED_PLACEHOLDER`] so the wire payload
@@ -319,5 +319,24 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].wire_api.as_deref(), Some("responses"));
         assert_eq!(listed[0].provider_id.as_deref(), Some("custom-provider"));
+    }
+
+    #[test]
+    fn overlapping_changes_all_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for index in 0..8 {
+                let (path, start) = (&path, &start);
+                scope.spawn(move || {
+                    let profile = cc_profile(&format!("backend-{index}"));
+                    start.wait();
+                    add_agent_backend(path, BuiltinAgentId::ClaudeCode, profile).unwrap();
+                });
+            }
+        });
+        let saved = list_agent_backends(&path, BuiltinAgentId::ClaudeCode).unwrap();
+        assert_eq!(saved.len(), 8, "a change was overwritten: {saved:?}");
     }
 }
