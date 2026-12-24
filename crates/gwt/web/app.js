@@ -6682,8 +6682,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
       installSurfaceRail(document, { openSurface: surface => {
         if (surface === "specs") projectSpecs.forgetIssue();
-        if (surface === "notifications" && !notificationCenter.isOpen()) return notificationCenter.open();
-        return surface === "agents" ? openAgents("project") : openSurface(surface);
+        return surface === "agents" ? openAgents("project")
+          : surface === "notifications" && !notificationCenter.isOpen() ? notificationCenter.open() : openSurface(surface);
       } });
       launchWizardVisibilityModel.subscribe(model => model.open, open => {
         if (open) openSurface("works");
