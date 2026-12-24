@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use gwt_config::{atomic::write_atomic as write_atomic_shared, settings::SettingsWriteGuard};
+use gwt_config::settings::SettingsWriteGuard;
 use toml::{Table, Value};
 use tracing::warn;
 
@@ -72,16 +72,40 @@ pub fn save_backends_for_agent(
     agent: BuiltinAgentId,
     profiles: &[AgentBackendProfile],
 ) -> Result<(), String> {
+    write_backends(&lock_config(path)?, agent, profiles)
+}
+
+/// Change the given agent's backends in one step: no other writer can change
+/// the file between the read that `edit` sees and the write. When `edit`
+/// fails, nothing is written. `edit` must not touch the config itself.
+pub fn edit_backends_for_agent<T, E: From<String>>(
+    path: &Path,
+    agent: BuiltinAgentId,
+    edit: impl FnOnce(&mut Vec<AgentBackendProfile>) -> Result<T, E>,
+) -> Result<T, E> {
+    let guard = lock_config(path)?;
+    let mut profiles = load_backends_for_agent(guard.target(), agent)?;
+    let edited = edit(&mut profiles)?;
+    write_backends(&guard, agent, &profiles)?;
+    Ok(edited)
+}
+
+/// Other settings live in the same file, so every writer takes their lock.
+fn lock_config(path: &Path) -> Result<SettingsWriteGuard, String> {
+    SettingsWriteGuard::acquire(path)
+        .map_err(|err| format!("failed to lock config {}: {err}", path.display()))
+}
+
+fn write_backends(
+    guard: &SettingsWriteGuard,
+    agent: BuiltinAgentId,
+    profiles: &[AgentBackendProfile],
+) -> Result<(), String> {
     validate_unique_ids(profiles, agent)?;
 
-    // Other settings live in the same file: hold their lock from read to write.
-    let guard = SettingsWriteGuard::acquire(path)
-        .map_err(|err| format!("failed to lock config {}: {err}", path.display()))?;
     let path = guard.target();
-    let mut root = load_root_document(path)?;
-    let root_table = root
-        .as_table_mut()
-        .ok_or_else(|| format!("config {} must contain a TOML table root", path.display()))?;
+    let before = load_root_document(path)?;
+    let mut root_table = before.clone();
 
     let builtin_entry = root_table
         .entry("builtinAgents".to_string())
@@ -130,9 +154,8 @@ pub fn save_backends_for_agent(
         root_table.remove("builtinAgents");
     }
 
-    let content = toml::to_string_pretty(&root)
-        .map_err(|err| format!("failed to serialize config {}: {err}", path.display()))?;
-    write_atomic_shared(path, &content)
+    guard
+        .write_changes(&before, &root_table)
         .map_err(|err| format!("failed to write config {}: {err}", path.display()))
 }
 
@@ -143,7 +166,8 @@ pub fn add_backend(
     profile: AgentBackendProfile,
 ) -> Result<(), String> {
     profile.validate(agent).map_err(|err| err.to_string())?;
-    let mut profiles = load_backends_for_agent(path, agent)?;
+    let guard = lock_config(path)?;
+    let mut profiles = load_backends_for_agent(guard.target(), agent)?;
     if profiles.iter().any(|p| p.id == profile.id) {
         return Err(format!(
             "backend id `{}` already exists for {}",
@@ -152,7 +176,7 @@ pub fn add_backend(
         ));
     }
     profiles.push(profile);
-    save_backends_for_agent(path, agent, &profiles)
+    write_backends(&guard, agent, &profiles)
 }
 
 /// Replace an existing backend profile by id.
@@ -169,7 +193,8 @@ pub fn update_backend(
         ));
     }
     patch.validate(agent).map_err(|err| err.to_string())?;
-    let mut profiles = load_backends_for_agent(path, agent)?;
+    let guard = lock_config(path)?;
+    let mut profiles = load_backends_for_agent(guard.target(), agent)?;
     let mut found = false;
     for entry in profiles.iter_mut() {
         if entry.id == id {
@@ -185,18 +210,19 @@ pub fn update_backend(
             agent.as_str()
         ));
     }
-    save_backends_for_agent(path, agent, &profiles)
+    write_backends(&guard, agent, &profiles)
 }
 
 /// Remove a backend profile by id. Returns `Ok(false)` when the id was not
 /// present, so callers can treat repeat deletions as no-ops.
 pub fn delete_backend(path: &Path, agent: BuiltinAgentId, id: &str) -> Result<bool, String> {
-    let mut profiles = load_backends_for_agent(path, agent)?;
+    let guard = lock_config(path)?;
+    let mut profiles = load_backends_for_agent(guard.target(), agent)?;
     let before = profiles.len();
     profiles.retain(|p| p.id != id);
     let removed = profiles.len() != before;
     if removed {
-        save_backends_for_agent(path, agent, &profiles)?;
+        write_backends(&guard, agent, &profiles)?;
     }
     Ok(removed)
 }
@@ -225,15 +251,15 @@ fn validate_unique_ids(
     Ok(())
 }
 
-fn backends_table(root: &Value, agent: BuiltinAgentId) -> Option<&Table> {
+fn backends_table(root: &Table, agent: BuiltinAgentId) -> Option<&Table> {
     let builtin = root.get("builtinAgents")?.as_table()?;
     let agent_section = builtin.get(agent.as_str())?.as_table()?;
     agent_section.get("backends")?.as_table()
 }
 
-fn load_root_document(path: &Path) -> Result<Value, String> {
+fn load_root_document(path: &Path) -> Result<Table, String> {
     if !path.exists() {
-        return Ok(Value::Table(Table::new()));
+        return Ok(Table::new());
     }
     let content = std::fs::read_to_string(path)
         .map_err(|err| format!("failed to read config {}: {err}", path.display()))?;
@@ -565,5 +591,24 @@ model = "m"
             .expect_err("the save must not bypass the settings lock");
 
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "debug = true\n");
+    }
+
+    #[test]
+    fn saving_backends_keeps_comments_and_untouched_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = "# operator comment\ndebug   = true # why\n";
+        std::fs::write(&path, original).unwrap();
+
+        save_backends_for_agent(&path, BuiltinAgentId::ClaudeCode, &[]).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        add_backend(&path, BuiltinAgentId::ClaudeCode, cc_profile("lmstudio")).unwrap();
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.starts_with(original), "{content}");
+        assert_eq!(
+            load_backends_for_agent(&path, BuiltinAgentId::ClaudeCode).unwrap(),
+            vec![cc_profile("lmstudio")]
+        );
     }
 }

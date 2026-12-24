@@ -681,3 +681,63 @@ fn rewriting_an_existing_file_stores_nested_changes_exactly() {
         "saving without a change must not rewrite the file"
     );
 }
+
+#[test]
+fn saving_without_a_change_does_not_write_out_omitted_defaults() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    std::fs::write(&path, "debug = true\n").unwrap();
+
+    Settings::update_at_path(&path, |_| Ok(())).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "debug = true\n");
+
+    Settings::update_at_path(&path, |settings| {
+        settings.protected_branches.clear();
+        Ok(())
+    })
+    .unwrap();
+    let content = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        Settings::load_from_path(&path)
+            .unwrap()
+            .protected_branches
+            .is_empty(),
+        "a default that did change must be stored: {content}"
+    );
+    assert!(!content.contains("default_base_branch"), "{content}");
+}
+
+#[test]
+fn saving_keeps_lists_that_the_file_holds_inline() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    for original in [
+        "profiles = { active = \"work\", profiles = [{ name = \"work\", env_vars = { KEEP = \"1\" } }] }\n",
+        "[profiles]\nprofiles = [{ name = \"work\", env_vars = { KEEP = \"1\" } }]\nactive = \"work\"\n",
+        "profiles = { active = \"work\" }\n",
+    ] {
+        std::fs::write(&path, original).unwrap();
+        let expected = Settings::update_at_path(&path, |settings| {
+            let mut work = settings.profiles.profiles.pop().unwrap_or_default();
+            work.name = "work".into();
+            work.env_vars.insert("KEEP".into(), "2".into());
+            settings.profiles.profiles = vec![work];
+            Ok(toml::Value::try_from(&settings.profiles).unwrap())
+        })
+        .unwrap();
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        let raw: toml::Value = toml::from_str(&content).unwrap();
+        let saved = Settings::load_from_path(&path).unwrap();
+        assert_eq!(
+            raw["profiles"]["profiles"][0]["env_vars"]["KEEP"].as_str(),
+            Some("2"),
+            "{content}"
+        );
+        assert_eq!(
+            toml::Value::try_from(&saved.profiles).unwrap(),
+            expected,
+            "{content}"
+        );
+    }
+}

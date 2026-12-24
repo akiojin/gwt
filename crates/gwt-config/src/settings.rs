@@ -48,6 +48,22 @@ impl SettingsWriteGuard {
     pub fn target(&self) -> &Path {
         &self.target
     }
+
+    /// Store what changed between two readings of the whole file.
+    ///
+    /// `before` must be what this guard's target held. The text of everything
+    /// that did not change stays, comments included.
+    pub fn write_changes(&self, before: &toml::Table, after: &toml::Table) -> Result<()> {
+        if before == after {
+            return Ok(());
+        }
+        let existing = match std::fs::read_to_string(&self.target) {
+            Ok(existing) => existing,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.into()),
+        };
+        write_atomic(&self.target, &merged_text(&existing, before, after)?)
+    }
 }
 
 fn settings_write_guard(path: &Path) -> Result<SettingsWriteGuard> {
@@ -252,6 +268,27 @@ fn resolve_existing_settings_target(path: &Path) -> Result<PathBuf> {
     }
 }
 
+/// `existing` with the values that changed from `before` to `after`.
+fn merged_text(existing: &str, before: &toml::Table, after: &toml::Table) -> Result<String> {
+    let parse = |text: &str| {
+        text.parse::<DocumentMut>()
+            .map_err(|error| ConfigError::ParseError {
+                reason: error.to_string(),
+            })
+    };
+    let mut document = parse(existing)?;
+    let rendered = toml::to_string_pretty(after).map_err(|e| ConfigError::WriteError {
+        reason: format!("failed to serialize settings: {e}"),
+    })?;
+    merge_owned_settings(
+        document.as_table_mut(),
+        before,
+        after,
+        parse(&rendered)?.as_table(),
+    );
+    Ok(document.to_string())
+}
+
 /// Write the settings that changed from `before` to `after` into `document`.
 ///
 /// Both sides are complete serializations of the typed settings, so a document
@@ -279,11 +316,17 @@ fn merge_owned_settings(
                 let current = current.as_table_like_mut().expect("checked table-like");
                 merge_owned_settings(current, old_table, new_table, item);
             }
-            // An untouched value keeps the text and comments the user wrote.
-            (Some(_), _, _) if old == Some(new) => {}
+            // An untouched value keeps the text and comments the user wrote,
+            // and an untouched default stays out of the file.
+            _ if old == Some(new) => {}
             (Some(current), _, _) => {
                 let decor = current.as_value().map(|value| value.decor().clone());
                 *current = without_positions(item);
+                // An inline table silently omits sections, so a value that was
+                // written inline is replaced by an inline value.
+                if decor.is_some() {
+                    current.make_value();
+                }
                 if let (Some(decor), Some(value)) = (decor, current.as_value_mut()) {
                     *value.decor_mut() = decor;
                 }
@@ -513,28 +556,15 @@ impl Settings {
 
     /// `existing` with these settings applied and everything else left alone.
     fn merged_into(&self, existing: &str) -> Result<String> {
-        let parse_error = |reason: String| ConfigError::ParseError { reason };
         let as_table = |settings: &Self| {
             toml::Table::try_from(settings).map_err(|e| ConfigError::WriteError {
                 reason: format!("failed to serialize settings: {e}"),
             })
         };
-        let previous: Self =
-            toml::from_str(existing).map_err(|error| parse_error(error.to_string()))?;
-        let mut document = existing
-            .parse::<DocumentMut>()
-            .map_err(|error| parse_error(error.to_string()))?;
-        let rendered = self
-            .to_toml()?
-            .parse::<DocumentMut>()
-            .map_err(|error| parse_error(error.to_string()))?;
-        merge_owned_settings(
-            document.as_table_mut(),
-            &as_table(&previous)?,
-            &as_table(self)?,
-            rendered.as_table(),
-        );
-        Ok(document.to_string())
+        let previous: Self = toml::from_str(existing).map_err(|error| ConfigError::ParseError {
+            reason: error.to_string(),
+        })?;
+        merged_text(existing, &as_table(&previous)?, &as_table(self)?)
     }
 
     /// Atomically merge the selected embedded-server port into a config file.
