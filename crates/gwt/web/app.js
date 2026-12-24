@@ -6670,7 +6670,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         document, send, repliesModel: repositoryRepliesModel,
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         onOpenWindow: requestWindowFrame,
-        onStart: branch => send({ kind: "open_active_work_launch_wizard", branch_name: branch }),
+        onStart: branch => send({ kind: "open_launch_wizard", id: REPOSITORY_SCREEN_ID, branch_name: branch }),
         onCleanUp: checked => openCheckedCleanup(REPOSITORY_SCREEN_ID, checked),
         copyText: text => navigator.clipboard.writeText(text),
       });

@@ -13903,6 +13903,19 @@ impl AppRuntime {
             FrontendEvent::ResumeBranchLatestAgent { id, branch_name } => {
                 self.resume_branch_latest_agent_events(&client_id, &id, &branch_name)
             }
+            // The Branches screen is not a backend window: the project it was
+            // asked from is the one the wizard opens in.
+            FrontendEvent::OpenLaunchWizard {
+                id,
+                branch_name,
+                linked_issue_number,
+            } if id == gwt::repository_screen::REPOSITORY_SCREEN_ID => self
+                .open_active_work_launch_wizard(
+                    context,
+                    &client_id,
+                    &branch_name,
+                    linked_issue_number,
+                ),
             FrontendEvent::OpenLaunchWizard {
                 id,
                 branch_name,

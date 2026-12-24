@@ -383,8 +383,6 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let temp = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", temp.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", temp.path());
         let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let [a, b] = ["a", "b"].map(|name| {
             let root = temp.path().join(name);
