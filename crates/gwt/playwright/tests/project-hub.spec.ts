@@ -728,7 +728,8 @@ test.describe("shared header and footer", () => {
       await expect(page.locator(".app-head")).toHaveCSS("height", "52px");
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
         "the page itself must not scroll sideways").toBeLessThanOrEqual(0);
-      for (const selector of ['[data-destination="decisions"]', "#close-project-button"]) {
+      await expect(entry(page, "decisions")).toBeHidden();
+      for (const selector of ['[data-destination="notifications"]', '[data-destination="tab-decisions"]', "#close-project-button"]) {
         await page.locator(selector).scrollIntoViewIfNeeded();
         await expect(page.locator(selector)).toBeInViewport({ ratio: 0.95 });
       }

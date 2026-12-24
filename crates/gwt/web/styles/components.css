@@ -1180,7 +1180,9 @@ body {
 }
 
 @media (max-width: 860px) {
-  .app-head__project {
+  .app-head__project,
+  /* The tabs at the bottom already carry this entry and its count. */
+  .app-head [data-destination="decisions"] {
     display: none;
   }
 }
