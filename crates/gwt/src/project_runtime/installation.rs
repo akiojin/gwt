@@ -4964,6 +4964,7 @@ mod delivery_ack_tests {
             launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
             created_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             requeue_reason: None,
+            bundle: Vec::new(),
         };
         let prefs = gwt::IssueMonitorPrefs {
             pending_launch_deliveries: vec![pending],
