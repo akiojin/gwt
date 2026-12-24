@@ -3967,30 +3967,33 @@ mod tests {
         // machine name. Only the first left its runtime record here.
         let (gone_pid, gone_since) = (4_000_000_000, 1);
         let mut members = Vec::new();
+        let mut ended = Vec::new();
         for token in ["ours", "elsewhere"] {
             let member =
                 reserve_project_member(&root, &sessions, token, None, None, None, None).unwrap();
-            let mut session = gwt_agent::Session::new(&root, "main", gwt_agent::AgentId::Codex);
-            session.update_status(gwt_agent::AgentStatus::Stopped);
+            let session = gwt_agent::Session::new(&root, "main", gwt_agent::AgentId::Codex);
             session.save(&sessions).unwrap();
             bind_project_member_session(&root, &member.agent_member_id, token, &session.id)
                 .unwrap();
-            if token == "ours" {
-                let mut runtime =
-                    gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Stopped);
-                runtime.host_started_at = Some(gone_since);
-                runtime.child_pid = Some(gone_pid + 1);
-                runtime.child_started_at = Some(gone_since);
-                runtime
-                    .save(&gwt_agent::runtime_state_path_for_pid(
-                        &sessions,
-                        gone_pid,
-                        &session.id,
-                    ))
-                    .unwrap();
-            }
             members.push(member.agent_member_id);
+            ended.push(session);
         }
+        assert_ne!(members[0], members[1]);
+        for session in &mut ended {
+            session.update_status(gwt_agent::AgentStatus::Stopped);
+            session.save(&sessions).unwrap();
+        }
+        let mut runtime = gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Stopped);
+        runtime.host_started_at = Some(gone_since);
+        runtime.child_pid = Some(gone_pid + 1);
+        runtime.child_started_at = Some(gone_since);
+        runtime
+            .save(&gwt_agent::runtime_state_path_for_pid(
+                &sessions,
+                gone_pid,
+                &ended[0].id,
+            ))
+            .unwrap();
         let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
         crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
             for member in &mut prefs.agent_roster.as_mut().unwrap().members {
