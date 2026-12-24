@@ -104,6 +104,7 @@ pub mod pty_start_gate;
 pub mod recovery_delivery;
 pub mod runtime_daemon_events;
 pub mod runtime_gc;
+pub mod seat_host;
 pub mod session_inventory;
 pub mod spec_tasks;
 pub mod spotlight;
