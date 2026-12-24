@@ -1653,6 +1653,39 @@ fn bootstrap_records_failed_update_resume_when_version_mismatches() {
     );
 }
 
+// Issue #8211: another gwt install shares `~/.gwt`. Its update is not this
+// launch's to settle, and one it abandoned must not keep the project held.
+#[test]
+fn bootstrap_leaves_the_update_of_another_install_until_it_is_abandoned() {
+    let home = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(home.path().join("gwt-home"));
+    let (worktree, mut runtime) = update_resume_fixture(home.path(), "work/update-other-install");
+    let mut marker = gwt_core::update::UpdateResumeMarker {
+        started_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        target_exe: Some(home.path().join("other/gwt")),
+        ..update_resume_marker_for(&worktree, env!("CARGO_PKG_VERSION"))
+    };
+    gwt_core::update::persist_update_resume_marker(&marker).unwrap();
+
+    runtime.bootstrap();
+    assert!(update_drain_is_raised(&worktree));
+    assert_eq!(
+        gwt_core::update::load_update_resume_marker(),
+        Some(marker.clone())
+    );
+
+    marker.started_at = "2026-09-07T00:00:00Z".into();
+    gwt_core::update::persist_update_resume_marker(&marker).unwrap();
+    runtime.bootstrap();
+    assert!(!update_drain_is_raised(&worktree));
+    assert!(gwt_core::update::load_update_resume_marker().is_none());
+    assert!(gwt_core::update::load_update_apply_result().is_none());
+    let events = handle_startup_auto_resume_ready(&mut runtime, "client-1");
+    let toasts = update_resume_toasts(&events);
+    assert_eq!(toasts.len(), 1);
+    assert_eq!(toasts[0].0, "info", "not a failure of this install");
+}
+
 #[test]
 fn bootstrap_reports_a_failed_update_already_settled_by_the_cli() {
     let home = tempdir().unwrap();
@@ -1666,6 +1699,7 @@ fn bootstrap_reports_a_failed_update_already_settled_by_the_cli() {
         projects: Vec::new(),
         attempt: 1,
         helper_pid: None,
+        target_exe: None,
     };
     gwt_core::update::persist_update_resume_marker(&marker).unwrap();
     let cli_result = gwt_core::update::settle_cli_update_resume_marker(

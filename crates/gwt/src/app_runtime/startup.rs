@@ -2643,7 +2643,10 @@ impl AppRuntime {
         } else {
             HashSet::new()
         };
-        let level = if applied { "info" } else { "error" };
+        let level = match settlement.outcome {
+            gwt_core::update::UpdateResumeOutcome::VersionMismatch { .. } => "error",
+            _ => "info",
+        };
         tracing::info!(
             target: "gwt::startup",
             outcome = ?settlement.outcome,
