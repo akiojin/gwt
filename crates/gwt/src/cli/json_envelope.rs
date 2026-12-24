@@ -1367,6 +1367,40 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     CliParseError::InvalidJson(format!("resume_condition: {error}"))
                 })?,
         }),
+        "issue.monitor.start_gate.read" => {
+            reject_unknown_params(params, &["project_root"], envelope.operation.as_str())?;
+            CliCommand::Issue(IssueCommand::MonitorStartGate {
+                project_root: optional_path(params, "project_root")?,
+                action: crate::cli::StartGateAction::Read,
+            })
+        }
+        "issue.monitor.first_order.propose" => {
+            reject_unknown_params(
+                params,
+                &["project_root", "order"],
+                envelope.operation.as_str(),
+            )?;
+            CliCommand::Issue(IssueCommand::MonitorStartGate {
+                project_root: optional_path(params, "project_root")?,
+                action: crate::cli::StartGateAction::ProposeFirstOrder {
+                    order: required_string(params, "order")?,
+                },
+            })
+        }
+        "issue.monitor.outside_issue.ask" => {
+            reject_unknown_params(
+                params,
+                &["project_root", "issue_number", "summary"],
+                envelope.operation.as_str(),
+            )?;
+            CliCommand::Issue(IssueCommand::MonitorStartGate {
+                project_root: optional_path(params, "project_root")?,
+                action: crate::cli::StartGateAction::AskAboutOutsideIssue {
+                    issue_number: required_u64(params, "issue_number")?,
+                    summary: required_string(params, "summary")?,
+                },
+            })
+        }
         "issue.monitor.schedule.read" => CliCommand::Issue(IssueCommand::MonitorSchedule {
             project_root: optional_path(params, "project_root")?,
             action: crate::issue_monitor::AgentScheduleAction::Read,
@@ -8166,6 +8200,40 @@ mod tests {
         let _ = ok("issue.monitor.switch.ack", ack.clone());
         ack["resume_condition"]["claim_id"] = json!("forged");
         let _ = err("issue.monitor.switch.ack", ack);
+    }
+
+    #[test]
+    fn start_gate_operations_ask_in_the_pms_words_and_cannot_carry_an_answer() {
+        assert_eq!(
+            ok(
+                "issue.monitor.first_order.propose",
+                json!({"order": "#1 first"})
+            ),
+            CliCommand::Issue(IssueCommand::MonitorStartGate {
+                project_root: None,
+                action: crate::cli::StartGateAction::ProposeFirstOrder {
+                    order: "#1 first".into()
+                },
+            })
+        );
+        let _ = ok("issue.monitor.start_gate.read", json!({}));
+        let _ = ok(
+            "issue.monitor.outside_issue.ask",
+            json!({"issue_number": 42, "summary": "Asks for a dark theme"}),
+        );
+        let _ = err(
+            "issue.monitor.outside_issue.ask",
+            json!({"issue_number": 42}),
+        );
+        for operation in [
+            "issue.monitor.first_order.propose",
+            "issue.monitor.outside_issue.ask",
+        ] {
+            let _ = err(
+                operation,
+                json!({"order": "x", "issue_number": 42, "summary": "x", "answer": "Start in this order"}),
+            );
+        }
     }
 
     #[test]

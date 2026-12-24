@@ -463,8 +463,16 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "issue.monitor.first_order.propose",
+        aliases: &[],
+    },
+    Operation {
         name: "issue.monitor.launch_now",
         aliases: &["issue.monitor.launch-now"],
+    },
+    Operation {
+        name: "issue.monitor.outside_issue.ask",
+        aliases: &[],
     },
     Operation {
         name: "issue.monitor.priority.move",
@@ -597,6 +605,10 @@ pub const OPERATIONS: &[Operation] = &[
     // The registered PM requests a checkpointed switch to the next planned Issue.
     Operation {
         name: "issue.monitor.switch.request",
+        aliases: &[],
+    },
+    Operation {
+        name: "issue.monitor.start_gate.read",
         aliases: &[],
     },
     Operation {

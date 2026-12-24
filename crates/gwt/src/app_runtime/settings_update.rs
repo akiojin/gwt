@@ -1233,6 +1233,7 @@ impl AppRuntime {
         let (panes, worktrees) = self.capture_update_quiescence_inputs();
         let mut issue_numbers = std::collections::BTreeSet::new();
         let mut unresolved_sessions = Vec::new();
+        let mut running_sessions = Vec::new();
         for pane in panes.iter().filter(|pane| {
             !pane.resident_pm
                 && matches!(
@@ -1241,6 +1242,12 @@ impl AppRuntime {
                         | gwt::persistence::WindowState::Starting
                 )
         }) {
+            // An agent that is still starting cannot be handed over yet.
+            if pane.state == gwt::persistence::WindowState::Running {
+                if let Some(active) = self.active_agent_sessions.get(&pane.window_id) {
+                    running_sessions.push(active.session_id.clone());
+                }
+            }
             let issue = self
                 .active_agent_sessions
                 .get(&pane.window_id)
@@ -1326,10 +1333,15 @@ impl AppRuntime {
                         }
                     }
                 }
+                let hosted = gwt::seat_host::hosted_sessions();
                 Ok(BackendEvent::UpdateRestartImpact {
                     request_id: request_id.clone(),
                     blocking,
                     issue_numbers: issue_numbers.into_iter().collect(),
+                    continuing_agents: running_sessions
+                        .iter()
+                        .filter(|session| hosted.contains(*session))
+                        .count(),
                     error: None,
                 })
             })();
@@ -1337,6 +1349,7 @@ impl AppRuntime {
                 request_id,
                 blocking: Vec::new(),
                 issue_numbers: Vec::new(),
+                continuing_agents: 0,
                 error: Some(reason),
             });
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(

@@ -9,7 +9,10 @@ use crate::project_runtime::launch_finalization::{
 use crate::project_runtime::launch_payload::PendingContinueWorkExecution;
 use crate::session_launch::launch_config_from_persisted_session;
 use crate::session_launch::recovery::bind_durable_launch_recovery_session_identity;
-use crate::{agent_capability::AgentCapabilityIssuer, launch_runtime::resolve_launch_worktree};
+use crate::{
+    agent_capability::AgentCapabilityIssuer,
+    launch_runtime::{resolve_and_hold_launch_worktree, LaunchWorktreeHold},
+};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::{
@@ -19,13 +22,15 @@ use std::{
     sync::OnceLock,
 };
 
+/// The returned hold keeps the resolved worktree; the caller keeps it until
+/// the launch that follows holds the worktree itself.
 pub fn prepare_manual_successor_before_pane(
     project_root: &Path,
     sessions_dir: &Path,
     issuer: Option<&AgentCapabilityIssuer>,
     config: &mut gwt_agent::LaunchConfig,
     require_existing_attempt: bool,
-) -> Result<(), String> {
+) -> Result<Option<LaunchWorktreeHold>, String> {
     let gwt_agent::ExecutionLaunchIntent::ManualSuccessor {
         operation_id,
         expected_binding,
@@ -34,9 +39,9 @@ pub fn prepare_manual_successor_before_pane(
         predecessor_kind,
     } = config.execution_intent.clone()
     else {
-        return Ok(());
+        return Ok(None);
     };
-    resolve_launch_worktree(project_root, config)?;
+    let worktree_hold = resolve_and_hold_launch_worktree(project_root, config)?;
     let worktree = config
         .working_dir
         .clone()
@@ -219,7 +224,7 @@ pub fn prepare_manual_successor_before_pane(
             return Err("Manual successor handoff reservation was lost".to_string());
         }
     }
-    result
+    result.map(|()| worktree_hold)
 }
 
 /// Cancel only this worker's Prepared Manual launch before a Session exists.

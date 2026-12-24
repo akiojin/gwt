@@ -244,8 +244,9 @@ fn issue_progress(
     };
     // A judgment counts once the proof its kind needs is in; what was handed on
     // is for the Issue that took it to prove.
+    let settled = certification.settled && certification.completed != Some(false);
     let proven = |judged: &CertifiedCriterion| {
-        judged.met && judged.handed_to.is_none() && (certification.settled || judged.completes())
+        judged.met && judged.handed_to.is_none() && (settled || judged.completes())
     };
     // An Issue's own criterion that names the spec's criterion is judged for it.
     let named: Vec<_> = certification
@@ -269,7 +270,7 @@ fn issue_progress(
         return (state, evidence(Some(text)));
     }
     // Completing the Issue took every one of its criteria.
-    if !issue.open && certification.settled && certification.criteria.iter().all(proven) {
+    if !issue.open && settled && certification.criteria.iter().all(proven) {
         return (CriterionState::Met, evidence(None));
     }
     (unproven, None)
@@ -399,6 +400,7 @@ mod tests {
                 })
                 .collect(),
             settled,
+            completed: None,
         }
     }
 
@@ -450,6 +452,14 @@ mod tests {
         assert_eq!(
             state(vec![issue(5, false)], Some(whole.clone())),
             (Met, Some(None))
+        );
+        let given_up = IssueCertification {
+            completed: Some(false),
+            ..whole.clone()
+        };
+        assert_eq!(
+            state(vec![issue(5, false)], Some(given_up)),
+            (ClosedWithoutEvidence, None)
         );
         assert_eq!(
             state(vec![issue(5, true)], Some(whole)),

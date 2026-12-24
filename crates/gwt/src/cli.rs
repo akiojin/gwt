@@ -106,6 +106,7 @@ pub use actions::{ActionsCommand, ActionsDispatchCall, ActionsRerunTarget, Relea
 pub use board::{BoardCommand, BoardPostCommand};
 pub use commands::{
     CriterionJudgment, IssueCommand, IssueLabelAction, IssueMonitorPriorityPosition, PrCommand,
+    StartGateAction,
 };
 pub use completion_pr::CompletionPrCandidate;
 pub use diagnostics::DiagnosticsCommand;

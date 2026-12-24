@@ -61,17 +61,7 @@ pub fn parse_branch_protection(json: &str) -> BranchProtectionStatus {
     };
 
     // (1) at least one required status check context must exist (vacuous-green guard).
-    let required_checks: Vec<String> = value
-        .get("required_status_checks")
-        .and_then(|rsc| rsc.get("contexts"))
-        .and_then(serde_json::Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|c| c.as_str().map(str::to_string))
-                .filter(|c| !c.trim().is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+    let required_checks = required_check_contexts(&value);
 
     // (2) force pushes are disabled: the reviewed SHA cannot be silently
     // rewritten out from under the gate.
@@ -88,6 +78,20 @@ pub fn parse_branch_protection(json: &str) -> BranchProtectionStatus {
         // Protection exists but does not structurally back autonomous merge.
         BranchProtectionStatus::Absent
     }
+}
+
+/// The checks a branch protection response requires, whatever else it allows.
+pub fn required_check_contexts(protection: &serde_json::Value) -> Vec<String> {
+    protection
+        .get("required_status_checks")
+        .and_then(|required| required.get("contexts"))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|context| !context.trim().is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Classify the outcome of a `gh api .../branches/{branch}/protection` call
@@ -174,6 +178,20 @@ pub fn try_fetch_branch_protection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn required_checks_are_read_whatever_the_branch_allows() {
+        let protection = serde_json::json!({
+            "required_status_checks": {"contexts": ["build", " "]},
+            "allow_force_pushes": {"enabled": true},
+        });
+        assert_eq!(required_check_contexts(&protection), ["build"]);
+        assert_eq!(
+            parse_branch_protection(&protection.to_string()),
+            BranchProtectionStatus::Absent
+        );
+        assert!(required_check_contexts(&serde_json::json!({})).is_empty());
+    }
 
     #[test]
     fn fully_protected_branch_is_verified() {
