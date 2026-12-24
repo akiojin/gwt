@@ -87,3 +87,54 @@ fn adversarial_segment_after_innocuous_prefix_is_blocked() {
         "cd outside the worktree after an innocuous prefix must still be blocked"
     );
 }
+
+#[test]
+fn equivalent_spellings_of_an_outside_target_are_blocked() {
+    let outside = outside_root().display().to_string();
+    for command in [
+        format!("cd \"{outside}\""),
+        format!("cd '{outside}'"),
+        format!("cd -P {outside}"),
+        format!("cd -- {outside}"),
+        format!("pushd {outside}"),
+        format!("(cd {outside} && ls)"),
+        format!("bash -c 'cd {outside} && ls'"),
+        format!("cd {} && cd ../..", root().display()),
+        "cd ~/gwt-test-outside".to_string(),
+        "cd \"$HOME/gwt-test-outside\"".to_string(),
+        "cd ${HOME}".to_string(),
+    ] {
+        assert!(
+            block_cd_command::evaluate_bash_command(&command, &root()).is_some(),
+            "expected block: {command}"
+        );
+    }
+}
+
+#[test]
+fn inside_and_unresolvable_targets_stay_allowed() {
+    let inside = root().join("sub dir").display().to_string();
+    for command in [
+        format!("cd \"{inside}\""),
+        format!("cd '{inside}' && ls"),
+        "popd".to_string(),
+        "echo 'cd /etc'".to_string(),
+    ] {
+        assert!(
+            block_cd_command::evaluate_bash_command(&command, &root()).is_none(),
+            "expected allow: {command}"
+        );
+    }
+    // A target the hook can't resolve reads as a name below the directory the
+    // command starts in.
+    let start = std::env::current_dir().unwrap();
+    for command in [
+        "cd \"$(git rev-parse --show-toplevel)\"",
+        "cd \"$REPO_ROOT\"",
+    ] {
+        assert!(
+            block_cd_command::evaluate_bash_command(command, &start).is_none(),
+            "expected allow: {command}"
+        );
+    }
+}
