@@ -97,6 +97,8 @@ test("open and recent Projects are path-free links that open a new tab", () => {
   const links = [...document.querySelectorAll(".gwt-hub a")];
   assert.deepEqual(links.map((link) => link.getAttribute("href")), [
     "/p/0123456789abcdef",
+    "/p/0123456789abcdef?view=issues",
+    "/p/0123456789abcdef?view=settings",
     "/p/fedcba9876543210",
   ]);
   for (const link of links) {
@@ -116,7 +118,7 @@ test("Projects are found by name", () => {
     id: `tab-${index}`, project_key: index.toString(16).padStart(16, "0"), title: `Project ${index + 1}`, kind: "git",
   }));
   sockets[0].deliver(hubState(many, [{ path: "/Users/me/keiba", title: "KeibaDB", kind: "git", project_key: projectB.project_key }]));
-  const open = () => [...document.querySelectorAll('[data-hub-list="open"] a')].map(link => link.textContent);
+  const open = () => [...document.querySelectorAll('[data-hub-list="open"] a.gwt-hub__project')].map(link => link.textContent);
   assert.equal(open().length, 20);
   const search = document.querySelector("[data-hub-search]");
   assert.equal(search.hidden, false, "many projects bring the search");
@@ -166,6 +168,33 @@ test("Issue #8079: Projects is a name-and-open list with one add group and a sea
   const link = row.querySelector("a");
   assert.equal(link.textContent, "Alpha");
   assert.equal(link.getAttribute("href"), `/p/${projectA.project_key}`);
+});
+
+// Mock v4: a row says who waits, how much runs and what was said last, from
+// the read Home already makes, and leads to the project's Issues and Settings.
+test("a project row says what waits, what runs and the last words, without rebuilding the list", () => {
+  const { app, document, sockets } = fixture();
+  app.showView("projects");
+  sockets[0].open();
+  const autonomy = { monitor_enabled: true, pm_paused: false, active_agents: 2 };
+  sockets[0].deliver(hubState([{ ...projectA, autonomy }, projectB]));
+  const row = key => document.querySelector(`[data-project-row="${key}"]`);
+  const facts = key => [...row(key).querySelectorAll("[data-fact]")].map(node => [node.dataset.fact, node.textContent]);
+  assert.deepEqual(facts(projectA.project_key), [["working", "2 working"]], "nothing is claimed before Home's read arrives");
+  const before = row(projectA.project_key);
+  const reads = sockets[0].sent.length;
+  sockets[0].deliver({ kind: "home_conversation", request_id: 1,
+    pm: { name: "Hikari" }, projects: [
+      { project_key: projectA.project_key, title: "Alpha", waiting_count: 3, decisions: [],
+        conversation: { conversation_id: "c", messages: [{ id: "m1", role: "assistant", text: "The tests\npass now." }] } },
+      { project_key: projectB.project_key, title: "Beta", waiting_count: null, decisions: [], error: "unreadable" },
+    ] });
+  assert.deepEqual(facts(projectA.project_key), [["said", "The tests pass now."], ["waiting", "3 waiting for you"], ["working", "2 working"]]);
+  assert.deepEqual(facts(projectB.project_key), [["unknown", "Decisions unavailable"]], "an unread queue is not zero");
+  assert.equal(row(projectA.project_key), before);
+  assert.equal(sockets[0].sent.length, reads, "the list asks for nothing of its own");
+  assert.deepEqual([...before.querySelectorAll(".gwt-hub__screens a")].map(link => link.getAttribute("href")),
+    [`/p/${projectA.project_key}?view=issues`, `/p/${projectA.project_key}?view=settings`]);
 });
 
 // Issue #8079 AC-2: no internal state strings, no project listed twice, and
@@ -541,7 +570,7 @@ test("Hub Close Project requires a choice and keeps the project rows", () => {
   sockets[0].deliver({ kind: 'close_project_preview', token, title: 'Alpha', running_agents: [], choice_required: true,
     policy_revision: 1, view_set_revision: 2, view_count: 2, project_wide: true });
   assert.equal(sockets[0].sent.length, 2);
-  document.querySelector('[data-role="close-project-continue"]').click();
+  document.querySelector('[data-role="close-project-confirm"]').click();
   assert.equal(sockets[0].sent.at(-1).choice, 'continue');
   sockets[0].deliver({ kind: 'project_closed', project_key: projectA.project_key });
   assert.ok(document.querySelector(`[data-close-project="${projectA.project_key}"]`));
@@ -646,7 +675,7 @@ test("Hub retries an observed draining project with an opaque single-use token w
 // open, the Projects view is where one is opened.
 test("the header's Agents opens the agent ledger from the Hub", async () => {
   const { document, sockets, assigned } = fixture();
-  const agents = () => document.querySelector('header.app-head [data-destination="agents"]');
+  const agents = () => document.querySelector('[data-destination="agents"]');
   const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve)); };
   await settle();
   assert.notEqual(agents().getAttribute("aria-disabled"), "true", "Agents is available on the Hub");
@@ -661,7 +690,7 @@ test("the header's Agents opens the agent ledger from the Hub", async () => {
 
 test("a project page opened with ?view=agents or settings shows that screen and drops the query", () => {
   const appJs = readFileSync(new URL("../app.js", import.meta.url), "utf8");
-  assert.match(appJs, /target === "agents" \|\| target === "settings"[\s\S]{0,400}replaceState(?:\?\.)?\([\s\S]{0,200}openAgents\("ledger"\)[\s\S]{0,80}openSurface\("settings"\)/);
+  assert.match(appJs, /target === "agents" \|\| target === "settings" \|\| PROJECT_SCREENS\.includes\(target\)[\s\S]{0,400}replaceState(?:\?\.)?\([\s\S]{0,200}openAgents\("ledger"\)[\s\S]{0,300}openSurface\("settings"\)/);
 });
 
 // Mock v4: Home and the decisions list are one screen on two addresses, and
@@ -670,12 +699,12 @@ const settled = async () => { for (let turn = 0; turn < 3; turn += 1) await new 
 
 test("the Hub's header opens the decisions list, Settings and the theme, and names the machine", async () => {
   const { app, document, sockets, assigned } = fixture();
-  const item = id => document.querySelector(`header.app-head [data-destination="${id}"]`);
+  const item = id => document.querySelector(`[data-destination="${id}"]`);
   sockets[0].open();
   sockets[0].deliver({ kind: "hub_state", hub: { ...hubState([projectA]).hub, device_name: "studio" } });
   await settled();
   assert.equal(document.querySelector(".app-head__device").textContent, "studio");
-  assert.ok(document.querySelector("header.app-head #op-theme-toggle"), "the theme is chosen here too");
+  assert.ok(document.querySelector(".workspace-tools #op-theme-toggle"), "the theme is chosen here too");
   assert.equal(item("pm").getAttribute("aria-current"), "page");
   item("decisions").click(); await settled();
   assert.deepEqual(assigned, ["/?view=decisions"]);
@@ -685,7 +714,7 @@ test("the Hub's header opens the decisions list, Settings and the theme, and nam
 
 test("the decisions list marks Needs you, and the PM entry leads back to Home", async () => {
   const { document, assigned } = fixture("?view=decisions");
-  const item = id => document.querySelector(`header.app-head [data-destination="${id}"]`);
+  const item = id => document.querySelector(`[data-destination="${id}"]`);
   await settled();
   assert.equal(item("decisions").getAttribute("aria-current"), "page");
   assert.equal(item("pm").hasAttribute("aria-current"), false);

@@ -373,7 +373,7 @@ export function issueQueueColumn(entry, work = null, localLive = false) {
 }
 
 // FR-046: the headings of the Issues list, in the order a person should look at
-// them. They say where to look first; the state itself stays on each row.
+// them. They are also the only names of an issue's state: a row adds the cause.
 // `queued` and `backlog` keep their queue names because they are the two sides
 // of the launch queue, the only headings a row can be moved between.
 const ISSUE_LIST_GROUPS = Object.freeze([
@@ -381,10 +381,10 @@ const ISSUE_LIST_GROUPS = Object.freeze([
     help: "Work that waits for a person: a decision, or an agent that asked for input." }),
   Object.freeze({ key: "error", label: "Error",
     help: "The agent could not be started or did not complete the issue." }),
+  Object.freeze({ key: "stopped", label: "Stuck",
+    help: "Issues that cannot move on yet. Each row says what it waits for." }),
   Object.freeze({ key: "active", label: "Running",
     help: "Issues with a live agent on this terminal." }),
-  Object.freeze({ key: "stopped", label: "Stopped",
-    help: "Issues that cannot move on yet. Each row says what it waits for." }),
   Object.freeze({ key: "queued", label: "Waiting to start",
     help: "Issues waiting to launch. Their queue positions show the launch order." }),
   Object.freeze({ key: "backlog", label: "Not in the queue",
@@ -395,9 +395,10 @@ const ISSUE_LIST_GROUPS = Object.freeze([
 
 // FR-047: which headings each filter button shows.
 const ISSUE_LIST_FILTERS = Object.freeze([
-  Object.freeze({ key: "open", label: "Open", groups: ["needs", "error", "active", "stopped", "queued", "backlog"] }),
-  Object.freeze({ key: "active", label: "Active", groups: ["needs", "error", "active", "stopped"] }),
-  Object.freeze({ key: "waiting", label: "Waiting", groups: ["queued", "backlog"] }),
+  Object.freeze({ key: "open", label: "Open", groups: ["needs", "error", "stopped", "active", "queued", "backlog"] }),
+  Object.freeze({ key: "active", label: "In progress", groups: ["needs", "error", "stopped", "active"] }),
+  Object.freeze({ key: "waiting", label: "Waiting to start", groups: ["queued"] }),
+  Object.freeze({ key: "unqueued", label: "Not in the queue", groups: ["backlog"] }),
   Object.freeze({ key: "done", label: "Done", groups: ["done"] }),
 ]);
 
@@ -5115,6 +5116,14 @@ export function createKnowledgeKanbanSurface({
         header.appendChild(renderIssueDetailTitle(windowId, state, detail, open));
 
         const status = createNode("div", "issue-detail-status");
+        // FR-046: the list's name for the state comes first, then its cause.
+        const group = issueListGroupForEntry(entry, windowId);
+        const stateName = ISSUE_LIST_GROUPS.find(item => item.key === group).label;
+        if (stateName !== row.primary.label) {
+          const name = createNode("span", "issue-detail-state", stateName);
+          name.dataset.group = group;
+          status.appendChild(name);
+        }
         const pill = createNode("span", "knowledge-row-badge", row.primary.label);
         pill.dataset.tone = row.primary.tone;
         pill.dataset.stateKey = row.primary.key;

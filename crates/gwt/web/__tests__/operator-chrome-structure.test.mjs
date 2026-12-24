@@ -109,12 +109,12 @@ const frontendStyle = `${inlineStyle}\n${componentsStyle}`;
 test("Issue #6476: narrow project chrome keeps Operator tokens and shared controls", () => {
   const mobile = extractMediaBlocks(componentsStyle, "max-width: 600px");
   assert.match(mobile, /\.project-bar/, "project actions need a narrow-screen layout");
-  assert.match(mobile, /\.op-rail__group\s*\{[^}]*width:\s*100%/, "each scope gets its own row on phones");
-  assert.match(mobile, /\.op-rail__item\s*\{[^}]*min-height:\s*44px/, "rail entries keep 44px touch targets");
+  const sheet = extractMediaBlocks(componentsStyle, "max-width: 860px");
+  assert.match(sheet, /\.workspace-tools \.op-rail__surface,\s*\.workspace-tools \.app-head__item\s*\{[^}]*min-height:\s*44px/, "navigation entries keep 44px touch targets");
   assert.doesNotMatch(mobile, /\.workspace-tools\s*\{[^}]*overflow-x:\s*(auto|scroll)/, "rail entries are never hidden behind a sideways scroll");
   assert.match(mobile, /var\(--space-/);
   assert.doesNotMatch(mobile, /#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
-  assert.ok(document.querySelector(".project-actions > #theme-toggle-island.react-island"));
+  assert.ok(document.querySelector(".app-side__pm > #theme-toggle-island.react-island"));
   assert.ok(document.querySelector("#split-view-button"));
   assert.ok(document.querySelector("#close-project-button"));
 });
@@ -439,7 +439,7 @@ test("Command Rail retains navigation and direct surface entries without retired
   const groups = Array.from(document.querySelectorAll(".workspace-tools > .op-rail__group")).map(
     (group) => group.getAttribute("aria-label"),
   );
-  assert.deepEqual(groups, ["Project screens", "Application tools"]);
+  assert.deepEqual(groups, ["Home", "Project screens", "Application tools"]);
   for (const id of ["window-list-button", "window-list-panel", "op-rail-window-count", "add-button", "preset-modal"]) {
     assert.equal(Boolean(document.getElementById(id)), false, `${id} must be removed`);
   }
@@ -4584,7 +4584,7 @@ test("SPEC #3206 v2: the notification bell lives in the shared header, not the r
   const groups = Array.from(document.querySelectorAll(".workspace-tools > .op-rail__group")).map(
     (group) => group.getAttribute("aria-label"),
   );
-  assert.deepEqual(groups, ["Project screens", "Application tools"]);
+  assert.deepEqual(groups, ["Home", "Project screens", "Application tools"]);
 });
 
 test("SPEC #3206: the bell and op:command toggle the hosted Notifications screen, and Esc leaves it (FR-009 / FR-010)", () => {
@@ -4674,7 +4674,7 @@ test("Issue #7646: the shared header opens the agent ledger", () => {
   assert.equal(document.getElementById("open-agents-button"), null, "the old top-bar entry is gone");
   assert.match(appSource, /agents: \(\) => openAgents\("ledger"\),/);
   // Issue #7649: the rail's Agents is the project's agents screen.
-  assert.match(appSource, /surface === "agents" \? openAgents\("project"\) : openSurface\(surface\)/);
+  assert.match(appSource, /surface === "agents" \? openAgents\("project"\)\s*: [\s\S]{0,120}: openSurface\(surface\)/);
 });
 
 // Issue #8516: the strip never wraps or overflows; long values are cut with an

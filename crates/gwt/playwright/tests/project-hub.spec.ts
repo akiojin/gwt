@@ -126,8 +126,8 @@ test("live isolated Hub opens a manual path and acknowledges an already-open Pro
     await expect(notice).toContainText("Opened ");
     await expect(notice.getByRole("link", { name: "Open in a new tab" })).toHaveAttribute("href", /^\/p\/[a-f0-9]+$/);
     const projectUrl = await notice.locator("a").getAttribute("href");
-    const projects = page.locator('[data-hub-list="open"] a');
-    await expect(page.locator(`[data-hub-list="open"] a[href="${projectUrl}"]`)).toHaveCount(1);
+    const projects = page.locator('[data-hub-list="open"] a.gwt-hub__project');
+    await expect(page.locator(`[data-hub-list="open"] a.gwt-hub__project[href="${projectUrl}"]`)).toHaveCount(1);
     const openCount = await projects.count();
     await page.locator("[data-open-project-submit]").click();
     await expect.poll(() => openedEvents).toBe(previousOpened + 2);
@@ -241,7 +241,7 @@ test.describe("Project Hub and routes", () => {
         } });
       }, { title, index, project: projectA });
       await expect(page.locator(".app-foot__version")).toHaveText(`v9.9.${20 + index}`);
-      const link = page.locator('[data-hub-list="open"] a');
+      const link = page.locator('[data-hub-list="open"] a.gwt-hub__project');
       await expect(link).toHaveCount(1);
       await expect(link).toHaveText(title);
       await expect(link).toHaveAttribute("href", `/p/${projectA.project_key}`);
@@ -346,7 +346,9 @@ test.describe("Project Hub and routes", () => {
     await page.evaluate(() => (window as any).__gwtHubReply({ kind: "home_conversation", request_id: 1, pm: { name: "Hikari" }, projects: [] }));
     const view = page.locator("[data-hub-projects]");
     const row = view.locator(`[data-hub-list="open"] [data-project-row="${projectA.project_key}"]`);
-    await expect(row.locator("a")).toHaveText("Alpha");
+    await expect(row.locator("a.gwt-hub__project")).toHaveText("Alpha");
+    await expect(row.getByRole("link", { name: "Issues of Alpha" })).toHaveAttribute("href", `/p/${projectA.project_key}?view=issues`);
+    await expect(row.getByRole("link", { name: "Settings of Alpha" })).toHaveAttribute("href", `/p/${projectA.project_key}?view=settings`);
     await expect(view.locator(`a[data-project-key="${projectA.project_key}"]`)).toHaveCount(1);
     await expect(view.locator('[data-hub-list="recent"] a')).toHaveText(["Beta"]);
     await expect(view.locator("[data-hub-search]")).toBeHidden();
@@ -554,7 +556,7 @@ test.describe("Project Hub and routes", () => {
     }
     await expect(page.locator('[data-hub-action="open-folder"]')).toBeVisible();
     await expect(page.locator('[data-hub-action="clone"]')).toBeVisible();
-    const open = page.locator('[data-hub-list="open"] a');
+    const open = page.locator('[data-hub-list="open"] a.gwt-hub__project');
     await expect(open).toHaveCount(2);
     await expect(open.nth(0)).toHaveAttribute("href", "/p/0123456789abcdef");
     await expect(open.nth(1)).toHaveAttribute("href", "/p/fedcba9876543210");
@@ -607,7 +609,9 @@ test.describe("Project Hub and routes", () => {
  * shares, in a real browser against the deterministic route backend.
  */
 test.describe("shared header and footer", () => {
-  const destinations = ["decisions", "notifications", "projects", "environments", "menu", "pm", "agents"];
+  // The header's own entries, and those every page's navigation shares.
+  const destinations = ["decisions", "notifications"];
+  const shared = ["home", "projects", "environments", "agents", "pm"];
 
   async function openRoute(page: Page, testInfo: { project: { name: string } }, path: string) {
     const errors = collectBrowserErrors(page);
@@ -620,11 +624,11 @@ test.describe("shared header and footer", () => {
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     return errors;
   }
-  const entry = (page: Page, id: string) => page.locator(`.app-head [data-destination="${id}"]`);
+  const entry = (page: Page, id: string) => page.locator(`[data-destination="${id}"]`);
   const sentKinds = (page: Page) => page.evaluate(() =>
     (window as any).__gwtSent.map((sent: any) => `${sent.message.kind}:${sent.message.preset ?? ""}`));
 
-  test("Issue #8706 keeps PM and Agents on the right and one status footer on every route", async ({ page }, testInfo) => {
+  test("Issue #8706 keeps the same navigation and one status footer on every route", async ({ page }, testInfo) => {
     const errors = await openRoute(page, testInfo, "/");
     const dimensions = new Map<number, number[]>();
     for (const path of ["/", "/?view=projects", "/?view=decisions", "/p/aaaaaaaaaaaaaaaa", `/p/${projectA.project_key}`]) {
@@ -646,27 +650,30 @@ test.describe("shared header and footer", () => {
           await cells.last().scrollIntoViewIfNeeded();
           await expect(cells.last()).toBeInViewport({ ratio: 1 });
         }
-        const row = page.locator(".app-head__row");
-        for (const end of [false, true]) {
-          await row.evaluate((node, end) => { node.scrollLeft = end ? node.scrollWidth : 0; }, end);
-          const pm = entry(page, "pm");
-          const agents = entry(page, "agents");
-          await expect(pm).toBeInViewport({ ratio: 1 });
-          await expect(agents).toBeInViewport({ ratio: 1 });
-          const left = (await pm.boundingBox())!;
-          const right = (await agents.boundingBox())!;
-          expect(left.x + left.width).toBeLessThanOrEqual(right.x);
-          expect(left.y).toBe(right.y);
-          expect(width - right.x - right.width).toBeLessThanOrEqual(20);
+        // Beside the page: the PM rests at the bottom. On a phone: the tabs do.
+        await expect(entry(page, "decisions")).toBeInViewport({ ratio: 1 });
+        await expect(page.locator(".workspace-tools")).toBeVisible({ visible: width === 1280 });
+        await expect(page.locator(".app-tabs")).toBeVisible({ visible: width === 390 });
+        const footerBox = (await footer.boundingBox())!;
+        if (width === 1280) {
+          const pm = (await entry(page, "pm").boundingBox())!;
+          const projects = (await entry(page, "projects").boundingBox())!;
+          expect(pm.x).toBe(projects.x);
+          expect(pm.y).toBeGreaterThan(projects.y);
+          expect(pm.y + pm.height).toBeLessThanOrEqual(footerBox.y);
+        } else {
+          const tabs = (await page.locator(".app-tabs").boundingBox())!;
+          expect(tabs.y).toBe(footerBox.y + footerBox.height);
+          expect(tabs.y + tabs.height).toBe(844);
         }
       }
     }
     expect(errors).toEqual([]);
   });
 
-  test("the project header opens every screen and replaces the old top-bar entries (AC-1, AC-2, AC-4)", async ({ page }, testInfo) => {
+  test("the project frame opens every screen and replaces the old top-bar entries (AC-1, AC-2, AC-4)", async ({ page }, testInfo) => {
     const errors = await openRoute(page, testInfo, `/p/${projectA.project_key}`);
-    await expect(page.locator(".app-head__brand")).toHaveText("gwt");
+    await expect(page.locator(".app-side__head .app-head__brand")).toHaveText("gwt");
     await expect(page.locator(".app-head__nav > [data-destination]")).toHaveCount(destinations.length);
     expect(await page.locator(".app-head__nav > [data-destination]").evaluateAll(nodes =>
       nodes.map(node => (node as HTMLElement).dataset.destination))).toEqual(destinations);
@@ -691,18 +698,8 @@ test.describe("shared header and footer", () => {
     await expect(entry(page, "environments")).toHaveAttribute("aria-current", "page");
     await expect(entry(page, "agents")).not.toHaveAttribute("aria-current", "page");
 
-    // AC-1: Settings is an item of the header menu, not of the tab row.
-    await expect(entry(page, "settings")).toHaveCount(0);
-    await entry(page, "menu").click();
-    await expect(entry(page, "menu")).toHaveAttribute("aria-expanded", "true");
-    const settings = page.getByRole("menu").getByRole("menuitem", { name: "Settings" });
-    await expect(settings).toBeFocused();
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("menu")).toHaveCount(0);
-    await expect(entry(page, "menu")).toBeFocused();
-    await entry(page, "menu").click();
-    await settings.click();
-    await expect(page.getByRole("menu")).toHaveCount(0);
+    // AC-1: Settings is an entry of the navigation.
+    await page.locator('.workspace-tools [data-surface="settings"]').click();
     expect(await sentKinds(page)).toContain("create_window:settings");
 
     // AC-1: the bell opens the notification screen and goes back.
@@ -715,7 +712,7 @@ test.describe("shared header and footer", () => {
     // Every destination has a screen on a project page (Issue #7639 gave
     // Projects its own); the disabled entry and its reason are covered on the
     // page at `/` below.
-    for (const id of destinations) await expect(entry(page, id)).not.toHaveAttribute("aria-disabled", "true");
+    for (const id of [...destinations, ...shared]) await expect(entry(page, id)).not.toHaveAttribute("aria-disabled", "true");
     await page.screenshot({ path: testInfo.outputPath("shared-header-project.png") });
     await entry(page, "pm").click();
     await expect(page).toHaveURL(/\?view=decisions$/);
@@ -723,72 +720,35 @@ test.describe("shared header and footer", () => {
     expect(errors).toEqual([]);
   });
 
-  test("the header stays a brand row plus one row on a phone, even with one more destination (AC-3)", async ({ page }, testInfo) => {
+  test("the header stays one row on a phone and More opens the rest (AC-3)", async ({ page }, testInfo) => {
     const errors = await openRoute(page, testInfo, `/p/${projectA.project_key}`);
-    await expect(page.locator(".app-head__nav > [data-destination]")).toHaveCount(destinations.length);
-    const measure = () => page.evaluate(() => {
-      const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
-      const row = document.querySelector<HTMLElement>(".app-head__row")!;
-      const controls = [...row.querySelectorAll<HTMLElement>(".app-head__item, .project-actions > button, .op-theme-toggle")];
-      return {
-        header: rect(".app-head").height,
-        brandBottom: rect(".app-head__brand").bottom,
-        rowTop: rect(".app-head__row").top,
-        rowBottom: rect(".app-head__row").bottom,
-        // Every control of the row shares one line: none starts below another's end.
-        lines: new Set(controls.map(control => Math.round(control.getBoundingClientRect().top
-          + control.getBoundingClientRect().height / 2))).size,
-        outsideRow: controls.filter(control => control.getBoundingClientRect().top < row.getBoundingClientRect().top - 1
-          || control.getBoundingClientRect().bottom > row.getBoundingClientRect().bottom + 1).length,
-        rowScrolls: row.scrollWidth > row.clientWidth,
-        pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-        smallTargets: [...row.querySelectorAll<HTMLElement>(".app-head__item")].filter(item =>
-          item.getBoundingClientRect().height < 44 || item.getBoundingClientRect().width < 44).length,
-        footer: rect(".app-foot").height,
-        surface: rect(".surface-area").height,
-      };
-    });
+    const more = entry(page, "tab-more");
     for (const width of [360, 390, 430]) {
       await page.setViewportSize({ width, height: 844 });
-      const before = await measure();
-      expect(before.rowTop, `brand row above the nav row at ${width}px`).toBeGreaterThanOrEqual(before.brandBottom - 1);
-      expect(before.lines, `one line of entries at ${width}px`).toBe(1);
-      expect(before.outsideRow).toBe(0);
-      expect(before.rowScrolls, `entries that do not fit scroll sideways at ${width}px`).toBe(true);
-      expect(before.pageOverflow, "the page itself must not scroll sideways").toBeLessThanOrEqual(0);
-      expect(before.smallTargets, "entries keep 44px touch targets").toBe(0);
-      expect(before.header, `two rows at ${width}px`).toBeLessThanOrEqual(104);
-      expect(before.surface).toBeGreaterThan(0);
-
-      // Adding a destination must not add a row.
-      await page.evaluate(() => {
-        const extra = document.querySelector('.app-head [data-destination="agents"]')!.cloneNode(true) as HTMLElement;
-        extra.dataset.destination = "extra";
-        extra.querySelector(".app-head__label")!.textContent = "One more destination";
-        document.querySelector(".app-head__nav")!.append(extra);
-      });
-      const after = await measure();
-      expect(after.header, `header height with one more destination at ${width}px`).toBe(before.header);
-      expect(after.lines).toBe(1);
-      expect(after.pageOverflow).toBeLessThanOrEqual(0);
-
-      // Every entry, and the page's own actions after them, is reachable by scrolling the row.
-      for (const selector of ['.app-head [data-destination="extra"]', "#close-project-button", '[data-theme-value="light"]']) {
+      await expect(page.locator(".app-head")).toHaveCSS("height", "52px");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+        "the page itself must not scroll sideways").toBeLessThanOrEqual(0);
+      for (const selector of ['[data-destination="decisions"]', "#close-project-button"]) {
         await page.locator(selector).scrollIntoViewIfNeeded();
         await expect(page.locator(selector)).toBeInViewport({ ratio: 0.95 });
       }
-      await page.screenshot({ path: testInfo.outputPath(`shared-header-${width}.png`) });
-      await page.evaluate(() => document.querySelector('.app-head [data-destination="extra"]')!.remove());
-      await page.locator(".app-head__row").evaluate(row => { row.scrollLeft = 0; });
+      await page.screenshot({ path: testInfo.outputPath(`shared-frame-${width}.png`) });
+      await more.click();
+      await expect(more).toHaveAttribute("aria-expanded", "true");
+      for (const id of ["home", "projects", "agents", "environments", "pm"]) {
+        await entry(page, id).scrollIntoViewIfNeeded();
+        await expect(entry(page, id)).toBeInViewport({ ratio: 1 });
+      }
+      await page.screenshot({ path: testInfo.outputPath(`shared-frame-more-${width}.png`) });
+      await page.keyboard.press("Escape");
+      await expect(page.locator(".workspace-tools")).toBeHidden();
     }
-    // Scrolling the row dismisses the popover, so let the reset above settle first.
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    await page.setViewportSize({ width: 1360, height: 900 });
-    await expect(page.locator(".app-head")).toHaveCSS("height", "52px");
     // Issue #7639: Projects opens the project list, the Projects view of `/`.
+    await more.click();
     await entry(page, "projects").click();
     await expect(page).toHaveURL(/\/\?view=projects$/);
     await expect(page.locator("[data-hub-projects]")).toBeVisible();
+    await expect(page.locator(".workspace-tools")).toBeHidden();
     await expect(entry(page, "projects")).toHaveAttribute("aria-current", "page");
     expect(errors).toEqual([]);
   });
@@ -856,7 +816,7 @@ test.describe("shared header and footer", () => {
     const errors = await openRoute(page, testInfo, "/");
     for (const path of ["/", "/p/aaaaaaaaaaaaaaaa"]) {
       if (path !== "/") await page.goto(new URL(path, process.env.GWT_PLAYWRIGHT_BASE_URL || ORIGIN_URL).href);
-      await expect(page.locator("header.app-head .app-head__brand")).toHaveText("gwt");
+      await expect(page.locator(".app-side__head .app-head__brand")).toHaveText("gwt");
       expect(await page.locator(".app-head__nav > [data-destination]").evaluateAll(nodes =>
         nodes.map(node => (node as HTMLElement).dataset.destination))).toEqual(destinations);
       await expect(page.locator("footer.app-foot .app-foot__pm")).toHaveText("PM: —");
@@ -871,11 +831,8 @@ test.describe("shared header and footer", () => {
       for (const id of hubScreens) await expect(entry(page, id)).not.toHaveAttribute("aria-disabled", "true");
       await entry(page, "notifications").click({ force: true });
       await expect(page.locator('.app-head-popover[role="status"]')).toHaveText("Open a project to use this.");
-      await entry(page, "menu").click();
-      const settings = page.getByRole("menu").getByRole("menuitem", { name: /Settings/ });
-      await expect(settings).toHaveAttribute("aria-disabled", "true");
-      await expect(settings).toContainText("Open a project to use this.");
-      await page.keyboard.press("Escape");
+      await expect(entry(page, "settings")).toHaveAttribute("aria-disabled", "true");
+      await expect(entry(page, "settings")).toHaveAttribute("title", "Open a project to use this.");
       await page.setViewportSize({ width: 390, height: 844 });
       // A disabled entry still explains itself on a phone, inside the viewport.
       // Scrolling the row dismisses the popover, so bring the entry into view first.
@@ -885,10 +842,7 @@ test.describe("shared header and footer", () => {
       await expect(page.locator('.app-head-popover[role="status"]')).toBeInViewport({ ratio: 1 });
       await entry(page, "notifications").click({ force: true });
       await page.locator(".app-head__row").evaluate(row => { row.scrollLeft = 0; });
-      const header = (await page.locator(".app-head").boundingBox())!;
-      const row = (await page.locator(".app-head__row").boundingBox())!;
-      expect(header.height).toBeLessThanOrEqual(104);
-      expect(row.y + row.height, "the nav row stays inside the header").toBeLessThanOrEqual(header.y + header.height);
+      await expect(page.locator(".app-head")).toHaveCSS("height", "52px");
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
       await page.screenshot({ path: testInfo.outputPath(`shared-header-${path === "/" ? "hub" : "not-found"}.png`) });
       await page.setViewportSize({ width: 1280, height: 720 });

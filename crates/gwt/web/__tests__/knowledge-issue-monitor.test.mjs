@@ -1479,7 +1479,7 @@ test("Issues is one list with state headings, labelled controls and one filter r
   surface.applyKnowledgeReceiveEvent({kind:"knowledge_entries",id:"win-1",knowledge_kind:"issue",request_id:load.request_id,
     entries:[knowledgeEntry(1,"queued"), {...knowledgeEntry(2,"queued",1),queued_by:"operator"}, knowledgeEntry(3,"launching"),knowledgeEntry(4,null,null,{state:"closed"})],refresh_enabled:true});
   const columns = [...body.querySelectorAll("[data-queue-column]")];
-  assert.deepEqual(columns.map(c=>c.dataset.queueColumn),["needs","error","active","stopped","queued","backlog","done"]);
+  assert.deepEqual(columns.map(c=>c.dataset.queueColumn),["needs","error","stopped","active","queued","backlog","done"]);
   assert.deepEqual(columns.filter(c=>!c.hidden).map(c=>[c.dataset.queueColumn,Number(c.querySelector("[data-issue-number]").dataset.issueNumber)]),
     [["active",3],["queued",2],["backlog",1]], "empty headings and finished issues stay out of the open list");
   body.querySelector('[data-issue-list-filter="done"]').click();

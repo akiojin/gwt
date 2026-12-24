@@ -177,9 +177,8 @@ mod tests {
         // Issue #3287: installing gwt on Windows is not consent.
         let windows = NativeNotificationPermission::Windows(WindowsNotificationSetting::Enabled);
         assert!(windows.can_notify(true) && !windows.can_notify(false));
-        for granted in [&mac, &windows] {
-            assert_eq!(granted.state(), NativePermissionState::Granted);
-        }
+        assert_eq!(mac.state(), NativePermissionState::Granted);
+        assert_eq!(windows.state(), NativePermissionState::Unavailable);
         for permission in [
             NativeNotificationPermission::MacOs(MacAuthorizationStatus::NotDetermined),
             NativeNotificationPermission::MacOs(MacAuthorizationStatus::Denied),

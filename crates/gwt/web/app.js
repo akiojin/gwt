@@ -20,6 +20,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         HUB_PROJECTS_URL_PATH,
         HUB_DECISIONS_URL_PATH,
         HUB_URL_PATH,
+        PROJECT_SCREENS,
+        keepLastProject,
         parseFrontendRoute,
         projectUrlPath,
         renderRouteNotFound,
@@ -263,6 +265,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           agents: () => openAgents("ledger"),
           environments: () => openExecutionEnvironments(),
           settings: () => openSurface("settings"),
+          // The rail draws the project's screens; a phone's tabs reach two of them.
+          issues: () => openSurface("issues"),
+          works: () => openSurface("works"),
         },
       });
       appChrome.mountContext(document.getElementById("app-head-context"));
@@ -489,6 +494,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // route, never from in-page selection, so reconnects rebind the same
       // Project and workspace actions never change the URL.
       const routeProjectKey = parseFrontendRoute(window.location.pathname).projectKey;
+      if (routeProjectKey) keepLastProject(window, routeProjectKey);
       // Issue #7654: the last decision-count read sent, and the counts of the
       // newest reply: every open project's total, and this project's own.
       let decisionCountsRequested = 0;
@@ -6583,7 +6589,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           if (splitSurfaces.containsWindow(id) || (worksHost && worksSurface.isVisible(id))) scheduleTerminalFit(id, true);
         }
       });
-      installSurfaceRail(document, { openSurface: surface => surface === "agents" ? openAgents("project") : openSurface(surface) });
+      installSurfaceRail(document, { openSurface: surface => surface === "agents" ? openAgents("project")
+        : surface === "notifications" && !notificationCenter.isOpen() ? notificationCenter.open() : openSurface(surface) });
       launchWizardVisibilityModel.subscribe(model => model.open, open => {
         if (open) openSurface("works");
       });
@@ -6608,10 +6615,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       {
         const url = new URL(window.location.href);
         const target = url.searchParams.get("view");
-        if (target === "agents" || target === "settings") {
+        if (target === "agents" || target === "settings" || PROJECT_SCREENS.includes(target)) {
           url.searchParams.delete("view");
           window.history?.replaceState?.(null, "", `${url.pathname}${url.search}${url.hash}`);
           if (target === "agents") openAgents("ledger");
+          else if (target === "index") focusOrSpawnPreset("index");
+          else if (target === "notifications") notificationCenter.open();
+          else if (target !== "settings") openSurface(target);
           else openSurface("settings");
         }
       }
