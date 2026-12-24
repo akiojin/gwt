@@ -2848,20 +2848,19 @@ fn embedded_web_profile_surface_uses_config_backed_contract() {
         "expected Profile surface to expose selection, CRUD, active-switch, and save events",
     );
     assert!(
-        html.contains("role=\"heading\" aria-level=\"2\">Environment variables")
-            && html.contains("Use OS")
-            && html.contains("Override")
-            && html.contains("Disabled")
-            && html.contains("Result")
+        html.contains("aria-level=\"3\">Environment variables")
+            && html.contains("Variables in ")
+            && html.contains("Not passed")
+            && html.contains("From this computer")
             && html.contains("+ Add variable"),
-        "expected Profile surface to render a single environment variable grid",
+        "expected Profile surface to group variables by what the set does with them",
     );
     assert!(
         !html.contains("Save now")
             && !html.contains("Profile variables")
             && !html.contains("Disabled OS variables")
             && !html.contains("Merged preview"),
-        "expected Profile Metadata lower content to be unified into the grid",
+        "expected the retired Profile sections to stay gone",
     );
     assert!(
         html.contains("const hasNewerDraft =")
@@ -2871,9 +2870,9 @@ fn embedded_web_profile_surface_uses_config_backed_contract() {
         "expected delayed Profile save snapshots to preserve newer draft edits before re-rendering",
     );
     assert!(
-        html.contains("row.dataset.envKey")
-            && html.contains("row.dataset.envKind")
-            && html.contains("row.dataset.envKey = normalizeProfileEnvKey(keyInput.value);"),
+        html.contains("node.dataset.envKey = row.key")
+            && html.contains("node.dataset.envKind = row.kind")
+            && html.contains("node.dataset.envKey = currentName();"),
         "expected Profile env rows to expose stable row identity for browser automation",
     );
 }
@@ -3532,10 +3531,7 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
             "expected the stacked toolbar modifier `.workspace-toolbar.is-stacked` to be defined for multi-row toolbars",
         );
 
-    let split_adopters = [
-        "knowledge-split workspace-split",
-        "profile-layout workspace-split",
-    ];
+    let split_adopters = ["knowledge-split workspace-split"];
     for needle in split_adopters {
         assert!(
                 js.contains(needle),
@@ -4162,25 +4158,18 @@ fn embedded_web_retires_the_autonomous_notifications_log_region() {
 }
 
 #[test]
-fn embedded_web_issue_monitor_candidate_pool_contract() {
+fn embedded_web_issues_settings_offer_no_launch_candidates() {
+    // Issue #4777 AC-CAND1: the Agents list decides who starts first.
     let surface = settings_surface_js();
-    for contract in [
-        "settings-section",
-        "settings-field",
-        "issue_monitor_profiles_set",
+    for removed in [
+        "issue_monitor_profiles",
         "Add candidate",
         "prefer_for",
-        "agent_member_id",
-        "Only selected members using that tool are tried in order",
-        "tools never switch automatically",
+        "data-settings-candidates",
+        "Usage threshold (%)",
     ] {
-        assert!(
-            surface.contains(contract),
-            "missing pool contract: {contract}"
-        );
+        assert!(!surface.contains(removed), "removed setting: {removed}");
     }
-    assert!(!surface.contains("usage_threshold_percent"));
-    assert!(!surface.contains("Usage threshold (%)"));
     let css = static_asset_text("/styles/components.css");
     let control_styles = js_braced_block_after(css, ":root[data-theme] .settings-input")
         .expect("Settings input styles");

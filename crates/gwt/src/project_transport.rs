@@ -127,6 +127,9 @@ impl OutboundEvent {
                     | BackendEvent::SystemSettings { .. }
                     | BackendEvent::SystemSettingsUpdated { .. }
                     | BackendEvent::SystemSettingsError { .. }
+                    | BackendEvent::MachineSettings { .. }
+                    | BackendEvent::SetupChecks { .. }
+                    | BackendEvent::FirstRunSetupError { .. }
                     | BackendEvent::AutostartStatus { .. }
                     | BackendEvent::AutostartError { .. }
                     | BackendEvent::SupportedAgentList { .. }

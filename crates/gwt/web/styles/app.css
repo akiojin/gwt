@@ -2856,46 +2856,389 @@ body {
   color: var(--color-link);
 }
 
-.profile-root {
-  flex: 1;
-  min-height: 0;
+/* ---- Settings: horizontal tabs, one card per subject, one setting per row
+   (SPEC settings-and-profiles FR-021, FR-022). The older rules of the same
+   classes live in components.css, so these carry its specificity. ---- */
+:root[data-theme] .settings-layout {
   display: flex;
   flex-direction: column;
 }
 
-.profile-layout {
+:root[data-theme] .settings-tabs {
+  flex: 0 0 auto;
+  gap: 0;
+  padding: var(--space-3) var(--space-6) 0;
+  overflow: visible;
+  border-right: 0;
+}
+
+.settings-tab-group {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 880px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.settings-tab-group::-webkit-scrollbar {
+  display: none;
+}
+
+:root[data-theme] .settings-tabs .settings-label {
+  align-self: center;
+  flex: 0 0 auto;
+  max-width: 260px;
+  margin: 0;
+  padding-right: var(--space-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-theme] .settings-tabs .settings-tab {
+  flex: 0 0 auto;
+  height: auto;
+  min-height: 40px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: var(--type-sm);
+  font-weight: 500;
+  letter-spacing: var(--tracking-normal);
+  white-space: nowrap;
+}
+
+:root[data-theme] .settings-tab-group:not([data-settings-scope="machine"]) .settings-tab {
+  min-height: 34px;
+  font-size: var(--type-xs);
+}
+
+:root[data-theme] .settings-tabs .settings-tab:hover:not([aria-selected="true"]) {
+  background: transparent;
+  color: var(--color-text-strong);
+}
+
+:root[data-theme] .settings-tabs .settings-tab[aria-selected="true"] {
+  border-bottom-color: var(--color-text-strong);
+  background: transparent;
+  color: var(--color-text-strong);
+}
+
+:root[data-theme] .settings-tabs .settings-tab:focus-visible {
+  outline-offset: -2px;
+}
+
+:root[data-theme] .settings-body {
+  padding: var(--space-5) var(--space-6) var(--space-8);
+}
+
+:root[data-theme] .settings-body > .settings-panel {
+  max-width: 880px;
+}
+
+.settings-card {
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+
+.settings-card + * {
+  margin-top: var(--space-4);
+}
+
+.settings-card-title {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-muted);
+  font-family: var(--font-body);
+  font-size: var(--type-xs);
+  font-weight: 600;
+}
+
+.settings-card + .settings-card-title {
+  margin-top: var(--space-6);
+}
+
+.settings-card-error {
+  padding: var(--space-2) var(--space-4);
+}
+
+.settings-card-error:empty {
+  display: none;
+}
+
+:root[data-theme] .settings-row-text .settings-row-attention {
+  color: var(--color-warning);
+}
+
+.settings-row-text .settings-value {
+  justify-self: start;
+  max-width: 100%;
+  margin-top: var(--space-1);
+}
+
+.settings-inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.settings-inline-field {
+  display: grid;
+  flex: 1 1 180px;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+
+.settings-inline-field .settings-input {
+  min-width: 0;
+}
+
+:is(.settings-inline-form, .settings-value, .settings-row-control > *)[hidden] {
+  display: none;
+}
+
+.settings-slot {
+  display: contents;
+}
+
+.settings-slot[hidden] {
+  display: none;
+}
+
+/* The line belongs to the row above it, and the card clips the last one. */
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-height: 60px;
+  padding: var(--space-3) var(--space-4);
+  box-shadow: 0 1px 0 var(--color-border);
+}
+
+.settings-row-text {
+  display: grid;
+  flex: 1 1 auto;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+
+.settings-row-title {
+  color: var(--color-text-strong);
+  font-family: var(--font-body);
+  font-size: var(--type-sm);
+  font-weight: 500;
+}
+
+.settings-row-text :is(.settings-help, .settings-status) {
+  overflow-wrap: anywhere;
+}
+
+.settings-row-text :is(.settings-help, .settings-status):empty {
+  display: none;
+}
+
+.settings-row-control {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.settings-row-control:empty {
+  display: none;
+}
+
+.settings-row-control :is(.settings-select, .settings-value) {
+  max-width: min(320px, 100%);
+}
+
+:root[data-theme] .settings-row-control .settings-input[type="number"] {
+  width: 104px;
+}
+
+.settings-row-control .settings-link-row {
+  justify-content: flex-end;
+}
+
+.settings-segment {
+  display: flex;
+  overflow: hidden;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+}
+
+.settings-segment button {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border: 0;
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-family: var(--font-body);
+  font-size: var(--type-xs);
+  cursor: pointer;
+}
+
+.settings-segment button + button {
+  border-left: 1px solid var(--color-border);
+}
+
+.settings-segment button[aria-pressed="true"] {
+  background: var(--color-surface-elevated);
+  color: var(--color-text-strong);
+  font-weight: 600;
+}
+
+.settings-segment button:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+
+.settings-value {
+  overflow: hidden;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-elevated);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--type-xs);
+  overflow-wrap: anywhere;
+}
+
+/* The checkbox is the whole target; its track and thumb are drawn inside. */
+:root[data-theme] .settings-switch {
+  position: relative;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 24px;
+  margin: 0;
+  border-radius: var(--radius-pill);
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.settings-switch::before,
+.settings-switch::after {
+  position: absolute;
+  top: 50%;
+  border-radius: var(--radius-pill);
+  content: "";
+  transform: translateY(-50%);
+}
+
+.settings-switch::before {
+  inset-inline: 0;
+  height: 20px;
+  background: var(--color-text-disabled);
+}
+
+.settings-switch::after {
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  background: var(--color-surface);
+}
+
+.settings-switch:checked::before {
+  background: var(--color-accent);
+}
+
+.settings-switch:checked::after {
+  right: 3px;
+  left: auto;
+}
+
+.settings-switch:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.settings-board .board-config-form,
+.settings-board .board-oauth-port-form,
+.settings-board .board-auth-row {
+  max-width: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: 0 1px 0 var(--color-border);
+}
+
+.settings-board > .settings-help {
+  padding: var(--space-3) var(--space-4);
+}
+
+.settings-save-status {
+  position: sticky;
+  bottom: 0;
+  max-width: 880px;
+  margin-top: var(--space-3);
+}
+
+:root[data-theme] .settings-save-status:not(:empty) {
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+/* ---- Environment variable sets (SPEC profile-window FR-024..FR-029) ---- */
+.profile-root {
+  display: grid;
+  align-content: start;
+  gap: var(--space-4);
+  min-width: 0;
+  color: var(--color-text);
+  font-family: var(--font-body);
+}
+
+.window-body > .profile-root {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(160px, 0.48fr) minmax(0, 1.52fr);
+  overflow-y: auto;
+  padding: var(--space-4);
 }
 
-.profile-list-pane,
-.profile-editor-pane {
+.profile-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
   min-width: 0;
-  min-height: 0;
 }
 
-.profile-list-pane {
-  overflow: auto;
-  border-right: 1px solid var(--color-border);
-  padding: 8px 0;
+.profile-head .profile-status {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.profile-editor-pane {
-  overflow: hidden;
-  padding: 12px;
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
-  align-content: stretch;
-  gap: 12px;
+.settings-panel .profile-root {
+  position: static;
+}
+
+.settings-panel .profile-head .knowledge-heading {
+  display: none;
 }
 
 .profile-status {
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
   color: var(--color-text-muted);
+  font-size: var(--type-xs);
 }
 
 .profile-status.info {
@@ -2906,261 +3249,340 @@ body {
   color: var(--color-state-blocked);
 }
 
+.profile-card {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+
+.profile-list-pane > .profile-group-help {
+  padding: var(--space-3) var(--space-4) var(--space-1);
+}
+
 .profile-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 60px;
+  padding-right: var(--space-4);
+  box-shadow: 0 1px 0 var(--color-border);
+}
+
+.profile-row.selected {
+  background: var(--color-accent-soft);
+}
+
+.profile-row-select {
   display: grid;
-  gap: 6px;
-  width: 100%;
-  padding: 12px;
-  border: none;
-  border-bottom: 1px solid var(--color-border);
+  flex: 1;
+  gap: var(--space-0-5);
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 0;
   background: transparent;
-  color: var(--color-text);
+  color: inherit;
+  font: inherit;
   text-align: left;
   cursor: pointer;
 }
 
-.profile-row:hover {
-  background: color-mix(in oklab, var(--color-accent) 8%, transparent);
+.profile-row-select:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
 }
 
-.profile-row.selected {
-  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
-}
-
-.profile-row-header,
-.profile-inline-actions {
+.profile-row-header {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
   flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .profile-row-title {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-body);
+  color: var(--color-text-strong);
   font-size: var(--type-sm);
   font-weight: 600;
-  color: var(--color-text-strong);
+  overflow-wrap: anywhere;
 }
 
 .profile-row-copy,
 .profile-row-meta,
-.profile-empty-copy {
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
+.profile-empty-copy,
+.profile-group-help,
+.profile-env-note {
+  margin: 0;
   color: var(--color-text-muted);
+  font-size: var(--type-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
-.profile-row-chips {
+.profile-row-actions,
+.profile-env-actions {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex: 0 0 auto;
   flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
 }
 
 .profile-chip {
-  padding: 4px 8px;
+  padding: 0 var(--space-2);
   border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--agent-codex) 18%, transparent);
-  color: var(--agent-codex);
-  font-family: var(--font-body);
+  background: var(--color-neutral-soft);
+  color: var(--color-text-muted);
   font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
 }
 
 .profile-chip.active {
-  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
-  color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-link);
 }
 
-.profile-section {
+.profile-inline-form {
+  display: flex;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.profile-inline-form button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.profile-inline-form input {
+  flex: 0 1 260px;
+}
+
+.profile-new-set {
+  padding: var(--space-3) var(--space-4);
+}
+
+.profile-editor-pane {
+  padding: 0 var(--space-4);
+}
+
+.profile-editor-pane:empty {
+  display: none;
+}
+
+.profile-editor-pane > .profile-group-help {
+  padding: var(--space-3) 0;
+}
+
+.profile-group {
   display: grid;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-elevated);
+  gap: var(--space-2);
+  padding: var(--space-4) 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.profile-group-title {
+  margin: 0;
+  color: var(--color-text-strong);
+  font-family: var(--font-body);
+  font-size: var(--type-sm);
+  font-weight: 600;
+}
+
+summary.profile-group-title {
+  cursor: pointer;
+}
+
+summary.profile-group-title:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.profile-computer[open] > :not(summary) {
+  margin-top: var(--space-2);
+}
+
+.profile-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: var(--space-3);
 }
 
 .profile-field {
   display: grid;
-  gap: 6px;
+  align-content: start;
+  gap: var(--space-1);
+  min-width: 0;
 }
 
 .profile-field span {
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
-  font-weight: 600;
   color: var(--color-text-muted);
+  font-size: var(--type-xs);
 }
 
-.profile-field input,
-.profile-env-grid input,
-.profile-env-grid select,
-.profile-textarea {
+.profile-root :is(input, textarea) {
   width: 100%;
   min-width: 0;
-  padding: 10px;
-  border-radius: var(--radius-md);
+  min-height: 32px;
+  padding: var(--space-1) var(--space-3);
   border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
   background: var(--color-surface);
-  font: inherit;
-  font-family: var(--font-body);
   color: var(--color-text);
+  font-family: var(--font-body);
+  font-size: var(--type-sm);
 }
 
-.profile-field input:focus,
-.profile-env-grid input:focus,
-.profile-env-grid select:focus,
-.profile-textarea:focus {
-  outline: none;
-  border-color: var(--color-focus-ring);
+.profile-root :is(input, textarea):focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 1px;
 }
 
-.profile-env-grid input[aria-invalid="true"] {
+.profile-root input[aria-invalid="true"] {
   border-color: var(--color-state-blocked);
 }
 
-.profile-env-grid input,
-.profile-env-grid select {
-  padding: 6px 8px;
-  font-size: var(--type-xs);
-}
-
 .profile-textarea {
-  min-height: 88px;
   resize: vertical;
   line-height: 1.5;
 }
 
-.profile-empty {
+.profile-env-list {
   display: grid;
-  gap: 10px;
-  padding: 16px 12px;
-}
-
-.profile-env-section {
   min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  grid-template-rows: auto minmax(0, 1fr);
-}
-
-.profile-env-grid {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
-  min-height: 0;
-  overflow: auto;
-  align-content: start;
-}
-
-.profile-env-grid-row {
-  display: grid;
-  grid-template-columns:
-    minmax(84px, 0.9fr)
-    minmax(72px, 0.75fr)
-    minmax(84px, 0.65fr)
-    minmax(100px, 1fr)
-    minmax(72px, 0.75fr);
-  gap: 6px;
-  align-items: center;
-  min-width: 0;
-}
-
-.profile-env-grid-head {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  padding: 4px 0;
-  background: var(--color-surface-elevated);
-  color: var(--color-text-muted);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  font-weight: 600;
-  letter-spacing: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .profile-env-row {
-  padding: 5px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-2) 0;
+}
+
+.profile-env-row + .profile-env-row {
+  border-top: 1px solid var(--color-border);
 }
 
 .profile-env-row.is-disabled {
-  background: color-mix(in oklab, var(--color-state-blocked) 8%, var(--color-surface));
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 
+.profile-env-row input,
+.profile-not-passed-name,
 .profile-env-key,
-.profile-env-os-value,
-.profile-env-result {
-  min-width: 0;
-  overflow: hidden;
-  overflow-wrap: normal;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.profile-env-os-value {
   font-family: var(--font-mono);
   font-size: var(--type-xs);
-  letter-spacing: 0;
+}
+
+.profile-env-name {
+  min-width: 0;
 }
 
 .profile-env-key {
-  font-weight: 600;
+  overflow: hidden;
   color: var(--color-text-strong);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.profile-env-os-value,
-.profile-env-result {
+.profile-env-os-value {
+  max-height: 6em;
+  overflow: auto;
   color: var(--color-text-muted);
+  overflow-wrap: anywhere;
 }
 
 .profile-env-add-row {
-  display: block;
-  width: 100%;
-  min-width: 0;
-  padding: 10px 12px;
-  border: 1px dashed var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: color-mix(in oklab, var(--color-accent) 6%, transparent);
-  color: var(--color-accent);
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  font-weight: 600;
-  letter-spacing: 0;
-  text-align: left;
-  cursor: pointer;
+  justify-self: start;
 }
 
-.profile-env-add-row:hover {
-  background: color-mix(in oklab, var(--color-accent) 12%, transparent);
-}
-
-/* SPEC #6476 T-005pf: on a phone the Profile list squeezed the editor to about
-   100px, the five-column environment grid needed 440px, and the controls were
-   24-36px. Stack the list above the editor, lay each variable out as a
-   two-column card, and make the controls 44px tap targets; the surface
-   scrolls vertically while the variable grid keeps its own scroll. */
 @media (max-width: 600px) {
-  .profile-root { overflow-y: auto; }
-  .profile-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; flex: 0 0 auto; }
-  .profile-list-pane { max-height: 30vh; border-right: 0; border-bottom: 1px solid var(--color-border); }
-  .profile-editor-pane { overflow: visible; }
-  .profile-env-grid { max-height: 60vh; }
-  .profile-env-grid-head { display: none; }
-  .profile-env-grid-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .profile-env-result { grid-column: 1 / -1; }
-  .profile-root :is(button, input, select) { min-height: 44px; }
-  .profile-root .icon-button { min-width: 44px; }
+  :root[data-theme] .settings-tabs {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    padding: var(--space-1) var(--space-3) 0;
+    border-bottom: 0;
+  }
+
+  :root[data-theme] .settings-tabs .settings-label {
+    flex: 0 0 auto;
+  }
+
+  :root[data-theme] .settings-tab-group .settings-tab {
+    min-height: 44px;
+  }
+
+  :root[data-theme] .settings-body {
+    padding: var(--space-3) var(--space-3) var(--space-6);
+  }
+
+  .settings-row {
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-3);
+  }
+
+  .settings-row-text {
+    flex: 1 1 50%;
+  }
+
+  .settings-row-control {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+  }
+
+  :root[data-theme] .settings-switch {
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+
+  .settings-switch::before {
+    height: 24px;
+  }
+
+  .settings-switch::after {
+    width: 18px;
+    height: 18px;
+  }
+
+  .window-body > .profile-root {
+    padding: var(--space-3);
+  }
+
+  .profile-row {
+    flex-wrap: wrap;
+    gap: 0;
+    padding-bottom: var(--space-3);
+  }
+
+  .profile-row-select {
+    flex-basis: 100%;
+  }
+
+  .profile-row-actions {
+    justify-content: flex-start;
+    padding-left: var(--space-4);
+  }
+
+  .profile-fields,
+  .profile-env-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .profile-env-actions {
+    justify-content: flex-start;
+  }
+
+  .profile-root :is(button, input, textarea, summary) {
+    min-height: 44px;
+  }
+
+  .profile-root .icon-button {
+    min-width: 44px;
+  }
 }
 
 /* SPEC board-window FR-038..FR-045: threads in one timeline, the Works beside

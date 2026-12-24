@@ -63,6 +63,13 @@ impl PerfRuntime {
         })
     }
 
+    /// Follow changed settings. Records already written stay, except those the
+    /// new retention period no longer covers.
+    pub fn reconfigure(&mut self, config: &PerfConfig) -> io::Result<()> {
+        *self = Self::from_config(config)?;
+        Ok(())
+    }
+
     /// Whether collection and persistence are enabled.
     pub fn is_enabled(&self) -> bool {
         self.sink.is_enabled()
@@ -257,6 +264,22 @@ pub fn install(config: &PerfConfig) -> bool {
     installed
 }
 
+/// Follow a saved change of the performance settings without a restart.
+///
+/// Does nothing in a process that installed no collector. The previous sink
+/// stays in force when the new one cannot be opened.
+pub fn reconfigure(config: &PerfConfig) -> bool {
+    let Some(installed) = GLOBAL.get() else {
+        return false;
+    };
+    let Ok(mut runtime) = installed.lock() else {
+        return false;
+    };
+    let applied = runtime.reconfigure(config).is_ok();
+    ENABLED.store(runtime.is_enabled(), Ordering::Relaxed);
+    applied
+}
+
 /// Install the collector from `~/.gwt/config.toml`, falling back to defaults.
 pub fn install_from_settings() -> bool {
     let settings = gwt_config::Settings::load().unwrap_or_default();
@@ -286,7 +309,7 @@ pub fn is_installed() -> bool {
     GLOBAL.get().is_some()
 }
 
-/// The install-time kill switch, read without a foreground I/O mutex.
+/// The kill switch in force, read without a foreground I/O mutex.
 pub fn is_enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
@@ -833,6 +856,35 @@ mod tests {
 
         assert!(!runtime.is_enabled());
         assert!(!gwt_logs_dir().join("perf").exists());
+    }
+
+    /// SPEC always-on-performance-measurement AC-019.
+    #[test]
+    fn a_running_collector_stops_and_resumes_with_the_saved_setting() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = ScopedGwtHome::set(home.path());
+        let mut runtime =
+            PerfRuntime::from_config(&PerfConfig::default()).expect("create perf runtime");
+        let record = |runtime: &mut PerfRuntime| {
+            // test-hygiene: allow-short-duration synthetic measurement value recorded as data; nothing waits on it
+            runtime.record_operation("issue.view", Duration::from_millis(9), true);
+            read_all().len()
+        };
+        assert_eq!(record(&mut runtime), 1);
+
+        runtime
+            .reconfigure(&PerfConfig {
+                enabled: false,
+                ..PerfConfig::default()
+            })
+            .expect("stop");
+        assert!(!runtime.is_enabled());
+        assert_eq!(record(&mut runtime), 1, "existing records stay, no new one");
+
+        runtime
+            .reconfigure(&PerfConfig::default())
+            .expect("start again");
+        assert_eq!(record(&mut runtime), 2);
     }
 
     #[test]

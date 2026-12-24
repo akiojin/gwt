@@ -2290,6 +2290,9 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::HomeDeferDecision { .. }
             | FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
+            | FrontendEvent::GetSetupChecks
+            | FrontendEvent::SaveGitIdentity { .. }
+            | FrontendEvent::StartGithubSignIn { .. }
             | FrontendEvent::FrontendReady
             | FrontendEvent::StartupFirstFrame { .. }
             | FrontendEvent::RefreshUsage
@@ -2312,6 +2315,8 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::UpdateSystemSettings { .. }
             | FrontendEvent::GetNotificationSettings
             | FrontendEvent::UpdateNotificationSettings { .. }
+            | FrontendEvent::GetMachineSettings
+            | FrontendEvent::UpdateMachineSettings { .. }
             | FrontendEvent::GetAutostartStatus
             | FrontendEvent::UpdateAutostart { .. }
             | FrontendEvent::GetBoardAuthStatus
@@ -3453,6 +3458,7 @@ mod tests {
                 pm_name: Some("Aoi".to_string()),
             }
         ));
+        assert!(hub_frontend_event_allowed(&FrontendEvent::GetSetupChecks));
         assert!(!hub_frontend_event_allowed(
             &FrontendEvent::RestartPmAgent {
                 new_conversation: false

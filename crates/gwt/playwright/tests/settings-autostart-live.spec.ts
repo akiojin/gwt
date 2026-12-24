@@ -505,6 +505,8 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       const language = panel.getByLabel("Output Language", { exact: true });
       const trust = panel.getByLabel("Trust gwt-managed Codex hooks", { exact: true });
       const status = panel.locator('[data-role="system-settings-status"]');
+      const show = (tab: string) => settings.locator(`[data-settings-tab="${tab}"]`).click();
+      await show("general");
       await expect.poll(() => requests.some(request => request.kind === "get_system_settings")).toBe(true);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       reply({ kind: "system_settings", language: "en", board_provider: "slack", agent_resource: resource });
@@ -522,8 +524,9 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(language).toHaveValue("en");
       await language.blur();
       await expect(language).toHaveValue("ja");
+      await show("work");
       await expect(trust).not.toBeChecked();
-      await expect(status).toHaveText("Saved system settings.");
+      await expect(status).toHaveText("");
       await trust.focus();
       await panel.hover();
       for (const suspendRaf of [false, true]) {
@@ -592,6 +595,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       ]);
       reply({ kind: "system_settings_error", message: "System fixture rejected" });
       await expect(status).toHaveText("System fixture rejected");
+      await show("board");
       const secret = panel.locator('.board-config-form input[type="password"]');
       await secret.fill("fixture-unsaved-system-secret");
       const beforeDraftReply = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence ?? 0);
@@ -661,12 +665,15 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "system" } })));
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       const panel = settings.locator('[data-system-settings-content]');
+      const show = (tab: string) => settings.locator(`[data-settings-tab="${tab}"]`).click();
+      await show("board");
       await expect(panel.locator(".board-auth-status")).toBeVisible();
       await expect.poll(() => requests.filter(request => request.kind === "get_board_auth_status").length).toBeGreaterThan(0);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       reply(true, "client-a");
       await expect(panel.locator(".board-auth-status")).toHaveAttribute("data-signed-in", "true");
       const language = panel.getByLabel("Output Language", { exact: true });
+      await show("general");
       await language.focus();
       await language.dispatchEvent("pointerdown");
       await language.evaluate(element => element.setAttribute("data-probe", "guarded"));
@@ -680,6 +687,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await language.blur();
       await expect(panel.locator(".board-auth-status")).toHaveAttribute("data-signed-in", "false");
       await expect(panel.locator('.board-config-form input[type="text"]').first()).toHaveValue("client-b");
+      await show("board");
       const secret = panel.locator('.board-config-form input[type="password"]');
       await secret.fill("fixture-unsaved-secret");
       reply(true, "client-c");
@@ -761,7 +769,9 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       const status = panel.locator('[data-role="autostart-settings-status"]');
       const systemStatus = panel.locator('[data-role="system-settings-status"]');
       const language = panel.getByLabel("Output Language", { exact: true });
+      const show = (tab: string) => settings.locator(`[data-settings-tab="${tab}"]`).click();
       const saveLanguage = async (value: string) => {
+        await show("general");
         const before = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence ?? 0);
         await language.selectOption(value);
         await page.waitForFunction(({ before, value }) => ((window as any).__gwtPlaywrightMessages ?? [])
@@ -770,6 +780,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
         { before, value }, { timeout: 30_000 });
         await expect(systemStatus).toHaveText("Saved system settings.", { timeout: 30_000 });
         await expect(language).toHaveValue(value);
+        await show("system");
       };
 
       await open();
@@ -799,7 +810,6 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       reply({ kind: "autostart_error", message: "Fixture status query unavailable." });
       await expect(status).toHaveText("Login launch status unavailable. Fixture status query unavailable.");
       await expect(toggle).toBeDisabled();
-      await expect(systemStatus).toHaveText("Saved system settings.");
       await settings.evaluate(element => element.querySelector('[data-role="autostart-settings-status"]')
         ?.scrollIntoView({ block: "center" }));
       await info.attach(`autostart-unavailable-${theme}`, { body: await settings.screenshot(), contentType: "image/png" });
@@ -826,7 +836,6 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(status).toHaveText("Fixture login setting denied.");
       await expect(toggle).toBeEnabled();
       await expect(toggle).toBeChecked();
-      await expect(systemStatus).toHaveText("Saved system settings.");
 
       await toggle.uncheck();
       const queriesBeforePendingReopen = requests.filter(request => request.kind === "get_autostart_status").length;
@@ -840,7 +849,6 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(toggle).toBeEnabled();
       await expect(toggle).not.toBeChecked();
       await expect(status).toHaveText("Saved login launch setting.");
-      await expect(systemStatus).toHaveText("Saved system settings.");
       await settings.evaluate(element => element.querySelector('[data-role="autostart-settings-status"]')
         ?.scrollIntoView({ block: "center" }));
       await info.attach(`autostart-saved-${theme}`, { body: await settings.screenshot(), contentType: "image/png" });

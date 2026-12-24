@@ -572,6 +572,13 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 None => action,
             }
         }
+        // The name and email address stay out of the log.
+        FrontendEvent::SaveGitIdentity { .. } => {
+            FrontendUserActionLog::new("save_git_identity", "first_run_setup")
+        }
+        FrontendEvent::StartGithubSignIn { .. } => {
+            FrontendUserActionLog::new("start_github_sign_in", "first_run_setup")
+        }
         FrontendEvent::AddExecutionEnvironment { via_tool, .. } => {
             FrontendUserActionLog::new("add_execution_environment", "execution_environments")
                 .agent(via_tool)
@@ -698,6 +705,12 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         } => FrontendUserActionLog::new("update_system_settings", "settings")
             .target(language)
             .force(codex_trust_managed_hooks.unwrap_or(false)),
+        FrontendEvent::GetMachineSettings => {
+            FrontendUserActionLog::new("get_machine_settings", "settings")
+        }
+        FrontendEvent::UpdateMachineSettings { .. } => {
+            FrontendUserActionLog::new("update_machine_settings", "settings")
+        }
         FrontendEvent::GetAutostartStatus => {
             FrontendUserActionLog::new("get_autostart_status", "settings")
         }
@@ -926,6 +939,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::GetProjectEnvironmentSet
         | FrontendEvent::SetProjectEnvironmentSet { .. }
         | FrontendEvent::GetFirstRunSetup { .. }
+        | FrontendEvent::GetSetupChecks
         | FrontendEvent::PasteImage { .. }
         | FrontendEvent::PasteImageUploaded { .. }
         | FrontendEvent::AttachmentUploadFailed { .. }

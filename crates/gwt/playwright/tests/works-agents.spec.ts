@@ -1532,7 +1532,8 @@ test.describe("Works and Agents approved baseline", () => {
 
     // Application settings keep only a link to the ledger.
     await openRail(page, "settings");
-    const link = page.locator('[data-settings-panel="system"] [data-action="open-agent-ledger"]');
+    await page.locator('[data-settings-tab="pm"]').click();
+    const link = page.locator('[data-settings-panel="pm"] [data-action="open-agent-ledger"]');
     await expect(link).toHaveText("Open agent ledger");
     await expect(page.locator('[data-settings-panel]:not([data-settings-panel="issues"]) :is([data-action="move-up"], [data-action="remove"], [aria-label="Name for new member"])')).toHaveCount(0);
     await link.click();

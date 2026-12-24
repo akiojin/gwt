@@ -12470,6 +12470,13 @@ impl AppRuntime {
                 pm_member_id,
                 pm_name,
             } => self.first_run_setup_events(client_id, Some((pm_member_id, pm_name))),
+            FrontendEvent::GetSetupChecks => self.setup_check_events(client_id, None),
+            FrontendEvent::SaveGitIdentity { name, email } => {
+                self.setup_check_events(client_id, Some((name, email)))
+            }
+            FrontendEvent::StartGithubSignIn { add_permission } => {
+                self.start_github_sign_in_events(&client_id, add_permission)
+            }
             FrontendEvent::ReapOrphanDaemon { observation_token } => {
                 self.start_orphan_observation(client_id, Some(observation_token))
             }
@@ -12680,6 +12687,10 @@ impl AppRuntime {
                 agent_resource,
                 works_preview_lines,
             ),
+            FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
+            FrontendEvent::UpdateMachineSettings { change } => {
+                self.machine_settings_events(client_id, Some(change))
+            }
             FrontendEvent::GetAutostartStatus => self.autostart_status_events(client_id),
             FrontendEvent::UpdateAutostart { enabled } => {
                 self.autostart_update_events(client_id, enabled)
@@ -12900,8 +12911,13 @@ impl AppRuntime {
                 self.decision_counts_events(client_id, request_id)
             }
             // Issue #7731: so does the first-run setup.
-            FrontendEvent::GetFirstRunSetup { .. } | FrontendEvent::SaveFirstRunSetup { .. } => {
-                Vec::new()
+            FrontendEvent::GetFirstRunSetup { .. }
+            | FrontendEvent::SaveFirstRunSetup { .. }
+            | FrontendEvent::StartGithubSignIn { .. } => Vec::new(),
+            // Settings shows the same checks (settings-and-profiles FR-029).
+            FrontendEvent::GetSetupChecks => self.setup_check_events(client_id, None),
+            FrontendEvent::SaveGitIdentity { name, email } => {
+                self.setup_check_events(client_id, Some((name, email)))
             }
             FrontendEvent::HomePmSend { request_id, .. } => vec![OutboundEvent::reply(
                 client_id,
@@ -14175,6 +14191,10 @@ impl AppRuntime {
                 agent_resource,
                 works_preview_lines,
             ),
+            FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
+            FrontendEvent::UpdateMachineSettings { change } => {
+                self.machine_settings_events(client_id, Some(change))
+            }
             FrontendEvent::GetAutostartStatus => self.autostart_status_events(client_id),
             FrontendEvent::UpdateAutostart { enabled } => {
                 self.autostart_update_events(client_id, enabled)

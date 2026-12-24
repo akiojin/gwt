@@ -534,7 +534,7 @@ test.describe("Execution environment definitions", () => {
     const errors = captureUsageErrors(page);
     await open(page, true);
     await expect(page.locator("html")).toHaveAttribute("data-theme", info.project.name.includes("light") ? "light" : "dark");
-    await page.locator('[data-settings-tab="system"]').click();
+    await page.locator('[data-settings-tab="pm"]').click();
     const list = page.locator("[data-settings-pm-environments]");
     await expect(list.getByRole("group", { name: "Project Manager execution environments" })).toBeVisible();
     const names = list.locator(".project-environments__name");

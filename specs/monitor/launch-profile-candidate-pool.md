@@ -2,7 +2,7 @@
 id: launch-profile-candidate-pool
 title: 起動プロファイル候補プール — 起動時に使うプロファイルの候補管理と選択
 area: monitor
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on:
@@ -49,7 +49,7 @@ Issue Monitor の自動実行は、Issue ウィンドウ「Agent settings」に�
 - US-2（使用率しきい値で次の候補へ）: Given 候補プールが `[codex, claude]`、しきい値 80 で Codex の 5 時間窓が 85%。When 次の Issue を起動する。Then claude で起動する。Codex が 79% なら codex で起動する。
 - US-3（使用率が不明でも止まらない）: Given Claude Code の usage 収集が off（`UsageState::Disabled`）で、候補が `[claude, codex]`。When 次の Issue を起動する。Then claude で起動する（不明はしきい値内として扱い、優先順位がそのまま効く）。全候補がしきい値以上のときだけ既知の使用率が最小の候補を選ぶ。
 - US-4（全候補が hold のときだけキューが止まる）: Given 候補プールの provider が全て hold。When スキャンする。Then 状態は `quota_hold`、`reset_at` は最も早い解除時刻。1 つでも解除されればキューが再開する。
-- US-5（対応内容による割り当て）: Given 候補 `codex` が `prefer_for: ["type:perf","type:fix"]`、`claude` が `prefer_for: ["kind:spec","type:feat"]`。When タイトル `perf(index): …` の plain Issue を起動する。Then codex で起動する。`gwt-spec` ラベル付き Issue なら claude で起動する。hold / しきい値超えは prefer_for より優先して降格する。
+- US-5（対応内容による割り当て）: Given 候補 `codex` が `prefer_for: ["type:perf","type:fix"]`、`claude` が `prefer_for: ["kind:spec","type:feat"]`。When タイトル `perf(index): …` の plain Issue を起動する。Then codex で起動する。`gwt-spec` ラベル付き Issue なら claude で起動する。hold / しきい値超えは prefer_for より優先して降格する。（#4777 AC-085、2026-12-24 改訂：`prefer_for` は廃止した。保存済みの値は読み込んで保持するが、担当とツールの選択には使わない。）
 - US-6（既存設定の互換）: Given 旧形式の issue-monitor.json（`launch_profile` のみ）。When 新バイナリで読む。Then 1 要素プールとして扱われ、挙動は従来と同一。保存時に `launch_profile` が pool[0] に同期され、旧読み手も壊れない。
 - US-7（GUI からの候補管理）: Given Issue ウィンドウの Agent settings で claude を保存済み。When 候補プール編集の `Add candidate` で codex を追加する。Then 候補が 2 件（順序 claude → codex）になり `Auto` バッジと候補一覧（順位・summary・held 表示・↑ ↓ / × ボタン）が表示される。Agent Settings 保存は Issue #4079 の裁定に従い先頭候補を置換し、追加操作とは分離する。
 - US-8（CLI からの候補管理）: Given PM pane。When `issue.monitor.profiles` を実行する。Then プールと hold が JSON で返る。`issue.monitor.profiles.set` で順序・しきい値・prefer_for を書き換えられ、空配列・重複 agent・未知 agent は拒否される。
@@ -61,13 +61,13 @@ Issue Monitor の自動実行は、Issue ウィンドウ「Agent settings」に�
 - **FR-001**: `IssueMonitorPrefs` に `launch_profiles: Vec<IssueMonitorLaunchProfile>` を追加し、`launch_profile` を pool[0] の互換ミラーとして維持する。読み書きは `launch_profile_pool()` / `set_launch_profile_pool()` のみを経由する。
 - **FR-002**: `IssueMonitorLaunchProfile` に `prefer_for: Vec<String>` を、`IssueMonitorPrefs` に `launch_usage_threshold_percent: u8`（既定 80）を追加する。他のフィールドは変更しない。
 - **FR-003**: プールは agent_id 単位で一意。Agent Settings 保存は先頭候補の置換（#4079）。候補プール編集の追加・移動・削除は `profiles.set` と同じ全置換意味論で行い、既存 provider の省略フィールドを保持する。
-- **FR-004**: 純関数 `select_launch_profile(pool, holds, usage, threshold, work_tags, avoid_provider, now)` を実装する。手順: (1) hold 中と `limit_reached` の候補を除外、(2) `work_tags` と `prefer_for` の交差がある候補 → 汎用（`prefer_for` 空）→ 不一致の順に並べ、各群はプール順、(3) `avoid_provider` があればそれ以外で先に試す（soft）、(4) 順に走査し使用率が不明またはしきい値未満の最初の候補を採用、(5) 全候補がしきい値以上なら既知使用率の最小（同率はプール順）。除外で候補が尽きたときだけ None を返し、skip 理由の列を返す。（差異注記: Issue #4908 追補が、使用量しきい値と limit_reached による選択の要件を provider 切替について置き換える。使用量は観測専用。）（#8541 D-4 により候補は同じ担当の実行環境に限る。全候補が使えないときは specs/monitor/launch-resolver.md の FR-014 に従う。）
+- **FR-004**: 純関数 `select_launch_profile(pool, holds, usage, threshold, work_tags, avoid_provider, now)` を実装する。手順: (1) hold 中と `limit_reached` の候補を除外、(2) `work_tags` と `prefer_for` の交差がある候補 → 汎用（`prefer_for` 空）→ 不一致の順に並べ、各群はプール順、(3) `avoid_provider` があればそれ以外で先に試す（soft）、(4) 順に走査し使用率が不明またはしきい値未満の最初の候補を採用、(5) 全候補がしきい値以上なら既知使用率の最小（同率はプール順）。除外で候補が尽きたときだけ None を返し、skip 理由の列を返す。（差異注記: Issue #4908 追補が、使用量しきい値と limit_reached による選択の要件を provider 切替について置き換える。使用量は観測専用。）（#8541 D-4 により候補は同じ担当の実行環境に限る。全候補が使えないときは specs/monitor/launch-resolver.md の FR-014 に従う。）（#4777 AC-085、2026-12-24 改訂：`prefer_for` は廃止した。保存済みの値は読み込んで保持するが、担当とツールの選択には使わない。手順 (2) は行わず、プール順に見る。）
 - **FR-005**: hold は `provider_quota_holds` の reset_at が now より後のとき。使用率は `state == Ok` の `ProviderUsage` の FiveHour / Weekly（model 名に opus / sonnet を含むときは対応する weekly 窓も）の最大 used_percent。`Disabled` / `NoData` / `Unavailable` / `Stale` と telemetry の無い provider は不明として起動を止めない。（差異注記: Issue #4908 追補が、使用量しきい値と limit_reached による選択の要件を provider 切替について置き換える。）
 - **FR-006**: 純関数 `issue_monitor_work_tags` は `type:<タイトル先頭の Conventional Commits 種別>`、`kind:spec` / `kind:issue`、`label:<小文字ラベル>` の集合を返す。タグは `IssueMonitorLaunchRequest` / delivery に載せて GUI へ届ける。
 - **FR-007**: GUI の materialize（`silent_issue_monitor_launch_events_for_project`）はプールが非空なら選択関数を通し、空なら従来の LastSettings フォールバックを使う。先頭以外を選んだときは info toast と tracing で skip 理由を可視化する。選択関数が None（hold 無しの `limit_reached` のみ）を返したときは、その provider に hold を登録して Issue を再キューし、attempt を消費しない。（差異注記: Issue #4908 追補が、使用量しきい値と limit_reached による選択の要件を provider 切替について置き換える。）（#8541 D-4 により候補は同じ担当の実行環境に限る。全候補が使えないときは specs/monitor/launch-resolver.md の FR-014 に従う。）
 - **FR-008**: daemon 側 gate は「プールの provider が全て hold」のときだけ `quota_hold` にする。`reset_at` は最早の解除時刻。`retry_ready_for_saved_profile` は「hold 中の provider 以外に未 hold の候補がある」とき true。`hold_provider_usage_limit_core` の claim 取消は全 hold 時のみ。（#8541 D-4 により候補は同じ担当の実行環境に限る。全候補が使えないときは specs/monitor/launch-resolver.md の FR-014 に従う。）
 - **FR-009**: `IssueMonitorStatusView` と `IssueMonitorAgentStatus` に `launch_profile_candidates[]`（index / agent_id / summary / prefer_for / held_until）と `provider_holds[]`、`usage_threshold_percent` を追加し、`launch_profile_summary` はプール 2 件以上で `auto (2): a / … | b / …` 形式にする。
-- **FR-010**: Issue ウィンドウに開閉できる候補プール設定パネルを設け、候補一覧（順位・summary・held バッジ・↑ ↓ ✕）・`Auto` バッジ・しきい値入力・行ごとの prefer_for 入力・`Add candidate` を描画する。FrontendEvent `issue_monitor_profiles_set` が sparse profile 列としきい値を送り、既存 `merge_issue_monitor_profiles_set` / validation / daemon `profiles_set` と同じ保存契約を使用する。最終候補の削除、重複・未知 agent、不正タグ、範囲外しきい値は拒否する。Agent Settings は既存の先頭置換を維持し、`launch-wizard-surface.js` と `launch_wizard/mod.rs` は変更しない。Operator token と既存 primitive を使う。
+- **FR-010**: Issue ウィンドウに開閉できる候補プール設定パネルを設け、候補一覧（順位・summary・held バッジ・↑ ↓ ✕）・`Auto` バッジ・しきい値入力・行ごとの prefer_for 入力・`Add candidate` を描画する。FrontendEvent `issue_monitor_profiles_set` が sparse profile 列としきい値を送り、既存 `merge_issue_monitor_profiles_set` / validation / daemon `profiles_set` と同じ保存契約を使用する。最終候補の削除、重複・未知 agent、不正タグ、範囲外しきい値は拒否する。Agent Settings は既存の先頭置換を維持し、`launch-wizard-surface.js` と `launch_wizard/mod.rs` は変更しない。Operator token と既存 primitive を使う。（#4777 AC-085、2026-12-24 改訂：設定画面の候補欄は廃止した。担当の順序は Agent roster の並び順で決まる。候補プールは PM の JSON 操作で読み書きする。）
 - **FR-011**: gwtd JSON operation `issue.monitor.profiles`（read）と `issue.monitor.profiles.set`（write、全置換で冪等、`agent_id` 以外は既定値、`prefer_for` は `^(type|kind|label):[a-z0-9_.-]+$`、しきい値は 1..=100、空 / 重複 / 未知 agent は拒否）を追加する。書き込みは `config.set` と同型（daemon control frame + authority fence 無しの fallback）。`issue.monitor.config.set` は `usage_threshold_percent` も受け付ける。
 - **FR-012**: `IssueMonitorState` の `with_prefs` / `prefs()` / `refresh_disk_owned_prefs` で `launch_profiles` を保全し、daemon の書き戻しでプールが消えないことをテストで固定する。
 - **FR-013**: 独立レビュー dispatch は `avoid_provider = 実装 agent の provider` で選択関数を通し、`review_model` は agent_id 一致時のみ適用する。`SilentIssueMonitorLaunchRequest` に `avoid_provider` を追加する。
@@ -76,7 +76,7 @@ Issue Monitor の自動実行は、Issue ウィンドウ「Agent settings」に�
 ## 受け入れ基準
 
 - **AC-001**: `launch_profiles` を持つ prefs と持たない旧 prefs の両方が往復し、`launch_profile == pool[0]` が保存時に同期される（FR-001 / FR-003 / US-6）（検証方法：原典 AC-1、Phase 1）。
-- **AC-002**: `select_launch_profile` の単体テストが、held / 期限切れ hold / limit_reached 除外 / しきい値 85→次・79→先頭 / 先頭不明 + 2 番目 10% → 先頭 / 全員しきい値以上 → 既知最小・同率はプール順 / 全 held → None / 空プール → None / avoid_provider soft / prefer_for 一致 > 汎用 > 不一致で hold は越えない を網羅して GREEN（FR-004 / FR-005）（検証方法：原典 AC-2、Phase 1。差異注記: Issue #4908 追補が provider 切替について置き換える）。
+- **AC-002**: `select_launch_profile` の単体テストが、held / 期限切れ hold / limit_reached 除外 / しきい値 85→次・79→先頭 / 先頭不明 + 2 番目 10% → 先頭 / 全員しきい値以上 → 既知最小・同率はプール順 / 全 held → None / 空プール → None / avoid_provider soft / prefer_for 一致 > 汎用 > 不一致で hold は越えない を網羅して GREEN（FR-004 / FR-005）（検証方法：原典 AC-2、Phase 1。差異注記: Issue #4908 追補が provider 切替について置き換える）。（#4777 AC-085、2026-12-24 改訂：`prefer_for` は廃止した。保存済みの値は読み込んで保持するが、担当とツールの選択には使わない。一致による並べ替えは検証の対象にしない。）
 - **AC-003**: `issue_monitor_work_tags` が `fix(launch): …` → `type:fix`、gwt-spec Issue → `kind:spec`、ラベル `Bug` → `label:bug` を返し、delivery / request の serde default で旧 JSON と互換（FR-006）（検証方法：原典 AC-3、Phase 3）。
 - **AC-004**: GUI materialize が選択関数を通り、プール空で LastSettings にフォールバックし、先頭以外の選択で toast が出て（FR-007）（検証方法：原典 AC-4、Phase 1）。
 - **AC-005**: 選択関数が None を返したとき `hold_issue_for_provider_limit` で hold 登録 + 再キューし attempt を消費しない（FR-007 後半 / plan Phase 2）（検証方法：原典 AC-4b、Phase 2。差異注記: Issue #4908 追補が provider 切替について置き換える）。
@@ -84,14 +84,14 @@ Issue Monitor の自動実行は、Issue ウィンドウ「Agent settings」に�
 - **AC-007**: `launch_profile_summary` が 2 件以上で `auto (N): … | …` 形式、`launch_profile_candidates[]` / `provider_holds[]` / `usage_threshold_percent` が status JSON に出る（FR-009）（検証方法：原典 AC-6、Phase 1）。
 - **AC-008**: daemon の persist 後もプール 2 件が残る保全テストが GREEN（FR-012）（検証方法：原典 AC-7、Phase 1）。
 - **AC-009**: `issue.monitor.profiles` / `issue.monitor.profiles.set` が短縮形を受け、空 / 重複 / 未知 agent / 不正な prefer_for / 範囲外しきい値を拒否し、書き込み後の `launch_profile` が pool[0] と同期される（FR-011 / US-8）（検証方法：原典 AC-8、Phase 1）。
-- **AC-010**: Issue ウィンドウで候補一覧・`Auto` バッジ・held 表示・↑ ↓ ✕・しきい値入力・prefer_for 入力が frontend contract テストと Playwright 実 Chromium（dark / light、console error 0）で確認できる（FR-010 / US-7）（検証方法：原典 AC-9、Phase 4）。
+- **AC-010**: Issue ウィンドウで候補一覧・`Auto` バッジ・held 表示・↑ ↓ ✕・しきい値入力・prefer_for 入力が frontend contract テストと Playwright 実 Chromium（dark / light、console error 0）で確認できる（FR-010 / US-7）（検証方法：原典 AC-9、Phase 4）。（#4777 AC-085、2026-12-24 改訂：設定画面の候補欄は廃止した。担当の順序は Agent roster の並び順で決まる。候補プールは PM の JSON 操作で読み書きする。）
 - **AC-011**: 独立レビュー dispatch が実装 agent と別 provider を選び、`review_model` は agent_id 一致時のみ適用される（FR-013 / US-9）（検証方法：原典 AC-10、Phase 2）。
 - **AC-012**: `failover_restart` の意味と prompt template が変わっていないことを既存テストで確認する（FR-014）（検証方法：原典 AC-11、Phase 1）。
 - **AC-013**: codex を hold にした fixture で、Issue が claude で起動し、キューが停止しない（自動テストと実機）（検証方法：原典成功基準 SC-1）。
 - **AC-014**: Codex 85% / しきい値 80 で claude、79% で codex が選ばれる（単体テスト）（検証方法：原典成功基準 SC-2。差異注記: Issue #4908 追補が provider 切替について置き換える）。
 - **AC-015**: 旧 issue-monitor.json の読み込みで挙動が変わらない（往復テスト）（検証方法：原典成功基準 SC-3）。
 - **AC-016**: daemon の persist 後もプールが残る（保全テスト）（検証方法：原典成功基準 SC-4）。
-- **AC-017**: Issue ウィンドウで保存済み候補へ `Add candidate` → 一覧2行 + `Auto` バッジ、移動・削除・しきい値・prefer_for が保存され、dark / light で console/page error 0（Playwright 実 Chromium + browser-check）（検証方法：原典成功基準 SC-5）。
+- **AC-017**: Issue ウィンドウで保存済み候補へ `Add candidate` → 一覧2行 + `Auto` バッジ、移動・削除・しきい値・prefer_for が保存され、dark / light で console/page error 0（Playwright 実 Chromium + browser-check）（検証方法：原典成功基準 SC-5）。（#4777 AC-085、2026-12-24 改訂：設定画面の候補欄は廃止した。担当の順序は Agent roster の並び順で決まる。候補プールは PM の JSON 操作で読み書きする。）
 - **AC-018**: `issue.monitor.profiles` / `profiles.set` が PM pane から通り、書き込み後 `launch_profile` が pool[0] と一致する（検証方法：原典成功基準 SC-6）。
 - **AC-019**: 独立レビューが実装 agent と別 provider で起動する（wizard テスト）（検証方法：原典成功基準 SC-7）。
 
@@ -148,3 +148,4 @@ Issue #4153 AC-1 through AC-7 own acceptance for this amendment. Hook trust, unk
 - v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #3914 のコメント 5956208496）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001〜FR-014、AC-001〜AC-019、目的・対象外・用語・振る舞い。全候補が使えない場合の挙動は原典と逆だった。設計節は v1 に無く、新設した）。
 - v2 r2（2026-12-10、#8149）：FR-004・FR-007・FR-008 に、2026-12-10 のオーナー裁定（要点 (1)：割当は PM が決め、自動割当は無い）との関係を注記した。プールの候補を「担当」と読むか「担当の中の実行環境の並び」と読むかが決まっていないため、置き換えとは明記していない（specs/core/scheduler.md の未決事項 9、specs/monitor/launch-resolver.md の未決事項 F16）。文面と意味は変えていない。`prefer_for` の廃止（裁定 F02）に関わる行（FR-002・FR-004・FR-009〜FR-011 ほか）への明記は、この改訂に入れていない。
 - v3 r1（2026-12-12、#8541 D-4、#8552）：FR-004・FR-007・FR-008 の候補の意味と全候補が利用できない場合を確定した。
+- v4 r1（2026-12-24、#4777）意味変更。`prefer_for` による選択と設定画面の候補欄を廃止した（US-5・FR-004・FR-010・AC-002・AC-010・AC-017）。保存済みの値はエラーにせず無視する。

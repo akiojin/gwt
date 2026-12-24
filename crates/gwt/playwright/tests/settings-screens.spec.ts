@@ -1,0 +1,154 @@
+/* SPEC settings-and-profiles FR-021..FR-029, profile-window FR-024..FR-029 and
+ * always-on-performance-measurement FR-023: the machine settings at every
+ * width, with the embedded frontend and a stub backend. */
+import { expect, test } from "@playwright/test";
+import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+
+const WIDTHS = [[1440, 1000], [1024, 900], [390, 844], [360, 800]] as const;
+const SECRET = "fixture-value-nobody-may-see";
+
+test.describe("Machine settings", () => {
+  test.use({ viewport: { width: 1440, height: 1000 } });
+  let errors: string[] = [];
+
+  test.beforeEach(async ({ page }, info) => {
+    errors = [];
+    page.on("pageerror", error => errors.push(String(error)));
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    const theme = info.project.name.includes("light") ? "light" : "dark";
+    await installEmbeddedRoutes(page);
+    await page.addInitScript(({ theme, secret }) => {
+      localStorage.setItem("gwt:ui:theme", theme);
+      const sent: any[] = [];
+      (window as any).__settingsSent = sent;
+      const machine: any = { settings_directory: "~/.gwt", terminal_shell: null,
+        terminal_shells: ["/bin/zsh", "/opt/homebrew/bin/fish"], measurement_enabled: true, measurement_retention_days: 30 };
+      const profiles = [
+        { name: "default", description: "", env_vars: [], disabled_env: [], is_default: true, is_active: true, assigned_project_count: 0 },
+        { name: "review", description: "For reviews", env_vars: [{ key: "SERVICE_TOKEN", value: secret }], disabled_env: ["HTTP_PROXY"],
+          is_default: false, is_active: false, assigned_project_count: 1 },
+      ];
+      const workspace = { kind: "workspace_state", workspace: {
+        app_version: "playwright", active_tab_id: "tab-1", recent_projects: [],
+        tabs: [{ id: "tab-1", title: "Settings Fixture", project_root: "/fixture", kind: "git", workspace: {
+          viewport: { x: 0, y: 0, zoom: 1 },
+          windows: [{ id: "settings-fixture", title: "Settings", preset: "settings", status: "running", persist: true,
+            z_index: 1, geometry: { x: 40, y: 40, width: 900, height: 760 } }],
+        } }],
+      } };
+      const answers: Record<string, (message: any) => object> = {
+        frontend_ready: () => workspace,
+        get_system_settings: () => ({ kind: "system_settings", language: "auto", board_provider: "local",
+          agent_resource: { enabled: true, preset: "automatic", priority: "below-normal" } }),
+        get_machine_settings: () => ({ kind: "machine_settings", ...machine }),
+        update_machine_settings: ({ kind: _kind, ...change }) => {
+          Object.assign(machine, change);
+          machine.terminal_shell ||= null;
+          return { kind: "machine_settings", ...machine };
+        },
+        get_setup_checks: () => ({ kind: "setup_checks", can_continue: false, checks: [
+          { id: "claude", state: "ready" },
+          { id: "github", state: "missing", reason: "permission_needed", account: "octo", missing: ["workflow"] },
+          { id: "git", state: "ready", account: "Aoi", email: "aoi@example.test" },
+        ] }),
+        get_autostart_status: () => ({ kind: "autostart_status", enabled: true, mechanism: "LaunchAgent", install_path: "/fixture/gwt.plist" }),
+        get_update_settings: () => ({ kind: "update_settings", project_root: "/fixture", status: {
+          auto_apply_updates: false, auto_apply_updates_effective: false, update_drain: null } }),
+        check_for_updates: () => ({ kind: "update_check_result", checking: false, offer_update: true, result: { state: "up_to_date" } }),
+        load_profile: message => ({ kind: "profile_snapshot", id: message.id, snapshot: {
+          active_profile: "default", selected_profile: "review", profiles,
+          os_env: [{ key: "HTTP_PROXY", value: secret }, { key: "PATH", value: secret }], merged_preview: [] } }),
+      };
+      class FixtureWebSocket extends EventTarget {
+        static CONNECTING = 0;
+        static OPEN = 1;
+        static CLOSING = 2;
+        static CLOSED = 3;
+        url: string;
+        readyState = FixtureWebSocket.CONNECTING;
+        constructor(url: string) {
+          super();
+          this.url = url;
+          setTimeout(() => { this.readyState = FixtureWebSocket.OPEN; this.dispatchEvent(new Event("open")); }, 0);
+        }
+        send(raw: string) {
+          const message = JSON.parse(raw);
+          sent.push(message);
+          const answer = answers[message.kind]?.(message);
+          if (answer) setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(answer) })), 0);
+        }
+        close() { this.readyState = FixtureWebSocket.CLOSED; this.dispatchEvent(new CloseEvent("close")); }
+      }
+      Object.defineProperty(window, "WebSocket", { configurable: true, value: FixtureWebSocket });
+    }, { theme, secret: SECRET });
+    await page.goto(APP_URL);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(page.locator('[data-settings-panel="general"]')).toBeVisible({ timeout: 10_000 });
+  });
+  test.afterEach(() => expect(errors, "zero console/page errors").toEqual([]));
+
+  const sent = (page, kind: string) => page.evaluate(kind =>
+    (window as any).__settingsSent.filter((message: any) => message.kind === kind), kind);
+
+  test("each screen fits every width", async ({ page }, info) => {
+    const settings = page.locator(".settings-root");
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      for (const tab of ["general", "environment", "metrics", "system"]) {
+        await settings.locator(`[data-settings-tab="${tab}"]`).click();
+        const panel = settings.locator(`[data-settings-panel="${tab}"]`);
+        await expect(panel).toBeVisible();
+        if (tab === "environment") await expect(panel.getByText('Variables in "review"')).toBeVisible();
+        if (tab === "general") await expect(panel.getByText(/^Signed in as octo without/)).toBeVisible();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+          `${tab} keeps the page still at ${width}px`).toBe(true);
+        expect(await settings.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth),
+          `${tab} does not scroll sideways at ${width}px`).toBe(true);
+        const shot = info.outputPath(`settings-${tab}-${width}.png`);
+        await page.screenshot({ path: shot });
+        await info.attach(`settings-${tab}-${width}`, { path: shot, contentType: "image/png" });
+      }
+    }
+  });
+
+  test("a change is saved, and the row follows what the machine answers", async ({ page }) => {
+    const status = page.locator('[data-role="system-settings-status"]');
+    await page.getByLabel("Terminal shell").selectOption({ label: "fish" });
+    await expect(status).toHaveText("Saved.");
+    expect(await sent(page, "update_machine_settings")).toEqual([
+      { kind: "update_machine_settings", terminal_shell: "/opt/homebrew/bin/fish" }]);
+
+    await page.getByRole("button", { name: "Check for updates", exact: true }).click();
+    await expect(page.locator("[data-update-check-status]")).toHaveText("Up to date");
+
+    const choice = page.locator(".settings-segment");
+    const other = await page.locator("html").getAttribute("data-theme") === "light" ? "Dark" : "Light";
+    await choice.getByRole("button", { name: other, exact: true }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", other.toLowerCase());
+    await expect(page.locator(`#op-theme-toggle [data-theme-value="${other.toLowerCase()}"]`)).toHaveAttribute("aria-checked", "true");
+
+    await page.locator('[data-settings-tab="metrics"]').click();
+    await expect(status).toHaveText("");
+    const measurement = page.getByRole("switch", { name: "Always-on measurement", exact: true });
+    await measurement.click();
+    await expect(measurement).not.toBeChecked();
+    await expect(page.getByLabel("Keep measurements for")).toBeDisabled();
+    await expect(page.getByText("Unavailable while measurement is off.")).toBeVisible();
+  });
+
+  test("environment values stay hidden, and are read only once their tab opens", async ({ page }) => {
+    expect(await sent(page, "load_profile")).toEqual([]);
+    await page.locator('[data-settings-tab="environment"]').click();
+    const panel = page.locator('[data-settings-panel="environment"]');
+    const token = panel.getByLabel("Set value for SERVICE_TOKEN");
+    await expect(token).toHaveAttribute("type", "password");
+    await panel.locator(".profile-computer summary").click();
+    await expect(panel.locator('[data-env-key="PATH"]')).toBeVisible();
+    expect(await panel.innerText()).not.toContain(SECRET);
+    await panel.getByRole("button", { name: "Show the value of SERVICE_TOKEN" }).click();
+    await expect(token).toHaveAttribute("type", "text");
+    await expect(token).toHaveValue(SECRET);
+    await panel.getByRole("button", { name: "Hide the value of SERVICE_TOKEN" }).click();
+    await expect(token).toHaveAttribute("type", "password");
+  });
+});

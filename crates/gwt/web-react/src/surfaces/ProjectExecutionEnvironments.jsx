@@ -56,7 +56,7 @@ export function addableEnvironments(view, copy = PROJECT) {
     });
 }
 
-const OWN_SETTING = ["", "Each launch candidate's own setting"];
+const OWN_SETTING = ["", "Not set"];
 const DOCKER_LIFECYCLES = [
   OWN_SETTING, ["Start", "Start if needed, then launch"], ["Restart", "Restart, then launch"], ["Recreate", "Recreate, then launch"],
 ];
@@ -180,6 +180,7 @@ function EnvironmentList({ copy, view, error, onSave, onSaveDocker, onManage }) 
             <p className="settings-help" data-docker-help="">
               Docker service and lifecycle apply only when Issues starts an agent in Docker in this project. Launch Agent
               keeps its own choices. Choose a service to set its lifecycle.
+              Not set keeps what this project saved earlier, or the default service.
             </p>
           ) : null}
           {list.saved ? null : <p className="settings-help">{copy.unsaved}</p>}

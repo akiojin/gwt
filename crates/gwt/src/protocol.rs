@@ -1276,6 +1276,22 @@ pub enum FrontendEvent {
         #[serde(default)]
         pm_name: Option<String>,
     },
+    /// Check the agent tools, GitHub and Git on this machine
+    /// (first-run-setup FR-015). Response is [`BackendEvent::SetupChecks`].
+    GetSetupChecks,
+    /// Save the name and email address Git records changes with, then check
+    /// again.
+    SaveGitIdentity {
+        name: String,
+        email: String,
+    },
+    /// Open the terminal that signs `gh` in to GitHub, or that adds the
+    /// permissions a sign-in lacks. It is driven and closed like an account's
+    /// sign-in terminal, under the account id `github`. Hub connections only.
+    StartGithubSignIn {
+        #[serde(default)]
+        add_permission: bool,
+    },
     /// Issue #7741: read the execution environments, their accounts, and the
     /// current project's priority list. Response is
     /// [`BackendEvent::ExecutionEnvironments`].
@@ -1677,6 +1693,15 @@ pub enum FrontendEvent {
         /// the saved value; only integer values from 3 to 10 are accepted.
         #[serde(default)]
         works_preview_lines: Option<u32>,
+    },
+    /// SPEC settings-and-profiles FR-024..FR-027: terminal shell, settings
+    /// directory and measurement. Answered by [`BackendEvent::MachineSettings`].
+    GetMachineSettings,
+    /// Save the given fields only; the reply carries the saved state and, when
+    /// the change was refused, the reason.
+    UpdateMachineSettings {
+        #[serde(flatten)]
+        change: crate::machine_settings::MachineSettingsChange,
     },
     /// SPEC #2920 Phase 11: Settings > System opened. Backend replies with
     /// the current OS autostart registration state for this user.
@@ -3361,6 +3386,12 @@ pub enum BackendEvent {
     FirstRunSetup {
         view: Box<crate::first_run_setup::FirstRunSetupView>,
     },
+    /// What the first setup found on this machine. `can_continue` is whether
+    /// GitHub, Git and at least one agent tool are ready.
+    SetupChecks {
+        checks: Vec<crate::setup_checks::SetupCheck>,
+        can_continue: bool,
+    },
     /// A first-run setup request was refused. `message` says why and what to
     /// do instead.
     FirstRunSetupError {
@@ -3930,6 +3961,20 @@ pub enum BackendEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         works_preview_lines: Option<u32>,
     },
+    /// Saved terminal and measurement settings of this computer. `error` holds
+    /// the reason of a change that was not saved.
+    MachineSettings {
+        /// Where gwt keeps its settings, with the home directory as `~`.
+        settings_directory: String,
+        /// None is Automatic: the login shell.
+        terminal_shell: Option<String>,
+        terminal_shells: Vec<String>,
+        measurement_enabled: bool,
+        /// Zero keeps every record.
+        measurement_retention_days: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// SPEC-2963: remote Board provider sign-in state, the editable provider
     /// configuration (non-secret), and an optional status message. The settings
     /// UI uses the `*_client_id` / `*_default_channel` / `*_tenant_id` fields to
@@ -4202,6 +4247,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     BackendEventPolicy::new(
         "first_run_setup",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "setup_checks",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
@@ -4957,6 +5007,7 @@ impl BackendEvent {
             BackendEvent::SpecsError { .. } => "specs_error",
             BackendEvent::Repository { .. } => "repository",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
+            BackendEvent::SetupChecks { .. } => "setup_checks",
             BackendEvent::FirstRunSetupError { .. } => "first_run_setup_error",
             BackendEvent::ExecutionEnvironments { .. } => "execution_environments",
             BackendEvent::PoolAccountLoginStarted { .. } => "pool_account_login_started",
@@ -5052,6 +5103,7 @@ impl BackendEvent {
             BackendEvent::BugReport { .. } => "bug_report",
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
+            BackendEvent::MachineSettings { .. } => "machine_settings",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",
             BackendEvent::ProjectBoardConfig { .. } => "project_board_config",
             BackendEvent::SystemSettingsUpdated { .. } => "system_settings_updated",
@@ -6386,6 +6438,52 @@ mod tests {
     }
 
     /// Issue #7731: the first-run setup's requests and its reply on the wire.
+    #[test]
+    fn setup_check_requests_and_reply_keep_their_wire_shape() {
+        use crate::setup_checks::{CheckReason, CheckState, SetupCheck};
+        let parse = |value| serde_json::from_value::<FrontendEvent>(value).unwrap();
+        assert!(matches!(
+            parse(serde_json::json!({ "kind": "get_setup_checks" })),
+            FrontendEvent::GetSetupChecks
+        ));
+        assert!(matches!(
+            parse(serde_json::json!({ "kind": "save_git_identity", "name": "Me", "email": "me@example.com" })),
+            FrontendEvent::SaveGitIdentity { name, email } if name == "Me" && email == "me@example.com"
+        ));
+        assert!(matches!(
+            parse(serde_json::json!({ "kind": "start_github_sign_in" })),
+            FrontendEvent::StartGithubSignIn {
+                add_permission: false
+            }
+        ));
+        let reply = BackendEvent::SetupChecks {
+            checks: vec![SetupCheck {
+                id: "github".into(),
+                state: CheckState::Missing,
+                reason: Some(CheckReason::PermissionNeeded),
+                account: Some("octo".into()),
+                email: None,
+                missing: vec!["workflow".into()],
+            }],
+            can_continue: false,
+        };
+        assert_eq!(reply.delivery_policy().kind, "setup_checks");
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            serde_json::json!({
+                "kind": "setup_checks",
+                "can_continue": false,
+                "checks": [{
+                    "id": "github",
+                    "state": "missing",
+                    "reason": "permission_needed",
+                    "account": "octo",
+                    "missing": ["workflow"],
+                }],
+            })
+        );
+    }
+
     #[test]
     fn first_run_setup_requests_and_reply_keep_their_wire_shape() {
         let read: FrontendEvent =
