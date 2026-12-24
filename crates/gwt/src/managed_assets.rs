@@ -393,6 +393,9 @@ fn refresh_pm_runtime_assets(
     let runtime = crate::pm_registry::ensure_pm_runtime_dir_for_pm_worktree(worktree)?;
     let snapshot = PmManagedAssetSnapshot::capture(&runtime)?;
     let refresh = (|| {
+        if targets.contains(&ManagedAssetTarget::ClaudeCode) {
+            discard_unreadable_pm_runtime_settings(&runtime)?;
+        }
         let hook_bin = materialize_managed_gwt_assets_for_targets(
             &runtime,
             targets,
@@ -418,6 +421,22 @@ fn refresh_pm_runtime_assets(
             ))),
         },
     }
+}
+
+/// A user's hook config that does not parse is reported and left alone, but the
+/// PM runtime holds only what gwt generated there, so a damaged copy is rebuilt.
+/// The caller's snapshot puts the file back when the refresh fails.
+fn discard_unreadable_pm_runtime_settings(runtime: &Path) -> io::Result<()> {
+    let settings = runtime.join(".claude/settings.local.json");
+    let content = match fs::read(&settings) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&content).is_ok() {
+        return Ok(());
+    }
+    remove_pm_managed_asset_node(&settings)
 }
 
 /// Opt-in content rides the existing generated gwt-pm leaf and its snapshot.
@@ -1057,11 +1076,13 @@ fn preflight_pm_managed_asset_refresh(worktree: &Path) -> io::Result<()> {
             preflight_pm_managed_asset_tree(&worktree.join(relative).join(name))?;
         }
     }
-    // Commands also contain non-gwt names (currently release.md). Their
-    // existing tracked files are preserved by distribution; the command root
-    // and its ancestors have already been checked above.
+    // Distribution writes only the `gwt-` commands and preserves the tracked
+    // ones; the command root and its ancestors have already been checked above.
     let tracked_paths = gwt_skills::distribute::tracked_gwt_asset_paths(worktree);
     for entry in gwt_skills::assets::CLAUDE_COMMANDS.entries() {
+        if !entry.path().to_string_lossy().starts_with("gwt-") {
+            continue;
+        }
         let path = worktree.join(".claude/commands").join(entry.path());
         if entry.as_file().is_some()
             && path.exists()
@@ -2377,7 +2398,7 @@ mod tests {
     fn pm_refresh_rejects_managed_write_and_prune_symlinks_before_mutation() {
         let mut paths = vec![
             ".codex/skills/gwt-execute/SKILL.md",
-            ".claude/commands/release.md",
+            ".claude/commands/gwt-execute.md",
             ".claude/hooks/scripts/gwt-retired.sh",
             ".gwt/opencode/plugins",
         ];
