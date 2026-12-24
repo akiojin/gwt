@@ -438,9 +438,9 @@ fn worker_loop(inner: Arc<DispatcherInner>) {
             state.last_successful_snapshot = None;
             state.last_error = None;
         } else if let Err(error) = &outcome {
-            if durable_completion.is_some() {
-                state.last_successful_snapshot = None;
-            }
+            // Part of it may have been written, so the last whole snapshot no
+            // longer says what is on disk.
+            state.last_successful_snapshot = None;
             tracing::warn!(error = %error, "persist dispatcher failed to write snapshot");
             state.last_error = Some(error.clone());
         }
@@ -939,8 +939,27 @@ mod tests {
         });
         assert!(dispatcher.wait_idle());
 
-        assert!(gwt::persistence::workspace_state_path(&up).exists());
+        let saved = gwt::persistence::workspace_state_path(&up);
+        assert!(saved.exists());
         assert!(dispatcher.last_error().is_some());
+
+        // A snapshot that failed in part is not what is on disk, so the one
+        // saved before it is written again when it comes back.
+        let whole = PersistSnapshot {
+            session_path: temp.path().join("session-state.json"),
+            session: sample_empty_session(),
+            workspaces: vec![layout(&up)],
+        };
+        let partial = PersistSnapshot {
+            workspaces: vec![layout(&down), layout(&up)],
+            ..whole.clone()
+        };
+        for snapshot in [&whole, &partial, &whole] {
+            dispatcher.enqueue(snapshot.clone());
+            assert!(dispatcher.wait_idle());
+        }
+        assert_eq!(dispatcher.completed_count(), 4);
+        assert!(dispatcher.last_error().is_none());
     }
 
     #[test]

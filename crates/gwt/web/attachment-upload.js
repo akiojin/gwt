@@ -22,6 +22,10 @@ async function attachmentUploadToken() {
   return attachmentUploadTokenPromise;
 }
 
+// A later attachment waits for this one, so an upload that has stopped moving
+// must end. A large file that keeps moving is never cut off.
+const UPLOAD_STALL_MS = 60_000;
+
 export function uploadAttachmentFile(file, { onProgress, signal } = {}) {
   if (typeof window.__gwtAttachmentUploader === "function") {
     return window.__gwtAttachmentUploader({ file, onProgress, signal });
@@ -45,7 +49,17 @@ export function uploadAttachmentFile(file, { onProgress, signal } = {}) {
         xhr.setRequestHeader("x-gwt-upload-token", token);
         // Keep failure bodies too: storage errors are plain-text responses.
         xhr.responseType = "text";
+        let stallTimer = null;
+        const watchForStall = () => {
+          clearTimeout(stallTimer);
+          stallTimer = setTimeout(() => {
+            reject(new Error("attachment upload stopped making progress"));
+            xhr.abort();
+          }, UPLOAD_STALL_MS);
+        };
+        xhr.onloadend = () => clearTimeout(stallTimer);
         xhr.upload.onprogress = (event) => {
+          watchForStall();
           onProgress?.({
             loaded: event.loaded || 0,
             total: event.lengthComputable ? event.total : file.size || 0,
@@ -67,6 +81,7 @@ export function uploadAttachmentFile(file, { onProgress, signal } = {}) {
         xhr.onerror = () => reject(new Error("attachment upload network error (HTTP 0)"));
         xhr.onabort = () => reject(new Error("upload aborted"));
         signal?.addEventListener("abort", () => xhr.abort(), { once: true });
+        watchForStall();
         xhr.send(file);
       })
       .catch(reject);
