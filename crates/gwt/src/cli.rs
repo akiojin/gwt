@@ -56,6 +56,7 @@ mod plan;
 mod pm;
 pub(crate) use pm::caller_is_registered_pm;
 pub mod pm_authorization;
+pub mod pm_overall;
 mod pr;
 mod project_execution_policy;
 mod provider_reset;

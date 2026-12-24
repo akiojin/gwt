@@ -471,6 +471,7 @@ impl AppRuntime {
                     window_id: Some(id.into()),
                     error: Some(error),
                     request_id: *request_id,
+                    message_id: None,
                 },
             )];
         }
@@ -830,6 +831,7 @@ impl AppRuntime {
         } = &kind
         {
             self.settle_decision_answer(*request_id, result.is_ok());
+            self.settle_pm_delivery(*request_id, result.is_ok());
         }
         let observation = match result {
             Err(error) => {
@@ -875,6 +877,7 @@ impl AppRuntime {
                     window_id: Some(id.clone()),
                     error: None,
                     request_id,
+                    message_id: None,
                 },
             )],
             super::RemoteRuntimeCommandKind::Stop => {
@@ -937,6 +940,7 @@ impl AppRuntime {
                     window_id: None,
                     error: Some(format!("no pane bound to session {session_id}")),
                     request_id,
+                    message_id: None,
                 },
             )];
         };
@@ -971,6 +975,7 @@ impl AppRuntime {
                     window_id: None,
                     error: Some("no pane bound to this project session".into()),
                     request_id,
+                    message_id: None,
                 },
             )];
         };
