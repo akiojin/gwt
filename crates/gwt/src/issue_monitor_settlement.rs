@@ -233,7 +233,21 @@ pub fn certify_completion(
             outstanding.join(", ")
         ));
     }
+    let gaps = crate::spec_assignments::handover_gaps(
+        project_root,
+        &project_issue_cache(project_root),
+        snapshot,
+    );
+    if !gaps.is_empty() {
+        return Err(crate::spec_assignments::handover_refusal(number, &gaps));
+    }
     Ok(CertifiedCompletion(()))
+}
+
+fn project_issue_cache(project_root: &Path) -> gwt_github::Cache {
+    gwt_github::Cache::new(
+        crate::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root),
+    )
 }
 
 /// Issue #5043: a completed close while `work/issue-<N>` still holds source
