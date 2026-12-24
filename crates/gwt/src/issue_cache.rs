@@ -4425,6 +4425,7 @@ esac
             id: gwt_github::CommentId(9),
             body: "Use the second approach".into(),
             updated_at: UpdatedAt::new(UPDATED_V1),
+            origin: None,
         }];
         cache
             .write_snapshot(&IssueSnapshot {
