@@ -22,23 +22,18 @@ unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX \
 # materialize するようになり、push のたびにこれが起きる状態になった。
 #
 # 除去した検査は PR ごとに CI が同等以上の範囲で強制している。
-# clippy / fmt / markdownlint / frontmatter は Lint workflow
+# clippy / frontmatter は Lint workflow
 # (`cargo clippy --workspace`)、テストは Test workflow
 # (`cargo test --workspace --all-features`)、カバレッジ 90% 閾値は
 # Coverage workflow が担当する。したがってここでの実行は二重であり、
 # gate を緩めずに重複だけを落とせる。
 #
+# Rust の整形と Markdown の書式は検査しない（pr-ci-throughput FR-027）。
 # ここに残すのはコンパイルを伴わない高速な検査だけにすること。
 # 契約は scripts/verify-husky-hooks.sh が固定している。
 
 echo "Running fast pre-push checks..."
 
-cargo fmt --all -- --check
-# git 追跡下の Markdown だけをファイル名で渡す。`.` を渡すと markdownlint-cli は
-# --ignore を付けても target/ などを走査し、テストが残した共有 runtime への
-# symlink までたどって push が終わらなくなる（Issue #8687）。
-git ls-files -z -- '*.md' ':!CHANGELOG.md' |
-    xargs -0 bunx --bun markdownlint-cli --config .markdownlint.json
 bash scripts/validate-skill-frontmatter.sh
 
 echo "All pre-push checks passed."
