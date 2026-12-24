@@ -1617,7 +1617,11 @@ fn owner_restarts_restore_both_cohabiting_seats_under_their_reservations() {
         source.project_state_root = Some(project.clone());
         source.agent_session_id = Some(format!("conversation-{seat}"));
         source.linked_issue_number = Some(42);
-        source.launch_route = gwt_agent::LaunchRoute::Autonomous;
+        if seat == "past" {
+            // What the scheduler left behind stays closed; a window a person
+            // opened comes back (execution-gate-removal FR-006).
+            source.launch_route = gwt_agent::LaunchRoute::Autonomous;
+        }
         source.restore_window_on_startup = true;
         source.update_status(gwt_agent::AgentStatus::Stopped);
         source.save(&sessions).unwrap();
@@ -1682,10 +1686,7 @@ fn owner_restarts_restore_both_cohabiting_seats_under_their_reservations() {
         }
         assert_eq!(restore_fixture_seats(&project, &sessions), holders);
         let past = restore("past", "past", "past").unwrap();
-        assert_eq!(
-            past["restore_refusal"]["code"], "worktree_already_restoring",
-            "{past}"
-        );
+        assert_eq!(past["restore_refusal"]["code"], "no_monitor_row", "{past}");
         let inventory = owner_fixture_block_on(owner.command(OwnerCommand::ListPanes)).unwrap();
         assert_eq!(inventory["panes"].as_array().unwrap().len(), 2);
         owner_fixture_block_on(owner.shutdown());
