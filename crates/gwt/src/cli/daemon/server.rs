@@ -2328,6 +2328,7 @@ fn spawn_issue_monitor_worker(
         let mut admission_requested = false;
         let mut in_flight_admission: Option<InFlightIssueMonitorScan> = None;
         let mut effect_execution_requested = !monitor.pending_effects().is_empty();
+        let mut effect_turns = IssueMonitorEffectTurns::default();
         let mut in_flight_effect: Option<InFlightIssueMonitorEffect> = None;
         let mut effect_permit = IssueMonitorEffectPermit::new();
         let mut pending_authority_controls: Option<PendingIssueMonitorAuthorityControls> = None;
@@ -3253,11 +3254,12 @@ fn spawn_issue_monitor_worker(
                 effect_execution_requested = false;
                 let current_permit = effect_permit.capture_for_project(&scope.project_root);
                 let selection_now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
-                let effect = select_issue_monitor_effect(
+                let effect = select_issue_monitor_effect_in_turn(
                     &prefs_path,
                     &mut monitor,
                     &current_permit,
                     &selection_now,
+                    &mut effect_turns,
                 );
                 if let Some((effect, allow_submit)) = effect {
                     let authority_current = effect.authority_epoch
@@ -9105,11 +9107,23 @@ fn fence_next_issue_monitor_effect(
     )
 }
 
+#[cfg(all(test, unix))]
 fn fence_next_issue_monitor_effect_with_permit(
     prefs_path: &Path,
     monitor: &mut crate::IssueMonitorState,
     permit: &IssueMonitorEffectPermitToken,
     now: &str,
+) -> Option<crate::PendingIssueMonitorEffect> {
+    let turns = IssueMonitorEffectTurns::default();
+    fence_next_issue_monitor_effect_in_turn(prefs_path, monitor, permit, now, &turns)
+}
+
+fn fence_next_issue_monitor_effect_in_turn(
+    prefs_path: &Path,
+    monitor: &mut crate::IssueMonitorState,
+    permit: &IssueMonitorEffectPermitToken,
+    now: &str,
+    turns: &IssueMonitorEffectTurns,
 ) -> Option<crate::PendingIssueMonitorEffect> {
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
         gwt_core::operation_deadline::now() + issue_monitor_prefs_timeout(),
@@ -9134,8 +9148,9 @@ fn fence_next_issue_monitor_effect_with_permit(
                     effect.state == crate::IssueMonitorEffectState::Prepared
                         && issue_monitor_effect_permitted(effect, permit)
                         && candidate.effect_attempt_is_ready(effect, now)
+                        && IssueMonitorEffectTurns::may_go(effect, candidate.pending_effects())
                 })
-                .min_by_key(|effect| issue_monitor_effect_priority(effect))
+                .min_by_key(|effect| turns.order(effect))
                 .cloned();
             let Some(effect) = effect else {
                 return Ok(());
@@ -9314,6 +9329,50 @@ fn issue_monitor_effect_priority(effect: &crate::PendingIssueMonitorEffect) -> u
     }
 }
 
+/// How often an effect may be served ahead of the others without settling.
+const ISSUE_MONITOR_EFFECT_PRIORITY_TURNS: u32 = 3;
+
+/// Turns given to each pending effect in this daemon. One effect runs at a
+/// time and an unsettled one waits for the next scan, so without this a
+/// cleanup that can never settle (its Issue was deleted or moved) takes every
+/// turn and no claim is ever acquired.
+#[derive(Debug, Default)]
+struct IssueMonitorEffectTurns(std::collections::HashMap<String, u32>);
+
+impl IssueMonitorEffectTurns {
+    /// Service order. An effect that used up its turns yields to the others
+    /// and is retried when none of them is ready.
+    fn order(&self, effect: &crate::PendingIssueMonitorEffect) -> (u8, u32) {
+        match self.0.get(&effect.effect_id).copied().unwrap_or(0) {
+            turns if turns >= ISSUE_MONITOR_EFFECT_PRIORITY_TURNS => (u8::MAX, turns),
+            _ => (issue_monitor_effect_priority(effect), 0),
+        }
+    }
+
+    /// Yielding is between Issues. A grant never overtakes the cleanup of its
+    /// own Issue: re-arming a PR before it is disarmed would lose the disarm.
+    fn may_go(
+        effect: &crate::PendingIssueMonitorEffect,
+        pending: &[crate::PendingIssueMonitorEffect],
+    ) -> bool {
+        issue_monitor_effect_is_safety(effect)
+            || !pending.iter().any(|other| {
+                issue_monitor_effect_is_safety(other)
+                    && other.payload.issue_number() == effect.payload.issue_number()
+            })
+    }
+
+    fn record(
+        &mut self,
+        effect: &crate::PendingIssueMonitorEffect,
+        pending: &[crate::PendingIssueMonitorEffect],
+    ) {
+        self.0
+            .retain(|id, _| pending.iter().any(|effect| effect.effect_id == *id));
+        *self.0.entry(effect.effect_id.clone()).or_default() += 1;
+    }
+}
+
 fn issue_monitor_effect_permitted(
     effect: &crate::PendingIssueMonitorEffect,
     permit: &IssueMonitorEffectPermitToken,
@@ -9385,11 +9444,23 @@ fn log_claim_project_policy_holds(monitor: &crate::IssueMonitorState) {
     }
 }
 
+#[cfg(all(test, unix))]
 fn select_issue_monitor_effect(
     prefs_path: &Path,
     monitor: &mut crate::IssueMonitorState,
     permit: &IssueMonitorEffectPermitToken,
     now: &str,
+) -> Option<(crate::PendingIssueMonitorEffect, bool)> {
+    let mut turns = IssueMonitorEffectTurns::default();
+    select_issue_monitor_effect_in_turn(prefs_path, monitor, permit, now, &mut turns)
+}
+
+fn select_issue_monitor_effect_in_turn(
+    prefs_path: &Path,
+    monitor: &mut crate::IssueMonitorState,
+    permit: &IssueMonitorEffectPermitToken,
+    now: &str,
+    turns: &mut IssueMonitorEffectTurns,
 ) -> Option<(crate::PendingIssueMonitorEffect, bool)> {
     log_claim_project_policy_holds(monitor);
     let effect = monitor
@@ -9406,15 +9477,16 @@ fn select_issue_monitor_effect(
                     )
                     && !issue_monitor_project_submission_permitted(effect, permit))
                 && monitor.effect_attempt_is_ready(effect, now)
+                && IssueMonitorEffectTurns::may_go(effect, monitor.pending_effects())
         })
         .min_by_key(|effect| {
             (
-                issue_monitor_effect_priority(effect),
+                turns.order(effect),
                 effect.state != crate::IssueMonitorEffectState::Attempting,
             )
         })
         .cloned()?;
-    if effect.state == crate::IssueMonitorEffectState::Attempting {
+    let selected = if effect.state == crate::IssueMonitorEffectState::Attempting {
         // These operations read back their stable claim/settlement identity
         // before writing. Other uncertain effects retain read-only recovery.
         let allow_submit = matches!(
@@ -9424,9 +9496,13 @@ fn select_issue_monitor_effect(
         ) && issue_monitor_project_submission_permitted(&effect, permit);
         Some((effect, allow_submit))
     } else {
-        fence_next_issue_monitor_effect_with_permit(prefs_path, monitor, permit, now)
+        fence_next_issue_monitor_effect_in_turn(prefs_path, monitor, permit, now, turns)
             .map(|effect| (effect, true))
+    };
+    if let Some((effect, _)) = &selected {
+        turns.record(effect, monitor.pending_effects());
     }
+    selected
 }
 
 fn expire_issue_monitor_effect_at_watchdog(
@@ -28037,6 +28113,91 @@ exit 1
             monitor.pending_effects()[0].state,
             crate::IssueMonitorEffectState::Prepared
         );
+    }
+
+    #[test]
+    fn a_cleanup_that_never_settles_does_not_starve_the_claims() {
+        let _prefs_budget = pin_prefs_hang_guard();
+        let temp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let prefs_path = temp.path().join("issue-monitor.json");
+        let claim = |issue_number: u64| {
+            crate::PendingIssueMonitorEffect::prepared(
+                format!("claim:{issue_number}"),
+                7,
+                crate::IssueMonitorEffectPayload::AcquireClaim {
+                    issue_number,
+                    claim_id: format!("claim-{issue_number}"),
+                    owner: "host/session".into(),
+                    heartbeat_at: "2026-07-27T00:00:00Z".into(),
+                    expires_at: "2026-07-27T00:30:00Z".into(),
+                    launched_work_id: None,
+                },
+            )
+        };
+        // The Issue of this release was deleted. Issue 41 also has a new claim.
+        let release = crate::PendingIssueMonitorEffect::prepared(
+            "release:41",
+            7,
+            crate::IssueMonitorEffectPayload::ReleaseClaim {
+                issue_number: 41,
+                claim_id: "claim-41".into(),
+                owner: "host/session".into(),
+            },
+        );
+        // Unsettled before submission (retried), and with an unknown outcome
+        // (read back in the same attempt).
+        for retried in [true, false] {
+            let prefs = scheduled_issue_monitor_prefs(
+                crate::IssueMonitorPrefs {
+                    enabled: true,
+                    effect_authority_epoch: 7,
+                    pending_effects: vec![release.clone(), claim(41), claim(42)],
+                    ..Default::default()
+                },
+                &[41, 42],
+            );
+            crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed prefs");
+            let mut monitor = test_monitor_with_prefs(Default::default(), prefs);
+            for issue in [41, 42] {
+                monitor.record_candidate(sample_issue_monitor_issue(issue));
+            }
+            let permit = super::IssueMonitorEffectPermitToken::always_open();
+            let mut turns = super::IssueMonitorEffectTurns::default();
+            let mut serve = |monitor: &mut crate::IssueMonitorState| {
+                super::select_issue_monitor_effect_in_turn(
+                    &prefs_path,
+                    monitor,
+                    &permit,
+                    "2026-07-27T00:01:00Z",
+                    &mut turns,
+                )
+                .expect("something is ready")
+                .0
+            };
+            for _ in 0..super::ISSUE_MONITOR_EFFECT_PRIORITY_TURNS {
+                let effect = serve(&mut monitor);
+                assert_eq!(effect.effect_id, release.effect_id);
+                if retried {
+                    assert!(monitor.retry_pending_effect(&effect.attempt_key()));
+                    crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs())
+                        .expect("persist the retry");
+                }
+            }
+            let effect = serve(&mut monitor);
+            assert_eq!(
+                effect.effect_id, "claim:42",
+                "the other Issue gets its turn"
+            );
+            assert!(monitor
+                .complete_pending_effect(&effect.attempt_key())
+                .is_some());
+            assert_eq!(
+                serve(&mut monitor).effect_id,
+                release.effect_id,
+                "the cleanup is still retried, and before the claim of its own Issue"
+            );
+        }
     }
 
     #[test]
