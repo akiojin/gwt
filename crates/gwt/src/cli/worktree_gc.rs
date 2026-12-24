@@ -891,7 +891,8 @@ pub(crate) fn commit_is_merged_into(
             "merge-base",
             "--is-ancestor",
             commit,
-            &format!("origin/{base}"),
+            // In full: a local branch or a tag may be named `origin/<base>`.
+            &format!("refs/remotes/origin/{base}"),
         ])
         .current_dir(repo_path);
     gwt_core::process::scrub_git_env(&mut command);

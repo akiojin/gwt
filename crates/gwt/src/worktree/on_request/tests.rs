@@ -218,6 +218,43 @@ fn removes_a_branch_without_a_worktree_only_when_it_is_merged() {
     assert_eq!(results[2].message, "Branch not found");
 }
 
+/// What is judged is what goes: a name can lead Git to another branch, and
+/// another program can check the branch out meanwhile.
+#[test]
+fn deletes_the_judged_branch_itself_and_nothing_checked_out() {
+    let fixture = Fixture::new();
+    let repo = &fixture.repo;
+    git(
+        repo,
+        &[
+            "symbolic-ref",
+            "refs/heads/work/alias",
+            "refs/heads/develop",
+        ],
+    );
+    let ahead = fixture.worktree("issue-7");
+    git(&ahead, &["commit", "-q", "--allow-empty", "-m", "ahead"]);
+    git(repo, &["tag", "origin/develop", "work/issue-7"]);
+
+    let results = fixture.remove(&["work/alias", "work/issue-7"], &[]);
+
+    assert_eq!(
+        results[0].status,
+        BranchCleanupResultStatus::Success,
+        "{results:?}"
+    );
+    assert!(!fixture.has_branch("work/alias") && fixture.has_branch("develop"));
+    assert!(results[1].message.contains("not merged"), "{results:?}");
+
+    let held = fixture.worktree("issue-8");
+    let tip = git(repo, &["rev-parse", "work/issue-8"]);
+    let manager = gwt_git::WorktreeManager::new(repo);
+    let kept = delete_bare_branch_at(&manager, repo, "work/issue-8", tip.trim())
+        .expect_err("it is checked out");
+    assert!(kept.starts_with("Kept: it was just checked out"), "{kept}");
+    assert_eq!(git(&held, &["rev-parse", "HEAD"]), tip);
+}
+
 /// Projects that ship from `main` have no `origin/develop`.
 #[test]
 fn compares_with_main_where_there_is_no_develop() {

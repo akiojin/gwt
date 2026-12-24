@@ -1283,13 +1283,26 @@ impl WorktreeManager {
     }
 
     /// The commit `branch` points to on `origin` now, or `None` when `origin`
-    /// has no such branch. Asks the remote, not the tracking ref.
+    /// has no such branch. Asks the remote, not the tracking ref, and at the
+    /// address a push goes to, which `remote.origin.pushurl` can set apart.
     pub fn origin_branch_tip(&self, branch: &str) -> Result<Option<String>> {
         let refname = format!("refs/heads/{branch}");
+        let push_url = run_git_observing_operation_deadline(
+            &["remote", "get-url", "--push", "origin"],
+            &self.repo_path,
+        )
+        .map_err(|error| GwtError::Git(format!("remote get-url: {error}")))?;
+        if !push_url.success {
+            return Err(GwtError::Git(format!(
+                "remote get-url: {}",
+                String::from_utf8_lossy(&push_url.stderr).trim()
+            )));
+        }
+        let push_url = String::from_utf8_lossy(&push_url.stdout).trim().to_string();
         let action = format!("git ls-remote origin {refname}");
         let mut command = gwt_core::process::hidden_command("git");
         command
-            .args(["ls-remote", "origin", &refname])
+            .args(["ls-remote", "--", &push_url, &refname])
             .env("GIT_TERMINAL_PROMPT", "0")
             .current_dir(&self.repo_path);
         let output = run_command_with_timeout(&mut command, &action, REMOTE_DELETE_TIMEOUT)?;
@@ -4242,6 +4255,18 @@ prunable gitdir file points to non-existent location
             .is_err());
         assert!(manager.origin_branch_tip("develop").unwrap().is_some());
         assert_eq!(manager.origin_branch_tip("work/issue-1").unwrap(), None);
+
+        // The branch is deleted by a push, so the push address is asked.
+        let push_path = tmp.path().join("push.git");
+        init_bare_git_repo(&push_path);
+        let set_push_url = gwt_core::process::hidden_command("git")
+            .args(["config", "remote.origin.pushurl"])
+            .arg(&push_path)
+            .current_dir(&repo_path)
+            .status()
+            .unwrap();
+        assert!(set_push_url.success());
+        assert_eq!(manager.origin_branch_tip("develop").unwrap(), None);
     }
 
     #[test]
