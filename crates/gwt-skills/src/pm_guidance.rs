@@ -2348,7 +2348,12 @@ quota:
   operation `worktree.remove_merged` instead of `git worktree remove`: the
   default call is a dry run listing merged, idle, clean `work/*` worktrees and
   every kept worktree with its reason; rerun with `dry_run:false` (optionally
-  `branches:[...]`) to remove them with their local branches.
+  `branches:[...]`) to remove them with their local branches. The agent's own
+  records (`tasks/`, `.gwt/`) are copied out first, and the reply names the copy.
+- gwt removes the worktree of a completed task by itself only when the user has
+  switched on `[worktree_cleanup]` in `~/.gwt/config.toml` (off by default).
+  `issue.monitor.status` lists the results under `worktree_cleanup`. Never
+  switch it on without the user's request.
 
 - Read the inventory with JSON operation `pr.list`. Do not call
   `gh pr list`.
