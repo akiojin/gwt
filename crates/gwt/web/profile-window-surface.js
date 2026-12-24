@@ -44,7 +44,7 @@ export function createProfileWindowSurface({
             selectedProfile: null,
             draft: null,
             saveTimer: null,
-            saveInFlight: false,
+            renderedContext: null,
             renamePending: false,
           });
         }
@@ -356,6 +356,27 @@ export function createProfileWindowSurface({
         );
       }
 
+      // What the window shows besides the draft being edited. The reply to an
+      // autosave changes none of it, however many saves overlap and whether
+      // their replies arrive one by one, merged, or never (Issue #8991).
+      function profileRenderContext(state) {
+        const { snapshot, loading } = profileData(state.windowId);
+        return JSON.stringify([
+          state.selectedProfile,
+          loading,
+          snapshot?.os_env,
+          snapshot?.profiles?.map((profile) => profile.name === state.selectedProfile
+            ? { ...profile, description: null, env_vars: null, disabled_env: null }
+            : profile),
+        ]);
+      }
+
+      // Rebuilding the fields would drop the focus and the keys typed next.
+      function profileEditingIsCurrent(windowId, state) {
+        return profileHasEditableFocus(windowId) &&
+          state.renderedContext === profileRenderContext(state);
+      }
+
       function flushProfileSave(windowId) {
         const state = ensureProfileState(windowId);
         clearProfileSaveTimer(state);
@@ -367,7 +388,6 @@ export function createProfileWindowSurface({
           updateProfileData(windowId, { saving: false });
           return;
         }
-        state.saveInFlight = true;
         if (state.draft.name !== state.draft.currentName) state.renamePending = true;
         updateProfileData(windowId, { loading: true, saving: true, error: "" });
         const payload = profileDraftPayload(state.draft);
@@ -500,6 +520,7 @@ export function createProfileWindowSurface({
         if (!preserveDraft || !state.draft || state.draft.currentName !== state.selectedProfile) {
           syncProfileDraftFromSelection(state);
         }
+        state.renderedContext = profileRenderContext(state);
 
         updateProfileStatus(windowId);
         list.innerHTML = "";
@@ -771,8 +792,6 @@ export function createProfileWindowSurface({
             previousReply = reply;
             const state = ensureProfileState(windowId);
             const previousProfile = state.selectedProfile;
-            const wasSaveInFlight = state.saveInFlight;
-            state.saveInFlight = false;
             if (reply.kind === "snapshot") {
               state.selectedProfile = profileData(windowId).snapshot?.selected_profile || null;
               if (state.selectedProfile !== previousProfile) state.renamePending = false;
@@ -781,11 +800,11 @@ export function createProfileWindowSurface({
               const hasNewerDraft =
                 selectedProfileUnchanged && state.draft && profileDraftIsDirty(state);
               if (selectedProfileUnchanged &&
-                  ((wasSaveInFlight && profileHasEditableFocus(windowId)) || hasNewerDraft)) {
+                  (hasNewerDraft || profileEditingIsCurrent(windowId, state))) {
                 return;
               }
               renderProfile(windowId);
-            } else {
+            } else if (!profileEditingIsCurrent(windowId, state)) {
               renderProfile(windowId, true);
             }
           },

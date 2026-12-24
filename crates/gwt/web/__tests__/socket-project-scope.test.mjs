@@ -435,7 +435,6 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   surface.requestLogs("logs");
   const draft = profile.ensureProfileState("profile");
   draft.draft = { name: "Unsent Profile draft" };
-  draft.saveInFlight = true;
   draft.saveTimer = 17;
   profile.requestProfile("profile");
   profile.requestProfile("foreign-profile");
@@ -479,7 +478,6 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   ],
     "ordinary reconnect must recover Settings reads as well as window snapshots");
   assert.equal(draft.draft.name, "Unsent Profile draft");
-  assert.equal(draft.saveInFlight, true);
   assert.equal(draft.saveTimer, 17);
   const count = sockets.at(-1).sent.length;
   profile.requestProfile("profile");
