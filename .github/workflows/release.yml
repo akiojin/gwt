@@ -583,9 +583,56 @@ jobs:
             security delete-keychain "$GWT_MACOS_KEYCHAIN_PATH" || true
           fi
 
+  # pr-ci-throughput FR-024: develop pull requests do not run the
+  # macOS and Windows tests or the serial Linux suite. They run here, once per
+  # candidate, on the merged tree. Running installations update themselves to a
+  # candidate, so it is published only after Build and Test pass. Lint reports
+  # its failures to an Issue and holds nothing back.
+  verify-build:
+    name: Verify Build
+    needs: create-tag
+    if: needs.create-tag.outputs.prerelease == 'true'
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    uses: ./.github/workflows/build.yml
+
+  verify-test:
+    name: Verify Test
+    needs: create-tag
+    if: needs.create-tag.outputs.prerelease == 'true'
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    uses: ./.github/workflows/test.yml
+
+  verify-lint:
+    name: Verify Lint
+    needs: create-tag
+    if: needs.create-tag.outputs.prerelease == 'true'
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    uses: ./.github/workflows/lint.yml
+
   upload-release:
     name: Upload to GitHub Release
-    needs: [create-tag, build-gwt, build-msi, build-dmg]
+    needs: [create-tag, build-gwt, build-msi, build-dmg, verify-build, verify-test]
+    # A formal release skips the verify jobs: its pull request to main ran the
+    # same checks. A skipped need skips this job unless the condition says so.
+    if: >-
+      ${{ !cancelled() &&
+      needs.build-gwt.result == 'success' &&
+      needs.build-msi.result == 'success' &&
+      needs.build-dmg.result == 'success' &&
+      (needs.create-tag.outputs.prerelease != 'true' ||
+      (needs.verify-build.result == 'success' && needs.verify-test.result == 'success')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -593,6 +640,9 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
+          # The verify jobs upload their evidence to this same run; only the
+          # release assets are named gwt-*.
+          pattern: gwt-*
           path: artifacts
       - name: Display artifacts
         run: find artifacts -type f | head -20
