@@ -585,8 +585,20 @@ pub fn child_bare_repositories(repo_path: &Path) -> Vec<PathBuf> {
     };
     let mut candidates: Vec<PathBuf> = entries
         .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| is_bare_repository(path))
+        .filter_map(|entry| {
+            // The listing already tells plain files and directories apart, so
+            // a periodic caller stats one path per worktree, not two (Issue
+            // #8121). Links keep the probe that follows them.
+            let kind = entry.file_type().ok()?;
+            let path = entry.path();
+            let bare = if kind.is_dir() {
+                observe_identity_path(&path);
+                has_bare_repository_layout(&path)
+            } else {
+                !kind.is_file() && is_bare_repository(&path)
+            };
+            bare.then_some(path)
+        })
         .collect();
     candidates.sort();
     candidates
@@ -638,9 +650,10 @@ pub fn linked_worktree_roots(common_dir: &Path) -> Vec<PathBuf> {
 /// A bare repository has no working tree, so recognise it by its git layout.
 fn is_bare_repository(path: &Path) -> bool {
     observe_identity_path(path);
-    if !path.is_dir() {
-        return false;
-    }
+    path.is_dir() && has_bare_repository_layout(path)
+}
+
+fn has_bare_repository_layout(path: &Path) -> bool {
     for component in ["HEAD", "objects", "refs"] {
         observe_identity_path(&path.join(component));
     }
@@ -1114,6 +1127,32 @@ mod tests {
     use crate::process::scrub_git_env;
 
     use super::*;
+
+    /// The approval of outgoing feedback and the project store both rest on
+    /// how many repositories a layout root holds right now.
+    #[test]
+    fn a_child_that_becomes_a_repository_is_listed_at_once() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let make = |name: &str| {
+            let path = root.path().join(name);
+            for directory in ["objects", "refs"] {
+                fs::create_dir_all(path.join(directory)).expect("directory");
+            }
+            fs::write(path.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+            path
+        };
+        fs::write(root.path().join("notes.txt"), "plain file").expect("file");
+        fs::create_dir(root.path().join("second.git")).expect("plain directory");
+        let first = make("first.git");
+        assert_eq!(child_bare_repositories(root.path()), vec![first.clone()]);
+        assert_eq!(
+            repository_common_dir(root.path()),
+            Some(canonical_or_owned(&first))
+        );
+        let second = make("second.git");
+        assert_eq!(child_bare_repositories(root.path()), vec![first, second]);
+        assert_eq!(repository_common_dir(root.path()), None);
+    }
 
     #[test]
     fn normalizes_https_https_form() {
