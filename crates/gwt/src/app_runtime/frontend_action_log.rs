@@ -889,6 +889,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::LoadDecisionCounts { .. }
         | FrontendEvent::LoadThemes { .. }
         | FrontendEvent::LoadLandedMetric { .. }
+        | FrontendEvent::LoadWorkResults { .. }
         | FrontendEvent::LoadPmReports { .. }
         | FrontendEvent::LoadPmRequestTask { .. }
         | FrontendEvent::GetIssueMonitorProfiles

@@ -779,6 +779,10 @@ pub enum FrontendEvent {
     LoadLandedMetric {
         request_id: String,
     },
+    /// Read how the project's work ended, for the Monitor's Results.
+    LoadWorkResults {
+        request_id: u64,
+    },
     /// Issue #7643: delete one theme. The host closes the GitHub Issue as not
     /// planned, only when the number names a current theme; the screen
     /// confirms first.
@@ -2717,6 +2721,20 @@ pub struct AgentWorkFactsView {
     pub last_action: Option<String>,
     pub elapsed_seconds: Option<u64>,
     pub warning_count: Option<usize>,
+    /// The kind of work the Issue is, as the Project Manager set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<crate::agent_names::PresetKind>,
+    /// The level and reasoning this Session started with; a later change of
+    /// the Issue does not reach a running Session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<crate::agent_names::Proficiency>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    /// The execution environment the project runs this tool on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    #[serde(default)]
+    pub started_at: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -3013,6 +3031,14 @@ pub enum BackendEvent {
         request_id: String,
         count: Option<usize>,
         valid_for_ms: u64,
+    },
+    /// Client-scoped reply to [`FrontendEvent::LoadWorkResults`]. A project
+    /// whose results cannot be read says so and never looks empty.
+    WorkResults {
+        request_id: u64,
+        rows: Vec<crate::work_results::WorkResultRow>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     RuntimeHealth {
         snapshot: RuntimeHealthSnapshotView,
@@ -4229,6 +4255,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
     BackendEventPolicy::new(
+        "work_results",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "runtime_health",
         BackendEventDeliveryClass::IdempotentLatest,
         BackendEventBackpressurePolicy::LatestWins,
@@ -4787,6 +4818,7 @@ impl BackendEvent {
             BackendEvent::AgentSwitchError { .. } => "agent_switch_error",
             BackendEvent::ProviderUsage { .. } => "provider_usage",
             BackendEvent::LandedMetric { .. } => "landed_metric",
+            BackendEvent::WorkResults { .. } => "work_results",
             BackendEvent::RuntimeHealth { .. } => "runtime_health",
             BackendEvent::TerminalOutput { .. } => "terminal_output",
             BackendEvent::TerminalPreview { .. } => "terminal_preview",

@@ -41,6 +41,77 @@ fn landed_request_uses_project_scoped_background_reply() {
     assert!(value["count"].is_null());
 }
 
+// Monitor's Results: read once on request, off the event loop, and answered to
+// the page that asked. An unreadable record is an error, never an empty list.
+#[test]
+fn work_results_are_read_in_the_background_and_never_look_empty_on_failure() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let results =
+        gwt::issue_monitor_prefs_path_for_repo_path(&repo).with_file_name("work-results.jsonl");
+    let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let scope = ClientScope::Project(runtime.test_context().project_key.clone());
+    let mut read = |request_id: u64| {
+        let request: FrontendEvent = serde_json::from_value(serde_json::json!({
+            "kind": "load_work_results", "request_id": request_id
+        }))
+        .unwrap();
+        assert!(runtime
+            .handle_frontend_event_in_scope("client".into(), request, &scope)
+            .is_empty());
+        let task = tasks.lock().unwrap().remove(0);
+        task();
+        let mut replies: Vec<_> = std::mem::take(&mut *recorded.lock().unwrap())
+            .into_iter()
+            .filter_map(|event| match event {
+                UserEvent::ProjectCompletion { event, .. } => match *event {
+                    UserEvent::Dispatch(events) => Some(events),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(replies.len(), 1);
+        let reply = replies.remove(0);
+        assert_eq!(reply.target, DispatchTarget::Client("client".into()));
+        let value = serde_json::to_value(&reply.event).unwrap();
+        assert_eq!(value["kind"], "work_results");
+        assert_eq!(value["request_id"], request_id);
+        value
+    };
+    assert_eq!(read(1)["rows"], serde_json::json!([]));
+    fs::create_dir_all(results.parent().unwrap()).unwrap();
+    fs::write(
+        &results,
+        concat!(
+            r#"{"issue_number":42,"at":"2026-12-24T01:00:00Z","event":"started","tool":"codex","model":"gpt-8-sol","kind":"bug_fix","level":"level_2"}"#,
+            "\n",
+            r#"{"issue_number":42,"at":"2026-12-24T01:30:00Z","event":"landed"}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let landed = read(2);
+    assert!(landed.get("error").is_none());
+    assert_eq!(landed["rows"][0]["kind"], "bug_fix");
+    assert_eq!(landed["rows"][0]["level"], "level_2");
+    assert_eq!(landed["rows"][0]["done"], 1);
+    assert_eq!(landed["rows"][0]["median_minutes"], 30);
+    fs::remove_file(&results).unwrap();
+    fs::create_dir(&results).unwrap();
+    let unreadable = read(3);
+    assert_eq!(unreadable["rows"], serde_json::json!([]));
+    assert!(unreadable["error"]
+        .as_str()
+        .is_some_and(|message| message.starts_with("Results could not be read")));
+}
+
 fn attachment_target(runtime: &AppRuntime, id: &str) -> serde_json::Value {
     let installed = &runtime.runtimes[id];
     serde_json::json!({ "project_key": runtime.test_context().project_key.to_string(),
