@@ -2013,7 +2013,15 @@ export function createLaunchWizardSurface({
               appendChoiceOrSelectField(grid, "Agent", launchWizard.agent_options || [], launchWizard.selected_agent_id,
                 value => sendWizardAction({ kind: "set_agent", agent_id: value }));
             }
-            if (launchWizard.selected_agent_id === "grok") {
+            if (launchWizard.model_is_chosen) {
+              const chosen = createLaunchField("Model");
+              chosen.appendChild(createNode("div", "launch-note", [
+                launchWizard.selected_model || "Tool default", launchWizard.selected_reasoning,
+              ].filter(Boolean).join(" · ")));
+              chosen.appendChild(createNode("div", "launch-field-help",
+                "gwt picks the model and reasoning for new work."));
+              grid.appendChild(chosen);
+            } else if (launchWizard.selected_agent_id === "grok") {
               appendTextField(
                 grid,
                 "Model",

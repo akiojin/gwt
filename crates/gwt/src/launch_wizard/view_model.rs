@@ -151,6 +151,9 @@ impl LaunchWizardState {
         let show_setup_form = show_manual_setup && !self.issue_plan_active();
         let show_hermes_options = show_setup_form && self.current_agent_supports_hermes_options();
         let show_opencode_options = show_setup_form && self.current_agent_is_opencode();
+        // Nobody picks a model or its reasoning where gwt knows the tool's
+        // models (Issue #9052), so the form offers neither.
+        let work_model_is_chosen = self.work_model_is_chosen();
         LaunchWizardView {
             title: match self.wizard_mode {
                 LaunchWizardMode::StartWork => "Start Work".to_string(),
@@ -185,6 +188,7 @@ impl LaunchWizardState {
             agent_member_options: Vec::new(),
             selected_agent_member_id: None,
             selected_agent_id: self.effective_agent_id().to_string(),
+            model_is_chosen: work_model_is_chosen,
             model_options: self.model_options_view(),
             selected_model: self.model.clone(),
             reasoning_options: self.reasoning_options_view(),
@@ -209,7 +213,8 @@ impl LaunchWizardState {
             show_agent_settings: show_setup_form && self.launch_target_is_agent(),
             show_reasoning: show_setup_form
                 && self.launch_target_is_agent()
-                && self.agent_uses_reasoning_step(),
+                && self.agent_uses_reasoning_step()
+                && !work_model_is_chosen,
             show_runtime_target: show_runtime_confirmation && self.has_docker_workflow(),
             show_windows_shell: self.runtime_context_resolved
                 && show_setup_form
@@ -221,7 +226,9 @@ impl LaunchWizardState {
                 && show_runtime_confirmation,
             show_execution_mode: false,
             show_skip_permissions: false,
-            show_fast_mode: show_setup_form && self.effective_agent_id() == "claude",
+            show_fast_mode: show_setup_form
+                && self.effective_agent_id() == "claude"
+                && !work_model_is_chosen,
             show_codex_speed: show_setup_form && self.agent_is_codex(),
             codex_ultrafast_unavailable_reason: self
                 .agent_is_codex()
@@ -1203,6 +1210,7 @@ mod tests {
         // SPEC-1921 T483: the Rust view model must expose the Grok launch
         // values without substituting a fixed model catalog.
         let mut state = grok_manual_state();
+        state.use_profile_launch_preferences();
         state.set_model("grok-4.20-beta");
         state.set_reasoning("high");
 
@@ -2221,7 +2229,7 @@ mod tests {
         assert_eq!(view.selected_model, "gpt-6-luna");
         assert_eq!(view.selected_reasoning, "high");
         assert_eq!(view.selected_runtime_target, "host");
-        assert!(view.show_reasoning);
+        assert!(view.model_is_chosen && !view.show_reasoning);
         assert!(!view.show_fast_mode);
         let payload = serde_json::to_value(&view).expect("serialize wizard view");
         assert_eq!(payload["show_fast_mode"], false);

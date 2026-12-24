@@ -489,6 +489,10 @@ pub struct LaunchWizardView {
     pub agent_member_options: Vec<LaunchWizardOptionView>,
     pub selected_agent_member_id: Option<String>,
     pub selected_agent_id: String,
+    /// gwt starts the model and reasoning of the work itself, so the form
+    /// shows the choice and offers none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_is_chosen: bool,
     pub model_options: Vec<LaunchWizardOptionView>,
     pub selected_model: String,
     pub reasoning_options: Vec<LaunchWizardOptionView>,

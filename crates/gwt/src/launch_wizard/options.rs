@@ -358,18 +358,17 @@ pub(crate) fn default_launch_tuning(
 /// agent's level.
 const TRAIT_REASONING_STEPS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-/// Give the candidate the tool's own step for a common reasoning level
-/// (SPEC #7007 items 48 and 181). A tool without that step takes the nearest
-/// one below it, and a tool with no reasoning steps is passed none.
-pub(crate) fn apply_reasoning(
-    profile: &mut crate::issue_monitor::IssueMonitorLaunchProfile,
+/// The tool's own step for a common reasoning level (SPEC #7007 items 48 and
+/// 181). A tool without that step takes the nearest one below it, and a tool
+/// with no reasoning steps is passed none.
+pub(crate) fn reasoning_step(
+    agent_id: &str,
+    model: Option<&str>,
     level: crate::agent_names::TraitReasoningLevel,
-) {
+) -> Option<String> {
     use crate::agent_names::TraitReasoningLevel;
-    let tool = gwt_agent::resolve_agent_id(&profile.agent_id);
-    let tool = tool
-        .as_ref()
-        .map_or(profile.agent_id.as_str(), gwt_agent::AgentId::command);
+    let tool = gwt_agent::resolve_agent_id(agent_id);
+    let tool = tool.as_ref().map_or(agent_id, gwt_agent::AgentId::command);
     let wanted = match level {
         TraitReasoningLevel::Low => 0,
         TraitReasoningLevel::Standard => 1,
@@ -377,17 +376,21 @@ pub(crate) fn apply_reasoning(
         TraitReasoningLevel::Max => 4,
     };
     let models = current_model_options(tool);
-    let model = profile
-        .model
-        .as_deref()
-        .or(models.first().map(String::as_str))
-        .unwrap_or("");
+    let model = model.or(models.first().map(String::as_str)).unwrap_or("");
     let offered = reasoning_options_for_agent_model(tool, model, false);
-    profile.reasoning = TRAIT_REASONING_STEPS[..=wanted]
+    TRAIT_REASONING_STEPS[..=wanted]
         .iter()
         .rev()
         .find(|step| offered.iter().any(|option| option.stored_value == **step))
-        .map(|step| (*step).to_string());
+        .map(|step| (*step).to_string())
+}
+
+/// Give the candidate the tool's own step for a common reasoning level.
+pub(crate) fn apply_reasoning(
+    profile: &mut crate::issue_monitor::IssueMonitorLaunchProfile,
+    level: crate::agent_names::TraitReasoningLevel,
+) {
+    profile.reasoning = reasoning_step(&profile.agent_id, profile.model.as_deref(), level);
 }
 
 /// Give the candidate the agent's fixed speed. An unset one keeps the

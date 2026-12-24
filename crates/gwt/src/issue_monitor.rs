@@ -88,8 +88,8 @@ pub use tiers::{
     IssueMonitorTierSelectionProjection,
 };
 pub use work_settings::{
-    first_reasoning, IssueWorkSettings, IssueWorkSettingsChange, IssueWorkSettingsRecord,
-    WorkSettingsAuthor,
+    first_level, first_reasoning, IssueWorkSettings, IssueWorkSettingsChange,
+    IssueWorkSettingsRecord, WorkSettingsAuthor,
 };
 mod environments;
 mod quota;
