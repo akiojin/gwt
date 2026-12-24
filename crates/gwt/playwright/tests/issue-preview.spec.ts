@@ -12,6 +12,7 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const configuredUrl = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const liveUrl = configuredUrl
@@ -262,7 +263,7 @@ test.describe("Issue preview placement", () => {
 
     await expect(page.locator(".works-terminal[data-window-id='tab-issue::agent-preview'] .xterm")).toBeVisible();
     await expect(page.locator(".surface-knowledge .issue-preview")).toHaveCount(0);
-    await page.locator('.op-rail__surface[data-surface="issues"]').click();
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
     const detail = page.locator(".knowledge-detail-pane");
     await expect(detail.locator(".issue-preview-empty")).toHaveText("Shown in Monitor. Use Focus window to view the agent output.");
     await detail.locator('[data-action="focus-surface-window"]').click();
@@ -295,7 +296,7 @@ test.describe("Issue preview placement", () => {
       await detail.locator('[data-action="focus-surface-window"]').click();
       await expect(page.locator('.works-terminal[data-window-id="tab-issue::agent-preview-2"] .xterm')).toBeVisible();
       await expect(page.locator(".work-row")).toHaveCount(3);
-      await page.locator('.op-rail__surface[data-surface="issues"]').click();
+      await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
     }
     expect(await page.evaluate(() => window.__knowledgeLoadMessages
       .filter(message => message.kind === "undock_agent_window"))).toEqual([]);
@@ -335,7 +336,7 @@ test.describe("Issue preview placement", () => {
       .filter(message => message.kind === "undock_agent_window").map(message => message.id)))
       .toEqual(["tab-issue::agent-preview", "tab-issue::agent-preview"]);
     await page.evaluate(() => window.__patchWindow("tab-issue::issue-1", { preset: "issue" }));
-    await page.locator('.op-rail__surface[data-surface="issues"]').click();
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
     await expect(pair.locator('[data-action="windowize-issue-preview"]')).toHaveCount(0);
     await expect(pair.locator('[data-action="focus-surface-window"]')).toBeVisible();
   });
@@ -384,7 +385,7 @@ test.describe("Issue preview placement", () => {
 
     // Model a backend session removal; fixed surfaces no longer close runtimes.
     await page.evaluate(() => window.__removeFixtureWindow("tab-issue::agent-preview-2"));
-    await page.locator('.op-rail__surface[data-surface="issues"]').click();
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
     await expect(pair.locator('[data-action="windowize-issue-preview"]')).toBeVisible();
     await page.locator('[data-issue-view="list"]').click();
     await openIssueOutput(page);
@@ -527,7 +528,7 @@ test.describe("Issue preview placement", () => {
     await expect(page.locator("#canvas, #fleet-minimap")).toHaveCount(0);
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(inline).toHaveText("2 in Issues");
-    await page.locator('.op-rail__surface[data-surface="issues"]').click();
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
 
     // SPEC #3885 T-005 / FR-012: the row keeps the Issue ↔ agent link as a
     // "Shown in Works" face with no second input face for the PTY.
@@ -746,7 +747,7 @@ test.describe("Issue preview placement", () => {
     );
     await expect(agentWindow).toBeAttached();
     await expect(page.locator(".works-terminal[data-window-id='tab-issue::agent-preview'] .xterm")).toBeVisible();
-    await page.locator('.op-rail__surface[data-surface="issues"]').click();
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
     await expect(pair).toBeVisible();
     await expect(pair).toHaveClass(/is-in-agents/);
     await expect(pair.locator(".issue-split-placeholder")).toContainText("Shown in Monitor");
@@ -789,7 +790,7 @@ test.describe("Issue preview placement", () => {
 });
 
 async function openIssueOutput(page: Page) {
-  await page.locator('.op-rail__surface[data-surface="issues"]').click();
+  await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
   // #5321: the read-only mirror opens only after an explicit card selection.
   if (!await page.locator(".surface-knowledge .knowledge-detail-pane").isVisible()) {
     await page.locator(".surface-knowledge .knowledge-row[data-issue-number='3671'] .knowledge-row-select").click();

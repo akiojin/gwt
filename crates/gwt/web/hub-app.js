@@ -12,7 +12,7 @@ import { createProjectAutonomyControl } from "./project-autonomy.js";
 // - Environments: the execution environments and accounts of this machine
 //   (Issue #7648 AC-7), the same screen a project page opens from its header.
 import { renderProjectCloneModal, createFolderPickerController, createOpenProjectPathForm } from "./project-clone-modal.js";
-import { HUB_DECISIONS_URL_PATH, HUB_URL_PATH, projectUrlPath, routeWebSocketUrl } from "./frontend-route.js";
+import { HUB_DECISIONS_URL_PATH, HUB_URL_PATH, PROJECT_SCREENS, projectUrlPath, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
 import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createAppChrome } from "./app-chrome.js";
@@ -735,8 +735,11 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   // Issue #7646 AC-7: the agent ledger is served by a project page, so the
   // header's Agents opens it on the first open project. With none open, the
   // Projects view is where one is opened; nothing is opened on the user's behalf.
+  // With several open, a project's screen opens on the one last looked at.
   function openInProject(target) {
-    const project = catalog.projects.find(entry => entry?.project_key);
+    const open = catalog.projects.filter(entry => entry?.project_key);
+    const last = readLastProject(win);
+    const project = open.find(entry => entry.project_key === last) || open[0];
     if (!project) { showView("projects"); return; }
     win.location.assign(`${projectUrlPath(project.project_key)}?view=${target}`);
   }
@@ -748,7 +751,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (decisions === decisionsRoute) showView("home");
     else win.location.assign(decisions ? HUB_DECISIONS_URL_PATH : HUB_URL_PATH);
   }
-  return { root, cloneModal, openLedger, openSettings, openHome, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
+  return { root, cloneModal, openInProject, openLedger, openSettings, openHome, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
 }
 
 export function mountHubApp({ window: win, document: doc }) {
@@ -764,13 +767,14 @@ export function mountHubApp({ window: win, document: doc }) {
     agents: () => app?.openLedger(),
     environments: () => app?.showView("environments"),
     settings: () => app?.openSettings(),
+    ...Object.fromEntries(PROJECT_SCREENS.map(screen => [screen, () => app?.openInProject(screen)])),
   } });
   // Mock v4: the theme is chosen from the header on every page.
   const page = chrome.mountPage({ theme: createThemeToggleModel(createThemeManager(createBrowserEnv(doc, win))) });
   app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion, setConnection: chrome.setConnection,
     setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setDevice: chrome.setDevice });
   doc.body.className = "route-body";
-  doc.body.replaceChildren(page.header, app.root, app.cloneModal, app.closeModal, page.footer);
+  doc.body.replaceChildren(page.header, page.side, app.root, app.cloneModal, app.closeModal, page.footer, page.tabs);
   // Run once after mounting, before connecting: picker requests queue behind
   // frontend_ready, while reconnect only re-establishes the Hub connection.
   app.openInitialAction();

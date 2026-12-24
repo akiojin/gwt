@@ -23,15 +23,37 @@ export function createThemeToggleModel(themeManager) {
 export function wireThemeToggle({ doc, themeManager }) {
   const container = doc.getElementById("theme-toggle-island");
   if (!container) return;
-  return mountThemeToggle(container, themeManager);
-}
 
-// The header and Settings > General show the same control over one manager.
-export function mountThemeToggle(container, themeManager) {
   const { store, onSelect, dispose } = createThemeToggleModel(themeManager);
   const island = mountIsland("theme-toggle", container, { store, onSelect });
   return () => {
     island.unmount();
     dispose();
   };
+}
+
+// Settings > General: the same preference as the navigation's toggle, which
+// owns the page-wide ids, so this one carries none.
+export function mountThemeChoice(container, themeManager) {
+  const group = container.ownerDocument.createElement("div");
+  group.className = "settings-segment";
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "Theme");
+  const buttons = [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]].map(([value, label]) => {
+    const button = container.ownerDocument.createElement("button");
+    button.type = "button";
+    button.dataset.themeChoice = value;
+    button.textContent = label;
+    button.addEventListener("click", () => themeManager.setTheme(value));
+    return button;
+  });
+  const paint = () => {
+    for (const button of buttons) {
+      button.setAttribute("aria-pressed", String(button.dataset.themeChoice === themeManager.getPreference()));
+    }
+  };
+  paint();
+  group.append(...buttons);
+  container.append(group);
+  return themeManager.subscribe(paint);
 }

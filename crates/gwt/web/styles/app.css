@@ -3190,6 +3190,39 @@ body {
   justify-content: flex-end;
 }
 
+.settings-segment {
+  display: flex;
+  overflow: hidden;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+}
+
+.settings-segment button {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border: 0;
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-family: var(--font-body);
+  font-size: var(--type-xs);
+  cursor: pointer;
+}
+
+.settings-segment button + button {
+  border-left: 1px solid var(--color-border);
+}
+
+.settings-segment button[aria-pressed="true"] {
+  background: var(--color-surface-elevated);
+  color: var(--color-text-strong);
+  font-weight: 600;
+}
+
+.settings-segment button:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+
 .settings-value {
   overflow: hidden;
   padding: var(--space-1) var(--space-3);
@@ -3614,10 +3647,6 @@ summary.profile-group-title:focus-visible {
     width: 44px;
     height: 44px;
     min-height: 44px;
-  }
-
-  .settings-row-control .op-theme-toggle {
-    height: auto;
   }
 
   .settings-switch::before {
@@ -4104,6 +4133,13 @@ summary.profile-group-title:focus-visible {
   gap: var(--space-2);
   width: min(440px, calc(100vw - var(--space-8)));
   pointer-events: none;
+}
+
+/* A phone's tabs stay free. */
+@media (max-width: 860px) {
+  .operator-notice-stack {
+    bottom: calc(57px + var(--space-4) + env(safe-area-inset-bottom));
+  }
 }
 
 /* SPEC #3206 — unified bottom-right alerts toast stack. Replaces the three
@@ -6746,30 +6782,33 @@ summary.profile-group-title:focus-visible {
   white-space: nowrap;
 }
 
-/* Issue #4538: Hub (`/`) and route not-found pages. They replace the
-   Operator shell, so the body owns scrolling and the canvas background. */
+/* Issue #4538: Hub (`/`) and route not-found pages. They replace the Operator
+   shell, so the body lays out the same frame: the header, the navigation, the
+   footer and a phone's tabs stay put and only the page scrolls. */
 body.route-body {
-  display: flex;
-  flex-direction: column;
-  min-height: 100vh;
+  display: grid;
+  grid-template-columns: var(--app-side-width) minmax(0, 1fr);
+  grid-template-rows: 52px minmax(0, 1fr) auto;
+  grid-template-areas: "rail head" "rail page" "rail appfoot";
+  height: 100vh;
+  height: 100dvh;
   margin: 0;
-  overflow: auto;
+  overflow: hidden;
   background: var(--color-canvas);
   color: var(--color-text);
   font-family: var(--font-body);
 }
 
-/* Issue #7740: the shared header and footer keep their height when the page
-   is taller than the screen, and the footer rests at the bottom of a short
-   page. Their island wrappers are `display: contents`, so both are flex
-   items of the body. */
-.route-body .app-head,
-.route-body .app-foot {
-  flex-shrink: 0;
-}
+.route-body .app-head { grid-area: head; }
+.route-body > .gwt-hub-page { grid-area: page; }
+.route-body > .route-not-found { grid-area: page; align-self: start; }
 
-.route-body .app-foot {
-  margin-top: auto;
+@media (max-width: 860px) {
+  body.route-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 52px minmax(0, 1fr) auto auto;
+    grid-template-areas: "head" "page" "appfoot" "tabs";
+  }
 }
 
 .gwt-hub,
@@ -7298,26 +7337,16 @@ a.gwt-hub__project:hover,
 /* Issue #7639 (SPEC #7007 T-021): Home, the conversation with the Project
    Manager, and the Projects view of the same page. Home fills the screen:
    its head and composer stay put and only the timeline scrolls. */
-body.route-body--chat {
-  height: 100vh;
-  overflow: hidden;
-}
-
 .gwt-hub-page {
   display: flex;
-  flex: 1;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 
-/* Keep Projects between the shared header and footer. Other non-chat
-   routes still scroll the body. */
-.gwt-hub-page[data-hub-view="projects"] {
+/* Every view but the conversation scrolls between the header and the footer. */
+.route-body:not(.route-body--chat) > .gwt-hub-page {
   overflow: auto;
-}
-
-.route-body:not(.route-body--chat) > .gwt-hub-page:not([data-hub-view="projects"]) {
-  flex: 1 0 auto;
 }
 
 .gwt-hub-page > .gwt-hub__notice,

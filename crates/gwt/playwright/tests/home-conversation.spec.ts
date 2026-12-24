@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { HUB_URL, installEmbeddedRoutes, serveEmbeddedFrontend } from "./_helpers/embedded-frontend";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const key = (index: number) => index.toString(16).padStart(16, "0");
 const project = (index: number, title: string) => ({ id: `tab-${index}`, project_key: key(index), title, kind: "git" });
@@ -356,7 +357,7 @@ test.describe("Home conversation with the Project Manager", () => {
       ...twoProjects,
       pm: { name: "Cedar", avatar: { kind: "preset", preset_id: "fox" } },
     });
-    const faces = page.locator("[data-home] .gwt-home__face, .app-head [data-destination=pm] .app-head__avatar");
+    const faces = page.locator("[data-home] .gwt-home__face, [data-destination=pm] .app-head__avatar");
     await expect(page.locator(".gwt-home__head").getByRole("heading", { name: "Cedar" })).toBeVisible();
     await expect(faces.first()).toBeVisible();
     await expect(faces.last()).toBeVisible();
@@ -436,7 +437,7 @@ test.describe("Home conversation with the Project Manager", () => {
     await expect(home.locator(".gwt-home__composer")).toBeInViewport();
     await expect(home.locator("[data-home-waitjump]")).toHaveText("3 decisions waiting");
     await expect(page.locator('.app-head [data-destination="decisions"] .app-head__count')).toHaveText("3");
-    await expect(page.locator('.app-head [data-destination="pm"]')).toHaveAttribute("aria-current", "page");
+    await expect(page.locator('[data-destination="pm"]')).toHaveAttribute("aria-current", "page");
     // Nothing about a project beyond its name is on Home.
     await expect(page.locator("[data-hub-projects]")).toBeHidden();
     for (const selector of ["a[href^='/p/']", "[data-hub-list]", "[data-project-execution]", "[data-project-health]", "[data-close-project]"]) {
@@ -657,17 +658,17 @@ test.describe("Home conversation with the Project Manager", () => {
     await expect(home.locator(".gwt-home__composer")).toBeInViewport();
     await page.setViewportSize({ width: 1280, height: 720 });
 
-    await page.locator('.app-head [data-destination="projects"]').click();
+    await chooseInNavigation(page, '[data-destination="projects"]');
     const projects = page.locator("[data-hub-projects]");
     await expect(projects).toBeVisible();
     await expect(home).toBeHidden();
-    await expect(page.locator('.app-head [data-destination="projects"]')).toHaveAttribute("aria-current", "page");
+    await expect(page.locator('[data-destination="projects"]')).toHaveAttribute("aria-current", "page");
     await expect(projects.locator('[data-hub-list="open"] a')).toHaveCount(20);
     await projects.getByRole("searchbox", { name: "Search projects" }).fill("project 2");
     await expect(projects.locator('[data-hub-list="open"] a')).toHaveText(["Project 2", "Project 20"]);
     await expect(projects.locator('[data-hub-list="open"] a').first()).toHaveAttribute("href", `/p/${key(2)}`);
     await page.screenshot({ path: testInfo.outputPath("projects.png"), fullPage: true });
-    await page.locator('.app-head [data-destination="pm"]').click();
+    await chooseInNavigation(page, '[data-destination="pm"]');
     await expect(home).toBeVisible();
     await expect(projects).toBeHidden();
     expect(errors).toEqual([]);

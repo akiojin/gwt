@@ -70,7 +70,7 @@ test.describe("Issues candidate pool", () => {
       await open();
       const theme = info.project.name.endsWith("light") ? "light" : "dark";
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await page.locator(".app-head [data-destination=agents]").click();
+      await page.locator("[data-destination=agents]").click();
       const released = await register(`Released ${theme}`), next = await register(`Next ${theme}`);
       const seeded = await request({ kind: "issue_monitor_profiles_set", request_id: 477785,
         profiles: [{ agent_member_id: released, agent_id: "codex", docker_service: "kept-service", prefer_for: ["kind:spec"] }] },
@@ -89,7 +89,7 @@ test.describe("Issues candidate pool", () => {
       });
 
       // The order of the list is what the next assignment reads.
-      await page.locator(".app-head [data-destination=agents]").click();
+      await page.locator("[data-destination=agents]").click();
       const row = (id: string) => page.locator(`.agents-surface:not(.agents-surface--preview) .roster-row[data-member-id="${id}"]`);
       const before = await members();
       expect(before.indexOf(next)).toBe(before.indexOf(released) + 1);

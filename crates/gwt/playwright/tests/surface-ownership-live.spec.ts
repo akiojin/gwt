@@ -98,7 +98,7 @@ test.describe("AC-11 real backend surface ownership", () => {
     await expect.poll(async () => (await catalog(page)).filter(data => data.session_id).length).toBe(3);
 
     const main = page.getByRole("region", { name: "Main pane", exact: true });
-    const roster = page.locator(".app-head [data-destination=agents]");
+    const roster = page.locator("[data-destination=agents]");
     const openPm = async () => {
       await roster.click();
       await page.getByRole("button", { name: "Open PM terminal", exact: true }).click();
