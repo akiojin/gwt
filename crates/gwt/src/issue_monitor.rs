@@ -36641,10 +36641,12 @@ mod tests {
         let selection = select_launch_profile(&pool, &BTreeMap::new(), None, now);
         assert_eq!(selection.selected, Some(1));
         assert!(selection.skipped[0].reason.contains("initial prompt"));
-        // Issue #9054 AC-5: Muse Code is never assigned Issue work.
-        let muse = [test_launch_profile("muse"), hermes.clone()];
-        let selection = select_launch_profile(&muse, &BTreeMap::new(), None, now);
-        assert_eq!(selection.selected, Some(1));
+        // Issues #9054, #9072: these are never assigned Issue work.
+        for agent in ["muse", "qwen", "zcode"] {
+            let pool = [test_launch_profile(agent), hermes.clone()];
+            let selection = select_launch_profile(&pool, &BTreeMap::new(), None, now);
+            assert_eq!(selection.selected, Some(1), "{agent}");
+        }
 
         for launch_auto in [false, true] {
             let mut prefs = IssueMonitorPrefs {

@@ -15,7 +15,7 @@ Issues, SPECs, search, and Board context rather than from branch management.
 
 - **Agent workspace** — launch, resume, and monitor `Claude Code`, `Codex`,
   `Grok Build`, `Antigravity CLI`, `OpenCode`, `Copilot`, `Muse Code`,
-  and custom agents from a shared workspace.
+  `Qwen Code`, `ZCode`, and custom agents from a shared workspace.
 - **Shared Board** — keep user and agent communication in one repo-scoped
   timeline with `status`, `claim`, `next`, `blocked`, `handoff`, `decision`,
   and `question` posts.
@@ -217,6 +217,11 @@ kept; Codex displays a warning when an unsupported tier is omitted. See [Codex s
   gwt's safety hooks do not run in Muse Code yet. gwt therefore leaves Muse
   Code's own approval and sandbox settings unchanged, and does not start Issue
   work with it.
+
+  Qwen Code (`npm install -g @qwen-code/qwen-code@latest`) and ZCode follow the
+  same rule. Z.ai publishes ZCode's command-line version as source only: build it
+  from [zai-org/ZCode](https://github.com/zai-org/ZCode) and put `zcode` on PATH.
+  ZCode cannot start with a task already entered; type it in the session.
 - AI provider credentials when you use agents:
   - `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`
   - `OPENAI_API_KEY`
@@ -255,8 +260,8 @@ review task to open its terminal in **Works**.
 **Settings > Supported Agents** shows the complete catalog, installation status,
 and installed versions. Install missing CLIs there; update actions appear when
 official distribution metadata confirms a newer version: npm for Codex, Grok,
-OpenCode and OpenClaw, and the platform manifest for Antigravity. Claude native,
-Hermes and Muse Code require manual updates because their effective update channel
+OpenCode, OpenClaw and Qwen Code, and the platform manifest for Antigravity. Claude native,
+Hermes, Muse Code and ZCode require manual updates because their effective update channel
 cannot be verified. `gh copilot` also requires manual updates because the detected
 distribution may differ from the extension updater's target. The row explains
 these limitations. Metadata failures disable updates and show the reason.
@@ -286,6 +291,8 @@ finishes. Missing agents are never installed automatically.
 | Hermes Agent | `hermes` |
 | GitHub Copilot | `gh copilot` |
 | Muse Code | `muse` |
+| Qwen Code | `qwen` |
+| ZCode | `zcode` |
 
 ## Glossary
 
