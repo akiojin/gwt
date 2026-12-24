@@ -12,6 +12,9 @@ import { APP_PROJECT_KEY, APP_URL, installEmbeddedRoutes } from "./_helpers/embe
 const errors = new WeakMap<Page, string[]>();
 
 test.describe("Agent history and planned assignments", () => {
+  // Times follow the reader's own clock, so the reader's timezone is fixed here.
+  test.use({ timezoneId: "UTC" });
+
   test.use({ deviceScaleFactor: 1, viewport: { width: 1440, height: 900 } });
   test.beforeEach(async ({ page }, info) => {
     const captured: string[] = [];
