@@ -13475,19 +13475,22 @@ fn materialize_at_launch_locked(
         },
     )
 }
-/// Best-effort owner-kind detection from the local issue cache: a
-/// SPEC-labeled owner is a SPEC owner; uncached or unreadable owners
+/// Best-effort owner-kind detection: the kind the owner's generation ledger
+/// already records, else the local issue cache. Uncached or unreadable owners
 /// default to plain Issue (the gate mechanics do not depend on the kind).
 #[must_use]
 pub fn detect_owner_kind(repo_path: &Path, number: u64) -> ExecutionOwnerKind {
     detect_owner_kind_evidence(repo_path, number).unwrap_or(ExecutionOwnerKind::Issue)
 }
 
-/// Owner-kind evidence from the local issue cache. Returns `None` when the
-/// cache entry is missing or unreadable so callers holding an already trusted
+/// Owner-kind evidence from the generation ledger, then the local issue cache.
+/// Returns `None` when neither answers so callers holding an already trusted
 /// owner kind can retain it instead of silently downgrading to Issue (#3426).
 #[must_use]
 pub fn detect_owner_kind_evidence(repo_path: &Path, number: u64) -> Option<ExecutionOwnerKind> {
+    if let Some(kind) = recorded_owner_kind(repo_path, number) {
+        return Some(kind);
+    }
     let cache_root = crate::issue_cache::issue_cache_root_for_repo_path(repo_path)?;
     let body = fs::read_to_string(cache_root.join(number.to_string()).join("body.md")).ok()?;
     let is_spec = gwt_github::body::is_spec_body(&body);
@@ -13496,6 +13499,28 @@ pub fn detect_owner_kind_evidence(repo_path: &Path, number: u64) -> Option<Execu
     } else {
         ExecutionOwnerKind::Issue
     })
+}
+
+/// The ledger is stored by number alone and keeps the kind it was created
+/// with. A guess from a cache that was promoted to a SPEC or went missing
+/// since then would be refused by every strict read of that ledger. This only
+/// names the kind; those strict reads still judge the ledger itself.
+fn recorded_owner_kind(repo_path: &Path, number: u64) -> Option<ExecutionOwnerKind> {
+    #[derive(Deserialize)]
+    struct RecordedOwner {
+        owner: ExecutionOwnerKey,
+    }
+    let context = GenerationTransactionContext::resolve(
+        repo_path,
+        ExecutionOwnerKey {
+            kind: ExecutionOwnerKind::Issue,
+            number,
+        },
+    )
+    .ok()?;
+    let contents = read_owner_ledger_from_dir(&context.owner_dir).ok()??;
+    let recorded = serde_json::from_str::<RecordedOwner>(&contents).ok()?;
+    (recorded.owner.number == number).then_some(recorded.owner.kind)
 }
 
 /// Derive the launch entrypoint for the record: the `$gwt-*` skill token from
@@ -31453,6 +31478,49 @@ mod tests {
         fs::create_dir_all(&cache_root).expect("create cache entry");
         fs::write(cache_root.join("meta.json"), b"{ not json").expect("write malformed meta");
         assert_eq!(detect_owner_kind_evidence(dir.path(), 78), None);
+    }
+
+    // A ledger never changes kind, so a later cache answer must not fork it.
+    #[test]
+    fn detect_owner_kind_prefers_the_recorded_ledger_over_the_cache() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        // Both worktrees share the fixed origin, hence the owner ledgers.
+        let issue = tempfile::tempdir().unwrap();
+        let spec = tempfile::tempdir().unwrap();
+        for (worktree, kind, number) in [
+            (issue.path(), ExecutionOwnerKind::Issue, 81),
+            (spec.path(), ExecutionOwnerKind::Spec, 82),
+        ] {
+            crate::cli::trusted_store::init_git_repo_with_origin(worktree);
+            let session = format!("session-{number}");
+            materialize_at_launch(worktree, kind, number, &session, "$gwt-execute", false).unwrap();
+            assert!(matches!(
+                settle(worktree, &session, ExecutionSettlement::Completed).unwrap(),
+                SettleResult::Settled(_)
+            ));
+            ensure_generation_ledger(
+                worktree,
+                ExecutionOwnerKey { kind, number },
+                LegacyActiveDisposition::Unknown,
+            )
+            .unwrap();
+        }
+
+        write_issue_cache_meta(issue.path(), 81, "<!-- gwt-spec id=81 version=1 -->");
+        assert_eq!(
+            detect_owner_kind(spec.path(), 81),
+            ExecutionOwnerKind::Issue,
+            "promoting the Issue later does not change its ledger"
+        );
+        assert_eq!(
+            detect_owner_kind(issue.path(), 82),
+            ExecutionOwnerKind::Spec,
+            "a lost cache entry does not downgrade a recorded SPEC"
+        );
     }
 
     // ------------------------------------------------------------------

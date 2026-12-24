@@ -17,8 +17,8 @@
 //! 2. [`apply_store_consolidation`] takes the *real* Work projection lock of
 //!    the canonical store and of every store it is about to absorb, refuses
 //!    unless the manifest hash still matches, *moves* each orphan under
-//!    `quarantine/` beside a read-only manifest, and rebuilds the canonical
-//!    projection from the durable event logs plus every eventless legacy row.
+//!    `quarantine/` beside a read-only manifest, and folds the absorbed event
+//!    logs and eventless legacy rows into the canonical projection.
 //!    It reads the result back and rolls everything back if that fails.
 //!
 //! Every refusal is [`NeedsHuman`]: an unresolvable remote, a concurrent
@@ -44,7 +44,7 @@ use crate::{
         resolve_repository_common_dir, RepoHash,
     },
     timestamp::UtcTimestamp,
-    work_events_intake::rebuild_work_events_contents_locked,
+    work_events_intake::absorb_work_events_contents_locked,
     workspace_projection::{
         decode_workspace_work_event_line, load_workspace_work_items_from_path,
         read_machine_local_workspace_work_events_from_path_read_only, DecodedWorkspaceWorkEvent,
@@ -718,8 +718,12 @@ fn is_open_handle_conflict(_error: &std::io::Error) -> bool {
     false
 }
 
-/// Rebuild `works.json` from the durable event logs of the canonical store and
-/// every quarantined store. The quarantined files are read, never written.
+/// Fold the durable event logs of every quarantined store into the canonical
+/// `works.json`. The quarantined files are read, never written.
+///
+/// The canonical projection is the base. Its own events live in worktree shards
+/// and the history corpus, which nothing here reads, so starting from empty
+/// would lose every Work the canonical store recorded that way.
 ///
 /// Issue #3524 (folded into #3606): the event logs are not the whole story. The
 /// real split store held 796 Work rows against 240 events, because rows
@@ -776,9 +780,9 @@ fn rebuild_canonical_projection(
     let close_content = (!close_parts.is_empty()).then(|| close_parts.join("\n"));
 
     // The projection locks for every store involved are already held by the
-    // caller, so this must use the lock-free rebuild: re-entering the lock from
+    // caller, so this must use the lock-free fold: re-entering the lock from
     // inside the transaction would deadlock against the caller's own lock.
-    rebuild_work_events_contents_locked(
+    absorb_work_events_contents_locked(
         canonical_works,
         shared.iter().map(String::as_str),
         close_content.as_deref(),

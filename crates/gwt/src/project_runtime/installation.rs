@@ -411,11 +411,29 @@ pub fn landed_restore_refusal(
             base != "origin/develop" && landed_on(&base) == Some(true)
         })
     };
+    // Work that was never committed is not on the base, whatever HEAD says
+    // (AC-049). gwt's own records are not such work. Without Git's answer the
+    // landing stays unproven.
+    let clean = || {
+        gwt_core::process::run_git_logged(
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+                "--",
+                ".",
+                crate::cli::delivery_paths::BOOKKEEPING_GIT_EXCLUDE,
+            ],
+            Some(&session.worktree_path),
+        )
+        .is_ok_and(|output| output.status.success() && output.stdout.is_empty())
+    };
     if !crate::pm_registry::registered_pm_worktree_authority(
         project_root,
         &session.id,
         &session.worktree_path,
     ) && landed()
+        && clean()
     {
         Some(if placeholder_known_empty {
             "empty_landed_worktree"
@@ -1564,6 +1582,14 @@ pub fn install_agent_launch(
                 number,
                 &input.issue_link_cache_dir,
             ),
+            // An automatic restore drops the Issue because nothing proves its
+            // authority, not because the branch stopped belonging to it. The PM
+            // must keep no past branch link (pm-agent AC-6890-1).
+            None if input.origin == gwt_agent::SessionLaunchOrigin::AutomaticRestore
+                && !crate::pm_registry::is_canonical_pm_worktree(&worktree_path) =>
+            {
+                Ok(())
+            }
             None => clear_issue_branch_link_with_cache_dir(
                 &worktree_path,
                 &active.branch_name,
