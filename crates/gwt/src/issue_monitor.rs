@@ -4843,6 +4843,11 @@ pub struct IssueMonitorAgentStatus {
     /// `None` in daemon projections and before the first run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_artifact_gc: Option<crate::worktree::gc::BuildArtifactGcRecord>,
+    /// Issue #5767: the latest worktrees of completed tasks that were removed,
+    /// proposed for removal or finally kept, oldest first. Filled in by the
+    /// `issue.monitor.status` surface; empty while the cleanup is off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worktree_cleanup: Vec<crate::worktree::cleanup::CleanupEntry>,
     /// Issue #7694 AC-4: the resident PM is alive but its periodic wake has
     /// not been delivered for several loop intervals. Filled in by the
     /// `issue.monitor.status` surface from the record the wake owner writes;
@@ -10432,6 +10437,12 @@ impl IssueMonitorState {
         }
         // Non-comparable evidence and ties resolve fail-closed.
         incoming_state == IssueClosureState::Closed
+    }
+
+    /// Every durable close or reopen fact (Issue #5767: a close is what makes
+    /// the task's worktree a removal candidate).
+    pub fn closure_facts(&self) -> impl Iterator<Item = &IssueClosureRecord> {
+        self.closure_records.values()
     }
 
     fn issue_is_closed(&self, issue_number: u64) -> bool {
@@ -17877,6 +17888,7 @@ impl IssueMonitorState {
             memory_pressure: None,
             spotlight: None,
             build_artifact_gc: None,
+            worktree_cleanup: Vec::new(),
             pm_wake_stall: None,
             failure_surge,
             launch_failures,
@@ -32466,6 +32478,7 @@ mod tests {
                 memory_pressure: None,
                 spotlight: None,
                 build_artifact_gc: None,
+                worktree_cleanup: Vec::new(),
                 pm_wake_stall: None,
                 needs_human_fleet: None,
                 provider_usage: None,

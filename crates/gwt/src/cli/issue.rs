@@ -712,6 +712,7 @@ fn attach_build_artifact_gc(
     status: &mut crate::IssueMonitorAgentStatus,
 ) {
     status.build_artifact_gc = last_build_artifact_gc_record(project_root);
+    status.worktree_cleanup = crate::worktree::cleanup::recent_entries(project_root);
 }
 
 /// Issue #7694 AC-4: a live resident PM that no wake has reached for several
@@ -15101,6 +15102,7 @@ mod tests {
             memory_pressure: None,
             spotlight: None,
             build_artifact_gc: None,
+            worktree_cleanup: Vec::new(),
             pm_wake_stall: None,
             needs_human_fleet: None,
             provider_usage: None,
@@ -15210,6 +15212,7 @@ mod tests {
             memory_pressure: None,
             spotlight: None,
             build_artifact_gc: None,
+            worktree_cleanup: Vec::new(),
             pm_wake_stall: None,
             needs_human_fleet: None,
             provider_usage: None,
@@ -15371,6 +15374,7 @@ mod tests {
                 memory_pressure: None,
                 spotlight: None,
                 build_artifact_gc: None,
+                worktree_cleanup: Vec::new(),
                 pm_wake_stall: None,
                 needs_human_fleet: None,
                 provider_usage: None,
@@ -15467,6 +15471,7 @@ mod tests {
             memory_pressure: None,
             spotlight: None,
             build_artifact_gc: None,
+            worktree_cleanup: Vec::new(),
             pm_wake_stall: None,
             needs_human_fleet: None,
             provider_usage: None,
@@ -20396,6 +20401,7 @@ command = "my-agent-cli"
             memory_pressure: None,
             spotlight: None,
             build_artifact_gc: None,
+            worktree_cleanup: Vec::new(),
             pm_wake_stall: None,
             needs_human_fleet: None,
             provider_usage: None,
