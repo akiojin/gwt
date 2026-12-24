@@ -2,7 +2,7 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 13
+version: 15
 revision: 1
 status: current
 depends_on:
@@ -87,7 +87,7 @@ Normative PM Capability Index（Current Baseline、原典）:
 - マルチプロジェクト横断の mutation（FR-062 は要求保持と別 SPEC routing まで。v1 はプロジェクト単位。ただし FR-3431-R8 の peer PM messages は明示的に認可された cross-project communication 例外）。
 - 既存 GUI サーフェスの撤去（GUI は観測・手動フォールバックとして残置する）。
 - 各 Addendum が定める個別の対象外（例: #3505 の GUI-only scheduled driver の scope boundary、#3492 の Out of Scope、Phase 31 の daemon transport / subscriber RAII / new worker 等）。
-- OpenCode / Hermes 等への PM 対応拡張（`PM_SUPPORTED_AGENTS` の claude/codex 制限解除と hook envelope 解釈の検証）は将来課題として tasks に seed のみ置く。（原典「Out of scope」のOut of scope）
+- OpenCode / Hermes 等への PM 対応拡張（`PM_SUPPORTED_AGENTS` の claude/codex 制限解除と hook envelope 解釈の検証）は将来課題として tasks に seed のみ置く。（原典「Out of scope」のOut of scope）（2026-12-24 のオーナー決定で置き換え：後継は FR-PM-1224-1〜FR-PM-1224-4。削除せず明記して残す）
 - #3492 の endpoint 登録そのものの修正（別 Issue のスコープ）。（原典「Out of scope」のOut of scope）
 - #3492 の endpoint scope、GUI が real daemon を起動する lifecycle、T-202、T-206、queue/inbox の一般永続化は本 corrective slice の対象外とする。（原典「Scope boundary」のScope boundary）
 - Finder / GUI の project-tab daemon bootstrap、registration、reuse、last-tab close を含む lifecycle。（原典「Out of Scope」のOut of Scope）
@@ -454,8 +454,8 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-197**: FR-111 and FR-147 remain authoritative. Missing UserPromptSubmit ACK is not proof that a prompt arrived or was lost. Report delivered only on the exact receipt; distinguish unconfirmed, unavailable target, and no-write refusal. Keep late exact ACK authoritative, including after target loss. Expose operation_id for same-operation readback and bounded submit-only recovery without rewriting the body.（元は ID なし、転記時に付番。原典「Issue #3897 corrective delivery slice (2026-10-22)」の本文）
 - **FR-198**: Recovery may write only when the full original body write succeeded, the exact target session and PTY generation are still current, no ordinary input or other protected input transaction intervened, and the input surface still accepts prompts. Keep a generation-local latest-operation guard; legacy receipts, partial writes, restart, changed input, or absent guard are readback-only and must explain why submit recovery is unavailable. Preserve bracketed paste, Find/Transcript refusal, PM principal and mutation-time fencing. New message delivery is not authorized by an unconfirmed outcome.（元は ID なし、転記時に付番。原典「Issue #3897 corrective delivery slice (2026-10-22)」の本文）
 - **FR-199**: Functional requirements: retain the Reports scroll intent across DOM updates and zero-size hidden layouts; retain the xterm viewport across asynchronous replacement snapshots while preserving existing write ordering and live terminal input.（元は ID なし、転記時に付番。原典「Issue #6235 — Reports / Execution Log scroll continuity (2026-10-26)」の「Functional requirements:」の段落）
-- **FR-200**: The Monitor owns automatic queue admission when autonomous_mode is true. A registered project PM uses issue.monitor.priority.move as the canonical single-Issue ordering operation, including before an Issue has an inbox row. The saved order applies when eligible candidates arrive and before the next normal launch; existing urgent precedence, readiness, claims and active launches remain authoritative. Priority does not grant eligibility.（元は ID なし、転記時に付番。原典「Issue #7508: autonomous PM queue contract (2026-11-18)」の本文）
-- **FR-201**: Registered PM queue.push, including force:true takeover, and queue.remove are refused in autonomous mode before any GitHub claim or preference mutation, with a reason and priority.move recovery. These queue exclusions and foreign-claim takeovers remain available to the GUI owner and retain historical behavior with autonomous mode OFF. Existing identity-bound stop safety and user-owned hold controls remain separate lifecycle contracts, not PM queue admission.（元は ID なし、転記時に付番。原典「Issue #7508: autonomous PM queue contract (2026-11-18)」の本文）
+- **FR-200**: 自律駆動が ON の間も、どの課題をどの担当が、どの順で行うかは、そのプロジェクトの PM が決めて登録する。PM は課題を積み（`issue.monitor.queue.push`）、担当を割り当て（`issue.monitor.schedule.assign`、または積むときの `agent_member_id`）、順序を変える（`issue.monitor.priority.move`。inbox の行ができる前でもよい）。担当の無い課題は起動しない。順序は起動の資格を与えず、緊急の優先・準備の状態・占有・動いている起動の規則はそのまま効く。（2026-12-10 オーナー裁定「割当は PM が課題ごとに決める」。v12 で、旧 FR-200「自律駆動の間は Monitor が投入を持つ」（原典「Issue #7508: autonomous PM queue contract (2026-11-18)」）を置き換えた）
+- **FR-201**: 自律駆動が ON の間、登録済みの PM の `queue.push` のうち `force:true`（ほかの持ち主の占有を奪うもの）は、GitHub の占有と設定を変える前に、理由を付けて拒否する。`queue.remove` は、直前に読んだ順序（`expected_queue_order`）があるときだけ受け付け、ほかの端末の待ち行列（`all_terminals`）は外せない。拒否したものは人が GUI から行える。自律駆動が OFF の間は従来の動きを保つ。（v12 で、旧 FR-201「PM の push と remove を拒否する」（原典は FR-200 と同じ）を置き換えた）
 - **FR-202**: Automatic refill uses saved priority order for candidate selection and stored normal queue order. open_pr_pending_delivery entries do not consume refill capacity; active/pending ownership still does. Closed/completed terminal entries follow the existing retirement contract. No labels/readiness eligibility or PM priority decision policy is changed.（元は ID なし、転記時に付番。原典「Issue #7508: autonomous PM queue contract (2026-11-18)」の本文）
 
 ### PM の報告の原則（2026-12-10、オーナー明言）
@@ -480,6 +480,13 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - 「変化の無いサイクルは黙る」（Issue #5306 の規律）、FR-151 の「全カテゴリが空のときだけ無出力終了できる」、AC-047 の「状態・影響・要求 action が同じ次 tick は Reports を新規投稿しない」、specs/pm/pm-window-chat-only.md FR-003 の「報告しないサイクルは画面に何も増やさない」は、「変化なし」という報告を出さない点で FR-204 と同じ向きである。
 - 開いている課題に動きが無いことを問題として報告する（FR-206）と、同じ状態の次のサイクルは投稿しない（AC-047）のあいだで、止まったままの課題をどの頻度で報告し直すかは、どちらにも定めが無い。FR-150（未解消待ちは毎サイクル再掲する）と RPT（報告頻度）の優先関係も含めて、裁定が無い。
 - FR-178（止まった作業は、理由と次の手つきで知らせる）は FR-206 と同じ向きである。
+
+### PM になれるツール（オーナー決定 2026-12-24）
+
+- **FR-PM-1224-1**: Hermes Agent、OpenClaw、OpenCode も、Claude Code、Codex、Grok Build と同じように PM になれる。gwt のスキルを読み、フックを受け、ターンの終わりに自分で続けられるツールだけを PM の候補にする。（根拠：オーナーの発言 2026-12-24「HermesもClaudeなどと同じ使い方にする」「PMにもなれる」）
+- **FR-PM-1224-2**: gwt は、PM のスキル、協調のスキル、共有のスキルを、そのツールが読む場所へ PM の実行用ディレクトリの中で書き出す。設定の置き場所を示す環境変数も、同じ実行用ディレクトリを指す。利用者のホームの設定やスキルは変えない。（導出。根拠にした決定：FR-PM-1224-1）
+- **FR-PM-1224-3**: PM を始める最初の指示は、そのツールが対話のまま受け取れる形で渡す。1 回だけ答えて終わる起動の仕方は使わない。gwt が渡した最初の指示は、利用者の発言として会話にも報告にも出さない。（導出。根拠にした決定：FR-PM-1224-1）
+- **FR-PM-1224-4**: 会話の保存形式を gwt が読めないツールでは、gwt が PM の会話（利用者の言葉とターンごとの答え）を端末の中に記録し、ホームの会話に使う。担当の会話は記録しない。（導出。根拠にした決定：FR-PM-1224-1、specs/gui/pm-conversation-home.md）
 
 ### 2026-12-10 のオーナー裁定・明言（原典 Issue には無い。出所は共有ボードのアビサル連絡 2026-12-10 01:55。報告の原則は FR-203〜FR-207 が持つ）
 
@@ -1222,6 +1229,8 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - **AC-123**: 対象の課題がすべて閉じているときにだけ、全体としての「変化なし」が報告される。（検証方法：課題が残っている状態と、すべて閉じた状態の報告の比較）（FR-207）
 - **AC-129**: 報告の記録の途中の 1 行を書き換えても、前後の読める行が取り込まれ、読めない行が行番号つきで示され、新しい報告を追記できる。書き換えた中身は、読める報告として出ない。（検証方法：記録の行を書き換えるテスト）（FR-209）
 - **AC-130**: 計画の記録に、優先順位、依存、担当、予測、進行中の数の写しが無い。（検証方法：記録の中身の確認）（FR-208）
+- **AC-PM-1224-1**: Hermes Agent、OpenClaw、OpenCode のどれを選んでも、PM の実行用ディレクトリの、そのツールが読む場所に PM のスキルがあり、最初の指示がそのツールの受け取り方で渡る。（検証方法：起動の設定と書き出したファイルの確認）（FR-PM-1224-2、FR-PM-1224-3）
+- **AC-PM-1224-2**: その 3 つのツールの PM と話した内容が、gwt が渡した最初の指示を除いて、順番どおりにホームの会話に出る。同じターンの終わりが 2 回届いても、答えは 1 つだけ出る。（検証方法：フックの記録と会話の読み取りの確認）（FR-PM-1224-4）
 
 ### 段落単位の欠けの補完（2026-12-10、原典の「Acceptance:」段落、補完時に付番）
 
@@ -1265,6 +1274,7 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 
 ## 変更履歴
 
+- v15 r1（2026-12-24、#8526）：意味変更。割当と順序を PM が決めて登録する形（2026-12-10 オーナー裁定）に合わせ、FR-200・FR-201 を置き換えた。自律駆動の間も PM が積む・外す・割り当てることができ、占有を奪う積み方だけを拒否する。
 - 2026-12-04: Issue #3431 から転記（version 1, revision 1）。Issue #3494 は再集約の裁定により本ファイルへ束ねた。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B11 として、項目62・68・124 を統合し、FR-172〜FR-178・AC-061〜AC-063 を追記した。項目68は項目169による一部置き換え後の形で取り込み、項目69の申し送り（PM の出力画面の戻り先）を消化した。対応表は specs/MIGRATION.md を参照。
 - v1 r3（2026-12-05）：#7007 設計項目の変換バッチ B18 として、項目123・176・194 を統合し、FR-179〜FR-182・AC-064〜AC-066 を追記した。項目123と「指定なし＝全体」との関係（意味変更表 D3）の確定はバッチ B30 が持つ。対応表は specs/MIGRATION.md を参照。
@@ -1281,3 +1291,4 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 - v11 r1（2026-12-24、#5767）：意味変更。FR-079 のうち、タスクの worktree の自動整理を specs/workspace/worktree-cleanup.md へ移した。根拠：オーナーの発言（2026-12-24）「タスクが完了したらworktreeを削除するとか」。
 - v12 r1（2026-12-25、#8149）：意味変更。ホームを 3 つの場所に分けるオーナー決定（2026-12-24）に合わせ、Task を PM の画面の中心に置く FR-164・FR-CHAT-1・FR-CHAT-5、AC-UTASK-011・AC-UTASK-OV1 に一部の置き換えを、FR-160 にテーマとの関係の補足を明記した。文面は変えていない。
 - v13 r1（2026-12-24、#8152）：意味変更。PM を 2 段にするオーナー決定（2026-12-24）を反映した。FR-176・FR-177・FR-179・FR-PM-1210-7 に置き換えを、用語・FR-026・FR-108・FR-3431-R8 に補足を明記した。あわせて、決定済みで仕様に無かった計画の記録の正本（FR-208）と、読めない報告の行の扱い（FR-209）を追加した。元の文面は変えていない。
+- v14 r1（2026-12-24、#8152）：意味変更。PM になれるツールに Hermes Agent、OpenClaw、OpenCode を加えた（FR-PM-1224-1〜FR-PM-1224-4、AC-PM-1224-1・AC-PM-1224-2）。根拠：オーナーの発言（2026-12-24）「HermesもClaudeなどと同じ使い方にする」「PMにもなれる」。対象外の行は、後継を示して残した。v12 は全体の PM の変更（PR #9068）が使う。

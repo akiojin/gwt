@@ -174,6 +174,9 @@ impl ProviderSkipMapping {
     }
 }
 
+/// Provider key of Muse Code, whose skip flag gwt withholds (Issue #9054).
+const MUSE_CODE_PROVIDER: &str = "muse";
+
 /// Stable provider key for a launch.
 #[must_use]
 pub fn provider_key(agent_id: &AgentId, custom_agent: Option<&CustomCodingAgent>) -> String {
@@ -189,6 +192,7 @@ pub fn provider_key(agent_id: &AgentId, custom_agent: Option<&CustomCodingAgent>
         AgentId::OpenClaw => "openclaw".to_string(),
         AgentId::Hermes => "hermes".to_string(),
         AgentId::Copilot => "copilot".to_string(),
+        AgentId::MuseCode => MUSE_CODE_PROVIDER.to_string(),
         AgentId::Custom(id) => format!("custom:{id}"),
     }
 }
@@ -234,6 +238,10 @@ pub fn provider_skip_mapping(
         // producing-work launch on it cannot be made prompt-free today, and
         // saying so is the whole point of this outcome.
         AgentId::OpenClaw => ProviderSkipMapping::unsupported(provider),
+        // Issue #9054: Muse Code has `--yolo`, but it also turns the sandbox
+        // off and trusts the workspace, and gwt's hooks do not run there to
+        // take their place. gwt withholds it until the hooks are verified.
+        AgentId::MuseCode => ProviderSkipMapping::unsupported(provider),
         AgentId::Custom(_) => ProviderSkipMapping::unsupported(provider),
     }
 }
@@ -424,10 +432,14 @@ fn decide_with_mapping(
     } else if !mapping.supported {
         (
             PermissionModeOutcome::UnsupportedProvider,
-            format!(
-                "provider `{}` exposes no skip-permissions flag or config overlay",
-                mapping.provider
-            ),
+            if mapping.provider == MUSE_CODE_PROVIDER {
+                "gwt does not skip Muse Code's permission prompts: its `--yolo` also turns off the sandbox, and gwt's safety hooks do not run in Muse Code".to_string()
+            } else {
+                format!(
+                    "provider `{}` exposes no skip-permissions flag or config overlay",
+                    mapping.provider
+                )
+            },
             "Launch this owner on a provider that supports skip-permissions, or run it as a non-producing session.".to_string(),
         )
     } else {
@@ -617,6 +629,12 @@ mod tests {
         assert!(openclaw.reason.contains("openclaw"), "{}", openclaw.reason);
         assert!(!openclaw.recovery_action.is_empty());
 
+        // Muse Code has a flag gwt withholds, and the reason says which.
+        let muse = decide(&producing(&AgentId::MuseCode, None));
+        assert_eq!(muse.outcome, PermissionModeOutcome::UnsupportedProvider);
+        assert!(!muse.effective_skip_permissions);
+        assert!(muse.reason.contains("safety hooks"), "{}", muse.reason);
+
         // A Custom Coding Agent's mapping is whatever it declares.
         let mapped = custom_agent("acme", &["--trust-me"]);
         let decision = decide(&PermissionModeInputs {
@@ -656,6 +674,7 @@ mod tests {
             AgentId::OpenClaw,
             AgentId::Hermes,
             AgentId::Copilot,
+            AgentId::MuseCode,
         ];
         let dir = std::env::temp_dir().join("gwt-permission-mode-contract");
         for agent_id in builtins {

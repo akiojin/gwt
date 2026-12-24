@@ -266,7 +266,7 @@ impl IssueMonitorPrefs {
                 return LaunchDecision::Refused {
                     reason: "issue_not_running",
                     detail: format!(
-                        "Issue #{} is not running; name its member with issue.monitor.schedule.reassign",
+                        "Issue #{} is not running; name its member with issue.monitor.schedule.assign",
                         instruction.issue_number
                     ),
                 };

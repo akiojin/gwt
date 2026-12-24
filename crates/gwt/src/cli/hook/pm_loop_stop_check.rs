@@ -521,6 +521,7 @@ fn handle_at(
             let status = monitor.agent_status();
             let unconsumed = !status.active_launches.is_empty()
                 || !status.needs_human.is_empty()
+                || !status.assignment_waits.is_empty()
                 || status.inbox.iter().any(|row| row.error_message.is_some());
             (unconsumed, Some(pm_cycle_snapshot_fingerprint(&status)))
         })
@@ -645,7 +646,7 @@ fn handle_at(
          Triage every CI-RED, CONFLICTED, READY_TO_PROMOTE, or `escalation_due` open PR; \
          advance one or escalate with the reason. A READY_TO_PROMOTE \
          row is advanced by running `pr.ready` on it, with no user confirmation. \
-         {request_task_clause} Run `concern.list`, execute the stored measurement for every `open` and `fix_landed` \
+         {assignment_clause} {request_task_clause} Run `concern.list`, execute the stored measurement for every `open` and `fix_landed` \
          Concern, and submit its structured result and owner progress with `concern.measure`. \
          Build a stalled-item inventory covering `needs_human`, decision waits, ownerless PRs, \
          red or escalation-due PRs, and quiet agents; advance at least one item with a concrete \
@@ -685,6 +686,7 @@ fn handle_at(
         steering_clause = pm_registry::PM_STEERING_CLAUSE,
         execution_clause = pm_registry::PM_GWTD_EXECUTION_CLAUSE,
         request_task_clause = pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE,
+        assignment_clause = pm_registry::PM_ASSIGNMENT_WAKE_CLAUSE,
         clause = pm_registry::PM_CYCLE_REPORTING_CLAUSE,
     ));
     // Refresh can outlive a Pause toggle. Recheck under Pause's prefs lock
@@ -730,6 +732,9 @@ fn pm_cycle_snapshot_fingerprint(status: &crate::IssueMonitorAgentStatus) -> Str
     lines.push(format!("queue={}", status.queue.len()));
     lines.push(format!("active={:?}", status.active_launches));
     lines.push(format!("needs_human={:?}", status.needs_human));
+    for wait in &status.assignment_waits {
+        lines.push(format!("assign={}@{}", wait.issue_number, wait.since));
+    }
     for hold in &status.provider_quota_holds {
         lines.push(format!("hold={}@{}", hold.provider, hold.reset_at));
     }
