@@ -2,7 +2,7 @@
 id: scheduler
 title: スケジューラー — PM が積んだ割当の実行（投入待ち・実行枠・試行・稼働セッション・定期処理）と、PM との役割分担
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on:
@@ -117,7 +117,7 @@ Issue Monitor はタスクスケジューラーになる（2026-12-08 オーナ�
 
 ### 投入
 
-- **FR-008**: 投入待ちは端末ごとに持つ。投入待ちに入るのは、PM が積んだ割当だけである。（根拠：2026-12-10 オーナーのモデル。specs/pm/common-pm-per-terminal.md（PM は端末に 1 人）。specs/monitor/issue-auto-improve-monitor.md の「端末ごとの明示キュー」の群）
+- **FR-008**: 投入待ちは端末ごとに持つ。投入待ちに入るのは、PM が積んだ割当だけである。（根拠：2026-12-10 オーナーのモデル。specs/pm/common-pm-per-terminal.md（PM は端末に 1 人）。specs/monitor/issue-auto-improve-monitor.md の「端末ごとの明示キュー」の群）（2026-12-24 補足：根拠のうち「PM は端末に 1 人」は common-pm-per-terminal FR-014 の 2 段に替わった。投入待ちが端末ごとであることは変わらず、各プロジェクトの PM が、同じ投入待ちに積む）
 - **FR-009**: 課題のラベルだけで、課題が投入待ちに入ることはない。資格のラベルと除外のラベルは、PM が割当を決めるときの材料である。投入待ちに入る数に上限は置かず、絞るのは同時に動かす数だけとする。（導出。根拠にした決定：FR-059。数の扱いは #7007 項目 146。資格のラベルで自動で補充する方式（specs/monitor/issue-monitor-autonomous-mode.md FR-087〜FR-089）は、同じ仕様の FR-088 が「置き換わる当面の方式」と書いている。ラベルの役目は未決事項 3）
 - **FR-040**: 実装に入れない課題（ほかの課題を束ねるだけの親、仕様の検討中の課題、計測用の課題）は、積む指示を受け付けず、理由を付けて PM へ返す。実装に入れない課題を起動して、すぐ止まる形を作らない。（導出。実例：#8153 で、束ねるだけの親を起動して即座に止まった。見分け方は未決事項 3）
 - **FR-010**: PM へ示す推奨候補の、課題の側の既定の並びは、課題が作られた順とする。資格のラベルが付いた順ではない。これは提示の並びであり、投入待ちの並び（積まれた順）を決めるものではない。（根拠：#7007 項目 147・165。specs/monitor/issue-monitor-autonomous-mode.md FR-085。FR-003）
@@ -296,7 +296,7 @@ Issue Monitor はタスクスケジューラーになる（2026-12-08 オーナ�
 - specs/monitor/issue-auto-improve-monitor.md、specs/monitor/issue-monitor-autonomous-mode.md：移す元。移し終えるまで、行き先がスケジューラーの要件の文面はこの 2 つが正。
 - specs/pm/pm-agent.md：PM の役割、型つきの指示、1 事項 1 決定者。割当を決める側。PM の報告の原則（FR-203〜FR-207）の正本。
 - specs/pm/decision-queue.md：判断キューの正本。判断カードの取り下げ（FR-020〜FR-025）の正本。
-- specs/pm/common-pm-per-terminal.md：端末ごとに 1 人の PM。投入待ちが端末ごとであることの前提。
+- specs/pm/common-pm-per-terminal.md：端末ごとに 1 人の PM。投入待ちが端末ごとであることの前提。（2026-12-24 のオーナー決定で置き換え：PM は 2 段であり、割当を決めて積むのはプロジェクトの PM である。削除せず明記して残す）
 - specs/monitor/agents-never-stop.md：実装エージェントを止めない原則。試行の予算との関係は未決事項 6。
 - specs/core/execution-gate-removal.md：起動の要求は常に成功する、という既定。FR-052 の前提。
 - specs/core/work-item-model-unification.md：課題の状態の語彙（開始待ちを含む 6 種）の正本。
@@ -457,3 +457,4 @@ specs/monitor/issue-auto-improve-monitor.md：
 - v1 r1（2026-12-10）：初版（ドラフト）。2026-12-10 のオーナー裁定の前提（割当は PM が課題ごとに決めて積む、自動の割当は無し、PM が応答できないときは待つ、復元は PM を先に、梯子は無くす、その場かぎりの上書きは無し、完了は 3 分担）で書き直した。ドラフトの間に取り消した番号は FR-050・FR-058。置き場は specs/core/scheduler.md（2026-12-10 01:55 の連絡）。根拠：2026-12-08 オーナー決定（Issue Monitor はタスクスケジューラーになる）、2026-12-10 00:43・00:48 オーナー明言（PM の報告の原則）、2026-12-10 00:41 オーナー問題提起（判断カードの取り下げ）、2026-12-10 オーナー裁定（項目 C07 ほか）、Claude ウェブ席の推奨（項目 F13・F17・F20）。着地済みの仕様と同じ裁定を持つ要件（FR-005、FR-011、FR-031〜FR-033、FR-059〜FR-064、FR-066、FR-067）は、正本（specs/monitor/launch-resolver.md、specs/monitor/agent-presets.md、specs/core/issue-completion-settlement.md、specs/pm/decision-queue.md）への参照と、スケジューラーの側の帰結に書き換えた。未決事項 21 点は、未決のまま明記して出す（2026-12-10 オーナー指示）。
 - v2 r1（2026-12-10、#8149）：意味変更。置き場の決定（2026-12-10 オーナー承認）で、PM の報告の 5 条（FR-026〜FR-030、AC-018〜AC-021）を specs/pm/pm-agent.md（FR-203〜FR-207、AC-120〜AC-123）へ、判断カードの取り下げの細目（FR-032 の細目、FR-034〜FR-036、AC-023・AC-025・AC-026、AC-024 の後半）を specs/pm/decision-queue.md（FR-022〜FR-025、AC-012〜AC-015）へ移した。移した番号は本仕様では欠番とし、行き先を「取り消した番号」と受け入れ基準の末尾に書いた。FR-032 は参照だけにした。FR-062 の文面を「回さず PM へ出す。回すかどうかは PM が決める」に揃え（オーナー指示）、「振る舞い」の対応する行も合わせた。specs/monitor/launch-resolver.md の FR-004 とは同じ読みで、同仕様は変えていない（未決事項 1）。未決事項 5・17・19 は決着、16 は specs/pm/pm-agent.md へ移した。番号は保っている。残る未決は 17 点。機能要件 57、受け入れ基準 42。
 - v3 r1（2026-12-12、#8541 D-4、#8552）：未決事項 9 の実行環境の選択を launch-resolver FR-014 に合わせた。
+- v4 r1（2026-12-24、#8152）：意味変更。「PM は端末に 1 人」を根拠にしていた FR-008 と依存仕様に、2 段の PM（specs/pm/common-pm-per-terminal.md FR-014）の読み替えを明記した。投入待ちの持ち方は変えていない。

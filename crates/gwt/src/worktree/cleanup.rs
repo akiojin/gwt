@@ -367,6 +367,7 @@ fn clean_issue(
             listed_path: &info.path,
             branch,
             base: gwt_git::pr_status::SETTLEMENT_BASE_BRANCH,
+            force_filesystem_delete: false,
         };
         let protected = (index == 0)
             .then(|| "main worktree".to_string())
