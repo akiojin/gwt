@@ -108,7 +108,7 @@ function environmentChoices(state) {
   const rows = connectionRows(state.environments, accountPools(state.environments, []), environmentRows(state.environments, null, null));
   return rows.length < 2 ? [] : rows.map(row => ({
     id: row.id, environment: row.environment.id, signIn: row.account?.id || null, name: row.name,
-    detail: [row.connection, ["not_installed", "signed_out"].includes(row.state.kind) && row.state.label].filter(Boolean).join(" · "), on: !state.left.includes(row.id),
+    detail: [row.connection, ["not_installed", "settings", "signed_out"].includes(row.state.kind) && row.state.label].filter(Boolean).join(" · "), on: !state.left.includes(row.id),
   }));
 }
 

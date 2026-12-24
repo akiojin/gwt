@@ -3003,6 +3003,9 @@ pub struct ExecutionEnvironmentView {
     /// What the tool's own settings file says, for a read-only environment.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_settings: Option<crate::execution_environments::ToolSettings>,
+    /// The mistake in the tool's own settings file, when it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings_problem: Option<crate::execution_environments::ToolSettingsProblem>,
     pub projects: Vec<ExecutionEnvironmentProjectView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delete_impact: Option<PoolAccountDeletionImpact>,

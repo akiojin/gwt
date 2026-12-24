@@ -8054,6 +8054,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .exec-env .op-usage-win__pct { white-space: nowrap; }
 .exec-env:is([data-view="detail"], [data-view="add"]) > :not(nav) { box-sizing: border-box; width: 100%; max-width: 760px; }
 .gwt-env__state[data-state="signed_out"],
+.gwt-env__state[data-state="settings"],
 .gwt-env__state[data-state="not_installed"] { color: var(--color-state-needs-input); }
 .gwt-env__state[data-state="limit"] { color: var(--color-state-blocked); }
 .gwt-env__controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1); }

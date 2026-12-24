@@ -119,6 +119,7 @@ pub(crate) fn execution_environments_view(
                     .is_some()
                     .then(|| tool_settings(&environment.via_tool)),
                 runtime_read_only_reason: read_only.map(|refusal| refusal.0),
+                settings_problem: None,
                 projects: lists
                     .iter()
                     .filter_map(|(project, (_, list))| {
@@ -645,6 +646,10 @@ impl AppRuntime {
                         }
                     },
                 );
+                for environment in &mut view.environments {
+                    environment.settings_problem =
+                        environments::tool_settings_problem(&environment.via_tool);
+                }
                 if let Some(project) = view.project.as_mut() {
                     project.docker_services =
                         super::wizard::project_docker_services(Path::new(&project.project_root));
