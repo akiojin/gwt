@@ -80,12 +80,13 @@ test("Board destination batches settings while mount and popover read the latest
     activeProjectTab: () => ({ project_root: projectRoot }),
     getActiveWorkProjection: () => null,
   });
-  for (const [root, channel] of [["/project-a", "#alpha"], ["/project-b", "#beta"]]) {
-    surface.applyProjectBoardConfigEventToBoard({ project_root: root, provider: "slack",
+  for (const [root, channel, signed_in] of [["/project-a", "#alpha", true], ["/project-b", "#beta", false]]) {
+    surface.applyProjectBoardConfigEventToBoard({ project_root: root, provider: "slack", signed_in,
       channel, resolved_provider: "slack", resolved_channel: channel });
   }
   const body = document.querySelector(".window-body");
-  for (const [root, channel] of [["/project-a", "#alpha"], ["/project-b", "#beta"]]) {
+  // Only a destination without a sign-in carries the mark.
+  for (const [root, channel] of [["/project-a", "#alpha"], ["/project-b", "#beta ⚠"]]) {
     projectRoot = root;
     surface.mountBoardWindow({ id: "board", preset: "board" }, body);
     assert.equal(body.querySelector(".board-destination-text").textContent, `Slack ${channel}`);
@@ -100,7 +101,7 @@ test("Board destination batches settings while mount and popover read the latest
     t.mock.method(surface.ensureBoardState(id).toolbarIsland, "update"));
   const destinationRenders = () => updates.map(update => update.mock.callCount());
   for (let index = 0; index < 50; index++) {
-    surface.applyProjectBoardConfigEventToBoard({ project_root: projectRoot, provider: "slack",
+    surface.applyProjectBoardConfigEventToBoard({ project_root: projectRoot, provider: "slack", signed_in: true,
       channel: `#burst-${index}`, resolved_provider: "slack", resolved_channel: `#burst-${index}` });
   }
   assert.deepEqual(destinationRenders(), [0, 0], "receipt must not render before the frame");

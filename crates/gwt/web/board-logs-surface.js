@@ -295,7 +295,7 @@ export function createBoardLogsSurface({
               ? "Teams"
               : config.resolvedProvider;
         const channel = config.resolvedChannel ? ` ${config.resolvedChannel}` : "";
-        const warn = config.signedIn ? " ⚠" : "";
+        const warn = config.signedIn ? "" : " ⚠";
         return `${name}${channel}${warn}`;
       }
 
