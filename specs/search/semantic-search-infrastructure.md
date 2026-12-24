@@ -2,7 +2,7 @@
 id: semantic-search-infrastructure
 title: セマンティック検索基盤 — ChromaDB・e5 埋込・index lifecycle・resource governance
 area: search
-version: 6
+version: 7
 revision: 1
 status: current
 depends_on: []
@@ -74,7 +74,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-004**: 検索スキルのドキュメントとコマンド例で正規のファイル検索アクション名を使用する。
 - **FR-005**: 検索ランタイムの修復は、Python または依存関係のセットアップが失敗したときに警告のみのデグラデーションを使用する。
 - **FR-006**: ブートストラップは Python 候補を実行してサポートされるランタイムであるか確認する。
-- **FR-007**: ブートストラップは動作する Python 3.10+ Store/ランチャーエントリポイントを受け入れる。
+- **FR-007**: ブートストラップは、動作する Python 3.10〜3.14 の Store/ランチャーエントリポイントを受け入れる。固定した部品が入らない版（3.15 以降）では venv を作らない。上限は、固定した部品がすべて解決できると確かめてから上げる（#8954）。
 - **FR-008**: 失敗ガイダンスは候補がまったく存在しない場合のみインストールを案内する。
 - **FR-009**: バージョン付き `python3.x` 実行ファイルを発見する。
 - **FR-010**: 起動時通知は安定したプロジェクトインデックスランタイム分類を使用する。
@@ -823,6 +823,8 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **AC-359**: unchanged failed input remains unclaimable after 24 hours and broker reopen; changed input or urgent request admits again; a newer input submitted during failure is preserved; cooperative continuation remains pending and resumable; Windows lock contention is classified correctly.（原典 Issue #6956: Stop unchanged failed background refresh loops の Acceptance scenarios）
 - **AC-360**: after changing file A and then only B in the canonical ref, the second refresh inserts only B; old pinned views still return old records; deletions/scope moves remain correct; missing/corrupt members fail closed; a live pin prevents collection. Whole-owner AC-1 stays unchecked until Issue cumulative-delta recopy is also resolved; AC-2/3 require their stated real measurements.（原典 Issue #6979: Content-addressed file records の Acceptance for this slice）
 - **AC-361**: full build, change A, then only B must insert only B on the last refresh; unchanged refresh writes zero records; deletion/revert and Issue/SPEC membership remain exact; old snapshots retain their members; missing member and unknown contract fail closed; cross-process reopen observes additions. AC-1 is checked only after both file and Issue reuse reach origin/develop. AC-2/3 remain unchecked until the specified one-hour and real deadline measurements exist.（原典 Issue #6979: Immutable Issue record membership の Slice acceptance）
+- **AC-362**（#8954）: PATH で最初に見つかる Python が、固定した部品に対応していない版（3.9 以前、3.15 以降）のとき、その版を飛ばして次の候補を使う。使える候補が無いときは venv を作らず、見つけた版と必要な版を `index.status` の理由に出す。
+- **AC-363**（#8954）: 候補が版を答えない、または実際に動いているものがスクリプトのとき、Python とみなさずに飛ばす。飛ばした候補とその理由は、使える候補が無いときの理由にすべて並べる。版を切り替える道具の入口がスクリプトでも、その先で動く Python が本物なら使う。
 
 ## 非機能要件
 
@@ -880,3 +882,4 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - v2 r1（2026-12-08、#8149）：原典（Issue #1939 のコメント 6812990179 / 6812990435 / 6812990618 / 6812990868）の現行版に ID つきで定義されていながら v1 に無かった 164 件を原文のまま追加した（Phase 35〜60 の FR-156〜FR-289 が 134 件、2026-07-04 Index Window Follow-up の FR-365〜FR-370 が 6 件、Phase 69 の FR-371〜FR-378 が 8 件〔原典の Phase 70 優先の注記つき〕、Phase 71 の AS-20〜AS-33 が 14 件、Issue #4840 の AC-9 revised contract が 2 件〔AC-4840-9' / AC-4840-9''〕）。原典の行の折り返し位置で切り詰められていた 46 件（FR-379〜FR-401 のうち 23 件、AC-041〜AC-056 のうち 13 件、NF-002〜NF-012 のうち 10 件）の本文を原典の全文へ差し替えた。転記注記の「欠番あり」を事実（原典の欠番は FR-290〜FR-364）に直した。既存 ID の付け替えはない。
 - v3 r1（2026-12-08、#8149）：原典（Issue #1939 のコメント 6812990179 / 6812990435 / 6812990618 / 6812990868）の ID なしの規範的な箇条を照合し、仕様に無かった 290 件を AC-072〜AC-361 として原文のまま追加した（受け入れシナリオ 277 件〔US-1〜US-6、2026-05-15〜06-06 の Amendment 20 節、Phase 36〜60、2026-07-04 Index Window Follow-up、Phase 69、Phase 70、Phase 70a、Issue #3815 Addendum〕、Issue #3815 Addendum の成功基準 3 件、Phase 61〜65 と Issue #4298 / #4840 / #6956 / #6979 の Acceptance・成功基準の文 10 件）。2026-06-17 Cross-reference（`works` semantic scope）の導入文と 5 項を FR-428〜FR-433 として、Phase 71 の Out of Scope 5 項と Issue #4205 / #4698 / #4840 / #6979 の節の範囲外の文 4 件を対象外へ、原文のまま追加した。既存の行の文面と ID は変えていない（FR-156〜FR-289 の移動もしていない）。
 - v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 7 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-057、AC-036、FR-110、FR-111、FR-112、FR-113、FR-147。文面は変えていない。
+- v7 r1（2026-12-25、#8954）：検索用の Python の上限を 3.14 と決め（FR-007）、対応していない版と、別物に置き換わった Python を候補から外すことを AC-362、AC-363 として加えた。onnxruntime に 3.15 用の配布物が無く、3.15 で作った venv は使えないため。

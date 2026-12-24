@@ -505,13 +505,7 @@ fn write_issue_link_store(repo_path: &Path, branches: HashMap<String, u64>) {
 }
 
 #[cfg(unix)]
-fn write_fake_project_index_runtime(home: &Path) {
-    let legacy_python = home
-        .join(".gwt")
-        .join("runtime")
-        .join("chroma-venv")
-        .join("bin")
-        .join("python3");
+fn write_fake_project_index_runtime() {
     let script = r#"#!/bin/sh
 for arg in "$@"; do
   if [ "$arg" = "-c" ]; then
@@ -549,16 +543,7 @@ esac
 printf '%s\n' '{"ok":false,"error":"unexpected fake python invocation"}'
 exit 1
 "#;
-    for python in [
-        legacy_python,
-        gwt_core::runtime::project_index_python_path(),
-    ] {
-        fs::create_dir_all(python.parent().expect("fake python parent"))
-            .expect("create fake python dir");
-        fs::write(&python, script).expect("write fake python");
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).expect("chmod fake python");
-    }
+    gwt_core::test_support::write_fake_project_index_python(script);
 }
 
 fn write_fake_gh_issue_list(temp_root: &Path) -> PathBuf {
@@ -8724,7 +8709,7 @@ fn approval_owner_tick(
 /// as missing, the legacy per-kind semantic actions fail hard, and repair
 /// (`index-*`) succeeds instantly.
 #[cfg(unix)]
-fn write_fake_project_index_runtime_with_missing_issues_scope(home: &Path) {
+fn write_fake_project_index_runtime_with_missing_issues_scope() {
     let script = r#"#!/bin/sh
 for arg in "$@"; do
   if [ "$arg" = "-c" ]; then
@@ -8754,22 +8739,7 @@ esac
 printf '%s\n' '{"ok":false,"error":"unexpected fake python invocation"}'
 exit 1
 "#;
-    let legacy_python = home
-        .join(".gwt")
-        .join("runtime")
-        .join("chroma-venv")
-        .join("bin")
-        .join("python3");
-    for python in [
-        legacy_python,
-        gwt_core::runtime::project_index_python_path(),
-    ] {
-        fs::create_dir_all(python.parent().expect("fake python parent"))
-            .expect("create fake python dir");
-        fs::write(&python, script).expect("write fake python");
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).expect("chmod fake python");
-    }
+    gwt_core::test_support::write_fake_project_index_python(script);
 }
 
 struct PermissionDeniedCreateIssueClient;
