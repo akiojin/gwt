@@ -220,7 +220,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     if ((rehost || !entry.terminal.querySelector(".xterm")) && work.ready && isPresented()) { mountTerminal(work.data.id, entry.terminal, { readOnly: work.retained === true, identity: targetFor(work) }); entry.revoked = false; }
   }
   // A link can name a window before its live activity arrives; with `wait` the
-  // work opens as soon as it can, unless the list is asked for or left first.
+  // work opens as soon as it can, unless the list is asked for first.
   let awaited = null;
   function openWork(target, { wait = false } = {}) {
     if (disposed) return false;
@@ -484,8 +484,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     renderedCatalog = catalog; renderedActivity = activity; renderedRoster = roster; syncPreview();
     // A model update can wrap the header while hidden ResizeObservers pause.
     if (changed || rehost || (header && header.textContent !== previousHeader)) onLayout();
-    if (awaited && !isPresented()) awaited = null;
-    else if (awaited && exactWork(awaited)) openWork(awaited);
+    if (awaited && isPresented() && exactWork(awaited)) openWork(awaited);
   }
   function stepWork(delta) {
     if (!exactWork(selected)) return;
