@@ -103,7 +103,7 @@ function Row({ row, model, onNavigate, onSignIn, onMove }) {
   );
 }
 
-function Environments({ model, headingRef, onNavigate, onSignIn, onMove, onOpenToolManagement, onResumeNextPoolAccount, onSetProjectEnvironments, onSetProjectSignIn, onUseComputerEnvironments, onSetProjectDocker }) {
+function Environments({ model, headingRef, onNavigate, onSignIn, onMove, onOpenToolManagement, onResumeNextPoolAccount, onSetProjectEnvironments, onSetProjectSignIn, onSetProjectLater, onUseComputerEnvironments, onSetProjectDocker }) {
   const rows = model.rows || [];
   const shared = rows.some((row, index) => rows[index + 1]?.tool === row.tool && row.account);
   return (
@@ -133,7 +133,7 @@ function Environments({ model, headingRef, onNavigate, onSignIn, onMove, onOpenT
       {/* Issue #7648 AC-6: the open project's priority list. A page without a project (the Hub) has none. */}
       {model.definitions?.project ? (
         <section className="exec-env__priority" aria-label="This project's priority">
-          <ProjectPriorityList view={model.definitions} onSave={onSetProjectEnvironments} onSaveDocker={onSetProjectDocker} onSignIn={onSetProjectSignIn} onSameAsComputer={onUseComputerEnvironments} />
+          <ProjectPriorityList view={model.definitions} onSave={onSetProjectEnvironments} onSaveDocker={onSetProjectDocker} onSignIn={onSetProjectSignIn} onLater={onSetProjectLater} onSameAsComputer={onUseComputerEnvironments} />
         </section>
       ) : null}
       <ProviderUsage rows={model.providerUsage} />
@@ -259,7 +259,7 @@ const nothing = () => {};
 export function ExecutionEnvironments({
   store, toolActions, getAccountUsage = nothing, onNavigate = nothing, onOpenToolManagement = nothing, onSetUsageCollection = nothing,
   onAdd = nothing, onUpdate = nothing, onDelete = nothing, onMove = nothing, onRename = nothing, onUseForPm = nothing,
-  onSetProjectEnvironments = nothing, onSetProjectDocker = nothing, onSetProjectSignIn = nothing, onUseComputerEnvironments = nothing,
+  onSetProjectEnvironments = nothing, onSetProjectDocker = nothing, onSetProjectSignIn = nothing, onSetProjectLater = nothing, onUseComputerEnvironments = nothing,
   onAddPoolAccount = nothing, onSignInPoolAccount = nothing, onSaveCopilotAccount = nothing, onUsePoolAccount = nothing,
   onDeletePoolAccount = nothing, onResumeNextPoolAccount = nothing, onMountLoginTerminal = nothing, onCloseLogin = nothing,
 }) {
@@ -297,7 +297,7 @@ export function ExecutionEnvironments({
       ) : (
         <Environments model={model} headingRef={headingRef} onNavigate={onNavigate} onSignIn={signIn} onMove={onMove}
           onOpenToolManagement={onOpenToolManagement} onResumeNextPoolAccount={onResumeNextPoolAccount}
-          onSetProjectEnvironments={onSetProjectEnvironments} onSetProjectDocker={onSetProjectDocker} onSetProjectSignIn={onSetProjectSignIn} onUseComputerEnvironments={onUseComputerEnvironments} />
+          onSetProjectEnvironments={onSetProjectEnvironments} onSetProjectDocker={onSetProjectDocker} onSetProjectSignIn={onSetProjectSignIn} onSetProjectLater={onSetProjectLater} onUseComputerEnvironments={onUseComputerEnvironments} />
       )}
       {login ? (
         <AccountLogin login={login} row={rows.find(item => item.id === login.accountId)} error={model.error} onMount={onMountLoginTerminal} onClose={onCloseLogin} />

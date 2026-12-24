@@ -12548,12 +12548,20 @@ impl AppRuntime {
             FrontendEvent::GithubRepositorySearch { query } => {
                 self.github_repository_search_events(&client_id, &query)
             }
-            FrontendEvent::CloneProjectStart { url, parent_path } => {
-                self.clone_project_start_events(&client_id, &url, &parent_path)
-            }
-            FrontendEvent::ReopenRecentProject { path, request_id } => {
-                self.open_project_path_with_request_events(PathBuf::from(path), request_id)
-            }
+            FrontendEvent::CloneProjectStart {
+                url,
+                parent_path,
+                environments,
+            } => self.clone_project_start_events(&client_id, &url, &parent_path, environments),
+            FrontendEvent::ReopenRecentProject {
+                path,
+                request_id,
+                environments,
+            } => self.open_project_path_with_request_events(
+                PathBuf::from(path),
+                request_id,
+                environments,
+            ),
             FrontendEvent::CheckForUpdates => self.check_for_updates_events(),
             FrontendEvent::ApplyUpdate => self.apply_pending_update_events(&client_id),
             FrontendEvent::ApplyUpdateStart => self.apply_update_start_events(&client_id),
@@ -12635,6 +12643,7 @@ impl AppRuntime {
             | FrontendEvent::SetProjectEnvironmentDocker { .. }
             | FrontendEvent::SetProjectSignIn { .. }
             | FrontendEvent::UseComputerEnvironments
+            | FrontendEvent::SetProjectTakesLater { .. }
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
                 self.execution_environment_events(&client_id, None, event)
@@ -13243,12 +13252,20 @@ impl AppRuntime {
             FrontendEvent::GithubRepositorySearch { query } => {
                 self.github_repository_search_events(&client_id, &query)
             }
-            FrontendEvent::CloneProjectStart { url, parent_path } => {
-                self.clone_project_start_events(&client_id, &url, &parent_path)
-            }
-            FrontendEvent::ReopenRecentProject { path, request_id } => {
-                self.open_project_path_with_request_events(PathBuf::from(path), request_id)
-            }
+            FrontendEvent::CloneProjectStart {
+                url,
+                parent_path,
+                environments,
+            } => self.clone_project_start_events(&client_id, &url, &parent_path, environments),
+            FrontendEvent::ReopenRecentProject {
+                path,
+                request_id,
+                environments,
+            } => self.open_project_path_with_request_events(
+                PathBuf::from(path),
+                request_id,
+                environments,
+            ),
             FrontendEvent::PreviewCloseProject { .. }
             | FrontendEvent::ConfirmCloseProject { .. }
             | FrontendEvent::CancelCloseProject { .. } => self
@@ -14131,6 +14148,7 @@ impl AppRuntime {
             | FrontendEvent::SetProjectEnvironmentDocker { .. }
             | FrontendEvent::SetProjectSignIn { .. }
             | FrontendEvent::UseComputerEnvironments
+            | FrontendEvent::SetProjectTakesLater { .. }
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
                 self.execution_environment_events(&client_id, Some(context), event)

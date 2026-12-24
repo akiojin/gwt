@@ -620,11 +620,17 @@ pub enum FrontendEvent {
     CloneProjectStart {
         url: String,
         parent_path: String,
+        /// What the project uses of this computer; saved before it opens.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        environments: Option<OpeningEnvironments>,
     },
     ReopenRecentProject {
         path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
+        /// What the project uses of this computer; saved before it opens.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        environments: Option<OpeningEnvironments>,
     },
     PreviewCloseProject {
         project_key: String,
@@ -1398,6 +1404,11 @@ pub enum FrontendEvent {
     /// Use every execution environment and sign-in of this computer in the
     /// project, also ones added later.
     UseComputerEnvironments,
+    /// Take what is added to this computer later in the project too, or not
+    /// (runtime-environment-model FR-015).
+    SetProjectTakesLater {
+        on: bool,
+    },
     /// Use one sign-in of this computer in the project, or stop using it there
     /// (runtime-environment-model FR-020).
     SetProjectSignIn {
@@ -3023,6 +3034,28 @@ pub struct ProjectExecutionEnvironmentView {
     pub docker_lifecycle_intent: Option<gwt_agent::DockerLifecycleIntent>,
 }
 
+/// What a project uses of this computer, chosen on the screen that opens it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpeningEnvironments {
+    #[serde(default)]
+    pub environments_off: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    pub sign_ins_off: std::collections::BTreeSet<String>,
+    /// Also use what is added to this computer later.
+    pub later: bool,
+}
+
+/// A project that uses what is added to this computer from now on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LaterEnvironmentProjectView {
+    pub project_key: String,
+    pub title: String,
+    /// The project keeps its own environments, so only another sign-in of one
+    /// it has is used there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sign_ins_only: bool,
+}
+
 /// The current project's available execution environments, in priority order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProjectExecutionEnvironmentsView {
@@ -3033,6 +3066,9 @@ pub struct ProjectExecutionEnvironmentsView {
     /// The project uses this computer's environments, also ones added later.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub follows: bool,
+    /// What is added to this computer later is used here too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takes_later: bool,
     pub entries: Vec<ProjectExecutionEnvironmentView>,
     /// The services of the project's Docker setup, or none without one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3071,6 +3107,9 @@ pub struct ExecutionEnvironmentsView {
     pub tools_without_hooks: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectExecutionEnvironmentsView>,
+    /// Projects that use what is added to this computer from now on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub later_projects: Vec<LaterEnvironmentProjectView>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3517,6 +3556,9 @@ pub enum BackendEvent {
         /// Something with the repository's name is already in `clone_parent`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         clone_exists: bool,
+        /// The project already has its own choice of execution environments.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        environments_chosen: bool,
     },
     /// What the first setup found on this machine. `can_continue` is whether
     /// GitHub, Git and at least one agent tool are ready.
@@ -6576,6 +6618,7 @@ mod tests {
             error: None,
             clone_parent: None,
             clone_exists: false,
+            environments_chosen: false,
         };
         assert_eq!(reply.delivery_policy().kind, "project_inspected");
         assert_eq!(
@@ -7491,7 +7534,7 @@ mod tests {
         .expect("deserialize clone start event");
         assert!(matches!(
             clone,
-            FrontendEvent::CloneProjectStart { url, parent_path }
+            FrontendEvent::CloneProjectStart { url, parent_path, .. }
                 if url == "https://github.com/akiojin/gwt.git"
                     && parent_path == "/tmp/projects"
         ));

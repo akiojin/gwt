@@ -291,6 +291,23 @@ test("adding starts with the tool and explains what cannot be connected", async 
   assert.deepEqual(calls.added, [{ account_id: "codex", via_tool: "openclaw", name: "ChatGPT (OpenClaw)" }]);
 });
 
+// runtime-environment-model FR-021
+test("the projects that would use a new one at once are named before it is added", async () => {
+  const laterProjects = [
+    { id: "a", title: "alpha", signInsOnly: false, url: "/p/a?view=settings" },
+    { id: "b", title: "beta", signInsOnly: true, url: "/p/b?view=settings" },
+  ];
+  const { document, click } = await mount({ accounts: [claude()] }, { view: { name: "add", key: null }, extra: { laterProjects } });
+  const choice = text => [...document.querySelectorAll(".gwt-env__choice")].find(item => item.querySelector("b").textContent === text);
+  assert.equal(document.querySelector("[data-later-projects]"), null);
+  await click(choice("Claude Code").querySelector("input"));
+  assert.match(document.querySelector("[data-later-projects]").textContent, /^2 projects will use it/);
+  assert.equal(document.querySelector("[data-later-projects] a").getAttribute("href"), "/p/a?view=settings");
+  // One that keeps its own list only takes another sign-in of what it has.
+  await click(choice("OpenClaw").querySelector("input"));
+  assert.match(document.querySelector("[data-later-projects]").textContent, /^1 project will use it as soon as you add it:alphaWhat/);
+});
+
 test("Copilot takes a masked token instead of a sign-in terminal", async () => {
   const { document, click, calls } = await mount({ accounts: [] }, { view: { name: "add", key: null } });
   await click([...document.querySelectorAll(".gwt-env__choice")].find(item => item.querySelector("b").textContent === "GitHub Copilot").querySelector("input"));

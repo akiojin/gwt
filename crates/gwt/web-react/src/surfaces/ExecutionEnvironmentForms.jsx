@@ -14,6 +14,23 @@ function Choice({ name, checked, label, hint, reason, onPick }) {
   );
 }
 
+// Every project that takes new ones starts using this one at once
+// (runtime-environment-model FR-021), so it is said before it is added.
+function LaterProjects({ projects }) {
+  if (!projects.length) return null;
+  return (
+    <div className="exec-env__hint exec-env__later" data-later-projects>
+      <p>{projects.length === 1 ? "1 project will use it as soon as you add it:" : `${projects.length} projects will use it as soon as you add it:`}</p>
+      <ul>
+        {projects.map(project => (
+          <li key={project.id}>{project.url ? <a href={project.url} target="_blank" rel="noopener">{project.title}</a> : project.title}</li>
+        ))}
+      </ul>
+      <p>What a project uses is set in its settings.</p>
+    </div>
+  );
+}
+
 // Tool first, then what it connects to, the same two steps for every tool.
 export function AddEnvironment({ model, headingRef, onNavigate, onAdd, onSignIn, onSaveCopilot }) {
   const id = useId();
@@ -73,6 +90,7 @@ export function AddEnvironment({ model, headingRef, onNavigate, onAdd, onSignIn,
             <p className="exec-env__hint">{`Sign in to this plan in ${tool.name} itself. gwt reads its settings and does not change them.`}</p>
           </>
         ) : copilot ? <CopilotTokenFields /> : null}
+        {connection ? <LaterProjects projects={(model.laterProjects || []).filter(project => connection.kind === "sign_in" || !project.signInsOnly)} /> : null}
         {model.error ? <p className="exec-env__error" role="alert">{model.error}</p> : null}
         <div className="exec-env__actions">
           <button type="button" onClick={() => onNavigate("environments")}>Cancel</button>

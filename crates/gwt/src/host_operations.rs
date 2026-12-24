@@ -412,6 +412,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("SaveCopilotAccount", SIGN_IN),
     ("SaveFirstRunSetup", CHOOSE_PM),
     ("SetProjectSignIn", PROJECT_SIGN_INS),
+    ("SetProjectTakesLater", PROJECT_SIGN_INS),
     (
         "SaveGitIdentity",
         "Set the name and email Git records in gwt's settings, under General.",

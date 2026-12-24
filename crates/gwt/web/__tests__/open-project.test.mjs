@@ -159,3 +159,57 @@ test("a failed copy keeps the choice and links a project that is already here", 
   assert.equal(find("[data-open-error] a").getAttribute("href"), `/p/${KEY}`);
   assert.equal(find("[data-open-start]").disabled, false);
 });
+
+// runtime-environment-model FR-021: a work project need not use a private plan.
+const account = (id, name, tool) => ({ id, name, tool, tool_name: tool, service_name: tool, sign_in: "signed_in" });
+const environment = (id, name, kind = "set", tool = id, accountId = id) => ({
+  id, name, kind, account_id: accountId, account_name: name, via_tool: tool, via_tool_name: tool, runtime: {}, tool_installed: true, projects: [],
+});
+const computer = {
+  accounts: [account("claude", "Private", "claude"), account("claude-2", "Work", "claude"), account("codex", "Codex", "codex")],
+  environments: [environment("claude", "Claude Code"), environment("codex", "Codex")],
+  pm: { saved: true, entries: [{ environment_id: "codex" }, { environment_id: "claude" }] },
+};
+
+test("the tools and sign-ins a project may use are chosen before it opens", () => {
+  const { open, find, last, type, answer, socket, press } = fixture("?view=open&from=folder");
+  assert.ok(last("get_execution_environments"));
+  socket.deliver({ kind: "execution_environments", view: computer });
+  type("/home/dev/client-work");
+  answer(found);
+  const rows = () => [...open().querySelectorAll("[data-open-environment]")].map(row => [row.dataset.openEnvironment, row.querySelector("input").checked]);
+  assert.deepEqual(rows(), [["codex", true], ["claude", true], ["claude-2", true]], "this computer's order, all in use");
+  press("[data-open-start]");
+  assert.equal(last("reopen_recent_project").environments, undefined, "nothing chosen, nothing saved");
+  socket.deliver({ kind: "project_open_error", request_id: last("reopen_recent_project").request_id, message: "Busy" });
+
+  const turn = selector => find(`${selector} input`).click();
+  turn('[data-open-environment="claude"]');
+  turn("[data-open-later]");
+  assert.match(find("[data-open-later]").textContent, /stays off here until you turn it on/);
+  press("[data-open-start]");
+  assert.deepEqual(last("reopen_recent_project").environments, { environments_off: [], sign_ins_off: ["claude"], later: false });
+  socket.deliver({ kind: "project_open_error", request_id: last("reopen_recent_project").request_id, message: "Busy" });
+
+  turn('[data-open-environment="claude-2"]');
+  press("[data-open-start]");
+  assert.deepEqual(last("reopen_recent_project").environments, { environments_off: ["claude"], sign_ins_off: [], later: false });
+  socket.deliver({ kind: "project_open_error", request_id: last("reopen_recent_project").request_id, message: "Busy" });
+  turn('[data-open-environment="codex"]');
+  assert.equal(find("[data-open-start]").disabled, true);
+  assert.match(find("[data-open-environments]").textContent, /Keep at least one/);
+});
+
+test("nothing is asked with a single tool, or for a project that chose before", () => {
+  const { find, type, answer, socket } = fixture("?view=open&from=folder");
+  socket.deliver({ kind: "execution_environments", view: { ...computer, accounts: computer.accounts.slice(2), environments: computer.environments.slice(1) } });
+  type("/home/dev/garden");
+  answer(found);
+  assert.equal(find("[data-open-environments]"), null);
+  socket.deliver({ kind: "execution_environments", view: computer });
+  assert.ok(find("[data-open-environments]"));
+  find("[data-setup-back]").click();
+  type("/home/dev/garden");
+  answer(found, { environments_chosen: true });
+  assert.equal(find("[data-open-environments]"), null);
+});

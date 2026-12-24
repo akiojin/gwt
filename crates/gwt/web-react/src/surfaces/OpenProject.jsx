@@ -42,6 +42,34 @@ function Pick({ view, actions, titleRef }) {
   );
 }
 
+// More than one tool or sign-in: the ones this project may use are chosen
+// here, before anything starts in it.
+function Environments({ view, opening, actions }) {
+  return (
+    <fieldset className="gwt-open__environments" data-open-environments disabled={opening}>
+      <legend>{view.title}</legend>
+      <p className="gwt-initial__lead">{view.lead}</p>
+      <ul className="gwt-initial__list">
+        {view.rows.map(row => (
+          <li key={row.id}>
+            <label className="gwt-initial__row" data-open-environment={row.id}>
+              <span className="gwt-initial__text"><b>{row.name}</b>{row.detail ? <span>{row.detail}</span> : null}</span>
+              <input type="checkbox" role="switch" className="settings-checkbox settings-switch" checked={row.on} onChange={() => actions.useEnvironment(row.id, !row.on)} />
+            </label>
+          </li>
+        ))}
+        <li>
+          <label className="gwt-initial__row" data-open-later>
+            <span className="gwt-initial__text"><b>{view.later}</b><span>{view.laterHint}</span></span>
+            <input type="checkbox" role="switch" className="settings-checkbox settings-switch" checked={view.laterOn} onChange={() => actions.useLater(!view.laterOn)} />
+          </label>
+        </li>
+      </ul>
+      {view.warning ? <p className="gwt-initial__notice gwt-initial__error" role="alert">{view.warning}</p> : null}
+    </fieldset>
+  );
+}
+
 function Confirm({ view, actions, titleRef }) {
   return (
     <>
@@ -59,6 +87,7 @@ function Confirm({ view, actions, titleRef }) {
           ))}
         </ul>
       ) : null}
+      {view.environments ? <Environments view={view.environments} opening={view.opening} actions={actions} /> : null}
       {view.facts.length ? (
         <details className="gwt-open__facts">
           <summary>{view.factsTitle}</summary>

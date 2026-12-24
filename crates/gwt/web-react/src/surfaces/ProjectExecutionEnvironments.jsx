@@ -28,7 +28,9 @@ const PROJECT = Object.freeze({
   last: "At least one stays on. A project with none cannot start a session.",
   notInstalled: tool => `${tool} is not installed on this computer.`,
   manage: "Manage execution environments",
-  follows: "An environment added to this computer later is used here too.",
+  later: "Also use the ones added to this computer later",
+  laterOn: "What you add or sign in to later is used here too.",
+  laterOff: "What you add or sign in to later stays off here until you turn it on.",
   ownList: "This project keeps its own choice. An environment added to this computer later stays off here.",
   same: "Same as this computer",
   sameAsk: "Use every execution environment and sign-in of this computer in this project, also ones added later?",
@@ -219,13 +221,15 @@ function ProjectRow({ row, onSave, onSignIn, docker }) {
   );
 }
 
-function ProjectChoices({ view, error, onSave, onSaveDocker, onSignIn, onSameAsComputer, onManage }) {
+function ProjectChoices({ view, error, onSave, onSaveDocker, onSignIn, onLater, onSameAsComputer, onManage }) {
+  const laterId = useId();
   const [asking, setAsking] = useState(false);
   const entries = view?.project?.entries || [];
   const services = view?.project?.docker_services || [];
   const docker = services.length > 0 || entries.some(entry => entry.docker_service) ? { services, onSaveDocker } : null;
   const { rows, ownOrder } = projectEnvironmentChoices(view);
-  const changed = !view?.project?.follows || rows.some(row => !row.on) || (view.project.sign_ins_off || []).length > 0;
+  const { follows = false, takes_later: later = false } = view?.project || {};
+  const changed = !follows || !later || rows.some(row => !row.on) || (view.project.sign_ins_off || []).length > 0;
   return (
     <section className="project-environments" aria-label={PROJECT.title} data-environment-list="project">
       <h3 className="settings-card-title">{PROJECT.title}</h3>
@@ -235,7 +239,19 @@ function ProjectChoices({ view, error, onSave, onSaveDocker, onSignIn, onSameAsC
           <ul className="settings-card project-environments__choices" aria-label={PROJECT.title}>
             {rows.map(row => <ProjectRow key={row.id} row={row} onSave={onSave} onSignIn={onSignIn} docker={docker} />)}
           </ul>
-          {view.project.saved ? <p className="settings-help">{view.project.follows ? PROJECT.follows : PROJECT.ownList}</p>
+          {follows || later ? (
+            <div className="settings-row" data-later="">
+              <div className="settings-row-text">
+                <label className="settings-row-title" htmlFor={laterId}>{PROJECT.later}</label>
+                <p className="settings-help" id={`${laterId}-help`}>{later ? PROJECT.laterOn : PROJECT.laterOff}</p>
+              </div>
+              <div className="settings-row-control">
+                <input id={laterId} type="checkbox" role="switch" className="settings-checkbox settings-switch" checked={later}
+                  aria-describedby={`${laterId}-help`} onChange={() => onLater(!later)} />
+              </div>
+            </div>
+          ) : null}
+          {view.project.saved ? follows || later ? null : <p className="settings-help">{PROJECT.ownList}</p>
             : <p className="settings-help">{PROJECT.unsaved}</p>}
           {view.project.saved && ownOrder ? <p className="settings-help" data-own-order="">{PROJECT.ownOrder(ownOrder)}</p> : null}
           {docker ? <p className="settings-help" data-docker-help="">{PROJECT.dockerHelp}</p> : null}
@@ -314,15 +330,15 @@ function Add({ view, ids, onSave }) {
   );
 }
 
-export function ProjectExecutionEnvironments({ store, onSave = () => {}, onSaveDocker = () => {}, onSignIn = () => {}, onSameAsComputer = () => {}, onManage = () => {} }) {
+export function ProjectExecutionEnvironments({ store, onSave = () => {}, onSaveDocker = () => {}, onSignIn = () => {}, onLater = () => {}, onSameAsComputer = () => {}, onManage = () => {} }) {
   const { view = null, error = null } = useStoreSelector(store, selectModel) || {};
-  return <ProjectChoices view={view} error={error} onSave={onSave} onSaveDocker={onSaveDocker} onSignIn={onSignIn} onSameAsComputer={onSameAsComputer} onManage={onManage} />;
+  return <ProjectChoices view={view} error={error} onSave={onSave} onSaveDocker={onSaveDocker} onSignIn={onSignIn} onLater={onLater} onSameAsComputer={onSameAsComputer} onManage={onManage} />;
 }
 
 // Issue #7648 AC-6: the same choice on the Execution environments screen,
 // drawn from that screen's own view. It has no "Manage" link: it is already there.
-export function ProjectPriorityList({ view, onSave = () => {}, onSaveDocker = () => {}, onSignIn = () => {}, onSameAsComputer = () => {} }) {
-  return <ProjectChoices view={view} error={null} onSave={onSave} onSaveDocker={onSaveDocker} onSignIn={onSignIn} onSameAsComputer={onSameAsComputer} onManage={null} />;
+export function ProjectPriorityList({ view, onSave = () => {}, onSaveDocker = () => {}, onSignIn = () => {}, onLater = () => {}, onSameAsComputer = () => {} }) {
+  return <ProjectChoices view={view} error={null} onSave={onSave} onSaveDocker={onSaveDocker} onSignIn={onSignIn} onLater={onLater} onSameAsComputer={onSameAsComputer} onManage={null} />;
 }
 
 export function PmExecutionEnvironments({ store, onSave = () => {}, onManage = () => {} }) {

@@ -419,7 +419,7 @@ export function createToolNavigation(parent, actions) {
 // the backend (`execution_environments`); the usage snapshot and the tool
 // catalog stay owned by their models. This host only derives rows.
 export function createExecutionEnvironments({
-  document, usageModel, supportedAgentsModel, getAccountUsage,
+  document, projectUrl = null, usageModel, supportedAgentsModel, getAccountUsage,
   toolActions, onOpenToolManagement, onSetUsageCollection, openLoginTerminal, loginEventModel, definitionsModel = null, send = () => {}, scheduleFrame,
 }) {
   let definitions = null;
@@ -435,6 +435,10 @@ export function createExecutionEnvironments({
       definitions,
       rows: connectionRows(definitions, accountPools(definitions, accounts), environmentRows(definitions, snapshot, agents)),
       choices: addChoices(definitions),
+      laterProjects: (definitions?.later_projects || []).map(project => ({
+        id: project.project_key, title: project.title, signInsOnly: Boolean(project.sign_ins_only),
+        url: projectUrl ? `${projectUrl(project.project_key)}?view=settings` : null,
+      })),
       activeSessions: definitions?.active_sessions || [],
       providerUsage: providerRows(snapshot),
     };
@@ -543,6 +547,7 @@ export function createExecutionEnvironments({
     onDelete: id => request({ kind: "delete_execution_environment", environment_id: id }, { name: "environments", key: null }),
     onSetProjectEnvironments: ids => request({ kind: "set_project_execution_environments", environment_ids: ids }),
     onUseComputerEnvironments: () => request({ kind: "use_computer_environments" }),
+    onSetProjectLater: on => request({ kind: "set_project_takes_later", on }),
     onSetProjectSignIn: (id, on) => request({ kind: "set_project_sign_in", account_id: id, on }),
     onSetProjectDocker: (id, docker) => request({ kind: "set_project_environment_docker", environment_id: id, ...docker }),
     onMove: (id, direction) => {

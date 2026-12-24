@@ -473,10 +473,10 @@ impl Store {
     }
 
     pub(crate) fn for_project(mut self, root: &Path) -> io::Result<Self> {
-        let off =
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))?
-                .sign_ins_off;
-        self.accounts.retain(|account| !off.contains(&account.id));
+        let prefs =
+            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))?;
+        self.accounts
+            .retain(|account| prefs.uses_sign_in(&account.id));
         Ok(self)
     }
 
@@ -1313,6 +1313,12 @@ mod tests {
         // A sign-in added later is used without asking.
         mutate(|store| store.add_pool_account("codex").map(|_| ())).unwrap();
         assert_eq!(used(&root).len(), 2);
+        // Unless the project takes nothing new.
+        crate::mutate_issue_monitor_prefs(&path, |prefs| {
+            prefs.environments_known = Some(ids.iter().cloned().collect());
+        })
+        .unwrap();
+        assert_eq!(used(&root), ids[1..]);
     }
 
     #[test]

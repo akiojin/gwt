@@ -4423,6 +4423,7 @@ mod tests {
             &gwt::FrontendEvent::ReopenRecentProject {
                 path: "/tmp/repo".to_string(),
                 request_id: None,
+                environments: None,
             }
         ));
 
@@ -7862,6 +7863,7 @@ mod tests {
                 gwt::FrontendEvent::ReopenRecentProject {
                     path: scratch.display().to_string(),
                     request_id: None,
+                    environments: None,
                 },
             )
             .is_empty());

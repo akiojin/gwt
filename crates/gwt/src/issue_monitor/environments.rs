@@ -75,6 +75,58 @@ impl IssueMonitorLaunchProfile {
     }
 }
 
+/// What a project uses of this computer's execution environments and sign-ins
+/// (runtime-environment-model FR-015 and FR-020).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectEnvironmentChoice {
+    /// See [`IssueMonitorPrefs::environments_off`].
+    pub off: Option<BTreeSet<String>>,
+    /// See [`IssueMonitorPrefs::sign_ins_off`].
+    pub sign_ins_off: BTreeSet<String>,
+    /// See [`IssueMonitorPrefs::environments_known`].
+    pub known: Option<BTreeSet<String>>,
+}
+
+impl ProjectEnvironmentChoice {
+    /// Use the environments of this computer without `off`. An environment
+    /// the project uses from now on is one it knows.
+    pub fn leave_out_environments(&mut self, store: &Store, off: BTreeSet<String>) {
+        if let Some(known) = &mut self.known {
+            known.extend(
+                store
+                    .environments
+                    .iter()
+                    .map(|environment| &environment.id)
+                    .filter(|id| !off.contains(*id))
+                    .cloned(),
+            );
+        }
+        self.off = Some(off);
+    }
+
+    /// Take what is added to this computer later, or not. What the project
+    /// uses now stays the same.
+    pub fn take_later(&mut self, store: &Store, later: bool) {
+        let environments = || store.environments.iter().map(|item| item.id.clone());
+        let accounts = || store.accounts.iter().map(|item| item.id.clone());
+        match (&self.known, later) {
+            (Some(known), true) => {
+                let unknown = |id: &String| !known.contains(id);
+                self.off
+                    .get_or_insert_with(BTreeSet::new)
+                    .extend(environments().filter(unknown));
+                self.sign_ins_off.extend(accounts().filter(unknown));
+                self.known = None;
+            }
+            (None, false) => {
+                self.off.get_or_insert_with(BTreeSet::new);
+                self.known = Some(environments().chain(accounts()).collect());
+            }
+            _ => {}
+        }
+    }
+}
+
 impl IssueMonitorPrefs {
     /// The saved list's tools in priority order, or `None` when the list was
     /// never saved and launches choose as they always did.
@@ -114,17 +166,61 @@ impl IssueMonitorPrefs {
         })
     }
 
+    fn knows(&self, id: &str) -> bool {
+        self.environments_known
+            .as_ref()
+            .is_none_or(|known| known.contains(id))
+    }
+
+    fn uses_environment(&self, id: &str) -> bool {
+        self.knows(id)
+            && self
+                .environments_off
+                .as_ref()
+                .is_none_or(|off| !off.contains(id))
+    }
+
+    /// Whether the project uses a sign-in of this computer.
+    pub fn uses_sign_in(&self, account_id: &str) -> bool {
+        self.knows(account_id) && !self.sign_ins_off.contains(account_id)
+    }
+
+    /// The sign-ins of this computer that the project does not use, also ones
+    /// added since it chose.
+    pub fn sign_ins_left_out(&self, store: &Store) -> BTreeSet<String> {
+        store
+            .accounts
+            .iter()
+            .filter(|account| !self.uses_sign_in(&account.id))
+            .map(|account| account.id.clone())
+            .collect()
+    }
+
+    /// Whether what is added to this computer later is used here too.
+    pub fn takes_later_environments(&self) -> bool {
+        self.environments_known.is_none()
+            && (self.environments_off.is_some() || self.execution_environments.is_empty())
+    }
+
+    pub fn environment_choice(&self) -> ProjectEnvironmentChoice {
+        ProjectEnvironmentChoice {
+            off: self.environments_off.clone(),
+            sign_ins_off: self.sign_ins_off.clone(),
+            known: self.environments_known.clone(),
+        }
+    }
+
     /// This computer's environments in its order, without the ones the project
     /// leaves out. `None` while the project keeps a list of its own.
     pub(crate) fn followed_environments(
         &self,
         store: &Store,
     ) -> Option<Vec<ProjectExecutionEnvironment>> {
-        let off = self.environments_off.as_ref()?;
+        self.environments_off.as_ref()?;
         let mut list: Vec<_> = store
             .environments
             .iter()
-            .filter(|environment| !off.contains(&environment.id))
+            .filter(|environment| self.uses_environment(&environment.id))
             .map(|environment| {
                 let kept = self
                     .execution_environments
@@ -548,19 +644,11 @@ impl IssueMonitorState {
         true
     }
 
-    /// Use this computer's environments without `off`. The project's Docker
-    /// values stay.
-    pub fn follow_environments(&mut self, off: BTreeSet<String>) -> bool {
-        let changed = self.environments_off.as_ref() != Some(&off);
-        self.environments_off = Some(off);
-        changed
-    }
-
-    /// Replace the sign-ins this project does not use.
-    pub fn set_sign_ins_off(&mut self, account_ids: BTreeSet<String>) -> bool {
-        let changed = self.sign_ins_off != account_ids;
-        self.sign_ins_off = account_ids;
-        changed
+    /// Replace what the project uses of this computer. Its Docker values stay.
+    pub fn set_environment_choice(&mut self, choice: ProjectEnvironmentChoice) {
+        self.environments_off = choice.off;
+        self.sign_ins_off = choice.sign_ins_off;
+        self.environments_known = choice.known;
     }
 }
 
@@ -981,7 +1069,12 @@ mod tests {
         let tools = |monitor: &IssueMonitorState| monitor.prefs().environment_tools().unwrap();
         assert_eq!(tools(&monitor), ["claude"]);
 
-        assert!(monitor.follow_environments(BTreeSet::new()));
+        let use_all_but = |monitor: &mut IssueMonitorState, off: BTreeSet<String>| {
+            let mut choice = monitor.prefs().environment_choice();
+            choice.leave_out_environments(&execution_environments::load().unwrap(), off);
+            monitor.set_environment_choice(choice);
+        };
+        use_all_but(&mut monitor, BTreeSet::new());
         assert_eq!(tools(&monitor), ["codex", "claude"]);
         assert_eq!(pick(&monitor.prefs(), 42).as_deref(), Some("codex"));
         register("grok");
@@ -995,13 +1088,42 @@ mod tests {
         assert_eq!(docker.as_deref(), Some("app"), "Docker values stay");
 
         let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect();
-        monitor.follow_environments(ids(&["codex"]));
+        use_all_but(&mut monitor, ids(&["codex"]));
         assert_eq!(tools(&monitor), ["claude", "grok"]);
-        monitor.follow_environments(ids(&["codex", "claude", "grok"]));
+        use_all_but(&mut monitor, ids(&["codex", "claude", "grok"]));
         assert_eq!(pick(&monitor.prefs(), 42), None);
         let saved = serde_json::to_string(&monitor.prefs()).unwrap();
         let restored: IssueMonitorPrefs = serde_json::from_str(&saved).unwrap();
         assert_eq!(restored.environments_off, monitor.prefs().environments_off);
+
+        // FR-015: a project that takes nothing new keeps what it uses now.
+        use_all_but(&mut monitor, ids(&["codex"]));
+        let turn = |monitor: &mut IssueMonitorState, later: bool| {
+            let mut choice = monitor.prefs().environment_choice();
+            choice.take_later(&execution_environments::load().unwrap(), later);
+            monitor.set_environment_choice(choice);
+        };
+        turn(&mut monitor, false);
+        assert!(!monitor.prefs().takes_later_environments());
+        register("gh");
+        let used = |monitor: &IssueMonitorState| -> Vec<String> {
+            let store = execution_environments::load().unwrap();
+            let list = monitor.prefs().followed_environments(&store).unwrap();
+            list.into_iter().map(|entry| entry.tool).collect()
+        };
+        assert_eq!(used(&monitor), ["claude", "grok"]);
+        assert!(!monitor.prefs().uses_sign_in("gh"));
+        assert!(monitor.prefs().uses_sign_in("claude"));
+        // Turning a new one on by hand is enough to use it.
+        let mut chosen = monitor.clone();
+        use_all_but(&mut chosen, ids(&["codex"]));
+        assert_eq!(used(&chosen), ["claude", "grok", "gh"]);
+        assert!(chosen.prefs().uses_sign_in("gh"));
+        // Taking new ones again does not bring in the ones it missed.
+        turn(&mut monitor, true);
+        assert_eq!(used(&monitor), ["claude", "grok"]);
+        assert!(monitor.prefs().takes_later_environments());
+        assert!(!monitor.prefs().uses_sign_in("gh"));
     }
 
     #[test]

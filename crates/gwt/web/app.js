@@ -6510,7 +6510,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // provider usage, reset times and limit state, opened from the top bar.
       const executionEnvironments = createExecutionEnvironments({
         toolActions,
-        document, usageModel, supportedAgentsModel, getAccountUsage, send,
+        document, projectUrl: projectUrlPath, usageModel, supportedAgentsModel, getAccountUsage, send,
         definitionsModel: executionEnvironmentsModel,
         loginEventModel: poolLoginEventModel,
         openLoginTerminal: (element, onData) => {
