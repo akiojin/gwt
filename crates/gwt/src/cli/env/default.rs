@@ -461,6 +461,17 @@ impl CliEnv for DefaultCliEnv {
             number,
         )
     }
+    fn merged_required_ci_passed(&mut self, number: u64, reviewed_sha: &str) -> Result<(), String> {
+        let (owner, repo) = self
+            .github_repository()
+            .map_err(|error| error.to_string())?;
+        crate::issue_monitor_review::merged_required_ci_passed(
+            &self.repo_path,
+            &format!("{owner}/{repo}"),
+            number,
+            reviewed_sha,
+        )
+    }
     fn fetch_completion_pr(
         &mut self,
         number: u64,

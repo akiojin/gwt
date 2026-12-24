@@ -593,11 +593,12 @@ impl OwnerState {
             deleted_account_hold(&pool.other_environments)
         } else if let Some(reset) = state.next_check {
             format!(
-                "Waiting to resume (account resets at {})",
+                "{} {})",
+                crate::pm_limit::ACCOUNT_RESETS_AT,
                 reset.to_rfc3339()
             )
         } else {
-            "Waiting to resume (account reset time unknown)".into()
+            crate::pm_limit::ACCOUNT_RESET_UNKNOWN.into()
         };
         let agent = self.runtimes[id]
             .agent

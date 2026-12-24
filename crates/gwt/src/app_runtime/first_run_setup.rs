@@ -15,7 +15,7 @@ impl AppRuntime {
         save: Option<(Option<String>, Option<String>)>,
     ) -> Vec<OutboundEvent> {
         let installed = self.installed_tools();
-        let has_projects = !self.tabs.is_empty() || !self.recent_projects.is_empty();
+        let has_projects = self.listed_tabs().next().is_some() || !self.recent_projects.is_empty();
         let proxy = self.proxy.clone();
         let reply_to = client_id.clone();
         match self.blocking_tasks.try_spawn(move || {
