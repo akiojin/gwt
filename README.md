@@ -1511,6 +1511,28 @@ live gwt launch, together with its local branch. An unqualified call is a dry
 run listing the candidates and every kept worktree with its reason; pass
 `dry_run: false` to remove and `branches: [...]` to limit the sweep. Shared
 base-branch workspaces and the same protected worktrees are never removed.
+A worktree that holds anything Git does not show in `git status` and gwt cannot
+recognize — an ignored `.env`, a test result — is kept and names the file. The
+agent's own records (`tasks/`, `.gwt/`) are copied to
+`~/.gwt/projects/<repo-hash>/worktree-archive/` before the worktree goes.
+
+gwt can also remove the worktree of a task on its own once its Issue is closed.
+This is off by default. Switch it on in `~/.gwt/config.toml`, for the host or
+per project:
+
+```toml
+[worktree_cleanup]
+mode = "auto" # "off" (default), "propose" (report only) or "auto"
+
+[worktree_cleanup.projects]
+"owner/repository" = "off"
+```
+
+It applies to tasks that complete after it is switched on, needs Issues
+running, waits ten minutes after the close, and keeps a worktree for the same
+reasons as `worktree.remove_merged`. `issue.monitor.status` lists the latest
+results under `worktree_cleanup`. The exact conditions are in the
+[worktree cleanup spec](specs/workspace/worktree-cleanup.md).
 
 Automatic low-disk GC reclaims merged idle caches first. If disk space still
 falls below the configured `[build_artifact_gc]` thresholds, it then reclaims
@@ -1536,7 +1558,7 @@ Workspace's `Clean Up` action or `Clean Up Ready` for the eligible group.
 Existing issue worktrees remain listed there after their Work is closed;
 their Work history stays closed and they have no active owner.
 These actions show a confirmation before removal; whole worktrees are not
-automatically pruned. Live agents/processes and production changes keep a
+automatically pruned unless you switch on `[worktree_cleanup]`. Live agents/processes and production changes keep a
 Workspace out of the ready group.
 
 ### Free provider resets
