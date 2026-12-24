@@ -62,6 +62,28 @@ pub struct CertifiedCriterion {
     pub text: String,
     pub met: bool,
     pub evidence: String,
+    /// The owner's own word on a criterion only the owner judges (FR-013).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_approval: Option<OwnerApproval>,
+}
+
+impl CertifiedCriterion {
+    /// Whether this judgment may complete its criterion.
+    fn completes(&self) -> bool {
+        self.met
+            && (self.owner_approval.is_some()
+                || !crate::issue_monitor_gate::owner_judges(&self.text))
+    }
+}
+
+/// The message in which the owner approved a criterion: a human turn of the
+/// Project Manager's conversation, read from that Session's own record. The
+/// words stay on this machine; the Issue only says that they exist.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OwnerApproval {
+    pub session_id: String,
+    pub message_id: String,
+    pub words: String,
 }
 
 /// Issue #8528: the durable certification of one Issue, the only input that
@@ -200,7 +222,7 @@ pub fn outstanding_criteria(
             certification
                 .criteria
                 .iter()
-                .any(|judged| judged.met && judged.id == id && judged.text == text)
+                .any(|judged| judged.completes() && judged.id == id && judged.text == text)
         })
     };
     let mut outstanding = criteria.unchecked.clone();
@@ -720,11 +742,55 @@ mod tests {
                     text: "done".into(),
                     met: true,
                     evidence: "PR #7".into(),
+                    owner_approval: None,
                 }],
                 settled: false,
             },
         )
         .unwrap();
+    }
+
+    /// FR-013: a saved certification without the owner's approval, such as one
+    /// an earlier version wrote, leaves the criterion outstanding.
+    #[test]
+    fn a_visual_criterion_stays_outstanding_without_the_owners_approval() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = tempfile::tempdir().unwrap();
+        let criteria = crate::issue_monitor_gate::classify_acceptance_criteria(
+            "## Acceptance Criteria\n- [x] AC-1: saves\n- [x] AC-2: blue (visual)\n- [x] AC-3: simple enough (owner)\n",
+        );
+        let certify = |owner_approval: Option<OwnerApproval>| {
+            save_certification(
+                repo.path(),
+                &IssueCertification {
+                    issue_number: 7,
+                    certified_by: "pm".into(),
+                    certified_at: "2026-12-24T00:00:00Z".into(),
+                    criteria: criteria
+                        .criterion_texts
+                        .iter()
+                        .map(|(id, text)| CertifiedCriterion {
+                            id: id.clone(),
+                            text: text.clone(),
+                            met: true,
+                            evidence: "PR #7".into(),
+                            owner_approval: owner_approval.clone(),
+                        })
+                        .collect(),
+                    settled: false,
+                },
+            )
+            .unwrap();
+            outstanding_criteria(repo.path(), 7, &criteria)
+        };
+        assert_eq!(certify(None), ["AC-2", "AC-3"]);
+        assert!(certify(Some(OwnerApproval {
+            session_id: "pm".into(),
+            message_id: "turn".into(),
+            words: "ok".into(),
+        }))
+        .is_empty());
     }
 
     fn seed_open_issue(client: &FakeIssueClient, number: u64, comments: Vec<&str>) {

@@ -521,8 +521,10 @@ pub(super) struct StartupRestoreFacts {
     pub has_resume_session: bool,
     /// Another Session already claimed the same conversation handle.
     pub duplicate_resume_session: bool,
-    /// Issue #4441 (AC-2): a newer window for the same owner Issue is already
-    /// admitted, and this one holds no assignment of its own (Issue #8949).
+    /// Issue #4441 (AC-2): the scheduler launched this window without anybody
+    /// asking, a newer window for the same owner Issue is already admitted, and
+    /// this one holds no assignment of its own (Issue #8949). A window a person
+    /// opened is never a duplicate (execution-gate-removal FR-006).
     pub duplicate_owner_issue: bool,
     pub already_running: bool,
 }
@@ -1041,7 +1043,8 @@ impl AppRuntime {
                 duplicate_resume_session: native_session_id
                     .as_deref()
                     .is_some_and(|native| resumed_native_sessions.contains(native)),
-                duplicate_owner_issue: !assigned.contains(&session.id)
+                duplicate_owner_issue: session.launch_route == gwt_agent::LaunchRoute::Autonomous
+                    && !assigned.contains(&session.id)
                     && session
                         .linked_issue_number
                         .is_some_and(|issue| restored_owner_issues.contains(&issue)),
@@ -2652,7 +2655,10 @@ impl AppRuntime {
         } else {
             HashSet::new()
         };
-        let level = if applied { "info" } else { "error" };
+        let level = match settlement.outcome {
+            gwt_core::update::UpdateResumeOutcome::VersionMismatch { .. } => "error",
+            _ => "info",
+        };
         tracing::info!(
             target: "gwt::startup",
             outcome = ?settlement.outcome,

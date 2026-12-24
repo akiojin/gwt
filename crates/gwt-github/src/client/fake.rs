@@ -19,11 +19,12 @@ use time::{format_description::well_known::Rfc3339, macros::datetime, Duration};
 use crate::client::{
     ApiError, CollectionGeneration, CommentId, CommentSnapshot, CommitComparison,
     CompleteCollection, CreateRepositoryIssue, FetchResult, IssueClient, IssueCloseReason,
-    IssueFieldsPatch, IssueNumber, IssueSnapshot, IssueState, LabelAssignment, MergedPullRequest,
-    OwnerMutationError, OwnerMutationResult, OwnerRepositoryClient, RepositoryActorType,
-    RepositoryAuthorAssociation, RepositoryComment, RepositoryIdentity, RepositoryIssue,
-    RepositoryIssueKind, RepositoryRelease, ResolutionDeadline, SpecListFilter, SpecSummary,
-    ThemeIssue, ThemeListing, UpdatedAt,
+    IssueFieldsPatch, IssueNumber, IssueParent, IssuePlacement, IssueSnapshot, IssueState,
+    LabelAssignment, MergedPullRequest, OwnerMutationError, OwnerMutationResult,
+    OwnerRepositoryClient, RepositoryActorType, RepositoryAuthorAssociation, RepositoryComment,
+    RepositoryIdentity, RepositoryIssue, RepositoryIssueKind, RepositoryRelease,
+    ResolutionDeadline, SpecListFilter, SpecSummary, ThemeIssue, ThemeListing, ThemeSubIssue,
+    UpdatedAt, THEME_LABEL,
 };
 
 type FetchHook = Box<dyn FnOnce() + Send>;
@@ -48,6 +49,8 @@ pub struct FakeIssueClient {
     /// error and writes nothing (Issue #3865 AC-5).
     fail_next_issue_patch: Arc<Mutex<Option<ApiError>>>,
     fail_next_fetch: Arc<Mutex<Option<ApiError>>>,
+    fail_next_create_issue_reply: Arc<Mutex<Option<ApiError>>>,
+    fail_next_sub_issue_write: Arc<Mutex<Option<ApiError>>>,
     after_next_fetch: Arc<Mutex<Option<FetchHook>>>,
 }
 
@@ -57,6 +60,8 @@ struct FakeState {
     /// Recorded call log for tests (operation + target).
     pub call_log: Vec<String>,
     themes: Vec<ThemeIssue>,
+    /// Sub-issue → parent, as written through the client.
+    parents: HashMap<IssueNumber, IssueNumber>,
     owner_issues: HashMap<RepositoryIdentity, HashMap<IssueNumber, RepositoryIssue>>,
     owner_comments: HashMap<(RepositoryIdentity, IssueNumber), Vec<RepositoryComment>>,
     merged_pull_requests: HashMap<(RepositoryIdentity, IssueNumber), MergedPullRequest>,
@@ -123,6 +128,7 @@ impl FakeIssueClient {
                 label_assignments: HashMap::new(),
                 call_log: Vec::new(),
                 themes: Vec::new(),
+                parents: HashMap::new(),
                 owner_issues: HashMap::new(),
                 owner_comments: HashMap::new(),
                 merged_pull_requests: HashMap::new(),
@@ -146,6 +152,8 @@ impl FakeIssueClient {
             corrupt_next_create_comment: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             fail_next_issue_patch: Arc::new(Mutex::new(None)),
             fail_next_fetch: Arc::new(Mutex::new(None)),
+            fail_next_create_issue_reply: Arc::new(Mutex::new(None)),
+            fail_next_sub_issue_write: Arc::new(Mutex::new(None)),
             after_next_fetch: Arc::new(Mutex::new(None)),
         }
     }
@@ -163,6 +171,16 @@ impl FakeIssueClient {
     /// Fail the next Issue read without affecting a preceding mutation.
     pub fn fail_next_fetch(&self, error: ApiError) {
         *self.fail_next_fetch.lock().unwrap() = Some(error);
+    }
+
+    /// The next `create_issue` stores the Issue but its reply is lost.
+    pub fn fail_next_create_issue_reply(&self, error: ApiError) {
+        *self.fail_next_create_issue_reply.lock().unwrap() = Some(error);
+    }
+
+    /// The next sub-issue write fails and changes nothing.
+    pub fn fail_next_sub_issue_write(&self, error: ApiError) {
+        *self.fail_next_sub_issue_write.lock().unwrap() = Some(error);
     }
 
     /// Failure injection: the next `patch_body` / `patch_title` /
@@ -554,6 +572,56 @@ impl Default for FakeIssueClient {
     }
 }
 
+/// The seeded themes, then the stored Issues that are themes, each with the
+/// issues put under it through the client.
+fn listed_themes(state: &FakeState) -> Vec<ThemeIssue> {
+    let url = |number: IssueNumber| format!("https://github.com/example/repo/issues/{}", number.0);
+    let mut stored: Vec<_> = state
+        .issues
+        .values()
+        .filter(|issue| {
+            issue.state == IssueState::Open
+                && !state
+                    .themes
+                    .iter()
+                    .any(|theme| theme.number == issue.number)
+                && (issue.labels.iter().any(|label| label == THEME_LABEL)
+                    || state.parents.values().any(|parent| *parent == issue.number))
+        })
+        .map(|issue| ThemeIssue {
+            number: issue.number,
+            title: issue.title.clone(),
+            body: issue.body.clone(),
+            url: url(issue.number),
+            sub_issues_total: 0,
+            sub_issues_completed: 0,
+            sub_issues: Vec::new(),
+        })
+        .collect();
+    stored.sort_by_key(|theme| theme.number);
+    let mut themes = state.themes.clone();
+    themes.append(&mut stored);
+    let mut placed: Vec<_> = state.parents.iter().collect();
+    placed.sort();
+    for (number, parent) in placed {
+        let Some(theme) = themes.iter_mut().find(|theme| theme.number == *parent) else {
+            continue;
+        };
+        let issue = state.issues.get(number);
+        let sub = ThemeSubIssue {
+            number: *number,
+            title: issue.map(|issue| issue.title.clone()).unwrap_or_default(),
+            state: issue.map_or(IssueState::Open, |issue| issue.state),
+            url: url(*number),
+            in_repository: true,
+        };
+        theme.sub_issues_total += 1;
+        theme.sub_issues_completed += u64::from(sub.state == IssueState::Closed);
+        theme.sub_issues.push(sub);
+    }
+    themes
+}
+
 impl IssueClient for FakeIssueClient {
     fn fetch_label_assignment(
         &self,
@@ -783,6 +851,9 @@ impl IssueClient for FakeIssueClient {
             comments: Vec::new(),
         };
         state.issues.insert(number, snapshot.clone());
+        if let Some(error) = self.fail_next_create_issue_reply.lock().unwrap().take() {
+            return Err(error);
+        }
         Ok(snapshot)
     }
 
@@ -882,9 +953,91 @@ impl IssueClient for FakeIssueClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.record(&mut state, "list_themes", "*");
         Ok(ThemeListing {
-            themes: state.themes.clone(),
+            themes: listed_themes(&state),
             truncated: false,
         })
+    }
+
+    fn fetch_issue_placement(&self, number: IssueNumber) -> Result<IssuePlacement, ApiError> {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.record(&mut state, "fetch_issue_placement", &number.to_string());
+        let seeded = state.themes.iter().find(|theme| theme.number == number);
+        let issue = state.issues.get(&number);
+        if seeded.is_none() && issue.is_none() {
+            return Err(ApiError::NotFound(number));
+        }
+        Ok(IssuePlacement {
+            number,
+            state: issue.map_or(IssueState::Open, |issue| issue.state),
+            theme_label: issue.is_some_and(|issue| issue.labels.iter().any(|l| l == THEME_LABEL)),
+            sub_issues_total: listed_themes(&state)
+                .iter()
+                .find(|theme| theme.number == number)
+                .map_or(0, |theme| theme.sub_issues_total),
+            parent: state.parents.get(&number).map(|parent| IssueParent {
+                number: *parent,
+                repository: "example/repo".into(),
+                in_repository: true,
+            }),
+        })
+    }
+
+    fn add_sub_issue(
+        &self,
+        parent: IssueNumber,
+        issue: IssueNumber,
+        replace_parent: bool,
+    ) -> Result<(), ApiError> {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.record(&mut state, "add_sub_issue", &format!("{parent}:{issue}"));
+        if let Some(error) = self.fail_next_sub_issue_write.lock().unwrap().take() {
+            return Err(error);
+        }
+        if state.parents.contains_key(&issue) && !replace_parent {
+            return Err(ApiError::Unexpected(
+                "422: Sub issue may only have one parent".into(),
+            ));
+        }
+        state.parents.insert(issue, parent);
+        Ok(())
+    }
+
+    fn remove_sub_issue(&self, parent: IssueNumber, issue: IssueNumber) -> Result<(), ApiError> {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.record(&mut state, "remove_sub_issue", &format!("{parent}:{issue}"));
+        if let Some(error) = self.fail_next_sub_issue_write.lock().unwrap().take() {
+            return Err(error);
+        }
+        if state.parents.get(&issue) != Some(&parent) {
+            return Err(ApiError::Unexpected("not found: Not Found".into()));
+        }
+        state.parents.remove(&issue);
+        Ok(())
+    }
+
+    fn list_recent_open_issues(&self) -> Result<Vec<IssueSnapshot>, ApiError> {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.record(&mut state, "list_recent_open_issues", "*");
+        let mut issues: Vec<_> = state
+            .issues
+            .values()
+            .filter(|issue| issue.state == IssueState::Open)
+            .cloned()
+            .collect();
+        issues.sort_by_key(|issue| Reverse(issue.number));
+        Ok(issues)
     }
 
     fn list_spec_issues(&self, filter: &SpecListFilter) -> Result<Vec<SpecSummary>, ApiError> {

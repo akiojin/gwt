@@ -85,6 +85,17 @@ pub enum PmCommand {
     },
     /// Issue #7644: the project's themes, so a decision can update one.
     ThemeList,
+    /// Put an existing Issue under a theme, or move it out of `from`.
+    ThemeLink {
+        theme: u64,
+        issue: u64,
+        from: Option<u64>,
+    },
+    /// Take an Issue out from under a theme.
+    ThemeUnlink {
+        theme: u64,
+        issue: u64,
+    },
     /// Read the project's reports in posting order.
     ReportList {
         project_root: Option<String>,
@@ -770,6 +781,13 @@ pub(super) fn run<E: CliEnv>(
                         "summary": crate::themes::theme_summary(&theme.body),
                         "url": theme.url,
                         "issues_total": theme.sub_issues_total,
+                        "issues_completed": theme.sub_issues_completed,
+                        "issues": theme
+                            .sub_issues
+                            .iter()
+                            .filter(|issue| issue.in_repository)
+                            .map(|issue| issue.number.0)
+                            .collect::<Vec<_>>(),
                     })
                 })
                 .collect();
@@ -778,6 +796,16 @@ pub(super) fn run<E: CliEnv>(
             );
             out.push('\n');
             Ok(0)
+        }
+        PmCommand::ThemeLink { theme, issue, from } => {
+            theme_link_reply(env, out, "pm.theme.link", |client| {
+                crate::themes::link_issue(client, theme, issue, from)
+            })
+        }
+        PmCommand::ThemeUnlink { theme, issue } => {
+            theme_link_reply(env, out, "pm.theme.unlink", |client| {
+                crate::themes::unlink_issue(client, theme, issue)
+            })
         }
         PmCommand::ReportList { project_root } => {
             let repo_path = resolve_repo_path(env, project_root);
@@ -1693,6 +1721,24 @@ fn stop_pm(
         registration_cleared,
         session_record_updated,
     })
+}
+
+/// The theme an Issue sits under is the registered PM's decision.
+fn theme_link_reply<E: CliEnv>(
+    env: &E,
+    out: &mut String,
+    operation: &str,
+    request: impl FnOnce(
+        &dyn gwt_github::IssueClient,
+    ) -> Result<crate::themes::ThemeLink, crate::themes::ThemeRefusal>,
+) -> Result<i32, SpecOpsError> {
+    if !caller_is_registered_pm(env.repo_path()) {
+        return Err(refusal(format!("{operation} requires the registered PM")));
+    }
+    let link = request(env.client()).map_err(|error| SpecOpsError::Validation(error.0))?;
+    out.push_str(&serde_json::json!({"schema_version":1,"ok":true,"link":link}).to_string());
+    out.push('\n');
+    Ok(0)
 }
 
 fn refusal(message: String) -> SpecOpsError {

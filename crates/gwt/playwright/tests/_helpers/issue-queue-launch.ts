@@ -535,6 +535,36 @@ console.error('Unimplemented fixture gh: '+text);process.exit(64);
     }
     return null;
   }
+  // Issue #8526: nothing starts until someone assigns a member. These fixtures
+  // have no Project Manager, so this person takes every recommendation. A
+  // refused revision means that the queue moved; the next round reads it again.
+  let assigning = true;
+  const settledPreferences = new Map<string, string>();
+  async function assignWaitingIssues(projectRoot: string, preferences: string) {
+    const bytes = await readFile(preferences, "utf8").catch(() => "");
+    const queues = bytes ? Object.values(JSON.parse(bytes).terminal_queues ?? {}) as { entries: unknown[] }[] : [];
+    if (!queues.some(queue => queue.entries.length) || settledPreferences.get(projectRoot) === bytes) return;
+    const reply = await operationAsync("issue.monitor.schedule.read", {}, projectRoot);
+    if (!reply.ok) return;
+    const schedule = typeof reply.output === "string" ? JSON.parse(reply.output) : reply.output;
+    const wait = (schedule.unassigned ?? []).find((row: any) => row.recommended_member_id);
+    if (!wait) { settledPreferences.set(projectRoot, bytes); return; }
+    await operationAsync("issue.monitor.schedule.assign", {
+      issue_number: wait.issue_number, agent_member_id: wait.recommended_member_id,
+      expected_roster_revision: schedule.roster_revision, expected_queue_revision: schedule.queue_revision,
+      expected_schedule_revision: schedule.schedule_revision,
+    }, projectRoot);
+  }
+  const assigner = (async () => {
+    while (assigning) {
+      if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
+        for (const [root, state] of [[active.project, projectState], [secondProject, secondState]]) {
+          if (root) await assignWaitingIssues(root, join(state, "issue-monitor.json")).catch(() => {});
+        }
+      }
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+  })();
   return { ...active, get url() { return active.url; }, get ownedPid() { return active.ownedPid; },
     targetRefreshGate: {
       arm: () => writeFile(join(active.home, "target-refresh.armed"), "", { flag: "wx" }),
@@ -641,6 +671,8 @@ console.error('Unimplemented fixture gh: '+text);process.exit(64);
       return active.restart();
     },
     async stop() {
+      assigning = false;
+      await assigner;
       await attachMonitorState().catch(error => console.warn(`fixture monitor state: ${error}`));
       try {
         if (options.targetRefreshGate) await writeFile(join(active.home, "target-refresh.release"), "");

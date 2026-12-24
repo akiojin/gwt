@@ -1167,7 +1167,7 @@ fn admit_prepared_update(
         );
     }
     if client_id == app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID
-        && gwt_core::update::load_update_apply_result().is_some_and(|result| {
+        && gwt_core::update::load_own_update_apply_result().is_some_and(|result| {
             result.outcome == gwt_core::update::UpdateApplyOutcome::Failure
                 && result.to_version == manifest.version
         })
@@ -6303,6 +6303,7 @@ mod tests {
             recorded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             message: Some("previous helper failed".into()),
             notify_on_gui_startup: false,
+            target_exe: None,
         })
         .unwrap();
         assert!(admission.begin_resolution());
@@ -13020,6 +13021,7 @@ fn main() -> std::io::Result<()> {
                     projects: app.update_resume_projects(),
                     attempt: 1,
                     helper_pid: None,
+                    target_exe: gwt_core::update::update_resume_target(),
                 };
                 let roots = app.tabs.iter()
                     .filter(|tab| tab.kind == gwt::ProjectKind::Git)
@@ -13093,7 +13095,7 @@ fn main() -> std::io::Result<()> {
                             OutboundEvent::reply(client_id, failure)
                         };
                         let mut events = Vec::new();
-                        if gwt_core::update::load_update_apply_result().is_some_and(|result| {
+                        if gwt_core::update::load_own_update_apply_result().is_some_and(|result| {
                             result.outcome == gwt_core::update::UpdateApplyOutcome::Failure
                                 && result.to_version == version
                                 && result.message.as_deref() == Some(message.as_str())
