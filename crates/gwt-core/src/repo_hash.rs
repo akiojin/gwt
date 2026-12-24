@@ -580,93 +580,25 @@ fn canonical_or_owned(path: &Path) -> PathBuf {
 /// stable; resolution itself never chooses between distinct origins by order.
 pub fn child_bare_repositories(repo_path: &Path) -> Vec<PathBuf> {
     observe_identity_path(repo_path);
-    // Read before the listing, so a change in between is listed next time.
-    let modified = fs::metadata(repo_path)
-        .and_then(|metadata| metadata.modified())
-        .ok();
-    let layouts = || {
-        static LAYOUTS: std::sync::Mutex<Option<HashMap<PathBuf, LayoutBareRepositories>>> =
-            std::sync::Mutex::new(None);
-        LAYOUTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    };
-    if let Some(repositories) = layouts()
-        .as_ref()
-        .and_then(|layouts| layouts.get(repo_path))
-        .filter(|layout| layout.stands(modified))
-        .map(|layout| layout.repositories.clone())
-    {
-        return repositories;
-    }
-    let repositories = list_child_bare_repositories(repo_path);
-    let mut layouts = layouts();
-    let layouts = layouts.get_or_insert_with(HashMap::new);
-    layouts.remove(repo_path);
-    if let Some(modified) = modified.filter(|modified| {
-        !repositories.is_empty()
-            && modified
-                .elapsed()
-                .is_ok_and(|age| age >= LAYOUT_SETTLE_PERIOD)
-    }) {
-        if layouts.len() >= SHARED_CANDIDATE_LIMIT {
-            layouts.clear();
-        }
-        layouts.insert(
-            repo_path.to_path_buf(),
-            LayoutBareRepositories {
-                modified,
-                listed_at: std::time::Instant::now(),
-                repositories: repositories.clone(),
-            },
-        );
-    }
-    repositories
-}
-
-/// How long the bare repositories found in an unchanged layout root stand. A
-/// child directory that becomes a repository later does not change its parent,
-/// so the listing is repeated at least this often.
-const LAYOUT_LISTING_PERIOD: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// A directory changed this recently can change again without moving its
-/// modification time, on a filesystem with coarse timestamps.
-const LAYOUT_SETTLE_PERIOD: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// Issue #8121: every scope resolution of a Nested Bare + Worktree layout root
-/// probed each of its children again, several times a second.
-struct LayoutBareRepositories {
-    modified: std::time::SystemTime,
-    listed_at: std::time::Instant,
-    repositories: Vec<PathBuf>,
-}
-
-impl LayoutBareRepositories {
-    fn stands(&self, modified: Option<std::time::SystemTime>) -> bool {
-        modified == Some(self.modified)
-            && self.listed_at.elapsed() < LAYOUT_LISTING_PERIOD
-            && self
-                .repositories
-                .iter()
-                .all(|path| is_bare_repository(path))
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    static LAYOUT_LISTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-fn list_child_bare_repositories(repo_path: &Path) -> Vec<PathBuf> {
-    #[cfg(test)]
-    LAYOUT_LISTINGS.with(|count| count.set(count.get() + 1));
     let Ok(entries) = fs::read_dir(repo_path) else {
         return Vec::new();
     };
     let mut candidates: Vec<PathBuf> = entries
         .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| is_bare_repository(path))
+        .filter_map(|entry| {
+            // The listing already tells plain files and directories apart, so
+            // a periodic caller stats one path per worktree, not two (Issue
+            // #8121). Links keep the probe that follows them.
+            let kind = entry.file_type().ok()?;
+            let path = entry.path();
+            let bare = if kind.is_dir() {
+                observe_identity_path(&path);
+                has_bare_repository_layout(&path)
+            } else {
+                !kind.is_file() && is_bare_repository(&path)
+            };
+            bare.then_some(path)
+        })
         .collect();
     candidates.sort();
     candidates
@@ -718,9 +650,10 @@ pub fn linked_worktree_roots(common_dir: &Path) -> Vec<PathBuf> {
 /// A bare repository has no working tree, so recognise it by its git layout.
 fn is_bare_repository(path: &Path) -> bool {
     observe_identity_path(path);
-    if !path.is_dir() {
-        return false;
-    }
+    path.is_dir() && has_bare_repository_layout(path)
+}
+
+fn has_bare_repository_layout(path: &Path) -> bool {
     for component in ["HEAD", "objects", "refs"] {
         observe_identity_path(&path.join(component));
     }
@@ -1195,58 +1128,30 @@ mod tests {
 
     use super::*;
 
-    fn age_directory(path: &Path) {
-        fs::File::open(path)
-            .and_then(|directory| {
-                directory
-                    .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
-            })
-            .expect("age the directory");
-    }
-
-    #[cfg(unix)]
+    /// The approval of outgoing feedback and the project store both rest on
+    /// how many repositories a layout root holds right now.
     #[test]
-    fn an_unchanged_layout_root_is_listed_once() {
+    fn a_child_that_becomes_a_repository_is_listed_at_once() {
         let root = tempfile::tempdir().expect("tempdir");
-        let bare = |name: &str| {
+        let make = |name: &str| {
             let path = root.path().join(name);
-            let output = scrub_git_env(
-                crate::process::hidden_command("git")
-                    .args(["init", "--bare", "--quiet"])
-                    .arg(&path),
-            )
-            .output()
-            .expect("git init");
-            assert!(output.status.success());
+            for directory in ["objects", "refs"] {
+                fs::create_dir_all(path.join(directory)).expect("directory");
+            }
+            fs::write(path.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
             path
         };
-        let listings = || {
-            LAYOUT_LISTINGS.with(|count| count.set(0));
-            let found = child_bare_repositories(root.path());
-            (found, LAYOUT_LISTINGS.with(std::cell::Cell::get))
-        };
-        fs::create_dir(root.path().join("worktree")).expect("worktree");
-        age_directory(root.path());
-        assert_eq!(listings(), (Vec::new(), 1));
-        assert_eq!(listings(), (Vec::new(), 1), "an empty answer is not kept");
-
-        let first = bare("first.git");
-        assert_eq!(listings(), (vec![first.clone()], 1));
-        assert_eq!(listings().1, 1, "a root changed a moment ago");
-        age_directory(root.path());
-        assert_eq!(listings().1, 1);
-        assert_eq!(listings(), (vec![first.clone()], 0));
-
-        let second = bare("second.git");
-        assert_eq!(listings(), (vec![first.clone(), second.clone()], 1));
-        age_directory(root.path());
-        listings();
-        fs::remove_file(second.join("HEAD")).expect("break the second");
+        fs::write(root.path().join("notes.txt"), "plain file").expect("file");
+        fs::create_dir(root.path().join("second.git")).expect("plain directory");
+        let first = make("first.git");
+        assert_eq!(child_bare_repositories(root.path()), vec![first.clone()]);
         assert_eq!(
-            listings(),
-            (vec![first], 1),
-            "a repository that is gone is not kept"
+            repository_common_dir(root.path()),
+            Some(canonical_or_owned(&first))
         );
+        let second = make("second.git");
+        assert_eq!(child_bare_repositories(root.path()), vec![first, second]);
+        assert_eq!(repository_common_dir(root.path()), None);
     }
 
     #[test]

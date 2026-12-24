@@ -861,6 +861,18 @@ impl RefreshBroker {
         Ok(Some(record))
     }
 
+    /// Whether a target `eligible` accepts is waiting for its quiet deadline.
+    /// Its sources have to be looked at again before that deadline admits it.
+    pub fn is_settling_where(
+        &self,
+        eligible: impl Fn(&RefreshTarget) -> bool,
+    ) -> BrokerResult<bool> {
+        Ok(self
+            .list_records()?
+            .iter()
+            .any(|(_, record)| record.quiet_deadline_millis.is_some() && eligible(&record.target)))
+    }
+
     fn list_records(&self) -> BrokerResult<Vec<(String, TargetRecord)>> {
         let targets_dir = self.targets_dir();
         let directory = settled_directory_stamp(&targets_dir);
@@ -1337,6 +1349,30 @@ mod tests {
         assert!(broker.list_records().expect("list").is_empty());
         fs::rename(&moved, &record).expect("publish by rename");
         assert_eq!(broker.list_records().expect("list").len(), 1);
+    }
+
+    #[test]
+    fn a_target_settles_until_its_quiet_deadline_admits_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let clock = Arc::new(AtomicU64::new(10_000));
+        let broker = RefreshBroker::open_with_clock(
+            tmp.path().join("broker"),
+            Duration::from_secs(30),
+            clock.clone(),
+        )
+        .expect("open");
+        let settling = || broker.is_settling_where(|_| true).expect("list");
+        assert!(!settling());
+        let target = RefreshTarget::base("quiet", [RefreshScope::Files]);
+        broker
+            .submit(intent(target, 1, JobPriority::Background))
+            .expect("submit");
+        assert!(settling());
+        assert!(!broker.is_settling_where(|_| false).expect("list"));
+        clock.store(41_000, Ordering::SeqCst);
+        let claim = broker.claim_next().expect("claim").expect("admitted");
+        assert!(!settling(), "a claimed target no longer waits");
+        drop(claim);
     }
 
     #[test]

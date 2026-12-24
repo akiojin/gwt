@@ -1275,12 +1275,17 @@ fn ensure_project_index_runtime_for_rebuild() -> Result<(), String> {
 /// a few-second poll keeps admission latency small without busy-waiting.
 const REFRESH_BROKER_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
-/// How long to wait before looking for changed index sources again. Looking
-/// lists and stats every file of every open project, so a host with more files
-/// looks less often and the share of a core it costs stays below 0.3%
-/// (Issue #8121).
-fn source_poll_wait(last_poll: Duration) -> Duration {
-    (last_poll * 400).clamp(Duration::from_secs(30), Duration::from_secs(300))
+/// How long after the start of one look for changed index sources the next one
+/// starts. Looking lists and stats every file of every open project, so a host
+/// with more files looks less often and the share of a core it costs stays
+/// below 0.3% (Issue #8121). While an index waits for its sources to stay
+/// quiet, or after a look that failed, the wait stays at the quiet period.
+fn source_poll_wait(last_poll: Option<Duration>, settling: bool) -> Duration {
+    let quiet = gwt_core::index::broker::DEFAULT_REFRESH_QUIET_PERIOD;
+    match last_poll {
+        Some(last_poll) if !settling => (last_poll * 400).clamp(quiet, Duration::from_secs(300)),
+        _ => quiet,
+    }
 }
 
 /// Request a fresh snapshot without carrying state from a completed worker.
@@ -1322,16 +1327,19 @@ fn refresh_broker_drain_loop(proxy: AppEventProxy) {
         }
     };
     let mut source_poll = Instant::now();
-    let mut wait = source_poll_wait(Duration::ZERO);
+    let mut last_poll = None;
     loop {
         thread::sleep(REFRESH_BROKER_POLL_INTERVAL);
-        if source_poll.elapsed() >= wait {
-            let started = Instant::now();
-            if let Err(error) = gwt::index_worker::poll_registered_project_index_sources(&broker) {
-                tracing::warn!(target: "gwt::index", %error, "project index source poll failed");
-            }
+        let settling = gwt::index_worker::registered_project_index_is_settling(&broker);
+        if source_poll.elapsed() >= source_poll_wait(last_poll, settling) {
             source_poll = Instant::now();
-            wait = source_poll_wait(started.elapsed());
+            last_poll = match gwt::index_worker::poll_registered_project_index_sources(&broker) {
+                Ok(()) => Some(source_poll.elapsed()),
+                Err(error) => {
+                    tracing::warn!(target: "gwt::index", %error, "project index source poll failed");
+                    None
+                }
+            };
         }
         let claim = match gwt::index_worker::claim_registered_project_index_refresh(&broker) {
             Ok(Some(claim)) => claim,
@@ -1423,11 +1431,16 @@ mod tests {
 
     #[test]
     fn a_slow_source_poll_waits_longer_before_the_next_one() {
-        let wait = |millis| super::source_poll_wait(Duration::from_millis(millis)).as_secs();
-        assert_eq!(wait(0), 30);
-        assert_eq!(wait(75), 30);
-        assert_eq!(wait(250), 100);
-        assert_eq!(wait(5_000), 300);
+        let wait = |millis, settling| {
+            super::source_poll_wait(Some(Duration::from_millis(millis)), settling).as_secs()
+        };
+        assert_eq!(wait(0, false), 30);
+        assert_eq!(wait(75, false), 30);
+        assert_eq!(wait(250, false), 100);
+        assert_eq!(wait(5_000, false), 300);
+        // The sources are looked at before a quiet deadline admits an index.
+        assert_eq!(wait(5_000, true), 30);
+        assert_eq!(super::source_poll_wait(None, false).as_secs(), 30);
     }
 
     #[test]
