@@ -129,6 +129,8 @@ jobs:
         run: node scripts/check-frontend-deps.mjs
   lint:
     name: Clippy & Rustfmt
+    # The name is a required context, so it stays although pr-ci-throughput
+    # FR-027 took formatting, rustdoc and Markdown style out of the job.
     # Issue #5173: coverage / Rust Coverage is required independently, so
     # Clippy can start alongside coverage without weakening its thresholds.
     runs-on: ubuntu-latest
@@ -193,7 +195,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.1
         if: ${{ steps.specs.outputs.specs_only != 'true' }}
         with:
-          components: clippy, rustfmt
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         if: ${{ steps.specs.outputs.specs_only != 'true' }}
         with:
@@ -214,24 +216,12 @@ jobs:
       - name: Run Clippy
         if: ${{ steps.specs.outputs.specs_only != 'true' }}
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - name: Check formatting
-        if: ${{ steps.specs.outputs.specs_only != 'true' }}
-        run: cargo fmt --all -- --check
       - name: Compile coverage build stamp tests
         if: ${{ steps.specs.outputs.specs_only != 'true' }}
         run: rustc --edition=2021 --test crates/gwt/build.rs -o "$RUNNER_TEMP/gwt-build-stamp-tests"
       - name: Check coverage build stamps
         if: ${{ steps.specs.outputs.specs_only != 'true' }}
         run: '"$RUNNER_TEMP/gwt-build-stamp-tests"'
-      - name: Check rustdoc warnings
-        if: ${{ steps.specs.outputs.specs_only != 'true' }}
-        # The codebase is at 0 rustdoc warnings post-PR #2331; this
-        # gate keeps it that way by failing CI if a future PR
-        # reintroduces a broken intra-doc link, an unclosed HTML tag,
-        # or a public-doc link to a private item.
-        env:
-          RUSTDOCFLAGS: "-D warnings"
-        run: cargo doc --workspace --no-deps --document-private-items
       - name: Check frontend bundle syntax
         run: bash scripts/check-frontend-bundle.sh
       - name: Check unused frontend modules and exports
@@ -246,14 +236,6 @@ jobs:
         run: bash scripts/verify-husky-hooks.sh
       - name: Check shared runtime link cleanup
         run: node --test scripts/shared-runtime-link.test.mjs
-      - name: Run Markdownlint
-        uses: nosborn/github-action-markdown-cli@v3.5.0
-        with:
-          files: .
-          config_file: .markdownlint.json
-          ignore_files: |
-            target/
-            CHANGELOG.md
       - name: Validate SKILL.md frontmatter
         run: bash scripts/validate-skill-frontmatter.sh
       # specs/core/spec-management.md AC-001 / AC-002: the format and

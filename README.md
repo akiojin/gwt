@@ -3396,9 +3396,9 @@ authorize completion or a PR and requires a new run. The diagnostic copy at
 remains authoritative. The interruption reason says `signal unknown` when the
 exact signal cannot be observed.
 
-The `pre-push` hook deliberately runs only checks that do not compile the
-workspace: `cargo fmt --all -- --check`, Markdownlint, and the SKILL.md
-frontmatter validation. A Git hook runs under `git push` rather than under
+The `pre-push` hook deliberately runs only a check that does not compile the
+workspace: the SKILL.md frontmatter validation. Formatting and Markdown style
+are not checked. A Git hook runs under `git push` rather than under
 `gwtd`, so it cannot take the verification lease, and a heavy Cargo job
 started there saturates the host while another worktree holds the lease.
 Clippy, the test suites, and the 90% coverage threshold are enforced per
@@ -3593,12 +3593,6 @@ bash scripts/check-release-flow.sh
 
 ```bash
 cargo clippy --all-targets --all-features -- -D warnings
-```
-
-### Format
-
-```bash
-cargo fmt
 ```
 
 ## Project Structure

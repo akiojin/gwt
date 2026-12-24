@@ -3110,8 +3110,8 @@ ETA には `estimated_remaining_ms_uncertain: true` が併記されます。こ�
 trusted record を引き続き正本とします。正確な終了シグナルを観測できない場合は、
 理由に `signal unknown` と記録します。
 
-`pre-push` hook は、ワークスペースをコンパイルしない検査だけを実行します
-（`cargo fmt --all -- --check`、Markdownlint、SKILL.md frontmatter の検証）。
+`pre-push` hook は、ワークスペースをコンパイルしない検査（SKILL.md frontmatter
+の検証）だけを実行します。Rust の整形と Markdown の書式は検査しません。
 Git hook は `gwtd` ではなく `git push` の配下で動くため verification lease を
 取得できず、そこで重量級の Cargo ジョブを起動すると、別の worktree が lease を
 保持している間にホストを飽和させてしまいます。Clippy・テスト・カバレッジ 90%
@@ -3293,12 +3293,6 @@ bash scripts/check-release-flow.sh
 
 ```bash
 cargo clippy --all-targets --all-features -- -D warnings
-```
-
-### フォーマット
-
-```bash
-cargo fmt
 ```
 
 ## プロジェクト構成

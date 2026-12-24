@@ -1207,8 +1207,8 @@ const SPECS_SKIPPED_JOBS: &[(&str, &str, &[&str])] = &[
     ("coverage.yml", SPECS_GATE_JOB, &["rust-coverage"]),
 ];
 
-/// Files allowed to mention `specs/`. The spec checks (`validate-specs`,
-/// `spec-bindings` and Markdownlint, all in the always-running
+/// Files allowed to mention `specs/`. The spec checks (`validate-specs` and
+/// `spec-bindings`, both in the always-running
 /// `Clippy & Rustfmt` job) are the only readers of the repository's spec
 /// files; the rest name another project's directory or a retired path in a
 /// comment. A new entry means a new reader: keep its job running on
@@ -1381,17 +1381,18 @@ fn the_spec_checks_run_on_every_change() {
             "lint.yml: `lint` must run `{needle}`"
         );
     }
-    let markdownlint = lint
-        .get("steps")
-        .and_then(Value::as_sequence)
-        .expect("lint steps")
+    // FR-027: the job checks behaviour and specs, not style.
+    for style in ["cargo fmt", "cargo doc", "markdownlint"] {
+        assert!(!scripts.contains(style), "lint.yml: `lint` runs `{style}`");
+    }
+    assert!(!lint["steps"]
+        .as_sequence()
+        .unwrap()
         .iter()
-        .any(|step| {
-            step.get("uses")
-                .and_then(Value::as_str)
-                .is_some_and(|uses| uses.contains("markdown-cli"))
-        });
-    assert!(markdownlint, "lint.yml: `lint` must run Markdownlint");
+        .any(|step| step["uses"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("markdown")));
 }
 
 /// The whole decision, command for command. A pathspec on the diff, a dropped
@@ -1444,10 +1445,8 @@ const SPECS_SKIPPED_LINT_STEPS: &[&str] = &[
     "Install cargo-machete",
     "Check unused dependencies",
     "Run Clippy",
-    "Check formatting",
     "Compile coverage build stamp tests",
     "Check coverage build stamps",
-    "Check rustdoc warnings",
 ];
 
 /// FR-021 / FR-022: `Clippy & Rustfmt` always runs, but on a specs-only pull
