@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, HashMap},
     fs, io,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -6867,10 +6868,9 @@ fn read_merged_review_issue<E: CliEnv>(
     }
 }
 
-fn merged_review_acceptance_matches(
-    record: &crate::AutonomousIssueRecord,
+fn merged_review_acceptance(
     issue: &IssueSnapshot,
-) -> bool {
+) -> crate::issue_monitor_gate::AcceptanceCriteria {
     let comments = issue
         .comments
         .iter()
@@ -6882,7 +6882,14 @@ fn merged_review_acceptance_matches(
     let body = SpecBody::parse(&issue.body, &comments)
         .map(|spec| crate::issue_monitor_worker::acceptance_source_text(&issue.body, &spec))
         .unwrap_or_else(|_| issue.body.clone());
-    let criteria = crate::issue_monitor_gate::classify_acceptance_criteria(&body);
+    crate::issue_monitor_gate::classify_acceptance_criteria(&body)
+}
+
+fn merged_review_acceptance_matches(
+    record: &crate::AutonomousIssueRecord,
+    issue: &IssueSnapshot,
+) -> bool {
+    let criteria = merged_review_acceptance(issue);
     criteria.machine_checkable
         && record
             .acceptance_snapshot
@@ -6927,29 +6934,32 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
     let prefs =
         crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
             .map_err(io_as_api_error)?;
+    let acceptance = merged_review_acceptance(&issue);
     let record = prefs
         .autonomous_records
         .iter()
-        .find(|record| record.issue_number == issue_number)
-        .filter(|record| {
-            record.pr_number == Some(pr_number)
-                && record.review_passed == Some(false)
-                && record.review_attempts.as_ref().is_some_and(|attempts| {
-                    attempts.verdict_failed && attempts.reviewed_sha == reviewed_sha
-                })
-                && !record.merged_evidence_reviews.iter().any(|review| {
-                    review.reviewed_sha == reviewed_sha
-                        && review.evidence_revision == evidence_revision
-                })
-        })
-        .ok_or_else(|| {
-            SpecOpsError::Validation(
-                "no matching failed review or this evidence revision was already used".into(),
-            )
-        })?;
-    if !merged_review_acceptance_matches(record, &issue) {
+        .find(|record| record.issue_number == issue_number);
+    if let Some(record) = record {
+        // The comment that authorizes this review is not written yet, and is
+        // newer than every earlier one.
+        if !record.admits_merged_evidence_review(reviewed_sha, u64::MAX, evidence_revision) {
+            return Err(SpecOpsError::Validation(
+                "another review runs, this head already passed, or this evidence revision was already used".into(),
+            ));
+        }
+        let failed = record.pr_number == Some(pr_number)
+            && record.review_attempts.as_ref().is_some_and(|attempts| {
+                attempts.verdict_failed && attempts.reviewed_sha == reviewed_sha
+            });
+        if failed && !merged_review_acceptance_matches(record, &issue) {
+            return Err(SpecOpsError::Validation(
+                "Issue acceptance criteria differ from the failed review".into(),
+            ));
+        }
+    }
+    if acceptance.snapshot().reviewed_ids().is_empty() {
         return Err(SpecOpsError::Validation(
-            "Issue acceptance criteria differ from the failed review".into(),
+            "the Issue has no acceptance criterion that a source review judges".into(),
         ));
     }
     verify_merged_review_target(env, pr_number, reviewed_sha)?;
@@ -6993,12 +7003,8 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
         issue_number,
         pr_number,
         reviewed_sha: reviewed_sha.to_string(),
-        required_criteria: record
-            .acceptance_snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.ids.clone())
-            .unwrap_or_default(),
-        criterion_texts: Vec::new(),
+        required_criteria: acceptance.ids,
+        criterion_texts: acceptance.criterion_texts,
         diff,
         merged_evidence: None,
         linked_issue_kind: if gwt_github::body::is_spec_body(&issue.body) {
@@ -7740,7 +7746,11 @@ fn run_issue_settle<E: CliEnv>(
                     ))
                 }
             },
-            None if judgment.met && crate::issue_monitor_gate::owner_judges(&text) => {
+            None if judgment.met
+                && judgment.handed_to.is_none()
+                && crate::issue_monitor_gate::criterion_proof(&text)
+                    == crate::issue_monitor_gate::CriterionProof::Owner =>
+            {
                 return Ok(write_issue_edit_refusal(
                     out,
                     number,
@@ -7752,12 +7762,23 @@ fn run_issue_settle<E: CliEnv>(
             }
             None => None,
         };
+        if let Some(target) = judgment.handed_to {
+            if let Err(refusal) = check_hand_over(env, &project_root, &current, &judgment, target) {
+                return Ok(write_issue_edit_refusal(
+                    out,
+                    number,
+                    &format!("criterion {}: {refusal}", judgment.id),
+                ));
+            }
+        }
         criteria.push(settlement::CertifiedCriterion {
             id: judgment.id,
             text,
             met: judgment.met,
             evidence: judgment.evidence.trim().to_string(),
             owner_approval,
+            delivery: None,
+            handed_to: judgment.handed_to,
         });
     }
     if criteria.is_empty() {
@@ -7779,8 +7800,17 @@ fn run_issue_settle<E: CliEnv>(
             out,
         );
     }
-    let comment = render_certification_comment(&criteria);
+    let judged = criteria.len();
     settlement::keep_earlier_judgments(&project_root, number, &acceptance, &mut criteria);
+    let (missing_evidence, proven) = prove_deliveries(env, &project_root, number, &mut criteria);
+    // Also show an earlier judgment that only now has its evidence.
+    let recorded = criteria
+        .iter()
+        .enumerate()
+        .filter(|(index, criterion)| *index < judged || proven.contains(&criterion.id))
+        .map(|(_, criterion)| criterion.clone())
+        .collect::<Vec<_>>();
+    let comment = render_certification_comment(&recorded);
     settlement::save_certification(
         &project_root,
         &settlement::IssueCertification {
@@ -7829,8 +7859,11 @@ fn run_issue_settle<E: CliEnv>(
             "status": "open",
             "changed": false,
             "outstanding": outstanding,
+            "missing_evidence": missing_evidence,
             "undelivered": undelivered,
-            "next_action": if undelivered.is_some() {
+            "next_action": if !missing_evidence.is_empty() {
+                "The certification is saved, but the criteria in missing_evidence have no passed required CI and independent review of merged source. For each delivering PR ask for the review with issue.monitor.review_merged_evidence {issue_number, pr_number, reviewed_sha, evidence_revision}, then repeat issue.settle. Tag a criterion that no source review can judge (measurement), (visual) or (owner)."
+            } else if undelivered.is_some() {
                 "The certification is saved. Issues closes the Issue at its next scan if the work already merged, or once it merges. If the work landed another way, or the Issue was closed and reopened before, repeat with confirm_delivered: true."
             } else {
                 "The certification is saved. Check and certify the outstanding criteria to complete the Issue."
@@ -7842,8 +7875,131 @@ fn run_issue_settle<E: CliEnv>(
     Ok(0)
 }
 
-/// The public record of a certification: which criteria, judged how, by what
-/// evidence. The saved file, not this comment, is what a settlement trusts.
+/// issue-completion-settlement FR-011: give each certified ordinary criterion
+/// the delivery that proves it: an independent review that passed the criterion
+/// as it reads now, on a PR head that merged with every required check passed.
+/// Returns what is still missing, and the criteria proven by this call.
+fn prove_deliveries<E: CliEnv>(
+    env: &mut E,
+    project_root: &Path,
+    number: u64,
+    criteria: &mut [crate::issue_monitor_settlement::CertifiedCriterion],
+) -> (BTreeMap<String, String>, Vec<String>) {
+    use crate::issue_monitor_settlement as settlement;
+
+    let mut missing = BTreeMap::new();
+    let mut proven = Vec::new();
+    if criteria
+        .iter()
+        .all(|criterion| !criterion.met || criterion.completes())
+    {
+        return (missing, proven);
+    }
+    let (reviews, unread) = match settlement::passed_reviews(project_root, number) {
+        Ok(reviews) => (reviews, None),
+        Err(error) => (
+            Vec::new(),
+            Some(format!("the independent reviews are unreadable: {error}")),
+        ),
+    };
+    let mut checked: HashMap<(u64, String), Result<(), String>> = HashMap::new();
+    for criterion in criteria
+        .iter_mut()
+        .filter(|criterion| criterion.met && !criterion.completes())
+    {
+        let mut reason = unread
+            .clone()
+            .unwrap_or_else(|| "no independent review passed this criterion".to_string());
+        for review in reviews.iter().rev().filter(|review| {
+            review
+                .criteria
+                .iter()
+                .any(|(id, text)| *id == criterion.id && *text == criterion.text)
+        }) {
+            let ci = checked
+                .entry((review.pr_number, review.reviewed_sha.clone()))
+                .or_insert_with(|| {
+                    env.merged_required_ci_passed(review.pr_number, &review.reviewed_sha)
+                });
+            match ci {
+                Ok(()) => {
+                    criterion.delivery = Some(settlement::ProvenDelivery {
+                        pr_number: review.pr_number,
+                        reviewed_sha: review.reviewed_sha.clone(),
+                    });
+                    break;
+                }
+                Err(error) => reason.clone_from(error),
+            }
+        }
+        if criterion.delivery.is_some() {
+            proven.push(criterion.id.clone());
+        } else {
+            missing.insert(criterion.id.clone(), reason);
+        }
+    }
+    (missing, proven)
+}
+
+/// issue-completion-settlement FR-010 and FR-014: a specification Issue closes
+/// once each criterion has one Issue that carries it on. That Issue names the
+/// specification and the criterion, and is open or was itself completed.
+fn check_hand_over<E: CliEnv>(
+    env: &mut E,
+    project_root: &Path,
+    specification: &IssueSnapshot,
+    judgment: &CriterionJudgment,
+    target: u64,
+) -> Result<(), String> {
+    use gwt_github::client::FetchResult;
+
+    let number = specification.number.0;
+    if !gwt_github::body::is_spec_body(&specification.body) {
+        return Err("only a specification Issue hands its criteria over".into());
+    }
+    if !judgment.met || judgment.owner_approval.is_some() {
+        return Err("handed_to stands alone, with met: true".into());
+    }
+    if target == number {
+        return Err("handed_to must name another Issue".into());
+    }
+    let issue = match env.client().fetch(IssueNumber(target), None) {
+        Ok(FetchResult::Updated(issue)) => issue,
+        Ok(_) => return Err(format!("Issue #{target} could not be read")),
+        Err(error) => return Err(format!("Issue #{target} could not be read: {error}")),
+    };
+    if !names_token(&issue.body, &format!("#{number}")) || !names_token(&issue.body, &judgment.id) {
+        return Err(format!(
+            "Issue #{target} must name #{number} and {} in its body as what it carries",
+            judgment.id
+        ));
+    }
+    let completed = || {
+        crate::issue_monitor_settlement::load_certification(project_root, target)
+            .ok()
+            .flatten()
+            .is_some_and(|certification| certification.settled)
+    };
+    if issue.state == IssueState::Closed && !completed() {
+        return Err(format!(
+            "Issue #{target} is closed without a certified completion, so nothing carries the criterion"
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `text` holds `token` on its own: `#12` is not in `#123`.
+fn names_token(text: &str, token: &str) -> bool {
+    text.match_indices(token).any(|(start, _)| {
+        let joins = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        !text[..start].chars().next_back().is_some_and(joins)
+            && !text[start + token.len()..]
+                .chars()
+                .next()
+                .is_some_and(joins)
+    })
+}
+
 /// The owner's approval as the PM's own Session recorded it: the latest human
 /// message of the turn that certifies. Words the PM reports are not enough.
 fn owner_approval(
@@ -7866,6 +8022,8 @@ fn owner_approval(
     })
 }
 
+/// The public record of a certification: which criteria, judged how, by what
+/// evidence. The saved file, not this comment, is what a settlement trusts.
 fn render_certification_comment(
     criteria: &[crate::issue_monitor_settlement::CertifiedCriterion],
 ) -> String {
@@ -7881,6 +8039,15 @@ fn render_certification_comment(
         // The Issue can be public, so the owner's words are not copied there.
         if criterion.owner_approval.is_some() {
             body.push_str("\n  - 認定者: オーナー");
+        }
+        if let Some(delivery) = &criterion.delivery {
+            body.push_str(&format!(
+                "\n  - 必須CIと独立レビュー: PR #{}（`{}`）で合格",
+                delivery.pr_number, delivery.reviewed_sha
+            ));
+        }
+        if let Some(target) = criterion.handed_to {
+            body.push_str(&format!("\n  - 主担当: #{target}"));
         }
     }
     body
@@ -11173,6 +11340,183 @@ mod tests {
         assert!(monitor.queued_issue_numbers().contains(&7));
     }
 
+    /// A delivery of `issue` that an independent review and the required CI
+    /// both passed.
+    fn prove_by_review(
+        env: &mut crate::cli::TestEnv,
+        issue: u64,
+        pr_number: u64,
+        reviewed_sha: &str,
+        criteria: &[(&str, &str)],
+    ) {
+        crate::issue_monitor_settlement::record_passed_review(
+            &env.repo_path,
+            issue,
+            crate::issue_monitor_settlement::PassedReview {
+                pr_number,
+                reviewed_sha: reviewed_sha.into(),
+                criteria: criteria
+                    .iter()
+                    .map(|(id, text)| ((*id).into(), (*text).into()))
+                    .collect(),
+            },
+        )
+        .unwrap();
+        env.merged_ci_passed.push((pr_number, reviewed_sha.into()));
+    }
+
+    /// An env whose repository has `pm-session` as its registered PM.
+    fn settle_env(
+        body: &str,
+    ) -> (
+        TempDir,
+        ScopedGwtHome,
+        gwt_core::test_support::ScopedEnvOverride,
+        crate::cli::TestEnv,
+    ) {
+        use crate::pm_registry::{self, PmPrefs, PmRegistration};
+        let (tmp, mut env) = seeded_edit_env(&["bug"]);
+        let home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_in(&repo, &["init", "-b", "develop"]);
+        env.repo_path = repo.clone();
+        let mut snapshot = fetched(&env, 7);
+        snapshot.body = body.into();
+        env.client.seed(snapshot);
+        pm_registry::save_pm_prefs(
+            &pm_registry::pm_prefs_path_for_repo_path(&repo),
+            &PmPrefs {
+                registration: Some(PmRegistration {
+                    session_id: "pm-session".into(),
+                    agent_id: "codex".into(),
+                    worktree_path: repo.display().to_string(),
+                    created_at: None,
+                    consecutive_crashes: 0,
+                    next_not_before: None,
+                }),
+                ..PmPrefs::default()
+            },
+        )
+        .unwrap();
+        let pm = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "pm-session",
+        );
+        (tmp, home, pm, env)
+    }
+
+    fn settle_as_pm(
+        env: &mut crate::cli::TestEnv,
+        judged: &[(&str, Option<u64>)],
+    ) -> (i32, serde_json::Value) {
+        let mut out = String::new();
+        let code = run(
+            env,
+            IssueCommand::Settle {
+                number: 7,
+                criteria: judged
+                    .iter()
+                    .map(|(id, handed_to)| CriterionJudgment {
+                        id: (*id).into(),
+                        met: true,
+                        evidence: "see the PR".into(),
+                        owner_approval: None,
+                        handed_to: *handed_to,
+                    })
+                    .collect(),
+                confirm_delivered: true,
+            },
+            &mut out,
+        )
+        .expect("settle");
+        (code, state_result(&out))
+    }
+
+    /// issue-completion-settlement FR-011 / AC-008: the PM's word alone does
+    /// not complete an ordinary criterion.
+    #[test]
+    fn issue_settle_needs_required_ci_and_an_independent_review() {
+        let (_tmp, _home, _pm, mut env) = settle_env(
+            "## Acceptance Criteria\n- [x] AC-1: saves\n- [x] AC-2: under 1 s on a Mac (measurement)\n",
+        );
+        let judged = [("AC-1", None), ("AC-2", None)];
+
+        let (code, result) = settle_as_pm(&mut env, &judged);
+        assert_eq!((code, &result["status"]), (0, &"open".into()), "{result}");
+        assert_eq!(result["outstanding"], serde_json::json!(["AC-1"]));
+        assert_eq!(
+            result["missing_evidence"]["AC-1"],
+            "no independent review passed this criterion"
+        );
+        assert!(result["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("issue.monitor.review_merged_evidence"));
+
+        // The review read an older wording, so it says nothing about this one.
+        prove_by_review(&mut env, 7, 8, "old", &[("AC-1", "saves somehow")]);
+        assert_eq!(settle_as_pm(&mut env, &judged).1["status"], "open");
+
+        // The review passed, and the required CI did not.
+        prove_by_review(&mut env, 7, 9, "aaa", &[("AC-1", "saves")]);
+        env.merged_ci_passed.clear();
+        let (_, result) = settle_as_pm(&mut env, &judged);
+        assert_eq!(
+            result["missing_evidence"]["AC-1"],
+            "PR #9 has no passed required CI"
+        );
+        assert_eq!(fetched(&env, 7).state, IssueState::Open);
+
+        // Judging any criterion again also completes the earlier judgment.
+        env.merged_ci_passed.push((9, "aaa".into()));
+        let (_, result) = settle_as_pm(&mut env, &judged[1..]);
+        assert_eq!(result["status"], "closed", "{result}");
+        let issue = fetched(&env, 7);
+        assert!(
+            issue
+                .comments
+                .last()
+                .unwrap()
+                .body
+                .contains("必須CIと独立レビュー: PR #9（`aaa`）で合格"),
+            "{:?}",
+            issue.comments
+        );
+    }
+
+    /// issue-completion-settlement FR-010 / FR-014, AC-007 / AC-011: a
+    /// specification Issue closes at the hand-over, with its children open.
+    #[test]
+    fn issue_settle_closes_a_specification_once_every_criterion_is_handed_over() {
+        let (_tmp, _home, _pm, mut env) = settle_env(
+            "<!-- gwt-spec id=7 version=1 -->\n<!-- sections:\nspec=body\n-->\n\n<!-- artifact:spec BEGIN -->\n## Acceptance Criteria\n\n- [ ] AC-1: saves\n- [ ] AC-2: loads\n<!-- artifact:spec END -->\n",
+        );
+        for (number, body, state) in [
+            (20, "Parent: #7\n\nCarries AC-1.", IssueState::Open),
+            (21, "Parent: #7\n\nCarries AC-20.", IssueState::Open),
+            (22, "Parent: #7\n\nCarries AC-2.", IssueState::Closed),
+            (23, "Parent: #7\n\nCarries AC-2.", IssueState::Open),
+        ] {
+            let mut child = fetched(&env, 7);
+            child.number = IssueNumber(number);
+            child.body = body.into();
+            child.state = state;
+            env.client.seed(child);
+        }
+
+        let (code, result) = settle_as_pm(&mut env, &[("AC-1", Some(20))]);
+        assert_eq!((code, &result["status"]), (0, &"open".into()), "{result}");
+        assert_eq!(result["outstanding"], serde_json::json!(["AC-2"]));
+        // Another criterion's Issue, a dropped one, the specification itself.
+        for refused in [21, 22, 7] {
+            assert_eq!(settle_as_pm(&mut env, &[("AC-2", Some(refused))]).0, 1);
+        }
+        let (_, result) = settle_as_pm(&mut env, &[("AC-2", Some(23))]);
+        assert_eq!(result["status"], "closed", "{result}");
+        assert_eq!(fetched(&env, 20).state, IssueState::Open);
+    }
+
     /// Issue #8528: the PM's certification is what completes an Issue with
     /// acceptance criteria, and withdrawing it reopens the Issue.
     #[test]
@@ -11220,6 +11564,7 @@ mod tests {
                             met: *met,
                             evidence: "PR #9 / CI".into(),
                             owner_approval: None,
+                            handed_to: None,
                         })
                         .collect(),
                     confirm_delivered: false,
@@ -11230,6 +11575,13 @@ mod tests {
             (code, state_result(&out))
         };
         let all = [("AC-1", true), ("AC-2", true)];
+        prove_by_review(
+            &mut env,
+            7,
+            9,
+            "aaa",
+            &[("AC-1", "works"), ("AC-2", "tested")],
+        );
 
         {
             let _agent = gwt_core::test_support::ScopedEnvOverride::set(

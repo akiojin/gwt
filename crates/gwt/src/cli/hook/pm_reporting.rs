@@ -993,6 +993,7 @@ mod tests {
                         met: true,
                         evidence: "screenshot".into(),
                         owner_approval: owner_approval.map(Into::into),
+                        handed_to: None,
                     }],
                     confirm_delivered: true,
                 },

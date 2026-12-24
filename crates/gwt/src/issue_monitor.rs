@@ -7453,11 +7453,48 @@ impl AutonomousIssueRecord {
     }
 
     pub(crate) fn failed_review_veto(&self) -> bool {
-        self.review_passed == Some(false)
-            || self
+        self.review_passed == Some(false) || self.unresolved_merged_review().is_some()
+    }
+
+    /// The latest review of merged source, while it has not passed and no
+    /// later delivery passed its own review.
+    fn unresolved_merged_review(&self) -> Option<&MergedEvidenceReview> {
+        self.merged_evidence_reviews.last().filter(|review| {
+            review.outcome != MergedEvidenceReviewOutcome::Pass
+                && !(self.review_passed == Some(true)
+                    && self.reviewed_sha.as_deref() != Some(review.reviewed_sha.as_str()))
+        })
+    }
+
+    /// Whether the PM may ask for one more independent review of merged source:
+    /// after a failed one, or for a delivery no review ever passed.
+    pub(crate) fn admits_merged_evidence_review(
+        &self,
+        reviewed_sha: &str,
+        authorization_comment_id: u64,
+        evidence_revision: &str,
+    ) -> bool {
+        let awaits_verdict =
+            self.phase == AutonomousPhase::Reviewing && self.review_passed.is_none();
+        !awaits_verdict
+            && !(self.review_passed == Some(true)
+                && self.reviewed_sha.as_deref() == Some(reviewed_sha))
+            && self
                 .merged_evidence_reviews
                 .last()
-                .is_some_and(|review| review.outcome != MergedEvidenceReviewOutcome::Pass)
+                .is_none_or(|review| authorization_comment_id > review.authorization_comment_id)
+            && !self.merged_evidence_reviews.iter().any(|review| {
+                review.reviewed_sha == reviewed_sha
+                    && match review.outcome {
+                        MergedEvidenceReviewOutcome::Pass => true,
+                        // Its reviewer left without a verdict.
+                        MergedEvidenceReviewOutcome::Interrupted => false,
+                        MergedEvidenceReviewOutcome::Pending
+                        | MergedEvidenceReviewOutcome::Fail => {
+                            review.evidence_revision == evidence_revision
+                        }
+                    }
+            })
     }
 
     fn end_merged_evidence_review(&mut self, outcome: MergedEvidenceReviewOutcome) {
@@ -10985,6 +11022,16 @@ impl IssueMonitorState {
         let Some(mut record) = self.autonomous_records.remove(&issue_number) else {
             return;
         };
+        if record.unresolved_merged_review().is_none()
+            && record
+                .merged_evidence_reviews
+                .last()
+                .is_some_and(|review| review.outcome != MergedEvidenceReviewOutcome::Pass)
+        {
+            // A later delivery passed. Without its verdict, which this reset
+            // drops, the old failure would veto the Issue again.
+            record.merged_evidence_reviews.clear();
+        }
         record.end_merged_evidence_review(MergedEvidenceReviewOutcome::Interrupted);
         let mut wait_control = record.wait_control;
         if let Some(control) = &mut wait_control {
@@ -20416,9 +20463,14 @@ impl IssueMonitorState {
                 drain.version
             )
         } else if !merged_evidence
-            && self.autonomous_record(issue_number).is_some_and(|record| {
-                record.failed_review_veto() && !record.merged_evidence_reviews.is_empty()
-            })
+            && self
+                .autonomous_record(issue_number)
+                .and_then(AutonomousIssueRecord::unresolved_merged_review)
+                .is_some_and(|review| {
+                    // A fix has its own head, which gets its own review.
+                    review.outcome == MergedEvidenceReviewOutcome::Pending
+                        || head_sha.is_none_or(|head| head == review.reviewed_sha)
+                })
         {
             "merged source is awaiting a passing independent evidence review".to_string()
         } else if let Some(reason) = (!merged_evidence)
@@ -20724,61 +20776,80 @@ impl IssueMonitorState {
     ) -> Result<(), AutonomousReviewDispatchHold> {
         let refused = || {
             AutonomousReviewDispatchHold {
-            reason: "merged evidence review has no matching failed verdict or this evidence revision was already used".into(),
+            reason: "Issues cannot start this merged evidence review: another review runs, this head already passed, or this evidence revision was already used".into(),
             since: now.to_string(),
         }
         };
+        // The PM asked for this one review, so it does not wait for unattended
+        // work to be turned on.
         if !self.config.enabled
-            || !self.autonomous_mode()
             || self.issue_is_closed(dispatch.issue_number)
             || authorization_comment_id == 0
             || !valid_merged_evidence_revision(evidence_revision)
         {
             return Err(refused());
         }
-        let record = self
-            .autonomous_record(dispatch.issue_number)
-            .ok_or_else(refused)?;
-        let failed = record
-            .review_attempts
-            .as_ref()
+        let record = self.autonomous_record(dispatch.issue_number);
+        if record.is_some_and(|record| {
+            !record.admits_merged_evidence_review(
+                &dispatch.reviewed_sha,
+                authorization_comment_id,
+                evidence_revision,
+            )
+        }) {
+            return Err(refused());
+        }
+        let same_delivery = record.filter(|record| {
+            record.pr_number == Some(dispatch.pr_number)
+                && record.reviewed_sha.as_deref() == Some(dispatch.reviewed_sha.as_str())
+        });
+        let previous_fail_id = same_delivery
+            .and_then(|record| record.review_attempts.as_ref())
             .filter(|attempts| {
                 attempts.verdict_failed && attempts.reviewed_sha == dispatch.reviewed_sha
             })
-            .ok_or_else(refused)?;
-        if record.review_passed != Some(false)
-            || record.pr_number != Some(dispatch.pr_number)
-            || record.reviewed_sha.as_deref() != Some(dispatch.reviewed_sha.as_str())
-            || record
-                .merged_evidence_reviews
-                .last()
-                .is_some_and(|review| authorization_comment_id <= review.authorization_comment_id)
-            || record.merged_evidence_reviews.iter().any(|review| {
-                review.reviewed_sha == dispatch.reviewed_sha
-                    && review.evidence_revision == evidence_revision
+            .map(|failed| {
+                format!(
+                    "{}:{}:{}:{}:{}",
+                    dispatch.issue_number,
+                    dispatch.pr_number,
+                    dispatch.reviewed_sha,
+                    failed.last_failed_at,
+                    failed.count,
+                )
             })
-        {
+            .unwrap_or_default();
+        // A failed review keeps the criteria it was judged by. A first review
+        // of merged work judges the Issue as the PM just read it, without the
+        // criteria a reviewer cannot judge.
+        let failed_snapshot = same_delivery
+            .filter(|_| !previous_fail_id.is_empty())
+            .and_then(|record| record.acceptance_snapshot.clone());
+        let (snapshot, review_criteria) = match failed_snapshot {
+            Some(snapshot) => {
+                dispatch.required_criteria = snapshot.ids.clone();
+                dispatch.criterion_texts = snapshot.criterion_texts.clone().unwrap_or_default();
+                (snapshot, None)
+            }
+            None => {
+                let snapshot =
+                    crate::issue_monitor_gate::AcceptanceSnapshot::of(&dispatch.criterion_texts);
+                let reviewed = snapshot.reviewed_ids();
+                dispatch.required_criteria.clone_from(&reviewed);
+                dispatch
+                    .criterion_texts
+                    .retain(|(id, _)| reviewed.contains(id));
+                (snapshot, Some(reviewed))
+            }
+        };
+        if dispatch.required_criteria.is_empty() {
             return Err(refused());
         }
-        let snapshot = record.acceptance_snapshot.as_ref();
-        dispatch.required_criteria = snapshot
-            .map(|snapshot| snapshot.ids.clone())
-            .unwrap_or_default();
-        dispatch.criterion_texts = snapshot
-            .and_then(|snapshot| snapshot.criterion_texts.clone())
-            .unwrap_or_default();
         let review = MergedEvidenceReview {
             authorization_comment_id,
             evidence_revision: evidence_revision.to_string(),
             reviewed_sha: dispatch.reviewed_sha.clone(),
-            previous_fail_id: format!(
-                "{}:{}:{}:{}:{}",
-                dispatch.issue_number,
-                dispatch.pr_number,
-                dispatch.reviewed_sha,
-                failed.last_failed_at,
-                failed.count,
-            ),
+            previous_fail_id,
             outcome: MergedEvidenceReviewOutcome::Pending,
             verdict_token_hash: format!("{:x}", Sha256::digest(verdict_token.as_bytes())),
         };
@@ -20788,9 +20859,10 @@ impl IssueMonitorState {
             verdict_token,
         });
         self.dispatch_review_inner(dispatch, now, true)?;
-        self.autonomous_record_mut(issue_number)
-            .merged_evidence_reviews
-            .push(review);
+        let record = self.autonomous_record_mut(issue_number);
+        record.acceptance_snapshot = Some(snapshot);
+        record.review_criteria = review_criteria;
+        record.merged_evidence_reviews.push(review);
         Ok(())
     }
 
@@ -21169,9 +21241,49 @@ impl IssueMonitorState {
             MergedEvidenceReviewOutcome::Fail
         });
         // The source is already merged. Settlement consumes the new verdict;
-        // there is no merge to arm or implementation to requeue.
+        // there is no merge to arm or implementation to requeue. A failure
+        // ends the decision on who does the work: the PM reads the findings
+        // and decides again.
         record.phase = AutonomousPhase::Idle;
+        if !passed {
+            record.work_failure = Some(AutonomousWorkFailure {
+                failed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                message: "the independent review of the merged source failed".into(),
+            });
+        }
         Some(passed)
+    }
+
+    /// issue-completion-settlement FR-022: the merge clears this record, and
+    /// the certification that follows it still needs the verdict.
+    fn keep_passed_review(&self, issue_number: u64, reviewed_sha: &str, judged: &[String]) {
+        let (Some(root), Some(record)) = (
+            self.wait_project_root(),
+            self.autonomous_record(issue_number),
+        ) else {
+            return;
+        };
+        let criteria = record
+            .acceptance_snapshot
+            .iter()
+            .flat_map(|snapshot| snapshot.criterion_texts.iter().flatten())
+            .filter(|(id, _)| judged.contains(id))
+            .cloned()
+            .collect::<Vec<_>>();
+        let Some(pr_number) = record.pr_number.filter(|_| !criteria.is_empty()) else {
+            return;
+        };
+        if let Err(error) = crate::issue_monitor_settlement::record_passed_review(
+            root,
+            issue_number,
+            crate::issue_monitor_settlement::PassedReview {
+                pr_number,
+                reviewed_sha: reviewed_sha.to_string(),
+                criteria,
+            },
+        ) {
+            tracing::warn!(issue_number, %error, "the passed independent review was not saved");
+        }
     }
 
     fn apply_bound_review_verdict(
@@ -21230,6 +21342,9 @@ impl IssueMonitorState {
             findings,
             findings_only,
         );
+        if passed {
+            self.keep_passed_review(issue_number, reviewed_sha, &required);
+        }
         Some(passed)
     }
 
@@ -22939,9 +23054,16 @@ impl IssueMonitorState {
         if self.delivered_verification_launch_held(issue_number) {
             reasons.push(DELIVERED_VERIFICATION_HOLD_REASON.into());
         }
-        if self.autonomous_record(issue_number).is_some_and(|record| {
-            record.failed_review_veto() && !record.merged_evidence_reviews.is_empty()
-        }) {
+        if self
+            .autonomous_record(issue_number)
+            .and_then(AutonomousIssueRecord::unresolved_merged_review)
+            .is_some_and(|review| {
+                // The PM who read the failure and named a member asked for the
+                // fix.
+                review.outcome != MergedEvidenceReviewOutcome::Fail
+                    || self.scheduled_agent_member_id(issue_number).is_none()
+            })
+        {
             reasons.push(
                 "merged source is awaiting a passing independent evidence review".to_string(),
             );
@@ -58072,6 +58194,125 @@ mod tests {
         assert_eq!(audit[1].outcome, MergedEvidenceReviewOutcome::Pass);
     }
 
+    /// issue-completion-settlement FR-011 / FR-022: work that merged without a
+    /// review can still get one, and a fix after a failed one gets its own.
+    #[test]
+    fn the_pm_can_ask_for_the_first_review_of_merged_source() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = tempfile::tempdir().unwrap();
+        let now = "2026-09-01T00:01:00Z";
+        let mut monitor = test_monitor(IssueMonitorConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        monitor.set_wait_project_root(repo.path());
+        scan_queued_candidates(&mut monitor, &[checked_issue(42)], "2026-09-01T00:00:00Z");
+        let dispatch = |pr_number: u64, sha: &str, texts: &[(&str, &str)]| {
+            let mut dispatch = review_dispatch_for(42, pr_number);
+            dispatch.reviewed_sha = sha.into();
+            dispatch.criterion_texts = texts
+                .iter()
+                .map(|(id, text)| ((*id).into(), (*text).into()))
+                .collect();
+            dispatch
+        };
+        let texts = [("AC-1", "saves"), ("AC-2", "blue (visual)")];
+        assert!(
+            monitor
+                .dispatch_merged_evidence_review(
+                    dispatch(7, "aaa", &texts[1..]),
+                    1,
+                    "comment:1",
+                    "token".into(),
+                    now,
+                )
+                .is_err(),
+            "only the owner judges how it looks"
+        );
+        monitor
+            .dispatch_merged_evidence_review(
+                dispatch(7, "aaa", &texts),
+                2,
+                "comment:1",
+                "first".into(),
+                now,
+            )
+            .unwrap();
+        let sent = monitor.pending_review_dispatches.back().unwrap();
+        assert_eq!(sent.required_criteria, ["AC-1"]);
+        let verdict = |outcome: &str| {
+            format!(
+                r#"{{"schema":"gwt-autonomous-review/v1","overall":"{outcome}","criteria":[{{"id":"AC-1","verdict":"{outcome}"}}]}}"#
+            )
+        };
+        assert_eq!(
+            monitor.apply_merged_evidence_review_verdict(42, "aaa", "first", &verdict("fail")),
+            Some(false)
+        );
+        assert!(!monitor.merged_issue_close_allowed(42));
+        let passed = || crate::issue_monitor_settlement::passed_reviews(repo.path(), 42).unwrap();
+        assert!(passed().is_empty());
+
+        // Only the PM's new assignment starts the fix.
+        let held = |monitor: &IssueMonitorState| {
+            monitor
+                .claim_candidate_exclusions(42)
+                .iter()
+                .any(|reason| reason.contains("merged source is awaiting"))
+        };
+        assert!(held(&monitor));
+        assert!(monitor
+            .autonomous_record(42)
+            .unwrap()
+            .work_failure
+            .is_some());
+        monitor
+            .agent_issue_schedule
+            .reservations
+            .push(AgentIssueReservation {
+                host_id: crate::process::current_hostname(),
+                agent_member_id: "member".into(),
+                issue_number: 42,
+                reason: AgentScheduleReason::AssignedByYou,
+            });
+        assert!(!held(&monitor));
+
+        // The fix is another PR, whose ordinary review is not held back.
+        monitor.set_auto_close_merged_issues_with_effect_revocation(Some(true));
+        monitor.set_autonomous_mode(true);
+        monitor.capture_acceptance_snapshot(
+            42,
+            crate::issue_monitor_gate::AcceptanceSnapshot::of(
+                &dispatch(8, "bbb", &texts[..1]).criterion_texts,
+            ),
+        );
+        assert!(monitor
+            .dispatch_review(dispatch(7, "aaa", &texts[..1]), now)
+            .is_err());
+        monitor
+            .dispatch_review(dispatch(8, "bbb", &texts[..1]), now)
+            .unwrap();
+        assert_eq!(
+            monitor.apply_review_verdict(42, "bbb", &verdict("pass")),
+            Some(true)
+        );
+        assert!(monitor.merged_issue_close_allowed(42));
+        assert_eq!(
+            passed(),
+            [crate::issue_monitor_settlement::PassedReview {
+                pr_number: 8,
+                reviewed_sha: "bbb".into(),
+                criteria: vec![("AC-1".into(), "saves".into())],
+            }]
+        );
+        monitor.clear_autonomous_record(42);
+        assert!(
+            monitor.merged_issue_close_allowed(42),
+            "the old failure does not come back"
+        );
+    }
+
     #[test]
     fn merged_delivery_with_failed_review_keeps_acceptance_unmet() {
         for autonomous in [false, true] {
@@ -59941,6 +60182,11 @@ mod tests {
                         met: true,
                         evidence: "PR #7".into(),
                         owner_approval: None,
+                        delivery: Some(crate::issue_monitor_settlement::ProvenDelivery {
+                            pr_number: 7,
+                            reviewed_sha: "aaa".into(),
+                        }),
+                        handed_to: None,
                     }],
                     settled: false,
                 },
