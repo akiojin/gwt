@@ -2633,11 +2633,16 @@ fn hydration_needed(
     let checks = wanted.checks
         && match &previous.status_check_rollup {
             None => true,
-            Some(rollup) => {
-                ci_status_from_rollup(Some(rollup)) == "PENDING"
-                    && now.whole_seconds_since(previous.hydrated_at).max(0) as u64
+            Some(rollup) => match ci_status_from_rollup(Some(rollup)).as_str() {
+                "PENDING" => {
+                    now.whole_seconds_since(previous.hydrated_at).max(0) as u64
                         >= options.checks_refresh_secs
-            }
+                }
+                // Re-running a failed job moves neither `updatedAt` nor HEAD,
+                // so a caller who asks for a refresh gets the answer re-read.
+                "FAILURE" => options.refresh,
+                _ => false,
+            },
         };
     let body = wanted.body && previous.body.is_none();
     let needed = PrInventoryInclude { checks, body };
@@ -9689,6 +9694,53 @@ mod tests {
             gh.calls
         );
         assert_eq!(third.items[0].lifecycle, "MERGE-CANDIDATE");
+    }
+
+    /// Re-running a failed job changes nothing the cheap list shows, so an
+    /// explicit refresh reads the failed checks again, and only those.
+    #[test]
+    fn an_explicit_refresh_reads_failed_checks_again() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ledger = BudgetLedger::at(&tmp.path().join("budget"));
+        let mut gh = FakeGh::new(vec![
+            light_row(3, "2026-09-01T00:00:00Z", "CLEAN"),
+            light_row(4, "2026-09-01T00:00:00Z", "BLOCKED"),
+        ]);
+        let checks = |conclusion: &str| {
+            format!(
+                r#"{{"statusCheckRollup":[{{"conclusion":"{conclusion}","status":"COMPLETED"}}]}}"#
+            )
+        };
+        gh.views.insert(3, checks("SUCCESS"));
+        gh.views.insert(4, checks("FAILURE"));
+        let options = PrInventoryOptions::default();
+        cached_read(tmp.path(), &ledger, &mut gh, now_3891(), &options).expect("first");
+        gh.views.insert(4, checks("SUCCESS"));
+        gh.calls.clear();
+
+        let expired_at = shift_test_timestamp(
+            now_3891(),
+            Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 1),
+        );
+        cached_read(tmp.path(), &ledger, &mut gh, expired_at, &options).expect("ordinary read");
+        assert_eq!(gh.calls, vec![light_list_call()], "nothing changed");
+        gh.calls.clear();
+
+        let refresh = PrInventoryOptions {
+            refresh: true,
+            ..options
+        };
+        let read =
+            cached_read(tmp.path(), &ledger, &mut gh, expired_at, &refresh).expect("refresh");
+        assert_eq!(
+            gh.calls,
+            vec![
+                light_list_call(),
+                "pr view 4 --json statusCheckRollup".to_string()
+            ]
+        );
+        let row = read.items.iter().find(|item| item.number == 4).unwrap();
+        assert_eq!(row.ci_status, "SUCCESS");
     }
 
     #[test]
