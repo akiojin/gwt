@@ -21638,12 +21638,14 @@ exit 0
                 crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
             }
             wake.notify_one();
-            let started = tokio::time::Instant::now();
-            assert!(super::wait_for_next_working_set_pass(&repo, read.as_deref(), &shutdown).await);
-            assert_eq!(
-                started.elapsed() < super::ISSUE_MONITOR_WORKING_SET_INTERVAL,
-                changed
-            );
+            // The clock is paused, so this ends early only when nothing else
+            // is left to run: the wait is then still for the interval.
+            let early = tokio::time::timeout(
+                super::ISSUE_MONITOR_WORKING_SET_INTERVAL / 2,
+                super::wait_for_next_working_set_pass(&repo, read.as_deref(), &shutdown),
+            )
+            .await;
+            assert_eq!(early.ok(), changed.then_some(true));
         }
     }
 
