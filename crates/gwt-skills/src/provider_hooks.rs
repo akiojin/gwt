@@ -536,7 +536,13 @@ pub fn generate_openclaw_hooks(worktree: &Path) -> io::Result<()> {
     let plugin_dir = config_dir.join("plugins/gwt-hook-bridge");
     let config_path = worktree.join(OPENCLAW_CONFIG_PATH);
 
-    write_settings_atomically(&config_path, &openclaw_config(&plugin_dir))?;
+    write_settings_atomically(
+        &config_path,
+        &openclaw_config(
+            &plugin_dir,
+            &worktree.join(crate::ManagedAssetTarget::OpenClaw.skills_root()),
+        ),
+    )?;
     write_text_atomically(
         &worktree.join(OPENCLAW_PACKAGE_PATH),
         &openclaw_package_content(),
@@ -839,8 +845,13 @@ def register(ctx):
     .replace("__GWT_WAIT__", "1")
 }
 
-fn openclaw_config(plugin_dir: &Path) -> Value {
+fn openclaw_config(plugin_dir: &Path, skills_dir: &Path) -> Value {
     json!({
+        "skills": {
+            "load": {
+                "extraDirs": [skills_dir.to_string_lossy().to_string()],
+            },
+        },
         "commands": {
             "native": "auto",
             "nativeSkills": "auto",
