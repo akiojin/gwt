@@ -209,7 +209,7 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
         <p className="exec-env__lead">
           {readOnly
             ? "Its runtime options are the current values in the tool's own settings file."
-            : "Changes are saved as you make them and take effect from the next session. Running sessions are not affected."}
+            : "Changes are saved as you make them. Running sessions are not affected."}
         </p>
       </div>
       <section className="exec-env__detail" aria-label="Name">
@@ -222,6 +222,9 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
       {readOnly ? <ToolSettings environment={environment} /> : (
         <section className="exec-env__detail" aria-label="Runtime options">
           <h2>Runtime options</h2>
+          <p className="exec-env__hint">
+            Runtime options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.
+          </p>
           <label className="exec-env__field">
             <span>Model</span>
             <input
@@ -250,7 +253,11 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
           {savedEarlier.length > 0 && (
             <>
               <p className="exec-env__hint">
-                {`Saved here earlier: ${savedEarlier.join(", ")}. Sessions here still start this way. An agent's own Speed overrides Fast mode.`}
+                {[
+                  `Saved here earlier: ${savedEarlier.join(", ")}.`,
+                  runtime.skip_permissions && "Skip permissions counts only when Issues starts an agent here.",
+                  runtime.fast_mode && "An agent's own Speed overrides Fast mode.",
+                ].filter(Boolean).join(" ")}
               </p>
               <button type="button" disabled={model.saving} onClick={() => saveRuntime({ skip_permissions: false, fast_mode: false })}>
                 Clear saved options

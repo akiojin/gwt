@@ -220,3 +220,68 @@ fn an_issue_launch_offers_the_roster_with_traits_and_starts_as_the_chosen_agent(
     );
     assert_eq!(assignee(&runtime), Some(members[1].agent_member_id.clone()));
 }
+
+/// Issue #4777 AC-PERM6, runtime-environment-model FR-019: what an execution
+/// environment saved reaches a launch that assigns an agent to an Issue, and
+/// not Launch Agent without an Issue. Permissions are fixed in Launch Agent, so
+/// what was saved for them changes neither.
+#[test]
+fn an_environments_saved_options_reach_an_assigned_issue_launch_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let mut runtime = sample_runtime(
+        temp.path(),
+        vec![sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[])],
+        Some("tab-1"),
+    );
+    // Reading the roster registers the project's first agent.
+    gwt::agent_names::read_project_roster(&repo, &runtime.sessions_dir.clone()).unwrap();
+    configure_owner_fixture_tools(&repo, &["codex"]);
+    gwt::execution_environments::mutate(|store| {
+        store.register_account("codex");
+        store.environments[0].runtime = gwt::execution_environments::RuntimeOptions {
+            model: Some("gpt-5.5".into()),
+            fast_mode: true,
+            ..Default::default()
+        };
+        Ok(())
+    })
+    .unwrap();
+    let context = runtime.project_context("tab-1").unwrap();
+    let mut configured = |saved_skip: bool, issue: Option<u64>| {
+        gwt::execution_environments::mutate(|store| {
+            store.environments[0].runtime.skip_permissions = saved_skip;
+            Ok(())
+        })
+        .unwrap();
+        runtime
+            .open_launch_wizard_for_branch("tab-1", &repo, "feature/demo", issue, None)
+            .unwrap();
+        runtime.handle_launch_wizard_action(
+            &context,
+            gwt::LaunchWizardAction::UseStartMethod {
+                method: gwt::LaunchWizardStartMethodKind::ConfigureAndStart,
+            },
+        );
+        match runtime.launch_wizard_state_outbound(&context).event {
+            BackendEvent::LaunchWizardState { wizard: Some(view) } => {
+                assert_eq!(view.selected_agent_id, "codex");
+                assert_eq!(view.issue_plan.is_some(), issue.is_some());
+                (
+                    view.selected_model == "gpt-5.5",
+                    view.skip_permissions,
+                    view.codex_speed == gwt_agent::CodexSpeed::Fast,
+                )
+            }
+            _ => panic!("the wizard is open"),
+        }
+    };
+
+    for saved_skip in [true, false] {
+        assert_eq!(configured(saved_skip, Some(42)), (true, true, true));
+        assert_eq!(configured(saved_skip, None), (false, true, false));
+    }
+}
