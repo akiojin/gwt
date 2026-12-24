@@ -10640,6 +10640,7 @@ mod tests {
             projects: Vec::new(),
             attempt: 1,
             helper_pid: None,
+            target_exe: None,
         })
         .unwrap();
         assert!(
