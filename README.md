@@ -3557,9 +3557,9 @@ develop merges leave the release head and its CI unchanged. You can release from
 switching to `develop` locally. The `bump` input is `auto` (default),
 `patch`, `minor`, or `major`. `auto` never produces a major release:
 breaking markers in commits are only listed in the Release PR body, and a
-major bump requires choosing `major` explicitly. Review and merge the
-generated Release PR;
-merging to `main` then runs the release pipeline (tag, GitHub Release,
+major bump requires choosing `major` explicitly. The Release PR opens as a
+draft: review it and mark it Ready, and it merges once the required checks pass.
+Merging to `main` then runs the release pipeline (tag, GitHub Release,
 cross‑platform binaries). Release recovery instructions live in
 `.claude/commands/release.md`.
 
