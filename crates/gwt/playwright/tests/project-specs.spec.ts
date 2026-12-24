@@ -159,6 +159,9 @@ test.describe("Specs", () => {
       await page.setViewportSize({ width, height });
       // The screen measures itself: the navigation stands beside it.
       const narrow = await screen.evaluate(node => node.clientWidth <= 720);
+      // The spec that was open beside the list takes the narrow screen over.
+      const back = detail.getByRole("button", { name: "Back to specs" });
+      if (await back.isVisible()) await back.click();
       await expect(list).toBeVisible();
       const fits = (pane: typeof list) => pane.evaluate(node => node.scrollWidth <= node.clientWidth);
       expect(await fits(list), `the list does not scroll sideways at ${width}px`).toBe(true);

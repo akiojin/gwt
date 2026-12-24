@@ -829,23 +829,27 @@ test.describe("shared header and footer", () => {
       // No project is open here: the entries that need one stay, disabled,
       // with the reason. Home and Projects need none (Issue #7639); the Hub
       // opens Environments itself (Issue #7648 AC-7) and leads to the agent
-      // ledger (Issue #7646 AC-7) and to Settings.
-      const hubScreens = path === "/" ? ["pm", "projects", "environments", "agents", "settings"] : ["pm", "projects"];
+      // ledger (Issue #7646 AC-7), to Settings and to a project's notifications.
+      const hubScreens = path === "/" ? ["pm", "projects", "environments", "agents", "settings", "notifications"] : ["pm", "projects"];
       for (const id of ["notifications", "agents", "environments", "settings"].filter(id => !hubScreens.includes(id))) {
         await expect(entry(page, id)).toHaveAttribute("aria-disabled", "true");
       }
       for (const id of hubScreens) await expect(entry(page, id)).not.toHaveAttribute("aria-disabled", "true");
-      await entry(page, "notifications").click({ force: true });
-      await expect(page.locator('.app-head-popover[role="status"]')).toHaveText("Open a project to use this.");
-      if (path !== "/") await expect(entry(page, "settings")).toHaveAttribute("title", "Open a project to use this.");
+      if (path !== "/") {
+        await entry(page, "notifications").click({ force: true });
+        await expect(page.locator('.app-head-popover[role="status"]')).toHaveText("Open a project to use this.");
+        await expect(entry(page, "settings")).toHaveAttribute("title", "Open a project to use this.");
+      }
       await page.setViewportSize({ width: 390, height: 844 });
-      // A disabled entry still explains itself on a phone, inside the viewport.
-      // Scrolling the row dismisses the popover, so bring the entry into view first.
-      await entry(page, "notifications").scrollIntoViewIfNeeded();
-      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      await entry(page, "notifications").click({ force: true });
-      await expect(page.locator('.app-head-popover[role="status"]')).toBeInViewport({ ratio: 1 });
-      await entry(page, "notifications").click({ force: true });
+      if (path !== "/") {
+        // A disabled entry still explains itself on a phone, inside the viewport.
+        // Scrolling the row dismisses the popover, so bring the entry into view first.
+        await entry(page, "notifications").scrollIntoViewIfNeeded();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        await entry(page, "notifications").click({ force: true });
+        await expect(page.locator('.app-head-popover[role="status"]')).toBeInViewport({ ratio: 1 });
+        await entry(page, "notifications").click({ force: true });
+      }
       await page.locator(".app-head__row").evaluate(row => { row.scrollLeft = 0; });
       await expect(page.locator(".app-head")).toHaveCSS("height", "52px");
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);

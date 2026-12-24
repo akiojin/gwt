@@ -1150,7 +1150,7 @@ test.describe("Surface rail", () => {
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });
       const measured = await sizes();
-      expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(["For you", "Questions", "Refresh board", "Board destination settings, currently Local", "Send to", "Post"]));
+      expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(["For you", "Questions", "Refresh board", "Board destination settings, currently Not set", "Send to", "Post"]));
       for (const control of measured) {
         expect(control.height, `${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
         expect(control.width, `${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);

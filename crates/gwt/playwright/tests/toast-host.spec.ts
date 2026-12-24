@@ -930,6 +930,8 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     await expect(drawer).toContainText("Click the version label to open Release Notes and retry.");
     await drawer.screenshot({ path: info.outputPath("update-failure-notification.png") });
     await page.locator("#op-notifications-button").click();
+    // The release that failed is still the one on offer.
+    await inject(page, { kind: "update_state", state: "available", current: "9.98.0", latest: "9.99.0" });
     await page.locator("#app-version").click();
     const releaseNotes = page.locator("#release-notes-window");
     await releaseNotes.locator('.gwt-updates__release[data-version="9.99.0"] .gwt-updates__release-head[aria-expanded="true"]').waitFor();
