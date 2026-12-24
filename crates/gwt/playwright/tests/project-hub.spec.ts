@@ -651,7 +651,7 @@ test.describe("shared header and footer", () => {
           await expect(cells.last()).toBeInViewport({ ratio: 1 });
         }
         // Beside the page: the PM rests at the bottom. On a phone: the tabs do.
-        await expect(entry(page, "decisions")).toBeInViewport({ ratio: 1 });
+        await expect(entry(page, width === 390 ? "tab-decisions" : "decisions")).toBeInViewport({ ratio: 1 });
         await expect(page.locator(".workspace-tools")).toBeVisible({ visible: width === 1280 });
         await expect(page.locator(".app-tabs")).toBeVisible({ visible: width === 390 });
         const footerBox = (await footer.boundingBox())!;
@@ -714,7 +714,10 @@ test.describe("shared header and footer", () => {
     // page at `/` below.
     for (const id of [...destinations, ...shared]) await expect(entry(page, id)).not.toHaveAttribute("aria-disabled", "true");
     await page.screenshot({ path: testInfo.outputPath("shared-header-project.png") });
+    // The PM's entry is Home; the count in the header leads to its decisions.
     await entry(page, "pm").click();
+    await expect(page).toHaveURL(new URL("/", page.url()).href);
+    await entry(page, "decisions").click();
     await expect(page).toHaveURL(/\?view=decisions$/);
     await expect(page.getByRole("heading", { name: "Decisions" })).toBeVisible();
     expect(errors).toEqual([]);
@@ -824,16 +827,15 @@ test.describe("shared header and footer", () => {
       // No project is open here: the entries that need one stay, disabled,
       // with the reason. Home and Projects need none (Issue #7639); the Hub
       // opens Environments itself (Issue #7648 AC-7) and leads to the agent
-      // ledger (Issue #7646 AC-7).
-      const hubScreens = path === "/" ? ["pm", "projects", "environments", "agents"] : ["pm", "projects"];
-      for (const id of ["notifications", "agents", "environments"].filter(id => !hubScreens.includes(id))) {
+      // ledger (Issue #7646 AC-7) and to Settings.
+      const hubScreens = path === "/" ? ["pm", "projects", "environments", "agents", "settings"] : ["pm", "projects"];
+      for (const id of ["notifications", "agents", "environments", "settings"].filter(id => !hubScreens.includes(id))) {
         await expect(entry(page, id)).toHaveAttribute("aria-disabled", "true");
       }
       for (const id of hubScreens) await expect(entry(page, id)).not.toHaveAttribute("aria-disabled", "true");
       await entry(page, "notifications").click({ force: true });
       await expect(page.locator('.app-head-popover[role="status"]')).toHaveText("Open a project to use this.");
-      await expect(entry(page, "settings")).toHaveAttribute("aria-disabled", "true");
-      await expect(entry(page, "settings")).toHaveAttribute("title", "Open a project to use this.");
+      if (path !== "/") await expect(entry(page, "settings")).toHaveAttribute("title", "Open a project to use this.");
       await page.setViewportSize({ width: 390, height: 844 });
       // A disabled entry still explains itself on a phone, inside the viewport.
       // Scrolling the row dismisses the popover, so bring the entry into view first.

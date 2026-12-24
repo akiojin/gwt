@@ -67,7 +67,7 @@ test.describe("Issues touch navigation", () => {
     const heights = async () => (await controlSizes()).map(size => size.height);
     await row(page, 1).locator(".knowledge-row-select").click();
     await expect(detail).toContainText("Description for #1");
-    await expect(controls).toHaveCount(9);
+    await expect(controls).toHaveCount(10);
     const desktopHeights = await heights();
     await page.setViewportSize({ width: 601, height: 900 });
     expect(await heights(), "601px retains desktop control heights").toEqual(desktopHeights);
@@ -81,14 +81,14 @@ test.describe("Issues touch navigation", () => {
       await expect(root).toHaveAttribute("data-view-mode", "list");
       await row(page, 1).locator(".knowledge-row-select").tap();
       await expect(detail).toContainText("Description for #1");
-      await expect(controls).toHaveCount(9);
+      await expect(controls).toHaveCount(10);
       const main = (await root.locator(".workspace-toolbar-main").boundingBox())!;
       const actions = (await root.locator(".workspace-toolbar-actions").boundingBox())!;
       expect(actions.y, "toolbar actions do not cover the mode tabs").toBeGreaterThanOrEqual(main.y + main.height);
       expect(await root.locator(".issue-list-filters").evaluate(node => node.scrollWidth <= node.clientWidth),
         "the filters fit their row").toBe(true);
       const sizes = await controlSizes();
-      expect(sizes).toHaveLength(9);
+      expect(sizes).toHaveLength(10);
       for (const size of sizes) {
         expect(size.width, `${size.label} width at ${width}px`).toBeGreaterThanOrEqual(44);
         expect(size.height, `${size.label} height at ${width}px`).toBeGreaterThanOrEqual(44);
@@ -991,7 +991,8 @@ test("Issue #5287 inbox-first restart, GUI error, load failure and renderer reco
   await expect(loadBadge).toHaveCount(0);
   await expect(loadNotice).toHaveAttribute("data-resolved", "true");
   await expect(row(page, 3)).toContainText("Enriched queued issue");
-  await expect(page.locator(".knowledge-row")).toHaveCount(6);
+  // The done issue is not in the open list.
+  await expect(page.locator(".knowledge-row")).toHaveCount(5);
   await assertInbox();
   // Settle the projection/Issues refresh after the initial load completes.
   // Its background render must not repair the deliberate one-shot fault while
@@ -1281,7 +1282,7 @@ test("AC-M1/M2: approved status, action, filter rows and card anatomy", async ({
   await expect(controls.locator('[data-role="agent-consumption"]')).toContainText("This project");
   await expect(column(page,"backlog").locator(".knowledge-row")).toHaveCount(5);
   await expect(column(page,"backlog").locator(".issue-queue-rule")).toHaveText("Will not launch until added to the queue");
-  await expect(column(page,"queued").locator(".issue-queue-rule")).toHaveText("Launches from top to bottom");
+  await expect(column(page,"queued").locator(".issue-queue-rule")).toHaveText("The project is stopped. Start it, and the queue goes on from the top.");
   for(const [number,source,label] of [[3,"manual","You"],[4,"auto","Auto"]] as const) {
     await expect(row(page,number)).toHaveAttribute("data-queue-source",source);
     await expect(row(page,number).locator(".issue-card-provenance")).toHaveText(label);
@@ -1376,7 +1377,7 @@ test("T-7a: current labels explain themselves with keyboard focus and hover", as
   const refill = page.getByRole("switch", { name: "Auto-refill", exact: true });
   await expect(refill).toBeFocused();
   await expect(popup).toBeVisible();
-  await expect(popup).toContainText("Automatically add eligible Backlog issues to the queue");
+  await expect(popup).toContainText("Automatically add eligible issues to the queue");
   await expect(refill).toHaveAttribute("aria-describedby", await popup.getAttribute("id") as string);
   await page.keyboard.press("Tab");
   const autonomous = page.getByRole("switch", { name: "Autonomous mode" });
@@ -1732,7 +1733,8 @@ test("T-7b.2b.2: Running tier uses exact live window and clears stale explanatio
   // The persisted window remains running: only the actual runtime event changes.
   await page.evaluate(() => (window as any).__queueAgentState("stopped"));
   await expect(chip).toHaveCount(0);
-  await expect(popup).not.toBeVisible();
+  // The next chip may move under the resting pointer and explain itself.
+  await expect(popup.and(page.locator(":visible")).filter({ hasText: "Acknowledged" })).toHaveCount(0);
   await expect(select).not.toHaveAttribute("aria-description", /Acknowledged/);
   await page.locator(".knowledge-search").focus();
   await select.focus();
@@ -2168,14 +2170,14 @@ test("Issue #7813: empty Queued column names the Auto-refill hold", async ({ pag
   const queued = column(page,"queued");
   await confirm(page,[],{enabled:true,terminal_queue_auto_refill:true,terminal_queue_auto_refill_limit:4});
   await expect(queued.locator(".knowledge-row")).toHaveCount(0);
-  await expect(queued).toContainText("Auto-refill adds eligible Backlog issues on the next Issues scan.");
+  await expect(queued).toContainText("Auto-refill adds eligible issues on the next Issues scan.");
   await confirm(page,[],{enabled:true,terminal_queue_auto_refill:true,terminal_queue_auto_refill_limit:4,
     terminal_queue_refill_hold:"limit_reached"});
   await expect(queued).toContainText("Auto-refill is at its refill limit (4).");
   await expect(queued).not.toContainText("next Issues scan");
   await confirm(page,[],{enabled:true,terminal_queue_auto_refill:true,terminal_queue_auto_refill_limit:4,
     terminal_queue_refill_hold:"no_candidates"});
-  await expect(queued).toContainText("The last Issues scan found no eligible Backlog issue to add.");
+  await expect(queued).toContainText("The last Issues scan found no eligible issue to add.");
   await expect(queued).not.toContainText("next Issues scan");
 });
 
@@ -2392,10 +2394,10 @@ async function installBackend(page: Page, { includeAgent = false, observeSkipped
             detail.subtasks = fixture.__queueSubtasks;
           }
           if (fixture.__queueComments) {
-            if (edit?.kind==="rename") fixture.__queueTitle=edit.title;
+            if (edit?.kind==="rename") fixture.__queueEditedTitle=edit.title;
             if (edit?.kind==="comment") fixture.__queueComments.push(["octocat",new Date().toISOString(),edit.body]);
             const detail=fixture.__queueLastDetail.detail;
-            if (fixture.__queueTitle) detail.title=fixture.__queueTitle;
+            if (fixture.__queueEditedTitle) detail.title=fixture.__queueEditedTitle;
             if (edit?.kind==="close") detail.state="closed";
             detail.sections=[{title:"Description",body:"Body",body_tree:[{type:"paragraph",children:[{type:"text",text:"Export the monthly report as a file."}]}]},
               ...fixture.__queueComments.map(([author,created_at,body]: string[],index: number)=>({title:`Comment ${index+1}`,body,
