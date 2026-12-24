@@ -3477,10 +3477,14 @@ mod tests {
         pool[1].agent_id = "codex".into();
         prefs.set_launch_profile_pool(pool);
         let mut probed = Vec::new();
-        let health = member_runner_health(&prefs, |profile| {
-            probed.push(profile.agent_member_id.clone());
-            Ok(())
-        });
+        let health = member_runner_health(
+            &prefs,
+            |_| true,
+            |profile| {
+                probed.push(profile.agent_member_id.clone());
+                Ok(())
+            },
+        );
         assert_eq!(health.keys().collect::<Vec<_>>(), [&waiting]);
         assert!(
             health[&waiting].starts_with("model_unavailable: Codex lists no astra model"),
