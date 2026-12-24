@@ -1004,7 +1004,7 @@ mod tests {
     fn a_frontend_on_the_chatgpt_plan_runs_its_models_under_its_limits() {
         let home = tempfile::tempdir().unwrap();
         let _machine = machine(&home, &["codex"], &["gpt-8-astra", "gpt-8-sol"]);
-        let _user_home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
+        let _user_home = gwt_core::test_support::ScopedEnvOverride::set("HOME", home.path());
         let connect = |provider: &str| {
             let settings = home.path().join(".hermes/config.yaml");
             std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
