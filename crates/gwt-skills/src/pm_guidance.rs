@@ -1666,10 +1666,10 @@ error and its preferences/fence paths; do not delete the fence or hand-edit the
 preferences to bypass it.
 
 For a launch storm, five launches of one Issue within 300 seconds exhaust its
-budget. The next launch stops Monitor and parks that Issue in `needs_human`.
-Inspect the recorded reason, resolve the cause, then use `issue.monitor.requeue`
-and enable Monitor after the five-minute window expires. Restarting the app does
-not reset this budget.
+budget. The next launch parks only that Issue in `needs_human`; Monitor and the
+other Issues continue. Inspect the recorded reason, resolve the cause, then use
+`issue.monitor.requeue` after the five-minute window expires. Restarting the app
+does not reset this budget.
 
 - Apply `issue.label {number, action:"add", labels:["hold"]}` to each
   affected owner and require successful GitHub readback. A `hold` label
@@ -2348,7 +2348,12 @@ quota:
   operation `worktree.remove_merged` instead of `git worktree remove`: the
   default call is a dry run listing merged, idle, clean `work/*` worktrees and
   every kept worktree with its reason; rerun with `dry_run:false` (optionally
-  `branches:[...]`) to remove them with their local branches.
+  `branches:[...]`) to remove them with their local branches. The agent's own
+  records (`tasks/`, `.gwt/`) are copied out first, and the reply names the copy.
+- gwt removes the worktree of a completed task by itself only when the user has
+  switched on `[worktree_cleanup]` in `~/.gwt/config.toml` (off by default).
+  `issue.monitor.status` lists the results under `worktree_cleanup`. Never
+  switch it on without the user's request.
 
 - Read the inventory with JSON operation `pr.list`. Do not call
   `gh pr list`.

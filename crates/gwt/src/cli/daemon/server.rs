@@ -8325,8 +8325,9 @@ fn spawn_issue_monitor_scan_with_deadline(
         // build caches. The sweep runs on its own thread and never holds the
         // scan. Unit tests drive this worker against scratch repositories and
         // must not start a host-wide sweep on a CI runner that is low on disk.
+        // Issue #5767: the same pass hands over the tasks that completed.
         #[cfg(not(test))]
-        crate::worktree::gc::maybe_spawn(&scope.project_root);
+        crate::worktree::maintain(&scope.project_root, &monitor);
         #[cfg(any(test, feature = "test-gh-guard"))]
         if !test_hooks.working_set_reader {
             return scan_issue_monitor_from_source(

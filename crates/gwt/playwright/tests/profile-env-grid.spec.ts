@@ -342,6 +342,68 @@ test.describe("Profile environment variable grid", () => {
     }
   });
 
+  // Issue #9005: the reply to a rename selects the same set under another name.
+  test("keeps a row added while a rename is being saved", async ({ page }) => {
+    const { profile, keys } = await openWithRenameHeld(page);
+    await profile.getByRole("button", { name: "+ Add variable" }).click();
+    await keys.click();
+    await replyToSave(page);
+    await expect(profile.locator(".profile-row.selected .profile-row-title")).toHaveText("renamed");
+    await expect(keys).toBeFocused();
+    await page.keyboard.insertText("ADDED");
+    await profile.locator(".profile-env-row").last().locator('input[aria-label^="Set value"]').click();
+    await page.keyboard.insertText("1");
+    await expectSavedSet(page, "renamed", [{ key: "ADDED", value: "1" }]);
+    await expect(keys).toHaveValue("ADDED");
+  });
+
+  test("saves a key and value typed while a rename is being saved", async ({ page }) => {
+    const { profile, keys } = await openWithRenameHeld(page);
+    await profile.getByRole("button", { name: "+ Add variable" }).click();
+    await keys.click();
+    await page.keyboard.insertText("ADDED");
+    const value = profile.locator(".profile-env-row").last().locator('input[aria-label^="Set value"]');
+    await value.click();
+    await page.keyboard.insertText("1");
+    await expectSavedSet(page, "renamed", [{ key: "ADDED", value: "1" }]);
+    await expect(value).toBeFocused();
+    await expect(value).toHaveValue("1");
+    await expect(profile.locator(".profile-status.error")).toHaveCount(0);
+  });
+
+  test("keeps the name being typed when replies to its earlier saves arrive", async ({ page }) => {
+    const { profile, name } = await openWithRenameHeld(page);
+    await name.click();
+    await page.keyboard.press("End");
+    await page.keyboard.insertText("-again");
+    await waitForPendingSaves(page, 2);
+    await expectSavedSet(page, "renamed-again", []);
+    await expect(name).toBeFocused();
+    await expect(name).toHaveValue("renamed-again");
+    await expect(profile.locator(".profile-row.selected .profile-row-title")).toHaveText("renamed-again");
+    await expect(profile.locator(".profile-status.error")).toHaveCount(0);
+  });
+
+  test("keeps the added row and the new name when a rename fails", async ({ page }) => {
+    const { profile, name, keys } = await openWithRenameHeld(page);
+    await profile.getByRole("button", { name: "+ Add variable" }).click();
+    await replyToSave(page, "fixture rename failed");
+    await expect(profile.locator(".profile-status.error")).toHaveText("fixture rename failed");
+    await expect(keys).toHaveCount(1);
+    await expect(name).toHaveValue("renamed");
+  });
+
+  test("does not carry the draft of a renamed set to another set", async ({ page }) => {
+    const { profile, name, keys } = await openWithRenameHeld(page);
+    await profile.getByRole("button", { name: "+ Add variable" }).click();
+    // The replies to the rename and to the click arrive as one update.
+    await page.evaluate(() => (window as any).__profileFixtureReplyRenameWithSwitch("default"));
+    await nextFrames(page);
+    await expect(profile.locator(".profile-row.selected .profile-row-title")).toHaveText("default");
+    await expect(name).toHaveValue("default");
+    await expect(keys).toHaveCount(0);
+  });
+
   for (const failed of [0, 1]) {
     test(`keeps typing and saving when overlapping save ${failed + 1} fails`, async ({ page }) => {
       const { profile, value } = await openWithOverlappingSaves(page);
@@ -770,6 +832,31 @@ async function openWithOverlappingSaves(page) {
   return { profile, value };
 }
 
+/** The set `work` is selected, and its rename to `renamed` is sent, unanswered. */
+async function openWithRenameHeld(page) {
+  const profile = await openHeldProfile(page);
+  await page.evaluate(() => (window as any).__profileFixtureAddSet("work"));
+  await profile.locator(".profile-row", { hasText: "work" }).click();
+  const name = profile.locator(".profile-field input").first();
+  await expect(name).toHaveValue("work");
+  await name.fill("renamed");
+  await name.blur();
+  await page.waitForFunction(() => (window as any).__profileFixturePendingSaves.length > 0);
+  const keys = profile.locator('input[aria-label^="Environment variable key"]');
+  return { profile, name, keys };
+}
+
+/** Answers every save until the set is stored with this name and content. */
+async function expectSavedSet(page, name: string, envVars: { key: string; value: string }[]) {
+  await expect.poll(async () => {
+    if (await page.evaluate(() => (window as any).__profileFixturePendingSaves.length)) await replyToSave(page);
+    return page.evaluate(() => {
+      const { pending, set } = (window as any).__profileFixtureSelectedSet();
+      return { pending, name: set?.name, env_vars: set?.env_vars };
+    });
+  }).toEqual({ pending: 0, name, env_vars: envVars });
+}
+
 /** Each text leaves in its own unanswered save, all from the PATH field. */
 async function typeWithSavesHeld(page, profile, texts: string[]) {
   await profile.locator('.profile-env-row[data-env-key="PATH"] input').click();
@@ -885,6 +972,11 @@ async function installProfileBackend(page, { holdSaves = false } = {}) {
       pending.socket.replyToSave(pending.message, error);
     };
 
+    window.__profileFixtureSelectedSet = () => ({
+      pending: pendingSaves.length,
+      set: snapshot.profiles.find((profile) => profile.name === snapshot.selected_profile),
+    });
+
     let liveSocket = null;
     window.__profileFixtureDropConnection = () => {
       pendingSaves.length = 0;
@@ -892,6 +984,12 @@ async function installProfileBackend(page, { holdSaves = false } = {}) {
     };
     window.__profileFixtureAddSet = (name) => {
       snapshot.profiles.push({ ...snapshot.profiles[0], name, env_vars: [], disabled_env: [], is_default: false, is_active: false });
+      liveSocket.emit({ kind: "profile_snapshot", id: profileWindow.id, snapshot });
+    };
+    window.__profileFixtureReplyRenameWithSwitch = (selected) => {
+      const { message } = pendingSaves.shift();
+      snapshot.profiles.find((profile) => profile.name === message.current_name).name = message.name;
+      snapshot.selected_profile = selected;
       liveSocket.emit({ kind: "profile_snapshot", id: profileWindow.id, snapshot });
     };
     window.__profileFixtureDeactivate = () => {
@@ -944,11 +1042,15 @@ async function installProfileBackend(page, { holdSaves = false } = {}) {
 
       replyToSave(message, error = "") {
         let payload;
+        const saved = snapshot.profiles.find((profile) => profile.name === message.current_name);
+        if (!error && !saved) error = `Profile not found: ${message.current_name}`;
         if (error) {
           payload = { kind: "profile_error", id: message.id, message: error };
         } else {
-          snapshot.profiles[0].env_vars = message.env_vars;
-          snapshot.profiles[0].disabled_env = message.disabled_env;
+          if (message.name !== saved.name) snapshot.selected_profile = message.name;
+          saved.name = message.name;
+          saved.env_vars = message.env_vars;
+          saved.disabled_env = message.disabled_env;
           payload = { kind: "profile_snapshot", id: message.id, snapshot };
         }
         if (holdSaves) this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(payload) }));

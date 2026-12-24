@@ -4593,6 +4593,56 @@ fn prepare_failed_ci_reruns(
     waiting
 }
 
+fn unread_acceptance_criteria(issue_number: u64) -> IssueMonitorScanFailure {
+    IssueMonitorScanFailure::new(
+        IssueMonitorScanStage::CandidateLoad,
+        format!("issue #{issue_number}: its acceptance criteria could not be read"),
+    )
+}
+
+/// The Issue a review or its gate is judged by, with the criteria it carries
+/// now.
+///
+/// Issue #7697 AC-7 / #8912: the working-set scan drops the row of an Issue
+/// whose revision just changed, and a row can lack the comment-resident SPEC
+/// sections. Neither says that the criteria changed, so such an Issue is read
+/// by number. Criteria that stay missing although the launch recorded some are
+/// a failed read: the caller keeps the record as it is and the next scan
+/// retries.
+fn autonomous_issue_with_criteria(
+    issues: &[IssueMonitorIssue],
+    repo_slug: &str,
+    repo_path: &Path,
+    record: &crate::AutonomousIssueRecord,
+) -> Result<IssueMonitorIssue, IssueMonitorScanFailure> {
+    let issue_number = record.issue_number;
+    let expected = record
+        .acceptance_snapshot
+        .as_ref()
+        .is_some_and(|snapshot| !snapshot.ids.is_empty());
+    let readable = |issue: &IssueMonitorIssue| {
+        !expected
+            || !crate::issue_monitor_gate::classify_acceptance_criteria(
+                issue.body.as_deref().unwrap_or_default(),
+            )
+            .ids
+            .is_empty()
+    };
+    if let Some(issue) = issues
+        .iter()
+        .find(|issue| issue.number == issue_number)
+        .filter(|issue| readable(issue))
+    {
+        return Ok(issue.clone());
+    }
+    let (owner, repo) = repo_slug.split_once('/').unwrap_or_default();
+    let issue = try_refresh_issue_monitor_candidate_number(repo_path, owner, repo, issue_number)?;
+    if !readable(&issue) {
+        return Err(unread_acceptance_criteria(issue_number));
+    }
+    Ok(issue)
+}
+
 /// Advance one in-flight autonomous issue by a single step. Every remote
 /// readback here runs under its own budget ([`run_budgeted_readback_stage`]), so
 /// a slow candidate cannot spend the budget the next candidate needs. The
@@ -4669,21 +4719,8 @@ fn advance_one_autonomous_issue(
                     }
                 };
                 if let Some(sha) = sha {
-                    // Issue #7697 AC-7: the working-set scan drops the row of an
-                    // Issue whose revision just changed. Its body and kind are
-                    // read by number instead of treated as empty.
-                    let issue = match issues.iter().find(|issue| issue.number == issue_number) {
-                        Some(issue) => issue.clone(),
-                        None => {
-                            let (owner, repo) = repo_slug.split_once('/').unwrap_or_default();
-                            try_refresh_issue_monitor_candidate_number(
-                                repo_path,
-                                owner,
-                                repo,
-                                issue_number,
-                            )?
-                        }
-                    };
+                    let issue =
+                        autonomous_issue_with_criteria(issues, repo_slug, repo_path, &record)?;
                     let issue_body = issue.body.as_deref().unwrap_or_default();
                     // The reviewer receives the snapshot its verdict is judged by.
                     let snapshot = record.acceptance_snapshot.clone().unwrap_or_else(|| {
@@ -4731,7 +4768,13 @@ fn advance_one_autonomous_issue(
                     let (required_criteria, criterion_texts) = match &slice {
                         Some(scope) => (vec![scope.slice_id.clone()], Vec::new()),
                         None => {
-                            if record.acceptance_snapshot.is_none() && !snapshot.ids.is_empty() {
+                            // Issue #8912 AC-4: a review of no criteria can only
+                            // fail by contract, and the launch admitted this
+                            // Issue for its criteria: they were not read.
+                            if snapshot.ids.is_empty() {
+                                return Err(unread_acceptance_criteria(issue_number));
+                            }
+                            if record.acceptance_snapshot.is_none() {
                                 monitor.capture_acceptance_snapshot(issue_number, snapshot.clone());
                             }
                             (
@@ -4803,10 +4846,8 @@ fn advance_one_autonomous_issue(
             let rollup = gate_readback.status_check_rollup;
             let head = gate_readback.head_sha.unwrap_or_default();
             let mergeability = gate_readback.merge.mergeability;
-            let body = issues
-                .iter()
-                .find(|issue| issue.number == issue_number)
-                .and_then(|issue| issue.body.clone())
+            let body = autonomous_issue_with_criteria(issues, repo_slug, repo_path, &record)?
+                .body
                 .unwrap_or_default();
             let Some(inputs) = monitor.autonomous_gate_inputs(
                 issue_number,
@@ -12083,24 +12124,33 @@ exit 0
                 )
             };
 
-            // An unreadable Issue starts no review; the next scan retries.
-            scan(&mut monitor).expect_err("the Issue read is unavailable");
-            assert!(monitor.take_pending_review_dispatches().is_empty());
-            assert_eq!(
-                monitor.autonomous_record(42).unwrap().phase,
-                crate::AutonomousPhase::Implementing
-            );
+            let write_view = |body: &str| {
+                std::fs::write(
+                    &view,
+                    serde_json::json!({
+                        "number": 42, "title": "Issue 42", "body": body,
+                        "author": {"login": "akiojin"}, "labels": [{"name": "bug"}],
+                        "state": "OPEN", "updatedAt": "2026-07-28T00:09:00Z", "comments": []
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            };
+            // An Issue that cannot be read, or is read without its criteria
+            // (Issue #8912 AC-4), starts no review; the next scan retries.
+            for live in [None, Some("# No criteria here\n")] {
+                if let Some(body) = live {
+                    write_view(body);
+                }
+                scan(&mut monitor).expect_err("the criteria are unavailable");
+                assert!(monitor.take_pending_review_dispatches().is_empty());
+                assert_eq!(
+                    monitor.autonomous_record(42).unwrap().phase,
+                    crate::AutonomousPhase::Implementing
+                );
+            }
 
-            std::fs::write(
-                &view,
-                serde_json::json!({
-                    "number": 42, "title": "Issue 42", "body": body,
-                    "author": {"login": "akiojin"}, "labels": [{"name": "bug"}],
-                    "state": "OPEN", "updatedAt": "2026-07-28T00:09:00Z", "comments": []
-                })
-                .to_string(),
-            )
-            .unwrap();
+            write_view(body);
             scan(&mut monitor).expect("scan step");
             let dispatch = monitor
                 .take_pending_review_dispatches()
@@ -12355,19 +12405,12 @@ esac
         assert!(monitor.pending_effects().is_empty());
     }
 
-    /// Issue #7810 AC-1/AC-2: the Reviewing gate reads the branch protection
-    /// of the PR's own base, not the repository default branch. A PR into
-    /// `develop` never runs a check only `main` requires, so reading `main`'s
-    /// protection left the gate waiting on CI forever, without a word.
+    /// A bare repository and a fake `gh` that answers the Reviewing gate from
+    /// `pr.json` and, for a read by number, `issue.json` in `temp`.
     #[cfg(unix)]
-    #[test]
-    fn issue_7810_reviewing_gate_reads_the_protection_of_the_pr_base() {
+    fn reviewing_gate_gh(temp: &Path) -> [gwt_core::test_support::ScopedEnvOverride; 4] {
         use std::os::unix::fs::PermissionsExt;
 
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let temp = tempfile::tempdir().expect("tempdir");
         for args in [
             vec!["init", "--bare"],
             vec![
@@ -12379,12 +12422,12 @@ esac
         ] {
             let output = gwt_core::process::hidden_command("git")
                 .args(args)
-                .current_dir(temp.path())
+                .current_dir(temp)
                 .output()
                 .expect("initialize repository");
             assert!(output.status.success(), "git fixture: {output:?}");
         }
-        let bin = temp.path().join("bin");
+        let bin = temp.join("bin");
         std::fs::create_dir(&bin).expect("create bin");
         let fake_gh = bin.join("gh");
         std::fs::write(
@@ -12397,6 +12440,8 @@ case "$*" in
     printf '%s\n' '{"required_status_checks":{"contexts":["Rust"]},"allow_force_pushes":{"enabled":false}}' ;;
   'pr view 7 --json statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName')
     cat "$GWT_TEST_GATE_FIXTURES/pr.json" ;;
+  issue\ view\ 42\ *)
+    cat "$GWT_TEST_GATE_FIXTURES/issue.json" ;;
   *) printf '%s\n' "unexpected gh call: $*" >&2; exit 1 ;;
 esac
 "#,
@@ -12408,13 +12453,29 @@ esac
         if let Some(existing) = std::env::var_os("PATH") {
             paths.extend(std::env::split_paths(&existing));
         }
-        let _path = gwt_core::test_support::ScopedEnvOverride::set(
+        let path = gwt_core::test_support::ScopedEnvOverride::set(
             "PATH",
             std::env::join_paths(paths).expect("join PATH"),
         );
-        let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
-        let _fixtures =
-            gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GATE_FIXTURES", temp.path());
+        let sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
+        let fixtures =
+            gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GATE_FIXTURES", temp);
+        let gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        [path, sandbox, fixtures, gh]
+    }
+
+    /// Issue #7810 AC-1/AC-2: the Reviewing gate reads the branch protection
+    /// of the PR's own base, not the repository default branch. A PR into
+    /// `develop` never runs a check only `main` requires, so reading `main`'s
+    /// protection left the gate waiting on CI forever, without a word.
+    #[cfg(unix)]
+    #[test]
+    fn issue_7810_reviewing_gate_reads_the_protection_of_the_pr_base() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gh = reviewing_gate_gh(temp.path());
         let pr_base = |base: &str| {
             std::fs::write(
                 temp.path().join("pr.json"),
@@ -12505,6 +12566,106 @@ esac
             .find(|summary| summary.issue_number == 42)
             .expect("status row");
         assert_eq!(summary.gate_hold, Some(hold));
+    }
+
+    /// Issue #8912: a scan that did not read the Issue's criteria says nothing
+    /// about them. The gate reads the Issue by number, and a read that brings
+    /// no criteria either spends no attempt.
+    #[cfg(unix)]
+    #[test]
+    fn issue_8912_gate_never_takes_unread_criteria_for_changed_ones() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _gh = reviewing_gate_gh(temp.path());
+        std::fs::write(
+            temp.path().join("pr.json"),
+            serde_json::json!({
+                "statusCheckRollup": [
+                    {"name": "Rust", "status": "COMPLETED", "conclusion": "SUCCESS"}
+                ],
+                "headRefOid": "abc123", "state": "OPEN", "mergeable": "MERGEABLE",
+                "mergeStateStatus": "CLEAN", "baseRefName": "develop"
+            })
+            .to_string(),
+        )
+        .expect("write PR readback");
+        let body = "## Acceptance Criteria\n- [ ] AC-1: returns 200\n";
+        let mut reviewed = test_monitor_with_prefs(
+            IssueMonitorConfig::default(),
+            crate::IssueMonitorPrefs {
+                enabled: true,
+                autonomous_mode: true,
+                ..Default::default()
+            },
+        );
+        reviewed.capture_acceptance_snapshot(
+            42,
+            crate::issue_monitor_gate::classify_acceptance_criteria(body).snapshot(),
+        );
+        reviewed.begin_review(42, 7, "abc123");
+        reviewed.record_review_verdict(42, true);
+        let scan = |issues: &[IssueMonitorIssue], live: Option<&str>| {
+            let view = temp.path().join("issue.json");
+            match live {
+                Some(body) => std::fs::write(
+                    &view,
+                    serde_json::json!({
+                        "number": 42, "title": "Issue 42", "body": body,
+                        "author": {"login": "akiojin"}, "labels": [{"name": "bug"}],
+                        "state": "OPEN", "updatedAt": "2026-07-28T00:09:00Z", "comments": []
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(&view);
+                }
+            }
+            let mut monitor = reviewed.clone();
+            let outcome = advance_one_autonomous_issue(
+                &mut monitor,
+                issues,
+                "owner/repo",
+                temp.path(),
+                "develop",
+                None,
+                b"secret",
+                42,
+                "2026-11-23T09:00:00Z",
+            );
+            (outcome, monitor.autonomous_record(42).cloned().unwrap())
+        };
+        // The scan holds no row, or the index of a SPEC without its sections.
+        let index_only = IssueMonitorIssue {
+            body: Some("<!-- gwt-spec id=42 version=1 -->\n# SPEC\n".into()),
+            ..issue(42)
+        };
+        for issues in [vec![], vec![index_only]] {
+            for unreadable in [None, Some("# No criteria here\n")] {
+                let (outcome, record) = scan(&issues, unreadable);
+                let failure = outcome.expect_err("unread criteria are a failed read");
+                assert_eq!(failure.stage, IssueMonitorScanStage::CandidateLoad);
+                assert_eq!(
+                    Some(&record),
+                    reviewed.autonomous_record(42),
+                    "a failed read leaves the reviewed attempt as it was"
+                );
+            }
+
+            let (outcome, record) = scan(&issues, Some(body));
+            outcome.expect("the Issue is read by number");
+            assert_eq!(record.phase, crate::AutonomousPhase::Delivering);
+
+            // AC-2: criteria that were read and did change are still a change.
+            let (outcome, record) =
+                scan(&issues, Some("## Acceptance Criteria\n- [ ] AC-2: other\n"));
+            outcome.expect("changed criteria are a gate decision");
+            assert_eq!(record.attempts, 1);
+            assert_eq!(record.deliver_fix_loops, 1);
+        }
     }
 }
 

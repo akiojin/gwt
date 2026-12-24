@@ -1377,6 +1377,25 @@ live な gwt launch も無い `work/*` worktree を、そのローカルブラ�
 引数無しの呼び出しは dry run で、候補と除外した worktree とその理由を報告します。
 削除するには `dry_run: false` を、対象を絞るには `branches: [...]` を渡します。
 共有の base ブランチ workspace と上記の保護対象 worktree は決して削除しません。
+`git status` に出ず、gwt が見分けられないファイル（無視された `.env` や試験結果など）を
+持つ worktree は残し、そのファイル名を示します。エージェントの作業の記録（`tasks/` と
+`.gwt/`）は、削除の前に `~/.gwt/projects/<repo-hash>/worktree-archive/` へ写します。
+
+タスクの Issue が閉じたら、gwt が自分でその worktree を削除することもできます。既定では
+オフです。`~/.gwt/config.toml` で、端末全体またはプロジェクトごとに有効にします。
+
+```toml
+[worktree_cleanup]
+mode = "auto" # "off"（既定）、"propose"（知らせるだけ）、"auto"
+
+[worktree_cleanup.projects]
+"owner/repository" = "off"
+```
+
+対象は、有効にした後に完了したタスクだけです。Issues が動いている必要があり、閉じてから
+10 分待って判定します。残す条件は `worktree.remove_merged` と同じです。直近の結果は
+`issue.monitor.status` の `worktree_cleanup` に出ます。条件の詳細は
+[worktree の片付けの仕様](specs/workspace/worktree-cleanup.md) にあります。
 
 低容量時の自動 GC は、マージ済みの idle キャッシュを先に回収します。それでも
 `[build_artifact_gc]` の設定閾値を下回る場合は、空き容量を1件ごとに確認しながら
@@ -1397,7 +1416,7 @@ Workspace パネルの `Clean Up Ready` 件数も、worktree 単位で同じ考�
 堆積した worktree を整理するには、`Issues` の `Other` を展開し、Workspace の
 `Clean Up` または候補をまとめる `Clean Up Ready` を使います。既存の Issue worktree は
 Work を閉じた後も一覧に残り、Work 履歴は閉じたまま、稼働中の owner を持ちません。
-削除前に確認画面を表示し、worktree 全体の
+削除前に確認画面を表示します。`[worktree_cleanup]` を有効にしない限り、worktree 全体の
 自動 prune は行いません。稼働中の agent / process や製品ファイルの変更がある
 Workspace は整理可能なグループから除外します。
 
