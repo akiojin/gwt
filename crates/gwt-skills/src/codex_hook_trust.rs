@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::asset_io::{ensure_safe_mutation, AssetRoute};
+use crate::codex_config_edit::render_codex_config;
 use crate::settings_local::{
     codex_event_hook_commands, codex_event_hook_commands_with_bin,
     codex_hooks_paths_for_codex_discovery, codex_self_improvement_stop_hook_commands,
@@ -535,9 +536,7 @@ fn register_codex_managed_hook_trust_with_writer(
                 );
             }
 
-            let rendered = toml::to_string_pretty(&root).map_err(|err| {
-                io::Error::other(format!("Codex config TOML serialize failed: {err}"))
-            })?;
+            let rendered = render_codex_config(resolved, &root)?;
             write_config(resolved, &rendered)?;
             wrote_trust_state = true;
             // The shared lock prevents gwt writers from losing each other's rows.
@@ -628,7 +627,7 @@ fn garbage_collect_codex_managed_hook_trust_with_writer(
             expected_gwt_bin,
         )?;
         if removed > 0 {
-            let rendered = toml::to_string_pretty(&root).map_err(io::Error::other)?;
+            let rendered = render_codex_config(resolved, &root)?;
             write_config(resolved, &rendered)?;
         }
         Ok(removed)
@@ -880,8 +879,7 @@ fn revoke_codex_managed_project_trust_under_lock(
         return Ok(());
     }
 
-    let rendered = toml::to_string_pretty(&root)
-        .map_err(|err| io::Error::other(format!("Codex config TOML serialize failed: {err}")))?;
+    let rendered = render_codex_config(config_path, &root)?;
     write_config(config_path, &rendered)
 }
 
@@ -1287,9 +1285,7 @@ fn update_codex_config_with_writer<T>(
         })?;
         let result = update(root_table)?;
 
-        let rendered = toml::to_string_pretty(&root).map_err(|err| {
-            io::Error::other(format!("Codex config TOML serialize failed: {err}"))
-        })?;
+        let rendered = render_codex_config(resolved, &root)?;
         write_config(resolved, &rendered)?;
         Ok(result)
     })
@@ -3109,10 +3105,10 @@ mod tests {
 
         let config: toml::Value =
             toml::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
-        assert!(!config["projects"]
-            .as_table()
-            .unwrap()
-            .contains_key(project_path.to_string_lossy().as_ref()));
+        assert!(config
+            .get("projects")
+            .and_then(|projects| projects.get(project_path.to_string_lossy().as_ref()))
+            .is_none());
     }
 
     #[test]
@@ -4744,7 +4740,13 @@ enabled = false
     fn trust_state(config_path: &Path) -> toml::Table {
         let parsed: toml::Value =
             toml::from_str(&fs::read_to_string(config_path).unwrap()).unwrap();
-        parsed["hooks"]["state"].as_table().unwrap().clone()
+        // An emptied table leaves no header behind.
+        parsed
+            .get("hooks")
+            .and_then(|hooks| hooks.get("state"))
+            .and_then(toml::Value::as_table)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Issue #4071: `$CODEX_HOME/config.toml` is one file shared by every Codex
