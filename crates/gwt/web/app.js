@@ -171,6 +171,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createAgentsSurface } from "/agents-surface.js";
       import { createBrowserEnv } from "/theme-manager.js";
       import { createWorksSurface } from "/works-surface.js";
+      import { issueRecord, issueStartReason, monitorIssuePanels } from "/monitor-issues.js";
+      import { createTerminalLinkProvider, opensLink } from "/terminal-links.js";
       import { createTerminalTextPreview } from "/terminal-text-preview.js";
       import { createPmWindowModel } from "/pm-chat.js";
       import { windowCommandErrorPresentation } from "/window-command-error.js";
@@ -512,6 +514,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const worksTelemetryModel = createUiStateStore({ sessions: [] });
       const sessionUsageModel = createUiStateStore([]);
       const landedReplyModel = createUiStateStore(null);
+      const workResultsReplyModel = createUiStateStore(null);
       const landedMetric = createLandedMetricModel({ projectKey: () => activeProjectKey(), send });
       // Issue #7741: the execution environment definitions and the last refusal.
       const executionEnvironmentsModel = createUiStateStore({ view: null, refusal: null });
@@ -2070,6 +2073,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // next workspace render.
       let pendingFrameWindowId = null;
 
+      function openTerminalAddress(address) {
+        window.open(address, "_blank", "noopener,noreferrer");
+      }
+
       // Preserve navigation requests while their window is being created.
       function requestWindowFrame(windowId) {
         if (!windowId) {
@@ -3104,6 +3111,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       const {
         updateTerminalOverlayCopyState,
+        copyTerminalOutput,
         copyTerminalOverlayMessage,
         installTerminalCopyHandlers,
         installTerminalImagePasteHandlers,
@@ -3114,6 +3122,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         reconcileAttachmentProgress,
         handleAttachmentTransportChange,
         disposeAttachmentProgress,
+        sendDroppedFileAttachments,
         installBrowserFileDropBridge,
         installNativeFileDropBridge,
       } = createTerminalAttachments({
@@ -3449,9 +3458,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           rightClickSelectsWord: false,
           // SPEC-3671 FR-008.
           disableStdin: options.readOnly === true,
+          linkHandler: { activate: (event, address) => { if (opensLink(event)) openTerminalAddress(address); } },
         });
         const fitAddon = new FitAddon();
         terminal.loadAddon(fitAddon);
+        terminal.registerLinkProvider?.(createTerminalLinkProvider(terminal, openTerminalAddress));
         terminal.open(terminalContainer);
         const commitGate = createTerminalInputCommitGate();
         const detachCommitGate = terminal.textarea
@@ -5593,6 +5604,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
               providers: event.providers || [],
             });
             break;
+          case "work_results":
+            workResultsReplyModel.update(() => event);
+            break;
           case "landed_metric":
             landedReplyModel.update(() => event);
             break;
@@ -6122,10 +6136,50 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       issueMonitorModel.subscribe(model => model.statusObserved ? model.status : null, syncWorksAutonomy);
       projectAutonomyPmModel.subscribe(state => state.paused, syncWorksAutonomy);
       syncWorksAutonomy();
+      const monitorIssueReason = number => {
+        const { inboxByIssue, humanAttention } = issueMonitorModel.read();
+        return issueStartReason(inboxByIssue?.[number], humanAttention?.byIssue?.[number], issueWaitingReason);
+      };
       worksSurface = createWorksSurface({
         autonomyControl: worksAutonomy.element,
-        issueReason: number => issueWaitingReason(issueMonitorModel.read().inboxByIssue?.[number]),
-        onStop: id => send({ kind: "stop_window", id }),
+        issueReason: monitorIssueReason,
+        issueRecord: number => issueRecord(issueMonitorModel.read().status, number),
+        issueQuestion: number => issueMonitorModel.read().humanAttention?.byIssue?.[number]?.reason || "",
+        issueTitle: number => issueMonitorModel.read().inboxByIssue?.[number]?.issue?.title || "",
+        getIssuePanels: () => monitorIssuePanels(issueMonitorModel.read(), issueWaitingReason),
+        scheduleModel,
+        onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
+        onAnswer: openHomeDecisions,
+        onTalkToPm: () => window.location.assign(`${HUB_URL_PATH}?${new URLSearchParams({ project: activeProjectKey() })}`),
+        onOpenHistory: () => { requestAgentRoster(); requestAgentSchedule(); },
+        onOpenAgents: () => openAgents("project"),
+        onOpenShell: () => focusOrSpawnPreset("shell"),
+        onLoadResults: requestId => send({ kind: "load_work_results", request_id: requestId }) === "sent",
+        onCopyOutput: async id => {
+          const copied = await copyTerminalOutput(id);
+          alertsToasts.push({ id: "works-copy", level: copied ? "info" : "warn", title: copied ? "Copied" : "Nothing was copied",
+            message: copied ? "" : "The clipboard did not take the text.", timeoutMs: 2000 });
+        },
+        onAttachFiles: id => {
+          const input = document.createElement("input");
+          input.type = "file"; input.multiple = true;
+          input.addEventListener("change", () => {
+            const files = Array.from(input.files || []);
+            if (files.length) void sendDroppedFileAttachments(id, files);
+          }, { once: true });
+          input.click();
+        },
+        onTerminalKey: (id, data) => {
+          const runtime = terminalMap.get(id);
+          if (!runtime || runtime.readOnly || runtime.isReady !== true) return;
+          runtime.terminal.focus();
+          send({ kind: "terminal_input", id, data });
+        },
+        onStop: (id, { holdIssue = null } = {}) => {
+          // Out of the queue first, so the stop cannot bring the issue back.
+          if (holdIssue) send({ kind: "issue_monitor_queue_remove", issue_numbers: [holdIssue] });
+          send({ kind: "stop_window", id });
+        },
         onResume: id => send({ kind: "restart_window", id }),
         onOpenIssues: () => openSurface("issues"),
         projectKey: routeProjectKey,
@@ -6202,10 +6256,12 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       landedReplyModel.subscribe(reply => reply, reply => {
         if (reply) landedMetric.apply(reply);
       });
+      workResultsReplyModel.subscribe(reply => reply, reply => { if (reply) worksSurface.applyResults(reply); });
       landedMetric.model.subscribeFrame(state => state.count, () => worksSurface.sync(false));
-      // Only a changed reason of an issue someone works on redraws the list.
-      issueMonitorModel.subscribeFrame(model => JSON.stringify((agentActivityModel.read().agents || [])
-        .map(agent => agent.issue_number && issueWaitingReason(model.inboxByIssue?.[agent.issue_number]))),
+      // Only a changed reason of an issue someone works on, or a changed panel,
+      // redraws the list.
+      issueMonitorModel.subscribeFrame(model => !worksHost ? "" : JSON.stringify([monitorIssuePanels(model, issueWaitingReason),
+        (agentActivityModel.read().agents || []).map(agent => agent.issue_number && monitorIssueReason(agent.issue_number))]),
         () => { if (worksHost) worksSurface.sync(false); });
       let latestSessionUsage = [];
       function updateWorksTelemetry(sessions = latestSessionUsage) {
