@@ -197,6 +197,7 @@ pub struct BoardProviderConfigSnapshot {
     /// Fixed loopback port for the OAuth callback. The redirect URL the user
     /// must register is `http://127.0.0.1:<port>/oauth/callback`.
     pub oauth_redirect_port: u16,
+    pub discussions: gwt_config::BoardDiscussionsConfig,
 }
 
 impl Default for BoardProviderConfigSnapshot {
@@ -209,6 +210,7 @@ impl Default for BoardProviderConfigSnapshot {
             teams_tenant_id: None,
             teams_default_channel: None,
             oauth_redirect_port: gwt_config::DEFAULT_OAUTH_REDIRECT_PORT,
+            discussions: Default::default(),
         }
     }
 }
@@ -247,6 +249,7 @@ pub fn read_board_provider_config_in(
         teams_tenant_id: settings.board.teams.tenant_id.clone(),
         teams_default_channel: settings.board.teams.default_channel.clone(),
         oauth_redirect_port: settings.board.oauth_redirect_port,
+        discussions: settings.board.discussions.clone(),
     })
 }
 
@@ -266,6 +269,27 @@ pub fn write_oauth_redirect_port(path: &Path, port: u16) -> Result<u16, SystemSe
         .save(path)
         .map_err(|err| SystemSettingsError::Storage(err.to_string()))?;
     Ok(canonical)
+}
+
+/// Persist the switch and category of the canonical Board on GitHub
+/// Discussions. A blank category resets to the default.
+pub fn write_board_discussions(
+    path: &Path,
+    enabled: Option<bool>,
+    category: Option<String>,
+) -> Result<(), SystemSettingsError> {
+    let mut settings = load_settings_or_default(path)?;
+    let discussions = &mut settings.board.discussions;
+    if let Some(enabled) = enabled {
+        discussions.enabled = enabled;
+    }
+    if category.is_some() {
+        discussions.category = normalize_field(&category)
+            .unwrap_or_else(|| gwt_config::BoardDiscussionsConfig::default().category);
+    }
+    settings
+        .save(path)
+        .map_err(|err| SystemSettingsError::Storage(err.to_string()))
 }
 
 /// Read the current provider config using the default credentials directory.
@@ -380,6 +404,7 @@ pub fn board_auth_status_event(message: Option<String>) -> BackendEvent {
         teams_tenant_id: config.teams_tenant_id,
         teams_default_channel: config.teams_default_channel,
         oauth_redirect_port: config.oauth_redirect_port,
+        discussions: config.discussions,
     }
 }
 
@@ -817,6 +842,31 @@ mod tests {
         assert_eq!(
             reloaded.board.teams.tenant_id.as_deref(),
             Some("tenant-xyz")
+        );
+    }
+
+    #[test]
+    fn board_discussions_switch_roundtrips_and_leaves_the_rest_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let read = || {
+            read_board_provider_config_in(&path, dir.path())
+                .unwrap()
+                .discussions
+        };
+        assert!(!read().enabled);
+        write_oauth_redirect_port(&path, 9123).unwrap();
+        write_board_discussions(&path, Some(true), Some(" Ideas ".into())).unwrap();
+        assert!(read().enabled);
+        assert_eq!(read().category, "Ideas");
+        write_board_discussions(&path, None, Some(" ".into())).unwrap();
+        assert!(read().enabled);
+        assert_eq!(read().category, "General");
+        assert_eq!(
+            read_board_provider_config_in(&path, dir.path())
+                .unwrap()
+                .oauth_redirect_port,
+            9123
         );
     }
 

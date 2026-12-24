@@ -183,12 +183,36 @@ fn default_oauth_redirect_port() -> u16 {
     DEFAULT_OAUTH_REDIRECT_PORT
 }
 
+/// Canonical Board on GitHub Discussions, `[board.discussions]`.
+///
+/// Off by default while it is being rolled out. Which repository holds a
+/// Board is not configurable: it is the project's own
+/// (board-threading-and-providers FR-027).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct BoardDiscussionsConfig {
+    pub enabled: bool,
+    /// Discussion category, by name or id.
+    pub category: String,
+}
+
+impl Default for BoardDiscussionsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            category: default_discussion_category(),
+        }
+    }
+}
+
 /// Board configuration block, persisted under `[board]` in `config.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BoardConfig {
     /// Selected Board provider. Defaults to `local`.
     pub provider: BoardProviderKind,
+    /// Canonical Board on the project's GitHub Discussions.
+    pub discussions: BoardDiscussionsConfig,
     /// Non-secret Slack settings (SPEC-2963).
     pub slack: SlackConfig,
     /// Non-secret Teams settings (SPEC-2963).
@@ -206,6 +230,7 @@ impl Default for BoardConfig {
     fn default() -> Self {
         Self {
             provider: BoardProviderKind::default(),
+            discussions: BoardDiscussionsConfig::default(),
             slack: SlackConfig::default(),
             teams: TeamsConfig::default(),
             oauth_redirect_port: default_oauth_redirect_port(),
@@ -234,6 +259,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         custom.save_to_work_dir(dir.path()).unwrap();
         assert_eq!(ProjectBoardConfig::load_from_work_dir(dir.path()), custom);
+    }
+
+    #[test]
+    fn canonical_discussions_stay_off_until_asked_for() {
+        assert!(!BoardConfig::default().discussions.enabled);
+        let old: BoardConfig = toml::from_str("provider = 'local'").unwrap();
+        assert!(!old.discussions.enabled);
+        assert_eq!(old.discussions.category, "General");
+        let on: BoardConfig = toml::from_str("[discussions]\nenabled = true\n").unwrap();
+        assert!(on.discussions.enabled);
+        let back: BoardConfig = toml::from_str(&toml::to_string(&on).unwrap()).unwrap();
+        assert_eq!(back.discussions, on.discussions);
     }
 
     #[test]

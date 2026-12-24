@@ -3128,7 +3128,7 @@ fn spawn_issue_monitor_worker(
                     } else if previous_limit != monitor.effective_max_active_agents() {
                         periodic_scan_requested |= issue_monitor_needs_periodic_scan(&monitor, &prefs_path);
                     }
-                    publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
+                    publish_issue_monitor_tick(&hub, &mut monitor, &project_store);
                 }
                 _ = working_set_wake.notified() => {
                     periodic_scan_requested = true;
@@ -9598,8 +9598,8 @@ fn execute_issue_monitor_effect(
 ) -> IssueMonitorEffectOutcome {
     use gwt_github::client::OwnerMutationError;
     use gwt_github::issue_auto_claim::{
-        acquire_claim_mutation, observe_claim_acquisition, release_claim_mutation, ClaimComment,
-        ClaimStatus,
+        acquire_bundle_claim_mutation, observe_claim_acquisition, release_claim_mutation,
+        ClaimComment, ClaimStatus,
     };
     use gwt_github::IssueNumber;
 
@@ -9640,6 +9640,7 @@ fn execute_issue_monitor_effect(
             heartbeat_at,
             expires_at,
             launched_work_id,
+            bundle,
         } => {
             let client = issue_monitor_http_client(scope);
             if !authority_current {
@@ -9671,10 +9672,11 @@ fn execute_issue_monitor_effect(
                         launched_work_id: launched_work_id.clone(),
                     };
                     if allow_submit {
-                        acquire_claim_mutation(
+                        acquire_bundle_claim_mutation(
                             &client,
                             IssueNumber(*issue_number),
                             claim,
+                            bundle,
                             execution_now,
                         )
                     } else {
@@ -11163,6 +11165,26 @@ fn publish_issue_monitor_payloads(
     monitor: &mut crate::IssueMonitorState,
     project_store: &crate::runtime_daemon_events::ProjectStoreIdentity,
 ) {
+    publish_issue_monitor_state(hub, monitor, project_store, false);
+}
+
+/// The five-second publication, which follows no change of its own. A status
+/// that says nothing new goes out as the short observation the GUI retries PM
+/// delivery on (Issue #8121).
+fn publish_issue_monitor_tick(
+    hub: &BroadcastHub,
+    monitor: &mut crate::IssueMonitorState,
+    project_store: &crate::runtime_daemon_events::ProjectStoreIdentity,
+) {
+    publish_issue_monitor_state(hub, monitor, project_store, true);
+}
+
+fn publish_issue_monitor_state(
+    hub: &BroadcastHub,
+    monitor: &mut crate::IssueMonitorState,
+    project_store: &crate::runtime_daemon_events::ProjectStoreIdentity,
+    periodic: bool,
+) {
     if !monitor.allows_delivery_publication() {
         publish_issue_monitor_read_only_payloads(hub, monitor, project_store);
         return;
@@ -11176,6 +11198,7 @@ fn publish_issue_monitor_payloads(
         hub,
         crate::issue_monitor_worker::issue_monitor_daemon_payloads(monitor, monitor.gui_connected),
         project_store,
+        periodic,
     );
 }
 
@@ -11189,6 +11212,7 @@ fn publish_issue_monitor_read_only_payloads(
         hub,
         crate::issue_monitor_worker::issue_monitor_read_only_daemon_payloads(monitor),
         project_store,
+        false,
     );
 }
 
@@ -11221,6 +11245,7 @@ fn publish_issue_monitor_daemon_payloads(
     hub: &BroadcastHub,
     payloads: Vec<crate::issue_monitor_worker::IssueMonitorDaemonPayload>,
     project_store: &crate::runtime_daemon_events::ProjectStoreIdentity,
+    periodic: bool,
 ) {
     // Agent and WebSocket readers share the publication's host observation.
     let verification_capacity = hub
@@ -11233,6 +11258,10 @@ fn publish_issue_monitor_daemon_payloads(
         if payload.event == "status" {
             if let Some(capacity) = &verification_capacity {
                 payload.payload["verification_capacity"] = capacity.clone();
+            }
+            if !hub.issue_monitor_status_is_due(&payload.payload, periodic) {
+                payload.event = "status_unchanged".to_string();
+                payload.payload = serde_json::json!({});
             }
         }
         let launch = (payload.event == "launch_request").then(|| {
@@ -15350,6 +15379,35 @@ exit 0
         assert_eq!(events(&mut late), ["status", "inbox"]);
     }
 
+    /// Issue #8121: the five-second tick of a monitor at rest sends the short
+    /// observation instead of the whole status, which a change still sends.
+    #[tokio::test]
+    async fn a_tick_at_rest_publishes_the_status_only_when_it_changes() {
+        let project = TempDir::new().expect("project tempdir");
+        let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
+            .expect("worker scope");
+        let project_store =
+            crate::runtime_daemon_events::ProjectStoreIdentity::from_runtime_scope(&scope);
+        let hub = BroadcastHub::new();
+        let mut receiver = hub.subscribe(crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL);
+        let mut monitor = test_monitor(crate::IssueMonitorConfig::default());
+        let mut events = || {
+            let mut events = Vec::new();
+            while let Ok(DaemonFrame::Event { payload, .. }) = receiver.try_recv() {
+                events.push(payload["event"].as_str().unwrap_or_default().to_owned());
+            }
+            events
+        };
+
+        super::publish_issue_monitor_tick(&hub, &mut monitor, &project_store);
+        super::publish_issue_monitor_tick(&hub, &mut monitor, &project_store);
+        assert_eq!(events(), ["status", "inbox", "status_unchanged"]);
+
+        monitor.record_scan_error("2026-09-10T00:00:00Z", "scan failed");
+        super::publish_issue_monitor_tick(&hub, &mut monitor, &project_store);
+        assert_eq!(events(), ["status"]);
+    }
+
     /// Issue #3921: the retry barrier publishes faster than a waiting test
     /// consumes, so the wait helper must survive being lapped.
     ///
@@ -17882,6 +17940,7 @@ exit 0
                 heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                 expires_at: "2026-07-27T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         };
         let base = crate::IssueMonitorPrefs {
@@ -18006,6 +18065,7 @@ exit 0
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-77".to_string()),
+                bundle: Vec::new(),
             },
         };
         let initial = crate::IssueMonitorPrefs {
@@ -18100,6 +18160,7 @@ exit 0
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-77".to_string()),
+                bundle: Vec::new(),
             },
         };
         let initial = crate::IssueMonitorPrefs {
@@ -20982,6 +21043,8 @@ exit 0
 
     #[test]
     fn issue_8651_cold_and_ready_candidate_scans_never_read_github() {
+        // The verdict is what survives the fence, not how fast the prefs write ran.
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -21098,6 +21161,7 @@ exit 0
             MonitorWorkingSetScope,
         };
         use crate::issue_monitor_worker::CandidateSnapshot;
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -23887,7 +23951,7 @@ exit 0
             enabled: true,
             max_active_agents: 1,
             priority_order: vec![43],
-            merged_issues: vec![43],
+            merged_issues: vec![43].into(),
             issue_completion_migration_version:
                 crate::issue_monitor::ISSUE_COMPLETION_MIGRATION_VERSION,
             completion_records: vec![crate::issue_monitor::IssueCompletionRecord {
@@ -23897,7 +23961,8 @@ exit 0
                 issue_updated_at: Some("2026-08-15T00:00:00Z".to_string()),
                 evidence: crate::issue_monitor::IssueCompletionEvidence::LinkedPr,
                 released_reason: None,
-            }],
+            }]
+            .into(),
             ..crate::IssueMonitorPrefs::default()
         };
         crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed completion");
@@ -24856,6 +24921,7 @@ exit 0
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         );
         crate::save_issue_monitor_prefs(
@@ -27401,6 +27467,7 @@ exit 1
     /// The live refresh and the commit need the same evidence moments apart.
     #[test]
     fn accepting_a_full_scan_observes_executions_once() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let prefs_path = temp.path().join("issue-monitor.json");
@@ -27485,6 +27552,7 @@ exit 1
                     heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                     expires_at: "2026-07-28T00:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             ))
         );
@@ -27532,6 +27600,7 @@ exit 1
                     heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                     expires_at: "2026-07-28T00:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             ))
         );
@@ -27779,6 +27848,7 @@ exit 1
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         );
         crate::save_issue_monitor_prefs(
@@ -27939,6 +28009,7 @@ exit 1
                     heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                     expires_at: "2026-07-27T00:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             };
             let mut queued = super::spawn_issue_monitor_effect(
@@ -27989,6 +28060,7 @@ exit 1
                 heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                 expires_at: "2026-07-27T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         );
         let safety = crate::PendingIssueMonitorEffect::prepared(
@@ -28126,6 +28198,7 @@ exit 1
                     heartbeat_at: "2026-07-27T00:00:00Z".into(),
                     expires_at: "2026-07-27T00:30:00Z".into(),
                     launched_work_id: None,
+                    bundle: Vec::new(),
                 },
             )
         };
@@ -28222,6 +28295,7 @@ exit 1
                 heartbeat_at: now.into(),
                 expires_at: "2026-11-29T06:14:00Z".into(),
                 launched_work_id: None,
+                bundle: Vec::new(),
             },
         );
         prefs.pending_effects.push(claim.clone());
@@ -28331,6 +28405,7 @@ exit 1
                 heartbeat_at: "2026-11-05T00:00:00Z".into(),
                 expires_at: "2026-11-05T01:00:00Z".into(),
                 launched_work_id: Some("work/issue-42".into()),
+                bundle: Vec::new(),
             },
         );
         claim.state = crate::IssueMonitorEffectState::Attempting;
@@ -30448,6 +30523,7 @@ exit 1
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         };
         let prefs = crate::IssueMonitorPrefs {
@@ -30663,6 +30739,7 @@ exit 1
                 heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
                 expires_at: "2026-07-28T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         );
         let key = monitor
@@ -30878,6 +30955,7 @@ exit 1
                     heartbeat_at: "2026-08-26T00:00:00Z".to_string(),
                     expires_at: "2026-08-26T00:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             )
             .expect("prepare old claim");
@@ -30949,6 +31027,7 @@ exit 1
                     heartbeat_at: "2026-08-05T10:00:00Z".to_string(),
                     expires_at: "2026-08-05T10:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             )
             .expect("prepare claim effect");
@@ -31038,6 +31117,7 @@ exit 1
                         heartbeat_at: "2026-08-05T10:00:00Z".to_string(),
                         expires_at: "2026-08-05T10:30:00Z".to_string(),
                         launched_work_id: Some("work/issue-42".to_string()),
+                        bundle: Vec::new(),
                     },
                 )
                 .expect("prepare claim effect");
@@ -31524,6 +31604,7 @@ exit 1
                 heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                 expires_at: "2026-07-27T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         };
         let prefs = crate::IssueMonitorPrefs {
@@ -32062,7 +32143,7 @@ exit 1
                 enabled: true,
                 max_active_agents: 4,
                 priority_order: vec![99, 42],
-                merged_issues: vec![88],
+                merged_issues: vec![88].into(),
                 autonomous_mode: true,
                 autonomous_tuning: crate::issue_monitor::AutonomousTuning {
                     max_attempts: 9,
@@ -32080,7 +32161,7 @@ exit 1
                 enabled: false,
                 max_active_agents: 1,
                 priority_order: vec![42],
-                merged_issues: vec![77],
+                merged_issues: vec![77].into(),
                 autonomous_mode: false,
                 autonomous_records: vec![local_same_key.clone()],
                 ..crate::IssueMonitorPrefs::default()
@@ -32603,6 +32684,7 @@ exit 1
                 heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                 expires_at: "2026-07-27T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         };
         let initial = crate::IssueMonitorPrefs {

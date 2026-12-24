@@ -323,7 +323,7 @@ impl PrivacyMasks {
                 .insert("commit hashes, branches and issue references");
         }
         let masked = mask_environment(&masked, &mut self.removed);
-        let masked = self.mask_personal_values(masked);
+        let masked = mask_personal_values(masked, &mut self.removed);
         static BEARER: OnceLock<Regex> = OnceLock::new();
         let bearer =
             BEARER.get_or_init(|| Regex::new(r"(?i)\bBearer[ \t]+[^\s]+").expect("bearer values"));
@@ -350,51 +350,104 @@ impl PrivacyMasks {
     }
 }
 
-impl PrivacyMasks {
-    /// Values that only a public report has to hide. Local diagnostics keep
-    /// them, so they do not belong to the shared credential redaction.
-    fn mask_personal_values(&mut self, text: String) -> String {
-        use regex::{Captures, Regex};
-        static PRIVATE_KEYS: OnceLock<Regex> = OnceLock::new();
-        static NAMED_SECRETS: OnceLock<Regex> = OnceLock::new();
-        static MAIL: OnceLock<Regex> = OnceLock::new();
-        let private_keys = PRIVATE_KEYS.get_or_init(|| {
-            Regex::new(
-                r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)",
-            )
-            .expect("private key blocks")
-        });
-        let named_secrets = NAMED_SECRETS.get_or_init(|| {
-            Regex::new(r#"(?i)(?P<key>\b[A-Z0-9_.-]*(?:password|passwd|passphrase|secret|token|credentials?|(?:api|access|private)[_-]?key)["']?[ \t]*:[ \t]*)(?:"(?:\\.|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s,;}\]]+)"#)
-                .expect("named secret values")
-        });
-        let mail = MAIL.get_or_init(|| {
-            Regex::new(r"[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}\b")
-                .expect("mail addresses")
-        });
-        let mut text = text;
-        if private_keys.is_match(&text) {
-            self.removed.insert("credentials");
-            text = private_keys
-                .replace_all(&text, |c: &Captures<'_>| {
-                    let breaks: String =
-                        c[0].chars().filter(|c| matches!(c, '\r' | '\n')).collect();
-                    format!("[REDACTED]{breaks}")
-                })
-                .into_owned();
-        }
-        if named_secrets.is_match(&text) {
-            self.removed.insert("credentials");
-            text = named_secrets
-                .replace_all(&text, "${key}[REDACTED]")
-                .into_owned();
-        }
-        if mail.is_match(&text) {
-            self.removed.insert("mail addresses");
-            text = mail.replace_all(&text, "[REDACTED MAIL]").into_owned();
-        }
-        text
+/// Hide credentials and personal values in text that goes to the project's own
+/// GitHub Discussions.
+///
+/// Unlike a feedback report this text stays in the repository it is about, so
+/// Issue numbers, branches, relative paths and source stay readable. What the
+/// repository's readers must not see is masked: credentials, environment
+/// values, mail addresses and paths that carry a person's folder name.
+pub fn mask_shared_text(text: &str, project_root: &Path) -> String {
+    use regex::Regex;
+    static PRIVATE_PATHS: OnceLock<Regex> = OnceLock::new();
+    static ENVIRONMENT: OnceLock<Regex> = OnceLock::new();
+    static BEARER: OnceLock<Regex> = OnceLock::new();
+    let private_paths = PRIVATE_PATHS.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?P<before>^|[^\p{L}\p{N}_./~-])(?:file://)?",
+            r"(?:[A-Za-z]:[\\/]+Users[\\/]+",
+            r"|\\\\[\p{L}\p{N}_.$-]+\\",
+            r"|/(?:Users|home|Volumes|private|root|var/folders)/",
+            r"|~[\p{L}\p{N}_.-]*/)",
+            r#"[^\s<>"'`|)\],;]*"#,
+        ))
+        .expect("private paths")
+    });
+    // `timeout = 30` is a finding, `API_PASS=x` and `password=x` are not.
+    let environment = ENVIRONMENT.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?P<key>\b(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+",
+            r"|(?i:[a-z0-9_.-]*(?:password|passwd|passphrase|secret|token|pwd|api[_-]?key)))",
+            r"[ \t]*=[ \t]*)",
+            r#"(?:"(?:\\.|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s,;`]+)"#,
+        ))
+        .expect("environment values")
+    });
+    let bearer =
+        BEARER.get_or_init(|| Regex::new(r"(?i)\bBearer[ \t]+[^\s]+").expect("bearer values"));
+
+    let mut masked = text.to_string();
+    let root = project_root.to_string_lossy();
+    let root = root.trim_end_matches(['/', '\\']);
+    if !root.is_empty() {
+        masked = masked
+            .replace(&format!("{root}/"), "")
+            .replace(&format!("{root}\\"), "");
     }
+    let masked = environment.replace_all(&masked, "${key}[REDACTED]");
+    let masked = mask_personal_values(masked.into_owned(), &mut Default::default());
+    let masked = bearer.replace_all(&masked, "[REDACTED]");
+    let masked = crate::error_ledger::redact_credentials(&masked);
+    private_paths
+        .replace_all(&masked, "${before}[REDACTED PATH]")
+        .into_owned()
+}
+
+/// Values that only published text has to hide. Local diagnostics keep them, so
+/// they do not belong to the shared credential redaction.
+fn mask_personal_values(
+    text: String,
+    removed: &mut std::collections::BTreeSet<&'static str>,
+) -> String {
+    use regex::{Captures, Regex};
+    static PRIVATE_KEYS: OnceLock<Regex> = OnceLock::new();
+    static NAMED_SECRETS: OnceLock<Regex> = OnceLock::new();
+    static MAIL: OnceLock<Regex> = OnceLock::new();
+    let private_keys = PRIVATE_KEYS.get_or_init(|| {
+        Regex::new(
+            r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)",
+        )
+        .expect("private key blocks")
+    });
+    let named_secrets = NAMED_SECRETS.get_or_init(|| {
+        Regex::new(r#"(?i)(?P<key>\b[A-Z0-9_.-]*(?:password|passwd|passphrase|secret|token|credentials?|(?:api|access|private)[_-]?key)["']?[ \t]*:[ \t]*)(?:"(?:\\.|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s,;}\]]+)"#)
+            .expect("named secret values")
+    });
+    let mail = MAIL.get_or_init(|| {
+        Regex::new(r"[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}\b")
+            .expect("mail addresses")
+    });
+    let mut text = text;
+    if private_keys.is_match(&text) {
+        removed.insert("credentials");
+        text = private_keys
+            .replace_all(&text, |c: &Captures<'_>| {
+                let breaks: String = c[0].chars().filter(|c| matches!(c, '\r' | '\n')).collect();
+                format!("[REDACTED]{breaks}")
+            })
+            .into_owned();
+    }
+    if named_secrets.is_match(&text) {
+        removed.insert("credentials");
+        text = named_secrets
+            .replace_all(&text, "${key}[REDACTED]")
+            .into_owned();
+    }
+    if mail.is_match(&text) {
+        removed.insert("mail addresses");
+        text = mail.replace_all(&text, "[REDACTED MAIL]").into_owned();
+    }
+    text
 }
 
 fn mask_environment(text: &str, removed: &mut std::collections::BTreeSet<&'static str>) -> String {
@@ -1128,4 +1181,43 @@ fn durable_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         File::open(parent)?.sync_all()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod shared_text_tests {
+    use super::mask_shared_text;
+    use std::path::Path;
+
+    #[test]
+    fn shared_text_hides_secrets_and_personal_values_but_stays_readable() {
+        let root = Path::new("/Users/someone/work/app");
+        let github_token = format!("ghp_{}", "a1".repeat(18));
+        for (text, expected) in [
+            (
+                "Fixed #8151 in /Users/someone/work/app/crates/a.rs:10 (branch feat/x)",
+                "Fixed #8151 in crates/a.rs:10 (branch feat/x)",
+            ),
+            (
+                "log at /Users/someone/Library/x.log, home ~/notes and C:\\Users\\me\\a",
+                "log at [REDACTED PATH], home [REDACTED PATH] and [REDACTED PATH]",
+            ),
+            (
+                "API_PASS=hunter2 timeout = 30",
+                "API_PASS=[REDACTED] timeout = 30",
+            ),
+            ("password=hunter2 count=3", "password=[REDACTED] count=3"),
+            ("mail a.b@example.com now", "mail [REDACTED MAIL] now"),
+            ("GET /api/users returns 200", "GET /api/users returns 200"),
+            (
+                "Authorization uses Bearer abc.def",
+                "Authorization uses [REDACTED]",
+            ),
+        ] {
+            assert_eq!(mask_shared_text(text, root), expected);
+        }
+        let masked = mask_shared_text(&format!("used {github_token} here"), root);
+        assert!(!masked.contains(&github_token), "{masked}");
+        let key = "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----";
+        assert!(!mask_shared_text(key, root).contains("abc"));
+    }
 }

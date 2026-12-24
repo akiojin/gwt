@@ -233,7 +233,7 @@ impl std::fmt::Display for AgentLaunchError {
 
 pub type AgentLaunchResult = Result<AgentLaunchCompletion, AgentLaunchError>;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ActiveAgentSession {
     pub window_id: String,
     pub session_id: String,

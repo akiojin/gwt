@@ -650,6 +650,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
     let params = params_object(&envelope.params)?;
     let recording = param_audit::Recording::start();
     let command = match envelope.operation.as_str() {
+        "agent.registry.restore_closed_history" => {
+            reject_unknown_params(params, &[], &envelope.operation)?;
+            CliCommand::AgentRegistry(super::AgentRegistryCommand::RestoreClosedHistory)
+        }
         "agent.registry.restore_schema3" => {
             reject_unknown_params(params, &[], &envelope.operation)?;
             CliCommand::AgentRegistry(super::AgentRegistryCommand::RestoreSchema3)
@@ -841,8 +845,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "board.show" => board_show(params)?,
         "board.post" => board_post(params)?,
         "board.sync" => {
-            reject_unknown_params(params, &[], "board.sync")?;
-            CliCommand::Board(BoardCommand::Sync)
+            reject_unknown_params(params, &["retry"], "board.sync")?;
+            CliCommand::Board(BoardCommand::Sync {
+                retry: optional_bool(params, "retry")?.unwrap_or(false),
+            })
         }
         "board.config.show" | "board.config-show" => {
             CliCommand::Board(crate::cli::board::BoardCommand::ConfigShow)
@@ -1915,6 +1921,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             },
         }),
         "daemon.status" => CliCommand::Daemon(DaemonCommand::Status),
+        "daemon.stop_seats" => CliCommand::Daemon(DaemonCommand::StopSeats),
         "daemon.subscribe" => daemon_subscribe(params)?,
         "hook.register_codex_managed_hook_trust" | "hook.register-codex-managed-hook-trust" => {
             hook_register_codex_trust(params)?
@@ -2935,9 +2942,24 @@ fn required_nonempty_workspace_reopen_string(
 fn board_show(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> {
     reject_unknown_params(
         params,
-        &["workspace", "all", "limit", "unresolved", "unread"],
+        &[
+            "workspace",
+            "all",
+            "limit",
+            "unresolved",
+            "unread",
+            "discussion",
+            "owner",
+        ],
         "board.show",
     )?;
+    if optional_bool(params, "discussion")?.unwrap_or(false) {
+        reject_unknown_params(params, &["discussion", "owner"], "board.show discussion")?;
+        return Ok(CliCommand::Board(BoardCommand::ShowDiscussion {
+            owner: optional_string(params, "owner")?,
+        }));
+    }
+    reject_key(params, "owner", "board.show owner needs discussion:true")?;
     if optional_bool(params, "unread")?.unwrap_or(false) {
         reject_unknown_params(params, &["unread", "limit"], "board.show unread")?;
         return Ok(CliCommand::Board(BoardCommand::ShowUnread {
@@ -2990,6 +3012,12 @@ fn board_post(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> 
         targets: optional_string_vec(params, "targets")?,
         mentions: optional_string_vec(params, "mentions")?,
         resolves: optional_string_or_string_vec(params, "resolves")?,
+        discussion: lookup(params, "discussion")
+            .map(|act| {
+                serde_json::from_value(act.clone())
+                    .map_err(|error| CliParseError::InvalidJson(format!("discussion: {error}")))
+            })
+            .transpose()?,
         broadcast: optional_bool(params, "broadcast")?.unwrap_or(false),
     });
     Ok(CliCommand::Board(match intent_id {
@@ -8547,6 +8575,38 @@ mod tests {
     }
 
     #[test]
+    fn board_post_carries_how_a_question_ends() {
+        let command = ok(
+            "board.post",
+            json!({
+                "kind": "status",
+                "body": "checked",
+                "discussion": {
+                    "type": "close_question",
+                    "question_id": "q1",
+                    "ending": "resolved",
+                    "evidence": ["crates/a.rs:10"],
+                },
+            }),
+        );
+        let CliCommand::Board(BoardCommand::Post(command)) = command else {
+            panic!("board.post must stay a normal post");
+        };
+        assert!(matches!(
+            command.discussion,
+            Some(gwt_core::coordination::BoardDiscussionAct::CloseQuestion { ref question_id, .. })
+                if question_id == "q1"
+        ));
+        assert!(matches!(
+            err(
+                "board.post",
+                json!({"kind": "status", "body": "b", "discussion": {"type": "unknown"}})
+            ),
+            CliParseError::InvalidJson(message) if message.starts_with("discussion:")
+        ));
+    }
+
+    #[test]
     fn board_sync_is_available_without_enabling_external_io() {
         let command = ok("board.sync", json!({}));
         let dir = tempfile::tempdir().unwrap();
@@ -11349,6 +11409,10 @@ mod tests {
         assert!(matches!(
             ok("daemon.status", json!({})),
             CliCommand::Daemon(DaemonCommand::Status)
+        ));
+        assert!(matches!(
+            ok("daemon.stop_seats", json!({})),
+            CliCommand::Daemon(DaemonCommand::StopSeats)
         ));
         assert!(matches!(
             ok("daemon.subscribe", json!({"channels": ["a", "b"]})),

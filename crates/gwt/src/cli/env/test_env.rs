@@ -111,6 +111,7 @@ pub struct TestEnv {
     pub queued_actions_call_count: usize,
     pub internal_command_call_log: Vec<InternalCommandCall>,
     pub discussion_create_call_log: Vec<(String, String, String)>,
+    pub isolated_administration: bool,
     pub required_checks: serde_json::Value,
     pub required_checks_updates: Vec<(String, serde_json::Value)>,
 }
@@ -188,6 +189,7 @@ impl TestEnv {
             queued_actions_call_count: 0,
             internal_command_call_log: Vec::new(),
             discussion_create_call_log: Vec::new(),
+            isolated_administration: false,
             required_checks: serde_json::json!({"strict":false,"checks":[]}),
             required_checks_updates: Vec::new(),
         }
@@ -718,6 +720,15 @@ impl CliEnv for TestEnv {
         self.release_policy_contexts
             .pop_front()
             .unwrap_or_else(|| super::super::actions::release_policy::context(&self.repo_path))
+    }
+    fn require_isolated_administration(&self) -> io::Result<()> {
+        if self.isolated_administration {
+            return Ok(());
+        }
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "no isolated PM administration identity",
+        ))
     }
     fn pm_settings_snapshot(
         &mut self,

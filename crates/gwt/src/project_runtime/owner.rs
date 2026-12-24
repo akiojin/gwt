@@ -121,6 +121,10 @@ pub(crate) struct WindowRuntime {
     pty_status: crate::WindowProcessStatus,
     hook_status: Option<crate::WindowProcessStatus>,
     output_bytes: u64,
+    /// The process whose runtime namespace is in the agent's environment.
+    launched_by: u32,
+    /// What the seat host holds for the next owner.
+    seat_note: Option<String>,
     pub(crate) agent: Option<AgentRuntimeRecord>,
 }
 
@@ -986,7 +990,7 @@ pub(crate) enum OwnerMessage {
     },
     GuiDetached {
         id: u64,
-        quit: bool,
+        reason: super::presence::GuiDetach,
     },
     Shutdown(oneshot::Sender<()>),
 }
@@ -1097,8 +1101,8 @@ impl OwnerHandle {
             .await
             .map_err(|_| "project owner stopped before GUI attachment".to_string())?
     }
-    pub(crate) fn detach_gui(&self, id: u64, quit: bool) {
-        let _ = self.sender.send(OwnerMessage::GuiDetached { id, quit });
+    pub(crate) fn detach_gui(&self, id: u64, reason: super::presence::GuiDetach) {
+        let _ = self.sender.send(OwnerMessage::GuiDetached { id, reason });
     }
     pub async fn request(&self, request: OwnerRequest) -> OwnerReply {
         let (send, receive) = oneshot::channel();
@@ -1627,11 +1631,25 @@ impl OwnerState {
             first_message: None,
             deferred_readiness_closes: HashMap::new(),
         };
+        // Before any reader can take the previous owner's agents for ended.
+        let taken_over = super::seat_takeover::take_over(
+            &state.root,
+            &state.project_key,
+            &state.issuer,
+            &state.host_instance_id,
+            state
+                .agent_registry
+                .is_ok()
+                .then_some(&state.registry_projection),
+        );
         spawn_owner_worker(move || {
             #[cfg(windows)]
             let _verification_cap_relief =
                 crate::verification_cap_relief::spawn(state.pty_writers.clone());
             let mut state = state;
+            for seat in taken_over {
+                state.install_taken_over_seat(seat);
+            }
             if let Err(error) = state.initialize_shared_registry() {
                 tracing::warn!(%error, "owner startup waits for shared Agent registry recovery");
             }
@@ -1682,7 +1700,12 @@ impl OwnerState {
             return Err(error);
         }
         let sessions = gwt_core::paths::gwt_sessions_dir();
-        super::startup::reconcile_durable_launches(&self.root, &sessions);
+        let running = self
+            .runtimes
+            .values()
+            .filter_map(|runtime| Some(runtime.agent.as_ref()?.active.session_id.clone()))
+            .collect();
+        super::startup::reconcile_durable_launches_except(&self.root, &sessions, &running);
         if let Ok(registry) = &self.agent_registry {
             match super::agent_dispatch::backfill_owner_pane_names(&self.root, &sessions, registry)
             {
@@ -1712,14 +1735,16 @@ impl OwnerState {
             let now = std::time::Instant::now();
             if now >= next_project_policy_check {
                 self.reconcile_project_execution_stop();
+                self.leave_notes_with_seat_hosts();
                 continue_active = None;
                 next_project_policy_check = now + std::time::Duration::from_secs(1);
             }
             if !self.stopping
                 && (self.gui_presence.quit_requested()
                     || (self.gui_presence.expired(now)
-                        && !*continue_active
-                            .get_or_insert_with(|| self.has_unfinished_project_continue())))
+                        && !*continue_active.get_or_insert_with(|| {
+                            self.has_unfinished_project_continue() || self.has_lasting_seat()
+                        })))
             {
                 self.begin_shutdown(None);
             }
@@ -2231,12 +2256,13 @@ impl OwnerState {
                         }
                     }
                 }
-                OwnerMessage::GuiDetached { id, quit } => {
-                    if quit {
-                        self.gui_presence
-                            .detach_for_quit(id, std::time::Instant::now());
-                    } else {
-                        self.gui_presence.detach(id, std::time::Instant::now());
+                OwnerMessage::GuiDetached { id, reason } => {
+                    use super::presence::GuiDetach;
+                    let now = std::time::Instant::now();
+                    match reason {
+                        GuiDetach::Quit => self.gui_presence.detach_for_quit(id, now),
+                        GuiDetach::Update => self.gui_presence.detach_for_update(id, now),
+                        GuiDetach::Lost => self.gui_presence.detach(id, now),
                     }
                 }
                 OwnerMessage::Request(ref request, _)
@@ -2791,8 +2817,13 @@ impl OwnerState {
     fn begin_shutdown(&mut self, reply: Option<oneshot::Sender<()>>) {
         tracing::info!(target: "gwt.owner.recovery", project_key = %self.project_key,
             gui_presence_count = self.gui_presence.count(), retained_cleanups = self.retirements.len(),
-            reason = if reply.is_some() { "shutdown_requested" } else if self.gui_presence.quit_requested() { "gui_quit" } else { "gui_presence_expired" },
+            reason = if reply.is_some() { "shutdown_requested" } else if self.gui_presence.update_requested() { "gui_update" } else if self.gui_presence.quit_requested() { "gui_quit" } else { "gui_presence_expired" },
             "project owner shutdown started");
+        // Only a person who quits GWT ends its agents. An owner that is
+        // replaced, updated or terminated leaves them to its successor.
+        if !self.gui_presence.quit_requested() || self.gui_presence.update_requested() {
+            self.leave_hosted_seats();
+        }
         self.stopping = true;
         self.next_switch_drive = None;
         self.pm_wake_permits.cancel_mobile_for_pane(None);
@@ -2842,6 +2873,178 @@ impl OwnerState {
             self.start_close(id, runtime, CloseCause::GuiLifetime, reply);
         }
     }
+    /// Whether an agent can outlive this owner.
+    fn has_lasting_seat(&self) -> bool {
+        self.runtimes.values().any(|runtime| {
+            runtime.seat_note.is_some() && runtime.pty_status == crate::WindowProcessStatus::Running
+        })
+    }
+
+    /// Keep each seat host informed of what a successor needs. An agent that
+    /// is still being launched has no note and ends with this owner.
+    fn leave_notes_with_seat_hosts(&mut self) {
+        for (id, runtime) in &mut self.runtimes {
+            if !runtime.pty.is_hosted() {
+                continue;
+            }
+            let Some(agent) = runtime.agent.as_ref() else {
+                continue;
+            };
+            let scheduled = monitor_launch_for_agent(id, runtime.incarnation, agent).is_some();
+            if !agent.monitor_ready
+                || agent.pending_fresh.is_some()
+                || agent.pending_continue.is_some()
+                || agent.binding_repair_inflight
+                || (scheduled && agent.monitor_source.is_none())
+            {
+                continue;
+            }
+            let (Some(token), Some(child_started_at)) =
+                (agent.capability_token.clone(), runtime.child_started_at)
+            else {
+                continue;
+            };
+            let note = super::seat_takeover::SeatNote::new(
+                runtime.incarnation,
+                runtime.started_at_ms,
+                child_started_at,
+                runtime.launched_by,
+                agent.active.clone(),
+                token.clone(),
+                agent
+                    .issuer
+                    .active_execution_binding_for_token(&token)
+                    .is_some(),
+                agent.purpose_title.clone(),
+                runtime
+                    .member_cleanup
+                    .as_ref()
+                    .map(|(_, reservation)| reservation.clone()),
+                runtime.hook_status,
+                scheduled,
+            );
+            let note = match serde_json::to_string(&note) {
+                Ok(note) => note,
+                Err(error) => {
+                    tracing::error!(%error, window_id = %id, "seat note could not be written");
+                    continue;
+                }
+            };
+            if runtime.seat_note.as_ref() == Some(&note) {
+                continue;
+            }
+            match runtime.pty.note_seat(note.clone()) {
+                Ok(_) => runtime.seat_note = Some(note),
+                Err(error) => {
+                    tracing::warn!(%error, window_id = %id, "seat host did not take its note")
+                }
+            }
+        }
+    }
+
+    /// Hand every fully launched seat to the next owner.
+    fn leave_hosted_seats(&mut self) {
+        self.leave_notes_with_seat_hosts();
+        let ids = self
+            .runtimes
+            .iter()
+            .filter(|(id, runtime)| {
+                runtime.seat_note.is_some()
+                    && !self
+                        .pending_agent_self_closes
+                        .values()
+                        .any(|pending| &pending.window_id == *id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        for id in ids {
+            let left = self.runtimes[&id].pty.leave_seat_running();
+            if !left {
+                continue;
+            }
+            let runtime = self.runtimes.remove(&id).expect("captured hosted seat");
+            tracing::info!(target: "gwt.owner.recovery", window_id = %id,
+                "left a running seat to the next owner");
+            // Its drop revokes this owner's input and stops nothing.
+            drop(runtime);
+        }
+    }
+
+    /// Continue an agent that its seat host kept running for this owner.
+    fn install_taken_over_seat(&mut self, seat: super::seat_takeover::TakenOverSeat) {
+        let super::seat_takeover::TakenOverSeat {
+            note,
+            pane,
+            current,
+            session,
+            monitor,
+        } = seat;
+        let id = note.active.window_id.clone();
+        let incarnation = note.incarnation;
+        let session_id = session.id.clone();
+        let result = self.install_pane(id.clone(), incarnation, pane, current.clone());
+        let Some(runtime) = self
+            .runtimes
+            .get_mut(&id)
+            .filter(|runtime| runtime.incarnation == incarnation)
+        else {
+            // install_pane already retired the seat.
+            tracing::error!(target: "gwt.owner.recovery", window_id = %id, ?result,
+                "a running seat has no place in this owner");
+            return;
+        };
+        runtime.started_at_ms = note.started_at_ms;
+        runtime.child_started_at = Some(note.child_started_at);
+        runtime.launched_by = note.launched_by;
+        runtime.hook_status = note.hook_status;
+        runtime.member_cleanup = note
+            .member_reservation
+            .map(|reservation| (session.clone(), reservation));
+        let (feedback, monitor_source) = monitor
+            .map(|monitor| (Some(monitor.feedback), monitor.source))
+            .unwrap_or_default();
+        runtime.agent = Some(AgentRuntimeRecord {
+            feedback,
+            monitor_owner: Some((self.root.clone(), self.host_instance_id.clone())),
+            monitor_terminal_failure: None,
+            monitor_answer_inflight: false,
+            binding_repair_inflight: false,
+            monitor_source,
+            monitor_commit_inflight: false,
+            monitor_ready: true,
+            monitor_retry_at: None,
+            monitor_startup_at: None,
+            monitor_startup_reported: false,
+            monitor_adopt_claim: false,
+            monitor_ack_replies: Vec::new(),
+            current,
+            active: note.active,
+            snapshot: session,
+            capability_token: Some(note.capability_token),
+            issuer: self.issuer.clone(),
+            pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
+            pending_continue: None,
+            purpose_title: note.purpose_title,
+            readiness_deadline: None,
+        });
+        // The writer index names the Issue, which only the agent record has.
+        if let Err(error) = result.and_then(|_| self.register_owner_writer(&id)) {
+            tracing::error!(target: "gwt.owner.recovery", window_id = %id, %error,
+                "a running seat cannot receive input from its owner");
+        }
+        let status = Self::runtime_status(&self.runtimes[&id]);
+        self.publish_status(id.clone(), incarnation, status, None, false);
+        self.runtime_monitor_heartbeat(&id, Some("SeatTakenOver"), None);
+        let _ = self.events.send(OwnerEvent::AgentStarted {
+            id,
+            incarnation,
+            session_id,
+            awaiting_readiness: false,
+        });
+        let _ = self.events.send(OwnerEvent::Invalidated);
+    }
+
     fn finish_shutdown_if_drained(&mut self) -> bool {
         let drained = self.stopping
             && self.pending.is_empty()
@@ -3094,6 +3297,8 @@ impl OwnerState {
                 pty_status: crate::WindowProcessStatus::Running,
                 hook_status: None,
                 output_bytes: 0,
+                launched_by: std::process::id(),
+                seat_note: None,
                 agent: None,
             },
         );
@@ -8786,6 +8991,17 @@ impl OwnerState {
                 }
                 Ok(())
             });
+
+            if result.is_ok() && runtime.launched_by != std::process::id() {
+                if let Some(agent) = &runtime.agent {
+                    if let Err(error) = gwt_agent::runtime_takeover::forget_moved_runtime_state(
+                        &gwt_core::paths::gwt_sessions_dir(),
+                        &agent.snapshot.id,
+                    ) {
+                        tracing::warn!(%error, window_id = %id, "moved runtime state kept its redirect");
+                    }
+                }
+            }
 
             // close_runtime joined the reader before this exact successful
             // ACK. Its last Output may have arrived after retirement and been
@@ -17474,6 +17690,8 @@ mod tests {
             pty_status: crate::WindowProcessStatus::Running,
             hook_status: None,
             output_bytes: 0,
+            launched_by: std::process::id(),
+            seat_note: None,
             agent: None,
         };
         let state = OwnerState {
@@ -19332,6 +19550,8 @@ mod drop_tests {
             pty_status: crate::WindowProcessStatus::Running,
             hook_status: None,
             output_bytes: 0,
+            launched_by: std::process::id(),
+            seat_note: None,
             agent: None,
         };
         runtime.output_thread = Some(crate::pane_runtime::spawn_output_thread(
