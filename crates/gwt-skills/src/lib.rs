@@ -2,6 +2,7 @@
 
 pub mod asset_io;
 pub mod assets;
+mod codex_config_edit;
 pub mod codex_home;
 pub mod codex_hook_trust;
 pub mod codex_managed_config;

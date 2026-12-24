@@ -118,13 +118,13 @@ pub fn mask_heredoc_bodies(command: &str) -> String {
     masked
 }
 
-struct HeredocMarker {
-    delimiter_end: usize,
-    delimiter: String,
-    strip_tabs: bool,
+pub(super) struct HeredocMarker {
+    pub(super) delimiter_end: usize,
+    pub(super) delimiter: String,
+    pub(super) strip_tabs: bool,
 }
 
-fn parse_heredoc_delimiter(command: &str, start: usize) -> Option<HeredocMarker> {
+pub(super) fn parse_heredoc_delimiter(command: &str, start: usize) -> Option<HeredocMarker> {
     let bytes = command.as_bytes();
     let mut j = start;
     let strip_tabs = bytes.get(j) == Some(&b'-');

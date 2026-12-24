@@ -161,7 +161,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-014q**: `skill-plan-spec-stop-check` は `.gwt/skill-state/plan-spec.json` の `{active, session_id, phase, owner_spec}` から完了判定する。LLM は `gwt plan start|phase|complete|abort` で state を書き換える。
 - **FR-014r**: `skill-build-spec-stop-check` は `.gwt/skill-state/build-spec.json` の `{active, session_id, phase, owner_spec}` から完了判定する。LLM は `gwt build start|phase|complete|abort` で state を書き換える。
 - **FR-014s**: `gwt-register-issue` / `gwt-fix-issue` / `gwt-issue-search` / `gwt-search` / その他短期 skill は Stop-block 対象外で、対応する handler を managed Stop チェーンに登録しない。
-- **FR-014t**: skill-stop-check handler は state の `session_id` が現在 session と異なる場合 `Silent` を返し、他 session の進行を妨げない。
+- **FR-014t**: skill-stop-check handler は state の `session_id` が現在 session と異なる場合 `Silent` を返し、他 session の進行を妨げない。ただし、停止した CLI の会話 ID が、その skill を始めた session に記録された会話 ID と一致する場合は、session やプロセス系譜を取れなくても block する（オーナー裁定37、2026-12-13）。会話 ID が両方とも分かり、一致しない場合は `Silent` を返す。
 - **FR-014u**: state file (`.gwt/discussion.md` / `.gwt/skill-state/*.json`) のパース失敗や I/O エラーは `Silent`（fail-open）とし、Stop を不意に block しない。
 - **FR-016**: `gwt-discussion` が DDD ドメイン発見を実行する。
 - **FR-017**: `gwt-discussion` が SPEC 粒度判定のために BC 境界チェックを使用する。
