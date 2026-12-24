@@ -144,12 +144,13 @@ test("a project with a Docker setup sets the service and lifecycle of each envir
   await change("Docker lifecycle for Codex 1", "Restart");
   await change("Docker lifecycle for Codex 1", "");
   await change("Docker service for Codex 1", "");
+  // AC-DKS1: the store never changed here, so each change names only its own value.
   assert.deepEqual(docker, [
-    ["claude", { docker_service: "web", docker_lifecycle_intent: null }],
-    ["codex", { docker_service: "web", docker_lifecycle_intent: "Recreate" }],
-    ["codex", { docker_service: "db", docker_lifecycle_intent: "Restart" }],
-    ["codex", { docker_service: "db", docker_lifecycle_intent: null }],
-    ["codex", { docker_service: null, docker_lifecycle_intent: null }],
+    ["claude", { docker_service: "web" }],
+    ["codex", { docker_service: "web" }],
+    ["codex", { docker_lifecycle_intent: "Restart" }],
+    ["codex", { docker_lifecycle_intent: null }],
+    ["codex", { docker_service: null }],
   ]);
   assert.deepEqual(saved, []);
 });
