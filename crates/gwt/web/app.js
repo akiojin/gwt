@@ -47,6 +47,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createProviderUsageSurface } from "/provider-usage-surface.js";
       import { createExecutionEnvironments, createToolNavigation } from "/execution-environments.js";
       import { createProjectThemes } from "/project-themes.js";
+      import { createRepositoryScreen, REPOSITORY_SCREEN_ID } from "/repository-screen.js";
       import { createAppChrome, projectPm } from "/app-chrome.js";
       import { renderPmExecutionEnvironments, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
       import { createTerminalAttachments } from "/terminal-attachments.js";
@@ -344,6 +345,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       let splitSurfaces = null;
       let loadIssueThemes = () => {};
       let updateThemeConnection = () => {};
+      let updateRepositoryConnection = () => {};
       let worksSurface = null;
       let agentsSurface = null;
       let rosterHost = null;
@@ -518,6 +520,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const poolLoginEventModel = createUiStateStore(null);
       // Issue #7643: the last answer to a Themes screen request.
       const themeRepliesModel = createUiStateStore({ reply: null });
+      const repositoryRepliesModel = createUiStateStore({ reply: null });
       let routeProjectMissing = false;
       // Issue #2694 Phase C — per-connection dispatcher so queued messages
       // from a closed socket cannot flush into the next reconnect session
@@ -1199,6 +1202,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         else if (worksHost) landedMetric.request();
         showConnectionStatus(connected);
         updateThemeConnection(connected);
+        updateRepositoryConnection(connected);
         handleLaunchWizardTransportChange(connected);
         if (!connected) {
           failAgentEnvironmentPriority("Connection lost before the priority change was confirmed.");
@@ -1283,7 +1287,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (!socketProjectKey) return;
         const ids = (activeWorkspace()?.windows || []).map((entry) => entry.id);
         resyncBoardLogs(ids);
-        resyncBranches(ids);
+        resyncBranches([...ids, REPOSITORY_SCREEN_ID]);
         resyncKnowledge(ids);
         resyncProfile(ids);
         resyncProjectIndexSearch(ids);
@@ -4276,6 +4280,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         syncRunningBranchCleanups,
         failLoadingBranchesOnConnectionLoss,
         openWorkspaceCleanup,
+        openCheckedCleanup,
         mountBranchesWindow,
         clearBranchCleanupForWindow,
         applyBranchCleanupReceiveEvent,
@@ -5726,6 +5731,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "branch_cleanup_progress":
           case "branch_error":
             applyBranchCleanupReceiveEvent(event);
+            repositoryRepliesModel.update(() => ({ reply: event }));
+            break;
+          case "repository":
+            repositoryRepliesModel.update(() => ({ reply: event }));
             break;
           // SPEC-3064 Phase 3 (E6e): profile state and rendering live in
           // the profile window surface.
@@ -6444,6 +6453,27 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // Progress is GitHub's, read each time the screen opens.
         if (host && changed) projectThemes.reload();
       }
+      // SPEC #7007: the Branches screen reads the repository each time it opens
+      // and after a cleanup, never on a timer.
+      const repositoryScreen = createRepositoryScreen({
+        document, send, repliesModel: repositoryRepliesModel,
+        onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
+        onOpenWindow: requestWindowFrame,
+        onStart: branch => send({ kind: "open_active_work_launch_wizard", branch_name: branch }),
+        onCleanUp: checked => openCheckedCleanup(REPOSITORY_SCREEN_ID, checked),
+        copyText: text => navigator.clipboard.writeText(text),
+      });
+      updateRepositoryConnection = repositoryScreen.updateConnection;
+      repositoryScreen.element.hidden = true;
+      document.querySelector(".surface-area").appendChild(repositoryScreen.element);
+      function setBranchesHost(host) {
+        const { element } = repositoryScreen;
+        const changed = element.hidden === Boolean(host);
+        element.hidden = !host;
+        const targetHost = host || document.querySelector(".surface-area");
+        if (element.parentElement !== targetHost) targetHost.appendChild(element);
+        if (host && changed) repositoryScreen.reload();
+      }
       // Telemetry updates keep the current native terminal host.
       worksTelemetryModel.subscribeFrame(state => state, () => worksSurface.sync(false));
       splitSurfaces = createSplitSurfaces({
@@ -6458,6 +6488,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         selectProjectAgents: () => agentsSurface.setView("project"),
         onEnvironmentsHost: setEnvironmentsHost,
         onThemesHost: setThemesHost,
+        onBranchesHost: setBranchesHost,
 
         openSurface: (surface) => {
           const preset = surface === "issues" ? "issue" : surface;
@@ -6734,7 +6765,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             focusOrSpawnPreset("logs");
             return;
           case "open-branches":
-            focusOrSpawnPreset("work");
+            openSurface("branches");
             return;
           case "open-profile":
             focusOrSpawnPreset("profile");

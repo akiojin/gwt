@@ -42,6 +42,7 @@ import { AppFooter, AppFooterPm, AppHeader, AppHeaderContext, AppHeaderNav } fro
 import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
 import { HomePlaces } from "../surfaces/HomePlaces.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
+import { RepositoryScreen } from "../surfaces/RepositoryScreen.jsx";
 import { MemberRemoval } from "../surfaces/MemberRemoval.jsx";
 import { AgentHistoryPlans } from "../surfaces/AgentHistoryPlans.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
@@ -85,6 +86,7 @@ const islands = Object.freeze({
   "pm-execution-environments": PmExecutionEnvironments,
   "home-conversation": HomePlaces,
   "project-themes": ProjectThemes,
+  "repository-screen": RepositoryScreen,
   "member-removal": MemberRemoval,
   "agent-history-plans": AgentHistoryPlans,
   "first-run-setup": FirstRunSetup,

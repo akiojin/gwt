@@ -572,6 +572,32 @@ test("Issue #5531: branch resync reissues a lost read and preserves its cleanup 
   assert.equal(surface.ensureBranchListState("other-project").loading, true, "another scope's pending read stays intact");
 });
 
+// specs/gui/repository-browser-window.md FR-082 to FR-084: the dialog only
+// offers what the check let through and says why the rest stays.
+test("a checked cleanup lists what goes and what stays, and offers no way to drop changes", async () => {
+  const surfaceModule = await loadBranchesCleanupSurfaceForTest();
+  const { surface, sent, dialogEl } = mountCleanupSurface(surfaceModule, "repository-screen");
+  const button = label => Array.from(dialogEl.querySelectorAll("button")).find(node => node.textContent === label);
+  const kept = [{ branch: "work/issue-13", reason: "Its worktree has 2 uncommitted changes" }];
+  surface.openCheckedCleanup("repository-screen", {
+    base: "develop", ready: [{ branch: "work/issue-12", pushed: true }, { branch: "work/issue-9", pushed: false }], kept,
+  });
+  assert.match(dialogEl.textContent, /Delete 2 selected branches, each with its worktree/);
+  assert.match(dialogEl.querySelector("[data-cleanup-kept]").textContent, /work\/issue-13.*2 uncommitted changes/);
+  assert.doesNotMatch(dialogEl.textContent, /discard/i);
+  const [remote, force] = dialogEl.querySelectorAll('input[type="checkbox"]');
+  assert.equal(remote.checked, false, "the branch on GitHub stays unless it is ticked");
+  assert.equal(force.checked, false);
+  button("Run cleanup").click();
+  assert.equal(sent.length, 1);
+  assert.deepEqual([sent[0].kind, sent[0].id, sent[0].branches, sent[0].delete_remote],
+    ["run_branch_cleanup", "repository-screen", ["work/issue-12", "work/issue-9"], false]);
+
+  surface.openCheckedCleanup("nothing-ready", { base: "develop", ready: [], kept });
+  assert.equal(dialogEl.querySelector("h2").textContent, "Nothing can be cleaned up");
+  assert.ok(!button("Run cleanup"), "there is nothing to run");
+});
+
 test("Issue #4433: a cleanup run is tagged with an operation id", async () => {
   const surfaceModule = await loadBranchesCleanupSurfaceForTest();
   const windowId = "branches-1";
