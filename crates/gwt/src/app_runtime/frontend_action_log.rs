@@ -441,6 +441,13 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::ResumeWorkspaceAgent { session_id, .. } => {
             FrontendUserActionLog::new("resume_workspace_agent", "workspace").target(session_id)
         }
+        FrontendEvent::ContinueSession {
+            operation_id,
+            session_id,
+            ..
+        } => FrontendUserActionLog::new("continue_session", "workspace")
+            .target(session_id)
+            .mode(operation_id),
         FrontendEvent::ContinueWork {
             operation_id,
             work_id,
@@ -886,6 +893,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::TerminalInput { .. }
         | FrontendEvent::LoadPmConversation { .. }
         | FrontendEvent::LoadHomeConversation { .. }
+        | FrontendEvent::LoadSessionHistory { .. }
         | FrontendEvent::LoadDecisionCounts { .. }
         | FrontendEvent::LoadThemes { .. }
         | FrontendEvent::LoadLandedMetric { .. }

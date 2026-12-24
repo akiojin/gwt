@@ -3,7 +3,7 @@ id: opencode-agent-alignment
 title: OpenCode エージェント整合 — npm パッケージ起動経路・hook 配線検証・resume/model parity
 area: core
 version: 1
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -49,7 +49,7 @@ supersedes_issues:
 gwt 利用者が Launch wizard から OpenCode を選んで起動したとき、Codex/Claude Code と同様に npm パッケージ（`opencode-ai`）経由で TUI が立ち上がり、native install の有無に依存せず使い始められる。さらに gwt の hook telemetry が OpenCode セッションでも他エージェントと同様に機能する。
 
 1. **bunx 起動成功**: Given native `opencode` バイナリは無く bunx は利用可能な環境、When Launch wizard で OpenCode（version: latest）を起動、Then `bunx opencode-ai@latest` で TUI が起動し `No viable candidates found in PATH` エラーが出ない。
-2. **hook 発火**: Given gwt worktree で OpenCode を起動、When エージェントがツールを実行、Then `gwtd hook provider-event opencode tool.execute.before` が発火し gwtd ログ/Board で確認できる（session.created/message.updated/tool.execute.before/tool.execute.after/session.idle の 5 イベント）。
+2. **hook 発火**: Given gwt worktree で OpenCode を起動、When エージェントがツールを実行、Then `gwtd hook provider-event opencode tool.execute.before` が発火し gwtd ログ/Board で確認できる（session.created/message.updated/tool.execute.before/tool.execute.after/session.idle の 5 イベント）。（2026-12-25 補足：今の OpenCode では、session.created と session.idle は `event` フックで、利用者の発言は `chat.message` で届く。届け方の正本は skill-system-and-hooks FR-233）
 3. **欠落時の親切なエラー**: Given native バイナリも bunx/npx も無い環境、When OpenCode 起動を試みる、Then install 導線（`npm i -g opencode-ai` / curl install / brew）を含む actionable なエラーカードが表示される。
 4. **resume 引数**: Given resume 対象 session id がある、When Resume で起動、Then `--session <id>` が渡る。session id 無しの Continue では `--continue` が渡る。
 5. **AS-5（model free-text、第2弾）**: Given wizard で OpenCode 選択、When model に `provider/model`（例 `anthropic/claude-sonnet-4-5`）を入力、Then `build_opencode_args` が `--model <value>` を emit する（空なら省略し OpenCode config 既定に委譲）。
@@ -102,3 +102,4 @@ gwt 利用者が Launch wizard から OpenCode を選んで起動したとき、
 
 - v1（2026-12-04、#8148）：Issue #3151 から転記。受け入れシナリオ・成功基準へ AC 番号を付番した。
 - v1 r2（2026-12-08、#8149）：原典（Issue #3151 の本文）と箇条単位で照合した。機能要件・受け入れ基準の差し替え 0 件、追加 0 件。第2弾の対象外のうち落ちていた 1 項目（`command_override` 機構の Hermes 側 follow-up への再利用は別 Issue）を原文で追記した。
+- v1 r3（2026-12-25、#8152）：受け入れシナリオ 2 に、今の OpenCode での届き方と、正本（skill-system-and-hooks FR-233）を補足した。

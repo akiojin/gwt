@@ -3,7 +3,7 @@ id: gui-react-rendering-migration
 title: "GUI の描画層を React に移す — Issue #5016 の状態モデルを React で描画し、全 UI 面を宣言的コンポーネントへ段階移行する"
 area: gui
 version: 1
-revision: 4
+revision: 5
 status: current
 depends_on: []
 issues:
@@ -99,7 +99,7 @@ React を採る理由:
 - AC-3: 起動した gwt の GUI が、外部ネットワークへの JS / CSS 取得を 1 件も行わない（オフラインで全面が描画される）。macOS / Windows / Linux の配布物すべてで成り立つ。
 - AC-4: 未移行面と React 面が同時に存在する状態で、全面の既存 E2E が通る（段階移行の各 Phase で未移行面が壊れない）。
 - AC-5: React の再描画が起きても、xterm 端末ペインのスクロールバック・選択範囲・フォーカス・入力中の文字が失われない（headed E2E で実測）。
-- AC-6: 移行前の基準と同じ測り方で、端末入力から表示までの遅延と、高頻度 push 時の GUI の CPU 使用量が悪化していない。比較結果を記録する。
+- AC-6: 移行前の基準と同じ測り方で、端末入力から表示までの遅延と、高頻度 push 時の GUI の CPU 使用量が悪化していない。比較結果を記録する。測り方、基準の版、判定の値は `docs/perf/issue-6943/README.md` に従う。
 - AC-7: 全 UI 面が React 面に移行し、未移行面の許可リストが空になる。
 - AC-8: 状態モデルを経由しない DOM 直書き（React 外での `appendChild` / `innerHTML` 等を含む）を新規に追加した変更は CI で落ちる。
 - AC-9: 依存パッケージのライセンス検査と脆弱性検査が CI の必須ゲートとして動き、許可しないライセンスや既知の重大な脆弱性があれば落ちる。
@@ -152,3 +152,4 @@ React を採る理由:
 ## 変更履歴
 
 - v1 r1（2026-12-03）：Issue #6943 から移行（初版）。移行対象は本文の spec artifact のみで、tasks artifact は移行していない。
+- v1 r5（2026-12-25）：AC-6 の測り方、基準の版、判定の値を `docs/perf/issue-6943/README.md` に置き、AC-6 から指した。

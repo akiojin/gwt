@@ -212,7 +212,7 @@ kept; Codex displays a warning when an unsupported tier is omitted. See [Codex s
   - `OPENAI_API_KEY`
   - `GOOGLE_API_KEY` or `GEMINI_API_KEY`
   - `XAI_API_KEY`
-- Python 3.10+ when gwt needs to bootstrap or repair the shared project index runtime
+- Python 3.10 to 3.14 when gwt needs to bootstrap or repair the shared project index runtime
 
 Linux desktop builds also require WebKitGTK-related system packages. See
 [docs/docker-usage.md](docs/docker-usage.md) for the dependency set used in CI.
@@ -1110,6 +1110,11 @@ Common windows include:
   Change the preference in the GUI or ask the PM to use `update.settings.set`
   with `auto_apply_updates`; `update.settings.status` reports its state.
   It is no longer a setting for Issues.
+  You can also ask the PM for other changes on these screens, such as
+  updating an AI tool, downloading a gwt update or cloning a project.
+  Deleting, installing, changing limits and similar changes put a card in
+  Decide first, and run once after you press `Approve`. Signing in, entering
+  keys and choosing the PM stay with you.
   The update check follows the channel of the running build: a release
   candidate (`vX.Y.Z-rc.N`) is offered the next release candidate and the
   formal release promoted from it; a formal release is offered formal releases
@@ -1534,6 +1539,18 @@ reasons as `worktree.remove_merged`. `issue.monitor.status` lists the latest
 results under `worktree_cleanup`. The exact conditions are in the
 [worktree cleanup spec](specs/workspace/worktree-cleanup.md).
 
+The Work history is taken in from what was added since the last pass, and an
+event stays in it after its branch is gone. To go back to the engine that folds
+the whole history again, set it in `~/.gwt/config.toml`. It takes effect with the
+next pass, and neither engine deletes what the other one stored:
+
+```toml
+[work_history]
+engine = "full" # "incremental" (default) or "full"
+```
+
+See the [Work history intake spec](specs/workspace/work-history-intake.md).
+
 Automatic low-disk GC reclaims merged idle caches first. If disk space still
 falls below the configured `[build_artifact_gc]` thresholds, it then reclaims
 idle unmerged caches, checking disk space before each one. Live processes and
@@ -1557,7 +1574,11 @@ To clear accumulated worktrees, open `Issues`, expand `Other`, and use a
 Workspace's `Clean Up` action or `Clean Up Ready` for the eligible group.
 Existing issue worktrees remain listed there after their Work is closed;
 their Work history stays closed and they have no active owner.
-These actions show a confirmation before removal; whole worktrees are not
+These actions show a confirmation before removal. Each worktree is then checked
+again by the conditions of the [worktree cleanup spec](specs/workspace/worktree-cleanup.md):
+it stays, with the reason in the result, when its commits are not in the base
+branch (a squash merge counts as not in it) or when it holds anything that would
+be lost. Whole worktrees are not
 automatically pruned unless you switch on `[worktree_cleanup]`. Live agents/processes and production changes keep a
 Workspace out of the ready group.
 

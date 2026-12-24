@@ -3346,8 +3346,8 @@ fn owner_shell_prepares_only_the_resolved_git_target_before_process_setup() {
     current.store(true, Ordering::Release);
     // Stop at Docker setup. A missing Compose fixture must not require a daemon.
     let mut reached = false;
-    let _launch = prepare_owner_shell_launch(&repo, &mut config, &current, |message| {
-        if message.contains("Docker") {
+    let _launch = prepare_owner_shell_launch(&repo, &mut config, &current, |stage| {
+        if stage == crate::launch_stage::LaunchStage::DockerCheck {
             assert!(target.join(shim).is_file());
             reached = true;
         }

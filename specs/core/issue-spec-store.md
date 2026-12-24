@@ -2,7 +2,7 @@
 id: issue-spec-store
 title: GitHub Issue ベース SPEC ストア — issue.spec 操作と Issue キャッシュ
 area: core
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on: []
@@ -28,8 +28,8 @@ supersedes_issues:
 >
 > 差異注記（2026-12-07 の照合。行番号は develop `769b81f8689b` で確認）：
 > (1) 正本の所在。原典は GitHub Issue を SPEC の唯一の真実とし、ローカル `specs/` の完全廃止を目的に掲げる（目的、FR-043、AC-017、AC-042）。gwt 自身の仕様については spec-management（#8148）がこれを置き換え、`specs/` が正本になった。該当箇所は原典の記録として残す。製品コードに `specs/` の仕様ファイルを読む経路はまだ無く（`crates/`・`scripts/`・`.github/` の参照は、旧 `specs/SPEC-N` の移行と除外規則、初期化時のディレクトリ作成 `crates/gwt-git/src/repository.rs:463`、テストの除外指定のみ）、`issue.spec.*` が動作する。
-> (2) FR-053 と AC-027（起動時以外の背景同期をしない）は現行コードで守られていない。Issue Monitor の scan が、TTL 15 分を過ぎるたびに Issue キャッシュを更新する（`crates/gwt/src/issue_cache.rs:36`、`crates/gwt/src/issue_monitor_worker.rs:2448`・`:2655`、出典は Issue #4087 の AC-4）。#1930 の 2026-07-28 の棚卸しコメントは「衝突していない」としていたが、その後の変更で衝突している。FR-053 を取り下げるか適用範囲を限定するかの判断は未了。
-> (3) 操作の形。原典は `gwt issue spec ...` の引数形式で書かれている。現行は `gwtd` の JSON operation（`issue.spec.create`／`edit`／`pull`／`list`／`read`／`repair`／`section`）で、原典に無い `issue.spec.audit`／`rename`／`lint`／`inspection.complete` が加わっている。この 4 つの契約は本ファイルに未記載。
+> (2) FR-053 と AC-027（起動時以外の背景同期をしない）は現行コードで守られていない。Issue Monitor の scan が、TTL 15 分を過ぎるたびに Issue キャッシュを更新する（`crates/gwt/src/issue_cache.rs:36`、`crates/gwt/src/issue_monitor_worker.rs:2448`・`:2655`、出典は Issue #4087 の AC-4）。#1930 の 2026-07-28 の棚卸しコメントは「衝突していない」としていたが、その後の変更で衝突している。FR-053 を取り下げるか適用範囲を限定するかの判断は未了。（決着、2026-12-25：控えは期限で読み直す形に決まり（設計者議論の結論の採用 2026-12-13、裁定33）、FR-053 と AC-027 に置き換えを明記した）
+> (3) 操作の形。原典は `gwt issue spec ...` の引数形式で書かれている。現行は `gwtd` の JSON operation（`issue.spec.create`／`edit`／`pull`／`list`／`read`／`repair`／`section`）で、原典に無い `issue.spec.audit`／`rename`／`lint`／`inspection.complete` が加わっている。この 4 つの契約は本ファイルに未記載。（決着、2026-12-25：FR-071〜FR-074 に書いた）
 > (4) キャッシュの配置。原典は `~/.gwt/cache/issues/<n>/`（FR-020）。現行はリポジトリごとの `~/.gwt/cache/issues/<repo-hash>/<n>/`（`crates/gwt-github/src/cache.rs:9`、`crates/gwt/src/issue_cache.rs:219`）。
 > (5) マイグレーション（FR-018、FR-040〜FR-045）。`crates/gwt-github/src/migration.rs` は残るが、`crates/gwt/src` に `migrate-specs` の呼び出しは見つからない（grep 0 件）。operation として提供されているかは未確認。
 > (6) FR 群 D のスキル名（`gwt-spec-design`／`gwt-spec-plan`／`gwt-spec-build`／`gwt-issue`）は原典時点のもので、現行の公開スキルは `gwt-discussion`／`gwt-plan-spec`／`gwt-execute` などに変わっている。スキル側の契約は skill-system-and-hooks（#1935）が所有する。
@@ -173,10 +173,10 @@ Issue、そのコメント、linked pull request を読むエージェントと�
 - **FR-016**: 一括取得は本文で識別した SPEC Issue の差分を対象とする。
   - 廃止済み（裁定69） `gwt issue spec pull [--all | <n>...]` は cache を強制更新する。`--all` は `gwt-spec` ラベル全件を対象にし、差分がある Issue のみ更新する。
 - **FR-017**: `gwt issue spec repair <n>` は cache／index マップを Issue の実状から再構築する。
-- **FR-018**: `gwt issue migrate-specs [--dry-run | --execute] [--rollback]` は `specs/SPEC-*/` を Issue 化する。（差異注記 (5) 参照）
+- **FR-018**: `gwt issue migrate-specs [--dry-run | --execute] [--rollback]` は `specs/SPEC-*/` を Issue 化する。（差異注記 (5) 参照）（廃止済み、2026-12-25 に明記：gwt の仕様の正本は `specs/` のファイルである（オーナー決定 2026-12-02、specs/core/spec-management.md）。`specs/` を Issue へ移す一括の移行は行わない。移行の向きは逆になり、Issue からファイルへ移す手順は spec-management FR-010 が持つ。削除せず明記して残す）
 - **FR-019**: エージェント向けの SPEC/Issue canonical surface は `gwt issue spec ...`、`gwt issue spec pull ...`、`gwt-search`、`~/.gwt/cache/issues/` とする。Bash tool からの direct `gh issue`、`gh pr`、Issue/PR-oriented `gh api` はサポート対象外であり、managed hooks により block され得る。GitHub API／`gh` CLI の利用は `gwt-github` と gwt-managed workflow の内部実装詳細としてのみ許容する。
 - **FR-019a**: `gwt pr *` が未実装の間、PR automation は dedicated gwt-managed workflow が担う。direct Bash `gh pr` は canonical agent surface ではない。
-- **FR-019b**: GUI の SPEC bridge surface（#2010 owner。分割後は #2017）は、本仕様が定義する cache layout、SpecOps、section-granular read/write/repair semantics をそのまま再利用しなければならない。GUI presentation は独自化してよいが、parallel SPEC storage や direct GitHub render path を追加してはならない。
+- **FR-019b**: GUI の SPEC bridge surface（#2010 owner。分割後は #2017）は、本仕様が定義する cache layout、SpecOps、section-granular read/write/repair semantics をそのまま再利用しなければならない。GUI presentation は独自化してよいが、parallel SPEC storage や direct GitHub render path を追加してはならない。（置き換え、2026-12-25 に明記：画面の SPEC の閲覧は、`specs/` のファイルの読み取り専用の投影とする（設計者議論の結論の採用 2026-12-13、裁定22。specs/gui/knowledge-bridge-window.md FR-040・FR-041）。画面から書き換える・修復する部分は廃止済み。削除せず明記して残す）
 - **FR-019c**: GUI に可視化される refresh／update／repair の結果は `GitHub API -> cache -> GUI` の一方向フローに従わなければならない。GUI は raw API response を直接レンダリングせず、sync 完了後に cache を再読込する。
 
 ### FR 群 C: キャッシュと API 層
@@ -203,7 +203,7 @@ Issue、そのコメント、linked pull request を読むエージェントと�
 ### FR 群 D: スキルとワークフロー統合・ユーザー言語（差異注記 (6) 参照）
 
 - **FR-029**: 本スキル（`gwt-spec-design` / `gwt-spec-plan` / `gwt-spec-build` / `gwt issue migrate-specs`）は、Issue タイトル・本文・コメント・自動挿入テキストを **実行時のユーザー言語**（LLM とユーザーが対話している言語）で生成する。スキル本体（SKILL.md・スクリプト・コード・コメント）は普遍化のため英語で記述してよいが、出力（ユーザー目線の成果物）はハードコードせずユーザー言語に従う。SPEC ファイル本文の翻訳が必要な場合も同原則に従う。
-- **FR-030**: `gwt-spec-design` は `gwt issue spec create` を呼び出して新規 SPEC を作成し、ローカルファイルを作成しない。
+- **FR-030**: `gwt-spec-design` は `gwt issue spec create` を呼び出して新規 SPEC を作成し、ローカルファイルを作成しない。（読み替え、2026-12-25：仕様をファイルで持つプロジェクト（gwt 自身を含む）では、仕様は `specs/` のファイルに書き、Issue には作らない（specs/skills/spec-registration-skill.md FR-015〜FR-020）。本行は、仕様を Issue で持つプロジェクトにだけ当てはまる）
 - **FR-031**: `gwt-spec-plan` は `gwt issue spec <n> --section spec` で読み取り、`--edit plan/tasks/research/data-model/quickstart/contract/*` で書き込む。
 - **FR-032**: `gwt-spec-build` は tasks のチェックを `gwt issue spec <n> --edit tasks` で反映する。
 - **FR-033**: `gwt-arch-review` は `gwt issue spec list` と個別セクション取得を組み合わせて全 SPEC の横断分析を行う。
@@ -214,12 +214,12 @@ Issue、そのコメント、linked pull request を読むエージェントと�
 
 ### FR 群 E: マイグレーション（差異注記 (5) 参照）
 
-- **FR-040**: `gwt issue migrate-specs --dry-run` は作成予定 Issue 件数、推定 API コール総数、推定所要時間、本文／コメント配分プレビューを出力する。
-- **FR-041**: `--execute` は各 SPEC について Issue 作成 → 必要数のコメント作成 → index マップを含む本文の最終 PATCH、を 1 SPEC あたり 6 API コール以下で実行する。バースト回避のため各 SPEC 間に 2 秒スリープを入れる。
-- **FR-042**: マイグレーション中、各 SPEC の結果を `migration-report.json` に逐次追記する。再実行時は成功済みをスキップする（冪等）。
-- **FR-043**: 全 SPEC 成功後、`git rm -rf specs/`／`.claude/scripts/spec_artifact.py` 削除／`.gitignore` への `specs/` 追加／README・CLAUDE.md・AGENTS.md 内の `specs/SPEC-N` 参照の `#<issue>` への自動置換、を一括実行する。（差異注記 (1) 参照）
-- **FR-044**: `--rollback` は `migration-report.json` を元に、作成済み Issue を `[ABANDONED by migration rollback]` タイトル接頭辞付きでクローズし、ローカル `specs/` を git から復旧する。
-- **FR-045**: マイグレーションは自身（SPEC-12）を含めて実行でき、SPEC-12 もマイグレーション対象の 1 つとして Issue 化される。
+- **FR-040**: `gwt issue migrate-specs --dry-run` は作成予定 Issue 件数、推定 API コール総数、推定所要時間、本文／コメント配分プレビューを出力する。（廃止済み、2026-12-25 に明記：gwt の仕様の正本は `specs/` のファイルである（オーナー決定 2026-12-02、specs/core/spec-management.md）。`specs/` を Issue へ移す一括の移行は行わない。移行の向きは逆になり、Issue からファイルへ移す手順は spec-management FR-010 が持つ。削除せず明記して残す）
+- **FR-041**: `--execute` は各 SPEC について Issue 作成 → 必要数のコメント作成 → index マップを含む本文の最終 PATCH、を 1 SPEC あたり 6 API コール以下で実行する。バースト回避のため各 SPEC 間に 2 秒スリープを入れる。（廃止済み、2026-12-25 に明記：gwt の仕様の正本は `specs/` のファイルである（オーナー決定 2026-12-02、specs/core/spec-management.md）。`specs/` を Issue へ移す一括の移行は行わない。移行の向きは逆になり、Issue からファイルへ移す手順は spec-management FR-010 が持つ。削除せず明記して残す）
+- **FR-042**: マイグレーション中、各 SPEC の結果を `migration-report.json` に逐次追記する。再実行時は成功済みをスキップする（冪等）。（廃止済み、2026-12-25 に明記：gwt の仕様の正本は `specs/` のファイルである（オーナー決定 2026-12-02、specs/core/spec-management.md）。`specs/` を Issue へ移す一括の移行は行わない。移行の向きは逆になり、Issue からファイルへ移す手順は spec-management FR-010 が持つ。削除せず明記して残す）
+- **FR-043**: 全 SPEC 成功後、`git rm -rf specs/`／`.claude/scripts/spec_artifact.py` 削除／`.gitignore` への `specs/` 追加／README・CLAUDE.md・AGENTS.md 内の `specs/SPEC-N` 参照の `#<issue>` への自動置換、を一括実行する。（差異注記 (1) 参照）（廃止済み、2026-12-25 に明記：gwt の仕様の正本は `specs/` のファイルである（オーナー決定 2026-12-02、specs/core/spec-management.md）。`specs/` を Issue へ移す一括の移行は行わない。移行の向きは逆になり、Issue からファイルへ移す手順は spec-management FR-010 が持つ。削除せず明記して残す）
+- **FR-044**: `--rollback` は `migration-report.json` を元に、作成済み Issue を `[ABANDONED by migration rollback]` タイトル接頭辞付きでクローズし、ローカル `specs/` を git から復旧する。（廃止済み、2026-12-25 に明記：gwt の仕様の正本は `specs/` のファイルである（オーナー決定 2026-12-02、specs/core/spec-management.md）。`specs/` を Issue へ移す一括の移行は行わない。移行の向きは逆になり、Issue からファイルへ移す手順は spec-management FR-010 が持つ。削除せず明記して残す）
+- **FR-045**: マイグレーションは自身（SPEC-12）を含めて実行でき、SPEC-12 もマイグレーション対象の 1 つとして Issue 化される。（廃止済み、2026-12-25 に明記：gwt の仕様の正本は `specs/` のファイルである（オーナー決定 2026-12-02、specs/core/spec-management.md）。`specs/` を Issue へ移す一括の移行は行わない。移行の向きは逆になり、Issue からファイルへ移す手順は spec-management FR-010 が持つ。削除せず明記して残す）
 
 ### FR 群 F: 起動時インデックス
 
@@ -227,7 +227,7 @@ Issue、そのコメント、linked pull request を読むエージェントと�
   - 廃止済み（裁定69） `gwt` 起動時に `gwt-spec` ラベルの Issue リストを GraphQL 1 回で取得し、`updated_at` 差分があるものだけ `pull` して cache を更新する。
 - **FR-051**: 起動時同期はバックグラウンドスレッドで実行され、TUI 起動自体はブロックしない。
 - **FR-052**: ネットワーク未接続・認証失敗時は cache のみで起動し、警告を `~/.gwt/logs/` に記録する。
-- **FR-053**: 起動時以外のバックグラウンド自動同期は行わない。明示的に `gwt issue spec pull --all` を呼んだときのみ更新する。（現行コードでは守られていない。差異注記 (2) 参照）
+- **FR-053**: 起動時以外のバックグラウンド自動同期は行わない。明示的に `gwt issue spec pull --all` を呼んだときのみ更新する。（現行コードでは守られていない。差異注記 (2) 参照）（置き換え、2026-12-25 に明記：課題の控えは有限の期限を持ち、期限に達したら読み直す。起動のとき以外の自動の読み直しを行わない、という定めは廃止済み。後継は specs/core/cache-freshness-contract.md FR-007・FR-123。いまの期限は 15 分。削除せず明記して残す）
 
 ### FR 群 G: 後続の修正 Issue が定めた契約（2026-12-08 に束ね。差異注記 (8) 参照）
 
@@ -266,6 +266,13 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
 
 - **FR-070**: Issue のキャッシュは、Issue 番号から Issue のメタデータを引く厳密な lookup を提供する（元 Issue #1714 の FR-003 の前半）。
 
+点検・改名など 4 つの操作（2026-12-25 追加。現行の実装 `crates/gwt/src/cli/issue_spec/mod.rs` の動作を書いた）:
+
+- **FR-071**: `issue.spec.audit` は、SPEC の `tasks` の区画に、チェック欄の無い作業の行が残っている Issue を挙げる。調べる範囲は、指定が無ければ閉じた Issue とし、開いた Issue と全件も選べる。調べた件数、挙げた件数、`tasks` の無い件数、読めなかった Issue も返す。読むだけで、何も書き換えない（Issue #4146）。
+- **FR-072**: `issue.spec.rename` は、Issue の題名だけを変え、変えた結果を控えに反映する。本文と区画は変えない。
+- **FR-073**: `issue.spec.lint` は、控えではなく GitHub の Issue を読み直してから、決まった規則で区画を点検する。区画の指定が無ければ `spec`・`plan`・`tasks` を見る。目次が壊れているときは、点検せずに失敗として返す。重大な指摘が 1 件でもあれば失敗とする。指定が無ければ、点検したときの区画の内容の印（ハッシュ）と、指摘の処置の台帳を残す（Issue #4541）。
+- **FR-074**: `issue.spec.inspection.complete` は、点検が終わったかを gwt が自分で確かめる。呼び出した側の申告は受け取らない。FR-073 の印が無いときは失敗とする。GitHub から区画を読み直し、印と一致しない、処置の決まっていない重大な指摘がある、または GitHub に届かず控えしか読めないときは、終わったと認めず、理由を返す（Issue #4541）。
+
 ## 受け入れ基準
 
 ### US-1（原典 受け入れシナリオ 1〜3）
@@ -297,16 +304,16 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
 
 ### US-5（差異注記 (1)・(5) 参照）
 
-- **AC-015**: `specs/SPEC-*/` が存在する状態で `gwt issue migrate-specs --dry-run` を実行すると、作成予定の Issue 件数・本文／コメント配分・推定 API コール数を出力し、何も変更しない（原典 US-5 シナリオ 1）。
-- **AC-016**: Given dry-run で問題なし、When `gwt issue migrate-specs --execute` を実行、Then 各 SPEC を順次 Issue 化し、1 SPEC ≤ 6 API call（create + 必要コメント数）を守る。（原典 US-5 シナリオ 2）。
-- **AC-017**: 全 SPEC の Issue 化に成功してマイグレーションが完了すると、`specs/` ディレクトリが `git rm -rf` され、`migration-report.json` に旧 SPEC-N と新 Issue 番号のマッピングが残る（原典 US-5 シナリオ 3）。
-- **AC-018**: マイグレーション途中で失敗した後に次回 `--execute` を実行すると、作成済み Issue をスキップし、未作成の SPEC のみ再試行する（冪等性）（原典 US-5 シナリオ 4）。
-- **AC-019**: マイグレーション完了後、README.md／CLAUDE.md／AGENTS.md／tasks.md 内の `specs/SPEC-N` 参照がすべて `#<issue-number>` に自動置換されている（原典 US-5 シナリオ 5）。
+- **AC-015**: `specs/SPEC-*/` が存在する状態で `gwt issue migrate-specs --dry-run` を実行すると、作成予定の Issue 件数・本文／コメント配分・推定 API コール数を出力し、何も変更しない（原典 US-5 シナリオ 1）。（廃止済み、2026-12-25 に明記：gwt の仕様の正本は `specs/` のファイルである（オーナー決定 2026-12-02、specs/core/spec-management.md）。`specs/` を Issue へ移す一括の移行は行わない。移行の向きは逆になり、Issue からファイルへ移す手順は spec-management FR-010 が持つ。削除せず明記して残す）
+- **AC-016**: Given dry-run で問題なし、When `gwt issue migrate-specs --execute` を実行、Then 各 SPEC を順次 Issue 化し、1 SPEC ≤ 6 API call（create + 必要コメント数）を守る。（原典 US-5 シナリオ 2）。（廃止済み、2026-12-25 に明記：gwt の仕様の正本は `specs/` のファイルである（オーナー決定 2026-12-02、specs/core/spec-management.md）。`specs/` を Issue へ移す一括の移行は行わない。移行の向きは逆になり、Issue からファイルへ移す手順は spec-management FR-010 が持つ。削除せず明記して残す）
+- **AC-017**: 全 SPEC の Issue 化に成功してマイグレーションが完了すると、`specs/` ディレクトリが `git rm -rf` され、`migration-report.json` に旧 SPEC-N と新 Issue 番号のマッピングが残る（原典 US-5 シナリオ 3）。（廃止済み、2026-12-25 に明記：gwt の仕様の正本は `specs/` のファイルである（オーナー決定 2026-12-02、specs/core/spec-management.md）。`specs/` を Issue へ移す一括の移行は行わない。移行の向きは逆になり、Issue からファイルへ移す手順は spec-management FR-010 が持つ。削除せず明記して残す）
+- **AC-018**: マイグレーション途中で失敗した後に次回 `--execute` を実行すると、作成済み Issue をスキップし、未作成の SPEC のみ再試行する（冪等性）（原典 US-5 シナリオ 4）。（廃止済み、2026-12-25 に明記：gwt の仕様の正本は `specs/` のファイルである（オーナー決定 2026-12-02、specs/core/spec-management.md）。`specs/` を Issue へ移す一括の移行は行わない。移行の向きは逆になり、Issue からファイルへ移す手順は spec-management FR-010 が持つ。削除せず明記して残す）
+- **AC-019**: マイグレーション完了後、README.md／CLAUDE.md／AGENTS.md／tasks.md 内の `specs/SPEC-N` 参照がすべて `#<issue-number>` に自動置換されている（原典 US-5 シナリオ 5）。（廃止済み、2026-12-25 に明記：gwt の仕様の正本は `specs/` のファイルである（オーナー決定 2026-12-02、specs/core/spec-management.md）。`specs/` を Issue へ移す一括の移行は行わない。移行の向きは逆になり、Issue からファイルへ移す手順は spec-management FR-010 が持つ。削除せず明記して残す）
 
 ### US-6（差異注記 (6) 参照）
 
-- **AC-020**: ユーザーが新規作業を登録し、`gwt-register-issue`／`gwt-discussion` が SPEC を必要と判断すると、`gwtd issue spec create` が呼ばれて GitHub Issue が作成される（ローカルファイル作成は発生しない）（原典 US-6 シナリオ 1）。
-- **AC-021**: 既存 SPEC 上で `gwt-plan-spec` を実行してプラン策定を進めると、`gwtd issue spec <n> --section spec` で spec を読み、`--edit plan/tasks/research/data-model/quickstart` で成果物を書き込む（原典 US-6 シナリオ 2）。
+- **AC-020**: ユーザーが新規作業を登録し、`gwt-register-issue`／`gwt-discussion` が SPEC を必要と判断すると、`gwtd issue spec create` が呼ばれて GitHub Issue が作成される（ローカルファイル作成は発生しない）（原典 US-6 シナリオ 1）。（読み替え、2026-12-25：仕様をファイルで持つプロジェクト（gwt 自身を含む）では、仕様は `specs/` のファイルに書き、Issue には作らない（specs/skills/spec-registration-skill.md FR-015〜FR-020）。本行は、仕様を Issue で持つプロジェクトにだけ当てはまる）
+- **AC-021**: 既存 SPEC 上で `gwt-plan-spec` を実行してプラン策定を進めると、`gwtd issue spec <n> --section spec` で spec を読み、`--edit plan/tasks/research/data-model/quickstart` で成果物を書き込む（原典 US-6 シナリオ 2）。（読み替え、2026-12-25：仕様をファイルで持つプロジェクト（gwt 自身を含む）では、仕様は `specs/` のファイルに書き、Issue には作らない（specs/skills/spec-registration-skill.md FR-015〜FR-020）。本行は、仕様を Issue で持つプロジェクトにだけ当てはまる）
 - **AC-022**: `gwt-build-spec` を実行してタスク完了時に tasks を更新すると、`gwtd issue spec <n> --edit tasks` 経由でチェックボックスが更新される（原典 US-6 シナリオ 3）。
 - **AC-023**: スキルが従来使っていた `.claude/scripts/spec_artifact.py` は、現行の public workflow から参照されない（原典 US-6 シナリオ 4）。
 
@@ -316,7 +323,7 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
   - 廃止済み（裁定69） `gwt` の起動初期化フェーズで、1 GraphQL 呼び出しで `gwt-spec` ラベル Issue の更新差分を取得し、必要なものだけ cache を更新する（原典 US-7 シナリオ 1）。
 - **AC-025**: cache 更新が発生すると、watcher が差分を ChromaDB のインデックスに反映する（原典 US-7 シナリオ 2）。
 - **AC-026**: 起動中にネットワーク未接続の場合、既存 cache を使い、警告をログに記録する（起動は失敗しない）（原典 US-7 シナリオ 3）。
-- **AC-027**: 起動時以外の更新は `gwt issue spec pull --all` を手動で叩くことで行う（バックグラウンド同期は行わない）（原典 US-7 シナリオ 4。現行コードでは守られていない。差異注記 (2) 参照）。
+- **AC-027**: 起動時以外の更新は `gwt issue spec pull --all` を手動で叩くことで行う（バックグラウンド同期は行わない）（原典 US-7 シナリオ 4。現行コードでは守られていない。差異注記 (2) 参照）。（置き換え、2026-12-25 に明記：課題の控えは有限の期限を持ち、期限に達したら読み直す。起動のとき以外の自動の読み直しを行わない、という定めは廃止済み。後継は specs/core/cache-freshness-contract.md FR-007・FR-123。いまの期限は 15 分。削除せず明記して残す）
 
 ### US-8
 
@@ -329,8 +336,8 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
 
 - **AC-031**: GUI SPEC bridge window で一覧または詳細を開くと、data source は `~/.gwt/cache/issues/` と SpecOps／cache path であり、render path で GitHub API を直接呼ばない（原典 US-9 シナリオ 1）。
 - **AC-032**: SPEC 詳細画面で spec／plan／tasks などの section を切り替えると、`gwt issue spec <n> --section <name>` と同じ section-granular contract で読み込む（原典 US-9 シナリオ 2）。
-- **AC-033**: editable section の保存を実行すると、`gwt issue spec <n> --edit <section>` と同じ write path を通り、対象 section だけが更新された後に GUI が cache を再読込する（原典 US-9 シナリオ 3）。
-- **AC-034**: cache drift または marker 破損の状態で refresh／repair を実行すると、`pull`／`repair` と同じ semantics で cache を更新してから GUI を再描画する（原典 US-9 シナリオ 4）。
+- **AC-033**: editable section の保存を実行すると、`gwt issue spec <n> --edit <section>` と同じ write path を通り、対象 section だけが更新された後に GUI が cache を再読込する（原典 US-9 シナリオ 3）。（置き換え、2026-12-25 に明記：画面の SPEC の閲覧は、`specs/` のファイルの読み取り専用の投影とする（設計者議論の結論の採用 2026-12-13、裁定22。specs/gui/knowledge-bridge-window.md FR-040・FR-041）。画面から書き換える・修復する部分は廃止済み。削除せず明記して残す）
+- **AC-034**: cache drift または marker 破損の状態で refresh／repair を実行すると、`pull`／`repair` と同じ semantics で cache を更新してから GUI を再描画する（原典 US-9 シナリオ 4）。（置き換え、2026-12-25 に明記：画面の SPEC の閲覧は、`specs/` のファイルの読み取り専用の投影とする（設計者議論の結論の採用 2026-12-13、裁定22。specs/gui/knowledge-bridge-window.md FR-040・FR-041）。画面から書き換える・修復する部分は廃止済み。削除せず明記して残す）
 
 ### 成功基準（原典 SC-001〜SC-011）
 
@@ -341,10 +348,10 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
 - **AC-039**: `gwt-spec-build` 実行時の典型的な SPEC コンテキスト注入量が旧 15k〜40k tok/SPEC から新 2k〜6k tok/SPEC になる（原典 SC-005）。
 - **AC-040**: `gwt-spec-plan` 実行時が旧 40k 前後から新 8k 前後になる（原典 SC-006）。
 - **AC-041**: 任意の大きさの SPEC（plan 40 KiB、research 20 KiB、data-model 20 KiB、quickstart 5 KiB を含むケース）が 422 エラー無しで保存できる。上限に到達しそうなケースは自動昇格で回避される（原典 SC-007）。
-- **AC-042**: `gwt issue migrate-specs --execute` の実行中から完了までの間、既存スキル呼び出しが壊れない。完了後、`specs/` ディレクトリが完全に削除され、古い参照がドキュメントに残っていない（原典 SC-008。差異注記 (1) 参照）。
+- **AC-042**: `gwt issue migrate-specs --execute` の実行中から完了までの間、既存スキル呼び出しが壊れない。完了後、`specs/` ディレクトリが完全に削除され、古い参照がドキュメントに残っていない（原典 SC-008。差異注記 (1) 参照）。（廃止済み、2026-12-25 に明記：gwt の仕様の正本は `specs/` のファイルである（オーナー決定 2026-12-02、specs/core/spec-management.md）。`specs/` を Issue へ移す一括の移行は行わない。移行の向きは逆になり、Issue からファイルへ移す手順は spec-management FR-010 が持つ。削除せず明記して残す）
 - **AC-043**: `gwt` を別のプロジェクトに導入した直後から、追加の Python スクリプトを配布することなく `gwt issue spec *` が動作する。別プロジェクトでも同一フォーマットで SPEC を Issue 化できる（原典 SC-009）。
 - **AC-044**: SPEC／Issue の read path は `gwt issue spec ...`、`gwt-search`、`~/.gwt/cache/issues/` に揃っており、workflow documentation が direct Bash `gh issue`／`gh pr` を要求しない（原典 SC-010）。
-- **AC-045**: GUI SPEC bridge が `gwt issue spec` と同じ cache-backed section contract で list／detail／edit／repair を扱える。GUI／agent-facing guidance が direct `gh issue`／`gh pr` を要求せず、canonical path を維持する（原典 SC-011）。
+- **AC-045**: GUI SPEC bridge が `gwt issue spec` と同じ cache-backed section contract で list／detail／edit／repair を扱える。GUI／agent-facing guidance が direct `gh issue`／`gh pr` を要求せず、canonical path を維持する（原典 SC-011）。（置き換え、2026-12-25 に明記：画面の SPEC の閲覧は、`specs/` のファイルの読み取り専用の投影とする（設計者議論の結論の採用 2026-12-13、裁定22。specs/gui/knowledge-bridge-window.md FR-040・FR-041）。画面から書き換える・修復する部分は廃止済み。削除せず明記して残す）
 
 ### 2026-08-13 Addendum（原典 AS-012-1〜AS-012-10、SC-012〜SC-014）
 
@@ -382,6 +389,9 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
 - **AC-074**: 見出しの無い gwt-spec Issue に `issue.spec.repair` を `wrap_body` つきで実行すると、本文が内容を変えずに spec 区画になり、区画の目次が付く。読み返した spec 区画が元の本文と一致する（検証方法：元 Issue #7825 の AC-1・AC-4）。
 - **AC-075**: その操作のあと、`issue.spec.edit` で plan／tasks を保存でき、読み返しが一致する（検証方法：元 Issue #7825 の AC-2 の前半・AC-4）。
 - **AC-076**: 見出しの無い SPEC に `issue.spec.edit` を実行すると、何も書き込まれないまま拒否され、エラーが原因、使うべき操作、残ったコメントを片付ける手段を示す（検証方法：元 Issue #7825 の AC-3）。
+- **AC-077**: `tasks` にチェック欄の無い行がある閉じた Issue と、無い閉じた Issue を置いて `issue.spec.audit` を呼ぶと、前者だけが挙がり、どちらの Issue も変わらない（検証方法：自動テスト。FR-071）。
+- **AC-078**: `issue.spec.rename` の後、GitHub と控えの題名が新しくなり、本文は変わらない（検証方法：自動テスト。FR-072）。
+- **AC-079**: 点検の後で区画を書き換えると、`issue.spec.inspection.complete` は終わったと認めない。点検を一度もしていない Issue でも認めない（検証方法：自動テスト。FR-073・FR-074）。
 
 ## 非機能要件
 
@@ -415,3 +425,4 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
 - v2 r1（2026-12-08、#8149）：原典（Issue #1930 の spec コメント 4203589085）と 1 行ずつ照合し、原典の語句が落ちていた 3 件（FR-029、AC-010、AC-016）を原典の全文に差し替えた。追加はない。ほかの行は変えていない。（追加 0 件、差し替え 3 件）
 - v3 r1（2026-12-09、#8149）：原典に同じ ID の無い行を含む全 151 行を原典の箇条と突き合わせ、本文が原典の切り詰めだった 4 件（AC-005、AC-007、FR-056、FR-065）を原典の全文に差し替えた。振る舞いのエッジケース 2 項目（Issue の転送・番号付け替え、マイグレーション後の旧 SPEC-N 参照）と、対象外 3 項目（GitHub Projects、楽観ロック、CI/bot 投稿）の落ちていた語句を原典どおりに戻した。追加はない。ほかの行は変えていない。（追加 0 件、差し替え 4 件）
 - v4 r1（2026-12-16、#8632）：旧 SPEC ラベルの読み書きとフェーズ管理を廃止した。
+- v5 r1（2026-12-25、#8149）：意味変更。SPEC の閲覧は読むだけとする裁定22、正本は `specs/` のファイルとする決定、控えを期限で読み直す形（裁定33、cache-freshness-contract）に合わせ、FR-018・FR-019b・FR-030・FR-040〜FR-045・FR-053、AC-015〜AC-021・AC-027・AC-033・AC-034・AC-042・AC-045 に、廃止・置き換え・読み替えを明記した。`issue.spec.audit`・`rename`・`lint`・`inspection.complete` の契約を FR-071〜FR-074・AC-077〜AC-079 として足し、差異注記 (2)(3) を決着にした。

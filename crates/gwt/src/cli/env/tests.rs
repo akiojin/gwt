@@ -121,7 +121,7 @@ match args.as_slice() {
         println!("[{{\"name\":\"CI\",\"state\":\"COMPLETED\",\"conclusion\":\"SUCCESS\",\"detailsUrl\":\"https://example.test/checks/12\",\"startedAt\":\"2026-04-20T00:00:00Z\",\"completedAt\":\"2026-04-20T00:01:00Z\"}}]");
         ExitCode::SUCCESS
     }
-    [run, view, run_id, log_flag] if run == "run" && view == "view" && log_flag == "--log" => {
+    [run, view, run_id, log_flag, ..] if run == "run" && view == "view" && log_flag == "--log" => {
         println!("run log {run_id}");
         ExitCode::SUCCESS
     }
