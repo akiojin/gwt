@@ -65,6 +65,9 @@ struct Messages {
     messages: Vec<PeerMessage>,
 }
 
+/// Stands in `answered_by` for a message that was read and needs no answer.
+const READ: &str = "read";
+
 fn store_path() -> PathBuf {
     crate::paths::gwt_home().join("pm-peer-messages.json")
 }
@@ -204,16 +207,21 @@ pub fn send(request: PeerSend, now: UtcTimestamp) -> io::Result<PeerMessage> {
         }
     }
     store.messages.push(message.clone());
+    publish(&path, &store)?;
+    Ok(message)
+}
+
+fn publish(path: &Path, store: &Messages) -> io::Result<()> {
     let temporary = path.with_file_name(format!(".pm-peer-{}.publishing", uuid::Uuid::new_v4()));
     let mut file = fs::OpenOptions::new()
         .create_new(true)
         .write(true)
         .open(&temporary)?;
     let publication = (|| {
-        file.write_all(&serde_json::to_vec(&store).map_err(io::Error::other)?)?;
+        file.write_all(&serde_json::to_vec(store).map_err(io::Error::other)?)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&temporary, &path)?;
+        fs::rename(&temporary, path)?;
         #[cfg(unix)]
         fs::File::open(path.parent().expect("peer store parent"))?.sync_all()?;
         Ok::<(), io::Error>(())
@@ -221,8 +229,32 @@ pub fn send(request: PeerSend, now: UtcTimestamp) -> io::Result<PeerMessage> {
     if publication.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    publication?;
-    Ok(message)
+    publication
+}
+
+/// The recipient has read these replies and notices. They need no answer, so
+/// reading settles them and an exchange ends with its reply. Requests stay.
+pub fn settle_read(project_dir: &Path, ids: &[String]) -> io::Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let path = store_path();
+    let _lock = NamedFileLock::acquire(&path.with_extension("lock"), "pm_peer")?;
+    let mut store = load()?;
+    let mut changed = false;
+    for message in store.messages.iter_mut().filter(|message| {
+        message.to.project_dir == project_dir
+            && message.kind != PeerKind::Request
+            && message.answered_by.is_none()
+            && ids.contains(&message.id)
+    }) {
+        message.answered_by = Some(READ.into());
+        changed = true;
+    }
+    if changed {
+        publish(&path, &store)?;
+    }
+    Ok(())
 }
 
 /// Atomic snapshots need no writer lock. Reading never consumes a message.

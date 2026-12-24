@@ -623,6 +623,11 @@ impl AppRuntime {
         request
     }
 
+    /// Create the overall PM's place when it is not there yet, and open it.
+    pub(super) fn request_overall_pm_home(&mut self) -> Vec<OutboundEvent> {
+        self.request_project_open(PathBuf::new(), ProjectNavigationSource::OverallPm)
+    }
+
     fn request_project_open(
         &mut self,
         path: PathBuf,
@@ -636,11 +641,18 @@ impl AppRuntime {
         let request_for_worker = request.clone();
         let proxy = self.proxy.clone();
         let sessions_dir = self.sessions_dir.clone();
+        let prepares_overall_pm = request.source == ProjectNavigationSource::OverallPm;
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             proxy.send(UserEvent::ProjectNavigationPrepared(Box::new(
                 ProjectNavigationPrepared {
                     request: request_for_worker,
-                    result: prepare_project_open(path, sessions_dir),
+                    result: if prepares_overall_pm {
+                        gwt::overall_pm::prepare_home()
+                            .map_err(|error| error.to_string())
+                            .and_then(|home| prepare_project_open(home, sessions_dir))
+                    } else {
+                        prepare_project_open(path, sessions_dir)
+                    },
                 },
             )));
         }) {
@@ -663,6 +675,11 @@ impl AppRuntime {
         message: String,
     ) -> Vec<OutboundEvent> {
         let event = match source {
+            // Nobody asked for it, and the next look tries again.
+            ProjectNavigationSource::OverallPm => {
+                tracing::warn!(%message, "the overall PM's place could not be opened");
+                return Vec::new();
+            }
             ProjectNavigationSource::Clone { .. } => BackendEvent::CloneProjectError {
                 message,
                 existing_project_key: None,
@@ -804,7 +821,10 @@ impl AppRuntime {
         ) {
             return self.project_open_error_events(&source, error.to_string());
         }
-        self.remember_prepared_recent_project(&prepared);
+        let overall_pm = source == ProjectNavigationSource::OverallPm;
+        if !overall_pm {
+            self.remember_prepared_recent_project(&prepared);
+        }
         let existing_tab_id =
             self.project_tab_incarnations
                 .iter()
@@ -891,8 +911,10 @@ impl AppRuntime {
         let mut events = vec![
             self.hub_state_broadcast(),
             self.workspace_state_broadcast(&context),
-            opened,
         ];
+        if !overall_pm {
+            events.push(opened);
+        }
         if new_tab {
             if self.project_execution_admission(&context, &[]).is_ok() {
                 events.extend(

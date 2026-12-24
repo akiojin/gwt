@@ -70,5 +70,6 @@ pub(super) fn message(value: &Value) -> Result<Option<PmConversationMessage>, &'
         text,
         timestamp: value["timestamp"].as_str().map(str::to_owned),
         source_key: None,
+        author: None,
     }))
 }

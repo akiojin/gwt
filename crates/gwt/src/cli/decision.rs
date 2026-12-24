@@ -32,6 +32,13 @@ pub enum DecisionCommand {
     Defer {
         id: String,
     },
+    /// Take back a decision whose premise is gone.
+    Withdraw {
+        id: String,
+        gone: queue::GonePremise,
+        subject: String,
+        reason: String,
+    },
 }
 
 fn failed(error: gwt_core::GwtError) -> SpecOpsError {
@@ -110,6 +117,24 @@ pub fn run<E: CliEnv>(
                 serde_json::json!({
                     "decision": decision,
                     "delivery": "gwtd delivers the answer to each waiting session",
+                }),
+            );
+        }
+        DecisionCommand::Withdraw {
+            id,
+            gone,
+            subject,
+            reason,
+        } => {
+            settle_authority(env, "decision.withdraw")?;
+            let decision = queue::withdraw(&repo, &id, gone, &subject, &reason).map_err(failed)?;
+            let waiting = queue::snapshot(&repo).map_err(failed)?.waiting_count;
+            render(
+                out,
+                serde_json::json!({
+                    "waiting_count": waiting,
+                    "decision": decision,
+                    "delivery": "gwtd tells each waiting session that the decision is withdrawn",
                 }),
             );
         }
@@ -253,6 +278,10 @@ mod tests {
             ),
             ("decision.merge", json!({"into": kept, "ids": [bundled]})),
             ("decision.defer", json!({"id": kept})),
+            (
+                "decision.withdraw",
+                json!({"id": kept, "gone": "issue_closed", "subject": "#7742", "reason": "Done"}),
+            ),
         ] {
             let error = invoke(&repo, operation, params).unwrap_err();
             assert!(error.contains("requires the registered PM"), "{error}");
@@ -290,6 +319,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(all["waiting_count"], 0);
+        let _pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        let open = invoke(&repo, "decision.register", product("format")).unwrap();
+        let withdraw = |gone: &str| {
+            invoke(
+                &repo,
+                "decision.withdraw",
+                json!({"id": open["decision"]["id"], "gone": gone, "subject": "#7742", "reason": "Closed"}),
+            )
+        };
+        for not_a_premise in ["unimportant", "report_closed"] {
+            let error = withdraw(not_a_premise).unwrap_err();
+            assert!(error.contains("params.gone must be"), "{error}");
+        }
+        let withdrawn = withdraw("issue_closed").unwrap();
+        assert_eq!(withdrawn["waiting_count"], 0);
+        assert_eq!(withdrawn["decision"]["status"], "withdrawn");
         assert_eq!(all["decisions"].as_array().unwrap().len(), 2);
         assert!(invoke(&repo, "decision.attach", json!({})).is_err());
         assert!(invoke(
