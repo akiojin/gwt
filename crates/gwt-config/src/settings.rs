@@ -302,6 +302,8 @@ pub struct Settings {
     pub pr_inventory: PrInventoryConfig,
     /// Automatic build-artifact reclaim on low disk (Issue #4391).
     pub build_artifact_gc: crate::BuildArtifactGcConfig,
+    /// Removal of the worktrees of completed tasks (Issue #5767).
+    pub worktree_cleanup: crate::WorktreeCleanupConfig,
     /// Canonical verification capacity and disk reservation override.
     pub verification: VerificationConfig,
     /// Automatic exact cleanup recovery (`[project_owner]`).
@@ -335,6 +337,7 @@ impl Default for Settings {
             allowed_workflows: BTreeMap::new(),
             pr_inventory: PrInventoryConfig::default(),
             build_artifact_gc: crate::BuildArtifactGcConfig::default(),
+            worktree_cleanup: crate::WorktreeCleanupConfig::default(),
             verification: VerificationConfig::default(),
             project_owner: ProjectOwnerConfig::default(),
         }
