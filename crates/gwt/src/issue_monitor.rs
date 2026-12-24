@@ -6443,10 +6443,24 @@ fn is_source_triage_refusal(issue_number: u64, message: &str) -> bool {
 
 const SOURCE_TRIAGE_REQUIRED: &str = "PM triage required";
 
+/// SPEC gui/theme-management FR-018: a theme is a purpose, not a unit of work.
+fn is_theme(issue: &IssueMonitorIssue) -> bool {
+    issue
+        .labels
+        .iter()
+        .any(|label| label.eq_ignore_ascii_case(gwt_github::client::THEME_LABEL))
+}
+
 fn issue_monitor_source_exclusion(
     issue: &IssueMonitorIssue,
     source_repository: IssueMonitorSourceRepository,
 ) -> Option<(MonitorInboxState, String)> {
+    if is_theme(issue) {
+        return Some((
+            MonitorInboxState::NotReady,
+            "a theme groups Issues and is never launched; launch the Issues under it".to_string(),
+        ));
+    }
     if source_repository != IssueMonitorSourceRepository::Other
         && (issue
             .labels
@@ -22107,6 +22121,11 @@ impl IssueMonitorState {
             ));
         };
         if !has_queue_label(parent) && !self.priority_order.contains(&parent_number) {
+            // Every Issue the PM registers sits under a theme. That alone is
+            // no request to admit it, so there is nothing to explain.
+            if is_theme(parent) {
+                return None;
+            }
             return exclude(format!(
                 "parent #{parent_number} is not an autonomous target (no gwt-queued label and not in the priority order)"
             ));
@@ -56442,6 +56461,47 @@ mod tests {
         assert_eq!(monitor.local_terminal_queue_numbers(), vec![7655]);
         assert_eq!(monitor.queue, VecDeque::from([7655]));
         assert_eq!(monitor.claim_probe_plan(usize::MAX).1, vec![7655]);
+    }
+
+    /// SPEC gui/theme-management AC-013.
+    #[test]
+    fn a_theme_is_never_launched_and_its_priority_goes_to_the_issues_under_it() {
+        let now = "2026-12-24T00:00:00Z";
+        let theme = |number| {
+            let mut theme = issue(number);
+            theme.labels = vec!["gwt-theme".into()];
+            theme
+        };
+        for queued in [false, true] {
+            let mut monitor = test_monitor(IssueMonitorConfig {
+                enabled: true,
+                ..IssueMonitorConfig::default()
+            });
+            monitor.set_autonomous_mode(true);
+            monitor.set_terminal_queue_auto_refill(true, 2);
+            monitor.set_priority_order(vec![10]);
+            if queued {
+                monitor.terminal_queue_push(&[10], "owner", now);
+            }
+            let (ranked, a) = issue_7845_sub_issue(11, 10);
+            let (unranked, b) = issue_7845_sub_issue(21, 20);
+            monitor.observe_issue_parents(&BTreeMap::from([a, b]));
+
+            // A newer backlog Issue comes before the unranked ones.
+            scan_issue_monitor_candidates(
+                &mut monitor,
+                &[theme(10), theme(20), unranked, ranked],
+                now,
+            );
+
+            let probes = monitor.claim_probe_plan(usize::MAX).1;
+            assert_eq!(probes.first(), Some(&11), "queued: {queued}");
+            assert!(!probes.contains(&10) && !probes.contains(&20), "{probes:?}");
+            assert_eq!(monitor.launch_source_exclusion(10).is_some(), queued);
+            // Sitting under a theme changes nothing about an Issue's own
+            // admission, so it is no exclusion to report.
+            assert!(monitor.agent_status_at(now).sub_issue_exclusions.is_empty());
+        }
     }
 
     /// Issue #8169 AC-1: a parent that only groups sub-issues has nothing to

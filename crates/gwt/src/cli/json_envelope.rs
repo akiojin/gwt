@@ -965,6 +965,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             body: required_string(params, "body")?,
             labels: optional_string_vec(params, "labels")?,
             owner_check: issue_owner_check(params)?,
+            theme_check: issue_theme_check(params)?,
         }),
         "issue.edit" => CliCommand::Issue(IssueCommand::Edit {
             number: required_u64(params, "number")?,
@@ -2595,6 +2596,21 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             reject_unknown_params(params, &[], "pm.theme.list")?;
             CliCommand::Pm(crate::cli::pm::PmCommand::ThemeList)
         }
+        "pm.theme.link" => {
+            reject_unknown_params(params, &["theme", "issue", "from"], "pm.theme.link")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::ThemeLink {
+                theme: required_u64(params, "theme")?,
+                issue: required_u64(params, "issue")?,
+                from: optional_u64(params, "from")?,
+            })
+        }
+        "pm.theme.unlink" => {
+            reject_unknown_params(params, &["theme", "issue"], "pm.theme.unlink")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::ThemeUnlink {
+                theme: required_u64(params, "theme")?,
+                issue: required_u64(params, "issue")?,
+            })
+        }
         "pm.report.list" => CliCommand::Pm(crate::cli::pm::PmCommand::ReportList {
             project_root: optional_string(params, "project_root")?,
         }),
@@ -2929,12 +2945,14 @@ fn issue_spec_create(params: &Map<String, Value>) -> Result<CliCommand, CliParse
             title: required_string(params, "title")?,
             body: required_json_or_string(params, "body")?,
             labels: optional_string_vec(params, "labels")?,
+            theme_check: issue_theme_check(params)?,
         }));
     }
     Ok(CliCommand::Issue(IssueCommand::SpecCreateBody {
         title: required_string(params, "title")?,
         body: required_string(params, "body")?,
         labels: optional_string_vec(params, "labels")?,
+        theme_check: issue_theme_check(params)?,
     }))
 }
 
@@ -3353,6 +3371,23 @@ fn issue_owner_check(
         })?;
     evidence.validate().map_err(CliParseError::InvalidJson)?;
     Ok(Some(evidence))
+}
+
+fn issue_theme_check(
+    params: &Map<String, Value>,
+) -> Result<Option<crate::themes::IssueThemeCheck>, CliParseError> {
+    let Some(value) = lookup(params, "theme_check").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let check: crate::themes::IssueThemeCheck =
+        serde_json::from_value(value.clone()).map_err(|error| {
+            CliParseError::InvalidJson(format!(
+                "invalid theme_check: {error}. {}",
+                crate::themes::THEME_CHECK_RECOVERY
+            ))
+        })?;
+    check.validate().map_err(CliParseError::InvalidJson)?;
+    Ok(Some(check))
 }
 
 fn agent_session_or_env(params: &Map<String, Value>) -> Result<Option<String>, CliParseError> {

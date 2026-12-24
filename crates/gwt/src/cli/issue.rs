@@ -35,6 +35,58 @@ fn guard_pm_owner_check(
     evidence.validate().map_err(SpecOpsError::Validation)
 }
 
+/// The theme a registration goes under, settled before anything is written:
+/// the registered PM names an open theme or the reason for having none.
+pub(super) fn registration_theme<E: CliEnv>(
+    env: &E,
+    theme_check: Option<&crate::themes::IssueThemeCheck>,
+) -> Result<Option<u64>, SpecOpsError> {
+    if !super::pm::caller_is_registered_pm(env.repo_path()) {
+        return match theme_check {
+            Some(_) => Err(SpecOpsError::Validation(
+                "theme_check is the registered PM's decision. Register the Issue without it; the PM puts it under a theme with pm.theme.link.".into(),
+            )),
+            None => Ok(None),
+        };
+    }
+    let check = theme_check
+        .ok_or_else(|| SpecOpsError::Validation(crate::themes::THEME_CHECK_RECOVERY.to_string()))?;
+    check.validate().map_err(SpecOpsError::Validation)?;
+    let Some(theme) = check.theme else {
+        return Ok(None);
+    };
+    crate::themes::check_theme(env.client(), theme.get())
+        .map_err(|refusal| SpecOpsError::Validation(refusal.0))?;
+    Ok(Some(theme.get()))
+}
+
+/// Put a registered Issue under its theme. The Issue exists whatever happens
+/// here, so a failure names the step to repeat instead of failing the
+/// registration.
+pub(super) fn place_registered_issue<E: CliEnv>(
+    env: &E,
+    theme: Option<u64>,
+    issue: u64,
+    out: &mut String,
+) -> i32 {
+    let Some(theme) = theme else {
+        return 0;
+    };
+    match crate::themes::link_issue(env.client(), theme, issue, None) {
+        Ok(_) => {
+            out.push_str(&format!("Issue #{issue} is under theme #{theme}\n"));
+            0
+        }
+        Err(refusal) => {
+            out.push_str(&format!(
+                "warning: Issue #{issue} exists, but it was not put under theme #{theme}: {} Do not create this Issue again. Repeat only this step with pm.theme.link {{\"theme\":{theme},\"issue\":{issue}}}.\n",
+                refusal.0
+            ));
+            1
+        }
+    }
+}
+
 pub(super) fn parse(args: &[String]) -> Result<IssueCommand, CliParseError> {
     let mut it = args.iter().peekable();
     match it.next().map(String::as_str) {
@@ -132,7 +184,7 @@ pub(super) fn run_with_data<E: CliEnv>(
                 snapshot.number.0,
             );
             let renewal = Cache::new(env.cache_root()).write_snapshot_with_receipt(&snapshot)?;
-            let code = finish_issue_create(&snapshot, renewal, out);
+            let code = finish_issue_create(&snapshot, renewal, false, out);
             finish_urgent_issue_mutation(env, &snapshot, code, out)
         }
         IssueCommand::CreateBody {
@@ -140,12 +192,24 @@ pub(super) fn run_with_data<E: CliEnv>(
             body,
             labels,
             owner_check,
+            theme_check,
         } => {
             guard_pm_owner_check(env.repo_path(), owner_check.as_ref())?;
+            let theme = registration_theme(env, theme_check.as_ref())?;
+            let caller_is_pm = super::pm::caller_is_registered_pm(env.repo_path());
             let body =
                 crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
-            let snapshot = env.client().create_issue(&title, &body, &labels)?;
-            let lineage_error = if super::pm::caller_is_registered_pm(env.repo_path()) {
+            let registered = if caller_is_pm {
+                crate::themes::find_registered_issue(env.client(), &title, &body)?
+            } else {
+                None
+            };
+            let reused = registered.is_some();
+            let snapshot = match registered {
+                Some(snapshot) => snapshot,
+                None => env.client().create_issue(&title, &body, &labels)?,
+            };
+            let lineage_error = if caller_is_pm {
                 owner_check
                     .as_ref()
                     .and_then(|check| check.owner_spec)
@@ -173,12 +237,15 @@ pub(super) fn run_with_data<E: CliEnv>(
                 snapshot.number.0,
             );
             let renewal = Cache::new(env.cache_root()).write_snapshot_with_receipt(&snapshot)?;
-            let code = finish_issue_create(&snapshot, renewal, out);
+            let code = finish_issue_create(&snapshot, renewal, reused, out);
+            let placed = place_registered_issue(env, theme, snapshot.number.0, out);
             if let Some(error) = lineage_error {
                 out.push_str(&format!("warning: Issue #{} was created, but its continued-parent receipt could not be saved: {error}. Do not create this Issue again. Render this Project or capture a new normal human instruction for this existing child Issue to continue it. project.execution.status is diagnostic only; it does not repair the receipt.\n", snapshot.number.0));
                 return Ok(1);
             }
-            finish_urgent_issue_mutation(env, &snapshot, code, out)
+            // The Issue is registered either way, so an urgent one is queued
+            // even when its theme has to be repeated.
+            finish_urgent_issue_mutation(env, &snapshot, code, out).max(placed)
         }
         IssueCommand::CacheRepair { number } => {
             run_issue_cache_repair(env, IssueNumber(number), out)?
@@ -8402,12 +8469,20 @@ fn load_fresh_validated_entry(
 fn finish_issue_create(
     snapshot: &IssueSnapshot,
     renewal: ValidationReceiptRenewal,
+    reused: bool,
     out: &mut String,
 ) -> i32 {
-    out.push_str(&format!(
-        "created issue #{} with labels {:?}\n",
-        snapshot.number.0, snapshot.labels
-    ));
+    out.push_str(&if reused {
+        format!(
+            "issue #{} already has this title and body; no second Issue was created\n",
+            snapshot.number.0
+        )
+    } else {
+        format!(
+            "created issue #{} with labels {:?}\n",
+            snapshot.number.0, snapshot.labels
+        )
+    });
     if renewal.renewed() {
         return 0;
     }
@@ -10634,6 +10709,7 @@ mod tests {
                 body: "作成本文".to_string(),
                 labels: vec!["bug".to_string()],
                 owner_check: None,
+                theme_check: None,
             },
             &mut out,
         )
@@ -13536,6 +13612,7 @@ mod tests {
                     &mut env,
                     IssueCommand::CreateBody {
                         owner_check: None,
+                        theme_check: None,
                         title: format!("issue {number}"),
                         body: String::new(),
                         labels: if number == 2 {
@@ -22849,6 +22926,7 @@ command = "my-agent-cli"
             &mut env,
             IssueCommand::CreateBody {
                 owner_check: None,
+                theme_check: None,
                 title: "docs: typo".to_string(),
                 body: "free text".to_string(),
                 labels: vec!["documentation".to_string()],
@@ -22916,6 +22994,7 @@ command = "my-agent-cli"
             &mut env,
             IssueCommand::CreateBody {
                 owner_check: None,
+                theme_check: None,
                 title: "fix: missing registration evidence".into(),
                 body: "body".into(),
                 labels: Vec::new(),
@@ -22941,7 +23020,11 @@ command = "my-agent-cli"
             env.stdin = serde_json::json!({
                 "schema_version": 1,
                 "operation": "issue.create",
-                "params": {"title": "fix: checked ownership", "body": "body", "owner_check": owner_check},
+                "params": {
+                    "title": format!("fix: checked ownership {}", owner_check["owner_spec"]),
+                    "body": "body", "owner_check": owner_check,
+                    "theme_check": {"theme": null, "reason": "Upkeep of the registration itself"},
+                },
             })
             .to_string();
             assert_eq!(super::super::json_envelope::dispatch(&mut env, "gwtd"), 0);
@@ -22979,6 +23062,164 @@ command = "my-agent-cli"
         );
     }
 
+    /// SPEC gui/theme-management AC-010 and AC-012.
+    #[test]
+    fn a_pm_registration_lands_under_its_theme_and_a_repeat_finishes_it() {
+        use gwt_core::test_support::ScopedEnvOverride;
+
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        crate::pm_registry::try_register_pm(
+            &crate::pm_registry::pm_prefs_path_for_repo_path(&repo),
+            crate::pm_registry::PmRegistration {
+                session_id: "registration-pm".into(),
+                agent_id: "codex".into(),
+                worktree_path: repo.to_string_lossy().into_owned(),
+                created_at: None,
+                consecutive_crashes: 0,
+                next_not_before: None,
+            },
+            |_| false,
+        )
+        .unwrap();
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "registration-pm");
+        let mut env = crate::cli::TestEnv::new(repo);
+        let labels = [gwt_github::client::THEME_LABEL.to_string()];
+        let theme = env
+            .client
+            .create_issue("Theme", "purpose", &labels)
+            .unwrap();
+        let theme = theme.number.0;
+        let under_theme = |env: &crate::cli::TestEnv| -> Vec<u64> {
+            env.client
+                .list_themes()
+                .unwrap()
+                .themes
+                .iter()
+                .flat_map(|theme| theme.sub_issues.iter().map(|issue| issue.number.0))
+                .collect()
+        };
+        let created = |env: &crate::cli::TestEnv| {
+            env.client
+                .call_log()
+                .iter()
+                .filter(|call| call.starts_with("create_issue:"))
+                .count()
+        };
+        let register = |title: &str, theme_check: serde_json::Value| IssueCommand::CreateBody {
+            title: title.into(),
+            body: "- [ ] AC-1: it works".into(),
+            labels: Vec::new(),
+            owner_check: serde_json::from_value(
+                serde_json::json!({"owner_spec": null, "search_queries": ["log search"]}),
+            )
+            .unwrap(),
+            theme_check: serde_json::from_value(theme_check).unwrap(),
+        };
+        let in_theme = || serde_json::json!({ "theme": theme });
+
+        // No decision, and a number that is no theme: nothing is written.
+        for refused in [serde_json::Value::Null, serde_json::json!({"theme": 99})] {
+            assert!(run(&mut env, register("Work", refused), &mut String::new()).is_err());
+        }
+        assert_eq!(created(&env), 1);
+
+        let mut out = String::new();
+        assert_eq!(
+            run(&mut env, register("Work", in_theme()), &mut out).unwrap(),
+            0
+        );
+        assert!(out.contains(&format!("under theme #{theme}")), "{out}");
+        assert_eq!(under_theme(&env), vec![2]);
+
+        // The link fails after the Issue exists: the Issue is named, and the
+        // same registration finishes the job without a second Issue.
+        env.client
+            .fail_next_sub_issue_write(ApiError::Network("down".into()));
+        let mut out = String::new();
+        assert_eq!(
+            run(&mut env, register("More", in_theme()), &mut out).unwrap(),
+            1
+        );
+        assert!(
+            out.contains("Issue #3 exists") && out.contains("pm.theme.link"),
+            "{out}"
+        );
+        let mut out = String::new();
+        assert_eq!(
+            run(&mut env, register("More", in_theme()), &mut out).unwrap(),
+            0
+        );
+        assert!(out.contains("no second Issue was created"), "{out}");
+        assert_eq!(under_theme(&env), vec![2, 3]);
+
+        // The reply to the create itself is lost.
+        env.client
+            .fail_next_create_issue_reply(ApiError::Network("reset".into()));
+        assert!(run(&mut env, register("Last", in_theme()), &mut String::new()).is_err());
+        assert_eq!(
+            run(&mut env, register("Last", in_theme()), &mut String::new()).unwrap(),
+            0
+        );
+        assert_eq!(under_theme(&env), vec![2, 3, 4]);
+        assert_eq!(created(&env), 4);
+
+        // A SPEC Issue goes under its theme too, and is never doubled.
+        let spec = || IssueCommand::SpecCreateBody {
+            title: "SPEC: Search".into(),
+            body: "# Search\n".into(),
+            labels: Vec::new(),
+            theme_check: serde_json::from_value(in_theme()).unwrap(),
+        };
+        assert_eq!(run(&mut env, spec(), &mut String::new()).unwrap(), 0);
+        assert_eq!(under_theme(&env), vec![2, 3, 4, 5]);
+        let refusal = run(&mut env, spec(), &mut String::new()).unwrap_err();
+        assert!(refusal.to_string().contains("#5"), "{refusal}");
+
+        // An existing Issue outside the themes is put there, moved, taken out.
+        let stray = register(
+            "Stray",
+            serde_json::json!({"theme": null, "reason": "A defect"}),
+        );
+        run(&mut env, stray, &mut String::new()).unwrap();
+        assert_eq!(under_theme(&env), vec![2, 3, 4, 5]);
+        for (operation, changed) in [
+            ("pm.theme.link", true),
+            ("pm.theme.link", false),
+            ("pm.theme.unlink", true),
+        ] {
+            env.stdin = serde_json::json!({"schema_version": 1, "operation": operation,
+                "params": {"theme": theme, "issue": 6}})
+            .to_string();
+            env.stdout.clear();
+            assert_eq!(super::super::json_envelope::dispatch(&mut env, "gwtd"), 0);
+            let reply = String::from_utf8_lossy(&env.stdout).into_owned();
+            assert!(
+                reply.contains(&format!("changed\\\":{changed}"))
+                    || reply.contains(&format!("\"changed\":{changed}")),
+                "{reply}"
+            );
+        }
+
+        // Another seat neither chooses a theme nor moves an Issue.
+        let _other = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "seat");
+        let before = created(&env);
+        assert!(run(&mut env, register("Seat", in_theme()), &mut String::new()).is_err());
+        assert_eq!(created(&env), before);
+        let link = crate::cli::pm::PmCommand::ThemeLink {
+            theme,
+            issue: 6,
+            from: None,
+        };
+        assert!(crate::cli::pm::run(&mut env, link, &mut String::new()).is_err());
+        assert_eq!(under_theme(&env), vec![2, 3, 4, 5]);
+    }
+
     /// Issue #4392 AC-1 / AC-5: when the receipt cannot be published the
     /// operation must not report success. The created Issue number and the
     /// repair operation stay in the output so the caller never answers a
@@ -22990,6 +23231,7 @@ command = "my-agent-cli"
         let code = finish_issue_create(
             &snapshot,
             ValidationReceiptRenewal::GenerationMissing,
+            false,
             &mut out,
         );
 
@@ -23000,7 +23242,12 @@ command = "my-agent-cli"
 
         let mut published = String::new();
         assert_eq!(
-            finish_issue_create(&snapshot, ValidationReceiptRenewal::Renewed, &mut published),
+            finish_issue_create(
+                &snapshot,
+                ValidationReceiptRenewal::Renewed,
+                false,
+                &mut published
+            ),
             0
         );
         assert!(!published.contains("warning:"), "out = {published}");
@@ -23015,6 +23262,7 @@ command = "my-agent-cli"
             &mut env,
             IssueCommand::CreateBody {
                 owner_check: None,
+                theme_check: None,
                 title: "fix: something".to_string(),
                 body: "## 成功基準\n- [ ] AC-1: hidden under the wrong heading\n".to_string(),
                 labels: vec!["auto-merge".to_string()],
@@ -23034,6 +23282,7 @@ command = "my-agent-cli"
             &mut env,
             IssueCommand::CreateBody {
                 owner_check: None,
+                theme_check: None,
                 title: "fix: something".to_string(),
                 body: "## 受け入れ基準\n- [ ] AC-1: cargo test is GREEN\n".to_string(),
                 labels: vec!["Auto-Merge".to_string()],
@@ -23054,6 +23303,7 @@ command = "my-agent-cli"
             &mut env,
             IssueCommand::CreateBody {
                 owner_check: None,
+                theme_check: None,
                 title: "docs: typo".to_string(),
                 body: "free text, no criteria".to_string(),
                 labels: vec!["documentation".to_string()],

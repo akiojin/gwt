@@ -772,8 +772,26 @@ Use this wire through the existing operation; do not attach legacy `body`,
   this a theme" as the decision; nothing is written to GitHub.
 - `decision:"none"` with `reason` is for a turn that asked or decided nothing,
   such as a status question or small talk.
+- The user never writes Issues. A theme is the purpose; the units of work
+  inside it are the Issues you register. Record the turn's theme first, then
+  register each unit with `issue.create` or `issue.spec.create` and
+  `theme_check`: `{"theme":123}` puts the new Issue under that theme in the
+  same operation. For work that belongs to no theme (the user declined one, or
+  a stray defect found while working), pass
+  `{"theme":null,"reason":"why it belongs to no theme"}`.
+- When a registration fails or its reply is lost, run the same operation
+  again: it reuses the Issue it already created. When only the theme failed,
+  repeat the `pm.theme.link` the warning names. Never register a second Issue.
+- `pm.theme.link` with `theme` and `issue` puts an existing Issue under a
+  theme. An Issue under the wrong theme moves with `from` naming its current
+  theme; `pm.theme.unlink` takes it out. `pm.theme.list` names the `issues`
+  under each theme. Fix one Issue at a time; do not regroup the backlog
+  unasked.
+- Only an open theme takes Issues, and a theme never sits under another one.
+  A theme is never launched. A priority given to a theme applies to the
+  Issues under it that have none of their own.
 - A wrongly recorded theme is corrected only by deleting it on the Themes
-  screen. Themes are never merged, and issues are never moved between themes.
+  screen. Themes are never merged.
 - The Stop gate reminds you once per turn when the decision is missing.
   Automatic prompts are not human turns and are never recorded as themes.
 
@@ -1100,6 +1118,8 @@ You own the backlog for its whole life, not just at creation.
   `{"owner_spec":null,"search_queries":["PM current state"]}` or
   `{"owner_spec":3431,"search_queries":["PM current state"],"reason":"Independent current-state delivery and verification"}`.
   A recent spec survey does not replace this per-registration evidence.
+- Pass `theme_check` in the same `params`, for `issue.spec.create` too; see
+  "Themes from the conversation".
 - Count the family before you register a defect you hit while working.
   Search for the same failure mode and count how many Issues already
   describe it, closed ones included. At three or more you are looking at
@@ -3451,6 +3471,13 @@ mod tests {
             "`pm.theme.record`",
             "`decision:\"declined\"`",
             "Read `pm.theme.list` first",
+            "The user never writes Issues",
+            "Record the turn's theme first",
+            "`theme_check`",
+            "`pm.theme.link`",
+            "`pm.theme.unlink`",
+            "Never register a second Issue",
+            "A theme is never launched",
             "corrected only by deleting it on the Themes",
             // FR-004: sole window + full autonomy without mid-confirmations.
             "single conversational window",
