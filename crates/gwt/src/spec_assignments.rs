@@ -1,5 +1,5 @@
 //! Which Issue is responsible for which criterion of a spec, and how far it
-//! has come (SPEC issue-completion-settlement FR-021 to FR-023, SPEC
+//! has come (SPEC issue-completion-settlement FR-022 to FR-024, SPEC
 //! spec-progress-view).
 //!
 //! An Issue takes criteria on with a line in its body:
@@ -430,6 +430,7 @@ mod tests {
                     text: text.to_string(),
                     met: *met,
                     evidence: format!("evidence {index}"),
+                    owner_approval: None,
                 })
                 .collect(),
             settled,

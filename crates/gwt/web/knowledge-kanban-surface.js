@@ -495,12 +495,23 @@ function legacyMonitorExclusionReason(entry) {
     ? "This exclusion was reported by an older monitor. Refresh to confirm queue membership." : "";
 }
 
+function issueStartWaitLabel(wait) {
+  if (!wait?.message) return "";
+  const until = new Date(wait.until || "");
+  if (Number.isNaN(until.getTime())) return wait.message;
+  const time = until.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return `${wait.message} Next try: ${time}.`;
+}
+
 function issueRowSecondaryItems({ entry, work, attention, primary, localLive = null }) {
   const items = [];
   if (issueEntryStateKey(entry) === "closed" && primary.key !== "issue:closed") {
     items.push({ kind: "chip", key: "closed", label: "Closed" });
   }
-  const exclusion = legacyMonitorExclusionReason(entry) || String(entry?.exclusion_reason || "").trim() ||
+  // Every gate holding a queued Issue, the ones about the Issue itself first.
+  const startWaits = Array.isArray(entry?.start_waits) ? entry.start_waits.filter((wait) => wait?.message) : [];
+  const exclusion = legacyMonitorExclusionReason(entry) || issueStartWaitLabel(startWaits[0]) ||
+    String(entry?.exclusion_reason || "").trim() ||
     (primary.key === "monitor:source_excluded" ? "Source trust review is required before automatic launches." : "");
   const stopReason = issueStopReason(entry);
   const recovery = stopReason === null ? issueLaunchRecovery(entry) : "";
@@ -517,7 +528,9 @@ function issueRowSecondaryItems({ entry, work, attention, primary, localLive = n
     : stopReason ?? (canonicalHuman ? entry.human_attention?.reason || ""
       : steeringReason || entry?.review_attention?.reason || entry?.readiness_diagnosis || failureReason || exclusion || attentionReason);
   if (reason) {
-    items.push({ kind: "reason", key: "reason", label: reason });
+    const title = reason === exclusion && startWaits.length > 1
+      ? startWaits.map(issueStartWaitLabel).join("\n") : "";
+    items.push({ kind: "reason", key: "reason", label: reason, ...(title ? { title } : {}) });
   }
   if (recovery) items.push({ kind: "reason", key: "recovery", label: recovery, title: recovery });
   if (localLive === false && entry?.blocked_by_owner) {
@@ -3584,7 +3597,7 @@ export function createKnowledgeKanbanSurface({
             const labels = Array.isArray(issue.labels) ? issue.labels : [];
             entries.set(issue.number, { number: issue.number, title: issue.title,
               state: issue.state, labels, is_spec: issue.is_spec === true,
-              monitor_state: live.state, exclusion_reason: live.exclusion_reason,
+              monitor_state: live.state, exclusion_reason: live.exclusion_reason, start_waits: live.start_waits,
               meta: "", linked_branch_count: 0, related_work_count: 0, related_session_count: 0 });
           }
         }
@@ -3604,7 +3617,7 @@ export function createKnowledgeKanbanSurface({
           issueMonitorModel.read().humanAttention.byIssue[entry.number] ?? null,
           steering_attention: issueMonitorModel.read().steeringAttention.byIssue[entry.number] ?? null,
           state: live.issue.state ?? entry.state, monitor_state: live.state,
-          exclusion_reason: live.exclusion_reason ?? null, blocked_by_owner: live.blocked_by_owner ?? null };
+          exclusion_reason: live.exclusion_reason ?? null, start_waits: live.start_waits ?? [], blocked_by_owner: live.blocked_by_owner ?? null };
         const diagnosis = live?.error_message;
         entry = { ...entry, error_message: typeof diagnosis === "string" ? diagnosis : null,
           readiness_diagnosis: typeof diagnosis === "string" &&

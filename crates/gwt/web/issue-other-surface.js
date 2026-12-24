@@ -1357,6 +1357,17 @@ export function createIssueOtherSurface({
       ["copilot", "gh"],
       ["github copilot", "gh"],
       ["github-copilot", "gh"],
+      ["muse", "muse"],
+      ["musecode", "muse"],
+      ["muse code", "muse"],
+      ["muse-code", "muse"],
+      ["qwen", "qwen"],
+      ["qwencode", "qwen"],
+      ["qwen code", "qwen"],
+      ["qwen-code", "qwen"],
+      ["zcode", "zcode"],
+      ["z-code", "zcode"],
+      ["z code", "zcode"],
     ]);
     const builtin = builtinByAlias.get(raw.toLowerCase());
     return builtin ? `agent:${builtin}` : `agent:${raw}`;

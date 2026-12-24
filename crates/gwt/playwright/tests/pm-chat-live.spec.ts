@@ -37,7 +37,7 @@ test('typed model content selects the renderer across surfaces', async ({ page }
   await page.addInitScript(value => localStorage.setItem('gwt:ui:theme', value), theme);
   await gotoEmbeddedModules(page);
   const style = await page.addStyleTag({ content: `
-    body { height: auto !important; overflow: auto !important; }
+    body { display: block !important; height: auto !important; overflow: auto !important; }
     body > :not(#typed-content-host):not(script) { display: none !important; }
     #typed-content-host { display: grid; gap: var(--space-3); padding: var(--space-3); background: var(--color-canvas); color: var(--color-text); }
     #typed-content-host > section { height: 820px; min-height: 0; border: 1px solid var(--color-border); background: var(--color-surface); overflow: auto; }

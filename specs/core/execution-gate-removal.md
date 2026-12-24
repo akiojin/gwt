@@ -2,7 +2,7 @@
 id: execution-gate-removal
 title: 作業を止める実行ゲートの全廃（多重起動抑制の全廃から拡大）
 area: core
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on:
@@ -96,7 +96,7 @@ FR-003 改訂の経緯（原典）: Phase 2 と現行運用の矛盾として、
 - **FR-003**（2026-10-01 PM 裁定による改訂後）: `max_active` による同時起動数の上限と、その設定・GUI・operation は**残す**。撤去するのは、生存していない launch が枠を占有し続ける経路である。枠の占有は「生きている launch」に限り、pane が terminal / missing な行と owner Issue が CLOSED の行は、次の scan を待たずに枠を返す。
 - **FR-004**: Issue Monitor の claim による占有主張を撤去する。`active_launches` を起動可否の判断材料に使ってはならない。claim 相当の記録を残す場合は**観測用途に限定**し、起動を妨げてはならない。
 - **FR-005**: `issue.monitor.stop` / `failover` / `recover` は `window_mismatch` を理由に拒否してはならない。operator（PM）の stop / failover は window を照合しない。window の省略・消滅済み window の指定のいずれでも live launch を解放し、応答は monitor が保持する window を返す。runtime の exact terminal settlement（自身が観測した window を閉じる内部経路）は operator 経路ではないため window の完全一致を維持する。
-- **FR-006**: startup restore の duplicate pruning を撤去する。同一 owner の重複を理由に window を除去してはならない。
+- **FR-006**: startup restore の duplicate pruning を撤去する。同一 owner の重複を理由に window を除去してはならない。（v5 での実装の形：人が始めた担当は、同じ課題・同じ worktree に別の担当がいても、同じ会話が既に開いている場合を除いて復元する。スケジューラーが起動し直して残った古い起動の窓だけは、割当の無いものを 1 つにまとめる（#4441、#8949）。割当のある席はすべて復元する）
 - **FR-007**: workspace の競合判定のうち、「同一 branch / worktree に別の稼働可能な authority が存在する」ことを理由に起動・再開を妨げる分岐を撤去する。
 - **FR-008**: 撤去により到達不能となるエラーメッセージ・recovery 案内（「use Continue work to create a successor」等）を削除する。存在しない導線を案内してはならない。
 - **FR-009**: 撤去後も、起動された各 session は自分自身の execution binding を持ち、自分の成果物を settle できる。他 session の存在を理由に settle を拒否してはならない。
@@ -190,3 +190,4 @@ FR-003 改訂の経緯（原典）: Phase 2 と現行運用の矛盾として、
 - v2 r1（2026-12-08、#8149）：機能要件 1 行・受け入れ基準 0 行（計 1 行）の文面を、原典（Issue #3590 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
 - v3 r1（2026-12-08、#8149）：原典（Issue #3590 の spec コメント 5660147785、2026-12-06 更新）と箇条単位で照合した。切り詰めの差し戻し 3 件（FR-002：2026-08-24 PM supersession の後続の 1 文。FR-3590-T1・FR-3590-T2：観測・根拠の文面を原典の全文に戻した。ファイル位置の識別子と拒否文言が落ちていた）、原典にあって本ファイルに無かった要件の追加 1 件（FR-029：2026-12-06「AC-3 と SPEC #3200 FR-052 の再送契約」節。転記後に原典へ足された節）。振る舞いの 2 箇所（Issue #4395 の受け入れと検証コマンドの区別、Issue #5216 の別スライスの但し書きと受け入れ）と対象外の 1 箇所（FR-3590-T3 の「既存PR #6122の配送成立は取り消さない」）を原典の文面で補った。受け入れ基準・非機能要件は変更なし。
 - v4 r1（2026-12-10、#8149）：オーナー裁定（2026-12-10、C07「止める規則の線引き」）を反映した。追加は FR-030〜FR-034、AC-025〜AC-028、振る舞いの「止める規則の線引き」の段落、依存仕様 2 行、depends_on の hooks-redesign-gate-triage、issues の 8149。既存の行は消さず、裁定と食い違う 3 箇所（振る舞いの FR-003 改訂の経緯の末尾「生きているものは重複させない」、AC-014、依存仕様の 1 行目）に行末の注記を付けた。同居の規則の中身は新規の specs/core/same-worktree-cohabitation.md に置いた。
+- v5 r1（2026-12-25、#8526）：FR-006 に、人が始めた 2 人目を再起動後も復元することと、スケジューラーの古い起動だけをまとめる範囲を書いた。

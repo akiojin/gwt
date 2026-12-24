@@ -4390,6 +4390,16 @@ impl SessionMemberSnapshot {
             .unwrap_or_default()
     }
 
+    /// The icon of the member with this name, or the default one.
+    pub fn avatar_of(&self, name: &str) -> crate::agent_names::AgentAvatar {
+        self.registry
+            .as_ref()
+            .and_then(|registry| registry.roster.as_ref())
+            .and_then(|roster| roster.members.iter().find(|member| member.name == name))
+            .map(|member| member.avatar.clone())
+            .unwrap_or_default()
+    }
+
     pub fn designated_pm(
         &self,
         designation: &crate::first_run_setup::PmDesignation,
@@ -4652,6 +4662,13 @@ fn project_identity(
     // Every persisted project pin is qualified by this exact source store.
     for entry in &mut prefs.agent_issue_schedule.reservations {
         entry.agent_member_id = resolve(registry, key, &entry.agent_member_id)?;
+    }
+    // A decision is history as well as a plan: it may name a member that has
+    // been removed since, which the schedule reports as a new assignment wait.
+    for entry in &mut prefs.agent_issue_schedule.decisions {
+        if let Ok(id) = resolve(registry, key, &entry.agent_member_id) {
+            entry.agent_member_id = id;
+        }
     }
     for delivery in &mut prefs.pending_launch_deliveries {
         if let Some(id) = &mut delivery.agent_member_id {

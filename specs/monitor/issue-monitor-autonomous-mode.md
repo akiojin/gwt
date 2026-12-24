@@ -2,7 +2,7 @@
 id: issue-monitor-autonomous-mode
 title: Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 area: monitor
-version: 12
+version: 14
 revision: 1
 status: current
 depends_on: []
@@ -189,14 +189,14 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 
 - FR-020: (failure taxonomy): monitor はゲート / 実行の失敗を MUST 次のとおり分類して扱わねばならない: (1) remediable（CI 赤 / テスト失敗 / reviewer comment 相当）→ Deliver Fix ループで bounded retry（attempt counter に計上）し、N 到達まで needs-human にしない、(2) terminal（独立レビューの adversarial FAIL）→ MUST 即時 `needs-human`（再試行しない）、(3) transient infra（クラッシュ / ネットワーク断等）→ bounded backoff retry（FR-022）。本分類は FR-009 のいずれかが fail した際の処理規律であり、remediable と terminal を取り違えてはならない。（2026-12-10 のオーナー裁定で置き換え：失敗の区分は 4 分類（利用不能起因、インフラ起因、成果由来、判定不能）とし、PM への報告の区分とする。やり直すか担当を替えるかは PM が決める（裁定の要点 (5)）。この行のうち、失敗を 3 つに分ける部分は置き換え。この行の自動の再試行が、PM の判断を待たずにどこまで残るかは未決（specs/core/scheduler.md の未決事項 6）。後継は specs/core/scheduler.md の FR-013・FR-014・FR-047〜FR-049。削除せず明記して残す）
 - FR-021: (per-issue attempt counter の永続化): monitor は autonomous-eligible Issue ごとに失敗試行回数を数える attempt counter を `IssueMonitorPrefs`/state（`issue_monitor.rs`）に MUST 永続化し、monitor の再起動・再スキャンを跨いで MUST 維持しなければならない。
-- FR-022: (transient failure の bounded retry): transient infra 失敗に対し、monitor は永続的に Issue を放棄せず、設定された bounded backoff（スケジュール / 上限は `IssueMonitorPrefs` 設定値）を伴う自動再試行を上限 N の範囲で MUST 行わねばならない。各再試行は FR-021 の attempt counter に MUST 算入し、N 到達時は FR-023 に従い escalate する。（2026-12-10 のオーナー裁定との関係：やり直しの上限は残し、上限で対応待ちとする。やり直すか担当を替えるかは PM が決める（裁定の要点 (5)）。この行の、PM の判断を待たない自動のやり直しがどこまで残るかは未決（specs/core/scheduler.md の未決事項 6）。置き換えとは明記していない）
-- FR-023: (max-attempts escalation と再起動停止): attempt counter が上限 N に達した Issue について、monitor は MUST 当該 Issue を `needs-human` へ escalate し、以降 MUST 自動再起動を停止し、能動通知を発行し inbox に試行回数と最終理由を surface しなければならない。修復不能 Issue が無限に再起動されることが MUST 起きてはならない。
+- FR-022: (transient failure の bounded retry): transient infra 失敗に対し、monitor は永続的に Issue を放棄せず、設定された bounded backoff（スケジュール / 上限は `IssueMonitorPrefs` 設定値）を伴う自動再試行を上限 N の範囲で MUST 行わねばならない。各再試行は FR-021 の attempt counter に MUST 算入し、N 到達時は FR-023 に従い escalate する。（2026-12-10 のオーナー裁定との関係：やり直しの上限は残し、上限で対応待ちとする。やり直すか担当を替えるかは PM が決める（裁定の要点 (5)）。PM の判断を待たずに自動でやり直すのは、基盤が原因の失敗と窓が消えた場合だけで、同じ担当のまま予算の中で行う。成果が原因の失敗は PM が決めるまで起動しない（2026-12-10 12:51 オーナー裁定、specs/core/scheduler.md FR-014））
+- FR-023: (max-attempts escalation と再起動停止): attempt counter が上限 N に達した Issue について、monitor は MUST 当該 Issue を `needs-human` へ escalate し、以降 MUST 自動再起動を停止し、能動通知を発行し inbox に試行回数と最終理由を surface しなければならない。修復不能 Issue が無限に再起動されることが MUST 起きてはならない。（v13 の補足：PM は対応待ちの課題を 2 回まで再開できる。マージに至らなければ、以後は人だけが再開できる。specs/core/scheduler.md FR-068）
 - FR-024: (Deliver Fix ループの上限): Deliver Fix ループの反復回数は MUST 明示的に bounded であり、per-issue attempt counter（FR-021）にマップして、flaky CI 上で無制限にループしないことを MUST 保証しなければならない。
 
 ### G. stuck/idle 検知とスロット回収
 
 - FR-025: (stuck/idle 検知と pipeline-in-flight の区別): monitor は active なエージェント window が stuck（idle / 入力待ちが timeout 超過 / heartbeat 途絶）であることを MUST 検出しなければならない。検出にあたり、「pipeline in-flight な idle（open autonomous PR / CI 実行中 / auto-merge armed）」と「truly stuck（PR 無し・進捗無し・入力待ち / heartbeat 喪失）」を MUST 区別し、前者を stuck と誤判定して回収してはならない。本検知の signal（idle / waiting-for-input timeout / heartbeat）は実在の liveness source に基づくものとし、heartbeat を使う場合は monitor-launched autonomous エージェントが heartbeat / liveness signal を MUST 発行すること（Related Artifacts の liveness source を参照、無い場合は本 SPEC で追加する）。独立レビューエージェントも本検知の対象とする。
-- FR-026: (slot recovery / idempotency): truly stuck と判定された場合、monitor は MUST 当該 active slot を回収し、issue を pending へ requeue するか resume しなければならない。live な autonomous PR を merge pipeline に持つ issue は MUST requeue せず PR / Deliver 状態を監視する。回収・再起動は MUST idempotent であり、同一 issue が同時に 2 つの autonomous launch を持ってはならない。回収を伴う再試行は max-active-agents cap を尊重し、FR-021/FR-023 の attempt 上限ロジックと MUST 整合させ、stuck → 回収 → 再起動の往復が無限ループにならないことを MUST 保証しなければならない。（2026-12-10 のオーナー裁定との関係：やり直しの上限は残し、上限で対応待ちとする。やり直すか担当を替えるかは PM が決める（裁定の要点 (5)）。この行の、PM の判断を待たない自動のやり直しがどこまで残るかは未決（specs/core/scheduler.md の未決事項 6）。置き換えとは明記していない）
+- FR-026: (slot recovery / idempotency): truly stuck と判定された場合、monitor は MUST 当該 active slot を回収し、issue を pending へ requeue するか resume しなければならない。live な autonomous PR を merge pipeline に持つ issue は MUST requeue せず PR / Deliver 状態を監視する。回収・再起動は MUST idempotent であり、同一 issue が同時に 2 つの autonomous launch を持ってはならない。回収を伴う再試行は max-active-agents cap を尊重し、FR-021/FR-023 の attempt 上限ロジックと MUST 整合させ、stuck → 回収 → 再起動の往復が無限ループにならないことを MUST 保証しなければならない。（2026-12-10 のオーナー裁定との関係：やり直しの上限は残し、上限で対応待ちとする。やり直すか担当を替えるかは PM が決める（裁定の要点 (5)）。PM の判断を待たずに自動でやり直すのは、基盤が原因の失敗と窓が消えた場合だけで、同じ担当のまま予算の中で行う。成果が原因の失敗は PM が決めるまで起動しない（2026-12-10 12:51 オーナー裁定、specs/core/scheduler.md FR-014））
 
 ### H. 状態機械
 
@@ -343,7 +343,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-092: 待ち行列に上限は置かず、資格のある課題は全部入れる（絞るのは同時実行数だけ）。これにより「補充の上限」（待ち行列に保持する課題数の目標）は廃止する（#7007 項目146）（2026-12-10 のオーナー裁定で置き換え：割当は PM が Issue ごとに決めてスケジューラーへ積む。スケジューラーに自動割当は無く、投入待ちに入るのは PM が積んだものだけである（裁定の要点 (1)(2)）。この行のうち、資格のある課題を全部、待ち行列へ入れる部分は置き換え。待ち行列に上限を置かず、絞るのは同時実行数だけとする点は変えない。後継は specs/monitor/launch-resolver.md の FR-001〜FR-003 と specs/core/scheduler.md の FR-003・FR-008・FR-009・FR-059。削除せず明記して残す）
 - FR-093: Hold（gwt-hold）は廃止し、待ち行列に入れない制御は資格ラベル（付いていない課題は入らない）に一本化する。項目142で整理した「Hold の付け外しの権限」の記述は、本決定で置き換える（#7007 項目148）（2026-12-10 のオーナー裁定で置き換え：割当は PM が Issue ごとに決めてスケジューラーへ積む。スケジューラーに自動割当は無く、投入待ちに入るのは PM が積んだものだけである（裁定の要点 (1)(2)）。この行のうち、待ち行列に入れるかどうかを資格ラベルで制御する部分は置き換え。ラベルを PM が割当を決める材料として残すかどうかは未決（specs/core/scheduler.md の未決事項 3）。後継は specs/monitor/launch-resolver.md の FR-001〜FR-003 と specs/core/scheduler.md の FR-003・FR-008・FR-009・FR-059。Hold の廃止は変えない。削除せず明記して残す）
 - FR-094: 「資格ラベルを付けないこと（受動的に対象外であること）」と「拾うなという明示的な除外指定（除外ラベル）」は別のものとして区別し、明示的な除外は残す。Hold のような別の除外の仕組みは新設しない（#7007 項目160）
-- FR-095: 状態「エラー」になった課題の判定と立て直しは、基本は自動で行う。何度もエラーを繰り返す場合は、自動の立て直しを続けず、PM の扱いに委ねる（PM が原因を見て、進め方を決める）（#7007 項目163）（2026-12-10 のオーナー裁定との関係：やり直しの上限は残し、上限で対応待ちとする。やり直すか担当を替えるかは PM が決める（裁定の要点 (5)）。この行の、PM の判断を待たない自動のやり直しがどこまで残るかは未決（specs/core/scheduler.md の未決事項 6）。置き換えとは明記していない）
+- FR-095: 状態「エラー」になった課題の判定と立て直しは、基本は自動で行う。何度もエラーを繰り返す場合は、自動の立て直しを続けず、PM の扱いに委ねる（PM が原因を見て、進め方を決める）（#7007 項目163）（2026-12-10 のオーナー裁定との関係：やり直しの上限は残し、上限で対応待ちとする。やり直すか担当を替えるかは PM が決める（裁定の要点 (5)）。PM の判断を待たずに自動でやり直すのは、基盤が原因の失敗と窓が消えた場合だけで、同じ担当のまま予算の中で行う。成果が原因の失敗は PM が決めるまで起動しない（2026-12-10 12:51 オーナー裁定、specs/core/scheduler.md FR-014））
 - FR-096: ラベルは「隠れたスイッチ」にしてはならない。挙動に影響するラベルの効果は、課題の行や詳細で属性として見える形にし、設定側（取り込み条件）からも各ラベルの定義に辿れる形にする。挙動に影響するラベルは、資格ラベル、除外ラベル、gwt-feedback（担当の振り分け）、gwt-spec（種別の印）とする（#7007 項目142）
   - **廃止済み（上記の現行要件に置換）** ラベルは「隠れたスイッチ」にしてはならない。挙動に影響するラベルの効果は、課題の行や詳細で属性として見える形にし、設定側（取り込み条件）からも各ラベルの定義に辿れる形にする。挙動に影響するラベルは、資格ラベル、除外ラベル、gwt-feedback（担当の振り分け）、gwt-spec（種別の印）、auto-merge（課題ではなく PR に効く印）とする（#7007 項目142）
 - FR-097: 「止める」系の操作は、同じ結果に複数の名前を持たせず、結果が読める名前に寄せる。現行の操作は (1) と (3) の2つとする。(1) 自律駆動を止める：プロジェクト一覧の開始・停止。対象は自律駆動全体とし、再起動後の継続と監視はこの停止に従う内訳であり、独立した止める操作は持たない。(2) エージェント1人への新規割り当てを一時停止する操作は廃止済み（#7775 / PR #7818）。作業の停止は (1) のドレイン停止で扱う。(3) プロジェクトを閉じる：対象はプロジェクト自体とし、止める操作とは別の、開く・閉じるの操作とする（#7007 項目140 単位 (h)）
@@ -701,7 +701,8 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - v8 r1（2026-12-15、#8630）裁定65・68・70 により、記録のない Issue PR には対象外の成功を送らず、FR-003 の無人着手許可をホストの起動キューへ移し、FR-018 のマージ制御を各リポジトリの CI に委ねた。
 - v9 r1（2026-12-19、#4777） #7775 / PR #7818 に合わせて FR-097 (2) と AC-103 の個別停止を廃止し、プロジェクト単位のドレイン停止に統一した（agent-windows-tabs-split AC-105）。
 - v10 r1（2026-12-23、#7697）意味変更。独立レビューの起動時に渡す基準の出所と、scan に Issue の行が無い場合の扱いを FR-167・AC-174 に追加した。
-- v12 r1（2026-12-24、#3200）意味変更。稼働中の制御で、適用できない要求はその 1 件だけを拒否し、保存の時間切れが上限まで続いた場合も自動で回復を試し続ける規則を FR-169・AC-176 に、確定しない片付け 1 件が占有の取得を止め続けない規則を FR-170・AC-177 に追加した。
+- v14 r1（2026-12-24、#8526）意味変更。FR-022・FR-026・FR-095 で未決だった自動のやり直しの範囲を、2026-12-10 12:51 のオーナー裁定に合わせて決着させた（基盤が原因の失敗と窓が消えた場合だけ、同じ担当で、予算の中で）。FR-023 に、PM の再開の上限を補足した。
+- v13 r1（2026-12-24、#3200）意味変更。稼働中の制御で、適用できない要求はその 1 件だけを拒否し、保存の時間切れが上限まで続いた場合も自動で回復を試し続ける規則を FR-169・AC-176 に、確定しない片付け 1 件が占有の取得を止め続けない規則を FR-170・AC-177 に追加した。
 - v11 r2（2026-12-23、#8938）意味変更なし。復元の準備中に許す違いの範囲、先に準備した場合の期限の起点、ホスト側の拒否の扱いを FR-168・AC-175 に明記した。
 - v11 r1（2026-12-23、#8938）意味変更。起動時に完全一致する未完了の席を固定 300 秒まで復元待ちとして保持する規則を FR-168・AC-175 に追加した。
 - v12 r1（2026-12-25、#8149）意味変更。停止の途中で固まった席の扱いについて、自動の強制停止を定めた FR-099・AC-104 を、人が確認して止める後の決定（FR-098 (5)、#8552）に合わせて置き換えを明記した。

@@ -314,6 +314,8 @@ fn issue_3852_stop_close_requeue_launch_now_materializes_an_active_successor() {
         ),
     )
     .unwrap();
+    // Requeued work waits until someone assigns its member.
+    assign_recommended_members(&fixture.project_root, &fixture.sessions_dir);
     let mut monitor = test_monitor_with_prefs(
         gwt::IssueMonitorConfig::default(),
         gwt::load_issue_monitor_prefs(&prefs_path).unwrap(),

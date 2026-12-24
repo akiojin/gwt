@@ -220,6 +220,59 @@ pub(super) const GROK_REASONING_OPTIONS: [ReasoningDisplayOption; 8] = [
     },
 ];
 
+// Issue #9054: `muse --reasoning-effort` levels. `none` is left out because
+// Meta's provider rejects it.
+pub(super) const MUSE_REASONING_OPTIONS: [ReasoningDisplayOption; 8] = [
+    ReasoningDisplayOption {
+        label: "Auto",
+        stored_value: "auto",
+        description: "Use Muse Code's configured default effort",
+        is_default: true,
+    },
+    ReasoningDisplayOption {
+        label: "Minimal",
+        stored_value: "minimal",
+        description: "Use minimal reasoning for the fastest response",
+        is_default: false,
+    },
+    ReasoningDisplayOption {
+        label: "Low",
+        stored_value: "low",
+        description: "Use light reasoning for simple work",
+        is_default: false,
+    },
+    ReasoningDisplayOption {
+        label: "Medium",
+        stored_value: "medium",
+        description: "Balance speed and reasoning depth",
+        is_default: false,
+    },
+    ReasoningDisplayOption {
+        label: "High",
+        stored_value: "high",
+        description: "Use deeper reasoning for complex work",
+        is_default: false,
+    },
+    ReasoningDisplayOption {
+        label: "xHigh",
+        stored_value: "xhigh",
+        description: "Use extra-high reasoning depth",
+        is_default: false,
+    },
+    ReasoningDisplayOption {
+        label: "Max",
+        stored_value: "max",
+        description: "Use maximum reasoning depth",
+        is_default: false,
+    },
+    ReasoningDisplayOption {
+        label: "Ultra",
+        stored_value: "ultra",
+        description: "Use Ultra; Muse Code lowers it to xHigh where unsupported",
+        is_default: false,
+    },
+];
+
 // Full Codex reasoning ladder in ascending depth order. Per-model rows take a
 // prefix of this ladder up to the model's `max_effort` and mark the model's
 // `default_effort` row; descriptions mirror the Codex CLI picker copy.
@@ -304,6 +357,7 @@ pub(super) fn reasoning_options_for_agent_model(
     match agent_id {
         "codex" => codex_reasoning_options_for_model(model),
         "grok" => GROK_REASONING_OPTIONS.to_vec(),
+        "muse" => MUSE_REASONING_OPTIONS.to_vec(),
         "claude" if is_claude_opus_tier_model(model) => {
             let mut options = CLAUDE_OPUS_REASONING_OPTIONS.to_vec();
             if !ultracode_supported {
@@ -1120,11 +1174,17 @@ pub fn agent_setup_affordance(
             None => AgentSetupAffordance {
                 kind: AgentSetupKind::Install,
                 title,
-                detail: format!(
-                    "No distribution route is known. Install `{}` manually, put it on PATH, \
-                     and restart gwt.",
-                    descriptor.command
-                ),
+                detail: if descriptor.id == gwt_agent::AgentId::ZCode {
+                    "Z.ai publishes ZCode's command-line version as source only. Build it from \
+                     https://github.com/zai-org/ZCode, put `zcode` on PATH, and restart gwt."
+                        .to_string()
+                } else {
+                    format!(
+                        "No distribution route is known. Install `{}` manually, put it on PATH, \
+                         and restart gwt.",
+                        descriptor.command
+                    )
+                },
                 action_label: None,
             },
         });
@@ -1466,6 +1526,14 @@ mod tests {
         );
         assert_eq!(agent_option_color("gh"), Some(gwt_agent::AgentColor::Blue));
         assert_eq!(
+            agent_option_color("muse"),
+            Some(gwt_agent::AgentColor::Blue)
+        );
+        assert_eq!(
+            agent_option_color("qwen"),
+            Some(gwt_agent::AgentColor::Magenta)
+        );
+        assert_eq!(
             agent_option_color("my-custom"),
             Some(gwt_agent::AgentColor::Gray)
         );
@@ -1609,7 +1677,7 @@ mod tests {
     /// npm-routed or detected agents surface none.
     #[test]
     fn agent_setup_affordance_covers_preinstall_builtins_when_missing() {
-        for command in ["agy", "hermes", "gh"] {
+        for command in ["agy", "hermes", "gh", "muse"] {
             let descriptor = gwt_agent::builtin_agent_descriptor_for_command(command)
                 .expect("built-in descriptor");
             let affordance = agent_setup_affordance(descriptor, false, false)
@@ -1631,7 +1699,7 @@ mod tests {
             );
             assert!(affordance.action_label.is_some(), "{command}");
         }
-        for command in ["openclaw", "opencode"] {
+        for command in ["openclaw", "opencode", "qwen"] {
             let descriptor = gwt_agent::builtin_agent_descriptor_for_command(command)
                 .expect("built-in descriptor");
             assert_eq!(
@@ -1760,6 +1828,16 @@ mod tests {
         assert_eq!(affordance.kind, AgentSetupKind::Install);
         assert_eq!(affordance.action_label, None);
         assert!(affordance.detail.contains("omega"), "{}", affordance.detail);
+
+        // Issue #9072: ZCode's detail also says where its source is.
+        let zcode = gwt_agent::builtin_agent_descriptor_for_command("zcode").expect("ZCode");
+        let affordance = agent_setup_affordance(zcode, false, false).expect("install");
+        assert_eq!(affordance.action_label, None);
+        assert!(
+            affordance.detail.contains("github.com/zai-org/ZCode"),
+            "{}",
+            affordance.detail
+        );
     }
 
     #[test]
@@ -1769,7 +1847,10 @@ mod tests {
 
         assert_eq!(
             ids,
-            vec!["claude", "codex", "grok", "agy", "opencode", "openclaw", "hermes", "gh"]
+            vec![
+                "claude", "codex", "grok", "agy", "opencode", "openclaw", "hermes", "gh", "muse",
+                "qwen", "zcode"
+            ]
         );
         assert!(options.iter().any(|option| option.name == "Grok Build"));
         assert!(options
@@ -1949,6 +2030,9 @@ mod tests {
         assert_eq!(agent_id_from_key("opencode"), gwt_agent::AgentId::OpenCode);
         assert_eq!(agent_id_from_key("openclaw"), gwt_agent::AgentId::OpenClaw);
         assert_eq!(agent_id_from_key("hermes"), gwt_agent::AgentId::Hermes);
+        assert_eq!(agent_id_from_key("muse"), gwt_agent::AgentId::MuseCode);
+        assert_eq!(agent_id_from_key("qwen"), gwt_agent::AgentId::QwenCode);
+        assert_eq!(agent_id_from_key("zcode"), gwt_agent::AgentId::ZCode);
         for builtin_alias in ["codex", "Codex", "CODEX"] {
             assert_eq!(agent_id_from_key(builtin_alias), gwt_agent::AgentId::Codex);
         }

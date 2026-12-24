@@ -660,7 +660,9 @@ test.describe("shared header and footer", () => {
           const projects = (await entry(page, "projects").boundingBox())!;
           expect(pm.x).toBe(projects.x);
           expect(pm.y).toBeGreaterThan(projects.y);
-          expect(pm.y + pm.height).toBeLessThanOrEqual(footerBox.y);
+          // The navigation reaches the bottom of the page beside the footer.
+          expect(pm.y + pm.height).toBeLessThanOrEqual(footerBox.y + footerBox.height);
+          expect(pm.x + pm.width).toBeLessThanOrEqual(footerBox.x);
         } else {
           const tabs = (await page.locator(".app-tabs").boundingBox())!;
           expect(tabs.y).toBe(footerBox.y + footerBox.height);

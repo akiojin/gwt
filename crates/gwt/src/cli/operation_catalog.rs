@@ -234,6 +234,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "decision.withdraw",
+        aliases: &[],
+    },
+    Operation {
         name: "diagnostics.cpu",
         aliases: &[],
     },
@@ -557,6 +561,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "issue.monitor.schedule.assign",
+        aliases: &[],
+    },
+    Operation {
         name: "issue.monitor.schedule.read",
         aliases: &[],
     },
@@ -764,6 +772,38 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "pm.conversation.list",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.forward",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.forward.offer",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.outcome.report",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.overall.set",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.overall.status",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.projects",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.summary.set",
+        aliases: &[],
+    },
+    Operation {
         name: "pm.capabilities",
         aliases: &[],
     },
@@ -833,6 +873,14 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "pm.theme.list",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.theme.link",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.theme.unlink",
         aliases: &[],
     },
     Operation {
