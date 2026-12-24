@@ -7419,6 +7419,11 @@ pub const ISSUE_MONITOR_EVENT_HISTORY_CAP: usize = 100;
 /// Bound for [`IssueMonitorState::pending_autonomous_notices`]: unattended
 /// operation with no GUI connected must not grow the queue without limit.
 const AUTONOMOUS_NOTICE_CAP: usize = 100;
+/// How long an Issue stopped for memory waits before it starts again.
+const MEMORY_SUSPEND_SECS: u64 = 300;
+/// Why such an Issue waits, on its autonomous record.
+pub(crate) const MEMORY_SUSPEND_REASON: &str =
+    "machine_memory_critical: stopped because this machine was running out of memory; it goes on where it stopped";
 /// Resumes the PM may give an Issue that keeps spending its attempts.
 const PM_RESUME_LIMIT: u32 = 2;
 
@@ -12916,6 +12921,11 @@ impl IssueMonitorState {
     /// Issue #6096: derive the slot limit without applying the capacity sample.
     /// Admission compares this decision because sampler snapshot bytes change.
     pub fn effective_max_active_agents_under(&self, capacity: &AgentCapacity) -> usize {
+        // issue-monitor-autonomous-mode FR-091: no limit, a fixed one
+        // included, starts work on a machine that is running out of memory.
+        if capacity.memory_critical && capacity.is_fresh() {
+            return 0;
+        }
         if let Some(roster) = self.agent_roster.as_ref() {
             let machine = match self.roster_machine_policy.as_ref() {
                 Some(policy) if policy.mode == IssueMonitorMaxActiveMode::Manual => policy
@@ -26754,6 +26764,54 @@ impl IssueMonitorState {
         )
     }
 
+    /// issue-monitor-autonomous-mode FR-091: return a launch to the queue while
+    /// the machine is about to run out of memory. Its member, its attempts and
+    /// its conversation stay, so it goes on where it stopped.
+    pub(crate) fn suspend_for_memory(
+        &mut self,
+        target: &IssueMonitorStopTarget,
+        now: &str,
+    ) -> IssueMonitorStopOutcome {
+        let outcome = self.stop_for_save_and_return(target, now);
+        if matches!(outcome, IssueMonitorStopOutcome::Stopped { .. }) {
+            let number = target.issue_number;
+            let record = self.autonomous_record_mut(number);
+            record.retry_not_before = rfc3339_plus_secs(now, MEMORY_SUSPEND_SECS);
+            record.retry_hold_reason = Some(MEMORY_SUSPEND_REASON.to_string());
+            record.retry_hold_provider = None;
+            if !self.queue.contains(&number) {
+                self.queue.push_back(number);
+                self.apply_priority_order_to_queue();
+            }
+        }
+        outcome
+    }
+
+    /// Running launches of the queue, with when each started. The resident PM,
+    /// reviews and agents a person started are not among them.
+    pub(crate) fn running_launches(&self) -> Vec<(String, IssueMonitorStopTarget)> {
+        self.active_launches
+            .iter()
+            .filter_map(|number| {
+                let identity = self.launch_identity(*number);
+                let started = self
+                    .launch_confirmations
+                    .get(number)
+                    .map(|ack| ack.confirmed_at.clone())?;
+                identity.window_id.as_ref()?;
+                Some((
+                    started,
+                    IssueMonitorStopTarget {
+                        issue_number: *number,
+                        claim_id: identity.claim_id,
+                        delivery_id: identity.delivery_id,
+                        window_id: identity.window_id,
+                    },
+                ))
+            })
+            .collect()
+    }
+
     fn stop_exact_launch(
         &mut self,
         target: &IssueMonitorStopTarget,
@@ -31280,6 +31338,15 @@ mod tests {
         monitor.set_agent_capacity(capacity.clone());
         assert_eq!(monitor.effective_max_active_agents(), 3);
         monitor.set_max_active_agents(8);
+        monitor.set_agent_capacity(capacity.clone());
+        assert_eq!(monitor.effective_max_active_agents(), 8);
+        // FR-091: a fixed limit starts nothing either while memory runs out,
+        // and holds again right after.
+        monitor.set_agent_capacity(AgentCapacity {
+            memory_critical: true,
+            ..capacity.clone()
+        });
+        assert_eq!(monitor.effective_max_active_agents(), 0);
         monitor.set_agent_capacity(capacity.clone());
         assert_eq!(monitor.effective_max_active_agents(), 8);
         assert_eq!(monitor.max_active_agents_override(), Some(8));

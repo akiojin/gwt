@@ -4277,6 +4277,59 @@ pub fn force_stop_project_launch(
     Ok(())
 }
 
+/// issue-monitor-autonomous-mode FR-091: stop one running launch of the queue
+/// because the machine is about to run out of memory. Its owning host stops the
+/// exact captured runtime; `false` when there is nothing to stop.
+pub(crate) fn suspend_launch_for_memory(
+    project_root: &Path,
+    target: &crate::IssueMonitorStopTarget,
+) -> io::Result<bool> {
+    let number = target.issue_number;
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
+    let window_id = target.window_id.as_deref();
+    // The saved canvas can lag behind; the execution holder names the runtime.
+    let session = monitor_target_session(project_root, number, window_id)
+        .ok()
+        .flatten();
+    let Some(request) = crate::monitor_duplicate_runtime::capture_stop_request(
+        project_root,
+        number,
+        window_id.unwrap_or_default(),
+        session.as_deref(),
+        &now,
+    )?
+    else {
+        return Ok(false);
+    };
+    let (_, stopped) = crate::try_mutate_issue_monitor_prefs(
+        &crate::issue_monitor_prefs_path_for_repo_path(project_root),
+        |prefs| {
+            let mut monitor = crate::IssueMonitorState::with_prefs(
+                crate::IssueMonitorConfig::default(),
+                prefs.clone(),
+            );
+            let identity = monitor.launch_identity(number);
+            if !identity.active
+                || identity.claim_id != target.claim_id
+                || identity.delivery_id != target.delivery_id
+                || identity.window_id != target.window_id
+                || !matches!(
+                    monitor.suspend_for_memory(target, &now),
+                    crate::IssueMonitorStopOutcome::Stopped { .. }
+                )
+            {
+                return Ok(false);
+            }
+            *prefs = monitor.prefs();
+            if !prefs.monitor_runtime_stop_requests.contains(&request) {
+                prefs.monitor_runtime_stop_requests.push(request.clone());
+            }
+            Ok(true)
+        },
+    )?;
+    Ok(stopped)
+}
+
 fn monitor_target_session(
     project_root: &Path,
     number: u64,
