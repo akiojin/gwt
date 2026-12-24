@@ -2732,6 +2732,83 @@ fn workspace_cleanup_failure_does_not_emit_done_work_item() {
     );
 }
 
+/// "Clean Up" on an Issue row comes from the Issues window. It was refused as
+/// "not a Work surface" since the Work window became part of Issues.
+#[test]
+fn issues_window_cleans_up_a_merged_worktree_and_refreshes_the_rows() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join("codex"));
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let worktree = temp.path().join("work-issue-1");
+    run_git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "work/issue-1",
+            worktree.to_str().expect("utf8"),
+        ],
+    );
+    let tab = sample_project_tab(
+        "tab-1",
+        "Repo",
+        repo.clone(),
+        ProjectKind::Git,
+        &[WindowPreset::Issue],
+    );
+    let window_id = combined_window_id("tab-1", &tab.workspace.persisted().windows[0].id);
+    let (runtime, events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+
+    let immediate_events = runtime.run_branch_cleanup_events(
+        "client-1",
+        &window_id,
+        &["work/issue-1".to_string()],
+        false,
+        false,
+        "cleanup-op-1",
+    );
+
+    assert!(immediate_events.is_empty(), "{immediate_events:?}");
+    wait_for_recorded_event("rows refreshed after the cleanup", &events, |events| {
+        events.iter().any(|event| {
+            matches!(
+                recorded_project_payload(event),
+                UserEvent::WorkEventsIngested { changed: true, local_branches: Some(branches), .. }
+                    if !branches.contains("work/issue-1")
+            )
+        })
+    });
+    let recorded = events.lock().expect("events");
+    let results = recorded
+        .iter()
+        .find_map(|event| match recorded_project_payload(event) {
+            UserEvent::ProjectDispatch { events, .. } => {
+                events.iter().find_map(|outbound| match &outbound.event {
+                    BackendEvent::BranchCleanupResult { id, results, .. } => {
+                        assert_eq!(id, &window_id);
+                        Some(results.clone())
+                    }
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+        .expect("a cleanup result");
+    assert_eq!(
+        results[0].status,
+        gwt::BranchCleanupResultStatus::Success,
+        "{results:?}"
+    );
+    assert!(!worktree.exists());
+}
+
 #[test]
 fn app_runtime_active_work_projection_exposes_saved_pr_metadata_without_live_agents() {
     let _env_lock = env_test_lock()

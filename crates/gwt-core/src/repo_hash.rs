@@ -866,8 +866,13 @@ fn include_section_enabled(section: &str, repo_root: &Path, git_dir: &Path) -> b
 }
 
 fn include_if_condition_from_section(section: &str) -> Option<String> {
-    if section.len() >= 9 && section[..9].eq_ignore_ascii_case("includeif") {
-        let rest = section[9..].trim_start();
+    // A section such as `branch "機能"` has no character boundary at byte 9.
+    if let Some(rest) = section
+        .get(..9)
+        .filter(|name| name.eq_ignore_ascii_case("includeif"))
+        .and_then(|_| section.get(9..))
+    {
+        let rest = rest.trim_start();
         if let Some(value) = rest.strip_prefix('.') {
             let value = value.trim();
             return (!value.is_empty()).then(|| value.to_string());
@@ -1152,6 +1157,22 @@ mod tests {
         let second = make("second.git");
         assert_eq!(child_bare_repositories(root.path()), vec![first, second]);
         assert_eq!(repository_common_dir(root.path()), None);
+    }
+
+    #[test]
+    fn git_config_sections_with_non_ascii_names_are_read() {
+        // The names place byte 9 inside a character.
+        for section in ["branch \"機能\"", "branch \"é\"", "includé", "機能"] {
+            assert_eq!(
+                include_if_condition_from_section(section),
+                None,
+                "{section}"
+            );
+        }
+        assert_eq!(
+            include_if_condition_from_section("IncludeIf \"gitdir:~/仕事/\"").as_deref(),
+            Some("gitdir:~/仕事/")
+        );
     }
 
     #[test]

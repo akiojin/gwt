@@ -44,6 +44,7 @@ pub(crate) use close_log_fingerprint::{
     read_close_log, record_close_log_validated, recorded_close_log_fingerprint,
     validated_close_log_prefix,
 };
+pub(crate) use identity::same_work_branch;
 pub use identity::{
     can_upgrade_work_owner, canonical_work_id, successor_work_id, work_owner_for_branch,
     workspace_group_key_for_item,
@@ -136,7 +137,7 @@ pub use persistence::{
 };
 pub(crate) use persistence::{
     apply_workspace_container_detachments, save_workspace_work_items_projection_after_rebuild,
-    write_atomic, WorkItemsIntakeSnapshot,
+    write_atomic, WorkItemsFoldBase, WorkItemsIntakeSnapshot,
 };
 pub use projection::{
     workspace_projection_default_created_at, GitDetails, WorkspaceCleanupCandidate,

@@ -1599,11 +1599,15 @@ mod tests {
     #[test]
     fn provider_event_maps_prompt_and_stop_boundaries() {
         let cases = [
-            ("opencode", "message.updated", "UserPromptSubmit"),
+            ("opencode", "chat.message", "UserPromptSubmit"),
+            ("opencode", "session.compacted", "SessionStart"),
             ("opencode", "session.idle", "Stop"),
             ("openclaw", "before_prompt_build", "UserPromptSubmit"),
+            ("openclaw", "before_agent_finalize", "Stop"),
+            ("openclaw", "agent_end", "Stop"),
             ("openclaw", "session_end", "Stop"),
             ("hermes", "pre_llm_call", "UserPromptSubmit"),
+            ("hermes", "post_llm_call", "Stop"),
             ("hermes", "on_session_end", "Stop"),
         ];
 

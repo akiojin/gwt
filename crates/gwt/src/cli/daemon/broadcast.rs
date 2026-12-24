@@ -470,6 +470,18 @@ impl BroadcastHub {
             .send_replace(IssueMonitorControlState::RecoveryBlocked);
     }
 
+    /// Accept controls again after a running worker's own recovery. A terminal
+    /// block and a closed lane stay as they are.
+    pub(crate) fn resume_issue_monitor_controls(&self) {
+        self.issue_monitor_controls.state.send_if_modified(|state| {
+            let resumes = *state == IssueMonitorControlState::RecoveryBlocked;
+            if resumes {
+                *state = IssueMonitorControlState::Ready;
+            }
+            resumes
+        });
+    }
+
     /// Wait until the worker has claimed the control lane.
     #[cfg(all(test, unix))]
     pub(crate) async fn wait_for_issue_monitor_control_ready(&self) -> bool {
