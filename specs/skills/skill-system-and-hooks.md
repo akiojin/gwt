@@ -2,7 +2,7 @@
 id: skill-system-and-hooks
 title: スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
 area: skills
-version: 10
+version: 11
 revision: 1
 status: current
 depends_on:
@@ -161,7 +161,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-014q**: `skill-plan-spec-stop-check` は `.gwt/skill-state/plan-spec.json` の `{active, session_id, phase, owner_spec}` から完了判定する。LLM は `gwt plan start|phase|complete|abort` で state を書き換える。
 - **FR-014r**: `skill-build-spec-stop-check` は `.gwt/skill-state/build-spec.json` の `{active, session_id, phase, owner_spec}` から完了判定する。LLM は `gwt build start|phase|complete|abort` で state を書き換える。
 - **FR-014s**: `gwt-register-issue` / `gwt-fix-issue` / `gwt-issue-search` / `gwt-search` / その他短期 skill は Stop-block 対象外で、対応する handler を managed Stop チェーンに登録しない。
-- **FR-014t**: skill-stop-check handler は state の `session_id` が現在 session と異なる場合 `Silent` を返し、他 session の進行を妨げない。
+- **FR-014t**: skill-stop-check handler は state の `session_id` が現在 session と異なる場合 `Silent` を返し、他 session の進行を妨げない。ただし、停止した CLI の会話 ID が、その skill を始めた session に記録された会話 ID と一致する場合は、session やプロセス系譜を取れなくても block する（オーナー裁定37、2026-12-13）。会話 ID が両方とも分かり、一致しない場合は `Silent` を返す。
 - **FR-014u**: state file (`.gwt/discussion.md` / `.gwt/skill-state/*.json`) のパース失敗や I/O エラーは `Silent`（fail-open）とし、Stop を不意に block しない。
 - **FR-016**: `gwt-discussion` が DDD ドメイン発見を実行する。
 - **FR-017**: `gwt-discussion` が SPEC 粒度判定のために BC 境界チェックを使用する。
@@ -288,6 +288,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 ### #7007 設計項目からの統合（2026-12-05、バッチ B19）
 
 - **FR-216**: フックの画面（Hook Center）は、managed hook の監査と再生成（FR-HUX2-003 の監査・修復ビュー）だけでなく、利用者のスクリプトを登録する場所を持つ。登録では、タイミングの選択とスクリプトの指定ができる（#7007 項目210）。
+- **FR-233（ほかのツールとのつなぎ）**: OpenCode、OpenClaw、Hermes Agent のつなぎは、Claude Code と Codex のフックと同じことを gwt に届ける。(1) セッションの始まり、利用者の発言の原文、ターンの終わりと最後の返事を届ける。サブエージェントのターンと、gwt が続きを頼んだ文は、利用者の発言として届けない。(2) gwt が渡す文脈は、そのツールが受け取る形と場所で渡す。セッションの始まりに文脈を受け取らないツールでは、次の発言と一緒に渡し、捨てない。(3) gwt がツールの実行を止めたときは、どのツールでも止まる。(4) gwt がターンの終わりを止めたときは、止めた理由を渡して続きを始める。シェルのフックからターンを始められない Hermes Agent では、gwt が作るプラグインが始める。利用者が止めたターンは続けない。(5) 起動した時の最初の指示は、1 回答えて終わる形ではなく、対話の最初のターンとして始める。(6) ツールの版が上がったときに形が変わる部分なので、使っている名前と形は、つなぎのコードの近くのテストで固定する
 
 ### 振る舞いを変えない変更の分岐（2026-12-21、Issue #8815）
 
@@ -606,6 +607,7 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 ### 着手前の下調べ（2026-12-21、Issue #8840）
 
 - **AC-920**: Claude Code 版と Codex 版の `gwt-execute` の 3 モードに共通する `references/modes.md` の「Behavior-preserving branch」節の手順 1 と手順 5 を確認する。手順 1 では既存の調査・`gwt-search` の活用が推奨され、検索の実行や実行有無の記録を必須とせず、「約束なし」を含めて次の区別がある。対象版で根拠が揃えば追加の追跡は不要、経路の一部が不明なら 1 操作のその区間だけ追跡を推奨、検索で見つからなくても不在と断定せず、裏付けられない部分は「未確認」と明記する。手順 1 に外部境界での読み取りの範囲、予想と実測の区別、調査中の編集と実装に合わせた仕様の自動書き換えの禁止、差異の扱い（担当範囲内の通常対応、正本間の不一致による判断保留と担当 Issue での解決、範囲外の既存 Issue 確認と起票条件）が示されている。手順 5 では記録を再利用し、変更した既存経路すべてを照合する（検証方法：配布する両版の `references/modes.md` について、各項目の存在と内容の一致を契約テストで確認する。FR-231・FR-232）。
+- **AC-921**: OpenCode と OpenClaw のつなぎを偽の gwtd と動かすと、利用者のターンだけが、発言と最後の返事つきで 1 回ずつ届き、gwt が終わりを止めたときに続きが 1 回始まる。Hermes Agent のプラグインも同じ動きをし、起動した時の指示を 1 回だけ渡す。Hermes Agent では、ツールの停止が Hermes の読む形で返り、始まりの文脈が最初の発言と一緒に 1 回だけ渡る。（検証方法：`provider_hooks.rs` と `provider_event.rs` のテスト）（FR-233）
 
 ## 非機能要件
 
@@ -642,3 +644,4 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - v8 r1（2026-12-21、#8840）：着手前の下調べで既存の調査とプロジェクト検索を活用し、経路の追跡を根拠が不足する区間に絞った。検索の任意性、未確認点の記録、差異の扱いと監査との境界を明記し、差分確定時の照合範囲は維持した（FR-231・FR-232、AC-920）。
 - v9 r1（2026-12-24、#1935）：Issue #1935 に残っていた T-LC-908（自然に起きたときだけ測れる受け入れの確認）を AC-920 として移した。修復のコードは配送済み。振る舞いの変更はない。
 - v10 r1（2026-12-25、#8149）：フックの所有を台帳で決める決定と、AGENTS.md へ書かない裁定（2026-12-08）、担当の Issue による停止の撤去に合わせ、FR-004a・FR-033f・FR-209・FR-HUX2-007、AC-043・AC-044・AC-118 に置き換え・廃止・補足を明記した。文面は変えていない。
+- v11 r1（2026-12-25、#8152）：OpenCode、OpenClaw、Hermes Agent のつなぎが gwt に届けることと、返事の渡し方を FR-233・AC-921 として追加した。今までのつなぎは、各ツールの今の版と名前や形が合わず、OpenCode ではターンの始まりと終わりが、OpenClaw ではターンの終わりが届かず、Hermes Agent では文脈とツールの停止が効いていなかった（公開されている型とソースで確認）。

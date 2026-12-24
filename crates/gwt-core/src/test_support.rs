@@ -280,6 +280,38 @@ pub fn write_executable_script(path: &Path, contents: &str) -> std::io::Result<(
     )))
 }
 
+/// Write a fake program for a test, and never through a symbolic link.
+///
+/// Issue #8954: a test wrote its fake Python into the real home. The file there
+/// was a link, so the Python of another application was overwritten. This
+/// panics when `path`, with its links resolved, is outside temporary storage,
+/// and replaces an existing link itself instead of the file behind it.
+#[cfg(unix)]
+#[track_caller]
+pub fn write_fake_program(path: &Path, contents: &str) {
+    let parent = path.parent().expect("fake program parent");
+    gwt_config::home::assert_test_path(parent);
+    std::fs::create_dir_all(parent).expect("create fake program dir");
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            panic!("replace {}: {error}", path.display())
+        }
+        _ => {}
+    }
+    write_executable_script(path, contents).expect("write fake program");
+}
+
+/// Put a fake project-index Python where the current and the older runtime of
+/// this test's home look for it.
+#[cfg(unix)]
+#[track_caller]
+pub fn write_fake_project_index_python(contents: &str) {
+    let older = crate::paths::gwt_home().join("runtime/chroma-venv/bin/python3");
+    for python in [older, crate::runtime::project_index_python_path()] {
+        write_fake_program(&python, contents);
+    }
+}
+
 /// Real executable fixture for Windows-only integration tests of the Bun
 /// global Claude Code layout reported in Issue #3290.
 #[cfg(windows)]
@@ -1330,6 +1362,44 @@ mod tests {
         }
 
         assert!(gwt_home_override().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fake_program_replaces_a_link_and_leaves_the_file_behind_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real-python");
+        std::fs::write(&real, "real").unwrap();
+        let link = dir.path().join("bin/python3");
+        std::fs::create_dir(dir.path().join("bin")).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        write_fake_program(&link, "#!/bin/sh\nexit 0\n");
+
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "real");
+        assert!(!link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(&link).unwrap(),
+            "#!/bin/sh\nexit 0\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fake_program_outside_temporary_storage_is_refused() {
+        // The test executable's own directory stands in for a real home.
+        let outside = std::env::current_exe()
+            .unwrap()
+            .with_file_name("gwt-8954-must-not-exist");
+        let direct = outside.join("python3");
+        assert!(std::panic::catch_unwind(|| write_fake_program(&direct, "")).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::os::unix::fs::symlink(outside.parent().unwrap(), &bin).unwrap();
+        let through_a_link = bin.join("gwt-8954-must-not-exist/python3");
+        assert!(std::panic::catch_unwind(|| write_fake_program(&through_a_link, "")).is_err());
+        assert!(!outside.exists());
     }
 
     #[cfg(unix)]

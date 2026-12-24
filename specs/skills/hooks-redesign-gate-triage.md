@@ -2,7 +2,7 @@
 id: hooks-redesign-gate-triage
 title: Hooks 再設計 — 3問テストによる gate triage・詰み解消・エージェント自力復旧
 area: skills
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -231,6 +231,10 @@ H3713 final review clarifications（原典）: PM prompt observation は receipt
 - **FR-036**（転記時付番、原典 Issue #7349: Codex branch freshness recovery）: provider が process exit status のない shell output を供給する場合、advisory は `pm.branch_freshness.refresh` を提示しなければならない。registered PM だけがその project context でこの operation を invoke できる。この operation は `git fetch origin` を実行し、child の成功 exit の場合にのみ same-turn freshness を記録する。string-only response、failed fetch、foreign Session は receipt を供給しない。Codex-shaped regression test が warning、recovery、next-turn reset を exercise しなければならない。
 - **FR-037**（転記時付番、原典 Issue #7852: PM の未読確認の上限）: 大規模な Board を持つ PM が UserPromptSubmit を実行すると、明示読了カーソル以降を件数・バイト上限付きで観測する。順次回収用の board.show は同じカーソルから実際の本文を返し、成功した明示読み取りだけがカーソルを進める。続きがある場合は部分結果と明示し、失敗は未知として扱う。Stop と close の既読証跡は維持する。
 
+### 2026-12-24 Addendum — `workspace.ensure` の実行環境の確認（T-613／T-614）
+
+- **FR-038**: `workspace.ensure` が Work を作成または修復してよいのは、runtime target が Host で、Docker binding を持たない durable Session だけとする。Docker binding が残る Host Session は、probe と実行の両方で、何も書き込まずに断る。Docker Session では、同じ Session の参照を持つ既存の割り当ての確認だけを行い、足りない Session 参照を書き足さない（work-session-continuation FR-618）。検証した後に runtime target または Docker binding が変わった場合は、Session lease の中で照合し直して断る。
+
 ## 受け入れ基準
 
 - **AC-001**（原典 AS-1 / US-1）: DE-1〜DE-8 のいずれかの状態で `execution.status` を実行すると、ECR、binding cause、verification、settlement、obligation、利用可能な recovery が 1 応答で返る。
@@ -302,6 +306,7 @@ H3713 final review clarifications（原典）: PM prompt observation は receipt
 - **AC-067**（原典 AC-5790-2）: PM の issue_update は issue.comment 成功経路で settle できる。
 - **AC-068**（原典 AC-5790-3）: 実装セッションの同一依頼は従来どおり Stop を止め、正規 settlement で解放される。
 - **AC-069**（原典 AC-5790-4）: PM 再現と既知自動通知の除外、および似た人間の明示依頼の非除外をテストする。
+- **AC-070**（FR-038）: 次の場合に `workspace.ensure` が断り、現在の投影、作業一覧、作業イベントのファイルが 1 バイトも変わらない。(1) Host Session に Docker binding が残っている（割り当て先の Work が無い場合と、ある場合の両方）。(2) 検証の後、Session lease を取るまでに、runtime target か Docker binding が変わった（Host と Docker の両方）。(3) Docker Session の割り当て先の Work に、その Session の参照が無い。(1) は `execution.status` の復旧候補にも出ない。
 
 ## 非機能要件
 
@@ -346,3 +351,4 @@ data-model artifact（comment 5112948892）要約: ECR、generation ledger、bin
 
 - 2026-12-04: Issue #3393 から転記（version 1, revision 1）
 - 2026-12-25: 廃止した自己改善の仕組みを前提にした FR-016・AC-015・AC-031 に置き換えを明記した（version 2, revision 1、#8149）。文面は変えていない
+- 2026-12-25: v3 r1。意味変更。T-613／T-614 のうち、実行環境の確認の部分を FR-038 と AC-070 として定めた。Issue #3393 の tasks にだけあった条件で、実装には無かった。
