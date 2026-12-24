@@ -4643,6 +4643,7 @@ body {
   color: var(--agent-claude);
 }
 
+.branch-cleanup-badge.ready,
 .branch-cleanup-badge.blocked {
   background: color-mix(in oklab, var(--color-text-muted) 18%, transparent);
   color: var(--color-text-muted);

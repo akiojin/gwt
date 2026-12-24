@@ -1,0 +1,222 @@
+//! Removing the worktrees a person picked in Issues.
+//!
+//! "Clean Up" on an Issue row and "Clean Up Ready" send branches. The row was
+//! offered from a background scan, so the click authorizes nothing by itself:
+//! every branch is judged here, by the conditions `worktree.remove_merged` and
+//! the cleanup of completed tasks share ([`super::removal`]), and stays with
+//! the reason when one of them fails.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use super::removal::{self, Outcome, Target};
+use crate::branch_cleanup::{emit_result_progress, is_gwt_workspace_branch};
+use crate::cli::worktree_gc;
+use crate::{
+    BranchCleanupOptions, BranchCleanupProgressEntry, BranchCleanupProgressPhase,
+    BranchCleanupResultEntry, BranchCleanupResultStatus,
+};
+
+/// The base a worktree must have landed in: the settlement base, or the
+/// default branch of a repository that has no such branch.
+const BASES: [&str; 3] = [gwt_git::pr_status::SETTLEMENT_BASE_BRANCH, "main", "master"];
+
+/// Remove each of `branches` with its worktree, or say why it stays.
+/// `active_branches` are the branches of the sessions this gwt runs.
+pub fn remove_branches(
+    project_root: &Path,
+    branches: &[String],
+    active_branches: &HashSet<String>,
+    options: BranchCleanupOptions,
+    mut progress: impl FnMut(BranchCleanupProgressEntry),
+) -> Vec<BranchCleanupResultEntry> {
+    let total = branches.len();
+    branches
+        .iter()
+        .enumerate()
+        .map(|(offset, branch)| {
+            let index = offset + 1;
+            progress(BranchCleanupProgressEntry {
+                branch: branch.clone(),
+                execution_branch: Some(branch.clone()),
+                index,
+                total,
+                phase: BranchCleanupProgressPhase::Running,
+                message: format!("Cleaning {branch}"),
+            });
+            let (status, message) =
+                match remove_branch(project_root, branch, active_branches, options) {
+                    Ok(done) => done,
+                    Err(reason) => (BranchCleanupResultStatus::Failed, reason),
+                };
+            let result = BranchCleanupResultEntry {
+                branch: branch.clone(),
+                execution_branch: Some(branch.clone()),
+                status,
+                message,
+            };
+            emit_result_progress(&mut progress, &result, index, total);
+            result
+        })
+        .collect()
+}
+
+fn remove_branch(
+    project_root: &Path,
+    branch: &str,
+    active_branches: &HashSet<String>,
+    options: BranchCleanupOptions,
+) -> Result<(BranchCleanupResultStatus, String), String> {
+    let kept = |reason: String| format!("Kept: {reason}");
+    if !is_gwt_workspace_branch(branch) {
+        return Err(kept("not a gwt work/ branch".to_string()));
+    }
+    let repo_path =
+        dunce::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let git_root = worktree_gc::git_root_for(&repo_path);
+    let manager = gwt_git::WorktreeManager::new(&git_root);
+    let worktrees = manager
+        .list()
+        .map_err(|error| kept(format!("git worktree list failed: {error}")))?;
+    let base = BASES
+        .into_iter()
+        .find(|base| {
+            worktree_gc::git_stdout(
+                &git_root,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/remotes/origin/{base}"),
+                ],
+            )
+            .is_ok()
+        })
+        .ok_or_else(|| kept("no base branch on origin to compare with".to_string()))?;
+    // Read before the branch goes: its upstream setting goes with it.
+    let upstream = worktree_gc::git_stdout(
+        &git_root,
+        &[
+            "for-each-ref",
+            "--format=%(upstream:short)",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .map_err(kept)?;
+    let idle = || {
+        if active_branches.contains(branch) {
+            return Err("an agent is working on it".to_string());
+        }
+        Ok(())
+    };
+
+    let held = worktrees
+        .iter()
+        .enumerate()
+        .find(|(_, info)| info.branch.as_deref() == Some(branch));
+    let deleted = if let Some((index, info)) = held {
+        if info.prunable {
+            // Moved, or on a disk that is not connected: it cannot be judged.
+            return Err(kept(format!(
+                "its folder is missing: {}",
+                info.path.display()
+            )));
+        }
+        let root = dunce::canonicalize(&info.path).unwrap_or_else(|_| info.path.clone());
+        if index == 0 {
+            return Err(kept("main worktree".to_string()));
+        }
+        if let Some(guard) = worktree_gc::protected_roots(&repo_path, std::slice::from_ref(&root))
+            .into_iter()
+            .find(|guard| guard.root == root)
+        {
+            return Err(kept(guard.reason));
+        }
+        let target = Target {
+            project_root,
+            git_root: &git_root,
+            root: &root,
+            listed_path: &info.path,
+            branch,
+            base,
+            force_filesystem_delete: options.force_filesystem_delete,
+        };
+        match removal::remove(&target, &idle) {
+            Outcome::Removed { archive: None } => {
+                "Deleted the worktree and the local branch".to_string()
+            }
+            Outcome::Removed {
+                archive: Some(archive),
+            } => format!(
+                "Deleted the worktree and the local branch; its local records are in {}",
+                archive.display()
+            ),
+            Outcome::Kept(reason) => return Err(kept(reason)),
+            Outcome::Failed(reason) => return Err(format!("Cleanup failed: {reason}")),
+        }
+    } else {
+        remove_bare_branch(&git_root, branch, base, &idle)?;
+        "Deleted the local branch".to_string()
+    };
+
+    if !options.delete_remote || upstream.trim().is_empty() {
+        return Ok((BranchCleanupResultStatus::Success, deleted));
+    }
+    Ok(
+        match manager.delete_remote_branch(branch, Some(upstream.trim())) {
+            Ok(gwt_git::RemoteDeleteOutcome::Deleted) => (
+                BranchCleanupResultStatus::Success,
+                format!("{deleted}. Deleted the remote branch"),
+            ),
+            Ok(gwt_git::RemoteDeleteOutcome::SkippedMissing) => (
+                BranchCleanupResultStatus::Success,
+                format!("{deleted}. The remote branch was already missing"),
+            ),
+            Err(error) => (
+                BranchCleanupResultStatus::Partial,
+                format!("{deleted}. Remote delete failed: {error}"),
+            ),
+        },
+    )
+}
+
+/// Delete a merged branch no worktree holds, under the lock a launch takes to
+/// create one for it.
+fn remove_bare_branch(
+    git_root: &Path,
+    branch: &str,
+    base: &str,
+    idle: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    let main_root =
+        gwt_git::worktree::main_worktree_root(git_root).unwrap_or_else(|_| git_root.to_path_buf());
+    crate::launch_runtime::with_launch_worktree_materialization_lock(&main_root, branch, || {
+        idle().map_err(|reason| format!("Kept: {reason}"))?;
+        let manager = gwt_git::WorktreeManager::new(git_root);
+        let held = manager
+            .list()
+            .map_err(|error| format!("Kept: git worktree list failed: {error}"))?
+            .iter()
+            .any(|info| info.branch.as_deref() == Some(branch));
+        if held {
+            return Err("Kept: a worktree was just created for it".to_string());
+        }
+        let tip = worktree_gc::git_stdout(
+            git_root,
+            &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+        )
+        .map_err(|_| "Branch not found".to_string())?;
+        match worktree_gc::commit_is_merged_into(git_root, tip.trim(), base) {
+            Ok(true) => {}
+            Ok(false) => return Err(format!("Kept: not merged into origin/{base}")),
+            Err(error) => return Err(format!("Kept: merge state unknown: {error}")),
+        }
+        manager
+            .cleanup_branch(branch)
+            .map(|_| ())
+            .map_err(|error| format!("Cleanup failed: {error}"))
+    })
+}
+
+#[cfg(test)]
+mod tests;

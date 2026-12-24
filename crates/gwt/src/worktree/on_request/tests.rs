@@ -1,0 +1,247 @@
+use std::path::PathBuf;
+
+use super::*;
+
+const LOCAL_ONLY: BranchCleanupOptions = BranchCleanupOptions {
+    delete_remote: false,
+    force_filesystem_delete: false,
+};
+
+/// A repository with an `origin/develop` that already holds its only commit.
+struct Fixture {
+    tmp: tempfile::TempDir,
+    _home: gwt_core::test_support::ScopedGwtHome,
+    _codex_home: gwt_core::test_support::ScopedEnvOverride,
+    repo: PathBuf,
+}
+
+fn git(cwd: &Path, args: &[&str]) -> String {
+    let output = gwt_core::process::hidden_command("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let home = gwt_core::test_support::ScopedGwtHome::set(tmp.path().join("home"));
+        let codex_home = tmp.path().join("codex");
+        std::fs::create_dir_all(&codex_home).expect("codex home");
+        let codex_home = gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", &codex_home);
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        git(&repo, &["init", "-q", "-b", "develop"]);
+        for (key, value) in [
+            ("maintenance.auto", "false"),
+            ("gc.auto", "0"),
+            ("user.email", "t@example.com"),
+            ("user.name", "t"),
+            ("remote.origin.url", "https://github.com/owner/project.git"),
+        ] {
+            git(&repo, &["config", key, value]);
+        }
+        std::fs::write(repo.join(".gitignore"), "tasks/todo.md\n.env\n.gwt/*\n").expect("ignore");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+        git(
+            &repo,
+            &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+        );
+        Self {
+            tmp,
+            _home: home,
+            _codex_home: codex_home,
+            repo,
+        }
+    }
+
+    fn worktree(&self, name: &str) -> PathBuf {
+        let path = self.tmp.path().join("work").join(name);
+        git(
+            &self.repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                &format!("work/{name}"),
+                path.to_str().expect("utf8"),
+            ],
+        );
+        path
+    }
+
+    fn remove(&self, branches: &[&str], active: &[&str]) -> Vec<BranchCleanupResultEntry> {
+        let branches: Vec<String> = branches.iter().map(ToString::to_string).collect();
+        let active = active.iter().map(ToString::to_string).collect();
+        remove_branches(&self.repo, &branches, &active, LOCAL_ONLY, |_| {})
+    }
+
+    fn has_branch(&self, branch: &str) -> bool {
+        !git(&self.repo, &["branch", "--list", branch])
+            .trim()
+            .is_empty()
+    }
+}
+
+/// The requested merged worktree goes with its branch, and what its agent
+/// wrote down is copied out first.
+#[test]
+fn removes_a_merged_worktree_and_keeps_a_copy_of_its_records() {
+    let fixture = Fixture::new();
+    let worktree = fixture.worktree("issue-1");
+    let other = fixture.worktree("issue-2");
+    std::fs::create_dir_all(worktree.join("tasks")).expect("tasks");
+    std::fs::write(worktree.join("tasks/todo.md"), "- [x] done\n").expect("record");
+    let mut phases = Vec::new();
+
+    let results = remove_branches(
+        &fixture.repo,
+        &["work/issue-1".to_string()],
+        &HashSet::new(),
+        LOCAL_ONLY,
+        |progress| phases.push(progress.phase),
+    );
+
+    assert_eq!(
+        results[0].status,
+        BranchCleanupResultStatus::Success,
+        "{results:?}"
+    );
+    assert!(!worktree.exists() && !fixture.has_branch("work/issue-1"));
+    assert!(other.is_dir() && fixture.has_branch("work/issue-2"));
+    let archive = results[0]
+        .message
+        .rsplit_once("records are in ")
+        .map(|(_, path)| PathBuf::from(path))
+        .expect("the result names the copy");
+    assert_eq!(
+        std::fs::read_to_string(archive.join("tasks/todo.md")).expect("copy"),
+        "- [x] done\n"
+    );
+    assert_eq!(
+        phases,
+        [
+            BranchCleanupProgressPhase::Running,
+            BranchCleanupProgressPhase::Done
+        ]
+    );
+}
+
+/// A row says "merged" from its pull request; commits added since, edits and
+/// files only this worktree holds must survive the click.
+#[test]
+fn keeps_whatever_is_only_in_the_worktree() {
+    let fixture = Fixture::new();
+    let ahead = fixture.worktree("20261224-ahead");
+    std::fs::write(ahead.join("after-merge.txt"), "new work").expect("write");
+    git(&ahead, &["add", "."]);
+    git(&ahead, &["commit", "-q", "-m", "after the merge"]);
+    let dirty = fixture.worktree("dirty");
+    std::fs::write(dirty.join(".gitignore"), "edited\n").expect("edit");
+    let secret = fixture.worktree("secret");
+    std::fs::write(secret.join(".env"), "KEY=value").expect("env");
+    let running = fixture.worktree("running");
+    let missing = fixture.worktree("missing");
+    std::fs::rename(&missing, fixture.tmp.path().join("elsewhere")).expect("move");
+
+    let results = fixture.remove(
+        &[
+            "work/20261224-ahead",
+            "work/dirty",
+            "work/secret",
+            "work/running",
+            "work/missing",
+            "develop",
+        ],
+        &["work/running"],
+    );
+
+    for (result, reason) in results.iter().zip([
+        "not merged into origin/develop",
+        "uncommitted changes",
+        ".env",
+        "an agent is working on it",
+        "its folder is missing",
+        "not a gwt work/ branch",
+    ]) {
+        assert_eq!(
+            result.status,
+            BranchCleanupResultStatus::Failed,
+            "{result:?}"
+        );
+        assert!(
+            result.message.starts_with("Kept: ") && result.message.contains(reason),
+            "{result:?}"
+        );
+        assert!(fixture.has_branch(&result.branch), "{result:?}");
+    }
+    assert!(ahead.join("after-merge.txt").is_file() && dirty.is_dir());
+    assert!(secret.join(".env").is_file() && running.is_dir());
+}
+
+/// The worktree may be gone while the branch is still listed.
+#[test]
+fn removes_a_branch_without_a_worktree_only_when_it_is_merged() {
+    let fixture = Fixture::new();
+    git(&fixture.repo, &["branch", "work/issue-3"]);
+    let ahead = fixture.worktree("issue-4");
+    git(&ahead, &["commit", "-q", "--allow-empty", "-m", "ahead"]);
+    git(
+        &fixture.repo,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            ahead.to_str().expect("utf8"),
+        ],
+    );
+
+    let results = fixture.remove(&["work/issue-3", "work/issue-4", "work/issue-5"], &[]);
+
+    assert_eq!(
+        results[0].status,
+        BranchCleanupResultStatus::Success,
+        "{results:?}"
+    );
+    assert!(!fixture.has_branch("work/issue-3"));
+    assert!(results[1].message.contains("not merged"), "{results:?}");
+    assert!(fixture.has_branch("work/issue-4"));
+    assert_eq!(results[2].message, "Branch not found");
+}
+
+/// Projects that ship from `main` have no `origin/develop`.
+#[test]
+fn compares_with_main_where_there_is_no_develop() {
+    let fixture = Fixture::new();
+    git(
+        &fixture.repo,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
+    let ahead = fixture.worktree("issue-6");
+    git(&ahead, &["commit", "-q", "--allow-empty", "-m", "ahead"]);
+    // `main` alone holds it: with an `origin/develop` that is not enough.
+    git(&ahead, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let results = fixture.remove(&["work/issue-6"], &[]);
+    assert!(results[0].message.contains("origin/develop"), "{results:?}");
+
+    git(
+        &fixture.repo,
+        &["update-ref", "-d", "refs/remotes/origin/develop"],
+    );
+    let results = fixture.remove(&["work/issue-6"], &[]);
+    assert_eq!(
+        results[0].status,
+        BranchCleanupResultStatus::Success,
+        "{results:?}"
+    );
+    assert!(!ahead.exists());
+}
