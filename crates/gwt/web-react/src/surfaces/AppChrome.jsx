@@ -22,6 +22,7 @@ const ICONS = {
   issues: ["M3 4h5v16H3z", "M9.5 4h5v11h-5z", "M16 4h5v8h-5z"],
   works: ["M22 12h-4l-3 8L9 4l-3 8H2"],
   board: ["M4 5h16v11H9l-5 4z"],
+  specs: ["M8 5H5v16h14V5h-3", "M8 3h8v4H8z", "M9 12h6", "M9 16h6"],
   index: ["M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z", "M20 20l-4-4"],
   projects: ["M3 6h6l2 2h10v11H3z"],
   environments: ["M4 4h16v7H4z", "M4 13h16v7H4z", "M8 7.5h.01", "M8 16.5h.01"],

@@ -43,14 +43,14 @@ test.describe("Surface rail", () => {
     await page.goto(surfaceAppUrl);
     await expect(windowById(page, "board-window")).toBeVisible();
     const rail = page.locator("#op-rail");
-    await expect(rail.locator("button")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board", /Search/]);
+    await expect(rail.locator("button")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board", "Specs", /Search/]);
     await chooseInNavigation(page, '[data-destination="agents"]');
     await expect(page.locator('.agents-surface[data-view="ledger"]')).toBeVisible();
     await page.locator("#split-view-button").click();
     const selectors = page.locator(".split-pane__header select");
     await expect(selectors).toHaveCount(2);
     for (const picker of await selectors.all()) {
-      await expect(picker.locator("option:enabled")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board"]);
+      await expect(picker.locator("option:enabled")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board", "Specs"]);
     }
     await expect(selectors.first().locator("option:checked")).toHaveText("Choose project screen");
     await selectors.first().selectOption("agents");

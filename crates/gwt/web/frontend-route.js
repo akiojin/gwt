@@ -30,7 +30,7 @@ export const HUB_DECISIONS_URL_PATH = "/?view=decisions";
 export const HUB_PROJECTS_URL_PATH = "/?view=projects";
 
 // The screens of a project that a link to its page can open (`?view=`).
-export const PROJECT_SCREENS = Object.freeze(["themes", "issues", "works", "board", "index"]);
+export const PROJECT_SCREENS = Object.freeze(["themes", "issues", "works", "board", "specs", "index"]);
 
 // The project last looked at in this browser. It only decides where a
 // project's screen opens from Home, so a browser without storage loses nothing.

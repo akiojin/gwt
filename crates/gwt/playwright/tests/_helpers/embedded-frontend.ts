@@ -39,6 +39,7 @@ const ROOT_MODULES = new Set([
   // Issue #7731 — first-run setup host imported by hub-app.js and settings-surface.js.
   "first-run-setup.js",
   "project-execution-environments.js",
+  "project-specs.js",
   "project-themes.js",
   // SPEC #7007 T-014 — typed window command error presentation imported by app.js.
   "window-command-error.js",

@@ -122,6 +122,8 @@ pub(super) fn run_with_data<E: CliEnv>(
         } => {
             guard_pm_owner_check(env.repo_path(), None)?;
             let body = env.read_file(&file).map_err(super::io_as_api_error)?;
+            crate::spec_assignments::refuse_ambiguous_claims(env.repo_path(), &body)
+                .map_err(SpecOpsError::Validation)?;
             let body =
                 crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
             let snapshot = env.client().create_issue(&title, &body, &labels)?;
@@ -142,6 +144,8 @@ pub(super) fn run_with_data<E: CliEnv>(
             owner_check,
         } => {
             guard_pm_owner_check(env.repo_path(), owner_check.as_ref())?;
+            crate::spec_assignments::refuse_ambiguous_claims(env.repo_path(), &body)
+                .map_err(SpecOpsError::Validation)?;
             let body =
                 crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
             let snapshot = env.client().create_issue(&title, &body, &labels)?;
@@ -7386,6 +7390,12 @@ fn run_issue_edit<E: CliEnv>(
         ));
     }
 
+    if let Some(refusal) = body.as_deref().and_then(|body| {
+        crate::spec_assignments::refuse_ambiguous_claims(env.repo_path(), body).err()
+    }) {
+        return Ok(write_issue_edit_refusal(out, number, &refusal));
+    }
+
     let body = body
         .map(|body| crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref()));
     let fields = gwt_github::client::IssueFieldsPatch {
@@ -10401,6 +10411,79 @@ mod tests {
 
         assert_eq!(code, 0, "{out}");
         assert_eq!(fetched(&env, 7).body, "Repaired body");
+    }
+
+    /// issue-completion-settlement FR-022: an Issue cannot take on a number
+    /// that its spec gives to two criteria.
+    #[test]
+    fn an_issue_cannot_take_on_a_number_the_spec_uses_twice() {
+        let (_tmp, mut env) = seeded_edit_env(&["bug"]);
+        let repo = env.repo_path().to_path_buf();
+        init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
+        std::fs::create_dir_all(repo.join("specs/core")).unwrap();
+        std::fs::write(
+            repo.join("specs/core/sample.md"),
+            "---\nid: sample\ntitle: Sample\narea: core\nversion: 1\nrevision: 1\nstatus: current\n---\n\n## 機能要件\n\n- **FR-001**: One.\n- **FR-002**: Two.\n- **FR-002**: Another two.\n",
+        )
+        .unwrap();
+        for args in [
+            &["add", "."][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "spec",
+            ],
+        ] {
+            assert!(gwt_core::process::hidden_command("git")
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let create = |body: &str| IssueCommand::CreateBody {
+            title: "Work".to_string(),
+            body: body.to_string(),
+            labels: vec!["bug".to_string()],
+            owner_check: None,
+        };
+        let mut out = String::new();
+
+        let refused = run(
+            &mut env,
+            create("Spec: specs/core/sample.md FR-001, FR-002"),
+            &mut out,
+        )
+        .expect_err("an ambiguous number is refused before the Issue exists");
+        assert!(
+            refused.to_string().contains("specs/core/sample.md FR-002"),
+            "{refused}"
+        );
+        assert_eq!(
+            run(
+                &mut env,
+                edit_body(7, "Spec: specs/core/sample.md FR-002"),
+                &mut out
+            )
+            .expect("edit answers"),
+            1,
+            "{out}"
+        );
+        assert!(!fetched(&env, 7).body.contains("FR-002"));
+
+        run(
+            &mut env,
+            create("Spec: specs/core/sample.md FR-001"),
+            &mut out,
+        )
+        .expect("a number with one meaning is accepted");
+        assert!(fetched(&env, 8).body.contains("FR-001"));
     }
 
     fn tetsuya_writer() -> crate::session_launch::GithubWriter {
