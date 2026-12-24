@@ -1285,13 +1285,22 @@ pub enum FrontendEvent {
         environment_ids: Vec<String>,
     },
     /// Issue #4777: set the Docker service and lifecycle one entry of the
-    /// current project's list starts its agents with. `None` clears a value.
+    /// current project's list starts its agents with. `null` clears a value;
+    /// an absent value stays as it is saved.
     SetProjectEnvironmentDocker {
         environment_id: String,
-        #[serde(default)]
-        docker_service: Option<String>,
-        #[serde(default)]
-        docker_lifecycle_intent: Option<gwt_agent::DockerLifecycleIntent>,
+        #[serde(
+            default,
+            deserialize_with = "crate::agent_names::present_nullable",
+            skip_serializing_if = "Option::is_none"
+        )]
+        docker_service: Option<Option<String>>,
+        #[serde(
+            default,
+            deserialize_with = "crate::agent_names::present_nullable",
+            skip_serializing_if = "Option::is_none"
+        )]
+        docker_lifecycle_intent: Option<Option<gwt_agent::DockerLifecycleIntent>>,
     },
     /// Issue #7732: replace this machine's Project Manager execution
     /// environments. The order is the priority; an empty list is refused.

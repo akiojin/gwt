@@ -62,7 +62,8 @@ const DOCKER_LIFECYCLES = [
 ];
 
 // Issue #4777: a Docker service belongs to one project, so it is chosen on
-// that project's list and not on the shared execution environment.
+// that project's list and not on the shared execution environment. A change
+// names only its own value: this screen may show an old value of the other one.
 function DockerFields({ entry, name, services, onSaveDocker }) {
   const service = entry.docker_service || "";
   const lifecycle = entry.docker_lifecycle_intent || "";
@@ -82,11 +83,9 @@ function DockerFields({ entry, name, services, onSaveDocker }) {
         OWN_SETTING,
         ...(known ? [] : [[service, `${service} (not in this project's Docker setup)`]]),
         ...services.map(id => [id, id]),
-      ], false, next => onSaveDocker(entry.environment_id, {
-        docker_service: next, docker_lifecycle_intent: next ? lifecycle || null : null,
-      }))}
+      ], false, next => onSaveDocker(entry.environment_id, { docker_service: next }))}
       {field("Docker lifecycle", lifecycle, DOCKER_LIFECYCLES, !service, next => onSaveDocker(entry.environment_id, {
-        docker_service: service, docker_lifecycle_intent: next,
+        docker_lifecycle_intent: next,
       }))}
     </div>
   );

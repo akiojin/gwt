@@ -448,7 +448,8 @@ pub struct MemberTuning {
     pub runtime_target: Option<Option<gwt_agent::LaunchRuntimeTarget>>,
 }
 
-fn present_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+/// Tells a field that is `null` (`Some(None)`) from one that is absent.
+pub(crate) fn present_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,

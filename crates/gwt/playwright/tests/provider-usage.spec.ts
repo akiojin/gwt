@@ -492,10 +492,10 @@ test.describe("Execution environment definitions", () => {
     await list.getByLabel("Docker service for Claude Code 1").selectOption("app");
     await expect(list.getByLabel("Docker lifecycle for Claude Code 1")).toBeEnabled();
     expect(await sent(page, "set_project_environment_docker")).toEqual([
-      { kind: "set_project_environment_docker", environment_id: "codex", docker_service: "db", docker_lifecycle_intent: null },
-      { kind: "set_project_environment_docker", environment_id: "codex", docker_service: "db", docker_lifecycle_intent: "Recreate" },
-      { kind: "set_project_environment_docker", environment_id: "codex", docker_service: null, docker_lifecycle_intent: null },
-      { kind: "set_project_environment_docker", environment_id: "claude", docker_service: "app", docker_lifecycle_intent: null },
+      { kind: "set_project_environment_docker", environment_id: "codex", docker_service: "db" },
+      { kind: "set_project_environment_docker", environment_id: "codex", docker_lifecycle_intent: "Recreate" },
+      { kind: "set_project_environment_docker", environment_id: "codex", docker_service: null },
+      { kind: "set_project_environment_docker", environment_id: "claude", docker_service: "app" },
     ]);
     await list.scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("project-docker-environments.png"), fullPage: true });
@@ -822,8 +822,10 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
           break;
         case "set_project_environment_docker":
           environmentState.docker[message.environment_id] = {
-            docker_service: message.docker_service ?? undefined,
-            docker_lifecycle_intent: message.docker_lifecycle_intent ?? undefined,
+            ...environmentState.docker[message.environment_id],
+            ...("docker_service" in message ? { docker_service: message.docker_service ?? undefined } : {}),
+            ...("docker_lifecycle_intent" in message ? { docker_lifecycle_intent: message.docker_lifecycle_intent ?? undefined } : {}),
+            ...(message.docker_service === null ? { docker_lifecycle_intent: undefined } : {}),
           };
           environmentState.saved = true;
           break;
