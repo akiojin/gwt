@@ -78,7 +78,7 @@ test.describe("Surface rail", () => {
       await expect(main).toHaveAttribute("data-surface", visibleSurface);
       await expect(main.locator(`.workspace-window[data-id='${focusedId}']`)).toBeVisible();
       if (surface === "settings") {
-        await expect(main.getByRole("tab", { name: "System", exact: true })).toHaveAttribute("aria-selected", "true");
+        await expect(main.getByRole("tab", { name: "General", exact: true })).toHaveAttribute("aria-selected", "true");
         await expect(main.locator(".issue-bridge-root")).toHaveCount(0);
       }
       await expectSurfaceOnly(page);
@@ -516,7 +516,7 @@ test.describe("Surface rail", () => {
       await expect(right).toHaveAttribute("data-active", "true");
     }
     for (const pane of [left, right]) {
-      await pane.getByRole("tab", { name: "System", exact: true }).click();
+      await pane.getByRole("tab", { name: "General", exact: true }).click();
       const language = pane.getByLabel("Output Language", { exact: true });
       await expect(language).toBeVisible();
       expect(await language.evaluate(node => node.closest(".split-pane")?.getAttribute("aria-label")))
@@ -650,10 +650,12 @@ test.describe("Surface rail", () => {
     await chooseInNavigation(page, '.op-rail__surface[data-surface="settings"]');
     const settings = page.locator('.workspace-window[data-preset="settings"]');
     const railPopup = page.locator("#rail-control-explanation");
-    const systemTab = settings.getByRole("tab", { name: "System", exact: true });
+    const firstTab = settings.getByRole("tab", { name: "General", exact: true });
+    await settings.getByRole("tab", { name: "PM", exact: true }).click();
+    await expect(firstTab).toHaveAttribute("aria-selected", "false");
     // Exercise click-through where a rail explanation covers that tab:
     // use whichever entry lines up with it.
-    const tabBounds = await systemTab.boundingBox();
+    const tabBounds = await firstTab.boundingBox();
     let left = 0, right = 0, top = 0, bottom = 0;
     for (const item of await page.locator("#op-rail .op-rail__surface:visible").all()) {
       await item.hover();
@@ -669,8 +671,8 @@ test.describe("Surface rail", () => {
     await expect(railPopup).toBeVisible();
     // This is an ordinary native click at a point inside both existing UI
     // rectangles; the explanation must not consume the underlying tab action.
-    await systemTab.click({ position: { x: point.x - tabBounds!.x, y: point.y - tabBounds!.y } });
-    await expect(systemTab).toHaveAttribute("aria-selected", "true");
+    await firstTab.click({ position: { x: point.x - tabBounds!.x, y: point.y - tabBounds!.y } });
+    await expect(firstTab).toHaveAttribute("aria-selected", "true");
     await expect(railPopup).toBeHidden();
     await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
     const issueView = page.locator('.workspace-window[data-preset="issue"]');
@@ -856,7 +858,7 @@ test.describe("Surface rail", () => {
 
     await expect(windowById(page, "board-window")).toBeVisible({ timeout: 10_000 });
     await expect(surfaces.locator(".op-rail__surface-label")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board", "Specs", "Notifications"]);
-    await expect(page.locator("#app-tools .op-rail__surface-label")).toHaveText(["Settings", "Logs", "Env vars"]);
+    await expect(page.locator("#app-tools .op-rail__surface-label")).toHaveText(["Settings", "Branches", "Logs", "Env vars"]);
     await expect(entry("pm")).toHaveCount(0);
     for (const surface of ["themes", "issues", "works", "agents", "board", "notifications", "settings"]) {
       await expect(entry(surface).locator("svg")).toBeVisible();
@@ -1052,7 +1054,7 @@ test.describe("Surface rail", () => {
         mode_args: { normal: [], continue: [], resume: [] }, skip_permissions_args: [], env: {} }] }));
       await tabs.filter({ hasText: "Custom Agents" }).click();
       await expect(settings.locator(".icon-button:visible")).not.toHaveCount(0);
-      await tabs.filter({ hasText: "Phone connection" }).click();
+      await tabs.filter({ hasText: "System" }).click();
       await expect(settings.getByRole("button", { name: "Show QR code" })).toBeVisible();
       const targets = () => settings.evaluate(root => [...root.querySelectorAll(":is(button, input, select, textarea)")]
         .filter(node => !node.closest(".settings-tabs") && (node as HTMLElement).offsetParent !== null)

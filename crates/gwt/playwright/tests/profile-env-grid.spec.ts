@@ -101,6 +101,7 @@ test.describe("Environment variable sets", () => {
     const profile = page.locator(".surface-profile");
     await waitForProfileIdle(profile);
     await profile.locator(".profile-computer summary").click();
+    await expect(profile.locator('.profile-env-row[data-env-key="PATH"]')).toBeVisible();
     const root = profile.locator(".profile-root");
     const metrics = await root.evaluate((node) => ({ overflowY: getComputedStyle(node).overflowY,
       taller: node.scrollHeight > node.clientHeight, sideways: node.scrollWidth - node.clientWidth }));

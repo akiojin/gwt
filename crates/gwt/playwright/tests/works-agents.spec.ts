@@ -837,6 +837,7 @@ test.describe("Works and Agents approved baseline", () => {
       (window as any).__worksLineTerminal = node;
     });
     await openRail(page, "settings");
+    await page.locator('[data-settings-tab="work"]').click();
     const input = page.getByRole("spinbutton", { name: "Monitor output lines", exact: true });
     await expect(input).toHaveValue("3");
     for (const count of [5, 10]) {

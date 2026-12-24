@@ -799,7 +799,7 @@ test.describe("shared header and footer", () => {
     });
     await expect(entry(page, "environments")).not.toHaveAttribute("aria-disabled", "true");
     await entry(page, "environments").click();
-    const screen = page.locator("[data-hub] .exec-env");
+    const screen = page.locator('[data-hub] .exec-env[aria-label="Execution environments"]');
     await expect(screen.getByRole("heading", { level: 1, name: "Execution environments" })).toBeVisible();
     await expect(entry(page, "environments")).toHaveAttribute("aria-current", "page");
     const sections = screen.getByRole("navigation", { name: "Tool sections" });

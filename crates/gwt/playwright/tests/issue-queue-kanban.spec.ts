@@ -859,7 +859,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await settings.locator('[data-settings-tab="issues"]').click();
   await expect(bug).toBeChecked();
   await expect(draft).toBeChecked();
-  const autonomous = controls.getByRole("checkbox", { name: "Autonomous", exact: true });
+  const autonomous = controls.getByRole("switch", { name: "Autonomous", exact: true });
   await autonomous.scrollIntoViewIfNeeded();
   await expect(autonomous).toBeInViewport({ ratio: 1 });
   const settingsWidth = await settings.locator(".settings-body").evaluate(element => ({
@@ -2104,7 +2104,7 @@ test("auto-refill starts off and toggle and limit use server-confirmed values", 
   const issues = page.locator('[data-settings-panel="issues"]');
   await expect(issues).toBeVisible();
   await expect(issues.locator(".issue-bridge-root")).toHaveCount(0);
-  await expect(issues.getByRole("checkbox",{name:"Auto-refill",exact:true})).toBeChecked();
+  await expect(issues.getByRole("switch",{name:"Auto-refill",exact:true})).toBeChecked();
   await issues.getByLabel("Refill limit",{exact:true}).fill("5");
   await issues.getByLabel("Refill limit",{exact:true}).press("Tab");
   await expect.poll(async()=>(await messages(page)).at(-1)).toEqual({kind:"set_issue_monitor_auto_refill",enabled:true,limit:5});

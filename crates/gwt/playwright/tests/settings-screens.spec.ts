@@ -182,7 +182,7 @@ test.describe("Machine settings", () => {
     await page.locator('[data-settings-tab="issues"]').click();
     const panel = page.locator('[data-settings-panel="issues"]');
     await expect(panel.getByRole("switch", { name: "Claude Code 1", exact: true })).toBeDisabled();
-    await panel.getByRole("switch", { name: "Codex 1", exact: true }).check();
+    await panel.getByRole("switch", { name: "Codex 1", exact: true }).click();
     await expect(panel.getByRole("switch", { name: "Claude Code 1", exact: true })).toBeEnabled();
     expect(await sent(page, "set_project_execution_environments")).toEqual([
       { kind: "set_project_execution_environments", environment_ids: ["claude", "codex"] }]);
