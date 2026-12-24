@@ -2,7 +2,7 @@
 id: hook-forward-bridge
 title: Hook Forward Bridge — CLI hook relay・session mapping・runtime event 変換
 area: core
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -80,11 +80,12 @@ Acceptance Scenarios:
 - **FR-003**: managed hook registration table は `SessionStart`、`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`Stop` に対する `hook forward` row を owner contract として定義し、`settings_local::managed_hooks` と同一 change set で更新されなければならない。
 - **FR-004**: forward payload は少なくとも hook event 名、session ID、発生時刻、source runtime、元の hook input から UI 判断に必要な情報を保持し、backend はその payload を internal backend event に正規化する。
 - **FR-005**: backend endpoint は loopback listener 上で bearer token を検証し、受理した forward payload を既存 `/ws` fan-out 経路へ橋渡しする。forward のためだけに第二の browser transport を導入してはならない。
-- **FR-006**: delivery failure、timeout、connection refusal、4xx/5xx、payload validation error は fail-open とし、hook process は exit 0 を返す。retry は行わず、診断情報はローカルログへ出す。
+- **FR-006**: delivery failure、timeout、connection refusal、4xx/5xx、payload validation error は fail-open とし、hook process は exit 0 を返す。retry は行わず、診断情報はローカルログへ出す。（一部置き換え、2026-12-25 に明記：「retry は行わず」は、セッションの開始のときの送信には当てはまらない。後継は FR-011。失敗しても hook process を失敗させないことは有効。削除せず明記して残す）
 - **FR-007**: managed command 検出と migration gate は新しい `hook forward` command 形状を gwt-managed と認識し、再生成時に duplicate entry や stale entry を残してはならない。
 - **FR-008**: README と operator-facing docs では、forward bridge が gwt-launched GUI session でのみ自動有効化されること、非 gwt session では no-op のままであることを明記しなければならない。
 - **FR-009**: `gwt hook forward` の daemon lifecycle、runtime owner、single live source への統合は `SPEC-2077` の owner boundary に従わなければならない。
 - **FR-010**: 本 SPEC は forward payload shape、registration table、fail-open transport 契約に集中し、bundle update や daemon bootstrap を own してはならない。
+- **FR-011**: 1 回の送信の待ちは 500 ミリ秒までとする。セッションの開始のときの送信に限り、失敗したら短い間隔で送り直し、送り直しを含めて全体で 1 秒までとする。プロンプトの送信のときのフックでは、全体の時間の上限の中で 25 ミリ秒までとする。時間が過ぎたら諦め、フックは成功として終わる。（現行の実装の動作。`crates/gwt/src/daemon_runtime.rs`、Issue #4740・#5542）
 
 ## 受け入れ基準
 
@@ -93,10 +94,11 @@ Acceptance Scenarios:
 - **AC-003**: Claude/Codex hook config の再生成は `hook forward` entry を重複なく維持し、managed migration と registration table が一致する（検証方法：原典 SC-003）。
 - **AC-004**: SPEC-1942 の Hook Registration Table は、この follow-up 実装で `hook forward` row を追加する owner SPEC 参照先として置き換えられる（検証方法：原典 SC-004）。
 - **AC-005**: `SPEC-2022` と `SPEC-2077` の責務分界が artifact 上で明示され、forward bridge の runtime owner が曖昧でない（検証方法：原典 SC-005）。
+- **AC-006**: 受け手が応答しないとき、セッションの開始の送信は 1 秒以内に、ほかの送信は 500 ミリ秒以内に諦め、フックは成功として終わる（検証方法：自動テスト。FR-011）。
 
 ## 非機能要件
 
-- **NF-001**: forward delivery attempt は short-lived hook で扱えるレイテンシに収め、既定 timeout は 100ms 以下を目標とする（原典 NFR-001）。
+- **NF-001**: forward delivery attempt は short-lived hook で扱えるレイテンシに収め、既定 timeout は 100ms 以下を目標とする（原典 NFR-001）。（置き換え、2026-12-25 に明記：100ms の目標は、負荷の高い端末で届くはずの送信を落とすため、FR-011 の値に改めた（Issue #4740・#5542）。短い時間で終える方針は有効。削除せず明記して残す）
 - **NF-002**: forward bridge は loopback-only とし、remote network egress を既定動作に含めてはならない（原典 NFR-002）。
 - **NF-003**: native WebView と browser access は同じ backend event source を共有し、forward bridge の有無で client 間のイベント整合性が分岐してはならない（原典 NFR-003）。
 
@@ -142,3 +144,4 @@ Acceptance Scenarios:
 
 - v1（2026-12-04、#8148）：Issue #2022 から転記。2026-05-10 の completion reconciliation で CLI hook entry・daemon forward・session 解決と破棄・runtime event 変換・GUI 表示・重複排除・通知ファイル補完経路・契約テストが検証済み。2026-04-20 の runtime 分割（#2077）で FR-009 / FR-010 の実装責務が移管された旨を注記した。
 - v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #2022 の本文。設計は plan のコメント 4414022962 と data-model のコメント 4414023082）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001〜FR-010、AC-001〜AC-005、NF-001〜NF-003 の全件と、目的と対象範囲・対象外・用語・振る舞い・依存仕様・設計）。
+- v3 r1（2026-12-25、#8149）：意味変更。送信の待ちと送り直しの値を現行の実装に合わせ、FR-011・AC-006 を足した。FR-006・NF-001 に置き換えを明記した。
