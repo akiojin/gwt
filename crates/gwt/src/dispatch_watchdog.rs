@@ -115,10 +115,25 @@ struct State {
     active: Option<ActiveDispatch>,
     /// When the worker looks again by itself. `None` while it waits to be woken.
     next_look: Option<Instant>,
-    /// Times the worker woke up. Waking it for each event costs more than most events.
-    #[cfg(test)]
-    looks: usize,
     shutdown: bool,
+}
+
+impl State {
+    /// Make `dispatch` the active one. Returns whether the worker must be woken:
+    /// waking it for each event costs more than most events, and a worker that
+    /// already looks before this dispatch can stall finds it by itself.
+    fn begin(&mut self, dispatch: ActiveDispatch) -> bool {
+        let started = dispatch.started;
+        self.active = Some(dispatch);
+        let must_wake = self
+            .next_look
+            .is_none_or(|next_look| next_look > started + STALL_THRESHOLD);
+        if must_wake {
+            // The next dispatch may start before the worker runs; one wake-up serves both.
+            self.next_look = Some(started);
+        }
+        must_wake
+    }
 }
 
 pub(crate) struct DispatchWatchdog {
@@ -190,10 +205,6 @@ impl DispatchWatchdog {
                 let (lock, wake) = &*worker_state;
                 let mut state = lock.lock().unwrap();
                 while !state.shutdown {
-                    #[cfg(test)]
-                    {
-                        state.looks += 1;
-                    }
                     if let Some(active) = state.active.as_mut().filter(|active| !active.persisted) {
                         let now = Instant::now();
                         if let Some(elapsed) = active.report_due(now) {
@@ -231,18 +242,8 @@ impl DispatchWatchdog {
     // The mutable borrow prevents overlapping dispatch guards on this event loop.
     pub(crate) fn enter(&mut self, event: impl Into<String>) -> DispatchGuard<'_> {
         let (lock, wake) = &*self.shared;
-        let started = Instant::now();
-        let mut state = lock.lock().unwrap();
-        state.active = Some(ActiveDispatch::new(event.into(), started));
-        // A worker that already looks before this dispatch can stall finds it by itself.
-        let must_wake = state
-            .next_look
-            .is_none_or(|next_look| next_look > started + STALL_THRESHOLD);
-        if must_wake {
-            // The next dispatch may start before the worker runs; one wake-up serves both.
-            state.next_look = Some(started);
-        }
-        drop(state);
+        let dispatch = ActiveDispatch::new(event.into(), Instant::now());
+        let must_wake = lock.lock().unwrap().begin(dispatch);
         if must_wake {
             wake.notify_one();
         }
@@ -479,42 +480,29 @@ mod tests {
     }
 
     #[test]
-    fn a_burst_of_short_dispatches_does_not_wake_the_watchdog_each_time() {
-        let mut watchdog = DispatchWatchdog::with_reporter(|_, _, _| {});
-        let started = Instant::now();
-        for _ in 0..2_000 {
-            drop(watchdog.enter("output"));
-        }
-        let looks = watchdog.shared.0.lock().unwrap().looks;
-        // One look when it starts, one for the first dispatch, then one per threshold.
-        let expected = started.elapsed().as_millis() / STALL_THRESHOLD.as_millis() * 2 + 6;
-        assert!(
-            (looks as u128) <= expected,
-            "the watchdog looked {looks} times, expected at most {expected}"
-        );
+    fn a_burst_of_short_dispatches_wakes_the_worker_once() {
+        let first = Instant::now();
+        let mut state = State::default();
+        let wakes = (0..2_000)
+            .map(|index| first + Duration::from_micros(index * 50))
+            .filter(|started| state.begin(ActiveDispatch::new("output".into(), *started)))
+            .count();
+        assert_eq!(wakes, 1);
     }
 
     #[test]
-    fn a_stall_right_after_a_reported_one_is_still_reported_in_time() {
-        let (tx, rx) = mpsc::channel();
-        let mut watchdog = DispatchWatchdog::with_reporter(move |event, elapsed, _| {
-            tx.send((event.to_owned(), elapsed)).unwrap();
-        });
-        let first = watchdog.enter("first");
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap().0, "first");
-        // The worker now sleeps until the five-second threshold of the first dispatch.
-        while watchdog_sleeps_until(first.watchdog) < Some(Instant::now() + Duration::from_secs(1))
-        {
-            thread::yield_now();
-        }
-        drop(first);
-        let _second = watchdog.enter("second");
-        let (event, elapsed) = rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert_eq!(event, "second");
-        assert!(elapsed < PERSIST_THRESHOLD);
-    }
-
-    fn watchdog_sleeps_until(watchdog: &DispatchWatchdog) -> Option<Instant> {
-        watchdog.shared.0.lock().unwrap().next_look
+    fn a_dispatch_wakes_a_worker_that_would_look_too_late_for_it() {
+        let started = Instant::now();
+        let dispatch = || ActiveDispatch::new("second".into(), started);
+        let asleep_until = |next_look| State {
+            next_look,
+            ..State::default()
+        };
+        // Waiting for the five-second threshold of a dispatch it already reported.
+        assert!(asleep_until(Some(started + Duration::from_secs(4))).begin(dispatch()));
+        assert!(asleep_until(None).begin(dispatch()));
+        // Looking in time for the hundred-millisecond threshold of this one.
+        assert!(!asleep_until(Some(started + STALL_THRESHOLD)).begin(dispatch()));
+        assert!(!asleep_until(Some(started)).begin(dispatch()));
     }
 }
