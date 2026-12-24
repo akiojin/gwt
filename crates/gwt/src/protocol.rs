@@ -180,6 +180,14 @@ pub enum IndexSearchTarget {
     Spec {
         spec_id: u64,
     },
+    /// A specification kept as a file of the repository.
+    SpecFile {
+        id: String,
+        path: String,
+        /// SPEC Issues it was written from; empty when it never had one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        issue_numbers: Vec<u64>,
+    },
     Memory {
         heading: String,
         date: String,

@@ -3,7 +3,7 @@ id: semantic-search-infrastructure
 title: セマンティック検索基盤 — ChromaDB・e5 埋込・index lifecycle・resource governance
 area: search
 version: 6
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -434,6 +434,8 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-431**: 索引寿命: Work の archival / pruning（Active→30日 Archived→60日 Deleted）で worktree が削除されても、`works` scope は検索可能な痕跡を保持する。索引寿命を worktree 寿命から切り離す。（原典 2026-06-17 Cross-reference: `works` semantic scope の第 3 項、元は ID なし）
 - **FR-432**: バックフィル: `works` scope 初回ビルド時に既存 `work_items.json`（completed / discarded 含む）を document に畳み込む。（原典 2026-06-17 Cross-reference: `works` semantic scope の第 4 項、元は ID なし）
 - **FR-433**: 非機能制約: advisory は非ブロック（global tool lock にしない、memory 2026-05-12）。誤検出抑制のため distance 閾値で strong match のみ提示する。（原典 2026-06-17 Cross-reference: `works` semantic scope の第 5 項、元は ID なし）
+- **FR-440**: `specs` の検索は、作業ツリーの `specs/**/*.md`（フロントマターに `id` を持つもの）を正本として結果に出す。元になった SPEC Issue（`supersedes_issues`・`issues`）が見つかったときは、その Issue の代わりに仕様ファイルを出し、近さだけを引き継ぐ。`all_terms` では、仕様ファイルの本文を直接読み、全ての語を含む節を足す。仕様ファイルのための埋め込みは作らず、索引の作り直しも要らない。ファイルが無い SPEC Issue と、`specs/` の無いリポジトリの結果は変えない。結果には、仕様の ID、ファイルの場所、元の Issue の番号を入れる。
+- **FR-441**: 元の Issue を持たない仕様ファイルは、近さを測るものが無いので、`all_terms` でだけ見つかる。課題の画面の検索は課題を出す所なので、仕様ファイルが見つかったときは元の Issue を出す。
 
 ## 受け入れ基準
 
@@ -823,6 +825,8 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **AC-359**: unchanged failed input remains unclaimable after 24 hours and broker reopen; changed input or urgent request admits again; a newer input submitted during failure is preserved; cooperative continuation remains pending and resumable; Windows lock contention is classified correctly.（原典 Issue #6956: Stop unchanged failed background refresh loops の Acceptance scenarios）
 - **AC-360**: after changing file A and then only B in the canonical ref, the second refresh inserts only B; old pinned views still return old records; deletions/scope moves remain correct; missing/corrupt members fail closed; a live pin prevents collection. Whole-owner AC-1 stays unchecked until Issue cumulative-delta recopy is also resolved; AC-2/3 require their stated real measurements.（原典 Issue #6979: Content-addressed file records の Acceptance for this slice）
 - **AC-361**: full build, change A, then only B must insert only B on the last refresh; unchanged refresh writes zero records; deletion/revert and Issue/SPEC membership remain exact; old snapshots retain their members; missing member and unknown contract fail closed; cross-process reopen observes additions. AC-1 is checked only after both file and Issue reuse reach origin/develop. AC-2/3 remain unchecked until the specified one-hour and real deadline measurements exist.（原典 Issue #6979: Immutable Issue record membership の Slice acceptance）
+- **AC-362**: 仕様ファイルの元の Issue が近い候補に入ったとき、結果には仕様ファイルが1件だけ出て、古い Issue の本文は出ない。ファイルの無い SPEC Issue はそのまま出る。（検証方法：runner unit、Rust unit）（FR-440）
+- **AC-363**: 索引を作り直さなくても、仕様ファイルにそのまま入っている言葉で、その仕様と節が見つかる。ファイルを直した後の検索には、直した後の内容が出る。（検証方法：runner unit）（FR-440）
 
 ## 非機能要件
 
@@ -881,3 +885,4 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - v3 r1（2026-12-08、#8149）：原典（Issue #1939 のコメント 6812990179 / 6812990435 / 6812990618 / 6812990868）の ID なしの規範的な箇条を照合し、仕様に無かった 290 件を AC-072〜AC-361 として原文のまま追加した（受け入れシナリオ 277 件〔US-1〜US-6、2026-05-15〜06-06 の Amendment 20 節、Phase 36〜60、2026-07-04 Index Window Follow-up、Phase 69、Phase 70、Phase 70a、Issue #3815 Addendum〕、Issue #3815 Addendum の成功基準 3 件、Phase 61〜65 と Issue #4298 / #4840 / #6956 / #6979 の Acceptance・成功基準の文 10 件）。2026-06-17 Cross-reference（`works` semantic scope）の導入文と 5 項を FR-428〜FR-433 として、Phase 71 の Out of Scope 5 項と Issue #4205 / #4698 / #4840 / #6979 の節の範囲外の文 4 件を対象外へ、原文のまま追加した。既存の行の文面と ID は変えていない（FR-156〜FR-289 の移動もしていない）。
 - v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 7 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-057、AC-036、FR-110、FR-111、FR-112、FR-113、FR-147。文面は変えていない。
 - v6 r2（2026-12-25、#7007、全体のモックの反映）：検索画面の形を specs/gui/search-window.md v2 に改めたので、画面の形を書いた FR-059・FR-072・FR-365・FR-370・AC-316 に、どこが替わったかを書いた。FR-070 に、全ての語を含む記録を、意味の近さの順位に関わらず見つけることを書いた。索引の作り方は変えていない。
+- v6 r3（2026-12-25、#7007）：`specs` の検索が、正本の仕様ファイルではなく古い SPEC Issue の本文を出していたのを改める FR-440・FR-441 と AC-362・AC-363 を足した。言葉だけで見つかった仕様は、ほかの範囲の結果が多いときも、結果の3分の1までの場所を残す。索引の作り方（FR-033・FR-034）は変えていない。

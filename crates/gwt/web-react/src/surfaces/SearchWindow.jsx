@@ -76,7 +76,7 @@ function ResultText({ result }) {
 
 function CannotOpen({ result }) {
   return result.opensLater
-    ? <p className="index-detail-note">Files can't be opened from search yet.</p> : null;
+    ? <p className="index-detail-note">{result.scope === "specs" ? "Specifications without an issue" : "Files"} can't be opened from search yet.</p> : null;
 }
 
 function Result({ result, index, selected, expanded, actions, rowRef }) {

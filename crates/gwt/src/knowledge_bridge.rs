@@ -411,20 +411,25 @@ fn canonical_semantic_search_with_runner<R: CanonicalProjectIndexSearchRunner + 
         .map_err(semantic_failure_from_index_error)?;
     let mut hits = Vec::new();
     for result in outcome.results {
-        let number = match (result.scope, result.target) {
+        let numbers = match (result.scope, result.target) {
             (IndexSearchScope::Issues, IndexSearchTarget::Issue { number })
                 if kind == KnowledgeKind::Issue =>
             {
-                number
+                vec![number]
             }
-            (IndexSearchScope::Specs, IndexSearchTarget::Spec { spec_id }) => spec_id,
+            (IndexSearchScope::Specs, IndexSearchTarget::Spec { spec_id }) => vec![spec_id],
+            // This list shows Issues, so a file stands for the ones it came from.
+            (IndexSearchScope::Specs, IndexSearchTarget::SpecFile { issue_numbers, .. }) => {
+                issue_numbers
+            }
             _ => continue,
         };
-        hits.push(SemanticSearchHit {
+        hits.extend(numbers.into_iter().map(|number| SemanticSearchHit {
             number,
             distance: result.distance,
-        });
+        }));
         if hits.len() >= limit {
+            hits.truncate(limit);
             break;
         }
     }
@@ -2259,6 +2264,47 @@ Extra context.
             excerpt: None,
             target,
         }
+    }
+
+    #[test]
+    fn a_spec_file_stands_for_the_issues_it_was_written_from() {
+        let runner = FakeCanonicalProjectIndexRunner::new(Ok(
+            crate::index_search::ProjectIndexSearchOutcome {
+                results: vec![
+                    project_index_result(
+                        crate::protocol::IndexSearchScope::Specs,
+                        crate::protocol::IndexSearchTarget::SpecFile {
+                            id: "logs-window".to_string(),
+                            path: "specs/gui/logs-window.md".to_string(),
+                            issue_numbers: vec![2019, 2011],
+                        },
+                        0.01,
+                    ),
+                    project_index_result(
+                        crate::protocol::IndexSearchScope::Specs,
+                        crate::protocol::IndexSearchTarget::SpecFile {
+                            id: "new-window".to_string(),
+                            path: "specs/gui/new-window.md".to_string(),
+                            issue_numbers: Vec::new(),
+                        },
+                        0.02,
+                    ),
+                ],
+                ..Default::default()
+            },
+        ));
+        let numbers: Vec<u64> = canonical_semantic_search_with_runner(
+            &runner,
+            Path::new("canonical-repo"),
+            KnowledgeKind::Spec,
+            "logs",
+            10,
+        )
+        .expect("spec search")
+        .into_iter()
+        .map(|hit| hit.number)
+        .collect();
+        assert_eq!(numbers, [2019, 2011]);
     }
 
     #[test]
