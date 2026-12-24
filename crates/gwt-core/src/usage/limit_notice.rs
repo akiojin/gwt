@@ -64,7 +64,7 @@ pub fn detect_provider_limit_screen_match(
 
 fn detect_provider_limit_screen_match_with_clock(
     screen: &str,
-    now: impl FnOnce() -> OffsetDateTime,
+    now: impl Fn() -> OffsetDateTime,
 ) -> Option<ProviderLimitScreenMatch> {
     let lines: Vec<&str> = screen.lines().collect();
     for response in native_screen_responses(&lines) {
@@ -107,10 +107,17 @@ fn detect_provider_limit_screen_match_with_clock(
             }
             (provider, "provider_response", pattern)
         };
+        let now = now();
+        let resets_at = parse_reset(&text, &haystack, now);
+        // The screen keeps a notice after the limit it announced has ended. A
+        // newer one may stand below it.
+        if resets_at.is_some_and(|reset| reset.timestamp() <= now.unix_timestamp()) {
+            continue;
+        }
         return Some(ProviderLimitScreenMatch {
             notice: ProviderLimitNotice {
                 provider: Some(provider),
-                resets_at: parse_reset(&text, &haystack, now()),
+                resets_at,
             },
             region,
             pattern,
@@ -283,9 +290,9 @@ fn parse_reset_clause(rest: &str, local_now: PrimitiveDateTime) -> Option<Primit
 
 /// A month/day reset, with the year either printed or inferred.
 ///
-/// A year-less date resolves to its next occurrence: a December notice read in
-/// January must not schedule a hold eleven months in the past, which
-/// `retry_ready` would silently treat as "ready".
+/// A year-less date is the occurrence closest to now. A limit lasts days, not
+/// months: "Jan 2" read in December is ahead, and "Dec 31" read in January has
+/// passed. Taking the next occurrence would hold the provider for a year.
 fn parse_dated(rest: &str, local_now: PrimitiveDateTime) -> Option<PrimitiveDateTime> {
     let cleaned = strip_ordinal_suffixes(rest);
     let mut tokens = cleaned.split_whitespace().peekable();
@@ -314,21 +321,19 @@ fn parse_dated(rest: &str, local_now: PrimitiveDateTime) -> Option<PrimitiveDate
             .with_hms(hour, minute, 0)
             .ok();
     }
-    for year in [local_now.year(), local_now.year() + 1] {
-        let Ok(candidate) = Date::from_calendar_date(year, month, day)
-            .and_then(|date| date.with_hms(hour, minute, 0))
-        else {
-            continue;
-        };
-        if candidate > local_now {
-            return Some(candidate);
-        }
-    }
-    None
+    [-1, 0, 1]
+        .into_iter()
+        .filter_map(|offset| {
+            Date::from_calendar_date(local_now.year() + offset, month, day)
+                .and_then(|date| date.with_hms(hour, minute, 0))
+                .ok()
+        })
+        .min_by_key(|candidate| (*candidate - local_now).abs())
 }
 
-/// `3pm`, `3:30 pm`, `15:00` — Claude prints only a wall-clock time, so the
-/// instant is its next occurrence at or after `local_now`.
+/// `3pm`, `3:30 pm`, `15:00` — a bare wall-clock time is later today, or
+/// early tomorrow for a rolling window that crosses midnight. One that would
+/// be more than half a day into tomorrow has passed today instead.
 fn parse_time_of_day(rest: &str, local_now: PrimitiveDateTime) -> Option<PrimitiveDateTime> {
     let cleaned = rest.trim_start();
     let mut tokens = cleaned.split_whitespace();
@@ -339,7 +344,15 @@ fn parse_time_of_day(rest: &str, local_now: PrimitiveDateTime) -> Option<Primiti
     if today > local_now {
         return Some(today);
     }
-    local_now.date().next_day()?.with_hms(hour, minute, 0).ok()
+    let tomorrow = local_now
+        .date()
+        .next_day()?
+        .with_hms(hour, minute, 0)
+        .ok()?;
+    if tomorrow - local_now <= time::Duration::hours(12) {
+        return Some(tomorrow);
+    }
+    Some(today)
 }
 
 /// Split `3pm` / `3:30` / `15:00` / `12:46` (+ a detached `PM`) into 24h parts.
@@ -584,16 +597,60 @@ Running cargo test -p gwt
     }
 
     #[test]
-    fn a_bare_time_already_past_today_rolls_to_tomorrow() {
-        let screen = "Claude usage limit reached. Your limit will reset at 3pm.";
+    fn a_bare_time_after_midnight_rolls_to_tomorrow() {
+        let screen = "Claude usage limit reached. Your limit will reset at 3am.";
 
         let notice =
-            notice_at(screen, datetime!(2026-08-16 16:00:00 +09:00)).expect("claude notice");
+            notice_at(screen, datetime!(2026-08-16 23:00:00 +09:00)).expect("claude notice");
 
         assert_eq!(
             notice.resets_at.map(UtcTimestamp::to_rfc3339_seconds),
-            Some("2026-08-17T06:00:00Z".to_string()),
+            Some("2026-08-16T18:00:00Z".to_string()),
         );
+    }
+
+    /// The screen outlives the limit. Reading it later must not start a new
+    /// hold until the next day, month or year.
+    #[test]
+    fn a_notice_whose_reset_has_passed_is_over() {
+        for (reset, live, over) in [
+            (
+                "3pm",
+                datetime!(2026-08-16 14:59:59 +09:00),
+                datetime!(2026-08-16 15:00:00 +09:00),
+            ),
+            (
+                "3pm",
+                datetime!(2026-08-16 01:00:00 +09:00),
+                datetime!(2026-08-16 21:00:00 +09:00),
+            ),
+            (
+                "Aug 16 at 6am",
+                datetime!(2026-08-10 09:00:00 +09:00),
+                datetime!(2026-08-16 09:00:00 +09:00),
+            ),
+            (
+                "Dec 31 at 6am",
+                datetime!(2026-12-26 09:00:00 +09:00),
+                datetime!(2027-01-02 09:00:00 +09:00),
+            ),
+            (
+                "Aug 16, 2026 6:00 AM",
+                datetime!(2026-08-10 09:00:00 +09:00),
+                datetime!(2026-08-16 09:00:00 +09:00),
+            ),
+        ] {
+            let screen = format!(
+                "You've hit your weekly limit · resets {reset}\n/usage-credits to continue."
+            );
+            assert!(notice_at(&screen, live).is_some(), "{reset} at {live}");
+            let renewed = format!("{screen}\n\n{}", screen.replace(reset, "Feb 3, 2027 6am"));
+            assert!(
+                notice_at(&renewed, over).is_some_and(|notice| notice.resets_at.is_some()),
+                "a newer notice below {reset}"
+            );
+            assert_eq!(notice_at(&screen, over), None, "{reset} at {over}");
+        }
     }
 
     #[test]
@@ -651,8 +708,8 @@ You've hit your weekly limit · resets Aug 20 at 6am (Asia/Tokyo)
         );
     }
 
-    /// A year-less date resolves to the next occurrence, so a December notice
-    /// read in January does not schedule a hold eleven months in the past.
+    /// A year-less date resolves to the closest occurrence, so a January reset
+    /// read in December is days ahead, not eleven months in the past.
     #[test]
     fn a_year_less_date_rolls_into_the_next_year_when_it_has_already_passed() {
         let screen =
@@ -733,7 +790,7 @@ You've hit your weekly limit · resets Aug 20 at 6am (Asia/Tokyo)
     fn native_refusals_remain_recognizable_when_the_pane_soft_wraps() {
         for (screen, provider) in [
             ("■ You've hit your\nusage limit. Visit https://chatgpt.com/codex/settings/usage\nto purchase more credits or try again at Oct 8, 2026 6am.", UsageProvider::Codex),
-            ("You've hit your weekly limit · resets Aug 20 at\n6am (Asia/Tokyo)\n/usage-credits to finish what you're working on.", UsageProvider::ClaudeCode),
+            ("You've hit your weekly limit · resets Oct 8 at\n6am (Asia/Tokyo)\n/usage-credits to finish what you're working on.", UsageProvider::ClaudeCode),
         ] {
             let notice = notice_at(screen, datetime!(2026-10-05 14:31:32 +09:00))
                 .expect("wrapping preserves the native refusal region");

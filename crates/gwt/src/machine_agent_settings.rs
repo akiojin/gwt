@@ -41,13 +41,37 @@ pub fn path() -> PathBuf {
     gwt_core::paths::gwt_home().join("machine-state/agent-settings.json")
 }
 
+/// The copy every save leaves next to [`path`].
+fn last_good_path() -> PathBuf {
+    path().with_extension("last-good.json")
+}
+
 /// Read the authoritative preference without creating files or migrating.
 pub fn load() -> io::Result<Option<Policy>> {
     load_stored().map(|stored| stored.map(|stored| stored.policy))
 }
 
+/// Read the established policy. Every project's scheduler settings depend on
+/// this one file, so when its content is unreadable the last good copy answers
+/// for it. Without a readable copy the error stays: an unknown limit is not
+/// permission to launch.
 fn load_stored() -> io::Result<Option<StoredPolicy>> {
-    let content = match fs::read_to_string(path()) {
+    match read_stored(&path()) {
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            match read_stored(&last_good_path()) {
+                Ok(Some(stored)) => {
+                    tracing::warn!(%error, "machine agent settings are unreadable; using the last good copy");
+                    Ok(Some(stored))
+                }
+                _ => Err(error),
+            }
+        }
+        other => other,
+    }
+}
+
+fn read_stored(path: &Path) -> io::Result<Option<StoredPolicy>> {
+    let content = match fs::read_to_string(path) {
         Ok(content) => content,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -108,7 +132,16 @@ pub fn set_with_control_id(
     };
     validate_change(&change)?;
     let _lock = lock()?;
-    let stored = load_stored()?.unwrap_or(StoredPolicy {
+    // This is the person's own choice, so it also replaces settings that
+    // nothing could read. Refusing it would leave no way to repair them.
+    let stored = match load_stored() {
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            tracing::warn!(%error, "unreadable machine agent settings are replaced by an explicit change");
+            None
+        }
+        other => other?,
+    };
+    let stored = stored.unwrap_or(StoredPolicy {
         policy: Policy {
             mode: IssueMonitorMaxActiveMode::Auto,
             manual_limit: None,
@@ -320,7 +353,7 @@ fn lock() -> io::Result<gwt_core::operation_deadline::NamedFileLock> {
 
 fn save(stored: &StoredPolicy) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(stored).map_err(io::Error::other)?;
-    crate::issue_monitor::durable_atomic_write(&path(), &bytes)
+    crate::issue_monitor::durable_atomic_write_siblings(&path(), &last_good_path(), &bytes)
 }
 
 #[derive(Default, Deserialize)]
@@ -432,6 +465,38 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, value.to_string()).unwrap();
         path
+    }
+
+    /// Every project reads this file, so breaking it must not stop them all.
+    #[test]
+    fn unreadable_settings_answer_from_the_last_good_copy() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let source = IssueMonitorMaxActiveChangeSource::Gui;
+        set(Some(3), source, "2026-12-24T00:00:00Z").unwrap();
+        let project = gwt_core::paths::gwt_projects_dir()
+            .join("one")
+            .join("project-state/issue-monitor.json");
+        crate::save_issue_monitor_prefs(&project, &IssueMonitorPrefs::default()).unwrap();
+
+        for broken in [&b"{"[..], b"\xff", br#"{"mode":"manual","manual_limit":0}"#] {
+            fs::write(path(), broken).unwrap();
+            assert_eq!(load().unwrap().unwrap().manual_limit, Some(3));
+            assert_eq!(
+                crate::load_issue_monitor_prefs(&project)
+                    .unwrap()
+                    .max_active_agents,
+                3
+            );
+        }
+
+        // Nothing readable is left: the limit is unknown, until the person
+        // sets it again.
+        fs::write(last_good_path(), "{").unwrap();
+        assert_eq!(load().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(ensure_migrated().is_err());
+        set(Some(2), source, "2026-12-24T00:01:00Z").unwrap();
+        assert_eq!(load().unwrap().unwrap().manual_limit, Some(2));
     }
 
     #[test]
@@ -607,6 +672,7 @@ mod tests {
             io::ErrorKind::InvalidInput
         );
         fs::write(path(), "{}").unwrap();
+        fs::write(last_good_path(), "{}").unwrap();
         assert_eq!(load().unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(
             ensure_migrated().unwrap_err().kind(),

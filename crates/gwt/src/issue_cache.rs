@@ -535,6 +535,9 @@ fn sync_issue_cache_from_remote_with_page_cache(
 ) -> Result<(), String> {
     gwt_core::operation_deadline::ensure_remaining("Issue cache refresh")
         .map_err(|error| error.to_string())?;
+    let _sync_time = crate::perf::path_budget::OperationTimer::start(
+        crate::perf::path_budget::GITHUB_SYNC_OPERATION,
+    );
     let (snapshots, fetched_at) = fetch_issue_list_snapshots(
         repo_path,
         reuse_pages
@@ -898,6 +901,30 @@ fn run_gh_issue_command_with_gate(
     args: &[&str],
     label: &str,
 ) -> Result<String, String> {
+    let reply = match args {
+        // SPEC #4093 FR-003: a list page that did not change costs nothing.
+        ["api", path, "--include"] => gwt_core::github_conditional::read_if_changed(
+            &gwt_core::github_conditional::store_dir(),
+            &gh_repo_cwd(repo_path).to_string_lossy(),
+            path,
+            |args| run_gh_issue_reply(gate, repo_path, args, label),
+        )?,
+        _ => run_gh_issue_reply(gate, repo_path, args, label)?,
+    };
+    if reply.success {
+        Ok(reply.stdout)
+    } else {
+        Err(format!("{label}: {}", reply.stderr))
+    }
+}
+
+/// One counted `gh` run. `stderr` of a failure is the detail to show.
+fn run_gh_issue_reply(
+    gate: &gwt_core::github_quota::QuotaGate,
+    repo_path: &Path,
+    args: &[&str],
+    label: &str,
+) -> Result<gwt_core::github_conditional::GhReply, String> {
     // Issue #3675 AC-2: deny unsandboxed gh before caller-owned quota
     // accounting, so a refusal never depends on (or pollutes) quota state.
     if let Some(detail) = gwt_core::process_console::unsandboxed_gh_denial(label) {
@@ -923,8 +950,8 @@ fn run_gh_issue_command_with_gate(
     } else {
         "issue-cache.issue"
     };
-    ledger.record_spawn_from(
-        quota,
+    ledger.record_gh_spawn(
+        args,
         &gwt_core::github_budget::spawn_source_for_caller(args, caller),
         now,
     );
@@ -940,7 +967,11 @@ fn run_gh_issue_command_with_gate(
     if output.success() {
         gate.record_success(quota);
         ledger.clear_block(quota);
-        return Ok(output.stdout);
+        return Ok(gwt_core::github_conditional::GhReply {
+            success: true,
+            stdout: output.stdout,
+            stderr: String::new(),
+        });
     }
 
     let stderr = output.stderr;
@@ -949,7 +980,11 @@ fn run_gh_issue_command_with_gate(
             probe_rate_limit_payload(&cwd)
         })
         .unwrap_or_else(|| stderr.trim().to_string());
-    Err(format!("{label}: {detail}"))
+    Ok(gwt_core::github_conditional::GhReply {
+        success: false,
+        stdout: output.stdout,
+        stderr: detail,
+    })
 }
 
 /// Ask GitHub for the authoritative reset window. `gh` never prints it, and the
