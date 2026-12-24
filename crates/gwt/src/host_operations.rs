@@ -375,7 +375,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("UpdateAgentBackend", ENTER_KEY),
     (
         "UpdateBoardDiscussions",
-        "The user sets [board.discussions] in ~/.gwt/config.toml. In a public repository it makes Board posts public.",
+        "The user turns this on in ~/.gwt/config.toml; gwt's README shows how. In a public repository it makes Board posts public.",
     ),
     ("UpdateBoardOauthPort", BOARD),
     ("UpdateBoardProviderConfig", BOARD),
