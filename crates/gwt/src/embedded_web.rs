@@ -235,6 +235,8 @@ root_js_modules! {
     // drawer). app.js imports this at module top level, so the asset MUST be
     // registered or the ES module load fails and the splash hangs.
     "notification-center.js" => "createNotificationCenter",
+    "notification-settings.js" => "createNotificationSettings",
+    "notification-storage.js" => "createNotificationStorage",
     // SPEC-3064 Phase 3 (E6b) — Branches window & branch cleanup surface
     // (branch list state, cleanup modal flow, window mount) extracted from
     // app.js.

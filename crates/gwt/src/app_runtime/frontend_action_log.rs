@@ -634,6 +634,12 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::GetSystemSettings => {
             FrontendUserActionLog::new("get_system_settings", "settings")
         }
+        FrontendEvent::GetNotificationSettings => {
+            FrontendUserActionLog::new("get_notification_settings", "settings")
+        }
+        FrontendEvent::UpdateNotificationSettings { .. } => {
+            FrontendUserActionLog::new("update_notification_settings", "settings")
+        }
         FrontendEvent::GetUpdateSettings => {
             FrontendUserActionLog::new("get_update_settings", "update")
         }
@@ -880,6 +886,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::StartupAutoResumeReady { .. }
         | FrontendEvent::ProjectAggregateAck { .. }
         | FrontendEvent::ProjectClientAttention { .. }
+        | FrontendEvent::NativeNotificationPermission { .. }
         | FrontendEvent::StartupFirstFrame { .. }
         | FrontendEvent::StartupTerminalReady { .. }
         | FrontendEvent::AgentIssueMonitorScanNow { .. }

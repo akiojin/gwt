@@ -4163,8 +4163,8 @@ fn embedded_web_retires_the_autonomous_notifications_log_region() {
     );
     assert!(
         js.contains("from \"/notification-center.js\"")
-            && js.contains("notificationCenter.mount(document.body)"),
-        "SPEC #3206 v2: app.js must import and mount the notification center on <body>",
+            && js.contains("onNotificationsHost: host => notificationCenter.setHost(host)"),
+        "SPEC #3206: app.js must import the notification center and host its screen",
     );
     assert!(
         module_graph.contains("view.elementId = \"op-notifications-button\"")
