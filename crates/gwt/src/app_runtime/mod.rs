@@ -2804,10 +2804,15 @@ fn store_work_scan_value<V: PartialEq>(
     previous.as_ref() == values.get(root)
 }
 
-/// Issue #8121: every applied scan result schedules an Active Work rebuild.
-/// Count how many of them carried no change before deciding to skip those.
-fn note_work_scan_result(scan: &'static str, unchanged: bool) {
-    tracing::info!(scan, unchanged, "work scan result applied");
+/// Issue #8121: count the applied scan results that carried no change and the
+/// ones that spared an Active Work rebuild.
+fn note_work_scan_result(scan: &'static str, unchanged: bool, rebuild_requested: bool) {
+    tracing::info!(
+        scan,
+        unchanged,
+        rebuild_requested,
+        "work scan result applied"
+    );
 }
 
 /// The single seam for the budget of the GUI-local prefs helpers below
@@ -5745,8 +5750,7 @@ impl AppRuntime {
             project_root,
             live_process_branches,
         );
-        note_work_scan_result("merge_status", unchanged);
-        self.refresh_active_work_projection_for_project_root(project_root)
+        self.refresh_active_work_after_scan("merge_status", project_root, unchanged)
     }
 
     /// SPEC-2359 W-15 / US-84 and SPEC-3170 FR-077: publish cleanup evidence
@@ -6239,6 +6243,24 @@ impl AppRuntime {
         )
     }
 
+    /// Issue #8121: ask for an Active Work rebuild after a background scan,
+    /// unless the scan found nothing new and the projection already shows it.
+    /// Even a rebuild that ends in "unchanged" first stats every Session record
+    /// and every Work worktree, and it overtakes a build that is running.
+    fn refresh_active_work_after_scan(
+        &self,
+        scan: &'static str,
+        project_root: &Path,
+        unchanged: bool,
+    ) -> Vec<OutboundEvent> {
+        let covered = unchanged && self.active_work_projection_covers_inputs(project_root);
+        note_work_scan_result(scan, unchanged, !covered);
+        if covered {
+            return Vec::new();
+        }
+        self.refresh_active_work_projection_for_project_root(project_root)
+    }
+
     /// SPEC-3075: cache the resolved `branch -> tip commit subject` map and
     /// rebroadcast so the Workspace rail re-renders with the historical summary.
     pub(crate) fn apply_work_tip_subjects(
@@ -6248,8 +6270,7 @@ impl AppRuntime {
     ) -> Vec<OutboundEvent> {
         let unchanged =
             store_work_scan_value(&mut self.work_tip_subjects, project_root, tip_subjects);
-        note_work_scan_result("tip_subjects", unchanged);
-        self.refresh_active_work_projection_for_project_root(project_root)
+        self.refresh_active_work_after_scan("tip_subjects", project_root, unchanged)
     }
 
     /// SPEC-3075: cache the resolved `branch -> PR title` map and rebroadcast so
@@ -6260,8 +6281,7 @@ impl AppRuntime {
         pr_titles: HashMap<String, String>,
     ) -> Vec<OutboundEvent> {
         let unchanged = store_work_scan_value(&mut self.work_pr_titles, project_root, pr_titles);
-        note_work_scan_result("pr_titles", unchanged);
-        self.refresh_active_work_projection_for_project_root(project_root)
+        self.refresh_active_work_after_scan("pr_titles", project_root, unchanged)
     }
 
     /// SPEC-3075: resolve every branch's PR title off the UI thread in ONE
@@ -6307,8 +6327,7 @@ impl AppRuntime {
     ) -> Vec<OutboundEvent> {
         let unchanged =
             store_work_scan_value(&mut self.work_ai_summaries, project_root, ai_summaries);
-        note_work_scan_result("ai_summaries", unchanged);
-        self.refresh_active_work_projection_for_project_root(project_root)
+        self.refresh_active_work_after_scan("ai_summaries", project_root, unchanged)
     }
 
     /// SPEC-3075 FR-006: optional AI polish for the rail summary. Runs off the UI
