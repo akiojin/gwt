@@ -2,7 +2,7 @@
 id: pr-lifecycle-monitoring
 title: PR ライフサイクル監視 — 作成からマージまでの状態を PM が一元的に把握する
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -61,7 +61,7 @@ Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが
 
 - **FR-001**: `pr.list` / `pr.view` が head branch 名を返す。
 - **FR-002**: owner Issue を返す。`closing_issues` が空の場合は head branch 名からの導出（`work/issue-N` → #N）を fallback として使い、導出したことを示す。
-- **FR-003**: CI 状態は summary だけでなく individual state の集計（SUCCESS / FAILURE / SKIPPED / IN_PROGRESS の件数）を返す。
+- **FR-003**: CI 状態は summary だけでなく individual state の集計（SUCCESS / FAILURE / SKIPPED / IN_PROGRESS の件数）を返す。同じ workflow の同じ名前の検査に、より新しい実行があるとき、古い CANCELLED は数えない。一覧・詳細・完了の確かめ・自動の配達の関門で同じ扱いにする。関門は、同じ名前の必須の検査が複数あるとき、1 つでも失敗か未完了なら通さない。
 - **FR-004**: `mergeable` が CONFLICTING の PR について、衝突ファイル一覧と base からの遅れコミット数を返す。
 - **FR-005**: `lifecycle` の `READY_TO_PROMOTE` は CI とレビュー等の条件を満たした Draft の分類とする。分類だけでマージ停止は解除されない。
 - **FR-006**: PM は停止目的の Draft を自動 Ready 化の対象から除外し、停止解除の明示指示を待つ。停止中でない `READY_TO_PROMOTE` の PR は、PM が `pr.ready` を実行する。
@@ -125,3 +125,4 @@ Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが
 - v1 r1（2026-12-04）：初版。Issue #3835 から転記（#8148 第10弾）。Addendum（2026-09-11）と FR-5735 追補（2026-09-07）を含む統合状態を転記。
 - v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #3835 の本文、設計は plan のコメント 5486519121）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001〜FR-008 と FR-5735 の 9 件すべて、AC は AC-015 を除く 20 件、および目的・対象外・用語・振る舞い・依存仕様。転記注記の plan コメント ID と FR-5735 追補の日付も原典と合っていなかった）。
 - v3 r1（2026-12-17）：akiojin 名義の PR 作成時に auto-merge を有効化し、停止目的の Draft は明示解除まで自動 Ready 化から除外する（FR-005・FR-006、AC-007・AC-012・AC-013）。
+- v4 r1（2026-12-25、#3835）：意味変更。FR-003 に、取り消された古い検査と、同じ名前の検査が複数あるときの扱いを加えた。場所ごとに扱いが違い、置き換えられた古い実行だけで CI の失敗と見ていたためである。

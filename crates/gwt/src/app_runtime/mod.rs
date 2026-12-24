@@ -2707,6 +2707,8 @@ pub struct AppRuntime {
     pub(crate) update_download_in_flight: Option<ClientId>,
     pub(crate) update_download_cancel: Option<tokio::sync::watch::Sender<bool>>,
     pub(crate) update_download_retry: Option<(gwt_core::update::UpdateState, ClientId)>,
+    /// Failed automatic download waiting for its next attempt.
+    pub(crate) automatic_update_retry: Option<crate::update_front_door::AutomaticDownloadRetry>,
     pub(crate) pending_update_version_resolutions: HashMap<(ClientId, String), Arc<()>>,
     pub(crate) last_download_manifest: Option<gwt_core::update::PendingUpdateManifest>,
     /// Newest discovery to retry if the active download fails.
@@ -5746,6 +5748,7 @@ impl AppRuntime {
             update_download_in_flight: None,
             update_download_cancel: None,
             update_download_retry: None,
+            automatic_update_retry: None,
             pending_update_version_resolutions: Default::default(),
             last_download_manifest: None,
             deferred_update_discovery: None,

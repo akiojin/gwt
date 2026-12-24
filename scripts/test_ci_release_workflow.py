@@ -42,6 +42,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
         return subprocess.check_output(["git", *args], cwd=self.repo, text=True,
                                        stderr=subprocess.STDOUT).strip()
 
+    def remote_head(self, branch):
+        line = self.git("ls-remote", "origin", f"refs/heads/{branch}")
+        return line.split()[0] if line else None
+
     def commit(self, value):
         (self.repo / "source.txt").write_text(value, encoding="utf-8")
         self.git("add", "source.txt")
@@ -59,18 +63,39 @@ class ReleaseWorkflowTests(unittest.TestCase):
         result = self.run_step("prepare-release.yml", "Guard against existing release snapshot")
         self.assertEqual(result.returncode, 0, result.stderr)
         frozen = self.commit("version bump")
-        self.git("push", "origin", "develop")
         result = self.run_step("prepare-release.yml", "Freeze release snapshot")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.remote_head("develop"), frozen, "the bump lands with its snapshot")
+        self.assertIn("branch=release/v1.0.1", Path(self.env["GITHUB_OUTPUT"]).read_text())
         self.commit("subsequent delivery")
         self.git("push", "origin", "develop")
-        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/release/v1.0.1").split()[0], frozen)
+        self.assertEqual(self.remote_head("release/v1.0.1"), frozen)
         result = self.run_step("prepare-release.yml", "Guard against existing release snapshot")
         self.assertNotEqual(result.returncode, 0, "a rerun must refuse before another version bump")
         self.assertIn("release.status", result.stderr)
         result = self.run_step("prepare-release.yml", "Freeze release snapshot")
         self.assertNotEqual(result.returncode, 0, "a second push must not move the frozen head")
-        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/release/v1.0.1").split()[0], frozen)
+        self.assertEqual(self.remote_head("release/v1.0.1"), frozen)
+
+    def test_the_bump_reaches_develop_only_together_with_its_snapshot(self):
+        before = self.remote_head("develop")
+        self.git("push", "origin", "HEAD:refs/heads/release/v1.0.1")
+        self.commit("version bump")
+        result = self.run_step("prepare-release.yml", "Freeze release snapshot")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.remote_head("develop"), before,
+                         "a bump without its snapshot could never be released again")
+
+        # The other half: develop moved, so no snapshot may appear either.
+        self.git("push", "origin", ":refs/heads/release/v1.0.1")
+        self.git("push", "origin", "HEAD:refs/heads/develop")
+        self.git("reset", "--hard", "HEAD~1")
+        moved = self.remote_head("develop")
+        self.commit("another version bump")
+        result = self.run_step("prepare-release.yml", "Freeze release snapshot")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.remote_head("develop"), moved, "develop is never forced")
+        self.assertIsNone(self.remote_head("release/v1.0.1"))
 
     def test_develop_and_frozen_snapshot_pass_after_develop_advances(self):
         snapshot = self.commit("version bump")

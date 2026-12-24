@@ -638,6 +638,7 @@ fn publish_update_download(
                         }));
                         events.extend(app.update_staged_events(&manifest.version));
                         app.last_download_manifest = Some(manifest);
+                        app.automatic_update_retry = None;
                         None
                     }
                     Err(error) => Some(("Persist pending", "persist_pending", error)),
@@ -654,6 +655,11 @@ fn publish_update_download(
                     .to_string_lossy()
                     .into_owned(),
             ));
+            if app.update_download_in_flight.as_deref()
+                == Some(app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID)
+            {
+                schedule_automatic_update_retry(app);
+            }
         }
     }
     events.extend(finish_update_download(app, None));
@@ -661,6 +667,27 @@ fn publish_update_download(
         events.extend(start_update_download(app, state, client_id));
     }
     events
+}
+
+fn schedule_automatic_update_retry(app: &mut AppRuntime) {
+    let Some(gwt_core::update::UpdateState::Available { latest, .. }) = &app.pending_update else {
+        return;
+    };
+    let retry = update_front_door::AutomaticDownloadRetry::after_failure(
+        app.automatic_update_retry.as_ref(),
+        latest,
+    );
+    let wait = retry.wait();
+    gwt_core::update::log_update_event(
+        "download_retry_scheduled",
+        &[
+            ("version", retry.version()),
+            ("wait_secs", &wait.as_secs().to_string()),
+        ],
+    );
+    app.automatic_update_retry = Some(retry.clone());
+    app.proxy
+        .send(UserEvent::RetryAutomaticUpdate { retry, wait });
 }
 
 fn update_download_failure(stage: &str, reason: String, log_path: String) -> OutboundEvent {
@@ -3010,6 +3037,11 @@ enum UserEvent {
     },
     CancelUpdateDownload {
         version: Option<String>,
+    },
+    /// Download again after a failed automatic download, once `wait` is over.
+    RetryAutomaticUpdate {
+        retry: update_front_door::AutomaticDownloadRetry,
+        wait: std::time::Duration,
     },
     UpdateDownloadProgress(OutboundEvent),
     UpdateDownloadFinished(Result<update_front_door::PreparedUpdate, String>),
@@ -5907,6 +5939,7 @@ mod tests {
             update_download_in_flight: None,
             update_download_cancel: None,
             update_download_retry: None,
+            automatic_update_retry: None,
             pending_update_version_resolutions: Default::default(),
             last_download_manifest: None,
             deferred_update_discovery: None,
@@ -6556,6 +6589,86 @@ mod tests {
         let log = fs::read_to_string(gwt_core::update::update_log_path()).unwrap();
         let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
         assert_eq!(last["reason"], "settings_unavailable");
+    }
+
+    #[test]
+    fn a_failed_automatic_download_is_tried_again_after_a_wait() {
+        let temp = tempdir().expect("tempdir");
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        gwt::update_settings::set(Some(true)).unwrap();
+        gwt::save_issue_monitor_prefs(
+            &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
+            &gwt::IssueMonitorPrefs {
+                autonomous_mode: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let tab = sample_project_tab(
+            "tab-1",
+            "Repo",
+            repo,
+            ProjectKind::Git,
+            &[WindowPreset::Shell],
+        );
+        let (mut runtime, user_events) =
+            sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+        let state = gwt_core::update::UpdateState::Available {
+            current: "9.105.0".into(),
+            latest: "9.106.0".into(),
+            release_url: "https://example.invalid/release".into(),
+            asset_url: Some("https://example.invalid/gwt.tar.gz".into()),
+            checked_at: gwt_core::timestamp::UtcTimestamp::now(),
+        };
+        let fail = |runtime: &mut AppRuntime, client_id: &str, cancelled: bool| {
+            assert!(super::admit_update_download(runtime, &state, client_id).0);
+            let (cancel, _cancelled) = tokio::sync::watch::channel(false);
+            runtime.update_download_cancel = Some(cancel);
+            if cancelled {
+                runtime.cancel_update_download(None);
+            }
+            super::publish_update_download(runtime, Err("fixture failure".into()));
+            assert!(runtime.update_download_in_flight.is_none());
+            std::mem::take(&mut *user_events.lock().unwrap())
+                .into_iter()
+                .filter_map(|event| match event {
+                    UserEvent::RetryAutomaticUpdate { retry, wait } => Some((retry, wait)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let restarts =
+            |runtime: &mut AppRuntime, retry: &crate::update_front_door::AutomaticDownloadRetry| {
+                runtime.retry_automatic_update_download(retry);
+                std::mem::take(&mut *user_events.lock().unwrap())
+                    .iter()
+                    .filter(|event| matches!(event, UserEvent::ApplyUpdateStart { .. }))
+                    .count()
+            };
+        let automatic = crate::app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID;
+
+        assert!(
+            fail(&mut runtime, "manual", false).is_empty(),
+            "a person decides whether to retry their own download"
+        );
+        assert!(fail(&mut runtime, automatic, true).is_empty());
+
+        let first = fail(&mut runtime, automatic, false);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].1.as_secs(), 5 * 60);
+        assert_eq!(restarts(&mut runtime, &first[0].0), 1);
+
+        let second = fail(&mut runtime, automatic, false);
+        assert_eq!(second[0].1.as_secs(), 10 * 60);
+        assert_eq!(
+            restarts(&mut runtime, &first[0].0),
+            0,
+            "a wait that a later failure replaced starts nothing"
+        );
+        runtime.cancel_update_download(None);
+        assert_eq!(restarts(&mut runtime, &second[0].0), 0);
     }
 
     #[test]
@@ -12948,6 +13061,20 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::CancelUpdateDownload { version }) => {
                 clients.dispatch(app.cancel_update_download(version));
+            }
+            Event::UserEvent(UserEvent::RetryAutomaticUpdate { retry, wait }) => {
+                if !wait.is_zero() {
+                    let proxy = proxy.clone();
+                    drop(runtime.handle().spawn(async move {
+                        tokio::time::sleep(wait).await;
+                        let _ = proxy.send_event(UserEvent::RetryAutomaticUpdate {
+                            retry,
+                            wait: std::time::Duration::ZERO,
+                        });
+                    }));
+                } else if update_apply_admission.accepts_discovery() {
+                    app.retry_automatic_update_download(&retry);
+                }
             }
             Event::UserEvent(UserEvent::UpdateDownloadProgress(progress)) => {
                 if app.update_download_cancel.as_ref().is_some_and(|cancel| !*cancel.borrow()) {

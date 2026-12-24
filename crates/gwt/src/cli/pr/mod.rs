@@ -7530,6 +7530,21 @@ fn main() -> ExitCode {
         }
     }
 
+    /// The real `gh pr checks` refuses a read that names an unknown field, so
+    /// every read paid for a second process.
+    #[test]
+    fn pr_checks_are_read_with_one_gh_call() {
+        crate::cli::test_support::with_fake_gh_capture("success", |repo_path, argv| {
+            fetch_pr_checks_via_gh("akiojin/gwt", repo_path, 12).expect("checks");
+            let log = std::fs::read_to_string(argv).unwrap();
+            let reads = log
+                .lines()
+                .filter(|line| line.starts_with("[\"pr\", \"checks\""))
+                .count();
+            assert_eq!(reads, 1, "{log}");
+        });
+    }
+
     #[test]
     fn issue_5108_pr_checks_do_not_infer_unknown_required_membership() {
         with_fake_gh("checks-pending-partial-required", |repo_path| {
@@ -7665,7 +7680,7 @@ fn main() -> ExitCode {
             let checks = fetch_pr_checks_via_gh("akiojin/gwt", repo_path, 12).expect("checks");
             assert!(checks.summary.contains("PR #12"));
             assert_eq!(checks.checks.len(), 1);
-            assert_eq!(checks.checks[0].conclusion, "SUCCESS");
+            assert_eq!(checks.checks[0].conclusion, "pass");
 
             let run_log =
                 crate::cli::actions::fetch_actions_run_log_via_gh("akiojin", "gwt", repo_path, 90)

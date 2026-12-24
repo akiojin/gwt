@@ -2575,6 +2575,15 @@ class _FileIndexSourceSnapshotChanged(RuntimeError):
     """A filesystem source disappeared or was renamed during fixed capture."""
 
 
+def _is_usable_file_index_v2_name(rel_path: str) -> bool:
+    try:
+        # A name that is not UTF-8 on disk arrives with lone surrogates.
+        rel_path.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return _is_safe_file_index_v2_logical_path(rel_path)
+
+
 def _collect_file_index_v2_files_strict(project_root: Path) -> List[tuple[str, Path]]:
     """Collect v2 sources without turning I/O failures into deletions."""
     policy = load_index_path_policy()
@@ -2598,6 +2607,7 @@ def _collect_file_index_v2_files_strict(project_root: Path) -> List[tuple[str, P
         ) from error
 
     result: List[tuple[str, Path]] = []
+    unusable: List[str] = []
     for current_root, directories, files in os.walk(
         project_root, onerror=fail_walk
     ):
@@ -2634,6 +2644,10 @@ def _collect_file_index_v2_files_strict(project_root: Path) -> List[tuple[str, P
             path = root_path / filename
             if is_binary_file(path):
                 continue
+            normalized_path = f"{normalized_root}/{filename}" if normalized_root else filename
+            if not _is_usable_file_index_v2_name(normalized_path):
+                unusable.append(normalized_path)
+                continue
             try:
                 size = path.stat().st_size
             except FileNotFoundError as error:
@@ -2645,8 +2659,8 @@ def _collect_file_index_v2_files_strict(project_root: Path) -> List[tuple[str, P
                     f"file-index-v2 source stat failed: {relative_path}: {error}"
                 ) from error
             if size <= MAX_FILE_SIZE:
-                normalized_path = f"{normalized_root}/{filename}" if normalized_root else filename
                 result.append((normalized_path, path))
+    _warn_unusable_paths("visible", unusable)
     return result
 
 
@@ -2884,25 +2898,28 @@ def _canonical_git_tree(root: Path) -> Optional[Dict[str, Optional[str]]]:
     return {"reference": None, "root_tree_oid": None, "tree_prefix": tree_prefix}
 
 
-def _canonical_git_rel_path(raw_path: bytes, tree_prefix: str) -> str:
+def _canonical_git_rel_path(raw_path: bytes, tree_prefix: str) -> Optional[str]:
+    """Return the project-relative path, or None for a name the index cannot hold.
+
+    One such file must not stop the index of every other file.
+    """
+    prefix = tree_prefix.encode("utf-8")
+    if not raw_path.startswith(prefix):
+        raise RuntimeError("git tree path escaped the project prefix")
     try:
-        repo_rel_path = raw_path.decode("utf-8", errors="strict")
-    except UnicodeDecodeError as error:
-        raise RuntimeError("git tree path is not valid UTF-8") from error
-    if tree_prefix:
-        if not repo_rel_path.startswith(tree_prefix):
-            raise RuntimeError("git tree path escaped the project prefix")
-        repo_rel_path = repo_rel_path[len(tree_prefix) :]
-    parts = repo_rel_path.split("/")
-    if (
-        not repo_rel_path
-        or repo_rel_path.startswith("/")
-        or "\\" in repo_rel_path
-        or any(part in {"", ".", ".."} for part in parts)
-        or any(ord(char) < 32 or ord(char) == 127 for char in repo_rel_path)
-    ):
-        raise RuntimeError("git tree path is unsafe for file-index-v2")
-    return repo_rel_path
+        rel_path = raw_path[len(prefix) :].decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return None
+    return rel_path if _is_safe_file_index_v2_logical_path(rel_path) else None
+
+
+def _warn_unusable_paths(source: str, names: Sequence[Any]) -> None:
+    if names:
+        print(
+            f"Warning: {len(names)} {source} file(s) are not indexed because their "
+            f"names are not usable, e.g. {ascii(names[0])}",
+            file=sys.stderr,
+        )
 
 
 def _git_worktree_dirty_paths(root: Path) -> set[str]:
@@ -2913,8 +2930,9 @@ def _git_worktree_dirty_paths(root: Path) -> set[str]:
         raise RuntimeError("git diff-files failed during source capture")
     dirty = set()
     for raw_path in completed.stdout.split(b"\0"):
-        if raw_path:
-            dirty.add(_canonical_git_rel_path(raw_path, ""))
+        rel_path = _canonical_git_rel_path(raw_path, "") if raw_path else None
+        if rel_path is not None:
+            dirty.add(rel_path)
     return dirty
 
 
@@ -2945,6 +2963,8 @@ def _git_index_blob_entries(root: Path) -> List[tuple[str, str, int]]:
         ):
             raise RuntimeError("git index returned an invalid blob OID")
         rel_path = _canonical_git_rel_path(raw_path, "")
+        if rel_path is None:
+            continue
         if rel_path in normalized_paths:
             raise RuntimeError("git index contains duplicate normalized paths")
         normalized_paths.add(rel_path)
@@ -2997,6 +3017,7 @@ def _git_tree_blob_entries(
         raise RuntimeError("git ls-tree failed for the pinned canonical tree")
     entries: List[tuple[str, str, int]] = []
     normalized_paths = set()
+    unusable: List[bytes] = []
     for raw_entry in completed.stdout.split(b"\0"):
         if not raw_entry:
             continue
@@ -3009,6 +3030,9 @@ def _git_tree_blob_entries(
         if header_parts[1] != b"blob" or header_parts[0] not in {b"100644", b"100755"}:
             continue
         rel_path = _canonical_git_rel_path(raw_path, tree_prefix)
+        if rel_path is None:
+            unusable.append(raw_path)
+            continue
         try:
             oid = header_parts[2].decode("ascii", errors="strict").lower()
             size = int(header_parts[3])
@@ -3031,6 +3055,7 @@ def _git_tree_blob_entries(
         ):
             continue
         entries.append((rel_path, oid, size))
+    _warn_unusable_paths("canonical", unusable)
     entries.sort(key=lambda item: item[0])
     return entries
 
@@ -6717,20 +6742,19 @@ def _load_memory_documents(
     contains at most one entry describing the source file's mtime/size.
     Missing file → both empty. Empty file → empty memory but a manifest
     entry so that the runner can still detect future content additions.
+    A file that cannot be read raises ``ValueError``.
     """
     source_path = _work_notes_source_path(project_root, repo_hash, "memory.md")
     if not source_path.is_file():
         return [], []
 
+    # An unreadable log is not an empty one: returning no records would delete
+    # every indexed entry.
     try:
         content = source_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return [], []
-
-    try:
         stat = source_path.stat()
-    except OSError:
-        return [], []
+    except (OSError, UnicodeDecodeError) as error:
+        raise ValueError(f"invalid memory corpus: {source_path}: {error}") from error
     manifest_entries = [
         {
             # The manifest key switches to the absolute home path after the
@@ -7281,20 +7305,19 @@ def _load_discussion_documents(
 
     The source is the machine-local home work-notes file when present,
     otherwise the legacy repo-local ``.gwt/work/discussions.md`` (SPEC-3214).
+    A file that cannot be read raises ``ValueError``.
     """
     source_path = _work_notes_source_path(project_root, repo_hash, "discussions.md")
     if not source_path.is_file():
         return [], []
 
+    # An unreadable log is not an empty one: returning no records would delete
+    # every indexed entry.
     try:
         content = source_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return [], []
-
-    try:
         stat = source_path.stat()
-    except OSError:
-        return [], []
+    except (OSError, UnicodeDecodeError) as error:
+        raise ValueError(f"invalid discussion corpus: {source_path}: {error}") from error
     manifest_entries = [
         {
             # The manifest key switches to the absolute home path after the
@@ -8727,8 +8750,8 @@ def _scope_status_v2(
         if source_entries:
             source_document_count = len({record["id"] for record in _build_spec_records(documents)})
     elif scope == "memory":
-        documents, source_entries = _load_memory_documents(source_root or "", repo_hash)
         try:
+            documents, source_entries = _load_memory_documents(source_root or "", repo_hash)
             instructions, instruction_entries = _load_user_instruction_records(repo_hash)
         except ValueError:
             # A corrupt source must not invalidate the last verified store.
@@ -8742,8 +8765,13 @@ def _scope_status_v2(
         documents, _ = _load_board_documents(repo_hash, source_root)
         source_document_count = len({record["id"] for record in _build_board_records(documents)})
     elif scope == "discussions":
-        documents, _ = _load_discussion_documents(source_root or "", repo_hash)
-        source_document_count = len({record["id"] for record in _build_discussion_records(documents)})
+        try:
+            documents, _ = _load_discussion_documents(source_root or "", repo_hash)
+        except ValueError:
+            # As for memory: keep the last verified count.
+            pass
+        else:
+            source_document_count = len({record["id"] for record in _build_discussion_records(documents)})
     elif scope == "works":
         documents, _ = _load_work_documents(repo_hash, source_root)
         source_document_count = len({record["id"] for record in _build_work_records(documents)})
