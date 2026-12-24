@@ -105,6 +105,7 @@ pub mod recovery_delivery;
 pub mod runtime_daemon_events;
 pub mod runtime_gc;
 pub mod session_inventory;
+pub mod setup_checks;
 pub mod spec_tasks;
 pub mod spotlight;
 pub mod start_work;

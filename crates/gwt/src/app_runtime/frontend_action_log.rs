@@ -567,6 +567,13 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 None => action,
             }
         }
+        // The name and email address stay out of the log.
+        FrontendEvent::SaveGitIdentity { .. } => {
+            FrontendUserActionLog::new("save_git_identity", "first_run_setup")
+        }
+        FrontendEvent::StartGithubSignIn { .. } => {
+            FrontendUserActionLog::new("start_github_sign_in", "first_run_setup")
+        }
         FrontendEvent::AddExecutionEnvironment { via_tool, .. } => {
             FrontendUserActionLog::new("add_execution_environment", "execution_environments")
                 .agent(via_tool)
@@ -900,6 +907,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::GetProjectEnvironmentSet
         | FrontendEvent::SetProjectEnvironmentSet { .. }
         | FrontendEvent::GetFirstRunSetup { .. }
+        | FrontendEvent::GetSetupChecks
         | FrontendEvent::PasteImage { .. }
         | FrontendEvent::PasteImageUploaded { .. }
         | FrontendEvent::AttachmentUploadFailed { .. }
