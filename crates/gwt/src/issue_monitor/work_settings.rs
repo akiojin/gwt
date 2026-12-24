@@ -102,6 +102,16 @@ impl IssueMonitorPrefs {
         Ok(())
     }
 
+    /// The tools whose usage limit is in force now.
+    pub(crate) fn tools_at_limit(&self) -> Vec<String> {
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        self.provider_quota_holds
+            .keys()
+            .filter(|tool| hold_reset_after(&self.provider_quota_holds, tool, now).is_some())
+            .cloned()
+            .collect()
+    }
+
     pub fn issue_work_settings(&self, issue_number: u64) -> IssueWorkSettings {
         let record = self.work_settings.get(&issue_number);
         let kind = record.and_then(|record| record.kind);

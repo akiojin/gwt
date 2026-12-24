@@ -118,6 +118,7 @@ pub mod web_protocol_enums;
 pub mod window_registry;
 pub mod window_state;
 pub mod work_notes;
+pub mod work_results;
 pub(crate) mod workspace_update_receipt;
 pub mod worktree;
 pub mod worktree_form;

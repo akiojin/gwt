@@ -4134,17 +4134,44 @@ pub(crate) fn prepare_owner_agent_admission(
             )?
         };
         let assignment = member.assignment.as_ref().expect("reserved assignment");
+        let worked_issue = issue_monitor_issue_number.or(config.linked_issue_number);
+        let work = worked_issue.and_then(|number| {
+            let path = crate::issue_monitor_prefs_path_for_repo_path(input.project_root);
+            let prefs = crate::load_issue_monitor_prefs(&path).ok()?;
+            Some((prefs.issue_work_settings(number), prefs.tools_at_limit()))
+        });
         // A session without an Issue has no level to record.
-        let level = issue_monitor_issue_number
-            .or(config.linked_issue_number)
-            .and_then(|number| {
-                crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
-                    input.project_root,
-                ))
-                .ok()
-                .map(|prefs| prefs.issue_work_settings(number).level)
-            });
-        record_model_rank(config, level);
+        record_model_rank(config, work.as_ref().map(|(work, _)| work.level));
+        // Only a session that starts work counts: a resumed conversation goes
+        // on with its own, and a review judges somebody else's.
+        if let Some(number) = worked_issue.filter(|_| {
+            !review_dispatch
+                && !input.is_continue_work
+                && input.restore_source.is_none()
+                && saved_switch_source.is_none()
+                && config.session_mode == gwt_agent::SessionMode::Normal
+        }) {
+            let sent_back = crate::issue_monitor_launch_delivery_requeue_reason(
+                &crate::issue_monitor_prefs_path_for_repo_path(input.project_root),
+                number,
+                launch_feedback_context
+                    .as_ref()
+                    .and_then(|feedback| feedback.issue_monitor_delivery_id.as_deref()),
+            )
+            .is_some();
+            let start = crate::work_results::WorkStart {
+                tool: config.agent_id.command(),
+                model: config.model.as_deref(),
+                kind: work.as_ref().and_then(|(work, _)| work.kind),
+                level: work.as_ref().map(|(work, _)| work.level),
+                sent_back,
+                limited: work.map(|(_, limited)| limited).unwrap_or_default(),
+            };
+            if let Err(error) = crate::work_results::record_start(input.project_root, number, start)
+            {
+                tracing::warn!(%error, number, "the start of this work could not be recorded");
+            }
+        }
         config
             .env_vars
             .insert("GWT_AGENT_MEMBER_ID".into(), member.agent_member_id);

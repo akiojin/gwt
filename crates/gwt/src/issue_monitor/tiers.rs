@@ -477,6 +477,7 @@ pub(crate) fn record_work_done_tier_landing(
     {
         return Ok(());
     }
+    crate::work_results::record_landing(&target.work_event_root, execution.owner_number)?;
     let path = issue_monitor_prefs_path_for_repo_path(&target.work_event_root);
     let prefs = load_issue_monitor_prefs(&path)?;
     if !prefs.launch_auto
