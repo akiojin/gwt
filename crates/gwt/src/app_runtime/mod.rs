@@ -1008,6 +1008,13 @@ pub(crate) struct RemoteOwnerSnapshotCompletion {
     pub(crate) result: Result<RemoteRuntimeSnapshot, String>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ProjectForceStopRevision {
+    control: u64,
+    status: u64,
+    full_status: u64,
+}
+
 #[derive(Clone)]
 pub(crate) enum RemoteOwnerLaunchRequest {
     Agent {
@@ -1945,6 +1952,8 @@ pub(crate) struct ProjectRuntimeState {
     last_hub_autonomy: std::cell::RefCell<Option<gwt::ProjectAutonomyView>>,
     pub(crate) issue_monitor_list_revision: std::cell::Cell<u64>,
     pub(crate) issue_monitor_status_revision: std::cell::Cell<u64>,
+    /// Capacity overlays advance the cache revision but do not refresh drain state.
+    issue_monitor_full_status_revision: std::cell::Cell<u64>,
     pub(crate) issue_monitor_inbox_revision: std::cell::Cell<u64>,
     issue_monitor_inbox_broadcast_revision: std::cell::Cell<Option<u64>>,
     pub(crate) issue_monitor_inbox_cache:
@@ -2073,6 +2082,7 @@ pub(crate) fn initial_project_states(
                     last_hub_autonomy: Default::default(),
                     issue_monitor_list_revision: Default::default(),
                     issue_monitor_status_revision: Default::default(),
+                    issue_monitor_full_status_revision: Default::default(),
                     issue_monitor_inbox_revision: Default::default(),
                     issue_monitor_inbox_broadcast_revision: Default::default(),
                     issue_monitor_inbox_cache: Default::default(),
@@ -5241,6 +5251,7 @@ impl AppRuntime {
                     last_hub_autonomy: Default::default(),
                     issue_monitor_list_revision: Default::default(),
                     issue_monitor_status_revision: Default::default(),
+                    issue_monitor_full_status_revision: Default::default(),
                     issue_monitor_inbox_revision: Default::default(),
                     issue_monitor_inbox_broadcast_revision: Default::default(),
                     issue_monitor_inbox_cache: Default::default(),
@@ -10566,9 +10577,9 @@ impl AppRuntime {
         status: &gwt::IssueMonitorStatusView,
     ) {
         if let Some(state) = project_root.and_then(|root| self.project_state_for_root(root)) {
-            state
-                .issue_monitor_status_revision
-                .set(state.issue_monitor_status_revision.get().wrapping_add(1));
+            let revision = state.issue_monitor_status_revision.get().wrapping_add(1);
+            state.issue_monitor_status_revision.set(revision);
+            state.issue_monitor_full_status_revision.set(revision);
             state
                 .issue_monitor_status_cache
                 .replace(Some(status.clone()));
@@ -14677,10 +14688,11 @@ impl AppRuntime {
         let Some(state) = self.project_state(context) else {
             return Vec::new();
         };
-        let revision = (
-            state.issue_monitor_list_revision.get(),
-            state.issue_monitor_status_revision.get(),
-        );
+        let revision = ProjectForceStopRevision {
+            control: state.issue_monitor_list_revision.get(),
+            status: state.issue_monitor_status_revision.get(),
+            full_status: state.issue_monitor_full_status_revision.get(),
+        };
         let mut events = Vec::new();
         let root = context.project_root.clone();
         let proxy = self.proxy.for_project(context.clone());
@@ -14741,7 +14753,7 @@ impl AppRuntime {
         &self,
         project_root: &Path,
         client_id: ClientId,
-        revision: (u64, u64),
+        revision: ProjectForceStopRevision,
         error: Option<String>,
         status: Option<Box<gwt::IssueMonitorStatusView>>,
     ) -> Vec<OutboundEvent> {
@@ -14756,18 +14768,25 @@ impl AppRuntime {
             let Some(state) = self.project_state(&context) else {
                 return events;
             };
-            // As in issue_monitor_list_prepared_events, a control invalidates
-            // the read, while a newer published status already owns the UI.
-            if state.issue_monitor_list_revision.get() != revision.0 {
+            // A control invalidates the read. A newer full status supersedes
+            // it, while a capacity observation supersedes only its own fields.
+            if state.issue_monitor_list_revision.get() != revision.control {
                 events.extend(self.project_force_stop_worker(&context, client_id, None));
                 return events;
             }
-            if state.issue_monitor_status_revision.get() != revision.1 {
+            if state.issue_monitor_full_status_revision.get() != revision.full_status {
                 let Some(current) = state.issue_monitor_status_cache.borrow().clone() else {
                     return events;
                 };
                 *status = current;
             } else {
+                if state.issue_monitor_status_revision.get() != revision.status {
+                    if let Some(current) = state.issue_monitor_status_cache.borrow().as_ref() {
+                        status.agent_capacity.clone_from(&current.agent_capacity);
+                        status.max_active_agents = current.max_active_agents;
+                        status.max_active_agents_override = current.max_active_agents_override;
+                    }
+                }
                 self.remember_issue_monitor_status(Some(project_root), &status);
             }
             events.push(OutboundEvent::project(

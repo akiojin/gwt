@@ -2757,7 +2757,7 @@ enum UserEvent {
     ProjectForceStopComplete {
         project_root: PathBuf,
         client_id: ClientId,
-        revision: (u64, u64),
+        revision: app_runtime::ProjectForceStopRevision,
         error: Option<String>,
         status: Option<Box<gwt::IssueMonitorStatusView>>,
     },
