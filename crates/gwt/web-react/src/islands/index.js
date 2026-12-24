@@ -15,6 +15,7 @@ import { ToastStack } from "../surfaces/ToastStack.jsx";
 import { CustomAgentEnvEditor } from "../surfaces/CustomAgentEnvEditor.jsx";
 import { HookCenter } from "../surfaces/HookCenter.jsx";
 import { IndexSettings } from "../surfaces/IndexSettings.jsx";
+import { SearchWindow } from "../surfaces/SearchWindow.jsx";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
 export { focusWithoutScroll, revealNotification } from "../hosts/focus.js";
@@ -60,6 +61,7 @@ const islands = Object.freeze({
   "custom-agent-env-editor": CustomAgentEnvEditor,
   "hook-center": HookCenter,
   "index-settings": IndexSettings,
+  "search-window": SearchWindow,
   "release-notes": ReleaseNotesWindow,
   "workspace-state-notice": WorkspaceStateNotice,
   "logs-window": LogsWindow,

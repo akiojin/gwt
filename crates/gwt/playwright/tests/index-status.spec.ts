@@ -65,7 +65,7 @@ test("live backend replays fresh index health after reconnect and completes offl
         return send.call(this, data);
       };
     });
-    await reconnected.root.locator("[data-index-tab='search']").click();
+    await showIndexSearch(reconnected.root);
     await reconnected.root.locator(".index-search-input").fill("offline receiver acceptance");
     const reply = await page.waitForFunction(() => {
       const request = (window as any).__gwtLiveIndexSearchRequest;
@@ -78,9 +78,8 @@ test("live backend replays fresh index health after reconnect and completes offl
     // The wire contract omits suggestions when the vector is empty.
     expect(reply.suggestions ?? []).toEqual([]);
     await expect(reconnected.root.locator(".index-search-input")).toHaveValue("offline receiver acceptance");
-    await expect(reconnected.root.locator(".index-search-status")).toHaveText("No indexed results");
-    await expect(reconnected.root.locator(".index-search-layout")).toHaveAttribute("aria-busy", "false");
-    await expect(reconnected.root.locator(".index-run-button")).toBeEnabled();
+    await expect(reconnected.root.locator(".index-result-list")).toHaveAttribute("aria-busy", "false");
+    await expect(reconnected.root.locator(".index-search-status")).toHaveText("");
     // Only search response bodies are controlled; the page and transport above
     // still come from the isolated checkout and exercise a real reconnect.
     controlledHealth = true;
@@ -96,8 +95,7 @@ test("live backend replays fresh index health after reconnect and completes offl
           if (request.kind === "search_project_index") {
             const root = document.querySelector(`[data-id="${CSS.escape(request.id)}"] .index-search-root`)!;
             (window as any).__indexFrameRequest = { ...request,
-              disabledBeforeSend: (root.querySelector(".index-run-button") as HTMLButtonElement).disabled,
-              busyBeforeSend: root.querySelector(".index-search-layout")?.getAttribute("aria-busy") };
+              busyBeforeSend: root.querySelector(".index-result-list")?.getAttribute("aria-busy") };
             return;
           }
         }
@@ -119,7 +117,7 @@ test("live backend replays fresh index health after reconnect and completes offl
       try {
         input.value = fallback ? "frame error" : "frame result";
         input.dispatchEvent(new Event("input", { bubbles: true }));
-        (root.querySelector("form") as HTMLFormElement).requestSubmit();
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
         const request = (window as any).__indexFrameRequest;
         const previousNode = list.firstChild;
         const expected = fallback ? "Controlled search unavailable" : "Frame result";
@@ -127,8 +125,7 @@ test("live backend replays fresh index health after reconnect and completes offl
         const rendered = new Promise<void>((resolve, reject) => {
           deadline = setTimeout(() => reject(new Error("search response render exceeded one second")), 1000);
           observer = new MutationObserver(records => {
-            renders += records.filter(record => record.target === list)
-              .flatMap(record => Array.from(record.addedNodes)).length;
+            if (records.some(record => record.target === list && record.addedNodes.length)) renders += 1;
             if (fallback ? status.textContent === expected : list.textContent?.includes(expected)) resolve();
           });
           observer.observe(root, { childList: true, subtree: true, characterData: true });
@@ -143,8 +140,8 @@ test("live backend replays fresh index health after reconnect and completes offl
         const unchanged = list.firstChild === previousNode;
         await rendered;
         return { unchanged, renders, elapsedMs: performance.now() - started,
-          disabledBeforeSend: request.disabledBeforeSend, busyBeforeSend: request.busyBeforeSend,
-          busyAfter: root.querySelector(".index-search-layout")?.getAttribute("aria-busy"),
+          busyBeforeSend: request.busyBeforeSend,
+          busyAfter: root.querySelector(".index-result-list")?.getAttribute("aria-busy"),
           focusPreserved: document.activeElement === focused, hoverPreserved: root.matches(":hover") };
       } finally {
         clearTimeout(deadline);
@@ -154,7 +151,7 @@ test("live backend replays fresh index health after reconnect and completes offl
     }, fallback);
     for (const fallback of [false, true]) {
       const measured = await searchFrame(fallback);
-      expect(measured).toMatchObject({ unchanged: true, renders: 1, disabledBeforeSend: true,
+      expect(measured).toMatchObject({ unchanged: true, renders: 1,
         busyBeforeSend: "true", busyAfter: "false", focusPreserved: true, hoverPreserved: true });
       expect(measured.elapsedMs).toBeLessThan(1000);
       await testInfo.attach(`index-search-frame-${fallback ? "fallback" : "normal"}`, {
@@ -166,17 +163,17 @@ test("live backend replays fresh index health after reconnect and completes offl
           const input = root.querySelector(".index-search-input") as HTMLInputElement;
           input.value = "pending activation";
           input.dispatchEvent(new Event("input", { bubbles: true }));
-          (root.querySelector("form") as HTMLFormElement).requestSubmit();
+          input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
           const request = (window as any).__indexFrameRequest;
           window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: {
             kind: "project_index_search_results", id: request.id, request_id: request.request_id,
-            results: [{ title: "Unseen Board", target: { kind: "board" } }], suggestions: [],
+            results: [{ title: "Unseen Board", target: { kind: "board", entry_id: "unseen" } }], suggestions: [],
           } }));
           const shown = root.querySelector(".index-detail-title")?.textContent;
           (window as any).__captureIndexActivation = true;
           (window as any).__capturedIndexActivation = null;
           try {
-            (root.querySelector("[data-action='open-index-result']") as HTMLButtonElement).click();
+            (root.querySelector(".index-result-row") as HTMLButtonElement).click();
             return { shown, attemptedCreate: (window as any).__capturedIndexActivation };
           } finally { (window as any).__captureIndexActivation = false; }
         });
@@ -184,24 +181,17 @@ test("live backend replays fresh index health after reconnect and completes offl
         await expect(reconnected.root.locator(".index-detail-title")).toHaveText("Unseen Board");
       }
     }
+    await reconnected.root.locator("[data-action='clear-search']").click();
     await reconnected.root.locator(".index-search-health-summary").hover();
     await reconnected.root.locator(".index-search-input").focus();
     controlledHealth = true;
     const burst = await reconnected.root.evaluate(async (root, projectRoot) => {
       const summary = root.querySelector(".index-search-health-summary")!;
-      const health = root.querySelector(".index-health-table")!;
       const before = summary.innerHTML;
       const focused = document.activeElement;
-      const renders = { summary: 0, table: 0 };
-      const summaryObserver = new MutationObserver(records => {
-        renders.summary += records.reduce((count, record) => count + record.addedNodes.length, 0);
-      });
-      const tableObserver = new MutationObserver(records => {
-        renders.table += records.flatMap(record => Array.from(record.addedNodes))
-          .filter(node => node instanceof Element && node.matches("[data-role='index-settings-table']")).length;
-      });
-      summaryObserver.observe(summary, { childList: true });
-      tableObserver.observe(health, { childList: true });
+      let renders = 0;
+      const observer = new MutationObserver(() => { renders += 1; });
+      observer.observe(summary, { childList: true, subtree: true, characterData: true });
       try {
         for (let count = 1; count <= 50; count++) {
           window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: {
@@ -221,17 +211,16 @@ test("live backend replays fresh index health after reconnect and completes offl
         const unchanged = summary.innerHTML === before;
         await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
         return { unchanged, renders, summary: summary.textContent,
-          table: health.querySelector("tr[data-scope='issues']")?.textContent,
+          issues: summary.querySelector("[data-scope='issues'] .index-panel-count")?.textContent,
           focusPreserved: document.activeElement === focused };
       } finally {
-        summaryObserver.disconnect();
-        tableObserver.disconnect();
+        observer.disconnect();
       }
     }, status.project_root);
     expect(burst.unchanged).toBe(true);
-    expect(burst.renders).toEqual({ summary: 1, table: 1 });
-    expect(burst.summary).toContain("Ready 2/9");
-    expect(burst.table).toContain("50 docs");
+    expect(burst.renders).toBe(1);
+    expect(burst.summary).toContain("2/9 ready");
+    expect(burst.issues).toBe("50");
     expect(burst.focusPreserved).toBe(true);
     await testInfo.attach("index-health-frame-burst", { body: JSON.stringify(burst), contentType: "application/json" });
     const fallbackStarted = Date.now();
@@ -244,14 +233,15 @@ test("live backend replays fresh index health after reconnect and completes offl
       } }));
     }, status.project_root);
     try {
-      await expect(reconnected.table.locator("tr[data-scope='issues']")).toContainText("51 docs", { timeout: 1000 });
+      const summary = reconnected.root.locator(".index-search-health-summary");
+      await expect(summary.locator("[data-scope='issues'] .index-panel-count")).toHaveText("51", { timeout: 1000 });
       expect(Date.now() - fallbackStarted).toBeLessThan(1000);
-      await expect(reconnected.root.locator(".index-search-health-summary")).toContainText("Ready 1/9");
+      await expect(summary).toContainText("1/9 ready");
       await expect(reconnected.root.locator(".index-search-input")).toBeFocused();
     } finally {
       await page.evaluate(() => { window.requestAnimationFrame = (window as any).__indexRestoreRaf; });
     }
-    await reconnected.root.locator("[data-index-tab='health']").click();
+    await showIndexHealth(reconnected.root);
     await expect(reconnected.table.locator("tr[data-scope='issues'] .ready")).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme",
       testInfo.project.name.includes("light") ? "light" : "dark");
@@ -326,18 +316,17 @@ test.describe("Project Index status surface", () => {
     await expect(table.locator("thead th[data-worktree-hash='wtAhash']"))
       .toContainText("develop");
 
-    // The same committed status updates the visible Search summary and the
-    // hidden Health table; opening Health must not be the update trigger.
-    await root.locator("[data-index-tab='search']").click();
+    // The same committed status feeds the Search summary and the table.
+    await showIndexSearch(root);
     await page.evaluate(() => window.__gwtFixtureWebSocket.setIndexStatus({
       state: "ready", scopes: {
         issues: { healthy: true, repair_required: false, document_count: 27 },
         specs: { healthy: true, repair_required: false, document_count: 6 },
       }, worktrees: {},
     }));
-    await expect(root.locator(".index-search-health-summary")).toContainText("Ready 2/9");
+    await expect(root.locator(".index-search-health-summary")).toContainText("2/9 ready");
+    await showIndexHealth(root);
     await expect(table.locator("tr[data-scope='specs'] .settings-index-cell.ready")).toHaveCount(1);
-    await root.locator("[data-index-tab='health']").click();
     await expect(table.locator("tr[data-scope='issues'] .settings-index-cell.ready")).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("index-health-shared-state.png") });
     expect(errors).toEqual([]);
@@ -415,23 +404,34 @@ test.describe("Project Index status surface", () => {
 
     const summary = panel.locator("[data-role='index-search-health-summary']");
     await expect(summary).toBeVisible({ timeout: 10_000 });
-    await expect(summary).toContainText("Ready 1/9");
-    await expect(summary).toContainText("8 need attention");
+    await expect(summary).toContainText("1/9 ready");
+    await expect(summary.locator(".index-panel-row[data-scope]")).toHaveCount(9);
+    await expect(summary.locator("[data-scope='issues'] .index-panel-count")).toHaveText("12");
     // Issue #7729 AC-3 (SPEC #7007 item 15): the search offers the nine scopes
     // the health summary counts, files and docs outside the default selection.
     const chips = panel.locator(".index-scope-button");
-    await expect(chips).toHaveText(["Issues", "SPECs", "Board", "Discussions", "Work", "Reports", "Memory", "Files", "Docs"]);
-    await expect(panel.locator('.index-scope-button[aria-pressed="true"]')).toHaveCount(7);
-    await expect(panel.locator('.index-scope-button[data-scope="files"]')).toHaveAttribute("aria-pressed", "false");
-    await expect(panel.locator('.index-scope-button[data-scope="files-docs"]')).toHaveAttribute("aria-pressed", "false");
-    await expect(summary).toContainText("board (status unavailable)");
-    await expect(summary).toContainText("specs");
-    await expect(summary).toContainText("files · develop");
-    await expect(panel.locator(".settings-index-rebuild")).toHaveCount(0);
+    await expect(chips).toHaveText(["Issues", /^SPECs/, "Board", "Discussions", "Work", "Reports", "Memory", /^Files/, "Docs"]);
+    await expect(chips.locator("input:checked")).toHaveCount(7);
+    await expect(panel.locator('.index-scope-button[data-scope="files"] input')).not.toBeChecked();
+    await expect(panel.locator('.index-scope-button[data-scope="files-docs"] input')).not.toBeChecked();
+    // A scope that was read without an index says so where it is chosen, and
+    // offers the one thing to do about it.
+    await expect(panel.locator('.index-scope-button[data-scope="specs"]')).toContainText("not ready");
+    await expect(panel.locator("[data-role='index-not-ready']")).toContainText("SPECs can't be searched until its index is built.");
+    await summary.locator("[data-action='build-index'][data-scope='specs']").click();
+    await expect(summary.locator(".index-panel-row[data-scope='specs']")).toContainText("Building");
+    const rebuild = await page.evaluate(() => window.__gwtFixtureWebSocket.recordedSends.map(raw => JSON.parse(raw))
+      .findLast(message => message.kind === "rebuild_index_cell"));
+    expect(rebuild).toEqual({ kind: "rebuild_index_cell", project_root: "/fixture", scope: "specs" });
+    // The events of a rebuild carry no table: the counts read before stay, and
+    // a failure names its reason next to the scope.
+    await page.evaluate(() => window.__gwtFixtureWebSocket.setIndexStatus({ state: "error",
+      detail: "Python 3.10 or newer was not found", rebuild: { scope: "specs", state: "failed" } }));
+    await expect(summary.locator("[data-scope='specs'] .index-panel-failure")).toHaveText("Python 3.10 or newer was not found");
+    await expect(summary).toContainText("1/9 ready");
 
     await root.locator(".index-search-input").fill("workspace lifecycle");
-    await expect(root.locator(".index-run-button")).toBeEnabled();
-    await expect(panel.locator(".index-scope-button[data-scope='specs']")).toBeEnabled();
+    await expect(panel.locator(".index-scope-button[data-scope='specs'] input")).toBeEnabled();
 
     await summary.locator("[data-action='open-index-health']").click();
     await expect(root.locator("[data-index-panel='health']")).toBeVisible();
@@ -465,7 +465,7 @@ test.describe("Project Index status surface", () => {
 
     const summary = panel.locator("[data-role='index-search-health-summary']");
     await expect(summary).toBeVisible({ timeout: 10_000 });
-    await expect(summary).toContainText("Refreshing status");
+    await expect(summary).toContainText("Checking");
 
     await expect.poll(async () => {
       const refreshes = await readRefreshIndexStatusSends(page);
@@ -480,7 +480,7 @@ test.describe("Project Index status surface", () => {
     await page.evaluate(() => {
       window.__gwtFixtureWebSocket.flushRefreshStatus();
     });
-    await expect(summary).toContainText("Ready 1/9", { timeout: 10_000 });
+    await expect(summary).toContainText("1/9 ready", { timeout: 10_000 });
   });
 
   test("Index window Health scope-row Rebuild all dispatches without worktree_hash", async ({ page }, info) => {
@@ -637,9 +637,9 @@ test.describe("Project Index status surface", () => {
         .filter((message) => message.kind === "rebuild_index_cell").pop(),
     );
     expect(reportRebuild).toEqual({ kind: "rebuild_index_cell", project_root: "/fixture", scope: "reports" });
-    await root.locator("[data-index-tab='search']").click();
-    await expect(root.locator("[data-role='index-search-health-summary']")).toContainText("Ready 2/9");
-    await expect(root.locator(".index-scope-button[data-scope='reports']")).toHaveAttribute("aria-pressed", "true");
+    await showIndexSearch(root);
+    await expect(root.locator("[data-role='index-search-health-summary']")).toContainText("2/9 ready");
+    await expect(root.locator(".index-scope-button[data-scope='reports'] input")).toBeChecked();
     await root.locator(".index-search-input").fill("release decision");
     const request = await page.waitForFunction(() =>
       window.__gwtFixtureWebSocket.recordedSends.map((raw) => JSON.parse(raw))
@@ -651,7 +651,7 @@ test.describe("Project Index status surface", () => {
       request_id: request.request_id, query: request.query, scope: "reports", suggestions: [],
       results: [{ scope: "reports", title: "Release decision", subtitle: "qa · 2026-10-15T08:00:00Z · Issue #5429",
         preview: "Q: Can we release?\n\nA: Required checks pass.", distance: 0.08,
-        target: { kind: "report", report_id: "report-fixture", report_type: "qa", source_kind: "qa",
+        target: { kind: "report", report_id: "report-fixture", board_entry_id: "entry-fixture", report_type: "qa", source_kind: "qa",
           created_at: "2026-10-15T08:00:00Z", question: "Can we release?", body: "Required checks pass.", issue_numbers: [5429] } }],
     });
     const result = root.locator(".index-result-row");
@@ -686,9 +686,9 @@ test.describe("Project Index status surface", () => {
 
     const loading = root.locator(".index-search-loading");
     await expect(loading).toBeVisible({ timeout: 5_000 });
-    await expect(loading).toHaveAttribute("role", "status");
-    await expect(loading).toContainText("Searching semantic index");
-    await expect(root.locator(".index-search-layout")).toHaveAttribute("aria-busy", "true");
+    await expect(root.locator(".index-search-status")).toHaveAttribute("role", "status");
+    await expect(root.locator(".index-search-status")).toHaveText("Searching…");
+    await expect(root.locator(".index-result-list")).toHaveAttribute("aria-busy", "true");
 
     const animatedDot = loading.locator(".index-search-loading-dot").first();
     await expect(animatedDot).toBeVisible();
@@ -719,17 +719,12 @@ test.describe("Project Index status surface", () => {
     await page.goto(configuredUrl ? new URL(new URL(APP_URL).pathname, configuredUrl).toString() : APP_URL);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     const { root } = await openIndexSearchPanel(page);
-    await expect(root.locator(".index-search-input")).toHaveAttribute(
-      "placeholder",
-      "Search by meaning, e.g. work lifecycle",
-    );
-    await root.locator("[data-match-mode='all_terms']").click();
-    await expect(root.locator(".index-search-input")).toHaveAttribute(
-      "placeholder",
-      "All terms required, e.g. Work discussion",
-    );
+    const order = root.locator("[data-role='index-match-mode']");
+    await expect(order).toHaveValue("all_terms");
+    await order.selectOption("semantic");
+    await order.selectOption("all_terms");
     await root.locator(".index-scope-button[data-scope='board']").click();
-    await expect(root.locator(".index-scope-button[data-scope='board']")).toHaveAttribute("aria-pressed", "false");
+    await expect(root.locator(".index-scope-button[data-scope='board'] input")).not.toBeChecked();
     await root.locator(".index-search-input").fill("Workspace volatile");
 
     const request = await page.waitForFunction(() => {
@@ -752,7 +747,7 @@ test.describe("Project Index status surface", () => {
       query: "Workspace volatile",
     });
     expect(requestPayload.scopes).not.toContain("board");
-    await expect(root.locator(".index-search-layout")).toHaveAttribute("aria-busy", "true");
+    await expect(root.locator(".index-result-list")).toHaveAttribute("aria-busy", "true");
 
     await page.evaluate((payload) => {
       window.__gwtFixtureWebSocket.emit(payload);
@@ -789,25 +784,20 @@ test.describe("Project Index status surface", () => {
       ],
     });
 
-    await expect(root.locator(".index-search-status")).toContainText(
-      "1 strict results · 1 semantic suggestions",
-    );
-    await expect(root.locator(".index-result-group-label").first()).toContainText("Strict results");
-    await expect(root.locator(".index-result-row").first()).toContainText(
-      "Workspace volatility decision",
-    );
-    await expect(root.locator(".index-result-row.is-suggestion")).toContainText(
-      "Workspace naming discussion",
-    );
-    await expect(root.locator(".index-result-row.is-suggestion")).toContainText(
-      "Matched: Workspace",
-    );
-    await root.locator(".index-result-row.is-suggestion").click();
-    await expect(root.locator(".index-detail-meta", { hasText: "Missing: volatile" })).toBeVisible();
+    await expect(root.locator(".index-search-status")).toHaveText("1 result");
+    await expect(root.locator(".index-result-group-label")).toHaveText("Similar");
+    const rows = root.locator(".index-result-row");
+    await expect(rows.nth(0)).toContainText("Workspace volatility decision");
+    await expect(rows.nth(0).locator("mark").first()).toHaveText("Workspace");
+    await expect(rows.nth(1)).toContainText("Workspace naming discussion");
+    await expect(rows.nth(1)).toContainText("Has: Workspace · Without: volatile");
+    await rows.nth(1).click();
     await expect(root.locator(".index-detail-title")).toHaveText("Workspace naming discussion");
-    await expect(root.locator(".index-search-layout")).toHaveAttribute("aria-busy", "false");
-    await root.locator(".index-result-row.is-suggestion").press("ArrowUp");
+    await expect(root.locator(".index-result-detail .index-result-evidence")).toContainText("Without: volatile");
+    await expect(root.locator(".index-result-list")).toHaveAttribute("aria-busy", "false");
+    await rows.nth(1).press("ArrowUp");
     await expect(root.locator(".index-detail-title")).toHaveText("Workspace volatility decision");
+    await expect(rows.nth(0)).toBeFocused();
 
     await root.locator(".index-search-input").fill("Workspace recovery");
     const failedRequest = await page.waitForFunction(() =>
@@ -819,9 +809,8 @@ test.describe("Project Index status surface", () => {
       request_id: failedRequest.request_id, query: failedRequest.query, message: "Index search fixture unavailable",
     });
     await expect(root.locator(".index-search-status")).toHaveText("Index search fixture unavailable");
-    await expect(root.locator(".index-result-list")).toHaveText("Index search fixture unavailable");
-    await expect(root.locator(".index-search-layout")).toHaveAttribute("aria-busy", "false");
-    await expect(root.locator(".index-run-button")).toBeEnabled();
+    await expect(root.locator(".index-result-list")).toHaveAttribute("aria-busy", "false");
+    await expect(root.locator("[data-action='retry-search']")).toBeEnabled();
 
     await root.locator(".index-search-input").fill("Workspace restored");
     const recoveredRequest = await page.waitForFunction(() =>
@@ -833,11 +822,11 @@ test.describe("Project Index status surface", () => {
       request_id: recoveredRequest.request_id, query: recoveredRequest.query, suggestions: [],
       results: [{ scope: "specs", title: "Workspace restored result", preview: "Fresh committed response", distance: 0.1 }],
     });
-    await expect(root.locator(".index-search-status")).toContainText("1 strict results · 0 semantic suggestions");
+    await expect(root.locator(".index-search-status")).toHaveText("1 result");
     await expect(root.locator(".index-result-row")).toHaveCount(1);
     await expect(root.locator(".index-detail-title")).toHaveText("Workspace restored result");
     await expect(root.locator(".index-detail-preview")).toHaveText("Fresh committed response");
-    await expect(root.locator(".index-search-layout")).toHaveAttribute("aria-busy", "false");
+    await expect(root.locator(".index-result-list")).toHaveAttribute("aria-busy", "false");
     await page.screenshot({ path: testInfo.outputPath("index-search-shared-state.png") });
 
     const workspace = await page.evaluate(() => window.__gwtFixtureWebSocket.workspaceSnapshot());
@@ -851,7 +840,7 @@ test.describe("Project Index status surface", () => {
     await openIndexSearchPanel(page);
     await expect(root.locator(".index-search-input")).toHaveValue("");
     await expect(root.locator(".index-result-row")).toHaveCount(0);
-    await expect(root.locator(".index-result-detail")).toHaveText("Select a result");
+    await expect(root.locator(".index-result-detail")).toHaveCount(0);
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
@@ -913,104 +902,111 @@ test.describe("Project Index status surface", () => {
     });
   });
 
-  // SPEC #6476 T-005ix (AC-1): on a phone the Index tabs were 30px, the search
-  // controls 24-32px, and the two result columns needed 580px.
-  test.describe("Index touch targets", () => {
+  // specs/gui/search-window.md FR-012 / AC-012 and SPEC #6476 T-005ix (AC-1):
+  // one column with 44px tap targets below 720px, and nothing scrolls sideways.
+  test.describe("Search window widths", () => {
     test.use({ hasTouch: true });
-    test("Index controls are 44px tap targets and the results stack on a phone", async ({ page }, info) => {
+    test("the search, its results and the index status fit every width", async ({ page }, info) => {
       const errors: string[] = [];
       page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
       page.on("pageerror", error => errors.push(String(error)));
+      const theme = info.project.name.includes("light") ? "light" : "dark";
+      await page.addInitScript(value => {
+        localStorage.setItem("gwt:ui:theme", value);
+        localStorage.setItem("gwt:recent-searches:/fixture", JSON.stringify(["terminal limit", "settings file"]));
+      }, theme);
       await installEmbeddedRoutes(page);
+      const ready = (document_count: number) => ({ healthy: true, repair_required: false, document_count });
       await installIndexStatusBackend(page, {
         state: "repair_required",
         scopes: {
-          issues: { healthy: true, repair_required: false, document_count: 27 },
-          specs: { healthy: false, repair_required: true, document_count: 5, reason: "count_mismatch" },
-          files: { wtAhash: { healthy: false, repair_required: true, document_count: 0, reason: "manifest_missing" } },
+          issues: ready(214), specs: ready(168), board: ready(1471), discussions: ready(91), works: ready(320), reports: ready(58),
+          memory: { healthy: false, repair_required: true, document_count: 0, reason: "manifest_missing" },
+          files: { wtAhash: ready(2400) }, "files-docs": { wtAhash: ready(310) },
         },
-        worktrees: { wtAhash: { branch: "develop", path: "/abs/wtA" } },
+        worktrees: { wtAhash: { branch: "develop", path: "/fixture" } },
       });
       await page.goto(APP_URL);
       const { root } = await openIndexSearchPanel(page);
-      await root.locator(".index-scope-button[data-scope='files']").click();
-      await root.locator(".index-search-input").fill("phone layout");
-      const request = await page.waitForFunction(() =>
-        window.__gwtFixtureWebSocket.recordedSends.map(raw => JSON.parse(raw))
-          .findLast(message => message.kind === "search_project_index" && message.query === "phone layout"),
-      ).then(handle => handle.jsonValue());
-      await page.evaluate(payload => window.__gwtFixtureWebSocket.emit(payload), {
-        kind: "project_index_search_results", id: request.id, request_id: request.request_id,
-        query: request.query, suggestions: [],
-        results: [
-          { scope: "issues", title: "Phone layout issue", subtitle: "Issue #6476", preview: "Stack the panes.", distance: 0.1 },
-          { scope: "specs", title: "Touch target spec", subtitle: "SPEC #6476", preview: "44px controls.", distance: 0.2 },
-          // Enough rows to overflow the stacked list pane.
-          ...Array.from({ length: 13 }, (_, index) =>
-            ({ scope: "issues", title: `Filler result ${index + 1}`, preview: "Filler.", distance: 0.3 + index / 100 })),
-        ],
-      });
-      await expect(root.locator(".index-result-row")).toHaveCount(15);
-      const measure = (selector: string) => page.locator(selector).evaluateAll(nodes => nodes.map(node => {
-        const box = node.getBoundingClientRect();
-        return { name: node.getAttribute("aria-label") || node.textContent!.trim().slice(0, 24) || node.className,
-          left: box.left, right: box.right, width: box.width, height: box.height, minHeight: getComputedStyle(node).minHeight };
-      }));
-      const tabs = ".index-search-root .index-window-tabs .settings-tab:visible";
-      const search = `${tabs}, .index-search-root [data-index-panel='search'] :is(input, select, button):visible`;
-      const health = `${tabs}, .index-search-root [data-index-panel='health'] button:visible`;
-      const desktop = (await measure(search)).map(control => control.minHeight);
-      expect(desktop).not.toContain("44px");
-      await page.setViewportSize({ width: 601, height: 900 });
-      await expect.poll(async () => (await measure(search)).map(control => control.minHeight),
-        { message: "601px keeps the desktop control sizes" }).toEqual(desktop);
-      expect(await root.locator(".index-search-layout").evaluate(node => getComputedStyle(node).gridTemplateColumns.split(" ").length),
-        "601px keeps the result list and detail side by side").toBe(2);
-      // Opening a panel re-renders it (Health refreshes its table), so a node
-      // measured mid-render can be detached; retry until the DOM settles.
-      const assertTargets = (selector: string, width: number, required: string[]) =>
-        expect(() => assertTargetsOnce(selector, width, required)).toPass({ timeout: 5_000 });
-      const assertTargetsOnce = async (selector: string, width: number, required: string[]) => {
-        const viewport = await page.evaluate(() => document.documentElement.clientWidth);
-        const measured = await measure(selector);
-        expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(required));
-        for (const control of measured) {
-          expect(control.height, `${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
-          expect(control.width, `${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);
-          expect(control.left, `${control.name} is on screen at ${width}px`).toBeGreaterThanOrEqual(0);
-          expect(control.right, `${control.name} is on screen at ${width}px`).toBeLessThanOrEqual(viewport);
-        }
+      const fits = async (width: number) => {
         expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
-          "the page itself must not scroll sideways").toBeLessThanOrEqual(0);
+          `the page does not scroll sideways at ${width}px`).toBeLessThanOrEqual(0);
         expect(await root.evaluate(node => node.scrollWidth - node.clientWidth),
-          "the Index surface must not scroll sideways").toBeLessThanOrEqual(0);
+          `the search does not scroll sideways at ${width}px`).toBeLessThanOrEqual(0);
       };
-      for (const [width, height] of [[320, 568], [390, 844]]) {
+      const targets = async (width: number) => {
+        const small = await root.locator(":is(button, select, input[type='text'], label.index-scope-button):visible").evaluateAll(nodes => nodes
+          .filter(node => node.getBoundingClientRect().height < 44)
+          .map(node => node.getAttribute("aria-label") || node.textContent!.trim().slice(0, 24)));
+        expect(small, `controls under 44px at ${width}px`).toEqual([]);
+      };
+      const shot = async (name: string) => {
+        const path = info.outputPath(`${name}.png`);
+        await page.screenshot({ path });
+        await info.attach(name, { path, contentType: "image/png" });
+      };
+      for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
         await page.setViewportSize({ width, height });
-        await root.locator("[data-index-tab='search']").tap();
-        await assertTargets(search, width, ["Search", "Health", "Search indexed content", "Semantic", "All terms",
-          "Files", "Files and Docs worktree", "Open"]);
-        const list = (await root.locator(".index-result-list").boundingBox())!;
-        const detail = (await root.locator(".index-result-detail").boundingBox())!;
-        expect(list.width, `the result list uses the window width at ${width}px`).toBeGreaterThanOrEqual(width / 2);
-        expect(detail.width, `the detail uses the window width at ${width}px`).toBeGreaterThanOrEqual(width / 2);
-        expect(detail.y, `the detail sits below the results at ${width}px`).toBeGreaterThanOrEqual(list.y + list.height - 1);
-        for (const pane of [list, detail]) expect(pane.height, `neither pane collapses at ${width}x${height}`).toBeGreaterThanOrEqual(120);
-        expect(await root.locator(".index-result-list").evaluate(node => node.scrollHeight > node.clientHeight),
-          `the result list scrolls inside its pane at ${width}px`).toBe(true);
-        await root.locator(".index-result-row", { hasText: "Touch target spec" }).tap();
-        await expect(root.locator(".index-detail-title")).toHaveText("Touch target spec");
-        await page.screenshot({ path: info.outputPath(`index-search-${width}.png`) });
-        await root.locator("[data-index-tab='health']").tap();
+        const phone = width < 720;
+        await expect(root.locator(".index-search-recent")).toContainText("terminal limit");
+        await expect(root.locator(".index-search-health-summary")).toContainText("8/9 ready");
+        await fits(width);
+        if (phone) await targets(width);
+        await shot(`search-empty-${width}`);
+
+        const query = `terminal ${width}`;
+        await root.locator(".index-search-input").fill(query);
+        const request = await page.waitForFunction(query => window.__gwtFixtureWebSocket.recordedSends.map(raw => JSON.parse(raw))
+          .findLast(message => message.kind === "search_project_index" && message.query === query), query).then(handle => handle.jsonValue());
+        await page.evaluate(payload => window.__gwtFixtureWebSocket.emit(payload), {
+          kind: "project_index_search_results", id: request.id, request_id: request.request_id, query, unavailable_scopes: ["memory"],
+          results: [
+            { scope: "issues", title: "Terminals stop opening after a long day with a title that is long enough to wrap", subtitle: "Issue #101",
+              preview: "The terminal limit", excerpt: "New terminal windows stop opening once the limit is reached.", distance: 0.1,
+              matched_terms: ["terminal"], target: { kind: "issue", number: 101 } },
+            { scope: "discussions", title: "Pool size", subtitle: "Open", excerpt: `Keep one terminal per agent. ${"unbroken".repeat(30)}`,
+              distance: 0.2, matched_terms: ["terminal"], target: { kind: "discussion" } },
+          ],
+          suggestions: [{ scope: "board", title: "Pty pool ran out", subtitle: "Status", excerpt: "Raised the pool size.", distance: 0.3,
+            matched_terms: [], missing_terms: ["terminal"], target: { kind: "board", entry_id: "entry-1" } }],
+        });
+        await expect(root.locator(".index-result-row")).toHaveCount(3);
+        await expect(root.locator("[data-role='index-not-ready']")).toContainText("Memory can't be searched");
+        await expect(root.locator(".index-result-detail")).toBeVisible({ visible: !phone });
+        await expect(root.locator(".index-search-health-summary")).toBeHidden();
+        await fits(width);
+        await root.locator(".index-result-row").nth(1).click();
+        await expect(root.locator(".index-result-inline")).toHaveCount(phone ? 1 : 0);
+        await fits(width);
+        if (phone) await targets(width);
+        await shot(`search-results-${width}`);
+
+        await root.locator("[data-action='clear-search']").click();
+        await showIndexHealth(root);
         await expect(root.locator("[data-role='index-settings-table']")).toBeVisible();
-        await assertTargets(health, width, ["Refresh index status"]);
-        await page.screenshot({ path: info.outputPath(`index-health-${width}.png`) });
+        await fits(width);
+        if (phone) await targets(width);
+        await shot(`search-index-${width}`);
+        await showIndexSearch(root);
       }
       expect(errors, "zero console/page errors").toEqual([]);
     });
   });
 
 });
+
+// The table by worktree opens from the index status, which shows while there
+// are no results beside it.
+async function showIndexHealth(root) {
+  const clear = root.locator("[data-action='clear-search']");
+  if (await clear.isVisible()) await clear.click();
+  await root.locator("[data-action='open-index-health']").click();
+}
+
+async function showIndexSearch(root) {
+  const back = root.locator("[data-action='close-index-health']");
+  if (await back.isVisible()) await back.click();
+}
 
 async function openIndexHealthPanel(page, createWindow = true, live = false) {
   await expect(page.locator("#close-project-button")).toBeVisible({ timeout: 10_000 });
@@ -1027,7 +1023,7 @@ async function openIndexHealthPanel(page, createWindow = true, live = false) {
     ? ".workspace-window.surface-index.focused .index-search-root"
     : ".index-search-root").first();
   await expect(root).toBeVisible({ timeout: 10_000 });
-  await root.locator("[data-index-tab='health']").click();
+  await showIndexHealth(root);
 
   const panel = root.locator("[data-index-panel='health']");
   await expect(panel).toBeVisible({ timeout: 10_000 });
@@ -1046,7 +1042,7 @@ async function openIndexSearchPanel(page) {
 
   const root = page.locator(".index-search-root").first();
   await expect(root).toBeVisible({ timeout: 10_000 });
-  await root.locator("[data-index-tab='search']").click();
+  await showIndexSearch(root);
 
   const panel = root.locator("[data-index-panel='search']");
   await expect(panel).toBeVisible({ timeout: 10_000 });
@@ -1278,25 +1274,22 @@ test("ordinary reconnect recovers an interrupted Index search", async ({ page },
   try {
     await gotoLiveGwt(page, base!, { enableTestBridge: true });
     const { root } = await openIndexHealthPanel(page, true, true);
-    await root.locator("[data-index-tab='search']").click();
+    await showIndexSearch(root);
     await root.evaluate(root => {
-      const scopes = Array.from(root.querySelectorAll<HTMLButtonElement>(".index-scope-button"), button => button.dataset.scope);
-      for (const scope of scopes) {
-        // Each click rebuilds scope controls, so resolve the current button.
-        const button = root.querySelector<HTMLButtonElement>(`[data-scope="${scope}"]`)!;
-        if ((button.getAttribute("aria-pressed") === "true") !== (scope === "memory")) button.click();
+      for (const input of root.querySelectorAll<HTMLInputElement>(".index-scope-button input")) {
+        const { scope } = (input.closest(".index-scope-button") as HTMLElement).dataset;
+        if (input.checked !== (scope === "memory")) input.click();
       }
-      root.querySelector<HTMLButtonElement>("[data-match-mode='all_terms']")!.click();
       const input = root.querySelector<HTMLInputElement>(".index-search-input")!;
       input.value = "pending reconnect search";
-      input.dispatchEvent(new Event("input"));
-      root.querySelector<HTMLFormElement>("form")!.requestSubmit();
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       (window as any).__indexReconnectInput = input;
     });
     await expect.poll(() => lostReply).toBe(true);
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ query: "pending reconnect search", scopes: ["memory"], match_mode: "all_terms" });
-    await expect(root.locator(".index-search-layout")).toHaveAttribute("aria-busy", "true");
+    await expect(root.locator(".index-result-list")).toHaveAttribute("aria-busy", "true");
     await page.evaluate(() => {
       const socket = (window as any).__gwtPlaywrightSockets.findLast((socket: WebSocket) =>
         socket.readyState === WebSocket.OPEN && new URL(socket.url).searchParams.has("repo_hash"));
@@ -1306,13 +1299,12 @@ test("ordinary reconnect recovers an interrupted Index search", async ({ page },
     await expect.poll(() => requests.length).toBe(2);
     expect(requests[1].request_id).toBeGreaterThan(requests[0].request_id);
     expect({ ...requests[1], request_id: requests[0].request_id }).toEqual(requests[0]);
-    await expect(root.locator(".index-search-layout")).toHaveAttribute("aria-busy", "false");
-    await expect(root.locator(".index-search-status")).toHaveText("No indexed results");
+    await expect(root.locator(".index-result-list")).toHaveAttribute("aria-busy", "false");
+    await expect(root.locator(".index-search-status")).toHaveText("");
     await expect(root.locator(".index-search-input")).toHaveValue("pending reconnect search");
-    await expect(root.locator("[data-match-mode='all_terms']")).toHaveAttribute("aria-pressed", "true");
-    await expect(root.locator(".index-scope-button[aria-pressed='true']")).toHaveText(["Memory"]);
+    await expect(root.locator("[data-role='index-match-mode']")).toHaveValue("all_terms");
+    await expect(root.locator(".index-scope-button:has(input:checked)")).toHaveText([/^Memory/]);
     expect(await root.evaluate(root => root.querySelector(".index-search-input") === (window as any).__indexReconnectInput)).toBe(true);
-    await expect(root.locator(".index-run-button")).toBeEnabled();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await info.attach("Index ordinary reconnect", { body: await root.screenshot(), contentType: "image/png" });
     await info.attach("Index reconnect requests", { body: JSON.stringify(requests), contentType: "application/json" });

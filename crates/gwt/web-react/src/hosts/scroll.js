@@ -5,6 +5,10 @@ export function scrollToEnd(element) {
   if (element) element.scrollTop = element.scrollHeight;
 }
 
+export function scrollToNearest(element) {
+  element?.scrollIntoView?.({ block: "nearest" });
+}
+
 export function scrollIntoCenter(element) {
   element?.scrollIntoView?.({ block: "center" });
 }

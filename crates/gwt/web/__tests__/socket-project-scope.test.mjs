@@ -365,14 +365,9 @@ test("Project tab discards an early connection that closed or belongs to another
 
 test("route-bound Project tab reconnects to the same Project only", t => {
   const { document } = parseHTML('<html><body><div data-id="index"><div id="index-body"></div></div></body></html>');
-  const previous = { document: globalThis.document, CSS: globalThis.CSS };
+  const previous = { document: globalThis.document };
   globalThis.document = document;
-  globalThis.CSS = { escape: value => value };
-  const selectPrototype = document.defaultView.HTMLSelectElement.prototype;
-  const previousValue = Object.getOwnPropertyDescriptor(selectPrototype, "value");
-  Object.defineProperty(selectPrototype, "value", { configurable: true,
-    get() { return this.getAttribute("value") || ""; }, set(value) { this.setAttribute("value", value); } });
-  t.after(() => { Object.assign(globalThis, previous); Object.defineProperty(selectPrototype, "value", previousValue); });
+  t.after(() => { Object.assign(globalThis, previous); });
   const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
   context.activeWorkspace = () => ({ windows: [{ id: "board" }, { id: "logs" }, { id: "profile" }, { id: "index" }] });
   const surface = createBoardLogsSurface({
@@ -394,15 +389,7 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   const frames = new Set();
   const index = createProjectIndexSearchSurface({
     send: event => context.send(event), activeProjectTab: () => ({ project_root: "/repo" }),
-    makeEl: (tag, options = {}) => {
-      const node = document.createElement(tag);
-      node.className = options.className || "";
-      if (options.text) node.textContent = options.text;
-      for (const [key, value] of Object.entries(options.attrs || {})) node.setAttribute(key, value);
-      Object.assign(node.dataset, options.dataset);
-      return node;
-    },
-    clearChildren: node => node.replaceChildren(), requestFullIndexStatusRefresh() {},
+    requestFullIndexStatusRefresh() {},
     scheduleFrame: callback => { frames.add(callback); return () => frames.delete(callback); },
   });
   context.resyncProjectIndexSearch = ids => {
@@ -418,8 +405,8 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   searchState.selectedScopes = new Set(["memory"]);
   const query = document.querySelector(".index-search-input");
   query.value = "retained query";
-  query.dispatchEvent(new document.defaultView.Event("input"));
-  document.querySelector(".index-search-box").dispatchEvent(new document.defaultView.Event("submit"));
+  query.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
+  index.resyncProjectIndexSearch(["index"]);
   const oldSearch = sockets[1].sent.findLast(message => message.kind === "search_project_index");
   assert.equal(oldSearch.match_mode, "all_terms");
   assert.deepEqual(oldSearch.scopes, ["memory"]);
@@ -459,7 +446,7 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   assert.equal(document.querySelector(".index-search-input"), query);
   assert.equal(query.value, "retained query");
   assert.match(document.querySelector(".index-result-list").textContent, /Recovered/);
-  assert.equal(document.querySelector(".index-search-layout").getAttribute("aria-busy"), "false");
+  assert.equal(document.querySelector(".index-result-list").getAttribute("aria-busy"), "false");
   assert.deepEqual(sockets.at(-1).sent.filter(message => message.kind !== "search_project_index"), [
     { kind: "frontend_ready" }, { kind: "get_system_settings" },
     { kind: "load_board", id: "board", all: true },

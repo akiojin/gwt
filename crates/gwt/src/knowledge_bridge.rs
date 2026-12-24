@@ -2256,6 +2256,7 @@ Extra context.
             match_mode: Some(crate::protocol::IndexSearchMatchMode::Semantic),
             matched_terms: Vec::new(),
             missing_terms: Vec::new(),
+            excerpt: None,
             target,
         }
     }
