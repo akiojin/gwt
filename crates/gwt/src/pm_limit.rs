@@ -40,7 +40,7 @@ pub fn from_status_detail(detail: &str) -> Option<PmLimit> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::usage::{describe_provider_limit_notice, detect_provider_limit_notice};
+    use gwt_core::usage::{describe_provider_limit_notice, ProviderLimitNotice, UsageProvider};
 
     #[test]
     fn both_ways_a_pm_waits_for_its_quota_are_read_back() {
@@ -51,12 +51,10 @@ mod tests {
         let account = format!("{ACCOUNT_RESETS_AT} {})", at.to_rfc3339());
         assert_eq!(from_status_detail(&account), waits);
 
-        let mut notice = detect_provider_limit_notice(
-            "Claude usage limit reached. Your limit will reset at 3pm.",
-            at,
-        )
-        .expect("a provider notice");
-        notice.resets_at = Some(at);
+        let mut notice = ProviderLimitNotice {
+            provider: Some(UsageProvider::ClaudeCode),
+            resets_at: Some(at),
+        };
         let detail = describe_provider_limit_notice(&notice, Some("Claude Code"));
         assert_eq!(from_status_detail(&detail), waits, "{detail}");
 

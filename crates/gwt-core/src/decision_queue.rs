@@ -1245,7 +1245,7 @@ mod tests {
         assert!(defer(&repo, "missing").is_err());
     }
 
-    /// specs/pm/decision-queue.md FR-020 to FR-025, AC-011 to AC-015.
+    /// The `decision-queue` spec, FR-020 to FR-025, AC-011 to AC-015.
     #[test]
     fn a_decision_whose_premise_is_gone_is_withdrawn_and_its_waiters_are_told() {
         let (_home, _guard, repo) = scoped();
