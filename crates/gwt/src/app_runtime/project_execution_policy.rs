@@ -178,6 +178,10 @@ impl AppRuntime {
             .expect("current project")
             .project_views
             .observation_unavailable = false;
+        if self.waits_for_running_seats(context) {
+            // An owner may only start now that the project has a view.
+            self.ask_for_running_seats(context);
+        }
         let restores = std::mem::take(
             &mut self
                 .project_state_mut(context)
@@ -205,7 +209,7 @@ impl AppRuntime {
             if !self.pending_startup_pm_tabs.contains(&context.tab_id) {
                 self.pending_startup_pm_tabs.push(context.tab_id.clone());
             }
-        } else {
+        } else if !self.start_pm_after_seat_wait(&context.tab_id) {
             events.extend(
                 self.ensure_pm_agent_for_tab(&context.tab_id, pm::PmEnsureTrigger::Automatic),
             );

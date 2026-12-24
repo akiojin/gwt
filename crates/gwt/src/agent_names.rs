@@ -2623,6 +2623,29 @@ pub(crate) fn keep_seat_for_restore(
     )
 }
 
+/// This process now runs the agent of `session_id`, whose former host is gone
+/// (Issue #9051). The member keeps its assignment as if nothing happened, also
+/// when a reader already noted a wait for its restore.
+#[cfg(unix)]
+pub(crate) fn take_over_seat(root: &Path, session_id: &str) -> Result<bool, String> {
+    let started = crate::process::host_process_start_time(std::process::id());
+    let host = crate::process::current_hostname();
+    update_seats(
+        root,
+        |assignment| {
+            assignment.seat_session() == Some(session_id) && assignment.is_left_for_restore()
+        },
+        |mut assignment| {
+            assignment.session_id = Some(session_id.to_string());
+            assignment.restore = None;
+            assignment.host_id.clone_from(&host);
+            assignment.host_pid = std::process::id();
+            assignment.host_started_at = started;
+            Some(assignment)
+        },
+    )
+}
+
 /// Return the seat of a restore that ended before its window was installed.
 pub(crate) fn return_unopened_seat(root: &Path, reservation_id: &str) -> Result<bool, String> {
     update_seats(

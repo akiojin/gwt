@@ -451,6 +451,33 @@ fn codex_capacity_wait_notifies_pm_once_with_its_reason() {
     );
 }
 
+/// pm-agent FR-3431-R7: nothing goes on by itself after an interruption.
+#[test]
+fn an_interrupted_codex_turn_notifies_the_pm_once() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, _pm_id) = pm_wake_fixture(&temp);
+    let id = "tab-1::other-window";
+    let screen = "■ Conversation interrupted - use /feedback if something went wrong\n› ";
+    runtime.handle_runtime_hook_event(runtime_hook_state("running", "other-session"));
+    runtime.observe_provider_api_error(id, Some(screen));
+    let wake = runtime
+        .pm_agent_idle_wake_decision_at(&repo, "2026-08-10T01:00:00Z")
+        .expect("the PM learns that the turn was cut off");
+    assert!(
+        wake.prompt.contains("Conversation interrupted"),
+        "{}",
+        wake.prompt
+    );
+    runtime.observe_provider_api_error(id, Some(screen));
+    assert!(runtime
+        .pm_agent_idle_wake_decision_at(&repo, "2026-08-10T02:00:00Z")
+        .is_none());
+}
+
 #[test]
 fn codex_capacity_wake_waits_for_pm_but_drops_a_recovered_pane() {
     let _env_lock = env_test_lock()

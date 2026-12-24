@@ -732,6 +732,8 @@ export function renderAgentsSettingsPanel(panel, options) {
     ["hermes agent", "hermes"], ["hermes-agent", "hermes"],
     ["copilot", "gh"], ["github copilot", "gh"], ["github-copilot", "gh"],
     ["musecode", "muse"], ["muse code", "muse"], ["muse-code", "muse"],
+    ["qwencode", "qwen"], ["qwen code", "qwen"], ["qwen-code", "qwen"],
+    ["z-code", "zcode"], ["z code", "zcode"],
   ]);
   const provider = agentId => {
     const id = String(agentId ?? "").trim().replace(/[A-Z]/g, character => character.toLowerCase());

@@ -2126,6 +2126,7 @@ fn app_runtime_local_driver_surfaces_remote_claim_failures_in_the_monitor_snapsh
                     heartbeat_at: "2026-08-10T01:00:00Z".to_string(),
                     expires_at: "2026-08-10T01:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             )
             .expect("prepare claim");
@@ -2208,6 +2209,7 @@ fn app_runtime_compatibility_claim_driver_defers_while_scheduled_lease_is_held()
                 heartbeat_at: "2026-08-11T00:00:00Z".to_string(),
                 expires_at: "2026-08-11T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         )
         .expect("prepare claim");
@@ -2289,6 +2291,7 @@ fn app_runtime_local_claim_result_cannot_revive_candidate_excluded_after_attempt
                 heartbeat_at: "2026-08-05T10:00:00Z".to_string(),
                 expires_at: "2026-08-05T10:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         )
         .expect("prepare claim effect");
@@ -2362,6 +2365,7 @@ fn app_runtime_local_driver_rejects_stale_process_attempting_without_disk_fence(
             heartbeat_at: "2026-07-28T00:00:00Z".to_string(),
             expires_at: "2026-07-28T00:30:00Z".to_string(),
             launched_work_id: Some("work/issue-42".to_string()),
+            bundle: Vec::new(),
         },
     );
     stale_effect.state = gwt::IssueMonitorEffectState::Attempting;
@@ -3748,6 +3752,7 @@ fn app_runtime_update_drain_blocking_lists_running_agent_panes_and_pending_claim
                 heartbeat_at: "2026-09-06T01:00:00Z".to_string(),
                 expires_at: "2026-09-06T01:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         )
         .expect("prepare claim");
@@ -5647,7 +5652,7 @@ fn app_runtime_agent_failed_rebases_concurrent_daemon_migration_before_fresh_fai
             max_active_agents: 4,
             priority_order: vec![99, 42],
             launch_profile: Some(profile.clone()),
-            merged_issues: vec![88],
+            merged_issues: vec![88].into(),
             autonomous_mode: true,
             autonomous_tuning: gwt::issue_monitor::AutonomousTuning {
                 max_attempts: 9,
@@ -5765,7 +5770,7 @@ fn app_runtime_rebase_recovers_malformed_prefs_from_current_state() {
         gwt::IssueMonitorConfig::default(),
         gwt::IssueMonitorPrefs {
             enabled: true,
-            merged_issues: vec![88],
+            merged_issues: vec![88].into(),
             ..gwt::IssueMonitorPrefs::default()
         },
     );
@@ -6112,7 +6117,7 @@ fn app_runtime_gui_rebase_uses_latest_disk_config_and_autonomous_records() {
         enabled: true,
         max_active_agents: 4,
         priority_order: vec![99, 42],
-        merged_issues: vec![88],
+        merged_issues: vec![88].into(),
         autonomous_mode: true,
         autonomous_tuning: gwt::issue_monitor::AutonomousTuning {
             max_attempts: 9,
@@ -6129,7 +6134,7 @@ fn app_runtime_gui_rebase_uses_latest_disk_config_and_autonomous_records() {
             enabled: false,
             max_active_agents: 1,
             priority_order: vec![42],
-            merged_issues: vec![77],
+            merged_issues: vec![77].into(),
             autonomous_mode: false,
             autonomous_records: vec![stale_record],
             ..gwt::IssueMonitorPrefs::default()

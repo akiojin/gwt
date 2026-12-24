@@ -14,18 +14,28 @@ use crate::session_launch::recovery::{
     clear_durable_launch_recovery, durable_launch_recovery_records, DurableLaunchRecoveryKind,
     DurableLaunchRecoveryRecord,
 };
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 /// Reconcile only this owner's existing receipts and return removed Session IDs
 /// so read-only caches can discard them without duplicating recovery writes.
 pub fn reconcile_durable_launches(project_root: &Path, sessions_dir: &Path) -> Vec<String> {
+    reconcile_durable_launches_except(project_root, sessions_dir, &HashSet::new())
+}
+
+/// `running` names the Sessions whose agents this owner took over. They did
+/// not end with their previous owner (Issue #9051).
+pub(crate) fn reconcile_durable_launches_except(
+    project_root: &Path,
+    sessions_dir: &Path,
+    running: &HashSet<String>,
+) -> Vec<String> {
     let mut recovery = StartupLaunchRecovery {
         sessions_dir,
         project_key: gwt_core::paths::project_scope_hash(project_root).to_string(),
         cleaned_sessions: Vec::new(),
     };
     recovery.reconcile_durable_fresh_execution_launches();
-    normalize_project_sessions(project_root, sessions_dir);
+    normalize_project_sessions(project_root, sessions_dir, running);
     recovery.cleaned_sessions
 }
 
@@ -799,7 +809,7 @@ impl StartupLaunchRecovery<'_> {
     }
 }
 
-fn normalize_project_sessions(project_root: &Path, sessions_dir: &Path) {
+fn normalize_project_sessions(project_root: &Path, sessions_dir: &Path, running: &HashSet<String>) {
     let Ok(entries) = std::fs::read_dir(sessions_dir) else {
         return;
     };
@@ -818,7 +828,8 @@ fn normalize_project_sessions(project_root: &Path, sessions_dir: &Path) {
         if !super::continuation::session_matches_project_state(&session, project_root) {
             continue;
         }
-        let needs_interruption = session.status != gwt_agent::AgentStatus::Interrupted
+        let needs_interruption = !running.contains(id)
+            && session.status != gwt_agent::AgentStatus::Interrupted
             && session.should_mark_interrupted_from_lifecycle()
             && session.worktree_path.exists();
         if session.schema_version >= gwt_agent::Session::CURRENT_SCHEMA_VERSION
@@ -832,7 +843,8 @@ fn normalize_project_sessions(project_root: &Path, sessions_dir: &Path) {
                     "Session project changed before startup normalization",
                 ));
             }
-            if current.status != gwt_agent::AgentStatus::Interrupted
+            if !running.contains(id)
+                && current.status != gwt_agent::AgentStatus::Interrupted
                 && current.worktree_path.exists()
                 && current.should_mark_interrupted_from_lifecycle()
             {
@@ -872,7 +884,7 @@ mod tests {
             session.save(&sessions).unwrap();
             // A second start of the host sees the same interruption.
             for _ in 0..2 {
-                normalize_project_sessions(&root, &sessions);
+                normalize_project_sessions(&root, &sessions, &HashSet::new());
             }
             let path = sessions.join(format!("{}.toml", session.id));
             let session = gwt_agent::Session::load(&path).unwrap();

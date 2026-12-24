@@ -3016,6 +3016,7 @@ mod tests {
                         heartbeat_at: "2026-10-25T00:00:00Z".into(),
                         expires_at: "2026-10-25T01:00:00Z".into(),
                         launched_work_id: None,
+                        bundle: Vec::new(),
                     },
                 ));
             Ok(())

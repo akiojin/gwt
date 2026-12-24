@@ -53,6 +53,10 @@ pub struct AgentCapacity {
     pub observed_at: Option<u64>,
     #[serde(default)]
     pub expires_at: Option<u64>,
+    /// The machine is about to run out of memory, so nothing starts, whatever
+    /// the limit (issue-monitor-autonomous-mode FR-091).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub memory_critical: bool,
 }
 
 impl AgentCapacity {
@@ -258,6 +262,7 @@ struct MachineCapacitySnapshot {
     performance_cores: Option<usize>,
     gui_cpu_millicores: Option<u64>,
     available_ram_bytes: Option<u64>,
+    memory_critical: bool,
     per_agent_ram_bytes: u64,
     free_disk_bytes: Option<u64>,
     targets: BTreeMap<PathBuf, TargetMeasurement>,
@@ -526,6 +531,30 @@ pub(crate) fn fresh_machine_budget() -> Option<usize> {
         .and_then(|snapshot| snapshot.machine_budget)
 }
 
+/// The current machine sample: when it was taken, and whether memory was about
+/// to run out. `None` without a current sample.
+pub(crate) fn machine_memory_sample() -> Option<(u64, bool)> {
+    read_current_machine_snapshot()
+        .ok()
+        .flatten()
+        .map(|snapshot| (snapshot.observed_at, snapshot.memory_critical))
+}
+
+/// Free memory below which a machine without its own danger signal counts as
+/// about to run out: 1/32 of it, between 256 MiB and 1 GiB.
+fn memory_reserve_bytes(total: u64) -> u64 {
+    (total / 32).clamp(1 << 28, 1 << 30)
+}
+
+fn memory_is_critical(level: Option<u32>, total: u64, available: u64) -> bool {
+    match level {
+        // macOS: 1 normal, 2 warning, 4 critical. Its free memory alone says
+        // little, because the system compresses and swaps.
+        Some(level) => level >= 4,
+        None => total > 0 && available < memory_reserve_bytes(total),
+    }
+}
+
 fn fresh(observed_at: u64, expires_at: u64, now: u64) -> bool {
     observed_at <= now && now < expires_at
 }
@@ -652,6 +681,7 @@ fn project_capacity_at(
     view.other_review_agents = count_role(&other, MachineSessionRole::Review);
     view.observed_at = Some(snapshot.observed_at);
     view.expires_at = Some(snapshot.expires_at);
+    view.memory_critical = current && snapshot.memory_critical;
     let mut diagnostics = Vec::new();
     if !current {
         diagnostics.push("snapshot_expired: wait for the next measurement".to_string());
@@ -1071,6 +1101,11 @@ impl RuntimeProbe {
             gui_cpu_millicores: cpu,
             gui_identities: current_gui,
             available_ram_bytes: (system.total_memory() > 0).then(|| system.available_memory()),
+            memory_critical: memory_is_critical(
+                sysctl_u32("kern.memorystatus_vm_pressure_level"),
+                system.total_memory(),
+                system.available_memory(),
+            ),
             per_agent_ram_bytes,
             inventory,
             diagnostics,
@@ -1127,6 +1162,10 @@ fn select_core_budget(
 }
 
 fn sysctl_cores(key: &str) -> Option<usize> {
+    sysctl_u32(key).map(|value| value as usize)
+}
+
+fn sysctl_u32(key: &str) -> Option<u32> {
     #[cfg(target_os = "macos")]
     {
         let key = std::ffi::CString::new(key).ok()?;
@@ -1142,8 +1181,7 @@ fn sysctl_cores(key: &str) -> Option<usize> {
                 0,
             )
         };
-        (result == 0 && length == std::mem::size_of_val(&value) && value > 0)
-            .then_some(value as usize)
+        (result == 0 && length == std::mem::size_of_val(&value) && value > 0).then_some(value)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1250,6 +1288,17 @@ mod tests {
             inventory_complete: true,
             ..Inputs::default()
         }
+    }
+
+    #[test]
+    fn memory_is_critical_by_the_system_signal_or_the_last_reserve() {
+        const GIB: u64 = 1 << 30;
+        assert!(memory_is_critical(Some(4), 16 * GIB, 8 * GIB));
+        assert!(!memory_is_critical(Some(2), 16 * GIB, 1));
+        assert!(memory_is_critical(None, 16 * GIB, GIB / 2 - 1));
+        assert!(!memory_is_critical(None, 16 * GIB, GIB / 2));
+        assert!(!memory_is_critical(None, 128 * GIB, GIB), "at most 1 GiB");
+        assert!(!memory_is_critical(None, 0, 0), "not measured");
     }
 
     #[test]
