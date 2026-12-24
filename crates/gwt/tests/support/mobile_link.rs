@@ -1,0 +1,523 @@
+//! A local GitHub stand-in and a PC whose phone connections use it
+//! (Issue #6476). The stand-in answers only the calls the feature makes and
+//! refuses what GitHub would refuse: an unknown token, a phone's token outside
+//! the connection repository, and anything after a revocation.
+
+use axum::{
+    body::Bytes,
+    extract::{Path, State},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::Next,
+    response::{IntoResponse, Response},
+    routing::{get, patch, post},
+    Json, Router,
+};
+use gwt::{
+    agent_capability::AgentCapabilityRegistry,
+    mobile_host::{
+        github::{Endpoints, MobileApp, LINK_DESCRIPTION, LINK_REPOSITORY},
+        link::LinkSetup,
+        panel::{PanelAction, PanelContext},
+        MobileHost,
+    },
+    mobile_transport::MobileSessionLauncher,
+    persistence::{default_workspace_state, ProjectKind},
+    project_transport::{ClientHub, ClientScope, OutboundEvent, TransportEvent, TransportState},
+    protocol::{BackendEvent, ProjectTabView, WorkspaceView},
+};
+use gwt_core::repo_hash::ProjectKey;
+use serde_json::{json, Value};
+use std::{
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
+use zeroize::Zeroizing;
+
+pub const PC_TOKEN: &str = "stand-in";
+pub const OWNER: &str = "octo-person";
+pub const PAGE_ORIGIN: &str = "https://phone.gwt.test";
+pub const PROJECT: &str = "0123456789abcdef";
+pub const PANE: &str = "claude-1";
+const REPOSITORY_ID: u64 = 77;
+
+pub struct Mailbox {
+    pub number: u64,
+    pub comment: u64,
+    pub body: String,
+    pub answer: String,
+    pub open: bool,
+}
+
+#[derive(Default)]
+pub struct GitHubState {
+    pub repository: Option<Value>,
+    pub mailboxes: Vec<Mailbox>,
+    /// Phones' tokens that still work.
+    pub tokens: Vec<String>,
+    pub revoked: Vec<String>,
+    /// The person approves at once unless a test says otherwise.
+    pub declined: bool,
+    /// Another repository the phone's token reaches.
+    pub too_broad: bool,
+    pub expiring_tokens: bool,
+    pub down: bool,
+    /// Bumped by every write: the answer to `If-None-Match`.
+    pub version: u64,
+    /// `METHOD /path status` of every call.
+    pub calls: Vec<String>,
+    issued: u64,
+}
+
+#[derive(Clone, Default)]
+pub struct GitHub(pub Arc<Mutex<GitHubState>>);
+
+impl GitHub {
+    pub fn lock(&self) -> MutexGuard<'_, GitHubState> {
+        self.0.lock().unwrap()
+    }
+
+    pub fn router(&self) -> Router {
+        let repo = "/repos/{owner}/{name}";
+        Router::new()
+            .route("/user", get(|| async { Json(json!({"login": OWNER})) }))
+            .route("/user/repos", post(create_repository))
+            .route(repo, get(read_repository))
+            .route(
+                &format!("{repo}/issues"),
+                get(list_issues).post(create_issue),
+            )
+            .route(&format!("{repo}/issues/{{number}}"), patch(write_issue))
+            .route(
+                &format!("{repo}/issues/{{number}}/comments"),
+                post(create_comment),
+            )
+            .route(
+                &format!("{repo}/issues/comments/{{id}}"),
+                get(read_comment).patch(write_comment),
+            )
+            .route("/user/installations", get(installations))
+            .route("/user/installations/{id}/repositories", get(reached))
+            .route("/credentials/revoke", post(revoke))
+            .route("/login/device/code", post(device_code))
+            .route("/login/oauth/access_token", post(access_token))
+            .layer(axum::middleware::from_fn_with_state(self.clone(), admit))
+            .with_state(self.clone())
+    }
+}
+
+/// What the browser may read across origins, as GitHub's API allows it.
+fn shared(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+        (header::ACCESS_CONTROL_EXPOSE_HEADERS, "ETag"),
+        (
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            "Authorization, Content-Type, If-None-Match, X-GitHub-Api-Version",
+        ),
+        (
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            "GET, POST, PATCH, PUT, DELETE",
+        ),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+async fn admit(
+    State(github): State<GitHub>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    if request.method() == Method::OPTIONS {
+        return shared(StatusCode::NO_CONTENT.into_response());
+    }
+    let (method, path) = (request.method().clone(), request.uri().path().to_owned());
+    let token = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "))
+        .map(str::to_owned);
+    let open = path.starts_with("/login/") || path == "/credentials/revoke";
+    let refused = {
+        let state = github.lock();
+        let phone = token
+            .as_ref()
+            .is_some_and(|token| state.tokens.contains(token));
+        if state.down {
+            Some(StatusCode::BAD_GATEWAY)
+        } else if open || token.as_deref() == Some(PC_TOKEN) {
+            None
+        } else if !phone {
+            Some(StatusCode::UNAUTHORIZED)
+        } else if path.starts_with(&format!("/repos/{OWNER}/{LINK_REPOSITORY}/issues"))
+            || path.starts_with("/user/installations")
+        {
+            None
+        } else {
+            Some(StatusCode::NOT_FOUND)
+        }
+    };
+    let response = match refused {
+        Some(status) => status.into_response(),
+        None => next.run(request).await,
+    };
+    github
+        .lock()
+        .calls
+        .push(format!("{method} {path} {}", response.status().as_u16()));
+    shared(response)
+}
+
+async fn create_repository(State(github): State<GitHub>, Json(body): Json<Value>) -> Response {
+    assert_eq!(body["private"], true, "the repository must be private");
+    let view = json!({
+        "id": REPOSITORY_ID,
+        "full_name": format!("{OWNER}/{}", body["name"].as_str().unwrap()),
+        "private": true,
+        "description": body["description"],
+        "owner": {"login": OWNER},
+    });
+    github.lock().repository = Some(view.clone());
+    (StatusCode::CREATED, Json(view)).into_response()
+}
+
+async fn read_repository(State(github): State<GitHub>) -> Response {
+    match &github.lock().repository {
+        Some(view) => Json(view.clone()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn list_issues(State(github): State<GitHub>, headers: HeaderMap) -> Response {
+    let state = github.lock();
+    let etag = format!("\"v{}\"", state.version);
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .is_some_and(|seen| *seen == etag.as_str())
+    {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    }
+    let open: Vec<_> = state
+        .mailboxes
+        .iter()
+        .filter(|mailbox| mailbox.open)
+        .map(|mailbox| json!({"number": mailbox.number, "body": mailbox.body}))
+        .collect();
+    ([(header::ETAG, etag)], Json(open)).into_response()
+}
+
+async fn create_issue(State(github): State<GitHub>, Json(body): Json<Value>) -> Response {
+    let mut state = github.lock();
+    let number = state.mailboxes.len() as u64 + 1;
+    let body = body["body"].as_str().unwrap().to_owned();
+    state.mailboxes.push(Mailbox {
+        number,
+        comment: 0,
+        body: body.clone(),
+        answer: String::new(),
+        open: true,
+    });
+    state.version += 1;
+    (
+        StatusCode::CREATED,
+        Json(json!({"number": number, "body": body})),
+    )
+        .into_response()
+}
+
+async fn create_comment(
+    State(github): State<GitHub>,
+    Path((_, _, number)): Path<(String, String, u64)>,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut state = github.lock();
+    let mailbox = &mut state.mailboxes[number as usize - 1];
+    mailbox.comment = 9_000 + number;
+    mailbox.answer = body["body"].as_str().unwrap().to_owned();
+    (StatusCode::CREATED, Json(json!({"id": mailbox.comment}))).into_response()
+}
+
+async fn write_issue(
+    State(github): State<GitHub>,
+    Path((_, _, number)): Path<(String, String, u64)>,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut state = github.lock();
+    let mailbox = &mut state.mailboxes[number as usize - 1];
+    if let Some(text) = body["body"].as_str() {
+        text.clone_into(&mut mailbox.body);
+    }
+    if body["state"] == "closed" {
+        mailbox.open = false;
+    }
+    state.version += 1;
+    Json(json!({"number": number})).into_response()
+}
+
+async fn read_comment(
+    State(github): State<GitHub>,
+    Path((_, _, id)): Path<(String, String, u64)>,
+    headers: HeaderMap,
+) -> Response {
+    let state = github.lock();
+    let Some(mailbox) = state.mailboxes.iter().find(|mailbox| mailbox.comment == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let etag = format!("\"{}\"", hex_digest(&mailbox.answer));
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .is_some_and(|seen| *seen == etag.as_str())
+    {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    }
+    (
+        [(header::ETAG, etag)],
+        Json(json!({"body": mailbox.answer})),
+    )
+        .into_response()
+}
+
+async fn write_comment(
+    State(github): State<GitHub>,
+    Path((_, _, id)): Path<(String, String, u64)>,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut state = github.lock();
+    let mailbox = state
+        .mailboxes
+        .iter_mut()
+        .find(|mailbox| mailbox.comment == id)
+        .expect("a known comment");
+    body["body"]
+        .as_str()
+        .unwrap()
+        .clone_into(&mut mailbox.answer);
+    Json(json!({"id": id})).into_response()
+}
+
+async fn installations() -> Json<Value> {
+    Json(json!({"total_count": 1, "installations": [{"id": 5}]}))
+}
+
+async fn reached(State(github): State<GitHub>) -> Json<Value> {
+    let mut repositories = vec![json!({"id": REPOSITORY_ID})];
+    if github.lock().too_broad {
+        repositories.push(json!({"id": 78}));
+    }
+    Json(json!({"total_count": repositories.len(), "repositories": repositories}))
+}
+
+async fn revoke(State(github): State<GitHub>, Json(body): Json<Value>) -> StatusCode {
+    let mut state = github.lock();
+    for token in body["credentials"].as_array().unwrap() {
+        let token = token.as_str().unwrap().to_owned();
+        state.tokens.retain(|known| *known != token);
+        state.revoked.push(token);
+    }
+    StatusCode::ACCEPTED
+}
+
+async fn device_code(headers: HeaderMap) -> Json<Value> {
+    let host = headers[header::HOST].to_str().unwrap();
+    Json(json!({
+        "device_code": "device-code",
+        "user_code": "WXYZ-1234",
+        "verification_uri": format!("http://{host}/login/device"),
+        "expires_in": 900,
+        "interval": 1,
+    }))
+}
+
+async fn access_token(State(github): State<GitHub>, form: Bytes) -> Json<Value> {
+    let form = String::from_utf8(form.to_vec()).unwrap();
+    assert!(
+        form.contains(&format!("repository_id={REPOSITORY_ID}")),
+        "the phone's token must be limited to the connection repository"
+    );
+    let mut state = github.lock();
+    if state.declined {
+        return Json(json!({"error": "access_denied"}));
+    }
+    state.issued += 1;
+    let token = format!("ghu_phone_{}", state.issued);
+    state.tokens.push(token.clone());
+    let mut view = json!({"access_token": token, "token_type": "bearer", "scope": ""});
+    if state.expiring_tokens {
+        view["expires_in"] = json!(28_800);
+    }
+    Json(view)
+}
+
+pub fn hex_digest(text: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    hex::encode(Sha256::digest(text.as_bytes()))
+}
+
+pub fn existing_repository(private: bool, description: Option<&str>) -> Value {
+    json!({
+        "id": REPOSITORY_ID,
+        "full_name": format!("{OWNER}/{LINK_REPOSITORY}"),
+        "private": private,
+        "description": description,
+        "owner": {"login": OWNER},
+    })
+}
+
+pub fn own_repository() -> Value {
+    existing_repository(true, Some(LINK_DESCRIPTION))
+}
+
+/// A PC with one project tab, whose terminal echoes what a phone types.
+#[derive(Clone)]
+pub struct Pc {
+    host: Arc<Mutex<MobileHost>>,
+    launcher: MobileSessionLauncher,
+    home: Arc<tempfile::TempDir>,
+    endpoint: String,
+    now: fn() -> u64,
+    /// Calls that spent the hourly allowance.
+    pub spent: Arc<Mutex<u32>>,
+    _stop: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+impl Pc {
+    pub fn new(endpoint: String, now: fn() -> u64) -> Self {
+        let hub = ClientHub::default();
+        let events = hub.clone();
+        let transport = TransportState::new(
+            hub.clone(),
+            AgentCapabilityRegistry::default(),
+            "test".into(),
+            Arc::new(move |event| runtime_event(event, &events, now)),
+        );
+        // A browser on the PC already shows the terminal at this size.
+        let project = ProjectKey::parse(PROJECT).unwrap();
+        hub.register_scoped("browser".into(), ClientScope::Project(project));
+        hub.record_pane_grid("browser", PANE, 100, 30);
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        Self {
+            host: Arc::default(),
+            launcher: MobileSessionLauncher::new(
+                tokio::runtime::Handle::current(),
+                transport,
+                hub,
+                stopped,
+                now,
+            ),
+            home: Arc::new(tempfile::tempdir().unwrap()),
+            endpoint,
+            now,
+            spent: Arc::default(),
+            _stop: Arc::new(stop),
+        }
+    }
+
+    /// Turn phone connections off and on again.
+    pub async fn turn_off_and_on(&self) {
+        self.panel(json!({"action": "disable"})).unwrap();
+        for _ in 0..50 {
+            if self.panel(json!({"action": "enable"})).is_ok() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the PC stayed off");
+    }
+
+    pub fn panel(&self, action: Value) -> Result<Value, String> {
+        let action: PanelAction = serde_json::from_value(action).expect("a panel action");
+        let (endpoint, spent) = (self.endpoint.clone(), self.spent.clone());
+        let setup = move |app: MobileApp| {
+            let spent = spent.clone();
+            let mut setup = LinkSetup::new(
+                app,
+                Arc::new(|| Some(Zeroizing::new(PC_TOKEN.to_owned()))),
+                Arc::new(move || *spent.lock().unwrap() += 1),
+            );
+            setup.endpoints = Endpoints {
+                api: endpoint.clone(),
+                web: endpoint.clone(),
+            };
+            setup.stun = Vec::new();
+            setup.waits = [Duration::from_millis(200); 2];
+            setup
+        };
+        let context = PanelContext {
+            launcher: &self.launcher,
+            home: self.home.path(),
+            app: Some(MobileApp {
+                client_id: "Iv1.test".into(),
+                slug: "gwt-test".into(),
+                page_origin: PAGE_ORIGIN.into(),
+            }),
+            setup: &setup,
+            now: (self.now)(),
+        };
+        self.host
+            .lock()
+            .unwrap()
+            .panel(action, &context)
+            .map(|view| serde_json::to_value(view).unwrap())
+    }
+}
+
+fn runtime_event(event: TransportEvent, hub: &ClientHub, now: fn() -> u64) {
+    match event {
+        TransportEvent::MobileResync(request) => {
+            let _ = request.reply.try_send(project_tab());
+            let snapshot = BackendEvent::TerminalSnapshot {
+                id: PANE.into(),
+                data_base64: base64("ready$ ".as_bytes()),
+            };
+            hub.dispatch(vec![OutboundEvent::reply(request.client_id, snapshot)
+                .with_terminal_project(request.project)]);
+        }
+        TransportEvent::MobileInput(request) => {
+            let project = ProjectKey::parse(PROJECT).unwrap();
+            let accepted =
+                request.dispatch(|| Some(project.clone()), now, |_, data| Ok(data.to_owned()));
+            if let Ok(data) = accepted {
+                hub.dispatch(vec![OutboundEvent::project(
+                    project,
+                    BackendEvent::TerminalOutput {
+                        id: PANE.into(),
+                        data_base64: base64(data.as_bytes()),
+                    },
+                )]);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    STANDARD.encode(bytes)
+}
+
+fn project_tab() -> ProjectTabView {
+    ProjectTabView {
+        id: "tab-1".into(),
+        project_key: PROJECT.into(),
+        title: "Kitchen garden".into(),
+        project_root: "/project".into(),
+        project_scope: PROJECT.into(),
+        kind: ProjectKind::Git,
+        workspace: WorkspaceView {
+            windows: default_workspace_state().windows,
+            work_items: Vec::new(),
+        },
+        running_agent_count: 0,
+        running_agents: Vec::new(),
+        execution: None,
+    }
+}
+
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}

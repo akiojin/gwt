@@ -412,11 +412,22 @@ URL を stderr に出して exit 0 で終了します。
 
 ### モバイル接続（開発中）
 
-iOS Safari / Android Chrome から安全に操作する接続機能を
-[SPEC #6476](https://github.com/akiojin/gwt/issues/6476) で開発しています。
-稼働中の GUI で保存済みの端末情報をローカルに復元し、端末を失効できます。
-モバイルのペアリング、暗号化されたリモート通信、Direct / Relay の自動選択、
-実機での検証はまだ提供・完了していません。`--bind` は待受アドレスを変更するだけで、
+スマートフォンから、PC の gwt へ直接つなぎます。外出先からも使えます
+（[SPEC #6476](https://github.com/akiojin/gwt/issues/6476)）。サーバーは、利用者も
+gwt の開発元も持ちません。
+
+- お互いを見つけるために、利用者自身の GitHub にある空の非公開リポジトリを 1 つ
+  使います。そこを通るのは署名付きの接続の合図だけで、コード、会話、端末の文字は
+  通りません。
+- それ以外は、スマートフォンと PC の間で直接、暗号化して送ります（WebRTC）。中継は
+  しないため、つながらない回線があります。その時は理由を表示します。
+- 最初の 1 回は、PC に出した QR をスマートフォンで読み、PC で許可します。
+  スマートフォンで GitHub にサインインする必要はありません。2 回目からは、QR も
+  PC での操作も要りません。
+
+最初は無効で、Settings > Phone connection にあります。**まだ使えません**。gwt の
+GitHub App と、スマートフォンで開くページを公開しておらず、スマートフォンの実機と
+Windows での確認も済んでいません。`--bind` は待受アドレスを変更するだけで、
 これらの保護を有効にしません。既存ブラウザサーバーは loopback または信頼できる
 ネットワーク内で利用してください。
 
@@ -457,23 +468,8 @@ GUI が端末ストアを復元済みで、失効を保存できた場合にだ�
 echo '{"schema_version":1,"operation":"mobile.revoke","params":{"device_id":"ab107a86-2d73-4247-b341-26786cd70623"}}' | gwtd
 ```
 
-計画中の自己ホスト接続には、次の前提があります。
-
-- クライアントの読込みと接続情報の交換には、スマートフォンから到達でき、ブラウザが
-  証明書を信頼する HTTPS origin が必要です。PC の loopback HTTP URL は外出先の
-  初期接続先にはなりません。LAN の private IP を HTTP で開くだけでは、計画中の
-  ブラウザ認証に必要な secure context を満たしません。
-- スマートフォンが紐づく Project を操作する前に、PC 側での明示承認が必要です。
-  CLI / Git / Agent の実行と認可は引き続き PC が担当します。
-- 直結できない場合は、到達可能な自己ホスト中継が必要です。NAT 越えによる直結は
-  すべてのネットワークで保証できません。中継が未配置・到達不能なら未接続とします。
-- Tailscale のアカウント・アプリや有料サービス契約を必須にしません。運用者が管理する
-  既存機器と回線を利用できますが、ホスト環境・帯域・適切なホスト名・証明書管理は
-  用意する必要があります。無料の公衆中継サービスは付属しません。
-
-構成、HTTPS での初期接続、ネットワーク条件、失敗時の挙動は上記 SPEC に記録しています。
-実行可能なモバイル設定手順は transport 統合と検証後に案内します。
-既存の LAN 向け bind の例は、その設定手順ではありません。
+以下の節は、以前の自己ホストの設計のものです。コマンドは動きますが、上の
+スマートフォンの接続では使いません。
 
 #### 停止中の Host 資格管理（Unix・ソースからビルド）
 
@@ -3126,8 +3122,8 @@ ETA には `estimated_remaining_ms_uncertain: true` が併記されます。こ�
 trusted record を引き続き正本とします。正確な終了シグナルを観測できない場合は、
 理由に `signal unknown` と記録します。
 
-`pre-push` hook は、ワークスペースをコンパイルしない検査だけを実行します
-（`cargo fmt --all -- --check`、Markdownlint、SKILL.md frontmatter の検証）。
+`pre-push` hook は、ワークスペースをコンパイルしない検査（SKILL.md frontmatter
+の検証）だけを実行します。Rust の整形と Markdown の書式は検査しません。
 Git hook は `gwtd` ではなく `git push` の配下で動くため verification lease を
 取得できず、そこで重量級の Cargo ジョブを起動すると、別の worktree が lease を
 保持している間にホストを飽和させてしまいます。Clippy・テスト・カバレッジ 90%
@@ -3275,7 +3271,8 @@ release head とその CI は変わりません。ローカルで `develop` に�
 リリースできます。`bump` 入力は `auto`（既定）/ `patch` / `minor` / `major`。
 `auto` がメジャーになることはありません。コミットの breaking marker は
 Release PR 本文に列挙されるだけで、メジャー昇格は `major` を明示した場合のみです。
-生成された Release PR をレビューしてマージすると、`main` 側でリリース
+Release PR は Draft で作られます。内容を確認して Ready にすると、必須 CI の成功後に
+自動でマージされ、`main` 側でリリース
 パイプライン（タグ・GitHub Release・各プラットフォームのバイナリ）が走り
 ます。リリース復旧手順は `.claude/commands/release.md` にあります。
 
@@ -3308,12 +3305,6 @@ bash scripts/check-release-flow.sh
 
 ```bash
 cargo clippy --all-targets --all-features -- -D warnings
-```
-
-### フォーマット
-
-```bash
-cargo fmt
 ```
 
 ## プロジェクト構成

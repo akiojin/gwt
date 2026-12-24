@@ -86,6 +86,10 @@ pub struct OutboundEvent {
     /// serialized at). Never serialized; the client queue uses it to skip
     /// streamed chunks that a queued snapshot already contains.
     pub terminal_stream_seq: Option<u64>,
+    /// The Project whose pane a terminal event sent to one client shows. Set
+    /// by the runtime that owns the pane; never serialized or inferred from
+    /// the client. A mobile client accepts no terminal event without it.
+    pub terminal_project: Option<gwt_core::repo_hash::ProjectKey>,
     /// Error provenance only; never serialized or inferred from dispatch targets.
     pub error_origin: Option<crate::error_report::ErrorOrigin>,
     /// First cache response timing across the GUI dispatch queue; never serialized.
@@ -99,6 +103,7 @@ impl OutboundEvent {
             event,
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -150,6 +155,7 @@ impl OutboundEvent {
             event,
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -172,6 +178,7 @@ impl OutboundEvent {
             },
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: Some(crate::error_report::ErrorOrigin::Host),
             knowledge_load_timing: None,
         }
@@ -190,6 +197,7 @@ impl OutboundEvent {
             event,
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -209,6 +217,7 @@ impl OutboundEvent {
             event,
             knowledge_wire_metadata: semantic_retry.map(KnowledgeWireMetadata::SemanticRetry),
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -234,9 +243,16 @@ impl OutboundEvent {
             event,
             knowledge_wire_metadata: Some(KnowledgeWireMetadata::NonSemanticError),
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
+    }
+
+    /// Name the Project that owns the pane of a terminal event.
+    pub fn with_terminal_project(mut self, project: gwt_core::repo_hash::ProjectKey) -> Self {
+        self.terminal_project = Some(project);
+        self
     }
 
     /// Attach the pane stream position of a `terminal_output` /
@@ -279,12 +295,18 @@ impl TransportState {
     pub fn send_mobile_input(&self, request: Arc<crate::mobile_connection::MobileInputRequest>) {
         self.send(TransportEvent::MobileInput(request));
     }
+
+    /// Host-only: ask the runtime to project one mobile client's Project.
+    pub fn send_mobile_resync(&self, request: crate::mobile_transport::MobileResync) {
+        self.send(TransportEvent::MobileResync(request));
+    }
 }
 pub enum TransportEvent {
     BrowserDisconnected {
         client_id: String,
     },
     MobileInput(Arc<crate::mobile_connection::MobileInputRequest>),
+    MobileResync(crate::mobile_transport::MobileResync),
     FreshExecutionReadyResend {
         grant: AgentCapabilityGrant,
         request: crate::AgentExecutionContinuationRequest,
@@ -615,13 +637,15 @@ fn prepare_outbound_with_payload(
 fn terminal_source_project(
     outbound: &OutboundEvent,
 ) -> Option<Arc<gwt_core::repo_hash::ProjectKey>> {
-    match (&outbound.target, &outbound.event) {
-        (
-            DispatchTarget::Project(project),
-            BackendEvent::TerminalOutput { .. }
-            | BackendEvent::TerminalSnapshot { .. }
-            | BackendEvent::TerminalPreview { .. },
-        ) => Some(Arc::new(project.clone())),
+    let project = match &outbound.target {
+        DispatchTarget::Project(project) => Some(project),
+        DispatchTarget::Client(_) => outbound.terminal_project.as_ref(),
+        _ => None,
+    };
+    match &outbound.event {
+        BackendEvent::TerminalOutput { .. }
+        | BackendEvent::TerminalSnapshot { .. }
+        | BackendEvent::TerminalPreview { .. } => project.cloned().map(Arc::new),
         _ => None,
     }
 }
@@ -1183,10 +1207,16 @@ pub struct ClientHubHealthStats {
 #[cfg(test)]
 type ClientHubDispatchHook = Arc<dyn Fn() + Send + Sync>;
 
+/// The terminal size a browser of the Project gave each pane last. A mobile
+/// client cannot size a terminal, so it draws at this one.
+type PaneGrids = HashMap<(gwt_core::repo_hash::ProjectKey, String), (u16, u16)>;
+const MAX_PANE_GRIDS: usize = 1024;
+
 #[derive(Clone, Default)]
 pub struct ClientHub {
     clients: Arc<Mutex<HashMap<String, ClientRegistration>>>,
     browser_generation: Arc<AtomicU64>,
+    pane_grids: Arc<Mutex<PaneGrids>>,
     #[cfg(test)]
     before_dispatch_enqueue: Arc<Mutex<Option<ClientHubDispatchHook>>>,
 }
@@ -1305,6 +1335,34 @@ impl ClientHub {
 
     pub fn register_scoped(&self, client_id: String, scope: ClientScope) -> Arc<ClientQueue> {
         self.register_with_broadcasts(client_id, true, scope)
+    }
+
+    /// Remember the size a Project browser sent for one of its panes.
+    pub fn record_pane_grid(&self, client_id: &str, pane: &str, cols: u16, rows: u16) {
+        let Some(ClientScope::Project(project)) = self.scope(client_id) else {
+            return;
+        };
+        let mut grids = self
+            .pane_grids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // Closed panes leave entries behind; a lost one only means the default.
+        if grids.len() >= MAX_PANE_GRIDS {
+            grids.clear();
+        }
+        grids.insert((project, pane.to_owned()), (cols, rows));
+    }
+
+    pub fn pane_grid(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        pane: &str,
+    ) -> Option<(u16, u16)> {
+        self.pane_grids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&(project.clone(), pane.to_owned()))
+            .copied()
     }
 
     pub fn scope(&self, client_id: &str) -> Option<ClientScope> {
@@ -3990,6 +4048,7 @@ mod tests {
             event,
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -5919,6 +5978,7 @@ mod tests {
                 semantic_retry_directive(),
             )),
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         };
@@ -6971,6 +7031,7 @@ mod tests {
                     event: lossless_error("scope"),
                     knowledge_wire_metadata: None,
                     terminal_stream_seq: None,
+                    terminal_project: None,
                     error_origin: None,
                     knowledge_load_timing: None,
                 },

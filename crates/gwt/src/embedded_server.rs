@@ -98,6 +98,9 @@ impl ServerState {
                 TransportEvent::MobileInput(request) => {
                     state.proxy.send(UserEvent::MobileInput(request))
                 }
+                TransportEvent::MobileResync(request) => {
+                    state.proxy.send(UserEvent::MobileResync(request))
+                }
                 TransportEvent::FreshExecutionReadyResend {
                     grant,
                     request,
@@ -358,6 +361,10 @@ impl EmbeddedServer {
                 post(attachment_upload_handler),
             )
             .route(
+                "/internal/mobile/panel",
+                post(mobile_panel_handler).layer(DefaultBodyLimit::max(1024)),
+            )
+            .route(
                 "/internal/mobile/control",
                 post(mobile_control_handler).layer(DefaultBodyLimit::max(1024)),
             )
@@ -514,7 +521,6 @@ impl EmbeddedServer {
 
     /// Starts authenticated mobile sessions whose terminal input reaches the
     /// runtime as `UserEvent::MobileInput`.
-    #[cfg(test)]
     pub(crate) fn mobile_sessions(&self) -> MobileSessionLauncher {
         self.mobile_sessions.clone()
     }
@@ -846,6 +852,58 @@ async fn project_open_control_handler(
         )
             .into_response(),
     }
+}
+
+/// The gwt screen on this PC only: a loopback peer whose page this very server
+/// served. A phone or another PC on the network gets no pairing control.
+async fn mobile_panel_handler(
+    State(state): State<ServerState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    request: Request,
+) -> Response {
+    let headers = request.headers();
+    if !peer.ip().is_loopback()
+        || !headers.contains_key(ORIGIN)
+        || !websocket_origin_authorized(headers)
+        || !loopback_host(headers)
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(Json(action)) = Json::from_request(request, &state).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let (reply, mut result) = tokio::sync::mpsc::channel(1);
+    state.proxy.send(UserEvent::MobilePanel(action, reply));
+    let no_store = [(axum::http::header::CACHE_CONTROL, "no-store")];
+    match tokio::time::timeout(state.project_open_timeout, result.recv()).await {
+        Ok(Some(Ok(view))) => (no_store, Json(view)).into_response(),
+        Ok(Some(Err(error))) => (
+            StatusCode::CONFLICT,
+            no_store,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+        Ok(None) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(_) => StatusCode::GATEWAY_TIMEOUT.into_response(),
+    }
+}
+
+/// The page was opened by a loopback name, so that a public name resolving to
+/// this PC (DNS rebinding) does not count as its own screen.
+fn loopback_host(headers: &HeaderMap) -> bool {
+    headers
+        .get(HOST)
+        .and_then(|host| host.to_str().ok())
+        .and_then(|host| reqwest::Url::parse(&format!("http://{host}")).ok())
+        .is_some_and(|url| {
+            url.host_str().is_some_and(|host| {
+                host == "localhost"
+                    || host
+                        .trim_matches(['[', ']'])
+                        .parse::<IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            })
+        })
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -1218,6 +1276,11 @@ fn handle_frontend_message(
             return;
         }
         other => {
+            if let FrontendEvent::UpdateTerminalGrid { id, cols, rows } = &other {
+                state
+                    .clients
+                    .record_pane_grid(client_id, id, (*cols).max(20), (*rows).max(6));
+            }
             state.proxy.send(UserEvent::Frontend {
                 client_id: client_id.to_string(),
                 client_scope: state.clients.scope(client_id),
@@ -1285,6 +1348,7 @@ pub fn broadcast_runtime_hook_event(clients: &ClientHub, event: RuntimeHookEvent
         event: gwt::BackendEvent::RuntimeHookEvent { event },
         knowledge_wire_metadata: None,
         terminal_stream_seq: None,
+        terminal_project: None,
         error_origin: None,
         knowledge_load_timing: None,
     }]);
@@ -5745,6 +5809,74 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(100));
             }
         })
+    }
+
+    #[test]
+    fn phone_controls_answer_only_the_screen_on_this_pc() {
+        let runtime = Runtime::new().unwrap();
+        let (inner, events) = AppEventProxy::stub();
+        let (sent, received) = std::sync::mpsc::channel();
+        let proxy = AppEventProxy::Notifying {
+            inner: Box::new(inner),
+            sent,
+        };
+        let server = EmbeddedServer::start_with_control_token(
+            &runtime,
+            proxy,
+            "pc-token",
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let endpoint = format!("{}internal/mobile/panel", server.url());
+        let own = server.url().trim_end_matches('/').to_owned();
+        let status = serde_json::json!({"action":"status"});
+        let request = || client.post(&endpoint).json(&status);
+        for (request, expected) in [
+            // An agent's process on this PC sends no Origin.
+            (request(), StatusCode::FORBIDDEN),
+            (request().bearer_auth("pc-token"), StatusCode::FORBIDDEN),
+            (request().header(ORIGIN, "null"), StatusCode::FORBIDDEN),
+            (
+                request().header(ORIGIN, "https://example.com"),
+                StatusCode::FORBIDDEN,
+            ),
+            // A public name that resolves to this PC.
+            (
+                request()
+                    .header(HOST, "example.com")
+                    .header(ORIGIN, "http://example.com"),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                client
+                    .post(&endpoint)
+                    .header(ORIGIN, &own)
+                    .json(&serde_json::json!({"action":"status","extra":true})),
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            assert_eq!(request.send().unwrap().status(), expected);
+        }
+        assert!(events.lock().unwrap().is_empty());
+
+        let answered = request().header(ORIGIN, &own);
+        let response = std::thread::spawn(move || answered.send().unwrap());
+        received.recv_timeout(Duration::from_secs(10)).unwrap();
+        let Some(UserEvent::MobilePanel(_, reply)) = events.lock().unwrap().pop() else {
+            panic!("expected the phone panel");
+        };
+        reply.try_send(Err("In words.".into())).unwrap();
+        let response = response.join().unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert_eq!(
+            response.json::<serde_json::Value>().unwrap(),
+            serde_json::json!({"error":"In words."})
+        );
     }
 
     #[test]

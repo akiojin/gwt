@@ -56,6 +56,8 @@ mod managed_assets_test;
 mod migration_e2e_test;
 #[path = "../migration_single_branch_test.rs"]
 mod migration_single_branch_test;
+#[path = "../mobile_link_test.rs"]
+mod mobile_link_test;
 #[path = "../perf_regression_test.rs"]
 mod perf_regression_test;
 #[path = "../pm_planning_state_test.rs"]

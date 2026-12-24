@@ -1,0 +1,137 @@
+// Settings > Phone connection (Issue #6476).
+import { useState } from "react";
+import { useStoreSelector } from "../store/useStoreSelector.js";
+
+const selectState = state => state;
+const clock = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+const day = unix =>
+  new Date(unix * 1000).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+
+const Help = ({ children }) => <p className="settings-help">{children}</p>;
+const Outside = ({ href, children }) => <a className="phone-link" href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
+const Press = ({ primary = false, onClick, children, ...rest }) =>
+  <button type="button" className={`wizard-button${primary ? " primary" : ""}`} onClick={onClick} {...rest}>{children}</button>;
+
+function Row({ title, help, children }) {
+  return <div className="settings-row">
+    <div className="settings-row-text"><span className="settings-row-title">{title}</span><Help>{help}</Help></div>
+    <div className="settings-row-control">{children}</div>
+  </div>;
+}
+
+/// A step that disconnects somebody asks once more in place.
+function Guarded({ title, help, question, label, keep, onConfirm }) {
+  const [asking, setAsking] = useState(false);
+  if (!asking) return <Row title={title} help={help}><Press onClick={() => setAsking(true)} aria-label={`${label}: ${title}`}>{label}</Press></Row>;
+  return <Row title={title} help={question}>
+    <Press onClick={() => setAsking(false)}>{keep}</Press>
+    <Press primary autoFocus onClick={() => { setAsking(false); onConfirm(); }}>{label}</Press>
+  </Row>;
+}
+
+function Qr({ side, path }) {
+  // Dark on light in both themes: many cameras do not read an inverted code.
+  return <svg className="phone-qr" viewBox={`0 0 ${side} ${side}`} role="img" aria-label="Code for your phone" shapeRendering="crispEdges">
+    <path d={`M0 0h${side}v${side}H0z`} fill="#fff" /><path d={path} fill="#000" />
+  </svg>;
+}
+
+function Copy({ onCopy }) {
+  const [label, setLabel] = useState("Copy code");
+  return <Press onClick={() => onCopy().then(() => setLabel("Copied"), () => setLabel("Could not copy"))}>{label}</Press>;
+}
+
+/// The open pairing: one thing to do at a time.
+function Pairing({ pairing, page, qr, now, actions }) {
+  const cancel = <Press onClick={actions.cancelPairing}>Cancel</Press>;
+  switch (pairing.stage) {
+    case "preparing":
+      return <><h4>Preparing…</h4><Help>Asking GitHub.</Help>{cancel}</>;
+    case "ask_repository":
+      return <>
+        <h4>Create a private repository?</h4>
+        <Help>gwt creates one empty repository, {pairing.name}, in your GitHub account. Only you can see it. Your phone and this computer use it to find each other.</Help>
+        <Help>No code, conversation or terminal text is ever stored there. Those go directly between the two, encrypted.</Help>
+        <div className="phone-actions">{cancel}<Press primary onClick={() => actions.pair(true)}>Create and continue</Press></div>
+      </>;
+    case "approve_at_github":
+      return <>
+        <h4>Allow this phone at GitHub</h4>
+        <ol className="phone-steps">
+          <li>Only the first time: <Outside href={pairing.install_url}>install the gwt app</Outside> for the repository gwt-mobile-link only.</li>
+          <li><Outside href={pairing.verification_uri}>Open GitHub</Outside> and enter this code:</li>
+        </ol>
+        <output className="phone-code">{pairing.user_code}</output>
+        <Help>The permission covers that one repository.</Help>
+        {cancel}
+      </>;
+    case "scan":
+      return <>
+        {qr && <Qr {...qr} />}
+        <p className="phone-left">Expires in <b>{clock(Math.max(0, pairing.expires_at - now))}</b></p>
+        <ol className="phone-steps">
+          <li>On your phone, open <b>{page}</b>.</li>
+          <li>On iPhone, add it to the Home Screen as the page explains, and open it from there.</li>
+          <li>Scan this code, then allow the phone here.</li>
+        </ol>
+        <Help>The code works once, for one phone. It lets a phone ask for access, so do not share it.</Help>
+        <div className="phone-actions"><Copy onCopy={actions.copyCode} /><Press onClick={() => actions.pair()}>New code</Press>{cancel}</div>
+      </>;
+    case "waiting":
+      return <>
+        <h4>Allow “{pairing.name}”?</h4>
+        <Help>Allow it only if your phone shows the same number now.</Help>
+        <output className="phone-code">{pairing.check_code.slice(0, 3)} {pairing.check_code.slice(3)}</output>
+        <Help>The phone will see this project’s terminals and can type into them.</Help>
+        <div className="phone-actions">
+          <Press onClick={() => actions.refuse(pairing.request_id)}>Decline</Press>
+          <Press primary onClick={() => actions.approve(pairing.request_id)}>Allow</Press>
+        </div>
+      </>;
+    case "failed":
+      return <><h4>The phone was not added</h4><Help>{pairing.reason}</Help><Press primary onClick={() => actions.pair()}>Try again</Press></>;
+    default:
+      return null;
+  }
+}
+
+function Connections({ view, qr, now, actions }) {
+  const { link, pairing } = view;
+  const devices = view.devices.filter(device => !device.revoked);
+  const idle = pairing.stage === "none" || pairing.stage === "paired";
+  return <>
+    {link.github_problem && <p className="phone-problem" role="status">{link.github_problem}. New connections wait until this is solved; phones already connected keep working.</p>}
+    <Row title="Add a phone" help="Show a code here, scan it with the phone, and allow the phone here. You do this once per phone.">
+      {idle && <Press primary onClick={() => actions.pair()}>Show QR code</Press>}
+    </Row>
+    {!idle && <div className="phone-pairing" role="group" aria-label="Add a phone">
+      <Pairing pairing={pairing} page={view.page} qr={qr} now={now} actions={actions} />
+    </div>}
+    <h4>Allowed phones ({devices.length})</h4>
+    {devices.map(device => <Guarded key={device.device_id} title={device.name} help={`Access ends on ${day(device.expires_at)}.`}
+      question="End this phone’s access? It is cut off at once and needs a new code to connect again."
+      label="End access" keep="Keep" onConfirm={() => actions.endAccess(device.device_id)} />)}
+    {devices.length === 0 && <Help>None yet.</Help>}
+    {link.revocations_left > 0 && <Help>A phone’s access has ended here. gwt is still withdrawing its key at GitHub and tries again by itself.</Help>}
+    {link.last_failure && <Help>Last connection that did not work: {link.last_failure}.</Help>}
+    {link.repository && <Row title="GitHub repository" help={`${link.repository}, private. Your phone and this computer use it to find each other.`}>
+      <Outside href={`https://github.com/${link.repository}`}>Open on GitHub</Outside>
+    </Row>}
+    <Guarded title="Connect from your phone" help="On. It turns off when gwt restarts."
+      question="Turn this off? Every phone is disconnected until you turn it on again."
+      label="Turn off" keep="Keep on" onConfirm={actions.turnOff} />
+  </>;
+}
+
+export function PhoneConnection({ store, actions }) {
+  const { view, qr, error, now } = useStoreSelector(store, selectState);
+  return <div className="phone-connection">
+    {error && <p className="phone-problem" role="alert">{error}</p>}
+    {!view ? !error && <Help>Loading…</Help>
+      : !view.available ? <Row title="Connect from your phone" help="Not available in this version of gwt yet." />
+      : !view.enabled ? <Row title="Connect from your phone" help="Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.">
+          <Press primary onClick={actions.turnOn}>Turn on</Press>
+        </Row>
+      : <Connections view={view} qr={qr} now={now} actions={actions} />}
+  </div>;
+}

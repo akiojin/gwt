@@ -2372,6 +2372,11 @@ enum UserEvent {
         tokio::sync::mpsc::Sender<embedded_server::MobileControlReply>,
     ),
     MobileInput(Arc<gwt::mobile_connection::MobileInputRequest>),
+    MobileResync(gwt::mobile_transport::MobileResync),
+    MobilePanel(
+        gwt::mobile_host::panel::PanelAction,
+        tokio::sync::mpsc::Sender<Result<gwt::mobile_host::panel::PanelView, String>>,
+    ),
     RemoteOwnerLaunchComplete(Box<app_runtime::RemoteOwnerLaunchComplete>),
     LaunchPermissionChecked(Box<app_runtime::LaunchPermissionChecked>),
     RemoteOwnerInventoryComplete(Box<app_runtime::RemoteOwnerInventoryComplete>),
@@ -3287,6 +3292,7 @@ mod tests {
             event,
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -11989,6 +11995,13 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::MobileControl(command, reply)) => {
                 command.apply(&mut app.mobile_host, reply);
+            }
+            Event::UserEvent(UserEvent::MobilePanel(action, reply)) => {
+                let _ = reply.try_send(app.mobile_panel(action, &server.mobile_sessions()));
+            }
+            Event::UserEvent(UserEvent::MobileResync(request)) => {
+                let events = app.mobile_resync_events(&request);
+                clients.dispatch(events);
             }
             Event::UserEvent(UserEvent::MobileInput(request)) => {
                 match app.handle_mobile_input(request, &clients, || {

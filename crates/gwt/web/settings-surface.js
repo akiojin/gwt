@@ -862,6 +862,7 @@ export function createSettingsSurface({
   // Issue #7728: the PM half of the project stop/start state.
   projectAutonomyPmModel = createUiStateStore({ paused: null }),
   createProjectAutonomyControl = null,
+  phoneConnection = null,
   scheduleFrame,
 }) {
       // Issue #2698 PR 4 — same guard applied to the System Settings
@@ -1633,6 +1634,8 @@ export function createSettingsSurface({
         body.themeControl = null;
         body.notificationSettings?.unmount();
         body.notificationSettings = null;
+        body.releasePhoneConnection?.();
+        body.releasePhoneConnection = null;
         body.projectAutonomyControl?.unmount?.();
         body.projectAutonomyControl = null;
         settingsWindowBodies.delete(body);
@@ -1951,6 +1954,11 @@ export function createSettingsSurface({
             controls: [rowButton("Open logs", () => focusOrSpawnPreset("logs"), { action: "open-logs" })],
           }),
         ));
+        if (phoneConnection) {
+          const phone = createDiv("settings-card");
+          phone.dataset.settingsPhone = "";
+          machinePanels.system.append(createNode("h3", "settings-card-title", "Phone connection"), phone);
+        }
 
         const panelSupportedAgents = document.createElement("section");
         panelSupportedAgents.className = "settings-panel hidden";
@@ -2056,6 +2064,10 @@ export function createSettingsSurface({
         });
         settingsWindowBodies.add(body);
         body.addEventListener("settings:section-changed", event => {
+          // Issue #6476: read only while shown; an open pairing ends with it.
+          body.releasePhoneConnection?.();
+          body.releasePhoneConnection = phoneConnection && event.detail.section === "system"
+            ? phoneConnection.mount(body.querySelector("[data-settings-phone]")) : null;
           if (event.detail.section === "hooks") requestHookDoctor(body.dataset.settingsProjectRoot);
           if (event.detail.section === "general" && !setupChecksModel.read().checks) requestSetupChecks();
           if (event.detail.section === "environment" && !machinePanels.environment.firstChild) {

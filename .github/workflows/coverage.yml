@@ -93,50 +93,29 @@ jobs:
           echo "$files"
           python3 scripts/ci_specs_only.py <<<"$files" | tee -a "$GITHUB_OUTPUT"
 
-  # Issue #5170: two shards, not six. Every shard restores the develop build
-  # and rebuilds what the change touched before it runs a test, and that
-  # rebuild does not shrink with the slice. Over the 763 successful shards of
-  # 2026-12-09T23:16Z..2026-12-11T04:04Z a shard took a median of 7.9 minutes;
-  # in the 29 shards of five of those runs the rebuild took a median of 239
-  # seconds and the 2338 tests 71. Six shards repeated the rebuild and held six
-  # runners while the repository's jobs outside macOS never exceeded 36 at
-  # once (686 jobs, 2026-12-11T01:40Z..04:10Z): a job created while 30 or more
-  # were running waited a median of 2.5 minutes (p90 10.2). Two shards run the
-  # same union on the same 16 threads. A cold build measured about 500 seconds
-  # (run 48554429896), so a cold shard stays inside the 20-minute step cap.
-  coverage-shard:
-    name: Coverage shard (${{ matrix.shard }}/2)
+  # pr-ci-throughput FR-025: one job, not shards. Two shards each restored the
+  # develop build and compiled what the change touched again (277 of a shard's
+  # 620 seconds on 2026-12-24, against 182 for its tests), and a third job then
+  # waited for a runner of its own (p90 69 minutes that day) to merge them.
+  # One job runs the same inventory on the same 16 threads and enforces both
+  # thresholds itself.
+  rust-coverage:
+    name: Rust Coverage
     needs: specs-only
     if: ${{ !cancelled() && needs.specs-only.outputs.specs_only != 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || (github.event_name == 'schedule' && 'develop') || github.sha }}
       # A PR uses the merge-ref workflow but measures its exact head source.
-      # Pre-shard heads must use their supported CLI and single-build report.
       - name: Snapshot real HOME project stores
         if: ${{ hashFiles('scripts/ci_home_guard.py') != '' }}
         id: home-guard
         run: python scripts/ci_home_guard.py snapshot "${{ runner.temp }}/ci-home-projects-before.json"
-      - name: Select coverage transport
-        id: transport
-        shell: bash
-        run: |
-          git show HEAD:.github/workflows/coverage.yml > "$RUNNER_TEMP/coverage-head.yml"
-          if grep -q '^  coverage-shard:' "$RUNNER_TEMP/coverage-head.yml"; then
-            echo "sharded=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "sharded=false" >> "$GITHUB_OUTPUT"
-          fi
       # Issue #4191 AC-2: keyed on scripts/ci-apt.sh, which owns the package
       # list, so a changed set is never served the previous archive.
       - name: Cache Linux GTK dependency packages
-        if: ${{ steps.transport.outputs.sharded == 'true' || matrix.shard == 1 }}
         uses: actions/cache@v6
         with:
           path: ~/.cache/gwt-apt-archives
@@ -157,31 +136,27 @@ jobs:
       # the script and not GitHub reports a dependency-install failure. The
       # measured step distribution behind the numbers is recorded in test.yml.
       - name: Install tray + GTK dependencies (Linux)
-        if: ${{ steps.transport.outputs.sharded == 'true' || matrix.shard == 1 }}
         run: sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps
         timeout-minutes: 18
       - uses: actions/setup-node@v7
-        if: ${{ steps.transport.outputs.sharded == 'true' || matrix.shard == 1 }}
         with:
           node-version: 20
       - uses: dtolnay/rust-toolchain@1.99.1
-        if: ${{ steps.transport.outputs.sharded == 'true' || matrix.shard == 1 }}
         with:
           components: llvm-tools-preview, rustfmt
       - name: Select instrumented cache
         id: cache-mode
-        if: ${{ steps.transport.outputs.sharded == 'true' || matrix.shard == 1 }}
         shell: bash
         run: |
           echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "compiler=$(rustc -vV | sha256sum | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-          if [ "${{ steps.transport.outputs.sharded }}" = true ] && git cat-file -e HEAD:scripts/ci_coverage_cache.py 2>/dev/null; then
+          if git cat-file -e HEAD:scripts/ci_coverage_cache.py 2>/dev/null; then
             echo "rolling=true" >> "$GITHUB_OUTPUT"
           else
             echo "rolling=false" >> "$GITHUB_OUTPUT"
           fi
       - uses: Swatinem/rust-cache@v2
-        if: ${{ (steps.transport.outputs.sharded == 'true' || matrix.shard == 1) && steps.cache-mode.outputs.rolling != 'true' }}
+        if: ${{ steps.cache-mode.outputs.rolling != 'true' }}
         with:
           # llvm-cov builds into its own instrumented target, not target/debug.
           # Develop writes the base-branch cache every PR can restore; reports
@@ -190,7 +165,7 @@ jobs:
           key: coverage-instrumented-workspace-v2
           workspaces: . -> target/llvm-cov-target
           cache-workspace-crates: true
-          save-if: ${{ matrix.shard == 1 && (github.ref == 'refs/heads/develop' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+          save-if: ${{ github.ref == 'refs/heads/develop' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         continue-on-error: true
       # Cache writes are immutable. Keep the environment prefix stable for
       # restoration, but publish each successful develop revision separately.
@@ -217,10 +192,8 @@ jobs:
           COVERAGE_CACHE_RESTORED: ${{ steps.instrumented-cache.outputs.cache-matched-key }}
         run: python3 scripts/ci_coverage_cache.py restore
       - name: Install cargo-llvm-cov
-        if: ${{ steps.transport.outputs.sharded == 'true' || matrix.shard == 1 }}
         uses: taiki-e/install-action@cargo-llvm-cov
       - name: Install cargo-nextest
-        if: ${{ steps.transport.outputs.sharded == 'true' || matrix.shard == 1 }}
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.146
@@ -233,50 +206,43 @@ jobs:
       # coverage-summary.mjs runs the tests, then reads every raw profile
       # before aggregating, so a truncated profile is reported apart from a
       # test failure and re-aggregated once, on record (Issue #4628).
-      - name: Run and export coverage shard
-        if: ${{ steps.transport.outputs.sharded == 'true' }}
+      - name: Measure workspace coverage
         env:
           # Nextest starts one process per test. Share eight online-merge
           # profiles per instrumented module instead of one copy per PID.
           LLVM_PROFILE_FILE_NAME: gwt-%8m.profraw
           NEXTEST_PROFILE: coverage
-        run: |
-          GWT_COVERAGE_REVISION="$(git rev-parse HEAD)"
-          export GWT_COVERAGE_REVISION
-          node scripts/coverage-summary.mjs --nextest --partition slice:${{ matrix.shard }}/2 --export-dir target/coverage-export -- --workspace --all-features
-        timeout-minutes: 20
-      - name: Run pre-shard head coverage
-        if: ${{ steps.transport.outputs.sharded == 'false' && matrix.shard == 1 }}
-        env:
-          LLVM_PROFILE_FILE_NAME: gwt-%8m.profraw
-          NEXTEST_PROFILE: coverage
-        run: |
-          mkdir -p target/coverage-export
-          node scripts/coverage-summary.mjs --output-path target/coverage-export/coverage-summary.json --nextest -- --workspace --all-features
-        timeout-minutes: 20
-      - name: Generate pre-shard head lcov
-        if: ${{ steps.transport.outputs.sharded == 'false' && matrix.shard == 1 && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        run: node scripts/coverage-summary.mjs --output-path target/coverage-summary.json --nextest -- --workspace --all-features
+        # Measured parts: build 4.6 minutes warm and 8.3 cold, tests 6.
+        timeout-minutes: 30
+      - name: Enforce coverage threshold (gwt-core + gwt @ 90%)
+        run: node scripts/check-coverage-threshold.mjs target/coverage-summary.json 90 --scope "crates/(gwt-core|gwt)/"
+      - name: Enforce coverage floor (domain crates @ 80%)
+        run: node scripts/check-coverage-threshold.mjs target/coverage-summary.json 80 --scope-exclude "crates/(gwt-core|gwt)/"
+      - name: Generate lcov
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
           failure_mode=()
-          if [ -f target/coverage-export/coverage-summary.json.profiles.json ]; then
+          if [ -f target/coverage-summary.json.profiles.json ]; then
             failure_mode=(--failure-mode all)
           fi
-          cargo llvm-cov report "${failure_mode[@]}" --lcov --output-path target/coverage-export/lcov.info
+          cargo llvm-cov report "${failure_mode[@]}" --lcov --output-path lcov.info
         timeout-minutes: 15
-      - name: Upload coverage shard
-        if: ${{ steps.transport.outputs.sharded == 'true' || matrix.shard == 1 }}
-        uses: actions/upload-artifact@v7
+      - name: Upload to Codecov
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: codecov/codecov-action@v7
         with:
-          name: workspace-tests-${{ matrix.shard }}
-          path: target/coverage-export/
-          if-no-files-found: error
-          retention-days: 1
+          files: lcov.info
+          flags: rust
+          fail_ci_if_error: true
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
       - name: Capture verified coverage inputs
         id: cache-source
-        if: ${{ steps.cache-mode.outputs.rolling == 'true' && matrix.shard == 1 && (github.ref == 'refs/heads/develop' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ steps.cache-mode.outputs.rolling == 'true' && (github.ref == 'refs/heads/develop' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         run: python3 scripts/ci_coverage_cache.py capture
       - name: Save instrumented workspace
-        if: ${{ steps.cache-mode.outputs.rolling == 'true' && steps.cache-source.outputs.cacheable == 'true' && steps.instrumented-cache.outputs.cache-hit != 'true' && matrix.shard == 1 && (github.ref == 'refs/heads/develop' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ steps.cache-mode.outputs.rolling == 'true' && steps.cache-source.outputs.cacheable == 'true' && steps.instrumented-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/develop' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         uses: actions/cache/save@v6
         with:
           path: |
@@ -291,81 +257,3 @@ jobs:
       - name: Check tests left real HOME project stores unchanged
         if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
         run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
-
-  rust-coverage:
-    name: Rust Coverage
-    needs: [coverage-shard, specs-only]
-    if: ${{ always() && needs.specs-only.outputs.specs_only != 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Verify coverage shards succeeded
-        env:
-          COVERAGE_SHARDS_RESULT: ${{ needs.coverage-shard.result }}
-        run: test "$COVERAGE_SHARDS_RESULT" = success
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha || (github.event_name == 'schedule' && 'develop') || github.sha }}
-      - name: Select coverage transport
-        id: transport
-        shell: bash
-        run: |
-          git show HEAD:.github/workflows/coverage.yml > "$RUNNER_TEMP/coverage-head.yml"
-          if grep -q '^  coverage-shard:' "$RUNNER_TEMP/coverage-head.yml"; then
-            echo "sharded=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "sharded=false" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 20
-      - uses: dtolnay/rust-toolchain@1.99.1
-        if: ${{ steps.transport.outputs.sharded == 'true' }}
-        with:
-          components: llvm-tools-preview
-      - name: Install cargo-llvm-cov
-        if: ${{ steps.transport.outputs.sharded == 'true' }}
-        uses: taiki-e/install-action@cargo-llvm-cov
-      - name: Download coverage shards
-        if: ${{ steps.transport.outputs.sharded == 'true' }}
-        uses: actions/download-artifact@v8
-        with:
-          pattern: workspace-tests-*
-          path: target/coverage-shards
-      # A single artifact is extracted directly into path, without its name.
-      - name: Download pre-shard head summary
-        if: ${{ steps.transport.outputs.sharded == 'false' }}
-        uses: actions/download-artifact@v8
-        with:
-          name: workspace-tests-1
-          path: target/coverage-shards/workspace-tests-1
-      - name: Verify the complete workspace test union
-        if: ${{ steps.transport.outputs.sharded == 'true' }}
-        run: python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 2
-      - name: Generate workspace summary
-        if: ${{ steps.transport.outputs.sharded == 'true' }}
-        run: node scripts/coverage-summary.mjs --report-from target/coverage-shards --shards 2 --output-path target/coverage-summary.json
-        timeout-minutes: 5
-      - name: Restore pre-shard head summary
-        if: ${{ steps.transport.outputs.sharded == 'false' }}
-        run: cp target/coverage-shards/workspace-tests-1/coverage-summary.json target/coverage-summary.json
-      - name: Enforce coverage threshold (gwt-core + gwt @ 90%)
-        run: node scripts/check-coverage-threshold.mjs target/coverage-summary.json 90 --scope "crates/(gwt-core|gwt)/"
-      - name: Enforce coverage floor (domain crates @ 80%)
-        run: node scripts/check-coverage-threshold.mjs target/coverage-summary.json 80 --scope-exclude "crates/(gwt-core|gwt)/"
-      # Reuse the same validated combined profiles and current objects.
-      - name: Generate lcov
-        if: ${{ steps.transport.outputs.sharded == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
-        run: node scripts/coverage-summary.mjs --report-from target/coverage-shards --shards 2 --output-path target/coverage-summary.json --lcov-output-path lcov.info
-        timeout-minutes: 15
-      - name: Restore pre-shard head lcov
-        if: ${{ steps.transport.outputs.sharded == 'false' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
-        run: cp target/coverage-shards/workspace-tests-1/lcov.info lcov.info
-      - name: Upload to Codecov
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        uses: codecov/codecov-action@v7
-        with:
-          files: lcov.info
-          flags: rust
-          fail_ci_if_error: true
-        env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}

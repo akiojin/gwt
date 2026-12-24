@@ -1,0 +1,576 @@
+//! From a verified mailbox offer to an authenticated session (Issue #6476,
+//! FR-018 to FR-021).
+//!
+//! The mailbox carries one offer and one answer. Everything that identifies a
+//! phone happens afterwards on the DTLS channel those two set up, bound to its
+//! verified peer: pairing (the phone proves its new key, the person approves it
+//! on this PC) and the device key challenge that yields a session. Frames
+//! follow [`SignalSequence`]; until the challenge is answered nothing else is
+//! read. Dropping a handshake withdraws its unapproved pairing.
+
+use super::{
+    mailbox::VerifiedOffer,
+    signal::{BrowserSignal, HostSignal, SignalSequence},
+    sockets::HostSockets,
+    transport::HostWebRtcPeer,
+};
+use crate::{
+    mobile_connection::{
+        AuthenticationChallenge, AuthorizationError, HostBinding, MobileAuthorization,
+        MobileConnection, PeerBinding,
+    },
+    mobile_transport::{MobileSession, DATAGRAM_BYTES},
+};
+use gwt_core::repo_hash::ProjectKey;
+use sha2::{Digest as _, Sha256};
+use std::{
+    sync::{Arc, Mutex, RwLock, RwLockWriteGuard},
+    time::{Duration, Instant},
+};
+use str0m::{
+    net::{Protocol, Receive},
+    Candidate, Event, Input, Output,
+};
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+/// Longest wait for the direct channel once the answer is written.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longest wait for each reply the phone gives without a person.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(15);
+const HANG_UP_TIME: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum HandshakeError {
+    #[error("this PC has no address a phone could reach")]
+    NoAddress,
+    #[error("the phone's connection offer is unusable")]
+    Offer,
+    #[error("the phone and this PC could not reach each other directly on these networks")]
+    Unreachable,
+    #[error("the phone closed the connection")]
+    Closed,
+    #[error("the phone broke the pairing protocol")]
+    Protocol,
+    #[error("the phone did not answer in time")]
+    Timeout,
+    #[error("the pairing was refused or expired on this PC")]
+    Refused,
+    #[error(transparent)]
+    Authorization(#[from] AuthorizationError),
+}
+
+/// What the verified mailbox sender may do on this connection.
+pub enum Purpose {
+    Pair {
+        invite_id: [u8; 32],
+        project: ProjectKey,
+        /// The invite's own expiry bounds the wait for a person.
+        expires_at: u64,
+    },
+    Reconnect {
+        device_id: String,
+    },
+}
+
+/// A phone that proved its new key and waits for the person at this PC.
+/// Everything here is safe to show.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WaitingPhone {
+    pub request_id: String,
+    pub name: String,
+    pub project: String,
+    /// Shown on both screens, so that the person approves the phone in hand.
+    pub check_code: String,
+    pub expires_at: u64,
+}
+
+/// The PC's answer to one [`WaitingPhone`].
+struct Approved {
+    device_id: String,
+    expires_at: u64,
+}
+
+struct Desk {
+    phone: WaitingPhone,
+    decision: oneshot::Sender<Approved>,
+}
+
+/// Where a proven pairing waits for the PC. One at a time: a QR code admits
+/// one phone, and a second would only confuse the person approving.
+#[derive(Default, Clone)]
+pub struct PairingDesk(Arc<Mutex<Option<Desk>>>);
+
+impl PairingDesk {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Desk>> {
+        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub fn waiting(&self) -> Option<WaitingPhone> {
+        let mut desk = self.lock();
+        if desk.as_ref().is_some_and(|desk| desk.decision.is_closed()) {
+            *desk = None;
+        }
+        desk.as_ref().map(|desk| desk.phone.clone())
+    }
+
+    fn put(&self, phone: WaitingPhone) -> Option<oneshot::Receiver<Approved>> {
+        let mut desk = self.lock();
+        if desk.as_ref().is_some_and(|desk| !desk.decision.is_closed()) {
+            return None;
+        }
+        let (decision, receiver) = oneshot::channel();
+        *desk = Some(Desk { phone, decision });
+        Some(receiver)
+    }
+
+    /// Trusted PC control only. `approve` must save the device before it
+    /// returns; the phone learns of the approval only after that.
+    pub fn approve<E>(
+        &self,
+        request_id: &str,
+        approve: impl FnOnce() -> Result<(String, u64), E>,
+    ) -> Option<Result<String, E>> {
+        let mut slot = self.lock();
+        if slot.as_ref()?.phone.request_id != request_id {
+            return None;
+        }
+        Some(approve().map(|(device_id, expires_at)| {
+            if let Some(desk) = slot.take() {
+                let _ = desk.decision.send(Approved {
+                    device_id: device_id.clone(),
+                    expires_at,
+                });
+            }
+            device_id
+        }))
+    }
+
+    /// Refuse the waiting phone; its connection ends.
+    pub fn refuse(&self, request_id: &str) -> bool {
+        let mut desk = self.lock();
+        let found = desk
+            .as_ref()
+            .is_some_and(|desk| desk.phone.request_id == request_id);
+        if found {
+            *desk = None;
+        }
+        found
+    }
+
+    pub fn clear(&self) {
+        *self.lock() = None;
+    }
+}
+
+/// Six digits both screens derive from the exact bytes the phone signed.
+pub fn check_code(signing_payload: &[u8]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"gwt-mobile-check-v1\0");
+    digest.update(signing_payload);
+    let digest = digest.finalize();
+    let number = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+    format!("{:06}", number % 1_000_000)
+}
+
+/// Phones hide their local address behind an mDNS name this PC does not
+/// resolve, and one such line makes the whole SDP unreadable to str0m. The
+/// phone still reaches this PC, which learns its address from that.
+fn without_named_candidates(sdp: &str) -> String {
+    sdp.split_inclusive('\n')
+        .filter(|line| {
+            !line.starts_with("a=candidate:")
+                || line
+                    .split_ascii_whitespace()
+                    .nth(4)
+                    .is_some_and(|address| address.parse::<std::net::IpAddr>().is_ok())
+        })
+        .collect()
+}
+
+pub struct Handshake {
+    peer: Option<HostWebRtcPeer>,
+    sockets: Option<HostSockets>,
+    connection_id: Uuid,
+    purpose: Purpose,
+    authorization: Arc<RwLock<MobileAuthorization>>,
+    desk: PairingDesk,
+    sequence: SignalSequence,
+    datagram: Vec<u8>,
+}
+
+impl Drop for Handshake {
+    fn drop(&mut self) {
+        self.authorization
+            .write()
+            .unwrap_or_else(|error| error.into_inner())
+            .close_pairing_connection(self.connection_id);
+    }
+}
+
+impl Handshake {
+    /// Admit the verified offer on the PC's ledger and prepare the answer SDP
+    /// to sign into the mailbox.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin(
+        host: HostBinding,
+        offer: &VerifiedOffer,
+        purpose: Purpose,
+        sockets: HostSockets,
+        candidates: Vec<Candidate>,
+        authorization: Arc<RwLock<MobileAuthorization>>,
+        desk: PairingDesk,
+        now: u64,
+    ) -> Result<(Self, String), HandshakeError> {
+        if candidates.is_empty() {
+            return Err(HandshakeError::NoAddress);
+        }
+        let mut sequence = match &purpose {
+            Purpose::Pair { .. } => SignalSequence::claimed(),
+            Purpose::Reconnect { .. } => SignalSequence::reconnected(),
+        };
+        {
+            let mut authority = authorization
+                .write()
+                .map_err(|_| AuthorizationError::Unavailable)?;
+            match &purpose {
+                Purpose::Pair { invite_id, .. } => {
+                    authority.claim_invite(*invite_id, offer.connection_id, now)?;
+                }
+                Purpose::Reconnect { device_id } => {
+                    authority.claim_reconnect(device_id, offer.connection_id, now)?;
+                }
+            }
+        }
+        let sdp = without_named_candidates(&offer.sdp);
+        let (peer, answer) = HostWebRtcPeer::accept_offer_at(
+            host,
+            offer.connection_id,
+            &sdp,
+            candidates,
+            Instant::now(),
+        )
+        .map_err(|_| HandshakeError::Offer)?;
+        let offered = serde_json::json!({"type": "offer", "sdp": sdp}).to_string();
+        sequence
+            .accept(&offered)
+            .and_then(|_| {
+                sequence.send(&HostSignal::Answer {
+                    sdp: answer.clone(),
+                })
+            })
+            .map_err(|_| HandshakeError::Offer)?;
+        Ok((
+            Self {
+                peer: Some(peer),
+                sockets: Some(sockets),
+                connection_id: offer.connection_id,
+                purpose,
+                authorization,
+                desk,
+                sequence,
+                datagram: vec![0; DATAGRAM_BYTES],
+            },
+            answer,
+        ))
+    }
+
+    /// Bring up the channel, pair if this is a pairing, and authenticate the
+    /// device. Returns the session with its device ID.
+    pub async fn finish(
+        mut self,
+        now: impl Fn() -> u64,
+    ) -> Result<(MobileSession, String), HandshakeError> {
+        let result = self.establish(now).await;
+        if result.is_err() {
+            // So that a refused phone says so at once, not after a timeout.
+            if let Some(peer) = self.peer.as_mut() {
+                peer.hang_up();
+            }
+            let _ = self
+                .wait(Instant::now() + HANG_UP_TIME, |_| None::<Result<(), _>>)
+                .await;
+        }
+        result
+    }
+
+    async fn establish(
+        &mut self,
+        now: impl Fn() -> u64,
+    ) -> Result<(MobileSession, String), HandshakeError> {
+        let deadline = Instant::now() + CONNECT_TIMEOUT;
+        match self
+            .wait(deadline, |step| match step {
+                Step::Open => Some(Ok(())),
+                Step::Frame(_) => Some(Err(HandshakeError::Protocol)),
+            })
+            .await
+        {
+            Err(HandshakeError::Timeout | HandshakeError::Closed) => {
+                return Err(HandshakeError::Unreachable)
+            }
+            other => other?,
+        }
+        let binding = self.binding()?;
+        let device_id = match &self.purpose {
+            Purpose::Reconnect { device_id } => device_id.clone(),
+            Purpose::Pair {
+                project,
+                expires_at,
+                ..
+            } => {
+                let (project, expires_at) = (project.clone(), *expires_at);
+                self.pair(&binding, project, expires_at, &now).await?
+            }
+        };
+        let session = self.authenticate(&binding, &device_id, &now).await?;
+        Ok((session, device_id))
+    }
+
+    async fn pair(
+        &mut self,
+        binding: &PeerBinding,
+        project: ProjectKey,
+        invite_expires_at: u64,
+        now: &impl Fn() -> u64,
+    ) -> Result<String, HandshakeError> {
+        let BrowserSignal::PairRequest {
+            name,
+            public_key,
+            project: named,
+        } = self.reply().await?
+        else {
+            return Err(HandshakeError::Protocol);
+        };
+        // The QR code decides the Project; the phone only repeats it.
+        if named != project.as_str() {
+            return Err(HandshakeError::Protocol);
+        }
+        let (request, challenge) = self.authority()?.request_pairing_peer_bound(
+            &name,
+            &public_key,
+            project,
+            binding,
+            now(),
+        )?;
+        let check_code = check_code(&challenge.signing_payload);
+        self.send(HostSignal::PairChallenge {
+            request_id: request.id.clone(),
+            signing_payload: text(challenge)?,
+        })?;
+        let BrowserSignal::PairProof {
+            request_id,
+            signature,
+        } = self.reply().await?
+        else {
+            return Err(HandshakeError::Protocol);
+        };
+        let request = self
+            .authority()?
+            .prove_pairing(&request_id, binding, &signature, now())?;
+        let expires_at = request.expires_at.min(invite_expires_at);
+        let mut decision = self
+            .desk
+            .put(WaitingPhone {
+                request_id: request.id,
+                name: request.name,
+                project: request.project.to_string(),
+                check_code,
+                expires_at,
+            })
+            .ok_or(HandshakeError::Refused)?;
+        let wait = Duration::from_secs(expires_at.saturating_sub(now()));
+        // The connection stays alive while the person decides. The phone has
+        // nothing to say meanwhile.
+        let approved = tokio::select! {
+            biased;
+            approved = &mut decision => approved.map_err(|_| HandshakeError::Refused)?,
+            ended = self.wait(Instant::now() + wait, |_| Some(Err::<(), _>(HandshakeError::Protocol))) => {
+                return Err(match ended {
+                    Err(HandshakeError::Timeout) | Ok(()) => HandshakeError::Refused,
+                    Err(error) => error,
+                });
+            }
+        };
+        self.authority()?
+            .claim_reconnect(&approved.device_id, self.connection_id, now())?;
+        self.send(HostSignal::Paired {
+            device_id: approved.device_id.clone(),
+            expires_at: approved.expires_at,
+        })?;
+        Ok(approved.device_id)
+    }
+
+    async fn authenticate(
+        &mut self,
+        binding: &PeerBinding,
+        device_id: &str,
+        now: &impl Fn() -> u64,
+    ) -> Result<MobileSession, HandshakeError> {
+        let (challenge, project) = {
+            let mut authority = self.authority()?;
+            let project = authority
+                .devices()
+                .into_iter()
+                .find(|device| device.id() == device_id)
+                .map(|device| ProjectKey::parse(device.project()))
+                .ok_or(AuthorizationError::UnknownDevice)?
+                .map_err(|_| AuthorizationError::InvalidDevice)?;
+            let issued = authority.challenge_peer_bound(device_id, &project, binding, now())?;
+            (issued, project)
+        };
+        let issued = challenge.id.clone();
+        self.send(HostSignal::AuthChallenge {
+            challenge_id: issued.clone(),
+            signing_payload: text(challenge)?,
+        })?;
+        let BrowserSignal::AuthProof { signature, .. } = self.reply().await? else {
+            return Err(HandshakeError::Protocol);
+        };
+        let session =
+            self.authority()?
+                .authenticate_peer_bound(&issued, binding, &signature, now())?;
+        let (Some(peer), Some(socket)) = (self.peer.take(), self.sockets.take()) else {
+            return Err(HandshakeError::Closed);
+        };
+        Ok(MobileSession {
+            peer,
+            socket,
+            connection: Arc::new(MobileConnection::new(self.authorization.clone(), session)),
+            client_id: format!("mobile-{}", self.connection_id),
+            project,
+        })
+    }
+
+    fn authority(&self) -> Result<RwLockWriteGuard<'_, MobileAuthorization>, HandshakeError> {
+        self.authorization
+            .write()
+            .map_err(|_| AuthorizationError::Unavailable.into())
+    }
+
+    fn binding(&mut self) -> Result<PeerBinding, HandshakeError> {
+        self.peer
+            .as_mut()
+            .and_then(HostWebRtcPeer::peer_binding)
+            .ok_or(HandshakeError::Closed)
+    }
+
+    fn send(&mut self, signal: HostSignal) -> Result<(), HandshakeError> {
+        let frame = self
+            .sequence
+            .send(&signal)
+            .map_err(|_| HandshakeError::Protocol)?;
+        let sent = self
+            .peer
+            .as_mut()
+            .ok_or(HandshakeError::Closed)?
+            .try_send_text(&frame)
+            .map_err(|_| HandshakeError::Closed)?;
+        // These few small frames always fit an idle channel's buffer.
+        sent.then_some(()).ok_or(HandshakeError::Closed)
+    }
+
+    async fn reply(&mut self) -> Result<BrowserSignal, HandshakeError> {
+        let frame = self
+            .wait(Instant::now() + REPLY_TIMEOUT, |step| match step {
+                Step::Frame(frame) => Some(Ok(frame)),
+                Step::Open => None,
+            })
+            .await?;
+        self.sequence
+            .accept(&frame)
+            .map_err(|_| HandshakeError::Protocol)
+    }
+
+    /// Drive the connection until `take` accepts a step. Cancel safe: every
+    /// datagram and step is handled before the next await.
+    async fn wait<T>(
+        &mut self,
+        until: Instant,
+        mut take: impl FnMut(Step) -> Option<Result<T, HandshakeError>>,
+    ) -> Result<T, HandshakeError> {
+        let (Some(peer), Some(sockets)) = (self.peer.as_mut(), self.sockets.as_ref()) else {
+            return Err(HandshakeError::Closed);
+        };
+        loop {
+            let next = loop {
+                match peer.poll_output().map_err(|_| HandshakeError::Closed)? {
+                    Output::Transmit(packet) => {
+                        sockets
+                            .send(packet.source, packet.destination, &packet.contents)
+                            .await;
+                    }
+                    Output::Timeout(next) => break next,
+                    Output::Event(event) => {
+                        let step = match event {
+                            Event::ChannelOpen(_, _) => Step::Open,
+                            Event::ChannelData(data) if data.binary => {
+                                return Err(HandshakeError::Protocol)
+                            }
+                            Event::ChannelData(data) => Step::Frame(
+                                String::from_utf8(data.data)
+                                    .map_err(|_| HandshakeError::Protocol)?,
+                            ),
+                            _ => continue,
+                        };
+                        if let Some(result) = take(step) {
+                            return result;
+                        }
+                    }
+                }
+            };
+            if !peer.is_alive() {
+                return Err(HandshakeError::Closed);
+            }
+            if Instant::now() >= until {
+                return Err(HandshakeError::Timeout);
+            }
+            tokio::select! {
+                received = sockets.recv_from(&mut self.datagram) => {
+                    let (len, source, destination) =
+                        received.map_err(|_| HandshakeError::Closed)?;
+                    let Ok(contents) = self.datagram[..len].try_into() else {
+                        continue;
+                    };
+                    let input = Input::Receive(
+                        Instant::now(),
+                        Receive { proto: Protocol::Udp, source, destination, contents },
+                    );
+                    peer.handle_input(input).map_err(|_| HandshakeError::Closed)?;
+                }
+                () = tokio::time::sleep_until(next.min(until).into()) => {
+                    peer.handle_input(Input::Timeout(Instant::now()))
+                        .map_err(|_| HandshakeError::Closed)?;
+                }
+            }
+        }
+    }
+}
+
+enum Step {
+    Open,
+    Frame(String),
+}
+
+fn text(challenge: AuthenticationChallenge) -> Result<String, HandshakeError> {
+    String::from_utf8(challenge.signing_payload).map_err(|_| AuthorizationError::Unavailable.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{check_code, without_named_candidates};
+
+    #[test]
+    fn both_screens_derive_the_same_number() {
+        // The same vector as `web-mobile/__tests__/link.test.mjs`.
+        assert_eq!(check_code(br#"["gwt-mobile-pair-v1","example"]"#), "033817");
+    }
+
+    #[test]
+    fn only_candidates_hidden_behind_a_name_are_left_out() {
+        let sdp = "v=0\r\n            a=candidate:1 1 udp 2113937151 0b1a2c3d.local 54400 typ host\r\n            a=candidate:2 1 udp 1677729535 203.0.113.7 54400 typ srflx raddr 0.0.0.0 rport 0\r\n            a=candidate:3 1 udp 2113937151 2001:db8::7 54401 typ host\r\n";
+        let kept = without_named_candidates(sdp);
+        assert!(!kept.contains(".local"));
+        assert_eq!(kept.lines().count(), 3);
+    }
+}

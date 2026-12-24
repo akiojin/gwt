@@ -59,6 +59,21 @@ impl HostWebRtcPeer {
         local_candidate: Candidate,
         now: Instant,
     ) -> Result<(Self, String), HostWebRtcError> {
+        Self::accept_offer_at(host, connection_id, sdp, vec![local_candidate], now)
+    }
+
+    /// [`Self::accept_offer`] reachable at several addresses. The answer
+    /// carries them all, so no candidate has to follow it.
+    pub fn accept_offer_at(
+        host: HostBinding,
+        connection_id: Uuid,
+        sdp: &str,
+        local_candidates: Vec<Candidate>,
+        now: Instant,
+    ) -> Result<(Self, String), HostWebRtcError> {
+        if local_candidates.is_empty() {
+            return Err(HostWebRtcError::Candidate);
+        }
         if connection_id.is_nil() {
             return Err(HostWebRtcError::ConnectionId);
         }
@@ -90,8 +105,10 @@ impl HostWebRtcPeer {
             .set_crypto_provider(Arc::new(crypto::from_feature_flags()))
             .set_sctp_max_message_size(MAX_FRAME_BYTES as u32)
             .build(now);
-        rtc.add_local_candidate(local_candidate)
-            .ok_or(HostWebRtcError::Transport)?;
+        for candidate in local_candidates {
+            // None means that an equal candidate was already added.
+            rtc.add_local_candidate(candidate);
+        }
         let answer = rtc
             .sdp_api()
             .accept_offer(offer)
@@ -176,6 +193,11 @@ impl HostWebRtcPeer {
         Ok(output)
     }
 
+    /// False once the connection closed or failed.
+    pub fn is_alive(&self) -> bool {
+        self.rtc.is_alive()
+    }
+
     pub fn peer_binding(&mut self) -> Option<PeerBinding> {
         if !self.dtls_connected || !self.rtc.is_alive() {
             return None;
@@ -212,6 +234,14 @@ impl HostWebRtcPeer {
             self.close();
             HostWebRtcError::Transport
         })
+    }
+
+    /// Tell the phone that nothing more follows. The connection must still be
+    /// driven for a moment so that the message leaves.
+    pub fn hang_up(&mut self) {
+        if let Some(id) = self.channel_id {
+            self.rtc.direct_api().close_data_channel(id);
+        }
     }
 
     pub fn close(&mut self) {
@@ -1519,7 +1549,7 @@ mod tests {
             device_id: device.id().to_owned(),
             session: MobileSession {
                 peer: host,
-                socket: host_socket,
+                socket: host_socket.into(),
                 connection,
                 client_id: "phone".into(),
                 project,
@@ -1566,6 +1596,7 @@ mod tests {
             move |request| {
                 let _ = inputs.send(request);
             },
+            |_| {},
             |id: &str| id == LIVE_PANE,
             || LIVE_NOW,
             stop_rx,
@@ -1640,6 +1671,7 @@ mod tests {
             live.session,
             hub.clone(),
             |_| panic!("no input was sent"),
+            |_| {},
             |id: &str| id == LIVE_PANE,
             || LIVE_NOW,
             stop_rx,
