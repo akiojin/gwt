@@ -32,6 +32,8 @@ const MAX_QUEUED_OUTPUT: usize = 4 * 1024 * 1024;
 /// running past an owner that is stuck.
 const SLOW_READER_GRACE: Duration = Duration::from_secs(2);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Shorter than the time an owner waits for the acknowledgement.
+const HANDOVER_TIMEOUT: Duration = Duration::from_secs(1);
 /// Time for readers to take the last output once the owner released the seat.
 const FINAL_DRAIN: Duration = Duration::from_secs(5);
 const TREE_EXIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -457,6 +459,16 @@ impl Seat {
             state.owners.push(owner.clone());
             state.unowned_since = None;
             self.changed.notify_all();
+            // What a previous owner sent before it left may still be unread,
+            // and its last note is what this owner takes the seat over with.
+            let deadline = Instant::now() + HANDOVER_TIMEOUT;
+            while state.owners.iter().any(|current| *current != owner) {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                state = self.wait(state, Some(left));
+            }
         }
         let result = self.control_requests(&mut stream);
         let mut state = self.lock();

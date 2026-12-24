@@ -192,6 +192,34 @@ fn a_seat_survives_its_owner_and_is_adopted_with_its_screen() {
     assert!(!is_running(record.child_pid));
 }
 
+/// Notes are not acknowledged, so a busy host may not have read them yet when
+/// their owner leaves and the next one arrives.
+#[test]
+fn the_next_owner_receives_a_note_the_host_had_not_read_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = PtyHandle::spawn(hosted(dir.path(), "sleep 300", None)).unwrap();
+    let host_pid = first.seat_record().unwrap().host_pid as i32;
+    // SAFETY: the PID is this test's own seat host.
+    unsafe { libc::kill(host_pid, libc::SIGSTOP) };
+    for _ in 0..200 {
+        assert!(first.note_seat("old".into()).unwrap());
+    }
+    assert!(first.note_seat("last".into()).unwrap());
+    assert!(first.leave_seat_running());
+    drop(first);
+    let resume = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        // SAFETY: as above.
+        unsafe { libc::kill(host_pid, libc::SIGCONT) };
+    });
+
+    let connection = SeatHostConnection::attach(&dir.path().join("seat")).unwrap();
+    assert_eq!(connection.note(), Some("last"));
+    resume.join().unwrap();
+    connection.end().unwrap();
+    wait_until("host ends", || !is_running(host_pid as u32));
+}
+
 #[test]
 fn a_seat_without_an_owner_ends_after_its_grace() {
     let dir = tempfile::tempdir().unwrap();
