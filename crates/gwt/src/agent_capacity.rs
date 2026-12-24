@@ -305,6 +305,9 @@ struct TargetMeasurement {
     /// Rest before the next walk; zero in files of older versions.
     #[serde(default)]
     remeasure_after: u64,
+    /// When a refresh last asked for this target; zero in files of older versions.
+    #[serde(default)]
+    last_requested_at: u64,
 }
 
 impl TargetMeasurement {
@@ -316,6 +319,16 @@ impl TargetMeasurement {
     fn expires_at(&self) -> u64 {
         self.observed_at
             .saturating_add(self.remeasure_after().saturating_mul(2))
+    }
+
+    /// A long rest is only for a target that stays in use. After the plain TTL
+    /// without a request, its files may have changed unseen, also when the same
+    /// project opens again.
+    fn in_use(&self, now: u64) -> bool {
+        now < self
+            .observed_at
+            .max(self.last_requested_at)
+            .saturating_add(TARGET_TTL_SECS)
     }
 
     /// TTL from completion, extended only by a live refresh lease.
@@ -894,12 +907,14 @@ impl RuntimeProbe {
             .map(|root| root.join("target"))
             .collect::<BTreeSet<_>>();
         let mut targets = previous.targets;
-        // A long rest is only for targets still in use: one nobody asks for
-        // any more leaves the estimate after the plain TTL.
-        targets.retain(|path, value| {
-            fresh(value.observed_at, value.valid_until(), now)
-                && (paths.contains(path) || now < value.observed_at.saturating_add(TARGET_TTL_SECS))
+        targets.retain(|_, value| {
+            fresh(value.observed_at, value.valid_until(), now) && value.in_use(now)
         });
+        for path in &paths {
+            if let Some(value) = targets.get_mut(path) {
+                value.last_requested_at = now;
+            }
+        }
         self.walks.retain(|_, walk| {
             walk.last_requested_at <= now
                 && now.saturating_sub(walk.last_requested_at) < TARGET_TTL_SECS
@@ -950,6 +965,7 @@ impl RuntimeProbe {
                             refreshed_until: 0,
                             walk_ticks,
                             remeasure_after: target_remeasure_after(others + walk_ticks),
+                            last_requested_at: now,
                         },
                     );
                 }
@@ -1541,6 +1557,7 @@ mod tests {
                     refreshed_until: 0,
                     walk_ticks: 0,
                     remeasure_after: 0,
+                    last_requested_at: 0,
                 },
             )]),
             ..MachineCapacitySnapshot::default()
@@ -2553,10 +2570,17 @@ mod tests {
             refreshed_until: 0,
             walk_ticks: 100,
             remeasure_after: TARGET_REMEASURE_MAX_SECS,
+            last_requested_at: 0,
         };
         let mut snapshot = MachineCapacitySnapshot::default();
-        for root in [&used, &closed] {
-            snapshot.targets.insert(root.join("target"), sample.clone());
+        for (root, last_requested_at) in [(&used, now - 1), (&closed, sample.observed_at)] {
+            snapshot.targets.insert(
+                root.join("target"),
+                TargetMeasurement {
+                    last_requested_at,
+                    ..sample.clone()
+                },
+            );
         }
         std::fs::create_dir_all(capacity_directory()).unwrap();
         gwt_github::cache::write_atomic(&snapshot_path(), &serde_json::to_vec(&snapshot).unwrap())
@@ -2566,6 +2590,12 @@ mod tests {
         });
         assert!(next.targets.contains_key(&used.join("target")));
         assert!(!next.targets.contains_key(&closed.join("target")));
+
+        // Opening it again does not bring the old size back.
+        gwt_github::cache::write_atomic(&snapshot_path(), &serde_json::to_vec(&snapshot).unwrap())
+            .unwrap();
+        let next = refresh_with(&mut RuntimeProbe::default(), &closed, |_| Some(9));
+        assert_eq!(next.targets[&closed.join("target")].bytes, 9);
     }
 
     #[test]
@@ -2591,6 +2621,7 @@ mod tests {
                 refreshed_until: now + 10 * SNAPSHOT_TTL_SECS,
                 walk_ticks: 0,
                 remeasure_after: 0,
+                last_requested_at: now,
             },
         );
         std::fs::create_dir_all(capacity_directory()).unwrap();

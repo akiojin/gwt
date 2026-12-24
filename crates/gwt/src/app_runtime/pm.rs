@@ -103,6 +103,10 @@ pub(crate) struct PmFallbackRestarts {
     count: usize,
     last: Option<Instant>,
     not_before: Option<Instant>,
+    /// The refused Session of a restart that waits. Its registration is already
+    /// released, so only this still leads back to a conversation that the agent
+    /// can resume. Dropped as soon as any PM start goes ahead.
+    deferred_source: Option<String>,
 }
 
 impl PmFallbackRestarts {
@@ -121,6 +125,11 @@ impl PmFallbackRestarts {
         let wait = Duration::from_secs(ladder[self.count.min(ladder.len()) - 1].unsigned_abs());
         self.not_before = (!wait.is_zero()).then(|| now + wait);
         self.not_before.is_none()
+    }
+
+    #[cfg(test)]
+    pub(super) fn end_wait(&mut self) {
+        self.not_before = None;
     }
 
     fn is_waiting(&self, now: Instant) -> bool {
@@ -746,6 +755,9 @@ impl AppRuntime {
         }
         let registered_session =
             registered_session.filter(|session| session.worktree_path.exists());
+        if let Some(state) = self.project_state_for_root_mut(&project_root) {
+            state.pm_fallback_restarts.deferred_source = None;
+        }
         Self::clear_pm_start_block(&project_root);
         let mut events = Vec::new();
         if let PmEnsureTrigger::RestartFallback(reason) = &trigger {
@@ -858,7 +870,10 @@ impl AppRuntime {
         self.sync_pm_session_cache(&context.project_root, None);
         let restart_now = self.project_state_mut(context).is_none_or(|state| {
             state.pending_pm_launches.remove(window_id);
-            state.pm_fallback_restarts.admit(Instant::now())
+            let restarts = &mut state.pm_fallback_restarts;
+            let restart_now = restarts.admit(Instant::now());
+            restarts.deferred_source = (!restart_now).then(|| feedback.source_session_id.clone());
+            restart_now
         });
         if !restart_now {
             tracing::warn!(
@@ -927,6 +942,24 @@ impl AppRuntime {
             self.project_state(&context)
                 .is_some_and(|state| state.pm_fallback_restarts.is_waiting(Instant::now()))
         })
+    }
+
+    /// How a queued PM tab starts: the Restart that had to wait, once its wait is
+    /// over, or an ordinary automatic start.
+    pub(super) fn queued_pm_ensure_trigger(&mut self, tab_id: &str) -> PmEnsureTrigger {
+        if self.pm_fallback_restart_is_waiting(tab_id) {
+            return PmEnsureTrigger::Automatic;
+        }
+        self.project_context(tab_id)
+            .and_then(|context| {
+                self.project_state_mut(&context)?
+                    .pm_fallback_restarts
+                    .deferred_source
+                    .take()
+            })
+            .map_or(PmEnsureTrigger::Automatic, |source| {
+                PmEnsureTrigger::Restart(Some(source))
+            })
     }
 
     /// Issue #7664: queue the automatic PM ensure again for every tab whose

@@ -2025,10 +2025,8 @@ impl AppRuntime {
             }
             budget.record();
             processed = true;
-            events.extend(self.ensure_pm_agent_for_tab(
-                &tab_id,
-                crate::app_runtime::pm::PmEnsureTrigger::Automatic,
-            ));
+            let trigger = self.queued_pm_ensure_trigger(&tab_id);
+            events.extend(self.ensure_pm_agent_for_tab(&tab_id, trigger));
         }
         if processed {
             for state in self.project_states.values() {

@@ -3786,6 +3786,28 @@ fn a_pm_that_keeps_ending_waits_before_the_next_automatic_start() {
         vec!["tab-1".to_string()],
         "the start stays queued until its wait is over"
     );
+    assert!(matches!(
+        runtime.queued_pm_ensure_trigger("tab-1"),
+        super::super::pm::PmEnsureTrigger::Automatic
+    ));
+
+    // The registration is gone, so the wait must not forget which conversation
+    // the restart was for.
+    runtime
+        .project_state_mut(&context)
+        .expect("project state")
+        .pm_fallback_restarts
+        .end_wait();
+    runtime.retry_transient_pm_launch_failures();
+    assert_eq!(runtime.pending_startup_pm_tabs, vec!["tab-1".to_string()]);
+    assert!(matches!(
+        runtime.queued_pm_ensure_trigger("tab-1"),
+        super::super::pm::PmEnsureTrigger::Restart(Some(source)) if source == "pm-2"
+    ));
+    assert!(matches!(
+        runtime.queued_pm_ensure_trigger("tab-1"),
+        super::super::pm::PmEnsureTrigger::Automatic
+    ));
 }
 
 /// A refusal the owner marks retryable keeps the registration: the next
