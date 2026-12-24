@@ -62,6 +62,12 @@ fn handle_with_observation(
     mark_playwright_hook_dispatcher_entry();
     diagnostics::begin_event();
     let _deadline = enter_event_deadline(event, started);
+    let nested = run_value(event, "hook-origin", || {
+        super::hook_origin::nested_agent(input)
+    });
+    if let Some(agent) = nested {
+        return handle_nested_event(event, input, worktree_root, agent, started);
+    }
     *completion = run_value(event, "begin-hook-event", || {
         super::runtime_state::begin_hook_event(worktree_root, event, input)
     });
@@ -128,6 +134,51 @@ fn handle_with_observation(
         started.elapsed(),
         if result.is_ok() { "ok" } else { "error" },
         diagnostics::event_metrics(additional_context_bytes),
+    );
+    result
+}
+
+/// An event of a CLI that runs inside the session. The refusals and the user's
+/// scripts apply to it like to any other event. The session's state, records
+/// and Stop gates belong to the session's own CLI, so it leaves them alone.
+fn handle_nested_event(
+    event: &str,
+    input: &str,
+    worktree_root: &Path,
+    agent: &str,
+    started: Instant,
+) -> Result<HookOutput, HookError> {
+    let result = match event {
+        "PreToolUse" => run_step(event, "autonomous-question-guard", || {
+            autonomous_question_guard::handle_with_input(input)
+        })
+        .and_then(|guard| {
+            if guard != HookOutput::Silent {
+                return Ok(guard);
+            }
+            run_step(event, "workflow-policy", || {
+                workflow_policy::handle_with_input(input)
+            })
+        }),
+        "SessionStart" | "UserPromptSubmit" | "PostToolUse" | "Stop" => Ok(HookOutput::Silent),
+        other => Err(HookError::InvalidEvent(other.to_string())),
+    };
+    diagnostics::record_unattributed_event(worktree_root, event, agent);
+    if result.is_ok() {
+        run_value(event, "user-hooks", || {
+            crate::user_hooks::run_for_event(worktree_root, event)
+        });
+    }
+    diagnostics::record_event_total(
+        event,
+        started.elapsed(),
+        if result.is_ok() { "ok" } else { "error" },
+        diagnostics::event_metrics(
+            result
+                .as_ref()
+                .map(additional_context_bytes)
+                .unwrap_or_default(),
+        ),
     );
     result
 }

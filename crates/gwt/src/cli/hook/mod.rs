@@ -35,6 +35,7 @@ pub mod execution_control_stop_check;
 pub mod external_skill_conflicts;
 pub mod forward;
 pub mod health;
+mod hook_origin;
 mod identity;
 pub mod known_workarounds;
 pub mod pm_loop_stop_check;
