@@ -914,16 +914,6 @@ impl IssueMonitorPrefs {
             })
     }
 
-    pub(crate) fn agent_switch_admission_exclusion(
-        &self,
-        number: Option<u64>,
-        member: &str,
-        inherited: bool,
-        host: &str,
-    ) -> Option<String> {
-        self.agent_switch_admission_exclusion_except(number, member, inherited, host, None)
-    }
-
     pub(crate) fn agent_switch_admission_exclusion_except(
         &self,
         number: Option<u64>,

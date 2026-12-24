@@ -17,10 +17,6 @@ use crate::{
     BranchCleanupResultEntry, BranchCleanupResultStatus,
 };
 
-/// The base a worktree must have landed in: the settlement base, or the
-/// default branch of a repository that has no such branch.
-const BASES: [&str; 3] = [gwt_git::pr_status::SETTLEMENT_BASE_BRANCH, "main", "master"];
-
 /// Remove each of `branches` with its worktree, or say why it stays.
 /// `active_branches` are the branches of the sessions this gwt runs.
 pub fn remove_branches(
@@ -78,21 +74,10 @@ fn remove_branch(
     let worktrees = manager
         .list()
         .map_err(|error| kept(format!("git worktree list failed: {error}")))?;
-    let base = BASES
-        .into_iter()
-        .find(|base| {
-            worktree_gc::git_stdout(
-                &git_root,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("refs/remotes/origin/{base}"),
-                ],
-            )
-            .is_ok()
-        })
+    // workspace-initialization FR-060: the branch a worktree must have landed in.
+    let base = gwt_git::known_integration_base_branch(&git_root)
         .ok_or_else(|| kept("no base branch on origin to compare with".to_string()))?;
+    let base = base.as_str();
     let idle = || {
         if active_branches.contains(branch) {
             return Err("an agent is working on it".to_string());

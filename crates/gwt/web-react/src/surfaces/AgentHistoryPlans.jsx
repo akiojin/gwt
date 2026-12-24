@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { MemberEnvironments } from "./MemberEnvironments.jsx";
@@ -67,8 +67,55 @@ export function plannedAssignments({ members = [], pmMemberIds = [], rosterRevis
   return { status: "", rows };
 }
 
-function HistoryPlans({ store }) {
+const WAIT_LABELS = {
+  undecided: "Nobody is assigned yet",
+  work_failed: "The last attempt failed",
+  member_gone: "The assigned member was removed",
+};
+
+// Issue #8526: queued issues that wait for a decision. The Project Manager
+// makes it; a person can make it here when no Project Manager is running.
+export function unassignedIssues({ members = [], pmMemberIds = [], schedule = {} } = {}) {
+  return (schedule?.snapshot?.unassigned || []).map(wait => ({
+    issueNumber: wait.issue_number,
+    cause: WAIT_LABELS[wait.cause] || "Waiting for an assignment",
+    failure: wait.failure || "",
+    since: wait.since,
+    suggested: members.find(member => member.member_id === wait.recommended_member_id
+      && !pmMemberIds.includes(member.member_id))?.name || "",
+  }));
+}
+
+function UnassignedIssue({ row, targets, blockedReason, onAssign }) {
+  const [target, setTarget] = useState("");
+  const reason = blockedReason || (!targets.length ? "Register a member to assign this issue."
+    : !target ? "Choose a member to assign this issue." : undefined);
+  return (
+    <li data-issue-number={row.issueNumber}>
+      <strong>{`#${row.issueNumber}`}</strong>
+      <span className="roster-plan-reason">
+        {`${row.cause} · waiting since ${utcMinute(row.since)} UTC`}
+        {row.failure ? ` · ${row.failure}` : ""}
+        {row.suggested ? ` · Suggested: ${row.suggested}` : ""}
+      </span>
+      <div className="roster-plan-controls">
+        <select aria-label={`Assign issue #${row.issueNumber} to member`} disabled={!!blockedReason || !targets.length}
+          onChange={event => setTarget(event.currentTarget.value)}>
+          <option value="">Choose member</option>
+          {targets.map(member => <option key={member.member_id} value={member.member_id}>{member.name}</option>)}
+        </select>
+        <button type="button" disabled={!!reason} aria-description={reason} title={reason}
+          aria-label={`Assign issue #${row.issueNumber}`}
+          onClick={() => onAssign(row.issueNumber, target)}>Assign</button>
+      </div>
+    </li>
+  );
+}
+
+function HistoryPlans({ store, onAssign }) {
   const model = useStoreSelector(store, selectModel) || {};
+  const waiting = unassignedIssues(model);
+  const targets = (model.members || []).filter(member => !(model.pmMemberIds || []).includes(member.member_id));
   const history = historyRows(model.members);
   const plan = plannedAssignments(model);
   return (
@@ -130,6 +177,18 @@ function HistoryPlans({ store }) {
               </li>
             ))}
           </ol>
+        )}
+        {!plan.status && waiting.length > 0 && (
+          <>
+            <h3>{`Waiting for an assignment (${waiting.length})`}</h3>
+            <p className="roster-description">The Project Manager decides who takes these. When no Project Manager is running, assign them here.</p>
+            <ol aria-label="Waiting for an assignment">
+              {waiting.map(row => (
+                <UnassignedIssue key={`${row.issueNumber}:${row.since}`} row={row} targets={targets}
+                  blockedReason={model.assignBlockedReason} onAssign={onAssign} />
+              ))}
+            </ol>
+          </>
         )}
       </section>
     </section>
@@ -352,10 +411,10 @@ function PmIdentity({ name, reason, onOpenWork, onOpenTerminal }) {
   );
 }
 
-export function AgentHistoryPlans({ store, pmIdentity, rowContents = [], capacity, assignment, past, reviewHost, reviews, disabled, onOpenReview }) {
+export function AgentHistoryPlans({ store, onAssign, pmIdentity, rowContents = [], capacity, assignment, past, reviewHost, reviews, disabled, onOpenReview }) {
   return (
     <>
-      <MemoHistoryPlans store={store} />
+      <MemoHistoryPlans store={store} onAssign={onAssign} />
       {pmIdentity && createPortal(<PmIdentity {...pmIdentity} />, pmIdentity.host)}
       {rowContents.map(({ host, memberId, ...props }) =>
         createPortal(<MemberRowContent {...props} />, host, `member:${memberId}`))}

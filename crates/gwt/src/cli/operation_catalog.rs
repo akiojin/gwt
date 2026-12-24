@@ -561,6 +561,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "issue.monitor.schedule.assign",
+        aliases: &[],
+    },
+    Operation {
         name: "issue.monitor.schedule.read",
         aliases: &[],
     },
@@ -837,6 +841,14 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "pm.theme.list",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.theme.link",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.theme.unlink",
         aliases: &[],
     },
     Operation {

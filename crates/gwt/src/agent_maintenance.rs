@@ -653,6 +653,12 @@ fn latest_with_environment(
     if descriptor.id == AgentId::Hermes {
         return Err("Hermes's installed update channel and commit cannot be matched to release metadata. Run `hermes update` manually.".into());
     }
+    if descriptor.id == AgentId::MuseCode {
+        return Err(
+            "Muse Code publishes no release channel gwt can read. Update it with Meta's installer."
+                .into(),
+        );
+    }
     if descriptor.id == AgentId::Copilot {
         return Err("GitHub Copilot distribution cannot be verified: gh copilot may be a built-in CLI or an extension from another repository/host. Update the installed distribution manually.".into());
     }
@@ -846,7 +852,7 @@ mod tests {
                 ],
             ))
         );
-        for command in ["agy", "hermes"] {
+        for command in ["agy", "hermes", "muse"] {
             let descriptor = gwt_agent::builtin_agent_descriptor_for_command(command).unwrap();
             let (_, args) = install_command(descriptor).unwrap();
             assert_eq!(
@@ -1332,6 +1338,7 @@ INSTALLER"#,
             ("claude", "stable"),
             ("claude", "latest"),
             ("hermes", "stable"),
+            ("muse", "stable"),
             ("gh", "enterprise.example.invalid"),
         ] {
             let fixture = Fixture::new("printf 'npm mutation\\n' >> calls", None);

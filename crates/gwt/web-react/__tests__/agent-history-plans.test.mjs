@@ -30,18 +30,18 @@ const snapshot = { roster_revision: 3, members: [
   { agent_member_id: "m2", issues: [{ issue_number: 7016, reason: "same_spec_continuation" }] },
 ] };
 
-async function mount(state) {
+async function mount(state, props = {}) {
   const { document, window } = parseHTML("<!doctype html><html><body></body></html>");
   globalThis.document = document;
   globalThis.window = window;
   const store = createUiStateStore(state);
   const update = change => act(async () => store.update(change));
   const root = createRoot(document.body);
-  await act(async () => root.render(React.createElement(AgentHistoryPlans, { store })));
+  await act(async () => root.render(React.createElement(AgentHistoryPlans, { store, ...props })));
   const cells = () => [...document.querySelectorAll('table[aria-label="Agent history"] tbody tr')]
     .map(row => [...row.children].map(cell => cell.textContent));
   const plans = () => [...document.querySelectorAll('[aria-label="Planned assignments"] li')].map(item => item.textContent);
-  return { document, update, cells, plans };
+  return { document, window, update, cells, plans };
 }
 
 test("AC-1: every agent's sessions are listed newest first with issue, environment, model, reasoning and result", async () => {
@@ -92,4 +92,30 @@ test("AC-2: an unread, failed or outdated plan is never shown as the current one
   await update(state => ({ ...state, rosterRevision: 4, schedule: { snapshot } }));
   assert.equal(status(), "Members changed. Refresh plans to see the current plan.");
   assert.deepEqual(plans(), []);
+});
+
+test("Issue #8526: queued issues without a member show why they wait and can be assigned", async () => {
+  const assigned = [];
+  const unassigned = [
+    { issue_number: 7101, cause: "undecided", since: "2026-12-24T01:02:03Z", recommended_member_id: "m2" },
+    { issue_number: 7102, cause: "work_failed", since: "2026-12-24T02:00:00Z", failure: "the review rejected the change" },
+  ];
+  const { document, window, update } = await mount({ members, pmMemberIds: ["pm"], rosterRevision: 3,
+    schedule: { snapshot: { ...snapshot, unassigned } } }, { onAssign: (...args) => assigned.push(args) });
+  const rows = () => [...document.querySelectorAll('[aria-label="Waiting for an assignment"] li')];
+  assert.match(document.querySelector(".agent-plans").textContent, /Waiting for an assignment \(2\)/);
+  assert.match(rows()[0].textContent, /#7101.*Nobody is assigned yet · waiting since 2026-12-24 01:02 UTC · Suggested: Himeno/);
+  assert.match(rows()[1].textContent, /The last attempt failed.*the review rejected the change/);
+  const select = rows()[0].querySelector("select"), button = rows()[0].querySelector("button");
+  assert.deepEqual([...select.querySelectorAll("option")].map(option => option.value), ["", "m1", "m2"], "the Project Manager takes no issue");
+  assert.equal(button.disabled, true, "nothing is chosen for the person");
+  select.querySelector('option[value="m2"]').selected = true;
+  await act(async () => select.dispatchEvent(new window.Event("change", { bubbles: true })));
+  assert.equal(button.disabled, false);
+  await act(async () => button.click());
+  assert.deepEqual(assigned, [[7101, "m2"]]);
+  await update(state => ({ ...state, assignBlockedReason: "Updating plans. Wait before assigning." }));
+  assert.equal(rows()[0].querySelector("button").disabled, true);
+  await update(state => ({ ...state, schedule: { snapshot } }));
+  assert.equal(rows().length, 0);
 });

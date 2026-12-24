@@ -333,35 +333,49 @@ impl WorktreeManager {
         Ok(output.status.success())
     }
 
-    /// Prepare `origin/develop` as the canonical Start Work base.
+    /// Refresh `origin` and return the remote-tracking branch new work starts
+    /// from: `origin/develop`, or the remote default branch without one.
     ///
-    /// Fresh bare clones can lack both `remote.origin.fetch` and
-    /// `refs/remotes/origin/*`. Normalize the refspec first, prune stale
-    /// tracking refs, and create remote `develop` from the remote default
-    /// branch when it is missing.
-    pub fn prepare_start_work_remote_develop(&self) -> Result<()> {
+    /// workspace-initialization FR-060 / FR-061: this writes nothing to the
+    /// remote. In particular it never creates `develop` there. The default
+    /// branch it used is recorded as `origin/HEAD`, so later local reads
+    /// ([`crate::integration_base_branch`]) give the same answer.
+    pub fn prepare_start_work_base(&self) -> Result<String> {
         crate::migration::normalize_fetch_refspec(&self.repo_path)?;
         self.fetch_origin()?;
         if self.remote_branch_exists("origin/develop")? {
-            return Ok(());
+            return Ok("origin/develop".to_string());
         }
 
         let default_branch = self.remote_default_branch()?;
-        let default_remote_ref = format!("origin/{default_branch}");
-        self.fetch_remote_branch_tracking_ref(&default_branch)?;
-        if !self.remote_branch_exists(&default_remote_ref)? {
+        let base = format!("origin/{default_branch}");
+        if !self.remote_branch_exists(&base)? {
+            self.fetch_remote_branch_tracking_ref(&default_branch)?;
+        }
+        if !self.remote_branch_exists(&base)? {
             return Err(GwtError::Git(format!(
-                "remote default branch is not available locally after fetch: {default_remote_ref}"
+                "remote default branch is not available locally after fetch: {base}"
             )));
         }
+        self.record_remote_default_branch(&default_branch)?;
+        Ok(base)
+    }
 
-        self.create_remote_branch_from_base(&default_remote_ref, "develop")?;
-        if !self.remote_branch_exists("origin/develop")? {
-            return Err(GwtError::Git(
-                "failed to create and fetch origin/develop".to_string(),
-            ));
+    fn record_remote_default_branch(&self, branch: &str) -> Result<()> {
+        let target = format!("refs/remotes/origin/{branch}");
+        let output = gwt_core::process::run_git_logged(
+            &["symbolic-ref", "refs/remotes/origin/HEAD", &target],
+            Some(&self.repo_path),
+        )
+        .map_err(|e| GwtError::Git(format!("symbolic-ref origin/HEAD: {e}")))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(GwtError::Git(format!(
+                "failed to record the remote default branch {branch}: {}",
+                command_stderr(&output)
+            )))
         }
-        Ok(())
     }
 
     fn remote_default_branch(&self) -> Result<String> {

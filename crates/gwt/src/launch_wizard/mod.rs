@@ -532,6 +532,10 @@ pub struct LaunchWizardView {
     /// selected built-in (install when no `Installed` / `latest` route exists,
     /// configure when first-time setup is missing). `None` when launchable.
     pub agent_setup: Option<LaunchWizardAgentSetupView>,
+    /// Issue #9054: set when gwt's safety hooks do not run in the selected
+    /// agent, so the operator knows before launching it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety_hooks_notice: Option<String>,
     /// Issue #4079 AC-2: filled by the app runtime when this wizard is the
     /// Issues Agent Settings form, so the operator sees which candidate
     /// the save writes before committing it.
