@@ -57,7 +57,6 @@ export function uploadAttachmentFile(file, { onProgress, signal } = {}) {
             xhr.abort();
           }, UPLOAD_STALL_MS);
         };
-        xhr.onloadend = () => clearTimeout(stallTimer);
         xhr.upload.onprogress = (event) => {
           watchForStall();
           onProgress?.({
@@ -66,6 +65,7 @@ export function uploadAttachmentFile(file, { onProgress, signal } = {}) {
           });
         };
         xhr.onload = () => {
+          clearTimeout(stallTimer);
           if (xhr.status < 200 || xhr.status >= 300) {
             const detail = typeof xhr.response === "string" ? xhr.response : xhr.responseText;
             reject(new Error(`HTTP ${xhr.status}: ${detail || xhr.statusText || "attachment upload failed"}`));
@@ -78,8 +78,14 @@ export function uploadAttachmentFile(file, { onProgress, signal } = {}) {
             reject(new Error(`Invalid attachment upload response (HTTP ${xhr.status}): ${error.message}`));
           }
         };
-        xhr.onerror = () => reject(new Error("attachment upload network error (HTTP 0)"));
-        xhr.onabort = () => reject(new Error("upload aborted"));
+        xhr.onerror = () => {
+          clearTimeout(stallTimer);
+          reject(new Error("attachment upload network error (HTTP 0)"));
+        };
+        xhr.onabort = () => {
+          clearTimeout(stallTimer);
+          reject(new Error("upload aborted"));
+        };
         signal?.addEventListener("abort", () => xhr.abort(), { once: true });
         watchForStall();
         xhr.send(file);

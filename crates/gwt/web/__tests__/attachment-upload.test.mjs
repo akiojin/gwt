@@ -10,7 +10,7 @@ function uploadFixture(t) {
     open() {}
     setRequestHeader() {}
     send() { requests.push(this); }
-    abort() { this.aborted = true; this.onabort?.(); this.onloadend?.(); }
+    abort() { this.aborted = true; this.onabort?.(); }
   }
   const saved = [globalThis.window, globalThis.fetch, globalThis.XMLHttpRequest];
   globalThis.window = {};
@@ -48,7 +48,6 @@ test("a finished upload is left alone", async (t) => {
   const [request] = requests;
   Object.assign(request, { status: 200, response: { upload_id: "one" } });
   request.onload();
-  request.onloadend();
   assert.deepEqual(await upload, { upload_id: "one" });
   t.mock.timers.tick(120_000);
   assert.equal(request.aborted, undefined);
