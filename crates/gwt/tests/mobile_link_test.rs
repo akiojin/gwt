@@ -1,5 +1,8 @@
 //! A phone and a PC finding each other through a GitHub stand-in, then
 //! talking directly over real sockets (Issue #6476, AC-022 to AC-026).
+//!
+//! Unix only: private storage for the PC's identity does not exist on Windows yet.
+#![cfg(unix)]
 
 #[path = "support/mobile_link.rs"]
 mod support;
