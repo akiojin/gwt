@@ -10310,7 +10310,7 @@ impl AppRuntime {
         }
         self.replace_knowledge_terminal_queue(&project_root, &status.terminal_queue);
         self.replace_knowledge_monitor_snapshot(&project_root, &monitor.inbox);
-        events.extend(self.pm_wake_events(&project_root, &monitor.inbox));
+        events.extend(self.pm_wake_events(&project_root, &monitor.inbox_with_assignment_waits()));
         events.extend(self.pm_periodic_wake_events_for_prepared_monitor_at(
             &project_root,
             &monitor,
@@ -10411,7 +10411,8 @@ impl AppRuntime {
                 &monitor.status_view().terminal_queue,
             );
             self.replace_knowledge_monitor_snapshot(project_root, &monitor.inbox);
-            events.extend(self.pm_wake_events(project_root, &monitor.inbox));
+            events
+                .extend(self.pm_wake_events(project_root, &monitor.inbox_with_assignment_waits()));
         }
         events.extend(self.issue_monitor_snapshot_events_without_wake(
             client_id,
