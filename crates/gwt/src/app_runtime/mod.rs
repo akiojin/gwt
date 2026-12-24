@@ -1244,10 +1244,12 @@ pub(crate) use launch::LaunchPermissionChecked;
 mod first_run_setup;
 mod gui_slice;
 mod home_conversation;
+mod home_sessions;
 mod launch_errors;
 mod loaders;
 mod migration;
 mod native_project_picker;
+pub(crate) mod overall_pm;
 pub(crate) mod persist_dispatcher;
 pub(crate) mod pm;
 mod pm_chat;
@@ -1269,6 +1271,7 @@ mod settings_update;
 mod startup;
 mod themes;
 pub(crate) use gui_slice::GuiSliceBudget;
+mod seat_wait;
 mod session_history;
 pub(crate) mod terminal_convergence;
 mod title_sync;
@@ -1997,6 +2000,7 @@ pub(crate) struct ProjectRuntimeState {
     /// durable PM registration into the GUI's read-only cache.
     pub(crate) pending_pm_launches: HashMap<String, PathBuf>,
     pub(crate) startup_pm_wait_until: Option<std::time::Instant>,
+    seat_wait: seat_wait::SeatWait,
     pub(crate) startup_pm_wait_issues: HashSet<u64>,
     /// Repositories whose explicit PM-capable pane close has been accepted but
     /// whose durable deregistration is still running. Automatic ensure must
@@ -2070,6 +2074,7 @@ pub(crate) fn initial_project_states(
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
                     startup_pm_wait_until: None,
+                    seat_wait: Default::default(),
                     startup_pm_wait_issues: Default::default(),
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
@@ -2129,6 +2134,8 @@ pub(crate) enum ProjectNavigationSource {
     Open {
         request_id: Option<String>,
     },
+    /// gwt opens the overall PM's own place. Nobody navigates to it.
+    OverallPm,
     Clone {
         client_id: String,
         workspace_home: PathBuf,
@@ -2512,6 +2519,10 @@ pub struct AppRuntime {
     /// Decision answers handed to a pane owner and not acknowledged yet.
     pub(crate) decision_answers_in_flight: HashMap<u64, pm_chat::DecisionAnswerInFlight>,
     pub(crate) decision_answer_sequence: u64,
+    /// The overall PM and what waits for any PM (#8152).
+    pub(crate) overall_pm: overall_pm::OverallPmRuntime,
+    /// Theme names by Issue, as last read, for the work list on Home.
+    pub(crate) known_themes: home_sessions::KnownThemes,
     /// Issue #3927 (SPEC #3340 FR-045): grace candidates for runtime-owned
     /// terminal close, keyed by combined window id. Process-local only.
     /// Issue #4084: agent windows launched as independent review dispatches
@@ -3496,6 +3507,7 @@ mod claim_renewal_tests {
                     heartbeat_at: now.into(),
                     expires_at: "2026-11-29T06:14:00Z".into(),
                     launched_work_id: None,
+                    bundle: Vec::new(),
                 },
             )
             .unwrap();
@@ -3553,6 +3565,7 @@ mod claim_renewal_tests {
                 heartbeat_at: "2026-11-05T00:00:00Z".into(),
                 expires_at: "2026-11-05T00:30:00Z".into(),
                 launched_work_id: None,
+                bundle: Vec::new(),
             },
         );
         let mut prefs = gwt::IssueMonitorPrefs {
@@ -4063,8 +4076,8 @@ fn execute_local_issue_monitor_claim_effects(
     renewals_only: bool,
 ) -> Result<(), String> {
     use gwt_github::issue_auto_claim::{
-        acquire_claim_mutation, observe_claim_acquisition, release_claim_mutation, ClaimComment,
-        ClaimStatus,
+        acquire_bundle_claim_mutation, observe_claim_acquisition, release_claim_mutation,
+        ClaimComment, ClaimStatus,
     };
     monitor.set_source_repository(Some((owner, repo)));
 
@@ -4118,6 +4131,7 @@ fn execute_local_issue_monitor_claim_effects(
                 heartbeat_at,
                 expires_at,
                 launched_work_id,
+                bundle,
             } if authority_current => {
                 let ttl = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(heartbeat_at)
                     .ok()
@@ -4138,10 +4152,11 @@ fn execute_local_issue_monitor_claim_effects(
                 LocalIssueMonitorEffectOutcome::Claim(
                     if gwt::project_execution_policy::monitor_claim_permitted(project_root, effect)
                     {
-                        acquire_claim_mutation(
+                        acquire_bundle_claim_mutation(
                             client.as_ref(),
                             gwt_github::IssueNumber(*issue_number),
                             claim,
+                            bundle,
                             now_text,
                         )
                     } else {
@@ -5244,6 +5259,7 @@ impl AppRuntime {
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
                     startup_pm_wait_until: None,
+                    seat_wait: Default::default(),
                     startup_pm_wait_issues: Default::default(),
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
@@ -5531,8 +5547,13 @@ impl AppRuntime {
         // project workspace is restored and no two tabs write back the same
         // `~/.gwt/projects/<key>/workspace.json`.
         let legacy_active_tab_id = persisted.legacy_active_tab_id;
+        let overall_pm_on = gwt::overall_pm::enabled();
         let tabs = collapse_duplicate_session_tabs(
-            persisted.tabs,
+            persisted
+                .tabs
+                .into_iter()
+                .filter(|tab| overall_pm_on || !gwt::overall_pm::is_home(&tab.project_root))
+                .collect(),
             legacy_active_tab_id.as_deref(),
             gwt_core::paths::project_scope_hash,
         )
@@ -5646,6 +5667,8 @@ impl AppRuntime {
             pool_account_logins: HashMap::new(),
             decision_answers_sent: HashSet::new(),
             decision_answers_in_flight: HashMap::new(),
+            overall_pm: Default::default(),
+            known_themes: Default::default(),
             decision_answer_sequence: 0,
             issue_monitor_review_dispatch_windows: HashSet::new(),
             terminal_close_candidates: HashMap::new(),
@@ -12430,7 +12453,20 @@ impl AppRuntime {
             FrontendEvent::LoadHomeConversation {
                 request_id,
                 history,
-            } => self.load_home_conversation_events(client_id, request_id, history),
+                all_before,
+            } => self.load_home_conversation_events(client_id, request_id, history, all_before),
+            FrontendEvent::HomeMessageMove {
+                message_id,
+                project_keys,
+                request_id,
+            } => self.home_message_events(client_id, message_id, Some(project_keys), request_id),
+            FrontendEvent::HomeMessageCancel {
+                message_id,
+                request_id,
+            } => self.home_message_events(client_id, message_id, None, request_id),
+            FrontendEvent::LoadHomeSessions { request_id } => {
+                self.home_sessions_events(client_id, request_id)
+            }
             FrontendEvent::HomePmSend {
                 project_key,
                 text,
@@ -12465,6 +12501,13 @@ impl AppRuntime {
                 pm_member_id,
                 pm_name,
             } => self.first_run_setup_events(client_id, Some((pm_member_id, pm_name))),
+            FrontendEvent::GetSetupChecks => self.setup_check_events(client_id, None),
+            FrontendEvent::SaveGitIdentity { name, email } => {
+                self.setup_check_events(client_id, Some((name, email)))
+            }
+            FrontendEvent::StartGithubSignIn { add_permission } => {
+                self.start_github_sign_in_events(&client_id, add_permission)
+            }
             FrontendEvent::ReapOrphanDaemon { observation_token } => {
                 self.start_orphan_observation(client_id, Some(observation_token))
             }
@@ -12874,14 +12917,19 @@ impl AppRuntime {
                 )]
             }
             // Issue #7639: the Home conversation belongs to the Hub connection.
-            FrontendEvent::LoadHomeConversation { .. } => Vec::new(),
+            FrontendEvent::LoadHomeConversation { .. }
+            | FrontendEvent::LoadHomeSessions { .. }
+            | FrontendEvent::HomeMessageMove { .. }
+            | FrontendEvent::HomeMessageCancel { .. } => Vec::new(),
             FrontendEvent::LoadDecisionCounts { request_id } => {
                 self.decision_counts_events(client_id, request_id)
             }
             // Issue #7731: so does the first-run setup.
-            FrontendEvent::GetFirstRunSetup { .. } | FrontendEvent::SaveFirstRunSetup { .. } => {
-                Vec::new()
-            }
+            FrontendEvent::GetFirstRunSetup { .. }
+            | FrontendEvent::SaveFirstRunSetup { .. }
+            | FrontendEvent::GetSetupChecks
+            | FrontendEvent::SaveGitIdentity { .. }
+            | FrontendEvent::StartGithubSignIn { .. } => Vec::new(),
             FrontendEvent::HomePmSend { request_id, .. } => vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::PaneSendResult {
@@ -12889,6 +12937,7 @@ impl AppRuntime {
                     window_id: None,
                     error: Some("Send this from Home.".into()),
                     request_id: Some(request_id),
+                    message_id: None,
                 },
             )],
             FrontendEvent::HomeAnswerDecision {
@@ -14874,8 +14923,7 @@ impl AppRuntime {
             orphan_daemons: self.daemon_supervisor.orphan_views(),
             app_version: crate::runtime_support::current_app_version().to_string(),
             projects: self
-                .tabs
-                .iter()
+                .listed_tabs()
                 .filter_map(|tab| {
                     Some(gwt::HubProjectView {
                         execution: self
@@ -19036,6 +19084,7 @@ impl AppRuntime {
                 events.extend(self.focus_window_events(&window_id));
             }
         }
+        events.extend(self.running_seats_are_known(&context));
         events.extend(self.finish_owner_inventory(&context, connection_id));
         events
     }

@@ -2176,6 +2176,8 @@ fn sample_runtime_with_events(
         pool_account_logins: HashMap::new(),
         decision_answers_sent: HashSet::new(),
         decision_answers_in_flight: HashMap::new(),
+        overall_pm: Default::default(),
+        known_themes: Default::default(),
         decision_answer_sequence: 0,
         issue_monitor_review_dispatch_windows: HashSet::new(),
         terminal_close_candidates: HashMap::new(),
@@ -13267,6 +13269,8 @@ mod managed_codex_config_tests;
 mod managed_launch_tests;
 #[cfg(test)]
 mod monitor_feedback_tests;
+#[cfg(test)]
+mod overall_pm_tests;
 #[cfg(test)]
 mod pane_control_tests;
 #[cfg(test)]

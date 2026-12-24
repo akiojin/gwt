@@ -2034,14 +2034,16 @@ export function createLaunchWizardSurface({
               chosen.appendChild(createNode("div", "launch-field-help",
                 "gwt picks the model and reasoning for new work."));
               grid.appendChild(chosen);
-            } else if (launchWizard.selected_agent_id === "grok" || launchWizard.selected_agent_id === "muse") {
+            } else if (launchWizard.selected_agent_id === "grok" || launchWizard.selected_agent_id === "muse"
+              || launchWizard.selected_agent_id === "qwen") {
               appendTextField(
                 grid,
                 "Model",
                 launchWizard.selected_model,
-                launchWizard.selected_agent_id === "muse"
-                  ? "Muse model id, e.g. muse-wonder-1.0 (blank = config)"
-                  : "Grok model id (blank = config)",
+                {
+                  muse: "Muse model id, e.g. muse-wonder-1.0 (blank = config)",
+                  qwen: "Qwen Code model id (blank = config)",
+                }[launchWizard.selected_agent_id] || "Grok model id (blank = config)",
                 (value) =>
                   sendWizardAction({
                     kind: "set_model",

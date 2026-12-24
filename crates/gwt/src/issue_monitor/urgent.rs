@@ -1,11 +1,12 @@
-//! Bounded urgent ordering over the existing terminal queue (SPEC #4831).
-//! The stored queue remains the normal order; a demotion never has to rebuild it.
+//! The `urgent` label as information for the PM (SPEC #4831, scheduler FR-003).
+//! Whoever finds an urgent defect labels its Issue. The label neither queues
+//! the Issue nor changes its place: the PM reads it and decides both.
 
 use super::*;
 
 fn default_urgent_limit() -> usize {
-    // Two urgent items can make progress without displacing the whole backlog.
-    // This bounds priority only: launch admission still owns max_active.
+    // Saved by earlier versions, which kept a bounded urgent head. The value is
+    // still stored and reported, but orders nothing.
     2
 }
 
@@ -46,8 +47,10 @@ pub struct IssueMonitorUrgentQueueProjection {
     pub entries: Vec<IssueMonitorTerminalQueueEntry>,
     pub last_seen_at: Option<String>,
     pub urgent_limit: usize,
+    /// Queued Issues whose `urgent` label the PM has not put aside.
     pub urgent_count: usize,
-    pub urgent_overflow: usize,
+    /// Open Issues with the label that the PM has neither queued nor put aside.
+    pub urgent_waiting_for_pm: Vec<u64>,
 }
 
 impl IssueMonitorUrgentGrant {
@@ -78,52 +81,21 @@ impl IssueMonitorUrgentQueue {
         priority_order: &[u64],
         priority_launch_now: Option<u64>,
     ) -> IssueMonitorUrgentQueueProjection {
-        let mut urgent = queue
-            .entries
-            .iter()
-            .filter(|entry| {
-                !self.demoted.contains(&entry.number)
-                    && self
-                        .grants
-                        .get(&entry.number)
-                        .is_some_and(|grant| grant.label_present)
-            })
-            .collect::<Vec<_>>();
-        urgent.sort_by_key(|entry| {
-            let grant = &self.grants[&entry.number];
-            parse_rfc3339_utc(grant.assigned_at.as_deref().unwrap_or(&grant.observed_at))
-        });
-        let urgent_overflow = urgent.len().saturating_sub(self.limit);
-        let head = urgent
-            .into_iter()
-            .take(self.limit)
-            .map(|entry| entry.number)
-            .collect::<Vec<_>>();
-        let mut entries = head
-            .iter()
-            .filter_map(|number| queue.entries.iter().find(|entry| entry.number == *number))
-            .chain(
-                queue
-                    .entries
-                    .iter()
-                    .filter(|entry| !head.contains(&entry.number)),
-            )
-            .cloned()
-            .collect::<Vec<_>>();
+        let mut entries = queue.entries.clone();
+        let mut urgent_count = 0;
         for entry in &mut entries {
             let grant = self
                 .grants
                 .get(&entry.number)
                 .filter(|grant| grant.label_present);
-            let is_urgent = head.contains(&entry.number);
+            let is_urgent = grant.is_some() && !self.demoted.contains(&entry.number);
+            urgent_count += usize::from(is_urgent);
             entry.priority = Some(if is_urgent { "urgent" } else { "normal" }.to_string());
             entry.priority_reason = Some(
                 if self.demoted.contains(&entry.number) {
                     "pm_demoted"
                 } else if is_urgent {
                     "urgent"
-                } else if grant.is_some() {
-                    "urgent_limit_reached"
                 } else if priority_order.first() == Some(&entry.number)
                     && priority_launch_now == Some(entry.number)
                 {
@@ -142,8 +114,17 @@ impl IssueMonitorUrgentQueue {
             entries,
             last_seen_at: queue.last_seen_at.clone(),
             urgent_limit: self.limit,
-            urgent_count: head.len(),
-            urgent_overflow,
+            urgent_count,
+            urgent_waiting_for_pm: self
+                .grants
+                .iter()
+                .filter(|(number, grant)| {
+                    grant.label_present
+                        && !self.demoted.contains(number)
+                        && !queue.entries.iter().any(|entry| entry.number == **number)
+                })
+                .map(|(number, _)| *number)
+                .collect(),
         }
     }
 
@@ -177,6 +158,31 @@ impl IssueMonitorUrgentQueue {
     }
 }
 
+impl IssueMonitorPrefs {
+    /// The queue as saved, with what the PM needs to know about urgent work.
+    pub(crate) fn urgent_projection(
+        &self,
+        queue: &IssueMonitorTerminalQueue,
+    ) -> IssueMonitorUrgentQueueProjection {
+        let mut view =
+            self.urgent_queue
+                .projection(queue, &self.priority_order, self.priority_launch_now);
+        let running = self
+            .launching_issues
+            .iter()
+            .map(|launch| launch.issue_number)
+            .chain(
+                self.launched_issues
+                    .iter()
+                    .map(|launch| launch.issue_number),
+            )
+            .collect::<BTreeSet<_>>();
+        view.urgent_waiting_for_pm
+            .retain(|number| !running.contains(number));
+        view
+    }
+}
+
 impl IssueMonitorState {
     pub fn urgent_queue_projection(&self, terminal: &str) -> IssueMonitorUrgentQueueProjection {
         let mut queue = self
@@ -189,8 +195,13 @@ impl IssueMonitorState {
                 .entries
                 .retain(|entry| !self.label_excluded_issues.contains(&entry.number));
         }
-        self.urgent_queue
-            .projection(&queue, &self.priority_order, self.priority_launch_now)
+        let mut view =
+            self.urgent_queue
+                .projection(&queue, &self.priority_order, self.priority_launch_now);
+        view.urgent_waiting_for_pm.retain(|number| {
+            !self.label_excluded_issues.contains(number) && !self.active_launches.contains(number)
+        });
+        view
     }
 
     pub(crate) fn observe_urgent_issue(&mut self, issue: &IssueMonitorIssue, now: &str) {
@@ -247,46 +258,9 @@ impl IssueMonitorState {
         }
     }
 
-    pub(super) fn admit_urgent_candidates(&mut self, issues: &[IssueMonitorIssue], now: &str) {
+    pub(super) fn observe_urgent_labels(&mut self, issues: &[IssueMonitorIssue], now: &str) {
         for issue in issues {
             self.observe_urgent_issue(issue, now);
-            if self.allows_issue_labels(issue)
-                && issue_monitor_candidate_exclusion(issue, self.source_repository).is_none()
-                && self.grouping_exclusion(issue).is_none()
-            {
-                self.admit_observed_urgent(issue.number, now);
-            }
-        }
-    }
-
-    pub(super) fn admit_observed_urgent(&mut self, number: u64, now: &str) {
-        if self.label_excluded_issues.contains(&number) {
-            return;
-        }
-        let host = crate::process::current_hostname();
-        if !self
-            .urgent_queue
-            .grants
-            .get(&number)
-            .is_some_and(|grant| grant.label_present)
-            || self.issue_is_closed(number)
-            || self.merged_issues.contains(&number)
-            || self
-                .terminal_queue_exclusions
-                .get(&host)
-                .is_some_and(|excluded| excluded.contains(&number))
-        {
-            return;
-        }
-        let queue = self.terminal_queues.entry(host).or_default();
-        if !queue.entries.iter().any(|entry| entry.number == number) {
-            queue.entries.push(IssueMonitorTerminalQueueEntry {
-                number,
-                queued_at: now.to_string(),
-                queued_by: "urgent".to_string(),
-                ..Default::default()
-            });
-            queue.last_seen_at = Some(now.to_string());
         }
     }
 }

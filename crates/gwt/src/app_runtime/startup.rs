@@ -1692,6 +1692,9 @@ impl AppRuntime {
         // surface-ready round trip, where a client is guaranteed to listen.
         let mut events = self.update_resume_notice_events();
         for context in self.project_contexts() {
+            if self.waits_for_running_seats(&context) {
+                continue;
+            }
             let restores = self.project_state_mut(&context).and_then(|state| {
                 (state.project_views.view_count() > 0
                     && !state.project_views.deferred_restores.is_empty())
@@ -1709,7 +1712,16 @@ impl AppRuntime {
             self.startup_auto_resume_ready_pending = true;
             return events;
         }
-        let pending = std::mem::take(&mut self.pending_startup_auto_resume_sessions);
+        let mut pending = std::mem::take(&mut self.pending_startup_auto_resume_sessions);
+        pending.retain(|item| {
+            let waits = self
+                .project_context(&item.tab_id)
+                .is_some_and(|context| self.waits_for_running_seats(&context));
+            if waits {
+                self.pending_startup_auto_resume_sessions.push(item.clone());
+            }
+            !waits
+        });
         if pending.is_empty() {
             events.extend(self.startup_auto_resume_admitted_events(Vec::new()));
             return events;
@@ -1916,6 +1928,16 @@ impl AppRuntime {
                                 && state.startup_pm_wait_until.is_none()
                         })
                 });
+            if self
+                .active_agent_sessions
+                .values()
+                .any(|active| active.session_id == pending_session.session.id)
+            {
+                summary
+                    .admission
+                    .refuse(&pending_session.session.id, RestoreRefusal::AlreadyRunning);
+                continue;
+            }
             if !pending_session.session.worktree_path.is_dir() {
                 refused_seats.extend(self.refused_issue_seat(
                     &pending_session.tab_id,
@@ -2027,6 +2049,9 @@ impl AppRuntime {
                 continue;
             }
             budget.record();
+            if self.start_pm_after_seat_wait(&tab_id) {
+                continue;
+            }
             processed = true;
             events.extend(self.ensure_pm_agent_for_tab(
                 &tab_id,
@@ -2387,13 +2412,15 @@ impl AppRuntime {
         tab_id: &str,
         restores: Vec<PreparedProjectWindowRestore>,
     ) -> Vec<OutboundEvent> {
-        if self.agent_maintenance.busy {
-            if let Some(context) = self.project_context(tab_id) {
-                if let Some(state) = self.project_state_mut(&context) {
-                    state.project_views.deferred_restores.extend(restores);
-                }
+        let context = self.project_context(tab_id);
+        let seat_wait = context
+            .as_ref()
+            .is_some_and(|context| self.waits_for_running_seats(context));
+        if self.agent_maintenance.busy || seat_wait {
+            if let Some(state) = context.and_then(|context| self.project_state_mut(&context)) {
+                state.project_views.deferred_restores.extend(restores);
             }
-            self.agent_maintenance.deferred_startup_ready = true;
+            self.agent_maintenance.deferred_startup_ready |= self.agent_maintenance.busy;
             return Vec::new();
         }
         let mut events = Vec::new();

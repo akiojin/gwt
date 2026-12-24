@@ -187,6 +187,12 @@ impl LaunchWizardState {
         } else {
             self.initial_prompt.trim()
         };
+        let agent = agent_id_from_key(self.effective_agent_id());
+        if !initial_prompt.is_empty() && !agent.accepts_initial_prompt() {
+            return Err(format!(
+                "{agent} cannot start with a task already entered. Clear the task, launch, and type it in the session."
+            ));
+        }
         if !initial_prompt.is_empty() {
             builder = builder.extra_arg(initial_prompt.to_string());
         }
@@ -1296,6 +1302,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Issue #9072: a bare prompt ends a Qwen Code session after one answer,
+    /// and ZCode's prompt argument runs it headless without approvals.
+    #[test]
+    fn initial_prompt_keeps_qwen_code_interactive_and_is_refused_for_zcode() {
+        let mut options = sample_agent_options();
+        for (id, name) in [("qwen", "Qwen Code"), ("zcode", "ZCode")] {
+            options.push(AgentOption {
+                id: id.to_string(),
+                name: name.to_string(),
+                available: true,
+                installed_version: None,
+                custom_agent: None,
+            });
+        }
+        let mut state = LaunchWizardState::open_with(
+            context(branch("feature/gui"), "feature/gui"),
+            options,
+            Vec::new(),
+        );
+        state.initial_prompt = "explain this".to_string();
+        state.set_agent_id("qwen");
+        let config = state.build_launch_config().unwrap();
+        assert!(config
+            .args
+            .ends_with(&["--prompt-interactive".into(), "explain this".into()]));
+
+        state.set_agent_id("zcode");
+        let error = state.build_launch_config().unwrap_err();
+        assert!(error.contains("ZCode cannot start with a task"), "{error}");
+        state.initial_prompt.clear();
+        assert!(state.build_launch_config().unwrap().args.is_empty());
     }
 
     #[test]

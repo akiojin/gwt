@@ -3219,6 +3219,7 @@ impl AgentDispatchCapture {
                                     window_id: target.ok(),
                                     error: result.err(),
                                     request_id,
+                                    message_id: None,
                                 },
                             )]
                         }

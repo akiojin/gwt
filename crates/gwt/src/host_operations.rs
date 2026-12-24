@@ -361,11 +361,21 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("ClosePoolAccountLogin", SIGN_IN),
     ("DeletePoolAccount", SIGN_IN),
     ("GetPmRepair", CHOOSE_PM),
+    ("HomeMessageCancel", HOME_MESSAGE),
+    ("HomeMessageMove", HOME_MESSAGE),
     ("PoolAccountLoginInput", SIGN_IN),
     ("RepairPmRegistration", CHOOSE_PM),
     ("SaveCopilotAccount", SIGN_IN),
     ("SaveFirstRunSetup", CHOOSE_PM),
+    (
+        "SaveGitIdentity",
+        "Set the name and email address Git records on this computer: git config --global user.name and user.email.",
+    ),
     ("SignInPoolAccount", SIGN_IN),
+    (
+        "StartGithubSignIn",
+        "Sign in to GitHub on this computer: gh auth login.",
+    ),
     (
         "StartMigration",
         "Open the project in gwt and choose Migrate in the dialog that shows the backup.",
@@ -381,6 +391,7 @@ const SIGN_IN: &str = "Sign in or out of the account in gwt's settings.";
 const ENTER_KEY: &str =
     "Enter the connection and its key in gwt's settings. Keys never go through the PM.";
 const CHOOSE_PM: &str = "Choose who the PM is in gwt's PM settings.";
+const HOME_MESSAGE: &str = "Correct or cancel what you sent on Home, on the message itself.";
 const BOARD: &str = "Change the Slack or Teams connection in gwt's settings.";
 
 pub fn find(name: &str) -> Option<&'static HostOperation> {

@@ -1184,11 +1184,17 @@ pub fn agent_setup_affordance(
             None => AgentSetupAffordance {
                 kind: AgentSetupKind::Install,
                 title,
-                detail: format!(
-                    "No distribution route is known. Install `{}` manually, put it on PATH, \
-                     and restart gwt.",
-                    descriptor.command
-                ),
+                detail: if descriptor.id == gwt_agent::AgentId::ZCode {
+                    "Z.ai publishes ZCode's command-line version as source only. Build it from \
+                     https://github.com/zai-org/ZCode, put `zcode` on PATH, and restart gwt."
+                        .to_string()
+                } else {
+                    format!(
+                        "No distribution route is known. Install `{}` manually, put it on PATH, \
+                         and restart gwt.",
+                        descriptor.command
+                    )
+                },
                 action_label: None,
             },
         });
@@ -1528,6 +1534,10 @@ mod tests {
             Some(gwt_agent::AgentColor::Blue)
         );
         assert_eq!(
+            agent_option_color("qwen"),
+            Some(gwt_agent::AgentColor::Magenta)
+        );
+        assert_eq!(
             agent_option_color("my-custom"),
             Some(gwt_agent::AgentColor::Gray)
         );
@@ -1693,7 +1703,7 @@ mod tests {
             );
             assert!(affordance.action_label.is_some(), "{command}");
         }
-        for command in ["openclaw", "opencode"] {
+        for command in ["openclaw", "opencode", "qwen"] {
             let descriptor = gwt_agent::builtin_agent_descriptor_for_command(command)
                 .expect("built-in descriptor");
             assert_eq!(
@@ -1822,6 +1832,16 @@ mod tests {
         assert_eq!(affordance.kind, AgentSetupKind::Install);
         assert_eq!(affordance.action_label, None);
         assert!(affordance.detail.contains("omega"), "{}", affordance.detail);
+
+        // Issue #9072: ZCode's detail also says where its source is.
+        let zcode = gwt_agent::builtin_agent_descriptor_for_command("zcode").expect("ZCode");
+        let affordance = agent_setup_affordance(zcode, false, false).expect("install");
+        assert_eq!(affordance.action_label, None);
+        assert!(
+            affordance.detail.contains("github.com/zai-org/ZCode"),
+            "{}",
+            affordance.detail
+        );
     }
 
     #[test]
@@ -1831,7 +1851,10 @@ mod tests {
 
         assert_eq!(
             ids,
-            vec!["claude", "codex", "grok", "agy", "opencode", "openclaw", "hermes", "gh", "muse"]
+            vec![
+                "claude", "codex", "grok", "agy", "opencode", "openclaw", "hermes", "gh", "muse",
+                "qwen", "zcode"
+            ]
         );
         assert!(options.iter().any(|option| option.name == "Grok Build"));
         assert!(options
@@ -2012,6 +2035,8 @@ mod tests {
         assert_eq!(agent_id_from_key("openclaw"), gwt_agent::AgentId::OpenClaw);
         assert_eq!(agent_id_from_key("hermes"), gwt_agent::AgentId::Hermes);
         assert_eq!(agent_id_from_key("muse"), gwt_agent::AgentId::MuseCode);
+        assert_eq!(agent_id_from_key("qwen"), gwt_agent::AgentId::QwenCode);
+        assert_eq!(agent_id_from_key("zcode"), gwt_agent::AgentId::ZCode);
         for builtin_alias in ["codex", "Codex", "CODEX"] {
             assert_eq!(agent_id_from_key(builtin_alias), gwt_agent::AgentId::Codex);
         }

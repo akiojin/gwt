@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 11
+version: 13
 revision: 1
 status: current
 depends_on: []
@@ -243,10 +243,12 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-086: 起動選定は「先頭 pop」から「ready-scan」に変更しなければならない。queue 先頭から順に走査し、blocker 未解決（FR-087）または bundled member（FR-089）を飛ばして最初の ready な Issue を起動する。飛ばされた Issue の queue 位置は維持する。（2026-12-10 のオーナー裁定で置き換え：スケジューラーは積まれた順に、枠が空いたら次を起動する。依存待ちは PM が指定したものだけを保持し、自動で作らない（裁定の要点 (2)）。この行のうち、Monitor が依存を自分で読み、未解決の Issue を飛ばして起動の対象を選ぶ部分は置き換え。依存の判定は PM が行う。後継は specs/core/scheduler.md の FR-003・FR-004。積まれた担当が作業中のとき、後ろの割当を先に起動してよいかは未決（specs/core/scheduler.md の未決事項 1）。削除せず明記して残す）
 - FR-087: `Blocked-by:` の blocker がすべて Done 相当（merge 検知・Merged/Released 状態・completed probe・GitHub close のいずれか）になるまで、その Issue を起動してはならない。blocked 中は inbox に `BlockedByDependency` と blocker 番号（および blocker の hold 状態）を表示する。判定不能時は fail-open（既存 completed_probe と同思想）。（廃止済み：設計正本 #7007 項目 147 の決定「依存している課題を仕組みで機械的に止めることはせず」により、この行のうち「依存での機械的停止・優先度の自動ルール」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-088: 循環依存を検知した場合、当該循環に含まれる依存を無効化して通常キュー扱いとし、Issue サーフェスに循環警告を表示しなければならない。自己参照マーカーは無視する（2026-12-10 のオーナー裁定で置き換え：スケジューラーは積まれた順に、枠が空いたら次を起動する。依存待ちは PM が指定したものだけを保持し、自動で作らない（裁定の要点 (2)）。この行のうち、Monitor が依存を自分で読んで循環を検知し、依存を無効化する部分は置き換え。依存の判定は PM が行う。後継は specs/core/scheduler.md の FR-003・FR-004。削除せず明記して残す）
-- FR-089: `Bundle-with:` を持つ Primary の起動は、(1) 1つの active スロットのみ消費、(2) ブランチは `work/issue-{primary}`、(3) claim は Primary と全 bundled member 分を just-in-time 取得（1件でも他者 claim 済みなら bundle 全体を blocked-by-claim とし部分起動しない）、(4) 全メンバーをキューから除去、(5) 起動プロンプトに bundle 全番号を伝達、しなければならない。bundled member の単独起動は抑止し `BundledWith` 状態で表示する。
+- FR-089: `Bundle-with:` を持つ Primary の起動は、(1) 1つの active スロットのみ消費、(2) ブランチは `work/issue-{primary}`、(3) claim は Primary だけに書き、その直前に全 bundled member の claim を読む（1件でも他者の生きた claim があれば bundle 全体を blocked-by-claim とし、部分起動しない）、(4) 全メンバーをキューから除去、(5) 起動プロンプトに bundle 全番号を伝達、しなければならない。bundled member の単独起動は抑止し `BundledWith` 状態で表示する。member に claim を書かないのは、ほかの端末の gwt も本文の `Bundle-with:` を読んで member を単独で始めないためである。
+  - 束ね方の決まり：Primary は開いている課題だけで、member は開いていて読み取り済みの課題だけを数える。1つの課題は1つの bundle にだけ入る。互いに名前を書いた2件は番号の小さい方を Primary にし、member 自身の `Bundle-with:` は働かない。同じ bundle の中の `Blocked-by:` は待たない。
+  - member に既に自分の担当がいる間、Primary は始まらず、その理由を出す。
 - FR-090: bundle 実行の PR merge 検知時、Monitor は全メンバーへ fan-out しなければならない: 全員を Merged（persisted）にし、bundled member へ「Primary の PR で解決」クロスリンクコメントを投稿して close する。PR body には `Closes` を併記してよいが完了検知の正は Monitor の fan-out とする。fan-out の一部失敗はリトライ対象として残し、silent skip してはならない。（2026-12-10 のオーナー裁定で置き換え：完了認定は 3 分担とする。GitHub 連携がマージを観測し、PM が基準の充足を認定し、gwtd の精算処理だけが認定を保存して close／reopen に反映する。スケジューラーは精算済みの結果を読むだけである（裁定の要点 (4)）。この行のうち、Monitor が束ねた全メンバーを Merged にして close する部分と、「完了検知の正は Monitor の fan-out」とする部分は置き換え。精算は束ねた Issue の 1 件ごとに行う（specs/core/issue-completion-settlement.md の FR-007・FR-008）。後継は specs/core/issue-completion-settlement.md の FR-001〜FR-006 と specs/core/scheduler.md の FR-005。削除せず明記して残す）
-- FR-091: bundle 起動時、Execution Control Record の `bundled_required_owners` に全 bundled member を記録しなければならない（SPEC #3248 FR-033 の受け皿の初実装）。実行の完了判定・Stop gate との整合は #3248 の bundled-required coverage 契約に従う。
-- FR-092: `issue.monitor.status`（Issue #3357）および Issue サーフェスの表示は、`BlockedByDependency`（blocker 番号・hold 状態・循環警告含む）と `BundledWith`（primary 番号含む）を機械可読に含めなければならない。
+- FR-091: bundle 起動時、Execution Control Record の `bundled_required_owners` に全 bundled member を記録しなければならない（SPEC #3248 FR-033 の受け皿の初実装）。実行の完了判定・Stop gate との整合は #3248 の bundled-required coverage 契約に従う。 続きから始めた起動は、前の記録の member を引き継ぐ。
+- FR-092: `issue.monitor.status`（Issue #3357）および Issue サーフェスの表示は、`BlockedByDependency`（blocker 番号・hold 状態・循環警告含む）と `BundledWith`（primary 番号含む）を機械可読に含めなければならない。`dependency` の `bundle_with` が Primary 側の相手、`bundled_with` が member 側の Primary を持つ。始まった後の Primary にも相手の番号を出す。画面の行は、Primary に「With #43, #44」、member に「Bundled」と「Worked on together with #42.」を出す。
 - FR-093: window close / launch 失敗 / stale 復元による requeue（FR-021, FR-023）は bundle 全体を一体として扱い、bundled member を個別の独立行に分解してはならない。bundle 解除は body から `Bundle-with:` マーカーを除去した次の scan でのみ行われる。
 
 ### Monitor navigation と execution control の明示（FR-094〜FR-096）
@@ -342,7 +344,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 
 - FR-156: Issue Monitor は `terminal_queues` を project-local state に永続する。キーは正規化済み hostname、値は `entries`（Issue 番号・`queued_at`・`queued_by`）と `last_seen_at`。
 - FR-157: スキャンのキュー母集団は自 hostname の `entries` とする。未エンキューの open Issue は候補に含めない。`hold` / readiness の既存除外は維持する。
-- FR-158（Issue #5079 改定）: 通常の admission 順序は `priority_order` を正本とする。`priority.set` / `priority.move` は保存済み local terminal queue の entries を同じ順序に並べる。未掲載の Issue はその後に既存の queued 順（`queued_at` に由来する FIFO）を stable に維持する。bounded urgent head は通常順序の上に重なり、既存の urgent 優先を維持する。queue membership の正本は引き続き terminal queue の entries とし、priority 操作だけで新規投入しない。
+- FR-158（Issue #5079 改定）: 通常の admission 順序は `priority_order` を正本とする。`priority.set` / `priority.move` は保存済み local terminal queue の entries を同じ順序に並べる。未掲載の Issue はその後に既存の queued 順（`queued_at` に由来する FIFO）を stable に維持する。bounded urgent head は通常順序の上に重なり、既存の urgent 優先を維持する。queue membership の正本は引き続き terminal queue の entries とし、priority 操作だけで新規投入しない。（urgent の先頭枠の部分は 2026-12-25 に置き換え：`urgent` ラベルは並びを変えない。後継は specs/monitor/urgent-self-improvement-fast-lane.md FR-009）
 - FR-159: 自 hostname の `entries` が空（未定義を含む）の repository では、従来の全件 derive にフォールバックする。更新直後に既存プロジェクトの Monitor が空になってはならない。（2026-12-10 のオーナー裁定で置き換え：割当は PM が Issue ごとに決めてスケジューラーへ積む。スケジューラーに自動割当は無く、投入待ちに入るのは PM が積んだものだけである（裁定の要点 (1)(2)）。この行のうち、キューが空のときに Monitor が全件から候補を作る部分は置き換え。後継は specs/monitor/launch-resolver.md の FR-001〜FR-003 と specs/core/scheduler.md の FR-003・FR-008・FR-009・FR-059。削除せず明記して残す）
 - FR-160: `issue.monitor.queue.list` / `.push` / `.remove` / `.move` を提供する。`push` は複数 Issue 番号を受け取り、重複を作らない。`remove` は実行中の launch を打ち切らない。これらに「OFF 方向のみ JSON 可」の非対称制限は課さない。
 - FR-161: GUI・PM・JSON operation は同一の operation を経由する。GUI 専用の書き込み経路を作らない。
@@ -998,7 +1000,7 @@ ID は `AS-<節の識別子>-<原典の番号>`。節の識別子は、原典の
 
 - AC-136: #4213 AC-1 through AC-7; regressions cover #4014 Completed, #4009 Blocked, an old error pane with successor, and capacity consumed between claim preparation and result commit. Verify GUI states in headed Chromium dark/light with zero console/page errors.（補完 2026-12-10：原典 spec コメント 7215200350 363 行、「Issue #4213: completed panes and admission consistency」の「Acceptance:」段落。直前の ID は FR-4213-4。元は ID なし、補完時に付番）
 - AC-137: #4466 AC-1 through AC-5, including a real PTY stop with GUI dispatch unavailable, preserved holder and unknown/replaced-identity refusal.（補完 2026-12-10：原典 spec コメント 7215200350 373 行、「Issue #4466: exact runtime duplicate reconciliation (2026-10-02)」の「Acceptance:」段落。元は ID なし、補完時に付番）
-- AC-138: FIFO 先頭と priority_order 先頭が異なる状態で priority.set と priority.move を実行すると、次 scan の next_launch_request が priority_order 先頭の runnable Issue を選ぶ。既存の urgent head 優先は維持する。（補完 2026-12-10：原典 spec コメント 7215200350 430 行、「2026-10-06 Addendum: PM priority operations drive admission（Issue #5079）」の「受け入れ:」段落。元は ID なし、補完時に付番）
+- AC-138: FIFO 先頭と priority_order 先頭が異なる状態で priority.set と priority.move を実行すると、次 scan の next_launch_request が priority_order 先頭の runnable Issue を選ぶ。既存の urgent head 優先は維持する。（補完 2026-12-10：原典 spec コメント 7215200350 430 行、「2026-10-06 Addendum: PM priority operations drive admission（Issue #5079）」の「受け入れ:」段落。元は ID なし、補完時に付番）（urgent の先頭枠の部分は 2026-12-25 に置き換え：`urgent` ラベルは並びを変えない。後継は specs/monitor/urgent-self-improvement-fast-lane.md FR-009）
 - AC-139: #5080 AC-1..5。Success criteria: focused REST/monitor/CLI integration tests、fmt、changed-crate Clippy、pre-pr canonical verificationとrequired CIが成功する。User Verification Result: n/a (autonomous)。GUI受け入れ面がある場合は隔離checkout headed dark/lightで既存Skipped表示とconsole/page errorゼロを確認する。（補完 2026-12-10：原典 spec コメント 7215200350 453 行、「2026-10-07 Corrective Addendum: queue-label inbox completeness (Issue #5080)」の「Acceptance:」段落。直前の ID は FR-5080-5。元は ID なし、補完時に付番）
 - AC-140: Restored live unbound pane is rebound before retry; missing-snapshot live-process launch is retained; physical-only queued-row wait is rejected without durable mutation; accepted wait projection and dead/silent cleanup remain correct.（補完 2026-12-10：原典 spec コメント 7215200350 469 行、「Issue #5066 — Live restored binding and truthful wait acceptance」の「Acceptance:」段落。直前の ID は FR-5066-3。元は ID なし、補完時に付番）
 - AC-141: #5248 AC-1 through AC-6. Deterministic regression starts with a still-fresh Running observation, performs stop/close/requeue and two scans, and retains Queued without needs_human. Verify the daemon snapshot excludes the closed ID, preserve live-unbound and stale/successor protections, and exercise actual close in isolated headed Chromium dark/light with zero console/page errors.（補完 2026-12-10：原典 spec コメント 7215200350 513 行、「Issue #5248 — Successful pane close refreshes Monitor canvas observation」の「Acceptance:」段落。直前の ID は FR-5248-4。元は ID なし、補完時に付番）
@@ -1047,6 +1049,8 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 
 ## 変更履歴
 
+- v13 r1（2026-12-25、#8526）：意味変更。関係する課題をまとめて1人に任せる FR-089・FR-091・FR-092 を実装に合わせて具体化した。claim は Primary だけに書き、member は読むだけにした（全員に書く形を置き換え）。束ね方の決まり、画面の文、続きから始める時の引き継ぎを足した。
+- v12 r1（2026-12-25、#8526）：意味変更。FR-158・AC-138 のうち、`urgent` の課題を通常の順番の上に重ねる部分に置き換えを明記した。並びは PM が決めた順だけになる。
 - v11 r1（2026-12-25、#8526）：意味変更。追跡していない生きた担当がいる課題を人の対応待ちに変える条文（FR-5248-4）を、同居を理由に止めない裁定（2026-12-10 C07、specs/core/same-worktree-cohabitation.md FR-004）に合わせた。課題は開始待ちのまま残り、担当が作業中だという理由を出す。
 - 2026-12-04: Issue #3165 から転記（version 1, revision 1）
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B11 として、項目219（起動・立て直しの決定者は Monitor に一本化）を統合し、FR-175・AC-046 を追記した。対応表は specs/MIGRATION.md を参照。
