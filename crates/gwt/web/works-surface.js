@@ -124,6 +124,8 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   const nameFor = work => work.member?.name || work.data.agent_name || (work.assignment.is_pm ? "Project Manager" : "Agent");
   const purposeFor = work => work.assignment.current_task || work.data.dynamic_title || work.data.purpose_title || (work.assignment.is_pm ? "Project Manager" : work.data.title) || "—";
   const providerFor = work => work.member?.provider || work.data.agent_id || work.data.preset || "—";
+  // Issue #9052: a model that stands in is named with the requested one.
+  const modelFor = (work, t) => t.substituted_for ? `${t.model || "Tool default"} (instead of ${t.substituted_for})` : work.member?.model || t.model || "—";
   const telemetryFor = work => getTelemetry()?.by_window?.[work.data.id] || {};
   function nameProps(work) {
     const memberId = work.member?.member_id || "";
@@ -180,7 +182,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       nameProps: nameProps(work),
       issue: work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—",
       purpose: purposeFor(work), state: labelFor(work.state), elapsed: seconds(t.elapsed_seconds),
-      provider: providerFor(work), model: work.member?.model || t.model || "—", available,
+      provider: providerFor(work), model: modelFor(work, t), available,
       input: number(t.input_tokens), cache: number(t.cache_tokens), output: number(t.output_tokens),
       context: finite(t.context_remaining_percent) ? `${t.context_remaining_percent}%` : "—",
     };
@@ -245,7 +247,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       onOpen: () => openWork(targetFor(work)),
       onBoard: () => openBoard(exactWork(targetFor(work))),
       state: labelFor(work.state), elapsed: seconds(t.elapsed_seconds),
-      model: work.member?.model || t.model || "—", warnings: number(t.warning_count),
+      model: modelFor(work, t), warnings: number(t.warning_count),
       input: number(t.input_tokens), cache: number(t.cache_tokens), output: number(t.output_tokens),
       context: finite(t.context_remaining_percent) ? `${t.context_remaining_percent}%` : "—",
       branch: t.branch || "—", ahead: number(t.ahead_of_develop),

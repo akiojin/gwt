@@ -7196,6 +7196,28 @@ mod tests {
         assert_eq!(with_traits.reasoning.as_deref(), Some("low"));
         assert_eq!(with_traits.codex_speed, Some(gwt_agent::CodexSpeed::Off));
         assert_eq!(with_traits.model, effective.model);
+        // Issue #9052: the PM's proficiency chooses its model where the user
+        // saved none, and the PM starts even when the tool lists no such model.
+        let level_3 = crate::agent_names::AgentTraits {
+            proficiency: Some(crate::agent_names::Proficiency::Level3),
+            ..traits.clone()
+        };
+        let model_of = |saved: Option<&str>| {
+            let mut profile = effective.clone();
+            profile.model = saved.map(str::to_string);
+            profile.with_traits(&level_3).model
+        };
+        assert_eq!(model_of(None).as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(model_of(Some("gpt-6-sol")).as_deref(), Some("gpt-6-sol"));
+        let catalog = home.path().join("models_cache.json");
+        fs::write(
+            &catalog,
+            r#"{"models":[{"slug":"gpt-8-sol","visibility":"list"}]}"#,
+        )
+        .unwrap();
+        let listed = crate::launch_wizard::codex_models::test_override::set(catalog);
+        assert_eq!(model_of(None), None);
+        drop(listed);
         let draft = |reasoning, codex_speed| PmLaunchDraft {
             predecessor_session_id: None,
             member_id: Some(inherited.member.agent_member_id.as_str()),

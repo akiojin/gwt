@@ -531,6 +531,9 @@ test("Works telemetry sums measured project conversations once, preserves missin
   assert.equal(selectWorksTelemetry({ ...params, sessions: [usage, usage] }).today.input_tokens, 20);
   assert.equal(selectWorksTelemetry({ ...params, sessions: [{ ...usage, state: { kind: "no_data" }, telemetry: null }] }).by_window.w1.input_tokens, null);
   const noData = { ...usage, state: { kind: "no_data" }, telemetry: null };
+  assert.equal(claudeResult.by_window.w1.substituted_for, null);
+  assert.equal(selectWorksTelemetry({ ...params, sessions: [{ ...noData, substituted_for: "astra" }] }).by_window.w1.substituted_for, "astra",
+    "a downgrade is known before the first measured turn");
   const absent = selectWorksTelemetry({ ...params, sessions: [noData] });
   assert.equal(absent.availability.today.state, "no_data");
   assert.equal(absent.availability.fleet.state, "no_data");

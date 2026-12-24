@@ -3,7 +3,7 @@ id: launch-wizard
 title: Launch Wizard（エージェント起動ウィザード）
 area: gui
 version: 5
-revision: 1
+revision: 2
 status: current
 depends_on:
   - frontend-protocol
@@ -646,7 +646,7 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **FR-026**: Launch Wizard frontend は version / skip permissions / Codex fast mode を `Launch settings` section に描画する
 - **FR-027**: Launch Wizard frontend は runtime target / Docker service / Docker lifecycle を `Runtime` section に描画する
 - **FR-028**: Launch Wizard frontend は `Advanced` disclosure state を持たず、上記 section は利用可能な項目がある場合のみ描画する
-- **FR-029**: Launch Wizard state machine は同一 Wizard 内で agent ごとの draft を保持し、agent 切替前に現在の model / reasoning / version / execution mode / skip permissions / Codex fast mode を保存し、切替先に draft があれば復元する
+- **FR-029**: Launch Wizard state machine は同一 Wizard 内で agent ごとの draft を保持し、agent 切替前に現在の model / reasoning / version / execution mode / skip permissions / Codex fast mode を保存し、切替先に draft があれば復元する（2026-12-10 のオーナー裁定により、Issue に担当を割り当てる起動では使わない。その起動は担当に設定した値で始める。specs/core/model-capability-mapping.md）
 - **FR-030**: Draft が無い agent を選択した場合、Launch Wizard は target agent の有効な既定値へ正規化し、直前 agent の非互換設定を引き継がない
 - **FR-031**: Provider 固有の hidden draft 値は、対応していない agent の `LaunchWizardView` と launch request に反映しない
 - **FR-162**: Launch Wizard は local user の persisted session history から agent id ごとの latest launch preference を導出する（原典 FR-024・2026-05-11 節。ID 重複のため付番変更）
@@ -939,6 +939,8 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - 未転記の参照：SPEC-1921（agent process 起動と lifecycle の owner。親 SPEC-1784 傘下）、SPEC-1924（共通 process plan。FR-135〜FR-138 の委譲先）、SPEC-2356（design token / Drawer 等の UI 基盤）、SPEC-2359 W-34（holder arbitration の権限側）、SPEC-2809（Process Console 配信）。
 
 ## 変更履歴
+
+- v5 r2（2026-12-24、#9052）：FR-029 に、Issue に担当を割り当てる起動では使わないことと、参照先を加えた。
 
 - v1 r1: Issue #2014 から初版転記（2026-10-02 再掲の3部構成 spec 成果物が原典）。重複 ID 4組の後発側を付け替え（FR-162〜FR-167、AC-106〜AC-108）、文字 ID（FR-A〜FR-G、FR-PERF-001〜003、SC-A〜SC-E、SC-PERF-001〜004）に番号を付番。FR-143・FR-144 は原典でも欠番。原典内の supersede 関係（effort 既定の3段、FR-042→FR-044、US-19 と US-29 の緊張関係、FR-101→FR-167）は注記として併記した。
 

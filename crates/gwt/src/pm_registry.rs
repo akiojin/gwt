@@ -26,6 +26,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::launch_wizard::model_ranks::{model_for, RankedModel};
+
 /// Bootstrap prompt: invokes the materialized gwt-pm guidance skill.
 ///
 /// Issue #3965: the restore path rebuilds a launch config from structured
@@ -279,18 +281,30 @@ impl PmSettings {
     /// Resolve NEW tuning identically for the GUI draft and its owner fence.
     /// The saved PM profile and its CAS revision remain project-specific.
     pub fn launch_profile_with_agent_defaults(&self, project_root: &Path) -> PmLaunchProfile {
-        let mut profile = self.launch_profile_or_default();
-        if let Some(defaults) = crate::load_issue_monitor_prefs(
+        let mut profile = self.launch_profile_or_default().normalized();
+        if let Ok(prefs) = crate::load_issue_monitor_prefs(
             &crate::issue_monitor_prefs_path_for_repo_path(project_root),
-        )
-        .ok()
-        .and_then(|prefs| {
-            prefs.launch_profile_pool().into_iter().find(|candidate| {
+        ) {
+            if let Some(mut defaults) = prefs.launch_profile_pool().into_iter().find(|candidate| {
                 gwt_agent::resolve_agent_id(&candidate.agent_id)
                     == gwt_agent::resolve_agent_id(&profile.agent_id)
-            })
-        }) {
-            profile = profile.with_agent_defaults(&defaults);
+            }) {
+                // Issue #9052: with no model of its own, the dedicated PM
+                // starts the one of its proficiency, not another agent's.
+                let ranked = prefs
+                    .agent_roster
+                    .iter()
+                    .flat_map(|roster| &roster.members)
+                    .find(|member| member.traits.dedicated_pm)
+                    .and_then(|pm| pm.traits.proficiency)
+                    .is_some_and(|level| {
+                        model_for(&profile.agent_id, level, false) != RankedModel::ToolChooses
+                    });
+                if ranked {
+                    defaults.model = None;
+                }
+                profile = profile.with_agent_defaults(&defaults);
+            }
         }
         profile.normalized()
     }
@@ -331,13 +345,28 @@ impl PmLaunchProfile {
         self
     }
 
-    /// Issue #7647 (SPEC #7007 item 26): the reasoning level and speed of the
-    /// agent serving as Project Manager, mapped to this profile's tool the way
-    /// an implementation session maps them. The dedicated PM's reasoning
+    /// Issue #7647 (SPEC #7007 item 26): the model for the
+    /// proficiency, the reasoning level and the speed of the agent serving as
+    /// Project Manager, mapped to this profile's tool the way an
+    /// implementation session maps them. The dedicated PM's reasoning
     /// comes exclusively from Traits, including a deliberate reset to Auto.
     pub fn with_traits(mut self, traits: &crate::agent_names::AgentTraits) -> Self {
         if traits.dedicated_pm {
             self.reasoning = None;
+        }
+        // Issue #9052: a model saved for the PM is the user's own choice. The
+        // PM starts in any case, so a level its tool does not list leaves the
+        // model to the tool.
+        if let (None, Some(level)) = (&self.model, traits.proficiency) {
+            match model_for(&self.agent_id, level, false) {
+                RankedModel::Model(model) => self.model = Some(model),
+                RankedModel::ToolChooses => {}
+                RankedModel::Unavailable { series } => tracing::warn!(
+                    agent_id = %self.agent_id,
+                    series,
+                    "the tool does not list a model for the PM's proficiency; it uses its default"
+                ),
+            }
         }
         let mut candidate = crate::IssueMonitorLaunchProfile {
             model: self.model.clone(),

@@ -17,6 +17,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::launch_wizard::model_ranks::{model_for, RankedModel};
+
 const SCHEMA_VERSION: u32 = 1;
 const ADOPTABLE_TOOLS: [&str; 5] = ["claude", "codex", "grok", "gh", "agy"];
 
@@ -950,17 +952,97 @@ pub fn apply_runtime(
     }
 }
 
-/// A launch candidate as its session starts: the agent's fixed traits first
-/// (Issue #7647), then the runtime options of the execution environment it
-/// runs on and the project's own Docker values for it. The agent's own speed
+/// What a registered agent's proficiency starts on `tool`, or `None` when it
+/// has none (Issue #9052). A lower level stands in only where the agent's own
+/// list allows a downgrade.
+fn ranked_model(
+    store: Option<&Store>,
+    prefs: &crate::issue_monitor::IssueMonitorPrefs,
+    member_id: &str,
+    tool: &str,
+) -> Option<RankedModel> {
+    let level = crate::agent_names::member_traits(prefs, member_id)?.proficiency?;
+    let allow_lower = store.is_some_and(|store| {
+        environment_for_candidate(store, &prefs.execution_environments, tool).is_some_and(
+            |environment| {
+                store
+                    .agent_priorities
+                    .get(member_id)
+                    .is_some_and(|priority| {
+                        priority.downgrade_environment_ids.contains(&environment.id)
+                    })
+            },
+        )
+    });
+    Some(model_for(tool, level, allow_lower))
+}
+
+/// Why `tool` cannot start this agent at its proficiency now, or `None` when
+/// it can. A model saved on the environment is the user's own choice and is
+/// used at any proficiency.
+pub(crate) fn member_model_unavailable(
+    store: &Store,
+    prefs: &crate::issue_monitor::IssueMonitorPrefs,
+    member_id: &str,
+    tool: &str,
+) -> Option<String> {
+    let RankedModel::Unavailable { series } = ranked_model(Some(store), prefs, member_id, tool)?
+    else {
+        return None;
+    };
+    if environment_for_candidate(store, &prefs.execution_environments, tool)
+        .is_some_and(|environment| environment.runtime.model.is_some())
+    {
+        return None;
+    }
+    let tool = gwt_agent::resolve_agent_id(tool)?;
+    Some(format!(
+        "{} lists no {series} model, which an agent's proficiency needs",
+        tool.display_name()
+    ))
+}
+
+/// A launch candidate as its session starts: the model of the agent's
+/// proficiency (Issue #9052) and its fixed traits first (Issue #7647), then
+/// the runtime options of the execution environment it runs on and the
+/// project's own Docker values for it. The agent's own speed
 /// and Runtime win over what that environment saved (Issue #4777).
 /// Definitions that cannot be read change nothing, so a damaged file never
 /// stops a launch.
 pub fn candidate_as_started(
     prefs: &crate::issue_monitor::IssueMonitorPrefs,
     mut profile: crate::issue_monitor::IssueMonitorLaunchProfile,
-    model_chosen_by_tier: bool,
+    mut model_chosen_by_tier: bool,
 ) -> crate::issue_monitor::IssueMonitorLaunchProfile {
+    let store = load();
+    let ranked = profile.agent_member_id.as_deref().and_then(|member_id| {
+        ranked_model(store.as_ref().ok(), prefs, member_id, &profile.agent_id)
+    });
+    match ranked {
+        None | Some(RankedModel::ToolChooses) => {}
+        Some(RankedModel::Model(model)) => {
+            model_chosen_by_tier = false;
+            profile.model = Some(model);
+        }
+        // Selection skips such an environment, so only a list that changed
+        // since then ends here. The launch check refuses it as stale.
+        Some(RankedModel::Unavailable { .. }) => {
+            model_chosen_by_tier = false;
+            profile.model = None;
+        }
+    }
+    // The reasoning step is one the final model has, so the model the
+    // environment saved comes first (Issue #9052).
+    if !model_chosen_by_tier {
+        if let Some(model) = store.as_ref().ok().and_then(|store| {
+            environment_for_candidate(store, &prefs.execution_environments, &profile.agent_id)?
+                .runtime
+                .model
+                .clone()
+        }) {
+            profile.model = Some(model);
+        }
+    }
     crate::agent_names::apply_member_traits(prefs, &mut profile);
     let member_id = profile.agent_member_id.as_deref();
     let own_runtime = member_id
@@ -971,7 +1053,7 @@ pub fn candidate_as_started(
             Some(member.agent_member_id.as_str()) == member_id && member.traits.speed.is_some()
         })
     });
-    match load() {
+    match store {
         Ok(store) => {
             // Issue #4777: Docker services differ by project, so these come
             // from the project's own list and not from the environment.
@@ -1648,6 +1730,88 @@ mod tests {
         apply_runtime(&mut tiered, &runtime, true);
         assert_eq!(tiered.model.as_deref(), Some("opus"), "the tier chose it");
         assert!(tiered.skip_permissions && tiered.fast_mode);
+    }
+
+    /// Issue #9052 (model-capability-mapping AC-001, AC-003, AC-004, AC-007):
+    /// the proficiency chooses the model, the reasoning step fits that model,
+    /// and a model saved on the environment stays the user's choice.
+    #[test]
+    fn an_agent_starts_with_the_model_of_its_proficiency() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        mutate(|store| {
+            for tool in ["claude", "codex", "grok"] {
+                store.register_account(tool);
+            }
+            Ok(())
+        })
+        .unwrap();
+        let started = |tool: &str, traits: serde_json::Value, in_auto: bool| {
+            let prefs = crate::IssueMonitorPrefs {
+                agent_roster: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "schema_version": 1, "revision": 1, "members": [{
+                            "agent_member_id": "m", "agent_id": tool, "name": "m",
+                            "enabled": true, "created_at": "2026-12-24T00:00:00Z",
+                            "traits": traits,
+                        }],
+                    }))
+                    .unwrap(),
+                ),
+                ..Default::default()
+            };
+            let candidate = serde_json::from_value(serde_json::json!({
+                "agent_id": tool, "agent_member_id": "m", "model": "saved",
+            }))
+            .unwrap();
+            let profile = candidate_as_started(&prefs, candidate, in_auto);
+            (profile.model.unwrap(), profile.reasoning)
+        };
+        let of = |model: &str, reasoning: &str| (model.to_string(), Some(reasoning.to_string()));
+
+        for (level, claude, codex) in [
+            ("level_1", "sonnet", "gpt-6.1-terra"),
+            ("level_2", "opus", "gpt-6.1-sol"),
+            ("level_3", "fable", "gpt-6.3-astra"),
+        ] {
+            for kind in ["implementation", "design"] {
+                for in_auto in [false, true] {
+                    let traits = serde_json::json!({
+                        "proficiency": level, "preset_kind": kind, "reasoning_level": "high",
+                    });
+                    assert_eq!(
+                        started("claude", traits.clone(), in_auto),
+                        of(claude, "high")
+                    );
+                    assert_eq!(started("codex", traits, in_auto), of(codex, "high"));
+                }
+            }
+        }
+        let max = |level: &str| serde_json::json!({"proficiency": level, "reasoning_level": "max"});
+        assert_eq!(started("claude", max("level_3"), false), of("fable", "max"));
+        assert_eq!(
+            started("claude", max("level_1"), false),
+            of("sonnet", "high"),
+            "the step fits the chosen model, not the saved one"
+        );
+        // No row, or no proficiency: as before.
+        assert_eq!(started("grok", max("level_3"), false), of("saved", "max"));
+        assert_eq!(
+            started("claude", serde_json::json!({}), false),
+            ("saved".to_string(), None)
+        );
+
+        mutate(|store| {
+            for environment in &mut store.environments {
+                environment.runtime.model = Some("sonnet".into());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            started("claude", max("level_3"), false),
+            of("sonnet", "high")
+        );
     }
 
     /// Issue #4777, agent-registry FR-042 / AC-028: two agents on one environment

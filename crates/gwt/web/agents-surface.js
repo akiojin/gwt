@@ -54,6 +54,17 @@ const traitsSummary = member => {
   return [traitLabel("preset_kind", traits.preset_kind), traitLabel("proficiency", traits.proficiency), traits.reasoning_level && `Reasoning ${traitLabel("reasoning_level", traits.reasoning_level)}`,
     traits.speed && `Speed ${traitLabel("speed", traits.speed)}`, excerpt].filter(Boolean).join(" · ");
 };
+// Issue #9052: the model each tool starts for a proficiency level, as gwt
+// resolves it now. Tools without a row choose their own model.
+const levelModelsText = (level, choices) => {
+  const tools = (choices || []).filter(tool => tool.level_models);
+  if (!level || !tools.length) return "";
+  const parts = tools.map(tool => {
+    const model = tool.level_models[level];
+    return `${tool.name}: ${model ? tool.models.find(option => option.value === model)?.label || model : "no model listed now"}`;
+  });
+  return `Model for ${traitLabel("proficiency", level)}. ${parts.join(". ")}. Other tools use the model set in the tool. A higher level uses up the plan's limits faster; choose a lower level for this agent to save them.`;
+};
 const date = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString().replace("T", " ").slice(0, 16) : "—";
 
 export function createAgentsSurface({ document, mountToolNavigation, storage, executionEnvironmentsModel, rosterModel, activityModel, windowCatalogModel,
@@ -371,7 +382,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       traits.innerHTML = `<h4>Traits</h4><p class="settings-help" data-traits-help></p>${
         Object.entries({ preset_kind: "Preset", proficiency: "Proficiency", reasoning_level: "Reasoning level", speed: "Speed" }).map(([name, title]) => `<label class="settings-field roster-name-field">${title}<select aria-label="${title}" data-trait="${name}"><option value="">${["proficiency", "preset_kind"].includes(name) ? "Not set" : "Tool default"}</option>${
           TRAIT_CHOICES[name].map(([value, text]) => `<option value="${value}">${text}</option>`).join("")}</select></label>`).join("")
-      }<label class="settings-field roster-name-field">Personality<textarea aria-label="Personality" data-trait="personality" rows="4" maxlength="${PERSONALITY_MAX_CHARS}" placeholder="Instructions this agent reads when a session starts"></textarea></label><p class="settings-help">The tool takes the nearest reasoning and speed step it has at or below the chosen one.</p><button type="button" data-action="save-traits">Save traits</button>`;
+      }<label class="settings-field roster-name-field">Personality<textarea aria-label="Personality" data-trait="personality" rows="4" maxlength="${PERSONALITY_MAX_CHARS}" placeholder="Instructions this agent reads when a session starts"></textarea></label><p class="settings-help" data-level-models hidden></p><p class="settings-help">The tool takes the nearest reasoning and speed step it has at or below the chosen one.</p><button type="button" data-action="save-traits">Save traits</button>`;
       field.traits = traits; field.traitsDraft = null;
       const draft = () => Object.fromEntries([...traits.querySelectorAll("[data-trait]")].map(control => [control.dataset.trait, control.value || ""]));
       for (const control of traits.querySelectorAll("[data-trait]")) for (const type of ["change", "input"]) control.addEventListener(type, () => {
@@ -463,7 +474,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     const dedicated = configuredPm(member);
     field.traits.querySelector('[data-trait="preset_kind"]').closest("label").hidden = dedicated;
     field.traits.querySelector("[data-traits-help]").textContent = dedicated
-      ? "On the next Project Manager start, the saved profile sets the tool and model. Traits control reasoning and override profile speed when you choose a speed here."
+      ? "On the next Project Manager start, the saved profile sets the tool, and the model if one is chosen there; otherwise Proficiency sets it. Traits control reasoning and override profile speed when you choose a speed here."
       : "These settings are saved for every tool this agent uses.";
     field.traits.querySelector('[data-trait="speed"] option').textContent = dedicated ? "Use profile speed" : "Tool default";
     const saved = savedTraits(member), same = draft => !!draft && Object.keys(saved).every(name => (name === "personality" ? draft[name].trim() : draft[name]) === saved[name]);
@@ -479,6 +490,9 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       }
       control.disabled = !rosterReady(rosterModel.read());
     }
+    const levelModels = field.traits.querySelector("[data-level-models]");
+    levelModels.textContent = levelModelsText((field.traitsDraft || saved).proficiency, rosterModel.read().tuning_choices);
+    levelModels.hidden = !levelModels.textContent;
     explainDisabled(field.traits.querySelector('[data-action="save-traits"]'), "Save traits", held ? IN_PROGRESS : !field.traitsDraft ? "No changes to save." : null);
     const shown = renderAgentAvatar(field.avatar, member).dataset;
     for (const button of field.avatarPicker.querySelectorAll("[data-avatar-choice]")) {

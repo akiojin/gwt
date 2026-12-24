@@ -4984,7 +4984,14 @@ fn agent_roster_view_from_snapshot(
                 }
                 .to_string(),
             ),
-            model: session.model.clone(),
+            model: match &session.model_substitution {
+                Some(substitution) => Some(format!(
+                    "{} (instead of {})",
+                    substitution.used.as_deref().unwrap_or("Tool default"),
+                    substitution.requested
+                )),
+                None => session.model.clone(),
+            },
             reasoning: session.reasoning_level.clone(),
             environment: environment.map(|environment| environment.name.clone()),
             environment_model: environment
@@ -8012,6 +8019,22 @@ mod bounded_cache_merge_tests {
             recorded["model"].is_null(),
             "the environment's model never rewrites the session's recorded model"
         );
+        // Issue #9052: a model that stood in is named with the requested one.
+        let mut substituted = unregistered.clone();
+        substituted.model = Some("fable".into());
+        for (used, shown) in [
+            (
+                Some("claude-opus-5-6"),
+                "claude-opus-5-6 (instead of fable)",
+            ),
+            (None, "Tool default (instead of fable)"),
+        ] {
+            substituted.model_substitution = Some(gwt_agent::ModelSubstitution {
+                requested: "fable".into(),
+                used: used.map(str::to_string),
+            });
+            assert_eq!(history(substituted.clone())["model"], shown);
+        }
         // A tool with no registered environment stays unknown.
         let unknown = history(unregistered);
         assert!(unknown["reasoning"].is_null());

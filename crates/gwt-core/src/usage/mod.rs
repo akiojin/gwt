@@ -28,6 +28,7 @@ pub use consumption::{ConsumptionBreakdown, DayConsumption, ProviderConsumption}
 pub use limit_notice::{
     describe_provider_limit_notice, detect_provider_limit_notice, ProviderLimitNotice,
 };
+pub use model_context::runs_another_model;
 pub use snapshot_store::{ProviderUsageReading, ProviderUsageWindowReading};
 pub use source::{
     UnknownUsageSource, UsageAcquisition, UsageContext, UsagePoll, UsageSource,
