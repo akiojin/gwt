@@ -3543,6 +3543,42 @@ pub(crate) fn reserve_resume_pm_member(
     })
 }
 
+/// This process now runs the PM of `session_id`, whose former host is gone
+/// (Issue #9051). Returns false when no such assignment waits for a host.
+#[cfg(unix)]
+pub(crate) fn take_over_pm_seat(root: &Path, session_id: &str) -> io::Result<bool> {
+    let key = gwt_core::paths::project_scope_hash(root);
+    let held = |registry: &Registry| {
+        registry
+            .project_assignments
+            .get(key.as_str())?
+            .iter()
+            .find(|(_, assignment)| {
+                assignment.role == AgentAssignmentRole::Pm
+                    && assignment.session_id.as_deref() == Some(session_id)
+                    && pm_reserving_incarnation_is_gone(assignment)
+            })
+            .map(|(member, assignment)| (member.clone(), assignment.clone()))
+    };
+    if load()?.as_ref().and_then(held).is_none() {
+        return Ok(false);
+    }
+    let started = crate::process::host_process_start_time(std::process::id())
+        .filter(|started| *started > 0)
+        .ok_or_else(|| invalid("PM host identity is unknown"))?;
+    let _guard = lock()?;
+    let mut registry = load()?.ok_or_else(|| invalid("PM registry is unavailable"))?;
+    confirm_durable()?;
+    let Some((member, mut assignment)) = held(&registry) else {
+        return Ok(false);
+    };
+    assignment.host_pid = std::process::id();
+    assignment.host_started_at = Some(started);
+    set_project_assignment(&mut registry, key.as_str(), &member, Some(assignment));
+    commit_pm_identity(&mut registry)?;
+    Ok(true)
+}
+
 fn restart_receipt(assignment: &crate::agent_names::AgentMemberAssignment) -> Option<(&str, &str)> {
     assignment
         .pm_profile_revision
@@ -4996,12 +5032,16 @@ pub(crate) fn set_unlocked_read_observer_for_test(observer: Option<std::rc::Rc<d
     READ_PROJECT_UNLOCKED_ATTEMPT.with(|slot| *slot.borrow_mut() = observer);
 }
 
-static LAST_READ: Mutex<Option<Arc<ProvenProjectRead>>> = Mutex::new(None);
+/// Issue #8121: a host reads every open project in turn, so retaining only the
+/// last one decoded and proved all of them again on each round.
+const PROVEN_PROJECT_READS: usize = 16;
+
+static PROVEN_READS: Mutex<ProvenReads> = Mutex::new(ProvenReads(Vec::new()));
 
 /// Read one stable registry/raw/registry generation, lock-free unless a commit
 /// tears the first attempt (Issue #7851).
 pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>> {
-    read_project_with_cache(path, &LAST_READ)
+    read_project_with_cache(path, &PROVEN_READS)
 }
 
 /// The project's committed preferences, only while a write transaction would
@@ -5010,14 +5050,15 @@ pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>>
 /// Anything else, including an error, is left to that transaction.
 pub(crate) fn read_settled_project(path: &Path) -> Option<IssueMonitorPrefs> {
     let key = source_key(path)?;
-    let (prefs, settled) = read_project_generation(path, &LAST_READ).ok()??;
+    let (prefs, settled) = read_project_generation(path, &PROVEN_READS).ok()??;
     let confirmed = |marker: PathBuf| matches!(marker.try_exists(), Ok(false));
     (settled && confirmed(unconfirmed_path()) && confirmed(record_unconfirmed_path(&key)))
         .then_some(prefs)
 }
 
-// Only the last, fully published project is retained. The read fence still runs
-// on every call, including checks of the canonical mirror and recovery floor.
+// Only fully published projects are retained, one generation each. The read
+// fence still runs on every call, including checks of the canonical mirror and
+// recovery floor.
 struct ProvenProjectRead {
     path: PathBuf,
     generation: (String, Option<String>),
@@ -5025,9 +5066,30 @@ struct ProvenProjectRead {
     prefs: IssueMonitorPrefs,
 }
 
+/// Proven reads, least recently used first.
+#[derive(Default)]
+struct ProvenReads(Vec<Arc<ProvenProjectRead>>);
+
+impl ProvenReads {
+    fn get(&mut self, path: &Path) -> Option<Arc<ProvenProjectRead>> {
+        let position = self.0.iter().position(|read| read.path == path)?;
+        let read = self.0.remove(position);
+        self.0.push(Arc::clone(&read));
+        Some(read)
+    }
+
+    fn insert(&mut self, read: ProvenProjectRead) {
+        self.0.retain(|previous| previous.path != read.path);
+        if self.0.len() >= PROVEN_PROJECT_READS {
+            self.0.remove(0);
+        }
+        self.0.push(Arc::new(read));
+    }
+}
+
 fn read_project_with_cache(
     path: &Path,
-    cache: &Mutex<Option<Arc<ProvenProjectRead>>>,
+    cache: &Mutex<ProvenReads>,
 ) -> io::Result<Option<IssueMonitorPrefs>> {
     Ok(read_project_generation(path, cache)?.map(|(prefs, _)| prefs))
 }
@@ -5035,7 +5097,7 @@ fn read_project_with_cache(
 /// The preferences, and whether the mirror and floor are that generation.
 fn read_project_generation(
     path: &Path,
-    cache: &Mutex<Option<Arc<ProvenProjectRead>>>,
+    cache: &Mutex<ProvenReads>,
 ) -> io::Result<Option<(IssueMonitorPrefs, bool)>> {
     let Some(key) = source_key(path) else {
         return Ok(None);
@@ -5102,10 +5164,9 @@ fn read_project_generation(
         let previous = cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+            .get(path);
         if let Some(previous) = previous.filter(|previous| {
-            previous.path == path
-                && previous.generation == after
+            previous.generation == after
                 && observed.as_ref() == Some(&previous.mirror)
                 && floor.as_ref() == Some(&previous.mirror)
         }) {
@@ -5138,15 +5199,15 @@ fn read_project_generation(
                 .filter(|mirror| mirror == &source.after_json && floor.as_ref() == Some(mirror));
             let settled = mirror.is_some();
             if let Some(mirror) = mirror {
-                *cache
+                cache
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    Some(Arc::new(ProvenProjectRead {
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(ProvenProjectRead {
                         path: path.to_owned(),
                         generation: (core, record),
                         mirror,
                         prefs: prefs.clone(),
-                    }));
+                    });
             }
             return Ok(Some((prefs, settled)));
         }
@@ -9607,7 +9668,7 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let (root, path, _) = source();
         ensure_active_for_project(&root).unwrap();
-        let cache = Mutex::new(None);
+        let cache = Mutex::default();
         let before = read_project_with_cache(&path, &cache).unwrap().unwrap();
         take_registry_io_for_test();
         assert_eq!(
@@ -9624,6 +9685,68 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("floor conflict"));
+    }
+
+    /// Issue #8121: a host that reads its open projects in turn proves each
+    /// generation once, and a change to one is read without losing the others.
+    #[test]
+    fn projects_read_in_turn_each_keep_their_proof() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (first_root, first_path, raw) = source();
+        let paths = [None, Some("second"), Some("third")].map(|name| {
+            let Some(name) = name else {
+                ensure_active_for_project(&first_root).unwrap();
+                return first_path.clone();
+            };
+            let root = gwt_core::paths::gwt_home().join(name);
+            fs::create_dir_all(&root).unwrap();
+            let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, &raw).unwrap();
+            fs::write(path.with_extension("committed.json"), &raw).unwrap();
+            ensure_active_for_project(&root).unwrap();
+            path
+        });
+        let cache = Mutex::default();
+        let read = |path: &PathBuf| read_project_with_cache(path, &cache).unwrap().unwrap();
+        let first = paths.each_ref().map(read);
+        take_registry_io_for_test();
+        let second = paths.each_ref().map(read);
+        assert_eq!(second, first);
+        assert_eq!(take_registry_io_for_test().mirror_decodes, 0);
+
+        let changed = &paths[1];
+        crate::try_mutate_issue_monitor_prefs(changed, |prefs| {
+            prefs.merged_issues.push(8121);
+            Ok(())
+        })
+        .unwrap();
+        assert!(read(changed).merged_issues.contains(&8121));
+        assert_eq!(read(&paths[0]), first[0]);
+        assert_eq!(read(&paths[2]), first[2]);
+    }
+
+    #[test]
+    fn proven_reads_drop_the_project_read_longest_ago() {
+        let mut reads = ProvenReads::default();
+        let path = |index: usize| PathBuf::from(format!("/project-{index}"));
+        let insert = |reads: &mut ProvenReads, index: usize| {
+            reads.insert(ProvenProjectRead {
+                path: path(index),
+                generation: (String::new(), None),
+                mirror: String::new(),
+                prefs: IssueMonitorPrefs::default(),
+            });
+        };
+        for index in 0..PROVEN_PROJECT_READS {
+            insert(&mut reads, index);
+        }
+        assert!(reads.get(&path(0)).is_some());
+        insert(&mut reads, PROVEN_PROJECT_READS);
+        assert!(reads.get(&path(0)).is_some());
+        assert!(reads.get(&path(1)).is_none());
+        assert_eq!(reads.0.len(), PROVEN_PROJECT_READS);
     }
 
     #[test]

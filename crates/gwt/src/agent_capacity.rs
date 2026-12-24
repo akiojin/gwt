@@ -11,6 +11,13 @@ use serde::{Deserialize, Serialize};
 
 const SNAPSHOT_TTL_SECS: u64 = 30;
 const TARGET_TTL_SECS: u64 = 600;
+/// A target walk costs its whole tick budget, and the measured sizes of build
+/// output change slowly. Rest this many times as long as one round of walks
+/// took before measuring again, instead of walking large targets all the time
+/// (Issue #8121).
+const TARGET_WALK_REST_FACTOR: u64 = 10;
+/// A measurement is never older than twice this.
+const TARGET_REMEASURE_MAX_SECS: u64 = 3_600;
 const RAM_FLOOR_BYTES: u64 = 512 * 1024 * 1024;
 const SCAN_ENTRIES_PER_REFRESH: usize = 2_048;
 const SCAN_TIME_PER_REFRESH: Duration = Duration::from_millis(20);
@@ -87,9 +94,14 @@ impl CapacityUpdate {
         }
     }
 
-    pub fn read(project_root: &Path, previous: Option<&Self>) -> Self {
+    /// Derive one project's update from the census its tick already read.
+    pub fn read_from(
+        census: &CapacityCensus,
+        project_root: &Path,
+        previous: Option<&Self>,
+    ) -> Self {
         Self::read_with(project_root, previous, |root| {
-            project_capacity(root, &BTreeSet::new(), 0)
+            census.project_capacity(root, &BTreeSet::new(), 0)
         })
     }
 
@@ -292,15 +304,50 @@ struct TargetMeasurement {
     /// Short lease renewed while a refresh walk of the same path advances.
     #[serde(default)]
     refreshed_until: u64,
+    /// Ticks this measurement's walk spent scanning.
+    #[serde(default)]
+    walk_ticks: u64,
+    /// Rest before the next walk; zero in files of older versions.
+    #[serde(default)]
+    remeasure_after: u64,
+    /// When a refresh last asked for this target; zero in files of older versions.
+    #[serde(default)]
+    last_requested_at: u64,
 }
 
 impl TargetMeasurement {
+    fn remeasure_after(&self) -> u64 {
+        self.remeasure_after.max(TARGET_TTL_SECS / 2)
+    }
+
+    /// End of the TTL itself, without a refresh lease.
+    fn expires_at(&self) -> u64 {
+        self.observed_at
+            .saturating_add(self.remeasure_after().saturating_mul(2))
+    }
+
+    /// A long rest is only for a target that stays in use. After the plain TTL
+    /// without a request, its files may have changed unseen, also when the same
+    /// project opens again.
+    fn in_use(&self, now: u64) -> bool {
+        now < self
+            .observed_at
+            .max(self.last_requested_at)
+            .saturating_add(TARGET_TTL_SECS)
+    }
+
     /// TTL from completion, extended only by a live refresh lease.
     fn valid_until(&self) -> u64 {
-        self.observed_at
-            .saturating_add(TARGET_TTL_SECS)
-            .max(self.refreshed_until)
+        self.expires_at().max(self.refreshed_until)
     }
+}
+
+/// Rest between rounds of target walks, from what the last round cost.
+fn target_remeasure_after(round_ticks: u64) -> u64 {
+    round_ticks
+        .saturating_mul(CAPACITY_TICK_INTERVAL.as_secs())
+        .saturating_mul(TARGET_WALK_REST_FACTOR)
+        .clamp(TARGET_TTL_SECS / 2, TARGET_REMEASURE_MAX_SECS)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -575,18 +622,41 @@ pub fn project_capacity(
     monitored_session_ids: &BTreeSet<String>,
     own_monitor_review_count: usize,
 ) -> AgentCapacity {
-    match read_snapshot(&snapshot_path()) {
-        Ok(snapshot) => project_capacity_at(
-            &snapshot,
-            project_root,
-            monitored_session_ids,
-            own_monitor_review_count,
-            epoch_seconds(),
-        ),
-        Err(error) => AgentCapacity {
-            reason: format!("snapshot_unavailable: {error}"),
-            ..AgentCapacity::default()
-        },
+    CapacityCensus::read().project_capacity(
+        project_root,
+        monitored_session_ids,
+        own_monitor_review_count,
+    )
+}
+
+/// The shared census as one tick read it. Every open project derives its own
+/// capacity from the same bytes, so the tick decodes them once (Issue #8121).
+pub struct CapacityCensus(io::Result<MachineCapacitySnapshot>);
+
+impl CapacityCensus {
+    pub fn read() -> Self {
+        Self(read_snapshot(&snapshot_path()))
+    }
+
+    pub fn project_capacity(
+        &self,
+        project_root: &Path,
+        monitored_session_ids: &BTreeSet<String>,
+        own_monitor_review_count: usize,
+    ) -> AgentCapacity {
+        match &self.0 {
+            Ok(snapshot) => project_capacity_at(
+                snapshot,
+                project_root,
+                monitored_session_ids,
+                own_monitor_review_count,
+                epoch_seconds(),
+            ),
+            Err(error) => AgentCapacity {
+                reason: format!("snapshot_unavailable: {error}"),
+                ..AgentCapacity::default()
+            },
+        }
     }
 }
 
@@ -871,12 +941,19 @@ impl RuntimeProbe {
             .min();
         let mut diagnostics = machine.diagnostics;
         diagnostics.extend(disk_errors);
-        let mut targets = previous.targets;
-        targets.retain(|_, value| fresh(value.observed_at, value.valid_until(), now));
         let paths = roots
             .into_iter()
             .map(|root| root.join("target"))
             .collect::<BTreeSet<_>>();
+        let mut targets = previous.targets;
+        targets.retain(|_, value| {
+            fresh(value.observed_at, value.valid_until(), now) && value.in_use(now)
+        });
+        for path in &paths {
+            if let Some(value) = targets.get_mut(path) {
+                value.last_requested_at = now;
+            }
+        }
         self.walks.retain(|_, walk| {
             walk.last_requested_at <= now
                 && now.saturating_sub(walk.last_requested_at) < TARGET_TTL_SECS
@@ -885,7 +962,10 @@ impl RuntimeProbe {
         let mut remaining = SCAN_ENTRIES_PER_REFRESH;
         for path in paths {
             if targets.get(&path).is_some_and(|sample| {
-                sample.bytes > 0 && now < sample.observed_at.saturating_add(TARGET_TTL_SECS / 2)
+                sample.bytes > 0
+                    && now < sample.observed_at.saturating_add(sample.remeasure_after())
+                    // `cargo clean` must not leave the old size for an hour.
+                    && path.is_dir()
             }) {
                 continue;
             }
@@ -904,15 +984,27 @@ impl RuntimeProbe {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(0)),
                 result => result,
             };
+            if remaining < budget_before {
+                walk.ticks += 1;
+            }
+            let walk_ticks = walk.ticks;
             match measurement {
                 Ok(Some(bytes)) => {
                     self.walks.remove(&path);
+                    let others = targets
+                        .iter()
+                        .filter(|(other, _)| **other != path)
+                        .map(|(_, sample)| sample.walk_ticks)
+                        .sum::<u64>();
                     targets.insert(
                         path,
                         TargetMeasurement {
                             bytes,
                             observed_at: now,
                             refreshed_until: 0,
+                            walk_ticks,
+                            remeasure_after: target_remeasure_after(others + walk_ticks),
+                            last_requested_at: now,
                         },
                     );
                 }
@@ -923,8 +1015,7 @@ impl RuntimeProbe {
                     // published on a short lease; a stalled, failed or
                     // post-expiry walk lets it lapse.
                     if let Some(sample) = targets.get_mut(&path).filter(|sample| {
-                        remaining < budget_before
-                            && started_at < sample.observed_at.saturating_add(TARGET_TTL_SECS)
+                        remaining < budget_before && started_at < sample.expires_at()
                     }) {
                         sample.refreshed_until = now.saturating_add(SNAPSHOT_TTL_SECS);
                     }
@@ -1199,6 +1290,7 @@ struct TargetWalk {
     bytes: u64,
     last_requested_at: u64,
     started_at: u64,
+    ticks: u64,
 }
 
 impl TargetWalk {
@@ -1210,6 +1302,7 @@ impl TargetWalk {
             bytes: 0,
             last_requested_at: 0,
             started_at: 0,
+            ticks: 0,
         }
     }
 
@@ -1513,6 +1606,9 @@ mod tests {
                     bytes: 5,
                     observed_at: 100,
                     refreshed_until: 0,
+                    walk_ticks: 0,
+                    remeasure_after: 0,
+                    last_requested_at: 0,
                 },
             )]),
             ..MachineCapacitySnapshot::default()
@@ -2190,6 +2286,38 @@ mod tests {
             .contains_key(&normalized(&second)));
     }
 
+    /// Issue #8121: one tick reads the shared file once, however many projects
+    /// are open, and each project still gets its own capacity from it.
+    #[test]
+    fn one_census_read_serves_every_open_project() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let roots = ["first", "second"].map(|name| {
+            let root = temp.path().join(name);
+            std::fs::create_dir_all(root.join("target")).unwrap();
+            std::fs::write(root.join("target/artifact"), [0_u8; 1]).unwrap();
+            normalized(&root)
+        });
+        let mut probe = RuntimeProbe::default();
+        for root in &roots {
+            refresh_target_measurement(root, || probe.refresh_projects(&roots));
+        }
+        let direct = roots
+            .each_ref()
+            .map(|root| project_capacity(root, &BTreeSet::new(), 0));
+        let census = CapacityCensus::read();
+        std::fs::remove_file(snapshot_path()).unwrap();
+        for (root, direct) in roots.iter().zip(direct) {
+            let update = CapacityUpdate::read_from(&census, root, None);
+            assert_eq!(update.capacity, direct);
+        }
+        let missing = CapacityUpdate::read_from(&CapacityCensus::read(), &roots[0], None);
+        assert!(missing.capacity.reason.starts_with("snapshot_unavailable"));
+    }
+
     #[test]
     fn missing_foreign_targets_and_failed_disks_do_not_block_auto_capacity() {
         let _lock = crate::env_test_lock()
@@ -2425,6 +2553,102 @@ mod tests {
         );
     }
 
+    /// Issue #8121: large targets were walked without a pause, 20 ms of every
+    /// 5 s tick, for a size that hardly changes.
+    #[test]
+    fn a_costly_target_walk_rests_in_proportion_and_a_cheap_one_does_not() {
+        assert_eq!(target_remeasure_after(1), TARGET_TTL_SECS / 2);
+        assert_eq!(target_remeasure_after(20), 1_000);
+        assert_eq!(target_remeasure_after(5_000), TARGET_REMEASURE_MAX_SECS);
+
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(root.join("target")).unwrap();
+        let root = normalized(&root);
+        let target = root.join("target");
+        let mut probe = RuntimeProbe::default();
+        for _ in 0..19 {
+            refresh_with(&mut probe, &root, progressing);
+        }
+        let measured = refresh_with(&mut probe, &root, |remaining| {
+            *remaining -= 1;
+            Some(8)
+        });
+        assert_eq!(measured.targets[&target].remeasure_after(), 1_000);
+
+        // Past the plain TTL it still counts, and no walk starts.
+        age_target(&mut probe, &target, TARGET_TTL_SECS + 1, false);
+        let resting = refresh_with(&mut probe, &root, |_| panic!("the walk must rest"));
+        assert_eq!(resting.targets[&target].bytes, 8);
+        assert!(project_capacity(&root, &BTreeSet::new(), 0)
+            .constraints
+            .iter()
+            .all(|row| !row.reason.contains("measured target unavailable")));
+
+        // The rest ends, and a removed target ends it early.
+        age_target(&mut probe, &target, 400, false);
+        assert_eq!(
+            refresh_with(&mut probe, &root, |_| Some(9)).targets[&target].bytes,
+            9
+        );
+        std::fs::remove_dir(&target).unwrap();
+        assert_eq!(
+            refresh_with(&mut probe, &root, |_| Some(0)).targets[&target].bytes,
+            0
+        );
+    }
+
+    #[test]
+    fn a_target_nobody_uses_leaves_after_the_plain_ttl() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (used, closed) = (temp.path().join("used"), temp.path().join("closed"));
+        for root in [&used, &closed] {
+            std::fs::create_dir_all(root.join("target")).unwrap();
+        }
+        let (used, closed) = (normalized(&used), normalized(&closed));
+        let now = epoch_seconds();
+        let sample = TargetMeasurement {
+            bytes: 8,
+            observed_at: now - TARGET_TTL_SECS - 1,
+            refreshed_until: 0,
+            walk_ticks: 100,
+            remeasure_after: TARGET_REMEASURE_MAX_SECS,
+            last_requested_at: 0,
+        };
+        let mut snapshot = MachineCapacitySnapshot::default();
+        for (root, last_requested_at) in [(&used, now - 1), (&closed, sample.observed_at)] {
+            snapshot.targets.insert(
+                root.join("target"),
+                TargetMeasurement {
+                    last_requested_at,
+                    ..sample.clone()
+                },
+            );
+        }
+        std::fs::create_dir_all(capacity_directory()).unwrap();
+        gwt_github::cache::write_atomic(&snapshot_path(), &serde_json::to_vec(&snapshot).unwrap())
+            .unwrap();
+        let next = refresh_with(&mut RuntimeProbe::default(), &used, |_| {
+            panic!("the measurement in use is still resting")
+        });
+        assert!(next.targets.contains_key(&used.join("target")));
+        assert!(!next.targets.contains_key(&closed.join("target")));
+
+        // Opening it again does not bring the old size back.
+        gwt_github::cache::write_atomic(&snapshot_path(), &serde_json::to_vec(&snapshot).unwrap())
+            .unwrap();
+        let next = refresh_with(&mut RuntimeProbe::default(), &closed, |_| Some(9));
+        assert_eq!(next.targets[&closed.join("target")].bytes, 9);
+    }
+
     #[test]
     fn refresh_walk_started_after_expiry_does_not_revive_the_measurement() {
         let _lock = crate::env_test_lock()
@@ -2446,6 +2670,9 @@ mod tests {
                 // Issue #6071: a lease that outlives a slow test run. With
                 // `now + 1` a second-boundary crossing let the entry lapse.
                 refreshed_until: now + 10 * SNAPSHOT_TTL_SECS,
+                walk_ticks: 0,
+                remeasure_after: 0,
+                last_requested_at: now,
             },
         );
         std::fs::create_dir_all(capacity_directory()).unwrap();

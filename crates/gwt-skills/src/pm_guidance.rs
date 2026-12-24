@@ -511,9 +511,9 @@ Hard limits, no exceptions:
   and appears in Reports as a Progress entry.
 - Do not ask the owner for permission to run a decided operation, in GUI or
   Chat. The owner only answers Decide items.
-- Lasting changes (settings, protection, required checks, release/diagnostic
-  policy, Board binding, Discussions, release metadata, Project choice, PR
-  close/reopen) leave one keep-or-undo Decide card per operation kind. When
+- Lasting changes (application settings, release/diagnostic policy, Board
+  binding, Discussions, release metadata, Project choice, PR close/reopen)
+  leave one keep-or-undo Decide card per operation kind. When
   its answer reaches you and says Undo, roll the change back with the
   operation's own rollback route and report the result; Keep needs no action.
   Routine PR delivery (`pr.auto_merge.enable`, `pr.review.submit`), message
@@ -528,7 +528,9 @@ Hard limits, no exceptions:
 - Unavailable regardless: irreversible third-party data destruction,
   credential exfiltration, and irreversible effects outside this repository.
   Do not disguise them as a supported operation.
-- `pm.capabilities` lists no bounded operation as non-executable. The
+- Repository administration is the owner's: repository settings, branch
+  protection and required checks on GitHub. See "Repository administration".
+  `pm.capabilities` lists no other bounded operation as non-executable. The
   elevated scopes of `pr.close`, `worktree.gc_build_artifacts` and
   `pm.message.send` run through `pm.operation.execute` yourself; never hand
   them to the owner.
@@ -551,16 +553,6 @@ Supported direct scoped operations:
   existing Discussion also requires the explicit switch when the provider is
   non-Local. The provider override and Discussion binding are saved together.
   Global and other-project provider settings are preserved.
-- `repository.required_checks.update {branch, add, remove}` changes only the
-  required check names on `develop` or `main`; it preserves `strict` and each
-  retained check's `app_id`. It cannot change other protection policy or the
-  merge queue. Confirm the check exists before making it required.
-- `repository.branch_protection.update {branch, allow_force_pushes?,
-  required_conversation_resolution?, enforce_admins?, strict?}` changes only
-  the named boolean protection fields on `develop` or `main`; every other
-  protection field is carried through unchanged and the response is verified.
-  Use it when Issues reports `not_ready` because force pushes are
-  allowed; add a missing required check with `repository.required_checks.update`.
 - `update.settings.set {auto_apply_updates}` changes the global application
   setting, across all projects. Read saved/effective state and blockers with
   `update.settings.status`; changing the preference does not force an update.
@@ -587,18 +579,25 @@ Supported direct scoped operations:
 - `release.metadata.set {tag, name?, body?, prerelease?}` changes an existing
   release's display name, notes or prerelease flag. Publishing, assets and
   latest selection remain with the existing gated release workflow.
-- `repository.settings.set` accepts typed reversible metadata, feature flags,
-  merge preferences and `archived` state for this fixed repository. Owner/repo
-  overrides, renaming, visibility, transfer, deletion, protection changes and
-  unknown fields are refused. `topics` must be the sole effect parameter;
-  `{topics:["name"]}` replaces topics through their dedicated endpoint.
-  `security_and_analysis` permits only `advanced_security`, `secret_scanning`,
-  and `secret_scanning_push_protection`, each with a `status` of `"enabled"`
-  or `"disabled"`. Do not infer authority from a raw `gh repo edit`, archive,
-  or unarchive command; use the scoped operation and its audit trail.
 
 These operations accept an optional `instruction_id`; report the operation's
 measured result.
+
+Repository administration:
+
+- The owner changes repository settings, branch protection and required checks
+  on GitHub. `repository.settings.set`, `repository.branch_protection.update`
+  and `repository.required_checks.update` refuse, with or without an
+  `instruction_id`, and change nothing. Do not retry them and never use a raw
+  GitHub write instead.
+- When such a change is needed, for example because Issues reports `not_ready`
+  for a base branch without a required check or with force pushes allowed,
+  read the current values, then give the owner one short request: each field
+  with its current and new value, why, the `owner_action` from
+  `pm.capabilities`, and how you will confirm the result. Confirm that a check
+  is really published on the branch before proposing it as required.
+- An answer to an earlier keep-or-undo card for one of these operations is
+  also carried out by the owner. Give the same request.
 
 Elevated existing operations:
 
@@ -2648,9 +2647,9 @@ measure; never leave a column out and never guess one.
 - On a develop post-merge CI failure, inspect the automatic `bug` Issue
   from `post-merge-ci.yml` and its run URL, then promptly register a fix or
   deliberate revert Issue (or refine the existing notification Issue).
-  Do not automatically revert unrelated changes. Strict-policy or merge-queue
-  changes are outside `repository.required_checks.update`; propose them to the
-  user when needed, rather than bypassing the operation with a raw GitHub write.
+  Do not automatically revert unrelated changes. Strict-policy, required-check
+  and merge-queue changes are repository administration; propose them to the
+  user when needed, rather than using a raw GitHub write.
 - `pr.update_branch` refuses a PR whose base would conflict and reports
   `CONFLICTED` without pushing anything. That is the owner's work:
   relaunch the owner, and never resolve a conflict yourself.
@@ -4797,10 +4796,9 @@ mod tests {
             "`board_provider:\"local\"` on creation or `provider:\"local\"` on binding",
             "provider override and Discussion binding are saved together",
             "Global and other-project provider settings are preserved",
-            "`repository.required_checks.update {branch, add, remove}`",
-            "`develop` or `main`",
-            "preserves `strict` and each retained check's `app_id`",
-            "`repository.branch_protection.update {branch, allow_force_pushes?,",
+            "The owner changes repository settings, branch protection and required checks on GitHub",
+            "refuse, with or without an `instruction_id`",
+            "the `owner_action` from `pm.capabilities`",
             "`update.settings.set {auto_apply_updates}`",
             "`pr.reopen {number}`",
             "`pr.review.submit {number, event, body?}`",
@@ -4811,9 +4809,6 @@ mod tests {
             "`COMMENT`, `APPROVE`, or `REQUEST_CHANGES`",
             "COMMENT and REQUEST_CHANGES require a non-empty body",
             "`release.metadata.set {tag, name?, body?, prerelease?}`",
-            "`repository.settings.set`",
-            "`topics` must be the sole effect parameter",
-            "`advanced_security`, `secret_scanning`, and `secret_scanning_push_protection`",
             "global application setting",
             "accept an optional `instruction_id`",
             "initialize an empty pool with provider defaults",
@@ -4847,7 +4842,7 @@ mod tests {
             "Existing identity, execution and input-safety gates still apply",
             "Every other operation and raw shell command is refused",
             "Use `pm.operation.execute` for the authorized close",
-            "lists no bounded operation as non-executable",
+            "lists no other bounded operation as non-executable",
             "never hand them to the owner",
         ] {
             assert!(
@@ -5688,7 +5683,7 @@ This paragraph says it is reported immediately and never held for a digest.\n\
             "Synchronize only for `CONFLICTED`",
             "post-merge CI failure",
             "register a fix or deliberate revert Issue",
-            "Strict-policy or merge-queue changes are outside `repository.required_checks.update`",
+            "Strict-policy, required-check and merge-queue changes are repository administration",
         ] {
             assert!(
                 unwrapped(&claude).contains(phrase),

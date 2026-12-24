@@ -508,6 +508,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - **AC-005**（原典 AS-PM-005）: PM プロセスが死亡したとき、次の復旧契機で PM は resume で自動再開し、会話履歴と判断文脈を引き継ぐ。
 - **AS-PM-STALE-RESTORE**（FR-002・003、#8121）: 自動復元中に旧セッションの登録が失われ、所有者が未登録として復元を拒否した場合は、そのセッションに権限を与えず、現行の登録と自動起動設定で起動を再判定する。新しい登録を解除せず、自動起動が無効なら新規起動しない。
 - **AS-PM-RESTART-RESTORE-FAILURE**（#8623、FR-026）: 保存 Session が自動復元対象外でも、Agents の明示的な `Restart with New Conversation` で古い登録を解除し、新しい Session の起動を要求できる。保存 Session にネイティブ会話 ID がなければ、通常の Restart は理由を通知して新しい会話を要求する。保存済みの起動失敗を表示するときも、失敗理由と初回観測時刻を保持し、再開できない場合の次の操作として `Restart with New Conversation` を示す。
+- **AS-PM-RESTART-FAST-EXIT**（#8121、FR-003）: 会話を記録する前に終わった PM は再開できないので、gwt は登録を解除して新しい Session を起動する。10 分以内にこれが続いたら、連続クラッシュと同じ間隔（0 秒、30 秒、120 秒、以後 300 秒）を空けて自動で起動し直す。待った後の起動も、会話が残っていればその会話を再開する。待っている間は起動の失敗として表示し、オペレーターの明示的な Restart は待たずに実行する。
 - **AC-006**（原典 AS-PM-006）: Monitor がある Issue を NeedsHuman へ escalate したとき、PM がイベントを受信すると、PM は会話でユーザーに状況と選択肢を提示し、回答を反映（再キュー・hold・クローズ提案等）する。
 - **AC-007**（原典 AS-PM-GUI-001）: rail/floating launcher から 1 click で PM を ensure/focus/center でき、PM badge/token と running/stopped/not-started が判別できる。
 - **AC-008**（原典 AS-PM-GUI-002）: close confirmation が「次回 project open まで停止」を示し、profile 変更は pending restart と新規 conversation を示す。
@@ -1292,3 +1293,4 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 - v12 r1（2026-12-25、#8149）：意味変更。ホームを 3 つの場所に分けるオーナー決定（2026-12-24）に合わせ、Task を PM の画面の中心に置く FR-164・FR-CHAT-1・FR-CHAT-5、AC-UTASK-011・AC-UTASK-OV1 に一部の置き換えを、FR-160 にテーマとの関係の補足を明記した。文面は変えていない。
 - v13 r1（2026-12-24、#8152）：意味変更。PM を 2 段にするオーナー決定（2026-12-24）を反映した。FR-176・FR-177・FR-179・FR-PM-1210-7 に置き換えを、用語・FR-026・FR-108・FR-3431-R8 に補足を明記した。あわせて、決定済みで仕様に無かった計画の記録の正本（FR-208）と、読めない報告の行の扱い（FR-209）を追加した。元の文面は変えていない。
 - v14 r1（2026-12-24、#8152）：意味変更。PM になれるツールに Hermes Agent、OpenClaw、OpenCode を加えた（FR-PM-1224-1〜FR-PM-1224-4、AC-PM-1224-1・AC-PM-1224-2）。根拠：オーナーの発言（2026-12-24）「HermesもClaudeなどと同じ使い方にする」「PMにもなれる」。対象外の行は、後継を示して残した。v12 は全体の PM の変更（PR #9068）が使う。
+- v15 r1（2026-12-25、#8121）：意味変更。AS-PM-RESTART-FAST-EXIT を追加した。会話を記録する前に終わる PM の自動の起動し直しも、連続クラッシュと同じ間隔を空ける。

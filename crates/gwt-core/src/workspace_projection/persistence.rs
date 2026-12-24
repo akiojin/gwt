@@ -4933,6 +4933,15 @@ pub fn load_workspace_work_items(repo_path: &Path) -> Result<Option<WorkItemsPro
     load_workspace_work_items_from_path(&gwt_workspace_work_items_path_for_repo_path(repo_path))
 }
 
+/// [`load_workspace_work_items`] for a reader that does not change the Works.
+pub fn load_shared_workspace_work_items(
+    repo_path: &Path,
+) -> Result<Option<Arc<WorkItemsProjection>>> {
+    load_shared_workspace_work_items_from_path(&gwt_workspace_work_items_path_for_repo_path(
+        repo_path,
+    ))
+}
+
 fn classify_json_decode_error(context: &'static str, error: serde_json::Error) -> GwtError {
     let kind = match error.classify() {
         serde_json::error::Category::Syntax | serde_json::error::Category::Eof => {

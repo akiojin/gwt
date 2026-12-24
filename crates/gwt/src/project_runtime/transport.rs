@@ -38,10 +38,25 @@ struct PrivateState {
     project_key: String,
     owner: OwnerHandle,
 }
+/// Agents that outlived the previous owner still call the port they were
+/// started with (Issue #9051).
+fn bind_agent_listener(project_key: &str) -> std::io::Result<TcpListener> {
+    let ip = agent_bridge_bind_ip();
+    if let Some(port) = super::seat_takeover::agent_port_in_use(project_key) {
+        match TcpListener::bind(SocketAddr::new(ip, port)) {
+            Ok(listener) => return Ok(listener),
+            Err(error) => {
+                tracing::error!(target: "gwt.owner.recovery", port, %error,
+                "running agents cannot report to this owner: their port is taken")
+            }
+        }
+    }
+    TcpListener::bind(SocketAddr::new(ip, 0))
+}
 impl BoundProjectTransport {
     pub(crate) fn bind(endpoint: &gwt_core::daemon::DaemonEndpoint) -> std::io::Result<Self> {
         let private_listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
-        let agent_listener = TcpListener::bind(SocketAddr::new(agent_bridge_bind_ip(), 0))?;
+        let agent_listener = bind_agent_listener(&endpoint.scope.repo_hash)?;
         private_listener.set_nonblocking(true)?;
         agent_listener.set_nonblocking(true)?;
         let private_url = format!("http://{}", private_listener.local_addr()?);
@@ -159,11 +174,11 @@ async fn command(
 struct GuiPresenceLease {
     owner: OwnerHandle,
     id: u64,
-    quit: bool,
+    detach: super::presence::GuiDetach,
 }
 impl Drop for GuiPresenceLease {
     fn drop(&mut self) {
-        self.owner.detach_gui(self.id, self.quit);
+        self.owner.detach_gui(self.id, self.detach);
     }
 }
 
@@ -198,7 +213,7 @@ async fn events(
             Ok(id) => Some(GuiPresenceLease {
                 owner: state.owner.clone(),
                 id,
-                quit: false,
+                detach: Default::default(),
             }),
             Err(error) => {
                 return (
@@ -245,7 +260,7 @@ async fn event_socket(
             message = reader.next() => match message {
                 Some(Ok(Message::Close(frame))) => {
                     if let Some(presence) = presence.as_mut() {
-                        presence.quit = frame.is_some_and(|frame| frame.reason == super::presence::GUI_QUIT_CLOSE_REASON);
+                        presence.detach = super::presence::GuiDetach::from_close_reason(frame.as_ref().map(|frame| frame.reason.as_str()));
                     }
                     return;
                 },
@@ -281,7 +296,7 @@ async fn event_socket(
                         message = reader.next() => match message {
                             Some(Ok(Message::Close(frame))) => {
                                 if let Some(presence) = presence.as_mut() {
-                                    presence.quit = frame.is_some_and(|frame| frame.reason == super::presence::GUI_QUIT_CLOSE_REASON);
+                                    presence.detach = super::presence::GuiDetach::from_close_reason(frame.as_ref().map(|frame| frame.reason.as_str()));
                                 }
                                 return;
                             },

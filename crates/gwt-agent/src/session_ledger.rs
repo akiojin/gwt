@@ -8,7 +8,8 @@
 //! ~1 second per event ("the × button does not close the window", user
 //! report 2026-06-11). This cache re-parses only files whose (mtime, size)
 //! changed and drops entries whose files disappeared, turning the steady
-//! state into a readdir + stat sweep.
+//! state into a readdir + stat sweep. While the directory itself is unchanged,
+//! even that sweep is skipped (Issue #8121).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,9 +25,35 @@ struct CachedSession {
 #[derive(Default)]
 pub struct SessionLedgerCache {
     entries: HashMap<PathBuf, CachedSession>,
+    settled: Option<SettledDirectory>,
+    /// Entries added, replaced or removed so far. A sweep settles the directory
+    /// only if every change since it began was its own.
+    changes: u64,
     /// Number of Session parse attempts, including malformed/missing-field
     /// failures. Valid non-Session TOML type checks are not counted.
     pub parse_count: u64,
+}
+
+/// A complete sweep of a directory that had stopped changing before it began.
+/// Every Session writer renames a finished file into place, which updates the
+/// directory's modification time, so an unchanged time means unchanged files.
+#[derive(Clone, Copy)]
+struct SettledDirectory {
+    modified: SystemTime,
+    swept_at: Instant,
+}
+
+/// Longer than one tick of any supported filesystem clock. A change in the
+/// same tick as `modified` would otherwise be invisible.
+const DIRECTORY_SETTLE: Duration = Duration::from_secs(2);
+/// Stat every file again after this long, for an editor that writes in place.
+const FULL_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The directory's modification time, where the platform updates it at once.
+fn directory_modified(sessions_dir: &Path) -> Option<SystemTime> {
+    cfg!(unix)
+        .then(|| std::fs::metadata(sessions_dir).ok()?.modified().ok())
+        .flatten()
 }
 
 type SharedLedger = Arc<Mutex<SessionLedgerCache>>;
@@ -73,9 +100,15 @@ impl SessionLedgerCache {
             }
             seen.insert(path);
         }
-        // Whatever was not re-seen this sweep no longer exists on disk.
-        self.entries.retain(|path, _| seen.contains(path));
+        self.retain_seen(&seen);
         Ok(sessions)
+    }
+
+    /// Whatever was not re-seen by a sweep no longer exists on disk.
+    fn retain_seen(&mut self, seen: &HashSet<PathBuf>) {
+        let before = self.entries.len();
+        self.entries.retain(|path, _| seen.contains(path));
+        self.changes += (before - self.entries.len()) as u64;
     }
 
     fn load_entry(
@@ -131,6 +164,8 @@ impl SessionLedgerCache {
     ) -> Option<Arc<crate::Session>> {
         let (result, candidate, attempts) = parsed;
         self.parse_count += attempts;
+        self.settled = None;
+        self.changes += 1;
         let session = match result {
             Ok(session) => session.map(Arc::new),
             Err(error) => {
@@ -401,7 +436,7 @@ impl SessionLedgerRead {
     pub fn load(directory: &Path) -> std::io::Result<Self> {
         let mut watch = DirectoryWatch::start(directory);
         let mut files = Vec::new();
-        let sessions = sweep_shared(directory, |entry| {
+        let sessions = sweep_shared(directory, true, |entry| {
             if let Some((path, modified, size)) = entry {
                 if watch.is_some() {
                     files.push((path.to_owned(), modified, size));
@@ -443,34 +478,71 @@ impl SessionLedgerRead {
         {
             return Ok(self.sessions);
         }
-        load_sessions_shared(&self.directory)
+        // An in-place write leaves the directory time as it was, so a settled
+        // directory would answer with the rows that were just refused.
+        sweep_shared(&self.directory, false, |_| {})
     }
 }
 
 /// Load immutable snapshots without cloning unchanged Session contents.
 /// Replacing a cache entry leaves earlier snapshots valid for their readers.
 pub fn load_sessions_shared(sessions_dir: &Path) -> std::io::Result<Vec<Arc<crate::Session>>> {
-    sweep_shared(sessions_dir, |_| {})
+    sweep_shared(sessions_dir, true, |_| {})
 }
 
 fn sweep_shared(
     sessions_dir: &Path,
+    reuse_settled: bool,
     mut observe: impl FnMut(Option<(&Path, SystemTime, u64)>),
 ) -> std::io::Result<Vec<Arc<crate::Session>>> {
     let started = Instant::now();
     let mut seen = HashSet::new();
     let (ledger, mut hold, mut wait) = directory_cache(sessions_dir);
+    // Read before the listing: a change during the sweep leaves a newer time.
+    let modified = directory_modified(sessions_dir);
+    if let Some(modified) = modified.filter(|_| reuse_settled) {
+        let reused = with_ledger(&ledger, |cache| {
+            let settled = cache.settled?;
+            if settled.modified != modified || settled.swept_at.elapsed() >= FULL_SWEEP_INTERVAL {
+                return None;
+            }
+            Some(
+                cache
+                    .entries
+                    .iter()
+                    .filter_map(|(path, entry)| {
+                        observe(Some((path, entry.mtime, entry.size)));
+                        entry.session.clone()
+                    })
+                    .collect(),
+            )
+        })
+        .0;
+        if let Some(sessions) = reused {
+            return Ok(sessions);
+        }
+    }
+    let settles = modified.is_some_and(|modified| {
+        SystemTime::now()
+            .duration_since(modified)
+            .is_ok_and(|age| age >= DIRECTORY_SETTLE)
+    });
+    let changes_before = with_ledger(&ledger, |cache| cache.changes).0;
+    let mut own_changes = 0;
+    let mut complete = true;
     let mut parse_attempts = 0;
     let result = std::fs::read_dir(sessions_dir).map(|dir| {
         let mut sessions = Vec::new();
         for entry in dir {
             let Ok(entry) = entry else {
+                complete = false;
                 observe(None);
                 continue;
             };
             let path = entry.path();
             let Some((mtime, size)) = candidate_metadata(Some(&entry), &path) else {
                 if is_candidate_path(&path) {
+                    complete = false;
                     observe(None);
                 }
                 continue;
@@ -490,6 +562,7 @@ fn sweep_shared(
                 hold += held;
                 wait += waited;
                 parse_attempts += attempts;
+                own_changes += 1;
                 session
             };
             if let Some(session) = session {
@@ -500,7 +573,16 @@ fn sweep_shared(
         sessions
     });
     let (_, held, waited, _) = with_ledger(&ledger, |cache| {
-        cache.entries.retain(|path, _| seen.contains(path));
+        // A sweep that overlapped this one may have put back an older entry or
+        // dropped one that it listed too early to see.
+        let alone = cache.changes == changes_before + own_changes;
+        cache.retain_seen(&seen);
+        cache.settled = modified
+            .filter(|_| settles && complete && alone && result.is_ok())
+            .map(|modified| SettledDirectory {
+                modified,
+                swept_at: started,
+            });
     });
     hold += held;
     wait += waited;
@@ -523,6 +605,97 @@ mod tests {
         let session = crate::Session::new(Path::new("/tmp/repo"), branch, crate::AgentId::Codex);
         session.save(dir).expect("save session");
         session
+    }
+
+    #[cfg(unix)]
+    fn age_directory(dir: &Path, seconds: u64) {
+        std::fs::File::open(dir)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(seconds))
+            .unwrap();
+    }
+
+    /// Issue #8121: a settled directory is one stat, not one stat per file.
+    #[cfg(unix)]
+    #[test]
+    fn a_settled_directory_is_not_swept_again_until_it_changes() {
+        let tmp = tempdir().unwrap();
+        let mut kept = write_session(tmp.path(), "kept");
+        let removed = write_session(tmp.path(), "removed");
+        let path = tmp.path().join(format!("{}.toml", kept.id));
+        let settled = || with_shared_cache(tmp.path(), |cache| cache.settled.is_some()).0;
+
+        // A directory that changed a moment ago can change again unnoticed.
+        assert_eq!(load_sessions_shared(tmp.path()).unwrap().len(), 2);
+        assert!(!settled());
+
+        age_directory(tmp.path(), 10);
+        assert_eq!(load_sessions_shared(tmp.path()).unwrap().len(), 2);
+        assert!(settled());
+
+        // Writing in place does not touch the directory, so this proves that
+        // the files were not looked at.
+        let before = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, "not a session").unwrap();
+        let read = SessionLedgerRead::load(tmp.path()).unwrap();
+        assert_eq!(read.sessions().len(), 2);
+        // A reader that checks its rows against the files gets the real ones.
+        assert_eq!(read.into_current().unwrap().len(), 1);
+        std::fs::write(&path, before).unwrap();
+
+        // A normal save and a removal both change the directory.
+        kept.model = Some("changed".into());
+        kept.save(tmp.path()).unwrap();
+        std::fs::remove_file(tmp.path().join(format!("{}.toml", removed.id))).unwrap();
+        let current = load_sessions_shared(tmp.path()).unwrap();
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].model.as_deref(), Some("changed"));
+        assert!(!settled());
+    }
+
+    /// An older sweep that listed the directory before a Session existed can
+    /// finish during a newer one. Settling then would hide that Session.
+    #[cfg(unix)]
+    #[test]
+    fn a_sweep_overlapped_by_an_older_one_does_not_settle_the_directory() {
+        let tmp = tempdir().unwrap();
+        write_session(tmp.path(), "first");
+        write_session(tmp.path(), "second");
+        age_directory(tmp.path(), 10);
+        let mut listed = 0;
+        let rows = sweep_shared(tmp.path(), true, |_| {
+            listed += 1;
+            if listed == 2 {
+                // The older sweep saw neither Session.
+                with_shared_cache(tmp.path(), |cache| cache.retain_seen(&HashSet::new()));
+            }
+        });
+        assert_eq!(rows.unwrap().len(), 2);
+        assert_eq!(load_sessions_shared(tmp.path()).unwrap().len(), 2);
+    }
+
+    /// The time limit finds a file that an editor changed in place.
+    #[cfg(unix)]
+    #[test]
+    fn a_settled_directory_is_swept_again_after_the_time_limit() {
+        let tmp = tempdir().unwrap();
+        let mut session = write_session(tmp.path(), "edited");
+        age_directory(tmp.path(), 10);
+        load_sessions_shared(tmp.path()).unwrap();
+        session.model = Some("edited-in-place".into());
+        std::fs::write(
+            tmp.path().join(format!("{}.toml", session.id)),
+            toml::to_string(&session).unwrap(),
+        )
+        .unwrap();
+        assert!(load_sessions_shared(tmp.path()).unwrap()[0].model.is_none());
+
+        with_shared_cache(tmp.path(), |cache| {
+            let settled = cache.settled.as_mut().unwrap();
+            settled.swept_at = settled.swept_at.checked_sub(FULL_SWEEP_INTERVAL).unwrap();
+        });
+        let current = load_sessions_shared(tmp.path()).unwrap();
+        assert_eq!(current[0].model.as_deref(), Some("edited-in-place"));
     }
 
     #[test]
@@ -664,6 +837,8 @@ mod tests {
             .unwrap();
         }
 
+        #[cfg(unix)]
+        age_directory(&sessions_dir, 10);
         for expected_attempts in [2500, 0, 0] {
             let before = with_shared_cache(&sessions_dir, |cache| cache.parse_count).0;
             assert_eq!(load_sessions(&sessions_dir).unwrap().len(), 2500);
@@ -673,12 +848,13 @@ mod tests {
         }
 
         // A size change guarantees invalidation even on coarse timestamp filesystems.
+        // Save like every Session writer: a rename also changes the directory, which
+        // may have settled by now on a slow machine.
         session.model = Some("changed-model".to_string());
-        std::fs::write(
-            sessions_dir.join(format!("{}.toml", session.id)),
-            toml::to_string(&session).unwrap(),
-        )
-        .unwrap();
+        session.save(&sessions_dir).unwrap();
+        // The changed directory time, not the clock, decides what follows.
+        #[cfg(unix)]
+        age_directory(&sessions_dir, 5);
         let before = with_shared_cache(&sessions_dir, |cache| cache.parse_count).0;
         let updated = load_sessions(&sessions_dir).unwrap();
         assert_eq!(updated.len(), 2500);

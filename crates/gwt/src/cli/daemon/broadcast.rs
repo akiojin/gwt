@@ -227,6 +227,7 @@ pub struct BroadcastHub {
     /// learn that a receiver arrived after the frame it would be repeating.
     subscriptions: Arc<AtomicU64>,
     issue_monitor_inbox_sent: Arc<Mutex<Option<IssueMonitorInboxSent>>>,
+    issue_monitor_status_sent: Arc<Mutex<Option<IssueMonitorStatusSent>>>,
 }
 
 /// The last Issues inbox published and what has happened to it since.
@@ -241,6 +242,44 @@ struct IssueMonitorInboxSent {
 /// receiver that lagged past the last inbox frame recovers from.
 pub(crate) const ISSUE_MONITOR_INBOX_REPEATS_SKIPPED: u32 = 11;
 
+/// The last Issues status published, without its host measurements.
+struct IssueMonitorStatusSent {
+    status: Value,
+    subscriptions: u64,
+    repeats_skipped: u32,
+}
+
+/// An unchanged Issues status is still republished after this many skipped
+/// five-second ticks. It carries the renewed host measurements, whose own
+/// lifetime is thirty seconds, and is what a lagged receiver recovers from.
+pub(crate) const ISSUE_MONITOR_STATUS_REPEATS_SKIPPED: u32 = 2;
+
+/// The status without the host measurements that change on every sample: what
+/// they decide stays, so a changed limit or throttle is a changed status.
+fn issue_monitor_status_decisions(status: &Value) -> Value {
+    let mut status = status.clone();
+    if let Some(capacity) = status.get_mut("agent_capacity") {
+        *capacity = serde_json::json!([
+            capacity.get("measurement_complete"),
+            capacity.get("recommended_worker_limit"),
+            capacity.get("limiting_constraint"),
+        ]);
+    }
+    if let Some(budget) = status
+        .get_mut("github_budget")
+        .and_then(Value::as_object_mut)
+    {
+        for resource in budget.values_mut() {
+            *resource = serde_json::json!([
+                resource.get("throttled"),
+                resource.get("backoff_until"),
+                resource.get("consecutive_refusals"),
+            ]);
+        }
+    }
+    status
+}
+
 impl Default for BroadcastHub {
     fn default() -> Self {
         Self {
@@ -253,6 +292,7 @@ impl Default for BroadcastHub {
             gui_window_detached_at: Arc::new(Mutex::new(None)),
             subscriptions: Arc::new(AtomicU64::new(0)),
             issue_monitor_inbox_sent: Arc::new(Mutex::new(None)),
+            issue_monitor_status_sent: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -294,6 +334,35 @@ impl BroadcastHub {
         }
         *sent = Some(IssueMonitorInboxSent {
             inbox: inbox.clone(),
+            subscriptions,
+            repeats_skipped: 0,
+        });
+        true
+    }
+
+    /// Record an Issues status that is about to be published, and say whether
+    /// a periodic repeat of it would tell a receiver anything. It is due when
+    /// a decision in it changed, when a receiver subscribed since, and once
+    /// every `ISSUE_MONITOR_STATUS_REPEATS_SKIPPED` skipped repeats. A status
+    /// that is published whatever the answer passes `periodic` as false.
+    pub(crate) fn issue_monitor_status_is_due(&self, status: &Value, periodic: bool) -> bool {
+        let status = issue_monitor_status_decisions(status);
+        let subscriptions = self.subscriptions.load(Ordering::SeqCst);
+        let mut sent = self
+            .issue_monitor_status_sent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(sent) = sent.as_mut().filter(|sent| {
+            periodic
+                && sent.subscriptions == subscriptions
+                && sent.repeats_skipped < ISSUE_MONITOR_STATUS_REPEATS_SKIPPED
+                && sent.status == status
+        }) {
+            sent.repeats_skipped += 1;
+            return false;
+        }
+        *sent = Some(IssueMonitorStatusSent {
+            status,
             subscriptions,
             repeats_skipped: 0,
         });
@@ -618,7 +687,7 @@ mod tests {
     use super::{
         BroadcastHub, IssueMonitorControlQueueError, DEFAULT_CHANNEL_CAPACITY,
         GUI_WINDOW_RECONNECT_GRACE, ISSUE_MONITOR_CONTROL_CAPACITY,
-        ISSUE_MONITOR_INBOX_REPEATS_SKIPPED,
+        ISSUE_MONITOR_INBOX_REPEATS_SKIPPED, ISSUE_MONITOR_STATUS_REPEATS_SKIPPED,
     };
 
     #[test]
@@ -638,6 +707,53 @@ mod tests {
         }
         assert!(hub.issue_monitor_inbox_is_due(&inbox), "a lagged receiver");
         assert!(!hub.issue_monitor_inbox_is_due(&inbox));
+    }
+
+    #[test]
+    fn a_periodic_issue_monitor_status_is_due_when_a_decision_changes() {
+        let hub = BroadcastHub::new();
+        let status = |observed_at: u64, limit: u64, calls: u64, throttled: bool| {
+            json!({
+                "state": "idle",
+                "agent_capacity": {
+                    "observed_at": observed_at,
+                    "gui_cpu_millicores": observed_at,
+                    "measurement_complete": true,
+                    "recommended_worker_limit": limit,
+                },
+                "github_budget": {"core": {
+                    "calls_last_minute": calls,
+                    "throttled": throttled,
+                }},
+            })
+        };
+        assert!(hub.issue_monitor_status_is_due(&status(1, 3, 1, false), true));
+        assert!(!hub.issue_monitor_status_is_due(&status(2, 3, 2, false), true));
+        assert!(
+            hub.issue_monitor_status_is_due(&status(2, 2, 2, false), true),
+            "a changed limit"
+        );
+        assert!(
+            hub.issue_monitor_status_is_due(&status(2, 2, 2, true), true),
+            "a changed throttle"
+        );
+        let _late = hub.subscribe("issues");
+        assert!(
+            hub.issue_monitor_status_is_due(&status(3, 2, 2, true), true),
+            "a late receiver"
+        );
+        for tick in 0..ISSUE_MONITOR_STATUS_REPEATS_SKIPPED {
+            let status = status(4 + u64::from(tick), 2, 2, true);
+            assert!(!hub.issue_monitor_status_is_due(&status, true));
+        }
+        assert!(
+            hub.issue_monitor_status_is_due(&status(9, 2, 2, true), true),
+            "a lagged receiver"
+        );
+        assert!(
+            hub.issue_monitor_status_is_due(&status(9, 2, 2, true), false),
+            "a status that is not a periodic repeat"
+        );
     }
 
     #[test]

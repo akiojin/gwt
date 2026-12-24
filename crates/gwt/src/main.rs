@@ -2289,6 +2289,9 @@ fn issue_monitor_daemon_user_event(
                 status: Box::new(status),
             })
         }
+        "status_unchanged" => Some(UserEvent::IssueMonitorDaemonUnchanged {
+            project_root: project_root.to_path_buf(),
+        }),
         "inbox" => {
             let items: Vec<gwt::IssueMonitorInboxItem> = serde_json::from_value(payload).ok()?;
             // SPEC-3431 T-093: routed through the runtime (not straight to a
@@ -2401,6 +2404,9 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::HomeDeferDecision { .. }
             | FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
+            | FrontendEvent::GetSetupChecks
+            | FrontendEvent::SaveGitIdentity { .. }
+            | FrontendEvent::StartGithubSignIn { .. }
             | FrontendEvent::FrontendReady
             | FrontendEvent::StartupFirstFrame { .. }
             | FrontendEvent::RefreshUsage
@@ -2428,6 +2434,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::BoardProviderSignOut { .. }
             | FrontendEvent::UpdateBoardProviderConfig { .. }
             | FrontendEvent::UpdateBoardOauthPort { .. }
+            | FrontendEvent::UpdateBoardDiscussions { .. }
             | FrontendEvent::ListCustomAgents
             | FrontendEvent::ListSupportedAgents
             | FrontendEvent::MaintainSupportedAgent { .. }
@@ -2750,6 +2757,10 @@ enum UserEvent {
         context: app_runtime::ProjectContext,
         revision: (u64, u64),
         update: gwt::agent_capacity::CapacityUpdate,
+    },
+    /// The daemon's periodic observation when its status says nothing new.
+    IssueMonitorDaemonUnchanged {
+        project_root: PathBuf,
     },
     IssueMonitorDaemonStatus {
         project_root: PathBuf,
@@ -3599,6 +3610,7 @@ mod tests {
                 pm_name: Some("Aoi".to_string()),
             }
         ));
+        assert!(hub_frontend_event_allowed(&FrontendEvent::GetSetupChecks));
         assert!(!hub_frontend_event_allowed(
             &FrontendEvent::RestartPmAgent {
                 new_conversation: false
@@ -4159,6 +4171,22 @@ mod tests {
             other => panic!("unexpected Issues status event: {other:?}"),
         }
 
+        let unchanged_event = super::daemon_broadcast_user_event(
+            gwt::runtime_daemon_events::ISSUE_MONITOR_CHANNEL,
+            gwt::runtime_daemon_events::issue_monitor_payload(
+                "status_unchanged",
+                serde_json::json!({}),
+                42,
+            ),
+            project_root,
+            99,
+        );
+        assert!(matches!(
+            unchanged_event,
+            Some(UserEvent::IssueMonitorDaemonUnchanged { project_root: actual })
+                if actual == project_root
+        ));
+
         let launch_payload = gwt::runtime_daemon_events::issue_monitor_payload(
             "launch_request",
             serde_json::json!({
@@ -4399,6 +4427,7 @@ mod tests {
                 targets: Vec::new(),
                 mentions: Vec::new(),
                 target_workspace: None,
+                discussion: None,
                 broadcast: false,
             }
         ));
@@ -11551,6 +11580,7 @@ fn main() -> std::io::Result<()> {
                 }
                 memory_guard.tick(&roots);
                 previous.retain(|root, _| roots.contains(root));
+                let census = gwt::agent_capacity::CapacityCensus::read();
                 for (context, revision, accepted) in projects {
                     let root = context.project_root.clone();
                     // Never consume a notification before the initial full
@@ -11564,7 +11594,11 @@ fn main() -> std::io::Result<()> {
                     let prior = previous
                         .get(&root)
                         .filter(|(old_context, _, _)| old_context == &context);
-                    let update = gwt::agent_capacity::CapacityUpdate::read(&root, Some(&accepted));
+                    let update = gwt::agent_capacity::CapacityUpdate::read_from(
+                        &census,
+                        &root,
+                        Some(&accepted),
+                    );
                     let changed = prior
                         .is_none_or(|(_, (control_revision, _), _)| *control_revision != revision.0)
                         || update.changed_from(prior.map(|(_, _, update)| update))
@@ -12541,6 +12575,7 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::RuntimeDaemonEnsureTick) => {
                 app.retry_project_observation_invalidations();
                 app.ensure_runtime_daemons_for_open_projects();
+                app.share_boards_of_open_projects();
             }
             Event::UserEvent(UserEvent::TerminalConvergenceTick) => {
                 app.retry_project_observation_invalidations();
@@ -12624,6 +12659,9 @@ fn main() -> std::io::Result<()> {
                 status,
             }) => {
                 clients.dispatch(app.issue_monitor_daemon_status_events(&project_root, status));
+            }
+            Event::UserEvent(UserEvent::IssueMonitorDaemonUnchanged { project_root }) => {
+                clients.dispatch(app.retry_pm_wake_for_cached_inbox_events(&project_root));
             }
             Event::UserEvent(UserEvent::IssueMonitorDaemonInbox {
                 project_root,

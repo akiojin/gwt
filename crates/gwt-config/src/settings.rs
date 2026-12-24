@@ -196,12 +196,15 @@ pub struct VerificationConfig {
     pub disk_budget_bytes: Option<u64>,
 }
 
-/// Bounded recovery of the existing project's exact cleanup records.
+/// How a project's owner process runs its seats and recovers their cleanup.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectOwnerConfig {
     /// None uses 30 seconds. Zero is invalid.
     pub reconciliation_timeout_secs: Option<NonZeroU64>,
+    /// Own each new agent PTY in a separate seat host process (Issue #9051).
+    /// Seats that already run keep the owner they were started with.
+    pub seat_host: bool,
 }
 
 /// Optional overrides for the built-in performance budgets.
@@ -874,6 +877,14 @@ mod tests {
             toml::from_str::<Settings>("[project_owner]\nreconciliation_timeout_secs = 0\n")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn seat_host_is_off_until_it_is_chosen() {
+        assert!(!Settings::default().project_owner.seat_host);
+        let settings: Settings = toml::from_str("[project_owner]\nseat_host = true\n").unwrap();
+        assert!(settings.project_owner.seat_host);
+        assert_eq!(settings.project_owner.reconciliation_timeout_secs, None);
     }
 
     #[test]
