@@ -376,20 +376,24 @@ pub fn landed_restore_refusal(
     project_root: &Path,
     placeholder_known_empty: bool,
 ) -> Option<&'static str> {
+    let landed = || {
+        let base = gwt_git::integration_base_ref(project_root);
+        gwt_core::process::run_git_logged(
+            &[
+                "merge-base",
+                "--is-ancestor",
+                "HEAD",
+                &format!("refs/remotes/{base}"),
+            ],
+            Some(&session.worktree_path),
+        )
+        .is_ok_and(|output| output.status.success())
+    };
     if !crate::pm_registry::registered_pm_worktree_authority(
         project_root,
         &session.id,
         &session.worktree_path,
-    ) && gwt_core::process::run_git_logged(
-        &[
-            "merge-base",
-            "--is-ancestor",
-            "HEAD",
-            "refs/remotes/origin/develop",
-        ],
-        Some(&session.worktree_path),
-    )
-    .is_ok_and(|output| output.status.success())
+    ) && landed()
     {
         Some(if placeholder_known_empty {
             "empty_landed_worktree"

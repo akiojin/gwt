@@ -1,0 +1,329 @@
+use super::*;
+use gwt_core::process_console::SpawnOutput;
+use std::{collections::HashMap, io, sync::Mutex};
+
+fn output(code: i32, stdout: &str) -> SpawnOutput {
+    SpawnOutput {
+        exit_code: Some(code),
+        stdout: stdout.to_owned(),
+        stderr: String::new(),
+        stdout_lines: 0,
+        stderr_lines: 0,
+    }
+}
+
+type Asked = Arc<Mutex<Vec<String>>>;
+
+/// GitHub answering `answers` (path under the repository, status, body), 404
+/// for the rest. `git` runs for real.
+fn github_with(answers: &[(&str, u16, Value)]) -> (Arc<Probe>, Asked) {
+    let answers: HashMap<String, (u16, String)> = answers
+        .iter()
+        .map(|(path, status, body)| {
+            (
+                format!("repos/example/app{path}"),
+                (*status, body.to_string()),
+            )
+        })
+        .collect();
+    let asked = Asked::default();
+    let log = Arc::clone(&asked);
+    let probe: Arc<Probe> = Arc::new(move |program: &str, args: &[&str]| {
+        if program == "git" {
+            let run = gwt_core::process::hidden_command("git")
+                .args(args)
+                .output()?;
+            return Ok(output(
+                run.status.code().unwrap_or(1),
+                &String::from_utf8_lossy(&run.stdout),
+            ));
+        }
+        let path = *args.last().unwrap();
+        log.lock().unwrap().push(path.to_owned());
+        let (status, body) = answers
+            .get(path)
+            .cloned()
+            .unwrap_or((404, "{\"message\":\"Not Found\"}".into()));
+        Ok(output(
+            i32::from(status >= 400),
+            &format!("HTTP/2.0 {status} Status\r\nX-Oauth-Scopes: repo\r\n\r\n{body}"),
+        ))
+    });
+    (probe, asked)
+}
+
+fn issue(author: &str) -> Value {
+    serde_json::json!({ "number": 1, "user": { "login": author } })
+}
+
+fn repository(push: bool) -> Value {
+    serde_json::json!({ "default_branch": "main", "permissions": { "push": push } })
+}
+
+fn inspect_app(answers: &[(&str, u16, Value)]) -> ProjectInspection {
+    inspect(
+        &ProjectSource::Github("example/app".into()),
+        &github_with(answers).0,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_github_project_reports_what_was_read() {
+    let mut pull_request = issue("owner");
+    pull_request["pull_request"] = serde_json::json!({});
+    let report = inspect_app(&[
+        ("", 200, repository(true)),
+        (
+            "/branches/develop",
+            200,
+            serde_json::json!({ "protection": { "required_status_checks": {
+                "contexts": ["Test"],
+                "checks": [{ "context": "Test" }, { "context": "Lint" }],
+            } } }),
+        ),
+        (
+            "/rules/branches/develop?per_page=100",
+            200,
+            serde_json::json!([
+                { "type": "deletion" },
+                { "type": "required_status_checks", "parameters": {
+                    "required_status_checks": [{ "context": "Lint" }, { "context": "Build" }],
+                } },
+            ]),
+        ),
+        (
+            "/issues?state=open&per_page=100",
+            200,
+            serde_json::json!([
+                issue("owner"),
+                issue("guest"),
+                issue("guest"),
+                issue("reader"),
+                pull_request
+            ]),
+        ),
+        (
+            "/collaborators/owner/permission",
+            200,
+            serde_json::json!({ "permission": "admin" }),
+        ),
+        (
+            "/collaborators/reader/permission",
+            200,
+            serde_json::json!({ "permission": "read" }),
+        ),
+        (
+            "/contents?ref=develop",
+            200,
+            serde_json::json!([
+                { "type": "file", "name": "README.md" },
+                { "type": "file", "name": "CLAUDE.md" },
+                { "type": "file", "name": "AGENTS.md" },
+                { "type": "dir", "name": "GEMINI.md" },
+            ]),
+        ),
+    ]);
+    assert_eq!(
+        report,
+        ProjectInspection {
+            repository: Some("example/app".into()),
+            can_write: Some(true),
+            base_branch: Some("develop".into()),
+            required_checks: Some(3),
+            issues: Some(IssueSummary {
+                open: 4,
+                more: false,
+                outside: 3,
+                unconfirmed: 0,
+            }),
+            instructions: Some(vec!["AGENTS.md".into(), "CLAUDE.md".into()]),
+            folder: None,
+        }
+    );
+}
+
+#[test]
+fn without_develop_the_default_branch_is_the_base() {
+    let report = inspect_app(&[("", 200, repository(true))]);
+    assert_eq!(report.base_branch.as_deref(), Some("main"));
+}
+
+#[test]
+fn what_could_not_be_read_is_not_reported_as_none_there() {
+    let report = inspect_app(&[
+        ("", 200, repository(true)),
+        ("/branches/develop", 502, Value::Null),
+        ("/issues?state=open&per_page=100", 502, Value::Null),
+    ]);
+    assert_eq!(
+        report.base_branch, None,
+        "an error is not an absent develop"
+    );
+    assert_eq!(report.required_checks, None);
+    assert_eq!(report.issues, None);
+
+    // One of the two places that can require checks is unread.
+    let report = inspect_app(&[
+        ("", 200, repository(true)),
+        ("/branches/develop", 200, serde_json::json!({})),
+        ("/rules/branches/develop?per_page=100", 403, Value::Null),
+    ]);
+    assert_eq!(report.required_checks, None);
+}
+
+#[test]
+fn an_author_without_a_read_permission_is_unconfirmed() {
+    let issues = serde_json::json!([issue("owner"), issue("ghostly"), { "user": null }]);
+    // Cannot write: nobody's permission can be read.
+    let (probe, asked) = github_with(&[
+        ("", 200, repository(false)),
+        ("/issues?state=open&per_page=100", 200, issues.clone()),
+    ]);
+    let report = inspect(&ProjectSource::Github("example/app".into()), &probe).unwrap();
+    assert_eq!(report.can_write, Some(false));
+    let summary = report.issues.unwrap();
+    assert_eq!(
+        (summary.open, summary.outside, summary.unconfirmed),
+        (3, 0, 3)
+    );
+    assert!(!asked
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|path| path.contains("collaborators")));
+
+    let summary = inspect_app(&[
+        ("", 200, repository(true)),
+        ("/issues?state=open&per_page=100", 200, issues),
+        (
+            "/collaborators/owner/permission",
+            200,
+            serde_json::json!({ "permission": "write" }),
+        ),
+        ("/collaborators/ghostly/permission", 500, Value::Null),
+    ])
+    .issues
+    .unwrap();
+    assert_eq!(
+        (summary.open, summary.outside, summary.unconfirmed),
+        (3, 0, 2)
+    );
+}
+
+#[test]
+fn a_repository_that_cannot_be_opened_says_why() {
+    let refused = |answers: &[(&str, u16, Value)], name: &str| {
+        inspect(&ProjectSource::Github(name.into()), &github_with(answers).0).unwrap_err()
+    };
+    assert!(refused(&[], "example/app").contains("was not found"));
+    assert!(refused(&[("", 401, Value::Null)], "example/app").contains("Sign in"));
+    for name in [
+        "app",
+        "a/b/c",
+        "example/",
+        "example/..",
+        "example/app?x=1",
+        "example/a b",
+    ] {
+        assert!(refused(&[], name).contains("owner/name"), "{name}");
+    }
+    let offline: Arc<Probe> = Arc::new(|_: &str, _: &[&str]| Err(io::ErrorKind::TimedOut.into()));
+    assert!(
+        inspect(&ProjectSource::Github("example/app".into()), &offline)
+            .unwrap_err()
+            .contains("Could not reach GitHub")
+    );
+}
+
+#[test]
+fn a_request_names_one_place() {
+    let github = |name: &str| ProjectSource::from_request(Some(name.into()), None);
+    let app = Ok(ProjectSource::Github("example/app".into()));
+    assert_eq!(github(" example/app "), app);
+    assert_eq!(github("https://github.com/example/app.git"), app);
+    assert_eq!(github("git@github.com:example/app.git"), app);
+    assert!(github("https://example.com/example/app").is_err());
+    assert!(ProjectSource::from_request(None, None).is_err());
+    assert!(ProjectSource::from_request(Some("a/b".into()), Some("/tmp".into())).is_err());
+}
+
+#[test]
+fn branch_names_are_encoded_for_the_api() {
+    assert_eq!(encoded("release/1.x"), "release%2F1.x");
+    assert_eq!(encoded("a b&c#d"), "a%20b%26c%23d");
+}
+
+fn git(path: &Path, args: &[&str]) {
+    let run = gwt_core::process::hidden_command("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(path)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{args:?}: {run:?}");
+}
+
+#[test]
+fn an_ordinary_checkout_reports_its_changes_and_the_space_it_needs() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    git(path, &["init", "-q", "-b", "main"]);
+    std::fs::write(path.join("AGENTS.md"), "rules\n").unwrap();
+    git(path, &["add", "."]);
+    git(path, &["commit", "-qm", "first"]);
+    git(
+        path,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/app.git",
+        ],
+    );
+    std::fs::write(path.join("AGENTS.md"), "new rules\n").unwrap();
+    std::fs::write(path.join("a b.txt"), "x").unwrap();
+    let before = std::fs::read_dir(path).unwrap().count();
+
+    // Offline: the folder is still described.
+    let (probe, _) = github_with(&[("", 500, Value::Null)]);
+    let report = inspect(&ProjectSource::Folder(path.into()), &probe).unwrap();
+    assert_eq!(report.repository.as_deref(), Some("example/app"));
+    assert_eq!(report.can_write, None);
+    assert_eq!(report.instructions, Some(vec!["AGENTS.md".to_owned()]));
+    let folder = report.folder.unwrap();
+    assert_eq!(folder.shape, FolderShape::Checkout);
+    assert_eq!(folder.uncommitted, Some(2));
+    let space = folder.space.unwrap();
+    assert!(space.needed_bytes > 0 && space.free_bytes > 0);
+    assert_eq!(std::fs::read_dir(path).unwrap().count(), before);
+
+    let (probe, _) = github_with(&[("", 200, repository(true))]);
+    let report = inspect(&ProjectSource::Folder(path.into()), &probe).unwrap();
+    assert_eq!(report.can_write, Some(true));
+    assert_eq!(report.base_branch.as_deref(), Some("main"));
+    assert_eq!(report.folder.unwrap().uncommitted, Some(2));
+}
+
+#[test]
+fn a_folder_without_git_is_only_described() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("note.txt"), "x").unwrap();
+    let (probe, asked) = github_with(&[]);
+    let report = inspect(&ProjectSource::Folder(temp.path().into()), &probe).unwrap();
+    assert_eq!(report.folder.unwrap().shape, FolderShape::NoGit);
+    assert_eq!(report.repository, None);
+    assert!(asked.lock().unwrap().is_empty());
+    assert!(!temp.path().join(".git").exists());
+    assert!(inspect(&ProjectSource::Folder(temp.path().join("gone")), &probe).is_err());
+}
+
+#[test]
+fn space_is_enough_only_when_it_covers_the_need() {
+    let space = |needed_bytes, free_bytes| SpaceReport {
+        needed_bytes,
+        free_bytes,
+    };
+    assert!(space(10, 10).is_enough());
+    assert!(!space(11, 10).is_enough());
+}

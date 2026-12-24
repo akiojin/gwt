@@ -445,7 +445,11 @@ pub fn fetched_issue_owner_delivery(
         gwt_git::worktree::WorktreeManager::new(&repo_path)
             .fetch_origin()
             .map_err(|error| error.to_string())?;
-        undelivered_owner_refs(&repo_path, "develop", &format!("work/issue-{issue_number}"))
+        undelivered_owner_refs(
+            &repo_path,
+            &gwt_git::integration_base_branch(&repo_path),
+            &format!("work/issue-{issue_number}"),
+        )
     };
     check()
 }

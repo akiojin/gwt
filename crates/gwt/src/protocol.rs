@@ -1227,6 +1227,33 @@ pub enum FrontendEvent {
         #[serde(default)]
         pm_name: Option<String>,
     },
+    /// Check the agent tools, GitHub and Git on this machine
+    /// (first-run-setup FR-015). Response is [`BackendEvent::SetupChecks`].
+    /// Hub connections only, as are the two requests after it.
+    GetSetupChecks,
+    /// Save the name and email address Git records changes with, then check
+    /// again.
+    SaveGitIdentity {
+        name: String,
+        email: String,
+    },
+    /// Read what a project is like before it is opened (first-run-setup
+    /// FR-026 to FR-031): a GitHub repository (`owner/name` or its address)
+    /// or a folder. Nothing changes. Hub connections only.
+    InspectProject {
+        request_id: String,
+        #[serde(default)]
+        repository: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
+    },
+    /// Open the terminal that signs `gh` in to GitHub, or that adds the
+    /// permissions a sign-in lacks. It is driven and closed like an account's
+    /// sign-in terminal, under the account id `github`.
+    StartGithubSignIn {
+        #[serde(default)]
+        add_permission: bool,
+    },
     /// Issue #7741: read the execution environments, their accounts, and the
     /// current project's priority list. Response is
     /// [`BackendEvent::ExecutionEnvironments`].
@@ -3280,6 +3307,21 @@ pub enum BackendEvent {
     FirstRunSetup {
         view: Box<crate::first_run_setup::FirstRunSetupView>,
     },
+    /// The answer to [`FrontendEvent::InspectProject`]: the inspection, or
+    /// why there is none.
+    ProjectInspected {
+        request_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        inspection: Option<Box<crate::project_inspection::ProjectInspection>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// What the first setup found on this machine. `can_continue` is whether
+    /// GitHub, Git and at least one agent tool are ready.
+    SetupChecks {
+        checks: Vec<crate::setup_checks::SetupCheck>,
+        can_continue: bool,
+    },
     /// A first-run setup request was refused. `message` says why and what to
     /// do instead.
     FirstRunSetupError {
@@ -4089,6 +4131,16 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "project_inspected",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
+        "setup_checks",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "first_run_setup_error",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
@@ -4819,6 +4871,8 @@ impl BackendEvent {
             BackendEvent::Themes { .. } => "themes",
             BackendEvent::ThemeError { .. } => "theme_error",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
+            BackendEvent::ProjectInspected { .. } => "project_inspected",
+            BackendEvent::SetupChecks { .. } => "setup_checks",
             BackendEvent::FirstRunSetupError { .. } => "first_run_setup_error",
             BackendEvent::ExecutionEnvironments { .. } => "execution_environments",
             BackendEvent::PoolAccountLoginStarted { .. } => "pool_account_login_started",
@@ -6235,6 +6289,74 @@ mod tests {
     }
 
     /// Issue #7731: the first-run setup's requests and its reply on the wire.
+    #[test]
+    fn project_inspection_request_and_reply_keep_their_wire_shape() {
+        let request: FrontendEvent = serde_json::from_value(serde_json::json!({
+            "kind": "inspect_project", "request_id": "1", "repository": "example/app",
+        }))
+        .unwrap();
+        assert!(matches!(
+            request,
+            FrontendEvent::InspectProject { path: None, repository: Some(name), .. } if name == "example/app"
+        ));
+        let reply = BackendEvent::ProjectInspected {
+            request_id: "1".into(),
+            inspection: Some(Box::default()),
+            error: None,
+        };
+        assert_eq!(reply.delivery_policy().kind, "project_inspected");
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            serde_json::json!({ "kind": "project_inspected", "request_id": "1", "inspection": {} })
+        );
+    }
+
+    #[test]
+    fn setup_check_requests_and_reply_keep_their_wire_shape() {
+        use crate::setup_checks::{CheckReason, CheckState, SetupCheck};
+        let parse = |value| serde_json::from_value::<FrontendEvent>(value).unwrap();
+        assert!(matches!(
+            parse(serde_json::json!({ "kind": "get_setup_checks" })),
+            FrontendEvent::GetSetupChecks
+        ));
+        assert!(matches!(
+            parse(serde_json::json!({ "kind": "save_git_identity", "name": "Me", "email": "me@example.com" })),
+            FrontendEvent::SaveGitIdentity { name, email } if name == "Me" && email == "me@example.com"
+        ));
+        assert!(matches!(
+            parse(serde_json::json!({ "kind": "start_github_sign_in" })),
+            FrontendEvent::StartGithubSignIn {
+                add_permission: false
+            }
+        ));
+        let reply = BackendEvent::SetupChecks {
+            checks: vec![SetupCheck {
+                id: "github".into(),
+                state: CheckState::Missing,
+                reason: Some(CheckReason::PermissionNeeded),
+                account: Some("octo".into()),
+                email: None,
+                missing: vec!["workflow".into()],
+            }],
+            can_continue: false,
+        };
+        assert_eq!(reply.delivery_policy().kind, "setup_checks");
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            serde_json::json!({
+                "kind": "setup_checks",
+                "can_continue": false,
+                "checks": [{
+                    "id": "github",
+                    "state": "missing",
+                    "reason": "permission_needed",
+                    "account": "octo",
+                    "missing": ["workflow"],
+                }],
+            })
+        );
+    }
+
     #[test]
     fn first_run_setup_requests_and_reply_keep_their_wire_shape() {
         let read: FrontendEvent =

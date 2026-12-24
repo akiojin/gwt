@@ -4,6 +4,8 @@
 
 use super::*;
 use gwt::first_run_setup::{self as setup, SetupMemberView, SetupToolView};
+use gwt::project_inspection::{inspect, ProjectSource};
+use gwt::setup_checks as checks;
 
 impl AppRuntime {
     /// Answer with the setup view, after saving `save` when the screen sent a
@@ -31,6 +33,116 @@ impl AppRuntime {
                 },
             )],
         }
+    }
+
+    /// Answer with what this machine has and lacks, after saving `identity`
+    /// (name, email address) for Git when the screen sent one.
+    pub(super) fn setup_check_events(
+        &self,
+        client_id: ClientId,
+        identity: Option<(String, String)>,
+    ) -> Vec<OutboundEvent> {
+        let refuse = |message: String| {
+            vec![OutboundEvent::reply(
+                client_id.clone(),
+                BackendEvent::FirstRunSetupError { message },
+            )]
+        };
+        let identity = match identity
+            .map(|(name, email)| checks::GitIdentity::checked(&name, &email))
+            .transpose()
+        {
+            Ok(identity) => identity,
+            Err(reason) => return refuse(reason.to_owned()),
+        };
+        let config = match self.profile_config_path() {
+            Ok(path) => path,
+            Err(message) => return refuse(message),
+        };
+        let installed = self.installed_tools();
+        let proxy = self.proxy.clone();
+        let reply_to = client_id.clone();
+        match self.blocking_tasks.try_spawn(move || {
+            let event = Self::setup_checks_event(&installed, &config, identity.as_ref())
+                .unwrap_or_else(|message| BackendEvent::FirstRunSetupError { message });
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                reply_to, event,
+            )]));
+        }) {
+            Ok(_) => Vec::new(),
+            Err(error) => refuse(error.to_string()),
+        }
+    }
+
+    /// Read a project the person is about to open. Nothing changes.
+    pub(super) fn project_inspection_events(
+        &self,
+        client_id: ClientId,
+        request_id: String,
+        repository: Option<String>,
+        path: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        let answer = |request_id: String, result: Result<_, String>| {
+            let (inspection, error) = match result {
+                Ok(inspection) => (Some(Box::new(inspection)), None),
+                Err(message) => (None, Some(message)),
+            };
+            BackendEvent::ProjectInspected {
+                request_id,
+                inspection,
+                error,
+            }
+        };
+        let config = self.profile_config_path();
+        let proxy = self.proxy.clone();
+        let (reply_to, id) = (client_id.clone(), request_id.clone());
+        match self.blocking_tasks.try_spawn(move || {
+            let result = ProjectSource::from_request(repository, path).and_then(|source| {
+                let home = gwt_config::home::user_home()
+                    .ok_or("Could not find your home folder. Check the HOME setting.")?;
+                inspect(&source, &checks::host_probe(&config?, &home)?)
+            });
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                reply_to,
+                answer(id, result),
+            )]));
+        }) {
+            Ok(_) => Vec::new(),
+            Err(error) => vec![OutboundEvent::reply(
+                client_id,
+                answer(request_id, Err(error.to_string())),
+            )],
+        }
+    }
+
+    fn setup_checks_event(
+        installed: &[String],
+        config: &Path,
+        identity: Option<&checks::GitIdentity>,
+    ) -> Result<BackendEvent, String> {
+        let home = gwt_config::home::user_home()
+            .ok_or("Could not find your home folder. Check the HOME setting, then try again.")?;
+        let probe = checks::host_probe(config, &home)?;
+        if let Some(identity) = identity {
+            identity.save(probe.as_ref())?;
+        }
+        let mut found = checks::run(&checks::SETUP_TOOLS, probe);
+        // Any other tool counts once it is signed in. One that is not has no
+        // row: the setup only offers the tools in SETUP_TOOLS.
+        for agent in installed
+            .iter()
+            .filter_map(|id| gwt_agent::resolve_agent_id(id))
+            .filter(|agent| !checks::SETUP_TOOLS.contains(&agent.command()))
+        {
+            let tool = agent.command();
+            if let Some(sign_in) = gwt::account_homes::sign_in_state(tool, None) {
+                found.push(checks::SetupCheck::signed_in(tool, sign_in.identity));
+            }
+        }
+        Ok(BackendEvent::SetupChecks {
+            can_continue: checks::can_continue(&found),
+            checks: found,
+        })
     }
 
     fn first_run_setup_event(
