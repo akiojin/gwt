@@ -965,6 +965,40 @@ mod tests {
         assert!(!config.codex_fast_mode);
     }
 
+    /// Issue #4777 AC-RUN4: a saved Windows shell reaches the launches Issues
+    /// starts. Launch Agent keeps this machine's default (AC-RUN5).
+    #[test]
+    fn a_saved_windows_shell_reaches_a_launch_issues_starts() {
+        let default = default_windows_shell_kind();
+        let saved = if default == gwt_agent::WindowsShellKind::CommandPrompt {
+            gwt_agent::WindowsShellKind::PowerShell7
+        } else {
+            gwt_agent::WindowsShellKind::CommandPrompt
+        };
+        for (shell, from_issues, expected) in [
+            (Some(saved), true, saved),
+            (Some(saved), false, default),
+            (None, true, default),
+        ] {
+            let mut profile = crate::IssueMonitorLaunchProfile::from(
+                &gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex).build(),
+            );
+            profile.windows_shell = shell;
+            let mut state = LaunchWizardState::open_with_previous_profiles(
+                context(branch("feature/gui"), "feature/gui"),
+                sample_agent_options(),
+                Vec::new(),
+                LaunchWizardPreviousProfiles::from_profile(Some(profile.into())),
+            );
+            if from_issues {
+                state.use_profile_launch_preferences();
+            }
+            assert_eq!(state.windows_shell, expected, "{shell:?} {from_issues}");
+            let config = state.build_launch_config().expect("launch config");
+            assert_eq!(config.windows_shell, cfg!(windows).then_some(expected));
+        }
+    }
+
     /// Issue #4228 AC-4: the restore path reads the Fast Mode of the agent the
     /// saved profile itself names. A profile recovered under a different agent
     /// key (a stale map entry, or a head profile whose agent was rewritten

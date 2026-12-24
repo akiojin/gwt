@@ -325,6 +325,8 @@ test.describe("Execution environment definitions", () => {
     await expect(settings).toContainText("zai");
     await expect(settings).toContainText("glm-4.6");
     await expect(settings).toContainText("reads these from its own settings file");
+    // Issue #4777: where it runs is gwt's own option, whatever the tool.
+    await expect(surface(page).getByLabel("Runs on")).toBeEnabled();
     await page.screenshot({ path: info.outputPath("environment-read-only.png"), fullPage: true });
 
     // Once a project lists it, the confirmation names that project.
@@ -385,12 +387,22 @@ test.describe("Execution environment definitions", () => {
       { kind: "update_execution_environment", environment_id: "claude", runtime: { model: "sonnet", skip_permissions: false, fast_mode: false } },
     ]);
     await expect(surface(page).getByRole("button", { name: "Delete", exact: true })).toBeDisabled();
+    // Issue #4777: where it runs is saved with the environment.
+    await expect(surface(page).getByLabel("Windows shell")).toBeDisabled();
+    await surface(page).getByLabel("Runs on").selectOption("Docker");
+    await expect(surface(page).getByLabel("Runs on")).toHaveValue("Docker");
+    await expect(surface(page).getByRole("status")).toHaveText("Saved");
+    expect((await sent(page, "update_execution_environment")).at(-1)).toEqual(
+      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: "sonnet", skip_permissions: false, fast_mode: false, runtime_target: "Docker" } },
+    );
+    await surface(page).getByLabel("Windows shell").scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("environment-edit.png"), fullPage: true });
 
     // The saved values are what the screen shows when it is opened again.
     await surface(page).getByRole("button", { name: "← Execution environments" }).click();
     await surface(page).getByRole("button", { name: "Edit Claude Code 1" }).click();
     await expect(surface(page).getByLabel("Model")).toHaveValue("sonnet");
+    await expect(surface(page).getByLabel("Runs on")).toHaveValue("Docker");
     expect(errors, "zero console/page errors").toEqual([]);
   });
 

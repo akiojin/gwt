@@ -1438,6 +1438,14 @@ impl LaunchWizardState {
     /// rewriting the profile or changing direct Session resume semantics.
     pub fn use_profile_launch_preferences(&mut self) {
         self.preserve_profile_launch_preferences = true;
+        // Issue #4777: the saved shell belongs to these launches too.
+        if let Some(shell) = self
+            .previous_profiles
+            .preferred_profile()
+            .and_then(|profile| profile.windows_shell)
+        {
+            self.windows_shell = shell;
+        }
     }
 
     /// L2: ordinary wizard launches silently interpret old interactive values

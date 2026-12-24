@@ -3337,6 +3337,29 @@ fn live_session_in_worktree(
         .map(|session| session.session_id)
 }
 
+/// Whether `config` runs where the selected profile says. Docker falls back to
+/// the host in a project without a Docker setup, as the wizard resolved it
+/// (SPEC-2014 FR-034), so that is not a changed selection.
+fn runs_where_selected(
+    selected: gwt_agent::LaunchRuntimeTarget,
+    config: &gwt_agent::LaunchConfig,
+    project_root: &Path,
+) -> bool {
+    use gwt_agent::LaunchRuntimeTarget::{Docker, Host};
+    selected == config.runtime_target
+        || (selected == Docker
+            && config.runtime_target == Host
+            && crate::docker_launch::detect_wizard_docker_context_and_status(
+                config
+                    .working_dir
+                    .as_deref()
+                    .filter(|path| path.is_dir())
+                    .unwrap_or(project_root),
+            )
+            .0
+            .is_none())
+}
+
 pub(crate) fn prepare_owner_agent_admission(
     input: OwnerAgentAdmissionInput<'_>,
     config: &mut gwt_agent::LaunchConfig,
@@ -3548,7 +3571,11 @@ pub(crate) fn prepare_owner_agent_admission(
                         let expected = builder.build();
                         expected.model == config.model
                             && expected.reasoning_level == config.reasoning_level
-                            && expected.runtime_target == config.runtime_target
+                            && runs_where_selected(
+                                expected.runtime_target,
+                                config,
+                                input.project_root,
+                            )
                             && expected.fast_mode == config.fast_mode
                             && expected.codex_speed == config.codex_speed
                             && config
@@ -3712,7 +3739,11 @@ pub(crate) fn prepare_owner_agent_admission(
                             .eq_ignore_ascii_case(config.agent_id.command())
                             && profile.model == config.model
                             && profile.reasoning == config.reasoning_level
-                            && profile.runtime_target == config.runtime_target
+                            && runs_where_selected(
+                                profile.runtime_target,
+                                config,
+                                input.project_root,
+                            )
                             && (profile.fast_mode && config.agent_id != gwt_agent::AgentId::Codex)
                                 == config.fast_mode
                             && profile.codex_speed == config.codex_speed
@@ -5302,7 +5333,7 @@ mod owner_admission_tests {
         let roots = || Ok(vec![root.clone()]);
         let known = std::collections::HashSet::new();
         let runtime_handles = std::collections::HashMap::new();
-        let admit = |tier: Option<u8>| {
+        let admit = |tier: Option<u8>, runs_on: gwt_agent::LaunchRuntimeTarget, admitted: bool| {
             crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
                 prefs.launch_auto = tier.is_some();
                 Ok(())
@@ -5329,6 +5360,7 @@ mod owner_admission_tests {
                 crate::launch_wizard::default_launch_tuning("claude", started.model.as_deref());
             let mut builder = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::ClaudeCode)
                 .working_dir(&root)
+                .runtime_target(runs_on)
                 .skip_permissions(started.skip_permissions);
             if let Some(model) = started.model.or(model) {
                 builder = builder.model(model);
@@ -5376,9 +5408,17 @@ mod owner_admission_tests {
                 },
                 &mut config,
             );
+            if !admitted {
+                assert!(
+                    matches!(result, Err(ref error) if error.contains("changed") || error.contains(ISSUE_MONITOR_SPAWN_ADMISSION_STALE)),
+                    "tier {tier:?}: {:?}",
+                    result.err()
+                );
+                return;
+            }
             assert!(
                 result.is_ok(),
-                "tier {tier:?}: the environment's tool must be admitted: {:?}",
+                "tier {tier:?} on {runs_on:?}: the environment's tool must be admitted: {:?}",
                 result.err()
             );
             assert_eq!(config.env_vars.get("GWT_AGENT_MEMBER_ID"), Some(&id));
@@ -5386,8 +5426,30 @@ mod owner_admission_tests {
             crate::agent_names::release_project_member(&root, &sessions, &id, &reservation)
                 .unwrap();
         };
-        admit(None);
-        admit(Some(0));
+        use gwt_agent::LaunchRuntimeTarget::{Docker, Host};
+        for tier in [None, Some(0)] {
+            admit(tier, Host, true);
+        }
+        // Issue #4777 AC-RUN3: an environment is shared by every project, so
+        // one set to Docker starts on the host where a project has no Docker.
+        crate::execution_environments::mutate(|store| {
+            store.register_account("claude");
+            store.environments[0].runtime.runtime_target = Some(Docker);
+            Ok(())
+        })
+        .unwrap();
+        for tier in [None, Some(0)] {
+            admit(tier, Host, true);
+        }
+        std::fs::write(
+            root.join("docker-compose.yml"),
+            "services:\n  app:\n    image: alpine\n",
+        )
+        .unwrap();
+        for tier in [None, Some(0)] {
+            admit(tier, Docker, true);
+            admit(tier, Host, false);
+        }
     }
 
     /// Issue #7628 AC-1/AC-2: the wizard guard sees only bound panes on the

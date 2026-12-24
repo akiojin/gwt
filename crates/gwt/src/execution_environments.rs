@@ -26,7 +26,7 @@ const ADOPTABLE_TOOLS: [&str; 5] = ["claude", "codex", "grok", "gh", "agy"];
 /// agent-registry FR-042). One saved here earlier reaches only an agent with
 /// no setting of its own, and can only be cleared.
 ///
-/// An unset option (`model: None`, a `false` switch) leaves the launch
+/// An unset option (`None`, a `false` switch) leaves the launch
 /// candidate's own value in place, so creating an environment never changes
 /// an existing launch.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +37,11 @@ pub struct RuntimeOptions {
     pub skip_permissions: bool,
     #[serde(default)]
     pub fast_mode: bool,
+    /// Where the agents Issues starts run. The agent's own Runtime wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_target: Option<gwt_agent::LaunchRuntimeTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_shell: Option<gwt_agent::WindowsShellKind>,
 }
 
 /// An account in its tool's pool. Store order defines launch priority.
@@ -646,7 +651,8 @@ impl Store {
         Ok(())
     }
 
-    /// Why the runtime options of `environment_id` cannot be edited here.
+    /// Why the model and mode of `environment_id` cannot be edited here. Where
+    /// it runs is gwt's own option and stays editable (Issue #4777).
     pub fn runtime_edit_refusal(&self, environment_id: &str) -> Option<Refusal> {
         let environment = self.environment(environment_id)?;
         reads_own_settings(&environment.via_tool).then(|| {
@@ -665,9 +671,19 @@ impl Store {
         name: Option<&str>,
         runtime: Option<RuntimeOptions>,
     ) -> Result<&ExecutionEnvironment, Refusal> {
-        if runtime.is_some() {
-            if let Some(refusal) = self.runtime_edit_refusal(environment_id) {
-                return Err(refusal);
+        if let (Some(runtime), Some(environment)) = (&runtime, self.environment(environment_id)) {
+            let saved = &environment.runtime;
+            let own_settings = |options: &RuntimeOptions| {
+                (
+                    options.model.clone(),
+                    options.skip_permissions,
+                    options.fast_mode,
+                )
+            };
+            if own_settings(runtime) != own_settings(saved) {
+                if let Some(refusal) = self.runtime_edit_refusal(environment_id) {
+                    return Err(refusal);
+                }
             }
         }
         let environment = self
@@ -914,6 +930,12 @@ pub fn apply_runtime(
             profile.model = Some(model.clone());
         }
     }
+    if let Some(runtime_target) = runtime.runtime_target {
+        profile.runtime_target = runtime_target;
+    }
+    if runtime.windows_shell.is_some() {
+        profile.windows_shell = runtime.windows_shell;
+    }
     profile.skip_permissions |= runtime.skip_permissions;
     if runtime.fast_mode {
         // Codex starts from its own speed setting and ignores `fast_mode`
@@ -930,8 +952,8 @@ pub fn apply_runtime(
 
 /// A launch candidate as its session starts: the agent's fixed traits first
 /// (Issue #7647), then the runtime options of the execution environment it
-/// runs on. The agent's own speed wins over what that environment saved
-/// earlier (Issue #4777). Definitions that cannot be read
+/// runs on. The agent's own speed and Runtime win over what that environment
+/// saved (Issue #4777). Definitions that cannot be read
 /// change nothing, so a damaged file never stops a launch.
 pub fn candidate_as_started(
     prefs: &crate::issue_monitor::IssueMonitorPrefs,
@@ -940,6 +962,9 @@ pub fn candidate_as_started(
 ) -> crate::issue_monitor::IssueMonitorLaunchProfile {
     crate::agent_names::apply_member_traits(prefs, &mut profile);
     let member_id = profile.agent_member_id.as_deref();
+    let own_runtime = member_id
+        .and_then(|id| prefs.agent_registry_profiles.get(id))
+        .and_then(|core| core.runtime_target);
     let own_speed = prefs.agent_roster.iter().any(|roster| {
         roster.members.iter().any(|member| {
             Some(member.agent_member_id.as_str()) == member_id && member.traits.speed.is_some()
@@ -952,6 +977,9 @@ pub fn candidate_as_started(
             {
                 let mut runtime = environment.runtime.clone();
                 runtime.fast_mode &= !own_speed;
+                runtime.runtime_target = runtime
+                    .runtime_target
+                    .map(|environment| own_runtime.unwrap_or(environment));
                 apply_runtime(&mut profile, &runtime, model_chosen_by_tier);
             }
         }
@@ -1593,6 +1621,7 @@ mod tests {
             model: Some("sonnet".into()),
             skip_permissions: true,
             fast_mode: true,
+            ..RuntimeOptions::default()
         };
         apply_runtime(&mut profile, &runtime, false);
         assert_eq!(profile.model.as_deref(), Some("sonnet"));
@@ -1618,6 +1647,7 @@ mod tests {
                 model: None,
                 skip_permissions: true,
                 fast_mode: true,
+                ..RuntimeOptions::default()
             };
             Ok(())
         })
@@ -1806,6 +1836,94 @@ mod tests {
             .update_environment("claude", None, Some(RuntimeOptions::default()))
             .unwrap();
         assert_eq!(cleared.runtime, RuntimeOptions::default());
+    }
+
+    /// Issue #4777, runtime-environment-model FR-024: where a session runs and
+    /// the Windows shell belong to the environment. The agent's own Runtime wins
+    /// over it, and an environment nobody edited changes no launch.
+    #[test]
+    fn where_an_environment_runs_reaches_the_launch_arguments() {
+        use gwt_agent::{LaunchRuntimeTarget::*, WindowsShellKind::*};
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        mutate(|store| {
+            store.register_account("claude");
+            Ok(())
+        })
+        .unwrap();
+        let save = |runtime: serde_json::Value| {
+            let runtime = serde_json::from_value(runtime).unwrap();
+            mutate(|store| {
+                store.update_environment("claude", None, Some(runtime))?;
+                Ok(())
+            })
+            .unwrap();
+        };
+        let prefs = crate::IssueMonitorPrefs {
+            agent_registry_profiles: [(
+                "own".to_string(),
+                serde_json::from_value(serde_json::json!({
+                    "agent_id": "claude", "model": null, "reasoning": null, "version": null,
+                    "fast_mode": false, "runtime_target": "Host",
+                }))
+                .unwrap(),
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let started = |member: &str, saved: &str, in_auto: bool| {
+            let candidate = serde_json::from_value(serde_json::json!({
+                "agent_id": "claude", "agent_member_id": member, "runtime_target": saved,
+                "docker_service": "app", "windows_shell": "command_prompt",
+            }))
+            .unwrap();
+            let started = candidate_as_started(&prefs, candidate, in_auto);
+            assert_eq!(started.docker_service.as_deref(), Some("app"));
+            (started.runtime_target, started.windows_shell)
+        };
+
+        for in_auto in [false, true] {
+            save(serde_json::json!({}));
+            assert_eq!(
+                started("unset", "Docker", in_auto),
+                (Docker, Some(CommandPrompt)),
+                "nothing set on the environment"
+            );
+            save(serde_json::json!({"runtime_target": "Docker", "windows_shell": "power_shell_7"}));
+            assert_eq!(
+                started("unset", "Host", in_auto),
+                (Docker, Some(PowerShell7)),
+                "the environment decides"
+            );
+            assert_eq!(
+                started("own", "Host", in_auto).0,
+                Host,
+                "the agent's own Runtime wins"
+            );
+        }
+    }
+
+    /// Issue #4777: a tool that reads its own settings still runs where gwt
+    /// starts it, so only its model and mode stay in its own file.
+    #[test]
+    fn where_it_runs_is_editable_for_a_tool_that_reads_its_own_settings() {
+        let mut store = store_with(&["claude"]);
+        store.register_via("claude", "hermes", None).unwrap();
+        let docker: RuntimeOptions =
+            serde_json::from_value(serde_json::json!({"runtime_target": "Docker"})).unwrap();
+        let saved = store
+            .update_environment("claude:hermes", None, Some(docker.clone()))
+            .expect("where it runs is gwt's own option");
+        assert_eq!(saved.runtime, docker);
+        let with_model = RuntimeOptions {
+            model: Some("opus".into()),
+            ..docker.clone()
+        };
+        let refusal = store
+            .update_environment("claude:hermes", None, Some(with_model))
+            .unwrap_err();
+        assert!(refusal.0.contains("its own settings file"), "{refusal}");
+        assert_eq!(store.environment("claude:hermes").unwrap().runtime, docker);
     }
 
     /// Issue #4777 AC-046 (2026-11-09): Fast mode saved on an environment has to

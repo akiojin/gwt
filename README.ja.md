@@ -44,6 +44,9 @@ Agent workspace を materialize するために worktree を使いますが、�
   作られます。Hermes Agent / OpenClaw / OpenCode 経由で使う組は追加で登録できます。
   実行環境の編集ではモデルを設定できます。効くのは、Issues がその実行環境で始める起動と、
   Launch Agent で Issue に担当を割り当てる起動だけで、実行中のセッションには影響しません。
+  実行先（ホストまたは Docker）と Windows shell も実行環境で設定できます。この 2 つが効くのは、Issues が始める
+  起動だけで、Launch Agent の選択は変わりません。担当の Runtime は実行環境の実行先より優先します。Docker の設定が
+  無いプロジェクトでは、ホストで動きます。
   Fast mode は、Agents 画面で各エージェントの Speed で設定します。未配送の Issue の作業を新しいセッションで
   始めるときは、権限確認なしで動きます。権限確認の省略に対応しない
   ツール（OpenClaw や、省略用の引数を設定していないカスタムエージェント）では、この起動を拒否します。
