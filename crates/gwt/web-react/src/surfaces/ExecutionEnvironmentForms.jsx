@@ -168,9 +168,9 @@ function ToolSettings({ environment }) {
   );
 }
 
-const RUNS_ON = [["", "Each launch candidate's own setting"], ["Host", "Host"], ["Docker", "Docker"]];
+const RUNS_ON = [["", "Not set"], ["Host", "Host"], ["Docker", "Docker"]];
 const WINDOWS_SHELLS = [
-  ["", "Each launch candidate's own setting"], ["command_prompt", "Command Prompt"],
+  ["", "Not set"], ["command_prompt", "Command Prompt"],
   ["windows_power_shell", "Windows PowerShell"], ["power_shell_7", "PowerShell 7"],
 ];
 
@@ -193,6 +193,7 @@ function WhereItRuns({ runtime, shellSupported, onSave }) {
       {select("Runs on", "runtime_target", RUNS_ON, false)}
       <p className="exec-env__hint">
         An agent&apos;s own Runtime overrides Runs on. A project without a Docker setup runs on the host.
+        Not set keeps what each project saved earlier; without a saved choice, the agent runs on the host in the default shell.
       </p>
       {select("Windows shell", "windows_shell", WINDOWS_SHELLS, !shellSupported)}
       <p className="exec-env__hint">
