@@ -27,6 +27,7 @@ const RAIL_SURFACES: [string, RegExp][] = [
   ['[data-surface="agents"]', /Agent history/],
   ['[data-surface="board"]', /Board/i],
   ['[data-surface="settings"]', /Settings/i],
+  ['[data-surface="branches"]', /Branches/i],
   ['[data-cmd="open-logs"]', /Logs/i],
   ['[data-cmd="open-index"]', /Index/i],
   ['[data-cmd="open-profile"]', /Environment variables/i],

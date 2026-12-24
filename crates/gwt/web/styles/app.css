@@ -4469,6 +4469,7 @@ body {
   color: var(--agent-claude);
 }
 
+.branch-cleanup-badge.ready,
 .branch-cleanup-badge.blocked {
   background: color-mix(in oklab, var(--color-text-muted) 18%, transparent);
   color: var(--color-text-muted);
@@ -7693,3 +7694,120 @@ body.route-body--chat {
 .settings-label-options { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-2); max-height: 18rem; overflow-y: auto; }
 .settings-label-option { display: flex; align-items: center; gap: var(--space-1); max-width: 100%; }
 .settings-label-option .issue-card-label { max-width: 30ch; }
+
+/* Branches screen (specs/gui/repository-browser-window.md FR-075..FR-091). */
+.repo-screen { container: repo-screen / inline-size; display: flex; flex-direction: column; gap: var(--space-8); width: 100%; height: 100%; min-width: 0; min-height: 0; box-sizing: border-box; padding: var(--space-6) var(--space-10) var(--space-16); overflow-x: hidden; overflow-y: auto; color: var(--color-text); background: var(--color-surface); font: 400 13px/1.5 var(--font-body); }
+:root[data-theme="dark"] .repo-screen { color-scheme: dark; }
+:root[data-theme="light"] .repo-screen { color-scheme: light; }
+.repo-screen > * { width: 100%; max-width: 1120px; box-sizing: border-box; flex-shrink: 0; }
+.repo-screen :focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+.repo-screen :where(h1, h2, h3, h4, p, ul, pre) { margin: 0; }
+.repo-screen ul { padding: 0; list-style: none; }
+.repo-screen h1 { font: var(--font-section-heading); }
+.repo-screen h2 { font-size: 14px; font-weight: 600; color: var(--color-text-strong); }
+.repo-screen :is(h3, h4) { font-size: 13px; font-weight: 600; color: var(--color-text-strong); }
+.repo-screen button:not(.repo-screen__open, .repo-screen__link, .repo-screen__file), .repo-screen select { min-height: 28px; max-width: 100%; padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-surface); font: inherit; font-size: 12px; cursor: pointer; }
+.repo-screen button:not(.repo-screen__open, .repo-screen__link, .repo-screen__file, .repo-screen__primary):hover:enabled { background: var(--color-surface-elevated); }
+:root[data-theme] .repo-screen select { appearance: none; padding-right: var(--space-8); background: linear-gradient(45deg, transparent 50%, currentColor 50%) calc(100% - 14px) 50% / 5px 5px no-repeat, linear-gradient(135deg, currentColor 50%, transparent 50%) calc(100% - 9px) 50% / 5px 5px no-repeat, var(--color-surface); }
+.repo-screen button:disabled, .repo-screen select:disabled { color: var(--color-text-disabled); cursor: not-allowed; }
+.repo-screen button.repo-screen__primary:enabled { border-color: var(--color-button-bg); color: var(--color-button-fg); background: var(--color-button-bg); }
+.repo-screen button.repo-screen__primary:hover:enabled { background: var(--color-button-bg-hover); }
+.repo-screen__header, .repo-screen__bar { display: flex; align-items: flex-start; gap: var(--space-3); }
+.repo-screen__header > div, .repo-screen__bar > div:first-child { flex: 1; min-width: 0; }
+.repo-screen__header > button, .repo-screen__bar > :not(:first-child) { flex: none; }
+.repo-screen__status:empty { display: none; }
+.repo-screen__lead { margin-top: var(--space-1); color: var(--color-text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.repo-screen__section { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; scroll-margin-top: var(--space-4); }
+.repo-screen__section > h2 + .repo-screen__lead { margin-top: calc(-1 * var(--space-2)); }
+.repo-screen__count { margin-left: var(--space-2); color: var(--color-text-muted); font-size: 12px; font-weight: 400; }
+.repo-screen__buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+.repo-screen__more { align-self: flex-start; }
+.repo-screen__error { color: var(--color-state-blocked); overflow-wrap: anywhere; }
+.repo-screen__empty { padding: var(--space-4); border: 1px dashed var(--color-border-strong); border-radius: var(--radius-lg); color: var(--color-text-muted); }
+.repo-screen__sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.repo-screen__table { border: 1px solid var(--color-border); border-radius: var(--radius-lg); overflow: hidden; }
+.repo-screen__head, .repo-screen__row { display: grid; align-items: center; gap: var(--space-1) var(--space-3); padding: var(--space-2) var(--space-3); }
+.repo-screen__head { padding-block: var(--space-2); border-bottom: 1px solid var(--color-border); color: var(--color-text-muted); background: var(--color-surface-elevated); font-size: 12px; }
+.repo-screen__row { position: relative; min-height: 32px; }
+.repo-screen__row + .repo-screen__row { border-top: 1px solid var(--color-border); }
+.repo-screen__row--branch { grid-template-columns: 16px minmax(0, 1.5fr) minmax(0, 1fr) 96px 64px 144px; }
+.repo-screen__row--worktree { grid-template-columns: 16px minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1.2fr); }
+.repo-screen__row:has(.repo-screen__open):hover { background: var(--color-surface-elevated); }
+.repo-screen__row[data-viewing] { background: var(--color-accent-soft); }
+.repo-screen__cell-pick, .repo-screen__pick { position: relative; z-index: 1; display: flex; }
+.repo-screen__check { width: 16px; height: 16px; margin: 0; accent-color: var(--color-accent); cursor: pointer; }
+.repo-screen__cell-name { display: flex; flex-direction: column; min-width: 0; }
+.repo-screen__line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); min-width: 0; }
+.repo-screen__name { min-width: 0; color: var(--color-text-strong); overflow-wrap: anywhere; }
+.repo-screen__mono { font-family: var(--font-mono); font-size: 12px; }
+.repo-screen__faint { color: var(--color-text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.repo-screen__pill { padding: 0 6px; border: 1px solid var(--color-border-strong); border-radius: 4px; color: var(--color-text-muted); font-size: 12px; line-height: 18px; white-space: nowrap; }
+.repo-screen__pill[data-tone="accent"] { border-color: var(--color-accent); color: var(--color-accent); background: var(--color-accent-soft); }
+/* The name covers its row: the whole row opens the files, and the other
+   controls stay above it. */
+.repo-screen__open { min-width: 0; padding: 0; border: 0; color: inherit; background: none; font: inherit; text-align: left; cursor: pointer; }
+.repo-screen__open::after { content: ""; position: absolute; inset: 0; }
+.repo-screen__open:focus-visible { outline: none; }
+.repo-screen__open:focus-visible::after { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
+.repo-screen__link { padding: 0; border: 0; color: var(--color-link); background: none; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.repo-screen__link:hover { color: var(--color-link-hover); text-decoration: underline; }
+.repo-screen__row :is(.repo-screen__link, .repo-screen__cell-action > button) { position: relative; z-index: 1; }
+.repo-screen__cell-counts { font-size: 12px; font-variant-numeric: tabular-nums; }
+.repo-screen__cell-counts [data-zero] { color: var(--color-text-muted); }
+.repo-screen__cell-action { justify-self: end; }
+.repo-screen__cell-agents { display: flex; flex-direction: column; gap: var(--space-1); }
+.repo-screen__cell-state { justify-self: end; color: var(--color-state-success); font-size: 12px; text-align: right; overflow-wrap: anywhere; }
+.repo-screen__cell-state[data-kept] { color: var(--color-text-muted); }
+.repo-screen__auto { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-lg); }
+.repo-screen__confirm { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--color-warning); border-radius: var(--radius-sm); background: var(--color-warning-soft); }
+.repo-screen__recent li { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); padding: var(--space-2) 0; border-top: 1px solid var(--color-border); font-size: 12px; }
+.repo-screen__outcome { min-width: 128px; }
+.repo-screen__recent [data-outcome="removed"] .repo-screen__outcome { color: var(--color-state-success); }
+.repo-screen__recent [data-outcome="failed"] .repo-screen__outcome { color: var(--color-state-blocked); }
+.repo-screen__reason { flex-basis: 100%; }
+.repo-screen__files { display: grid; grid-template-columns: 240px minmax(0, 1fr); min-height: 280px; border: 1px solid var(--color-border); border-radius: var(--radius-lg); overflow: hidden; }
+.repo-screen__tree { max-height: 480px; padding: var(--space-1); border-right: 1px solid var(--color-border); overflow: auto; background: var(--color-canvas); }
+.repo-screen__file { display: flex; align-items: center; gap: var(--space-1); width: 100%; min-height: 28px; padding: 0 var(--space-2); border: 0; border-radius: var(--radius-sm); color: var(--color-text-muted); background: none; font: inherit; font-size: 12px; text-align: left; white-space: nowrap; cursor: pointer; }
+.repo-screen__file > :last-child { overflow: hidden; text-overflow: ellipsis; }
+.repo-screen__file[data-folder] { color: var(--color-text); }
+.repo-screen__file:hover, .repo-screen__file[aria-current] { color: var(--color-text-strong); background: var(--color-surface-elevated); }
+.repo-screen__file:focus-visible { outline-offset: -2px; }
+.repo-screen__twist { flex: none; width: 12px; }
+.repo-screen__note { padding-block: var(--space-1); }
+.repo-screen__viewer { display: flex; flex-direction: column; min-width: 0; }
+.repo-screen__file-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--color-border); }
+.repo-screen__file-head > [role="status"] { flex: 1; text-align: right; }
+.repo-screen__code { display: flex; align-items: flex-start; flex: 1; max-height: 440px; padding: var(--space-2) 0; overflow: auto; background: var(--color-canvas); }
+.repo-screen__code pre { font: 400 12px/1.65 var(--font-mono); tab-size: 4; white-space: pre; }
+.repo-screen__numbers { position: sticky; left: 0; flex: none; min-width: 44px; box-sizing: border-box; padding: 0 var(--space-3) 0 var(--space-2); color: var(--color-text-disabled); background: var(--color-canvas); text-align: right; user-select: none; }
+.repo-screen__text { padding-right: var(--space-4); }
+.repo-screen__blank { padding: var(--space-6) var(--space-4); color: var(--color-text-muted); }
+.branch-cleanup-kept-title { margin: var(--space-3) 0 var(--space-2); font-size: var(--type-sm); }
+@media (max-width: 760px) {
+  .repo-screen { gap: var(--space-6); padding: var(--space-4) 14px var(--space-10); }
+}
+/* The screen can also be narrow beside another one, so its parts follow its own width. */
+@container repo-screen (max-width: 640px) {
+  .repo-screen__bar { flex-wrap: wrap; }
+  .repo-screen__bar > div:first-child { flex-basis: 100%; }
+  .repo-screen__buttons { justify-content: flex-start; }
+  .repo-screen__head { display: none; }
+  .repo-screen__row { column-gap: 0; padding: var(--space-3) var(--space-3) var(--space-3) 0; }
+  .repo-screen__row--branch { grid-template-columns: 44px minmax(0, 1fr) auto auto; }
+  .repo-screen__row--branch > .repo-screen__cell-name { grid-column: 2 / -1; }
+  .repo-screen__row--branch > .repo-screen__cell-upstream { grid-column: 2 / 4; grid-row: 2; }
+  .repo-screen__row--branch > .repo-screen__cell-counts { grid-column: 4; grid-row: 2; }
+  .repo-screen__row--branch > .repo-screen__cell-issue { grid-column: 2; grid-row: 3; }
+  .repo-screen__cell-issue:not(:has(button)) { display: none; }
+  .repo-screen__row--branch > .repo-screen__cell-action { grid-column: 3 / -1; grid-row: 3; }
+  .repo-screen__row--worktree { grid-template-columns: 44px minmax(0, 1fr); }
+  .repo-screen__row--worktree > :is(.repo-screen__cell-agents, .repo-screen__cell-state) { grid-column: 2; justify-self: start; text-align: left; }
+  .repo-screen button:not(.repo-screen__open, .repo-screen__link, .repo-screen__file), .repo-screen select, .repo-screen__link { min-height: 44px; }
+  .repo-screen__link { min-width: 44px; }
+  .repo-screen__pick { align-items: center; justify-content: center; width: 44px; height: 44px; }
+  .repo-screen__check { width: 20px; height: 20px; }
+  .repo-screen__files { grid-template-columns: minmax(0, 1fr); }
+  .repo-screen__tree { max-height: 260px; border-right: 0; border-bottom: 1px solid var(--color-border); }
+  .repo-screen__file { min-height: 44px; font-size: 13px; }
+  .repo-screen__code { max-height: 60vh; }
+}

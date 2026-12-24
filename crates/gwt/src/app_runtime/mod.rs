@@ -1257,6 +1257,7 @@ mod project_notifications;
 mod project_route;
 mod project_tabs;
 mod pty_io;
+mod repository;
 mod runtime_events;
 mod settings_update;
 mod startup;
@@ -13456,6 +13457,24 @@ impl AppRuntime {
                 delete_remote,
                 force_filesystem_delete,
                 operation_id,
+            } if id == gwt::repository_screen::REPOSITORY_SCREEN_ID => {
+                self.run_repository_cleanup(
+                    context,
+                    branches,
+                    &operation_id,
+                    gwt::BranchCleanupOptions {
+                        delete_remote,
+                        force_filesystem_delete,
+                    },
+                );
+                Vec::new()
+            }
+            FrontendEvent::RunBranchCleanup {
+                id,
+                branches,
+                delete_remote,
+                force_filesystem_delete,
+                operation_id,
             } => self.run_branch_cleanup_events(
                 &client_id,
                 &id,
@@ -13984,6 +14003,10 @@ impl AppRuntime {
             FrontendEvent::LoadThemes { request_id } => {
                 self.theme_events(client_id, context, request_id, None)
             }
+            FrontendEvent::Repository {
+                request_id,
+                request,
+            } => self.repository_events(client_id, context, request_id, request),
             FrontendEvent::LoadLandedMetric { request_id } => {
                 self.landed_metric_events(context, request_id)
             }

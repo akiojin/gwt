@@ -17,3 +17,8 @@ export function scrollIntoCenter(element) {
 export function restoreScrollAnchor(container, element, top) {
   container.scrollTop += element.getBoundingClientRect().top - top;
 }
+
+// Moves only `container`. `scrollIntoView` would also move the page around it.
+export function scrollToTopOf(container, element) {
+  if (container && element) restoreScrollAnchor(container, element, container.getBoundingClientRect().top);
+}

@@ -793,6 +793,13 @@ pub enum FrontendEvent {
     LoadThemes {
         request_id: u64,
     },
+    /// SPEC #7007: the Branches screen reads the project's repository. Cleaning
+    /// up goes through [`FrontendEvent::RunBranchCleanup`].
+    Repository {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::repository_screen::RepositoryRequest,
+    },
     /// Read the current project's bounded landed-PR observation.
     LoadLandedMetric {
         request_id: String,
@@ -3294,6 +3301,12 @@ pub enum BackendEvent {
         request_id: u64,
         message: String,
     },
+    /// Client-scoped replies to [`FrontendEvent::Repository`].
+    Repository {
+        request_id: u64,
+        #[serde(flatten)]
+        reply: Box<crate::repository_screen::RepositoryReply>,
+    },
     /// Issue #7731: the first-run setup as its screen shows it.
     FirstRunSetup {
         view: Box<crate::first_run_setup::FirstRunSetupView>,
@@ -4107,6 +4120,12 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // One request to check a cleanup is answered once per branch.
+    BackendEventPolicy::new(
+        "repository",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
     BackendEventPolicy::new(
         "first_run_setup",
         BackendEventDeliveryClass::Snapshot,
@@ -4842,6 +4861,7 @@ impl BackendEvent {
             BackendEvent::IssueMonitorProfiles { .. } => "issue_monitor_profiles",
             BackendEvent::Themes { .. } => "themes",
             BackendEvent::ThemeError { .. } => "theme_error",
+            BackendEvent::Repository { .. } => "repository",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
             BackendEvent::FirstRunSetupError { .. } => "first_run_setup_error",
             BackendEvent::ExecutionEnvironments { .. } => "execution_environments",
