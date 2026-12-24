@@ -215,8 +215,11 @@ impl AgentTraits {
     }
 }
 
-/// Start a registered agent's candidate with that agent's fixed traits.
+/// Start a registered agent's candidate with that agent's fixed reasoning and
+/// speed.
 ///
+/// The reasoning step depends on the model, so set the candidate's model
+/// first (`execution_environments::candidate_as_started`).
 /// Call it before the execution environment's runtime options and before any
 /// value chosen for one launch, which wins over the traits (item 189). A
 /// candidate that names no registered agent is left as it is.
@@ -224,18 +227,27 @@ pub fn apply_member_traits(
     prefs: &crate::IssueMonitorPrefs,
     profile: &mut crate::IssueMonitorLaunchProfile,
 ) {
-    let traits = profile.agent_member_id.as_deref().and_then(|member_id| {
-        prefs
-            .agent_roster
-            .as_ref()?
-            .members
-            .iter()
-            .find(|member| member.agent_member_id == member_id)
-            .map(|member| &member.traits)
-    });
+    let traits = profile
+        .agent_member_id
+        .as_deref()
+        .and_then(|member_id| member_traits(prefs, member_id));
     if let Some(traits) = traits {
         crate::launch_wizard::apply_agent_traits(profile, traits);
     }
+}
+
+/// The fixed traits of a registered agent.
+pub(crate) fn member_traits<'prefs>(
+    prefs: &'prefs crate::IssueMonitorPrefs,
+    member_id: &str,
+) -> Option<&'prefs AgentTraits> {
+    prefs
+        .agent_roster
+        .as_ref()?
+        .members
+        .iter()
+        .find(|member| member.agent_member_id == member_id)
+        .map(|member| &member.traits)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -532,6 +532,18 @@ test("Works opens a fresh retained STOP snapshot until its canonical window is r
   f.surface.dispose();
 });
 
+test("#9052: a work names the model that stands in with the requested one", async () => {
+  const telemetry = { by_window: { one: { model: "claude-opus-5-6", substituted_for: "fable" } } };
+  const f = await fixture(telemetry);
+  const shown = () => [...f.surface.element.querySelectorAll(".work-model")].map(node => node.textContent);
+  assert.ok(shown().includes("claude-opus-5-6 (instead of fable)"), shown().join());
+  telemetry.by_window.one = { substituted_for: "astra" }; f.surface.sync();
+  assert.ok(shown().includes("Tool default (instead of astra)"));
+  telemetry.by_window.one = { model: "claude-fable-5-2", substituted_for: null }; f.surface.sync();
+  assert.ok(shown().every(text => !text.includes("instead of")));
+  f.surface.dispose();
+});
+
 test("Works telemetry refresh preserves the terminal host without requesting layout", async () => {
   const telemetry = { today: { input_tokens: 1, output_tokens: 2 } };
   const f = await fixture(telemetry);

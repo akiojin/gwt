@@ -626,6 +626,18 @@ fn member_runner_health(
                 }
             }
         });
+        // Issue #9052: a member with nowhere to start its model waits with
+        // that reason instead of being planned and refused at launch.
+        if profile.is_none() && rejected.is_none() {
+            let models = prefs.member_unavailable_models(&store, member);
+            if !models.is_empty() {
+                failures.insert(
+                    id.clone(),
+                    format!("model_unavailable: {}", models.join("; ")),
+                );
+                continue;
+            }
+        }
         let error = match profile {
             Some(profile) => check(&profile).err(),
             None => rejected,
@@ -3109,6 +3121,38 @@ mod tests {
             .reservations
             .iter()
             .any(|entry| entry.agent_member_id == unhealthy));
+    }
+
+    /// Issue #9052: a member whose tool lists no model of its proficiency is
+    /// left out of the plan with that reason, and its runner is not probed.
+    #[test]
+    fn a_member_without_a_model_for_its_proficiency_is_not_planned() {
+        let (temp, _home, roster, mut prefs) = issue_7027_busy_plan();
+        let catalog = temp.path().join("models_cache.json");
+        std::fs::write(
+            &catalog,
+            r#"{"models":[{"slug":"gpt-8-sol","visibility":"list"}]}"#,
+        )
+        .unwrap();
+        let _catalog = crate::launch_wizard::codex_models::test_override::set(catalog);
+        let waiting = roster.members[1].agent_member_id.clone();
+        let member = &mut prefs.agent_roster.as_mut().unwrap().members[1];
+        member.agent_id = Some("codex".into());
+        member.traits.proficiency = Some(crate::agent_names::Proficiency::Level3);
+        let mut pool = prefs.launch_profile_pool();
+        pool[1].agent_id = "codex".into();
+        prefs.set_launch_profile_pool(pool);
+        let mut probed = Vec::new();
+        let health = member_runner_health(&prefs, |profile| {
+            probed.push(profile.agent_member_id.clone());
+            Ok(())
+        });
+        assert_eq!(health.keys().collect::<Vec<_>>(), [&waiting]);
+        assert!(
+            health[&waiting].starts_with("model_unavailable: Codex lists no astra model"),
+            "{health:?}"
+        );
+        assert!(!probed.contains(&Some(waiting)));
     }
 
     #[test]
