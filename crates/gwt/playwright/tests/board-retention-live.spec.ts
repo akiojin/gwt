@@ -75,7 +75,7 @@ test("ordinary reconnect recovers Board and Logs reads without losing drafts or 
     await expect(board.locator(".board-destination-text")).toHaveText("Slack #stale-reconnect");
     await page.evaluate(() => (window as any).__boardLogsReconnect.old.close());
     await expect.poll(() => page.evaluate(() => (window as any).__boardLogsReconnect.recovered))
-      .toEqual([{ kind: "load_board", id: boardId, all: false },
+      .toEqual([{ kind: "load_board", id: boardId, all: true },
         { kind: "load_logs", id: logsId, scope: "project" }]);
     await expect.poll(() => page.evaluate(({ boardId, logsId }) => {
       const state = (window as any).__boardLogsReconnect;
@@ -96,7 +96,7 @@ test("ordinary reconnect recovers Board and Logs reads without losing drafts or 
         sameInput: state.input === state.board.querySelector(".board-textarea"),
         sameFilter: state.filter === state.logs.querySelector(".logs-search-input"),
         draft: state.input.value, selection: [state.input.selectionStart, state.input.selectionEnd],
-        query: state.filter.value, scope: state.logs.querySelector(".logs-scope-select").value };
+        query: state.filter.value, scope: state.logs.querySelector("[data-log-scope][aria-pressed='true']").dataset.logScope };
     }, { boardId, logsId });
     expect(controls).toEqual({ sameBoard: true, sameLogs: true, sameInput: true, sameFilter: true,
       draft: "Unsent reconnect draft", selection: [2, 7], query: "retained reconnect filter", scope: "project" });

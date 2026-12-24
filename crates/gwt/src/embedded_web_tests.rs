@@ -1531,7 +1531,7 @@ fn embedded_web_agent_color_is_bound_for_windows_wizard_and_board() {
     );
     let timeline = include_str!("../web-react/src/surfaces/BoardTimeline.jsx");
     assert!(
-        timeline.contains("data-agent-color={entry.agent_color || undefined}"),
+        timeline.contains(r#""data-agent-color": entry.agent_color || undefined"#),
         "expected embedded bundle to bind board cards from entry.agent_color",
     );
     assert!(
@@ -2546,14 +2546,12 @@ fn embedded_web_board_surface_uses_chat_first_layout() {
         "expected Board scaffold to be a chat timeline with a bottom-fixed composer",
     );
     assert!(
-        timeline.contains("board-message user")
-            && timeline.contains("board-message agent")
-            && timeline.contains("board-message system"),
-        "expected Board entries to render through user/agent/system chat message classes",
+        timeline.contains("board-message ${") && timeline.contains("board-replies"),
+        "expected Board entries to render as threads of posts and their replies",
     );
     assert!(
-        !html.contains("board-side-pane"),
-        "expected Board v1 GUI to avoid the old dashboard sidebar",
+        html.contains("board-works") && !html.contains("board-side-pane"),
+        "expected the Works column, not the old dashboard sidebar, beside the timeline",
     );
 }
 
@@ -2563,13 +2561,12 @@ fn embedded_web_board_surface_exposes_audience_reply_and_notification_ui() {
     let html = frontend_bundle_source();
 
     assert!(
-        html.contains("board-for-you-filter")
+        timeline.contains("For you (${")
             && timeline.contains("board-audience-badge")
             && timeline.contains("board-reply-button")
-            && timeline.contains("board-reply-banner")
+            && timeline.contains("board-reply-box")
             && timeline.contains("board-reply-quote")
-            && html.contains("showBoardMentionNotification")
-            && timeline.contains("Jump to original"),
+            && html.contains("showBoardMentionNotification"),
         "expected Board UI to expose mention audience, reply, quote, and notification affordances",
     );
 }
@@ -2718,27 +2715,17 @@ fn embedded_web_board_entry_ids_are_diagnostics_only() {
 }
 
 #[test]
-fn embedded_web_board_messages_put_user_on_right_and_agent_on_left() {
+fn embedded_web_board_threads_share_one_left_edge() {
+    // board-window FR-038: a thread reads top to bottom, whoever wrote it.
     let html = frontend_bundle_source();
-    fn css_block<'a>(html: &'a str, selector: &str) -> &'a str {
-        let start = html.find(selector).expect("expected CSS block");
-        let rest = &html[start..];
-        let end = rest.find('}').expect("expected CSS block end");
-        &rest[..=end]
-    }
 
-    let user_block = css_block(html, ".board-message.user {");
     assert!(
-        user_block.contains("align-self: flex-end")
-            && user_block.contains("border-bottom-right-radius"),
-        "expected user messages to render on the right, got: {user_block}",
+        html.contains(".board-replies {"),
+        "expected replies to be indented under the post they answer",
     );
-
-    let agent_block = css_block(html, ".board-message.agent {");
     assert!(
-        agent_block.contains("align-self: flex-start")
-            && agent_block.contains("border-bottom-left-radius"),
-        "expected agent messages to render on the left, got: {agent_block}",
+        !html.contains(".board-message.user {") && !html.contains(".board-message.agent {"),
+        "Board posts must not move sideways by author",
     );
 }
 
@@ -2782,14 +2769,14 @@ fn embedded_web_board_composer_is_body_first_and_resets_after_post() {
     let composer_snippet = include_str!("../web-react/src/surfaces/BoardComposer.jsx");
 
     assert!(
-        composer_snippet.contains("Share a Board update"),
+        composer_snippet.contains("Share with agents and the Project Manager."),
         "expected Board composer to expose body-first posting copy",
     );
     assert!(
         html.contains("pendingSubmit: null")
             && html.contains("existingEntryIds: new Set")
             && html.contains("const pendingSubmit = state.pendingSubmit;")
-            && html.contains("const completedSubmit = Boolean(pendingSubmit")
+            && html.contains("const completedSubmit = Boolean(postedEntry)")
             && html.contains("!pendingSubmit.existingEntryIds.has(entry.id)")
             && html.contains("state.composerBody = \"\";")
             && html.contains("state.pendingSubmit = null;")
@@ -2812,7 +2799,7 @@ fn embedded_web_board_composer_shift_enter_submits_without_ime_conflict() {
             && composer.contains("event.shiftKey")
             && composer.contains("event.nativeEvent.isComposing")
             && composer.contains("event.preventDefault()")
-            && composer.contains("onSubmit()"),
+            && composer.contains("onKeyDown={submitOnShiftEnter(onSubmit)}"),
         "expected Shift+Enter to submit while guarding IME composition",
     );
 }
@@ -3551,7 +3538,6 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
         "knowledge-split workspace-split",
         "profile-layout workspace-split",
     ];
-    assert!(root_js_module_source("/react/islands.js").contains("logs-layout workspace-split"));
     for needle in split_adopters {
         assert!(
                 js.contains(needle),

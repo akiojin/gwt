@@ -462,7 +462,7 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   assert.equal(document.querySelector(".index-search-layout").getAttribute("aria-busy"), "false");
   assert.deepEqual(sockets.at(-1).sent.filter(message => message.kind !== "search_project_index"), [
     { kind: "frontend_ready" }, { kind: "get_system_settings" },
-    { kind: "load_board", id: "board", all: false },
+    { kind: "load_board", id: "board", all: true },
     { kind: "load_logs", id: "logs", scope: "global" },
     { kind: "load_profile", id: "profile" },
     { kind: "open_release_notes", id: "release-2", focus_version: "9.38.0" },

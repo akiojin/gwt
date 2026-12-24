@@ -188,6 +188,38 @@ fn binding_for(root: &Path) -> Option<GitHubDiscussionConfig> {
     config.github_discussion
 }
 
+/// What the Board screen shows about the copy. Never asks GitHub.
+pub fn view(root: &Path) -> Option<crate::protocol::BoardDiscussionView> {
+    let binding = binding_for(root)?;
+    let detail = match load_state(root, &binding) {
+        Ok(state) => state.last_error,
+        Err(error) => Some(error),
+    };
+    Some(crate::protocol::BoardDiscussionView {
+        repository: format!("{}/{}", binding.owner, binding.repo),
+        problem: detail.as_deref().map(|error| problem(error).to_string()),
+        detail,
+    })
+}
+
+/// The saved error is the text of an [`ApiError`]; the test pins each prefix.
+fn problem(error: &str) -> &'static str {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("disabled") || lower.contains("category") {
+        "disabled"
+    } else if lower.starts_with("authentication required") || lower.contains("gh auth") {
+        "signed_out"
+    } else if lower.starts_with("rate limited") {
+        "rate_limit"
+    } else if lower.starts_with("permission denied") {
+        "permission"
+    } else if lower.starts_with("network error") || lower.starts_with("operation timed out") {
+        "network"
+    } else {
+        "other"
+    }
+}
+
 fn load_state(root: &Path, binding: &GitHubDiscussionConfig) -> Result<SyncState, String> {
     let path = coordination::coordination_dir(root).join(STATE_FILE);
     match std::fs::read(path) {
@@ -862,6 +894,50 @@ mod tests {
             number: 0,
             category: "General".into(),
         })
+    }
+    /// board-window FR-047: the screen names the copy and why it stopped.
+    #[test]
+    fn view_reports_the_repository_and_the_saved_problem() {
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        assert_eq!(view(root.path()), None);
+
+        let work = gwt_core::paths::gwt_repo_local_work_dir(root.path());
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(
+            work.join("board.toml"),
+            "provider = \"local\"\n[github_discussion]\nowner = \"example\"\nrepo = \"project\"\n",
+        )
+        .unwrap();
+        let shown = view(root.path()).unwrap();
+        assert_eq!(shown.repository, "example/project");
+        assert_eq!(shown.problem, None);
+
+        for (error, expected) in [
+            (ApiError::Unauthorized, "signed_out"),
+            (ApiError::RateLimited { retry_after: None }, "rate_limit"),
+            (
+                ApiError::PermissionDenied {
+                    message: "Resource not accessible".into(),
+                },
+                "permission",
+            ),
+            (
+                ApiError::PermissionDenied {
+                    message: "Discussions are disabled for this repo".into(),
+                },
+                "disabled",
+            ),
+            (ApiError::Network("offline".into()), "network"),
+            (ApiError::Unexpected("502".into()), "other"),
+        ] {
+            let mut state = state();
+            state.last_error = Some(error.to_string());
+            save_state(root.path(), &state).unwrap();
+            let shown = view(root.path()).unwrap();
+            assert_eq!(shown.problem.as_deref(), Some(expected), "{error}");
+            assert_eq!(shown.detail, Some(error.to_string()));
+        }
     }
     #[test]
     fn root_is_a_discussion_instead_of_a_comment() {
