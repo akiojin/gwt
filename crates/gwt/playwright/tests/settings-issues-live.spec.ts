@@ -41,7 +41,7 @@ test("Issue #6576 Autonomous explains safe feedback without changing the prefere
     await expect(control).toBeEnabled();
     const checked = await control.isChecked();
     await control.focus();
-    await expect(control).toHaveAttribute("aria-description", /structured gwt feedback without a dialog; free text is excluded.*GH_TOKEN.*GitHub CLI.*unsent/);
+    await expect(control).toHaveAttribute("aria-description", /without asking you.*Anyone can read them on GitHub.*never your text.*GH_TOKEN.*GitHub CLI.*unsent/);
     const description = await control.getAttribute("aria-describedby");
     expect(description).toBeTruthy();
     await expect(page.locator(`[id="${description}"]`)).toBeVisible();

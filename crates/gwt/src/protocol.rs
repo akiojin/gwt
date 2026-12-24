@@ -1223,6 +1223,12 @@ pub enum FrontendEvent {
         request_id: u64,
         change: crate::user_hooks::UserHookChange,
     },
+    /// SPEC bug-report-sheet: write, review and follow up one's own report.
+    BugReport {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::cli::user_report::BugReportRequest,
+    },
     /// GUI-only app-wide update preference shared by projects and the Hub.
     SetAutoApplyUpdates {
         enabled: bool,
@@ -3843,6 +3849,12 @@ pub enum BackendEvent {
         report: Option<serde_json::Value>,
         error: Option<String>,
     },
+    /// The one answer to a [`FrontendEvent::BugReport`].
+    BugReport {
+        request_id: u64,
+        #[serde(flatten)]
+        reply: crate::cli::user_report::BugReportReply,
+    },
     /// SPEC-1933 US-4: response to [`FrontendEvent::GetSystemSettings`].
     /// Carries the raw global `[ai].language` value from `~/.gwt/config.toml`
     /// (`auto` / `en` / `ja`). The frontend mirrors this value into the
@@ -4728,6 +4740,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
+        "bug_report",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    BackendEventPolicy::new(
         "system_settings",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -4938,6 +4955,7 @@ impl BackendEvent {
             BackendEvent::MigrationError { .. } => "migration_error",
             BackendEvent::UpdateSettings { .. } => "update_settings",
             BackendEvent::HookDoctor { .. } => "hook_doctor",
+            BackendEvent::BugReport { .. } => "bug_report",
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",

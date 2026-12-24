@@ -19,6 +19,8 @@ use std::{
     time::Duration,
 };
 
+pub mod user_report;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedbackCommand {
     Create(Box<FeedbackInput>),
@@ -169,6 +171,16 @@ pub fn run<E: super::CliEnv>(
         };
         match store.read_entry(id).map_err(|_| safe_storage_error())? {
             StoredFeedback::Auto(_) => return run_auto_existing(env, &store, command, out),
+            // Its author approved one press at the GUI (SPEC bug-report-sheet
+            // FR-008); an agent can read the outcome but not send it again.
+            StoredFeedback::Manual(record)
+                if record.author == gwt_core::feedback::FeedbackAuthor::User
+                    && !matches!(command, FeedbackCommand::Status { .. }) =>
+            {
+                return Err(super::io_as_api_error(io::Error::other(
+                    "a person wrote this report at the GUI; only they can send it, in Report a bug > History",
+                )));
+            }
             StoredFeedback::Manual(_) => {}
         }
     }
@@ -639,6 +651,10 @@ fn context(root: &Path) -> FeedbackContext {
                 )
             })
             .count();
+    context_with(root, active_agents)
+}
+
+fn context_with(root: &Path, active_agents: usize) -> FeedbackContext {
     FeedbackContext {
         project_root: root.to_path_buf(),
         project_hash: gwt_core::paths::project_scope_hash(root).to_string(),

@@ -12147,6 +12147,38 @@ impl AppRuntime {
         Vec::new()
     }
 
+    /// GitHub and the receipts are read off the event loop (SPEC
+    /// bug-report-sheet); every request gets exactly one answer.
+    fn spawn_bug_report(
+        &self,
+        context: &ProjectContext,
+        client_id: ClientId,
+        request_id: u64,
+        request: gwt::cli::user_report::BugReportRequest,
+    ) -> Vec<OutboundEvent> {
+        let proxy = self.proxy.for_project(context.clone());
+        let project_root = context.project_root.clone();
+        let worker_client = client_id.clone();
+        let Err(error) = self.blocking_tasks.try_spawn(move || {
+            let reply = gwt::cli::user_report::answer(&project_root, request);
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                worker_client,
+                BackendEvent::BugReport { request_id, reply },
+            )]));
+        }) else {
+            return Vec::new();
+        };
+        vec![OutboundEvent::reply(
+            client_id,
+            BackendEvent::BugReport {
+                request_id,
+                reply: gwt::cli::user_report::BugReportReply::Failed {
+                    reason: format!("gwt could not start this work: {error}"),
+                },
+            },
+        )]
+    }
+
     fn spawn_agent_backend_connection_probe(
         &mut self,
         client_id: ClientId,
@@ -12582,6 +12614,15 @@ impl AppRuntime {
                     self.update_settings_event(None),
                 )]
             }
+            FrontendEvent::BugReport { request_id, .. } => vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::BugReport {
+                    request_id,
+                    reply: gwt::cli::user_report::BugReportReply::Failed {
+                        reason: "Open a project to report a bug.".into(),
+                    },
+                },
+            )],
             FrontendEvent::GetHookDoctor { request_id, .. }
             | FrontendEvent::UpdateUserHooks { request_id, .. } => vec![OutboundEvent::reply(
                 client_id,
@@ -14030,6 +14071,10 @@ impl AppRuntime {
             FrontendEvent::GetHookDoctor { request_id, repair } => {
                 self.spawn_hook_doctor(context, client_id, request_id, repair, None)
             }
+            FrontendEvent::BugReport {
+                request_id,
+                request,
+            } => self.spawn_bug_report(context, client_id, request_id, request),
             FrontendEvent::UpdateUserHooks { request_id, change } => {
                 self.spawn_hook_doctor(context, client_id, request_id, false, Some(change))
             }

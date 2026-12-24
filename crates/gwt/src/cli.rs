@@ -38,6 +38,7 @@ pub(crate) mod index;
 pub(crate) mod intake_inspection;
 pub(crate) mod intake_outcome;
 pub(crate) mod issue;
+pub use feedback::user_report;
 pub use issue::force_stop_project_launch;
 pub use mobile::MobileCommand;
 mod issue_spec;

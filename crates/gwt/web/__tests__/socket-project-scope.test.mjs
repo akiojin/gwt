@@ -112,6 +112,8 @@ function fixture({ routeProjectKey = null } = {}) {
     received: [], receive(event) { context.received.push(event); },
     uiTraceWiring: { isTracing: () => false }, traceUi() {},
   });
+  context.bugReportReconnects = 0;
+  context.bugReport = { reconnect() { context.bugReportReconnects++; } };
   let releaseRequestSequence = 0;
   context.releaseNotesWindow = createReleaseNotesWindow({
     document: parseHTML("<html><body></body></html>").document,
@@ -962,6 +964,23 @@ test("switch mutations never queue or replay, and a closed-socket race retains a
   assert.equal(context.pendingMessages.length, 0);
 });
 
+
+// SPEC bug-report-sheet FR-009: a press while disconnected must not publish later.
+test("a bug report uses only the current live socket and never queues a replay", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  context.connectSocket();
+  sockets[1].open();
+  const report = { kind: "bug_report", request_id: 1, action: "send", draft: { text: "It stopped" }, digest: "d" };
+  assert.equal(context.send(report), "sent");
+  sockets[1].close();
+  assert.equal(context.send(report), "unavailable");
+  assert.equal(context.pendingMessages.length, 0);
+  const reconnects = context.bugReportReconnects;
+  context.connectSocket();
+  sockets.at(-1).open();
+  assert.ok(sockets.at(-1).sent.every(message => message.kind !== "bug_report"));
+  assert.equal(context.bugReportReconnects, reconnects + 1);
+});
 
 test("Hook Doctor repair uses only the current live socket and never queues a replay", () => {
   const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
