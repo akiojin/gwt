@@ -4190,7 +4190,7 @@ mod tests {
             "the question, your recommendation and rationale using the",
             "role-and-boundaries.md#choice-first-questions",
             "Build a stalled-item inventory every cycle",
-            "`needs_human`, decision waits, ownerless pull requests, open PRs that are `CI-RED`, `CONFLICTED`, `AUTO-MERGE-STALLED`, or `escalation_due`, pending PM-owned feedback triage, and quiet agents",
+            "`needs_human`, `assignment_waits`, decision waits, ownerless pull requests, open PRs that are `CI-RED`, `CONFLICTED`, `AUTO-MERGE-STALLED`, or `escalation_due`, pending PM-owned feedback triage, and quiet agents",
             "Advance at least one item from that inventory in every cycle",
             "Inventory membership alone does not require another Report",
             "The same material state on the next tick creates zero cards",
