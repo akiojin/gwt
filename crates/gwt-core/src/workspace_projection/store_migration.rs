@@ -50,7 +50,7 @@ use crate::{
 
 use super::persistence::{
     container_detachments_path, load_container_detachments, merge_container_detachments,
-    WORKSPACE_STATE_TRANSACTION_COORDINATOR_DIR,
+    workspace_work_items_overlay_path, WORKSPACE_STATE_TRANSACTION_COORDINATOR_DIR,
 };
 
 /// Schema version of [`QuarantineManifest`].
@@ -443,8 +443,16 @@ pub fn apply_store_consolidation(
     }
 
     let canonical_works = gwt_project_state_works_path(&confirmed.canonical_hash);
-    let works_snapshot = read_optional_bytes(&canonical_works)?;
-    let detachments_snapshot = read_optional_bytes(&container_detachments_path(&canonical_works))?;
+    // The overlay holds the updates made since `works.json` was last written
+    // whole, and the rebuild discards it. Both have to come back together.
+    let snapshots = [
+        canonical_works.clone(),
+        workspace_work_items_overlay_path(&canonical_works),
+        container_detachments_path(&canonical_works),
+    ]
+    .into_iter()
+    .map(|path| Ok((read_optional_bytes(&path)?, path)))
+    .collect::<ConsolidationResult<Vec<_>>>()?;
     let mut moved: Vec<MovedStore> = Vec::new();
 
     leases.release_source_leases_before_move();
@@ -462,12 +470,7 @@ pub fn apply_store_consolidation(
             work_item_count,
         }),
         Err(error) => {
-            rollback(
-                &canonical_works,
-                works_snapshot.as_deref(),
-                detachments_snapshot.as_deref(),
-                &moved,
-            );
+            rollback(&snapshots, &moved);
             Err(error)
         }
     }
@@ -778,6 +781,11 @@ fn rebuild_canonical_projection(
         )
     })?;
 
+    // Issue #8150: the next intake folds every source and the corpus again.
+    crate::work_history::forget_ledger(canonical_works).map_err(|error| {
+        NeedsHuman::new(StoreConsolidationRefusal::CorruptInput, error.to_string())
+    })?;
+
     let readback = load_workspace_work_items_from_path(canonical_works)
         .map_err(|error| {
             NeedsHuman::new(
@@ -845,12 +853,7 @@ fn load_store_projection(
     })
 }
 
-fn rollback(
-    canonical_works: &Path,
-    snapshot: Option<&[u8]>,
-    detachments_snapshot: Option<&[u8]>,
-    moved: &[MovedStore],
-) {
+fn rollback(snapshots: &[(Option<Vec<u8>>, PathBuf)], moved: &[MovedStore]) {
     for entry in moved {
         clear_read_only(&entry.manifest);
         let _ = fs::remove_file(&entry.manifest);
@@ -858,13 +861,7 @@ fn rollback(
             let _ = fs::rename(&entry.quarantined, &entry.source);
         }
     }
-    for (path, snapshot) in [
-        (canonical_works, snapshot),
-        (
-            container_detachments_path(canonical_works).as_path(),
-            detachments_snapshot,
-        ),
-    ] {
+    for (snapshot, path) in snapshots {
         match snapshot {
             Some(bytes) => {
                 let _ = fs::write(path, bytes);

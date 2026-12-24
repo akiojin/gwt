@@ -13179,6 +13179,10 @@ impl IssueMonitorState {
         self.launch_auth_required = false;
     }
 
+    pub(crate) fn clear_authority_recovery_blocked(&mut self) {
+        self.scan_recovery_error = None;
+    }
+
     pub fn record_launch_auth_required(&mut self, now: impl Into<String>) {
         self.last_scan_at = Some(now.into());
         self.last_error = Some(github_auth_setup_message().to_string());

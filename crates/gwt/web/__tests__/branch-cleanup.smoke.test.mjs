@@ -492,6 +492,9 @@ test("Workspace-owned cleanup result re-renders the modal even without a Branche
     },
     workspaceWindowId,
   );
+  // Nothing has judged the worktree yet, so the dialog must not promise.
+  assert.doesNotMatch(dialogEl.textContent, /\bsafe\b/);
+  assert.match(dialogEl.textContent, /Checked again before anything is deleted/);
   const submitButton = Array.from(dialogEl.querySelectorAll("button")).find(
     (button) => button.textContent === "Run cleanup",
   );

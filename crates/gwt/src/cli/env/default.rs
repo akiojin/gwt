@@ -632,7 +632,12 @@ impl CliEnv for DefaultCliEnv {
         )
     }
     fn comment_on_pr(&mut self, number: u64, body: &str) -> io::Result<()> {
-        crate::cli::pr::comment_on_pr_via_gh(&self.repo_path, number, body)
+        crate::cli::pr::comment_on_pr_via_gh(
+            &format!("{}/{}", self.owner, self.repo),
+            &self.repo_path,
+            number,
+            body,
+        )
     }
     fn fetch_pr_reviews(&mut self, number: u64) -> io::Result<Vec<PrReview>> {
         crate::cli::pr::fetch_pr_reviews_via_gh(&self.owner, &self.repo, number)
@@ -662,7 +667,12 @@ impl CliEnv for DefaultCliEnv {
         )
     }
     fn fetch_actions_run_log(&mut self, run_id: u64) -> io::Result<String> {
-        crate::cli::actions::fetch_actions_run_log_via_gh(&self.repo_path, run_id)
+        crate::cli::actions::fetch_actions_run_log_via_gh(
+            &self.owner,
+            &self.repo,
+            &self.repo_path,
+            run_id,
+        )
     }
     fn fetch_actions_job_log(&mut self, job_id: u64) -> io::Result<String> {
         crate::cli::actions::fetch_actions_job_log_via_gh(
