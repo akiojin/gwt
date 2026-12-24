@@ -705,11 +705,11 @@ test.describe("shared header and footer", () => {
     await expect(page.getByRole("menu")).toHaveCount(0);
     expect(await sentKinds(page)).toContain("create_window:settings");
 
-    // AC-1: the bell opens the notification drawer.
+    // AC-1: the bell opens the notification screen and goes back.
     await entry(page, "notifications").click();
     await expect(page.locator("#notification-center")).toBeVisible();
     await expect(entry(page, "notifications")).toHaveAttribute("aria-expanded", "true");
-    await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+    await page.locator("#op-notifications-button").click();
     await expect(page.locator("#notification-center")).toBeHidden();
 
     // Every destination has a screen on a project page (Issue #7639 gave

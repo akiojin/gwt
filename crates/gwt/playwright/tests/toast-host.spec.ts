@@ -4,16 +4,17 @@
  * v1 routed the bottom-right `alerts` region (completion / attention /
  * board-mention) through `createToastStack`; the first describe below keeps
  * that regression coverage. v2 retired the top-right autonomous `log` region
- * in favour of the operator-rail bell + unread badge + history drawer, so the
- * second describe boots the full frontend against a fixture WebSocket and
- * asserts what only a real browser proves: the retired region is absent, the
- * bell/badge/drawer wiring works end to end (click, Esc, ×, clear-all), the
- * history scrolls inside the drawer, and FR-017 Issue-window errors are read
+ * in favour of the header bell + unread badge + history screen, so the second
+ * describe boots the full frontend against a fixture WebSocket and asserts
+ * what only a real browser proves: the retired region is absent, the
+ * bell/badge/screen wiring works end to end (click, Esc, ×, clear-all), the
+ * history scrolls inside its screen, and FR-017 Issue-window errors are read
  * only in the notification center — never rendered in the Issue window.
  */
 import { expect, test } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { gotoLiveGwt, readLiveHubCatalog } from "./_helpers/live-gwt";
+import { clearNotifications } from "./_helpers/notifications";
 
 test("Issue #5333: Issues naming across Issues, Settings and notifications (isolated checkout)", async ({ page }, info) => {
   test.setTimeout(120_000);
@@ -371,8 +372,8 @@ test("Issue #6932 Issues notifications group repeated failures and continued/sta
   const drawer = page.locator("#notification-center");
   const rows = drawer.locator(".notification-center__item");
   await bell.click();
-  await drawer.getByRole("button", { name: "Clear all", exact: true }).click();
-  await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+  await clearNotifications(drawer);
+  await page.locator("#op-notifications-button").click();
   // Deterministic receive events exercise binary-served app wiring, without
   // triggering real autonomous launches or changing the backend protocol.
   await page.evaluate(() => {
@@ -399,13 +400,14 @@ test("Issue #6932 Issues notifications group repeated failures and continued/sta
   await expect(bell.locator(".app-head__error")).toBeVisible();
   await bell.click();
   await expect(rows).toHaveCount(5);
-  await expect(rows.first()).toContainText("Needs your attention #5016");
+  await expect(rows.first()).toContainText("Needs your attention");
+  await expect(rows.first().locator(".notification-center__source")).toContainText("#5016");
   await expect(rows.first()).toHaveAttribute("data-level", "error");
   await expect(rows.filter({ hasText: "Repeated notice" })).toHaveCount(1);
   await expect(rows.filter({ hasText: "Repeated notice" }).locator(".notification-center__count")).toHaveText("×2");
   await expect(rows.filter({ hasText: "Issues launch requested" })).toHaveCount(3);
-  await expect(rows.last()).toContainText("Issues #5016");
-  await expect(badge).toBeHidden();
+  await expect(rows.last().locator(".notification-center__source")).toContainText("#5016");
+  await expect(badge, "showing the screen reads nothing").toHaveText("1");
   const launchRow = drawer.locator('[data-error-key="issue-monitor:launch-requested:5016"]');
   await expect(launchRow).toHaveCount(1);
   await launchRow.locator(".notification-center__dismiss").click();
@@ -421,7 +423,7 @@ test("Issue #6932 Issues notifications group repeated failures and continued/sta
   await testInfo.attach(`monitor-notifications-${theme}`, { path: screenshot, contentType: "image/png" });
   await drawer.getByRole("button", { name: "Clear all", exact: true }).click();
   await expect(rows).toHaveCount(0);
-  await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+  await page.locator("#op-notifications-button").click();
   await expect(drawer).toBeHidden();
   const failure = { kind: "issue_monitor_toast", level: "error",
     message: "Issues scan failed at open-pr-readback stage: GitHub connection failed" };
@@ -429,8 +431,8 @@ test("Issue #6932 Issues notifications group repeated failures and continued/sta
   await expect(rows).toHaveCount(1);
   await expect(rows.locator(".notification-center__count")).toHaveText("×5");
   await bell.click();
-  await drawer.getByRole("button", { name: "Clear all", exact: true }).click();
-  await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+  await clearNotifications(drawer);
+  await page.locator("#op-notifications-button").click();
   for (const disposition of ["stale_readback", "previous_candidates"]) {
     const message = `scan continued: candidate-load failed (continued_with_${disposition}): offline`;
     await inject(page, { ...failure, message });
@@ -441,7 +443,8 @@ test("Issue #6932 Issues notifications group repeated failures and continued/sta
   const stalled = "Issues scan stalled; last scan at 2026-11-09T00:00:00Z; previous failure: issue #42: needs_human: decision needed";
   await inject(page, { ...failure, message: stalled });
   await bell.click();
-  await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+  await drawer.getByRole("button", { name: "Mark 1 as read", exact: true }).click();
+  await page.locator("#op-notifications-button").click();
   await inject(page, { ...failure, message: stalled.replace("00:00:00Z", "00:01:00Z") });
   await expect(rows).toHaveCount(1);
   await expect(badge).toBeHidden();
@@ -518,7 +521,7 @@ test.describe("toast-host alerts region (real browser, SPEC #3206 P1)", () => {
   });
 
   // SPEC #6476 T-005c (AC-1): the dismiss control was a 20x19px target on a
-  // phone. Below 601px it is a 44px tap target; wider layouts keep 20px.
+  // phone. Below 601px it is a 44px tap target; wider layouts keep 24px.
   test.describe("on a phone", () => {
     test.use({ hasTouch: true });
     test("the dismiss control is a 44px tap target that dismisses only its toast", async ({ page }) => {
@@ -531,7 +534,7 @@ test.describe("toast-host alerts region (real browser, SPEC #3206 P1)", () => {
       const dismiss = (id: string) => page.locator(`.toast-alerts__item[data-toast-id="${id}"] .toast-alerts__dismiss`);
       await page.setViewportSize({ width: 601, height: 900 });
       await push("desktop");
-      expect((await dismiss("desktop").boundingBox())!.width, "601px keeps the desktop width").toBe(20);
+      expect((await dismiss("desktop").boundingBox())!.width, "601px keeps the desktop width").toBe(24);
       const layout = (id: string) => page.locator(`.toast-alerts__item[data-toast-id="${id}"]`).evaluate(item => {
         const box = (selector: string) => item.querySelector(selector)!.getBoundingClientRect();
         const outer = item.getBoundingClientRect();
@@ -922,7 +925,7 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     await expect(drawer).toContainText("Update to v9.99.0 failed: still running v9.98.0");
     await expect(drawer).toContainText("Click the version label to open Release Notes and retry.");
     await drawer.screenshot({ path: info.outputPath("update-failure-notification.png") });
-    await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+    await page.locator("#op-notifications-button").click();
     await page.locator("#app-version").click();
     const releaseNotes = page.locator("#release-notes-window");
     await releaseNotes.locator('.release-notes-sidebar-item[data-version="9.99.0"]').click();
@@ -967,7 +970,7 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     await expect(notice).toHaveText("Update v9.99.0 ready — Restart now");
   });
 
-  test("the top-right log region is gone; autonomous events land in the bell badge and the drawer (newest on top, scrollable)", async ({
+  test("the top-right log region is gone; autonomous events land in the bell badge and the screen (newest on top, scrollable)", async ({
     page,
   }) => {
     const bell = page.locator("#op-notifications-button");
@@ -985,7 +988,7 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
 
     // FR-012 / Sc 6: no floating top-right region anywhere in the page.
     await expect(page.locator(".autonomous-notifications")).toHaveCount(0);
-    // FR-009 / Sc 5: unread notices with an error mark while the drawer is closed.
+    // FR-009 / Sc 5: unread notices with an error mark.
     await expect(bell).toHaveAttribute("data-unread", "12");
     await expect(bell.locator(".app-head__error")).toBeVisible();
     await expect(badge).toBeHidden();
@@ -993,28 +996,27 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
 
     await bell.click();
     const drawer = page.locator("#notification-center");
-    await expect(drawer).toHaveAttribute("data-open", "true");
     await expect(drawer).toBeVisible();
     await expect(bell).toHaveAttribute("aria-expanded", "true");
-    // FR-014: opening reads everything.
+    // FR-014: showing the screen reads nothing; the button reads everything.
+    await expect(bell).toHaveAttribute("data-unread", "12");
+    await drawer.getByRole("button", { name: "Mark 12 as read", exact: true }).click();
     await expect(bell).toHaveAttribute("data-unread", "0");
     await expect(bell.locator(".app-head__error")).toBeHidden();
 
     const rows = drawer.locator(".notification-center__item");
     await expect(rows).toHaveCount(12);
-    await expect(rows.first()).toContainText("Issues #3011");
+    await expect(rows.first().locator(".notification-center__source")).toContainText("#3011");
     await expect(rows.first()).toContainText("autonomous event 11");
     await expect(rows.first()).toHaveAttribute("data-level", "error");
     await expect(rows.last()).toContainText("#3000");
 
-    // Issue #3979 — triage rows. Resolved in the real engine so the named grid
-    // areas, the per-severity marker shapes and the color-mix tints are all
-    // exercised in whichever theme this project runs.
+    // Issue #3979 / FR-025 — the row, resolved in the real engine in whichever
+    // theme this project runs.
     await expect(rows.first()).toHaveAttribute("data-severity", "critical");
     const marker = rows.first().locator(".notification-center__severity");
     await expect(marker).toHaveAttribute("data-severity", "critical");
-    await expect(marker).toHaveAttribute("aria-label", "Critical");
-    await expect(marker).toHaveText("!");
+    await expect(marker).toHaveAttribute("aria-label", "Error");
 
     const triage = await page.evaluate(() => {
       const markerFor = (severity: string) =>
@@ -1030,57 +1032,50 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
         severities: [...document.querySelectorAll(".notification-center__item")].map(
           (item) => (item as HTMLElement).dataset.severity,
         ),
-        radii: ["critical", "good", "neutral"].map(
-          (severity) => getComputedStyle(markerFor(severity)).borderTopLeftRadius,
-        ),
-        glyphs: ["critical", "good", "neutral"].map(
-          (severity) => markerFor(severity).textContent?.trim(),
-        ),
+        colors: ["critical", "neutral"].map((severity) => getComputedStyle(markerFor(severity)).color),
+        shapes: ["critical", "neutral"].map((severity) => markerFor(severity).innerHTML),
         markerLeadsTitle: box(critical).left < box(title).left,
         timeFollowsTitle: box(time).left > box(title).left,
         titleAndTimeShareALine: Math.abs(box(title).top - box(time).top) < box(title).height,
-        messageBelowTitle:
-          box(row.querySelector(".notification-center__message") as HTMLElement).top
+        metaBelowTitle:
+          box(row.querySelector(".notification-center__meta") as HTMLElement).top
           >= box(title).bottom,
-        stripe: getComputedStyle(row).borderLeftColor,
       };
     });
     expect(new Set(triage.severities)).toEqual(new Set(["critical", "good", "neutral"]));
-    expect(new Set(triage.radii).size).toBeGreaterThanOrEqual(2);
-    expect(new Set(triage.glyphs).size).toBe(3);
+    expect(new Set(triage.colors).size).toBe(2);
+    expect(new Set(triage.shapes).size).toBe(2);
     expect(triage.markerLeadsTitle).toBe(true);
     expect(triage.timeFollowsTitle).toBe(true);
     expect(triage.titleAndTimeShareALine).toBe(true);
-    expect(triage.messageBelowTitle).toBe(true);
-    expect(triage.stripe).not.toBe("");
+    expect(triage.metaBelowTitle).toBe(true);
 
-    // The history scrolls inside the drawer body instead of growing the page.
+    // The history scrolls inside its screen instead of growing the page, and
+    // covers nothing.
     const scroll = await page.evaluate(() => {
-      const body = document.querySelector("#notification-center .notification-center__body") as HTMLElement;
-      const drawerNode = document.getElementById("notification-center") as HTMLElement;
-      const styles = getComputedStyle(body);
+      const screen = document.getElementById("notification-center") as HTMLElement;
+      const styles = getComputedStyle(screen);
       return {
         overflowY: styles.overflowY,
-        drawerPosition: getComputedStyle(drawerNode).position,
-        drawerZ: getComputedStyle(drawerNode).zIndex,
-        noticeStackZ: getComputedStyle(document.getElementById("operator-notice-stack") as HTMLElement).zIndex,
+        position: styles.position,
+        inPane: Boolean(screen.closest('.split-pane[data-surface="notifications"]')),
         pageScrollHeight: document.documentElement.scrollHeight,
         viewportHeight: window.innerHeight,
       };
     });
     expect(scroll.overflowY).toBe("auto");
-    expect(scroll.drawerPosition).toBe("fixed");
-    // FR-015: persistent drawer never outranks the transient notice stack.
-    expect(Number(scroll.drawerZ)).toBeLessThan(Number(scroll.noticeStackZ));
+    expect(scroll.position).toBe("static");
+    expect(scroll.inPane).toBe(true);
     expect(scroll.pageScrollHeight).toBeLessThanOrEqual(scroll.viewportHeight);
 
-    // Esc closes and returns aria-expanded.
+    // Esc goes back to the screen before and returns aria-expanded.
     await page.keyboard.press("Escape");
-    await expect(drawer).toHaveAttribute("data-open", "false");
+    await expect(drawer).toBeHidden();
+    await expect(page.locator('.split-pane[data-active="true"]')).toHaveAttribute("data-surface", "issues");
     await expect(bell).toHaveAttribute("aria-expanded", "false");
   });
 
-  test("per-row dismiss and clear-all work on real clicks; the backdrop closes the drawer", async ({ page }) => {
+  test("per-row dismiss and clear-all work on real clicks; the bell goes back", async ({ page }) => {
     await inject(page, { kind: "issue_monitor_toast", level: "info", message: "first", issue_number: 1 });
     await inject(page, { kind: "issue_monitor_toast", level: "warn", message: "second", issue_number: 2 });
     await page.locator("#op-notifications-button").click();
@@ -1096,8 +1091,8 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     await expect(rows).toHaveCount(0);
     await expect(drawer.locator(".notification-center__empty")).toBeVisible();
 
-    await page.locator("#notification-center-backdrop").click({ position: { x: 20, y: 20 } });
-    await expect(drawer).toHaveAttribute("data-open", "false");
+    await page.locator("#op-notifications-button").click();
+    await expect(drawer).toBeHidden();
   });
 
   test("FR-017: an Issues error is read only in the notification center, never in the Issue window", async ({
@@ -1139,7 +1134,7 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     await inject(page, status("issue #3785: gh issue list: github_rate_limited (retry)", "2026-11-09T00:01:00Z"));
     await page.locator("#op-notifications-button").click();
     const drawer = page.locator("#notification-center");
-    await expect(drawer).toHaveAttribute("data-open", "true");
+    await expect(drawer).toBeVisible();
     const row = drawer.locator('.notification-center__item[data-error-key^="issue-monitor:"]').filter({ hasText: "issue #3785: gh issue list: github_rate_limited (retry)" });
     await expect(row).toHaveCount(1);
     await expect(row).toHaveAttribute("data-level", "error");
@@ -1149,8 +1144,8 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     await expect(summary).toContainText(/scan failed.*out of date.*Check Issues/);
     await expect(summary).not.toContainText("github_rate_limited");
     const details = row.locator(".notification-center__details");
-    await expect(details.locator("summary")).toBeVisible();
-    await details.locator("summary").click();
+    await expect(details).toBeHidden();
+    await row.getByRole("button", { name: "Show details" }).click();
     await expect(details.locator(".notification-center__details-content")).toBeVisible();
     await expect(details).toContainText("github_rate_limited (retry)");
     await page.keyboard.press("Escape");
@@ -1164,10 +1159,10 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     const rendered = await row.evaluate((rowNode) => {
       return {
         theme: document.documentElement.getAttribute("data-theme"),
-        rim: getComputedStyle(rowNode).borderLeftColor,
+        mark: getComputedStyle(rowNode.querySelector(".notification-center__severity")!).color,
       };
     });
-    expect(rendered.rim).not.toBe("");
+    expect(rendered.mark).not.toBe("");
     expect(["dark", "light", null]).toContain(rendered.theme);
   });
 });

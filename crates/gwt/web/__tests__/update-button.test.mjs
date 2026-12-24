@@ -1585,7 +1585,7 @@ test("issue #7248: app.js records every apply failure outside the CTA status gat
   assert.match(block, /updateApplyFailureModel\.update\(\(\) => failure\)/);
   assert.match(block, /applyUpdateApplyError\(failure\)/);
   const failureSink = appSource.match(/updateApplyFailureModel\.subscribe\([\s\S]*?\n      \}\);/)?.[0];
-  assert.match(failureSink, /notificationCenter\.recordError\(\{ category: "info", \.\.\.updateApplyFailureNotice\(failure\) \}\)/);
+  assert.match(failureSink, /notificationCenter\.recordError\(\{ category: "info", target: SETTINGS_SCREEN, \.\.\.updateApplyFailureNotice\(failure\) \}\)/);
   assert.match(failureSink, /applyUpdateApplyFailure\(failure\)/);
   assert.doesNotMatch(failureSink, /status/, "the history sink never reads the CTA status");
   const resultSink = appSource.match(/updateApplyResultModel\.subscribe\([\s\S]*?\n      \}\);/)?.[0];

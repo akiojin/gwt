@@ -56,7 +56,7 @@ const COPY = {
 // surface is showing.
 const HEADER_DESTINATIONS = Object.freeze([
   { id: "decisions", kind: "decisions", surface: "decisions" },
-  { id: "notifications", kind: "notifications" },
+  { id: "notifications", kind: "notifications", surface: "notifications" },
   { id: "projects", surface: "projects" },
   { id: "environments", surface: "environments" },
   { id: "menu", kind: "menu" },
@@ -122,7 +122,7 @@ function chromeView(state, handlers) {
     } else if (destination.kind === "notifications") {
       const unread = countOf(state.unread);
       const decisions = countOf(state.unreadDecisions);
-      // The notification drawer and its tests address the entry by this id.
+      // The notification screen and its tests address the entry by this id.
       view.elementId = "op-notifications-button";
       view.controls = "notification-center";
       view.expanded = Boolean(state.notificationsOpen);
