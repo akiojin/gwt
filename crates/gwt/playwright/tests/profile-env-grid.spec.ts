@@ -221,11 +221,12 @@ test.describe("Profile environment variable grid", () => {
   });
 
   // Issue #8991: each reply reaches the view on its own, after the next save left.
+  // Text is inserted at once, so no autosave leaves halfway through it.
   test("keeps the focused field while overlapping saves are answered", async ({ page }) => {
     const { profile, value } = await openWithOverlappingSaves(page);
     await replyToSave(page);
     await replyToSave(page);
-    await page.keyboard.type("XYZ");
+    await page.keyboard.insertText("XYZ");
     await expect(value).toBeFocused();
     await expect(value).toHaveValue("/abXYZ");
     await waitForPendingSaves(page, 1);
@@ -239,21 +240,51 @@ test.describe("Profile environment variable grid", () => {
     await profile.getByRole("button", { name: "+ Add variable" }).click();
     const key = profile.locator('input[aria-label^="Environment variable key"]').last();
     await key.click();
-    await page.keyboard.type("CUSTOM_");
+    await page.keyboard.insertText("CUSTOM_");
     await waitForPendingSaves(page, 1);
-    await page.keyboard.type("FLAG");
+    await page.keyboard.insertText("FLAG");
     await waitForPendingSaves(page, 2);
     const value = profile.locator('.profile-env-row').last().locator('input[aria-label^="Set value"]');
     // Leaving the key field sends its save at once.
     await value.click();
     await waitForPendingSaves(page, 3);
     for (let reply = 0; reply < 3; reply += 1) await replyToSave(page);
-    await page.keyboard.type("1");
+    await page.keyboard.insertText("1");
     await expect(value).toBeFocused();
     await expect(value).toHaveValue("1");
     await waitForPendingSaves(page, 1);
     expect(await page.evaluate(() => (window as any).__profileFixtureSends.at(-1).env_vars))
       .toEqual([{ key: "CUSTOM_FLAG", value: "1" }]);
+  });
+
+  test("keeps a row added while the previous value is being saved", async ({ page }) => {
+    const profile = await openHeldProfile(page);
+    await page.evaluate(() => (window as any).__profileFixtureDeactivate());
+    const useAsDefault = profile.getByRole("button", { name: "Use as device default" });
+    await expect(useAsDefault).toBeEnabled();
+    await profile.locator('.profile-env-row[data-env-key="PATH"] input').click();
+    await page.keyboard.insertText("/a");
+    await profile.getByRole("button", { name: "+ Add variable" }).click();
+    const key = profile.locator('input[aria-label^="Environment variable key"]');
+    await key.click();
+    await expect(useAsDefault).toBeDisabled();
+    // The autosave timer may have fired before the click left the field.
+    const pending = await page.evaluate(() => (window as any).__profileFixturePendingSaves.length);
+    expect(pending).toBeGreaterThan(0);
+    for (let reply = 0; reply < pending; reply += 1) await replyToSave(page);
+    await expect(useAsDefault).toBeEnabled();
+    await expect(key).toBeFocused();
+    await page.keyboard.insertText("ADDED");
+    await expect(key).toHaveValue("ADDED");
+    await waitForPendingSaves(page, 1);
+    expect(await page.evaluate(() => (window as any).__profileFixtureSends.at(-1).env_vars))
+      .toEqual([{ key: "ADDED", value: "" }, { key: "PATH", value: "/a" }]);
+    await replyToSave(page);
+    // Leaving a field saves it, and that must not swallow the click that left it.
+    await page.keyboard.insertText("_NEXT");
+    await useAsDefault.click();
+    await expect.poll(() => page.evaluate(() => (window as any).__profileFixtureSends
+      .filter((message) => message.kind === "set_active_profile").length)).toBe(1);
   });
 
   for (const failed of [0, 1]) {
@@ -262,7 +293,7 @@ test.describe("Profile environment variable grid", () => {
       await replyToSave(page, failed === 0 ? "fixture save failed" : "");
       await replyToSave(page, failed === 1 ? "fixture save failed" : "");
       await expect(profile.locator(".profile-status.error")).toHaveCount(failed);
-      await page.keyboard.type("XYZ");
+      await page.keyboard.insertText("XYZ");
       await expect(value).toBeFocused();
       await expect(value).toHaveValue("/abXYZ");
       await waitForPendingSaves(page, 1);
@@ -283,7 +314,7 @@ test.describe("Profile environment variable grid", () => {
     await nextFrames(page);
     await value.focus();
     await page.keyboard.press("End");
-    await page.keyboard.type("XYZ");
+    await page.keyboard.insertText("XYZ");
     await expect(value).toHaveValue("/abXYZ");
     await waitForPendingSaves(page, 1);
     await replyToSave(page);
@@ -677,9 +708,9 @@ async function openWithOverlappingSaves(page) {
   const profile = await openHeldProfile(page);
   const value = profile.locator('.profile-env-row[data-env-key="PATH"] input');
   await value.click();
-  await page.keyboard.type("/a");
+  await page.keyboard.insertText("/a");
   await waitForPendingSaves(page, 1);
-  await page.keyboard.type("b");
+  await page.keyboard.insertText("b");
   await waitForPendingSaves(page, 2);
   return { profile, value };
 }
@@ -794,6 +825,10 @@ async function installProfileBackend(page, { holdSaves = false } = {}) {
     window.__profileFixtureDropConnection = () => {
       pendingSaves.length = 0;
       liveSocket.close();
+    };
+    window.__profileFixtureDeactivate = () => {
+      snapshot.profiles[0].is_active = false;
+      liveSocket.emit({ kind: "profile_snapshot", id: profileWindow.id, snapshot });
     };
     window.__profileFixtureChangeOsPath = (value) => {
       snapshot.os_env[1].value = value;

@@ -343,6 +343,20 @@ export function createProfileWindowSurface({
         } else if (data.loading || data.saving) {
           status.classList.add("info");
         }
+        updateProfileActions(windowId);
+      }
+
+      // Fields drawn while a request was open may outlive its reply, so enable
+      // their buttons again. A save must not disable them: it starts when a click
+      // on one of them leaves a field, and that click would be lost.
+      function updateProfileActions(windowId) {
+        if (profileData(windowId).loading) return;
+        const element = windowMap.get(windowId);
+        const selected = selectedProfileEntry(ensureProfileState(windowId));
+        const activate = element?.querySelector("[data-action='activate-profile']");
+        const remove = element?.querySelector("[data-action='delete-profile']");
+        if (activate) activate.disabled = !selected || selected.is_active;
+        if (remove) remove.disabled = !selected || selected.is_default || selected.is_active;
       }
 
       function profileHasEditableFocus(windowId) {
@@ -360,10 +374,9 @@ export function createProfileWindowSurface({
       // autosave changes none of it, however many saves overlap and whether
       // their replies arrive one by one, merged, or never (Issue #8991).
       function profileRenderContext(state) {
-        const { snapshot, loading } = profileData(state.windowId);
+        const { snapshot } = profileData(state.windowId);
         return JSON.stringify([
           state.selectedProfile,
-          loading,
           snapshot?.os_env,
           snapshot?.profiles?.map((profile) => profile.name === state.selectedProfile
             ? { ...profile, description: null, env_vars: null, disabled_env: null }
@@ -601,12 +614,14 @@ export function createProfileWindowSurface({
         const actions = createNode("div", "profile-inline-actions");
         const activeButton = createNode("button", "wizard-button", "Use as device default");
         activeButton.type = "button";
+        activeButton.dataset.action = "activate-profile";
         activeButton.disabled = selected.is_active || data.loading;
         activeButton.addEventListener("click", () => setActiveProfile(windowId));
         actions.appendChild(activeButton);
 
         const deleteButton = createNode("button", "wizard-button", "Delete");
         deleteButton.type = "button";
+        deleteButton.dataset.action = "delete-profile";
         deleteButton.disabled = selected.is_default || selected.is_active || data.loading;
         if (selected.is_default) deleteButton.title = "The built-in set cannot be deleted.";
         else if (selected.is_active) deleteButton.title = "Choose another device default before deleting this set.";
