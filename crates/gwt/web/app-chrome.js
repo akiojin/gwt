@@ -70,7 +70,7 @@ const COPY = {
 // pages without a project's own rail.
 const DESTINATIONS = Object.freeze([
   { id: "decisions", kind: "decisions", surface: "decisions", place: "head" },
-  { id: "notifications", kind: "notifications", place: "head" },
+  { id: "notifications", kind: "notifications", surface: "notifications", place: "head" },
   { id: "home", surface: "home", place: "main", opens: "pm" },
   { id: "side-decisions", copy: "decisions", kind: "decisions", surface: "decisions", place: "main", opens: "decisions" },
   { id: "themes", surface: "themes", place: "project" },
@@ -78,6 +78,7 @@ const DESTINATIONS = Object.freeze([
   { id: "works", surface: "works", place: "project" },
   { id: "board", surface: "board", place: "project" },
   { id: "specs", surface: "specs", place: "project" },
+  { id: "side-notifications", copy: "notifications", surface: "notifications", place: "project", opens: "notifications" },
   { id: "index", surface: "index", place: "project" },
   { id: "projects", surface: "projects", place: "machine" },
   { id: "environments", surface: "environments", place: "machine" },
@@ -147,7 +148,7 @@ function chromeView(state, handlers) {
     } else if (destination.kind === "notifications") {
       const unread = countOf(state.unread);
       const decisions = countOf(state.unreadDecisions);
-      // The notification drawer and its tests address the entry by this id.
+      // The notification screen and its tests address the entry by this id.
       view.elementId = "op-notifications-button";
       view.controls = "notification-center";
       view.expanded = Boolean(state.notificationsOpen);

@@ -513,6 +513,17 @@ pub enum FrontendEvent {
         focused: bool,
         notification_permission: crate::project_notifications::NotificationPermission,
     },
+    /// project-per-browser-tab FR-039: this computer's own notification
+    /// permission. `ask` is set only by the user's press.
+    NativeNotificationPermission {
+        ask: bool,
+    },
+    /// notification-toast-center FR-031: replies with
+    /// [`BackendEvent::NotificationSettings`].
+    GetNotificationSettings,
+    UpdateNotificationSettings {
+        settings: gwt_config::NotificationsConfig,
+    },
     RetryWorkspaceStateLoad,
     ProjectAggregateAck {
         revision: u64,
@@ -2961,6 +2972,16 @@ pub enum BackendEvent {
     },
     ProjectNotification {
         notification: crate::project_notifications::NotificationIntent,
+        /// Show it without a sound (notification-toast-center FR-031).
+        silent: bool,
+    },
+    NativeNotificationPermission {
+        state: crate::native_notification_permission::NativePermissionState,
+    },
+    /// The saved settings, with the reason when an update was not saved.
+    NotificationSettings {
+        settings: gwt_config::NotificationsConfig,
+        error: Option<String>,
     },
     OrphanDaemonResult {
         message: String,
@@ -4218,6 +4239,16 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
     BackendEventPolicy::new(
+        "native_notification_permission",
+        BackendEventDeliveryClass::EphemeralStatus,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
+        "notification_settings",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    BackendEventPolicy::new(
         "project_notification",
         BackendEventDeliveryClass::EphemeralStatus,
         BackendEventBackpressurePolicy::PreserveOrder,
@@ -4851,6 +4882,8 @@ impl BackendEvent {
             BackendEvent::ProjectOwnerHealth { .. } => "project_owner_health",
             BackendEvent::ProjectAgentAggregate { .. } => "project_agent_aggregate",
             BackendEvent::ProjectNotification { .. } => "project_notification",
+            BackendEvent::NativeNotificationPermission { .. } => "native_notification_permission",
+            BackendEvent::NotificationSettings { .. } => "notification_settings",
             BackendEvent::OrphanDaemonResult { .. } => "orphan_daemon_result",
             BackendEvent::HubState { .. } => "hub_state",
             BackendEvent::ProjectNotFound { .. } => "project_not_found",

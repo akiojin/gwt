@@ -1326,17 +1326,6 @@ impl ClientHub {
             .collect()
     }
 
-    pub fn has_project_browser_clients(&self, key: &gwt_core::repo_hash::ProjectKey) -> bool {
-        self.clients
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .any(|client| {
-                client.receives_broadcasts
-                    && matches!(&client.scope, ClientScope::Project(project) if project == key)
-            })
-    }
-
     fn register_pane(&self, client_id: String) -> Arc<ClientQueue> {
         self.register_with_broadcasts(client_id, false, ClientScope::Hub)
     }
@@ -3812,9 +3801,8 @@ mod tests {
             ClientScope::Project(ProjectKey::parse("fedcba9876543210").unwrap()),
         );
         assert_eq!(clients.project_browser_client_ids(&key), ["a"]);
-        assert!(clients.has_project_browser_clients(&key));
         clients.unregister("a");
-        assert!(!clients.has_project_browser_clients(&key));
+        assert!(clients.project_browser_client_ids(&key).is_empty());
     }
     #[tokio::test]
     async fn project_projection_splices_are_opt_in_with_independent_text_bases() {

@@ -112,7 +112,7 @@ test("AC-1/AC-2: pages without a project get the same header and footer and say 
   const page = chrome.mountPage();
   document.body.append(page.header, page.side, page.footer, page.tabs);
   const item = id => document.querySelector(`[data-destination="${id}"]`);
-  assert.deepEqual(drawn(document, ".app-side__main"), ["home", "side-decisions", "themes", "issues", "works", "board", "specs", "index"]);
+  assert.deepEqual(drawn(document, ".app-side__main"), ["home", "side-decisions", "themes", "issues", "works", "board", "specs", "side-notifications", "index"]);
   assert.deepEqual(drawn(document, ".app-tools"), ["projects", "environments", "agents", "updates", "bug", "settings"]);
   assert.match(item("bug").getAttribute("title"), /Open a project/);
   for (const id of ["decisions", "pm", "notifications", "projects", "agents", "environments", "updates", "settings", "issues", "tab-works"]) {

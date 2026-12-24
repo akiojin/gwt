@@ -8,8 +8,7 @@ import { createUiStateStore } from "./ui-state-store.js";
 // Callers supply the region's class + CSS and map their notice onto push();
 // firing, dedup and gating stay in the callers (the primitive is a pure DOM
 // sink). It powers the bottom-right `alerts` region (completion / attention /
-// board-mention, one managed stack instead of hand-coded offsets) and shares
-// its React list with the independently retained notification history.
+// board-mention, one managed stack instead of hand-coded offsets).
 
 const DEFAULT_LEVELS = ["info", "success", "warn", "error", "done", "neutral"];
 
@@ -126,6 +125,8 @@ export function createToastStack({
       id, toastId, activatable, level: normalizeLevel(notice?.level),
       title: String(notice?.title || ""), dismissible: notice?.dismissible !== false,
       message: notice?.message == null ? null : String(notice.message),
+      source: notice?.source ? String(notice.source) : null,
+      agent: notice?.agent ?? null,
     };
     rows.update(items => {
       const retained = items.filter(item => toastId === null || item.toastId !== toastId);

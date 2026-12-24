@@ -57,6 +57,8 @@ const ROOT_MODULES = new Set([
   "toast-host.js",
   // SPEC #3206 v2 — notification center (bell + unread badge + drawer).
   "notification-center.js",
+  "notification-settings.js",
+  "notification-storage.js",
   // SPEC-3064 Phase 3 (E6c) — Board & Logs window surface.
   "board-logs-surface.js",
   "board-surface.js",

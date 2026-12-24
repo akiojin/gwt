@@ -1863,42 +1863,10 @@ body {
   opacity: 1;
 }
 
-.knowledge-notification-badge:focus-visible,
-.notification-center__item:focus-visible {
+.knowledge-notification-badge:focus-visible {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: 2px;
 }
-
-.notification-center__occurrences,
-.notification-center__details {
-  grid-column: 2 / -1;
-  min-width: 0;
-  font-size: var(--type-sm);
-}
-
-.notification-center__occurrences > summary,
-.notification-center__details > summary {
-  cursor: pointer;
-}
-
-.notification-center__occurrence-list {
-  margin: 0;
-  padding-inline-start: var(--space-5);
-}
-
-.notification-center__occurrence-list time {
-  display: block;
-  color: var(--color-text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.notification-center__occurrence-list li,
-.notification-center__details-content {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  padding-top: var(--space-2);
-}
-
 
 .issue-new-body {
   display: grid;
@@ -3599,10 +3567,9 @@ body {
   }
 }
 
-/* SPEC #3206 — unified bottom-right alerts toast stack. Replaces the three
-   hand-offset systems (board-mention / agent-completion / attention) with one
-   self-arranging managed stack; severity is carried by data-level, and the
-   whole card is clickable (role=button) for the jump-to action. */
+/* SPEC #3206 — the transient cards of the bottom-right stack
+   (notification-toast-center FR-027). The whole card is clickable for the
+   jump-to action; data-level carries the severity. */
 .toast-alerts {
   order: 0;
   width: min(360px, 100%);
@@ -3617,21 +3584,22 @@ body {
 }
 .toast-alerts__item {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
-  gap: var(--space-1) var(--space-2);
+  gap: var(--space-0-5) var(--space-3);
   width: 100%;
   max-height: 200px;
   overflow: hidden;
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-3);
   border: 1px solid var(--color-border-strong);
-  border-left: 3px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   color: var(--color-text);
   background: var(--color-surface-elevated);
   box-shadow: var(--shadow-2);
   font-family: var(--font-body);
-  font-size: var(--type-sm);
+  font-size: var(--type-caption);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
   text-align: left;
   pointer-events: auto;
   animation: toast-alerts-in var(--motion-medium) var(--motion-curve);
@@ -3640,6 +3608,9 @@ body {
     opacity var(--motion-medium) var(--motion-curve),
     margin-top var(--motion-medium) var(--motion-curve);
 }
+.toast-alerts__item[data-agent="true"] {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
 .toast-alerts__item[role="button"] {
   cursor: pointer;
 }
@@ -3647,17 +3618,11 @@ body {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: 2px;
 }
-.toast-alerts__item[data-level="info"] {
-  border-left-color: var(--color-focus-ring);
-}
 .toast-alerts__item[data-level="warn"] {
-  border-left-color: var(--color-state-needs-input);
+  border-color: var(--color-state-needs-input);
 }
 .toast-alerts__item[data-level="error"] {
-  border-left-color: var(--color-state-blocked);
-}
-.toast-alerts__item[data-level="done"] {
-  border-left-color: var(--color-state-done);
+  border-color: var(--color-state-blocked);
 }
 .toast-alerts__item[data-leaving="true"] {
   max-height: 0;
@@ -3668,36 +3633,66 @@ body {
   opacity: 0;
   pointer-events: none;
 }
+.toast-alerts__avatar {
+  grid-row: 1 / span 3;
+  display: grid;
+  place-items: center;
+  width: var(--space-6);
+  height: var(--space-6);
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-strong);
+  background: var(--color-surface);
+  font-weight: 600;
+}
 .toast-alerts__title {
+  font-size: var(--type-xs);
   font-weight: 600;
   color: var(--color-text-strong);
 }
-.toast-alerts__message {
+.toast-alerts__message,
+.toast-alerts__source {
   grid-column: 1 / -1;
+}
+.toast-alerts__item[data-agent="true"] .toast-alerts__message,
+.toast-alerts__item[data-agent="true"] .toast-alerts__source {
+  grid-column: 2 / -1;
+}
+.toast-alerts__source {
   color: var(--color-text-muted);
+  font-size: var(--type-xs);
 }
 .toast-alerts__dismiss {
   align-self: start;
-  width: var(--space-5);
+  display: grid;
+  place-items: center;
+  width: var(--space-6);
+  height: var(--space-6);
+  margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-1)) 0 0;
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--color-text-muted);
-  font-size: var(--type-md);
-  line-height: 1;
   cursor: pointer;
   pointer-events: auto;
 }
 .toast-alerts__dismiss:hover {
   color: var(--color-text-strong);
 }
-/* SPEC #6476 T-005c: a 20px dismiss is too small to tap on a phone. The
-   negative block margins extend the 44px target into the item's top padding
-   and keep the title row at its original 20px, so the message stays close. */
+/* SPEC #6476 T-005c: a 24px dismiss is too small to tap on a phone. The
+   negative margins extend the 44px target into the card's padding and keep the
+   title row at its original height, so the message stays close. */
 @media (max-width: 600px) {
   .toast-alerts__dismiss {
     min-width: 44px;
     min-height: 44px;
-    margin-block: calc(-1 * var(--space-2)) calc(var(--space-5) + var(--space-2) - 44px);
+    margin: calc(-1 * var(--space-3)) calc(-1 * var(--space-3)) calc(var(--space-8) - 44px) 0;
+  }
+}
+/* A phone shows the two newest cards; the next ones follow as they leave. */
+@media (max-width: 600px) {
+  .toast-alerts__item:nth-child(n + 3) {
+    display: none;
   }
 }
 @keyframes toast-alerts-in {
@@ -3717,248 +3712,533 @@ body {
   }
 }
 
-/* SPEC #3206 v2 — notification center (FR-009 / FR-010 / FR-015). The drawer
-   shell is the shared .op-drawer primitive; the history list is the shared
-   toast-host stack mounted inside the drawer body. Rows keep the alerts
-   level→accent rim so severity reads the same in both surfaces. */
-.notification-center-drawer {
-  z-index: var(--z-notification-center);
-  width: min(420px, 90vw);
+/* The icons of the notification surfaces. */
+.state-icon {
+  display: block;
+  flex: none;
 }
-.notification-center-backdrop {
-  z-index: var(--z-rail);
+.state-icon__cut {
+  fill: none;
+  stroke: var(--color-canvas);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
-.notification-center-drawer[hidden],
-.notification-center-backdrop[hidden] {
-  display: none;
+
+/* SPEC #3206 v4 — the Notifications screen (notification-toast-center FR-010,
+   FR-024 to FR-028): one hosted surface with rows grouped by day. Severity is
+   encoded by the shape and the color of the row's mark (Issue #3979), never by
+   the accent, which means "unread" here. */
+.notification-center {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: hidden auto;
+  padding: var(--space-6) var(--space-10);
+  color: var(--color-text);
+  background: var(--color-canvas);
+  font-family: var(--font-body);
+  font-size: var(--type-caption);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.notification-center > * {
+  max-width: 840px;
+}
+.notification-center button {
+  font: inherit;
+  letter-spacing: var(--tracking-normal);
+  cursor: pointer;
+}
+.notification-center :focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+.notification-center__header h2 {
+  margin: 0;
+  color: var(--color-text-strong);
+  font-size: var(--type-md);
+  font-weight: 600;
+}
+.notification-center__header p,
+.notification-center__dropped {
+  margin: 0;
+  color: var(--color-text-muted);
+}
+.notification-center__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-3);
+  margin-top: var(--space-4);
+}
+.notification-center__categories {
+  display: flex;
+  flex: 1 1 auto;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--color-border);
+}
+.notification-center__category-count {
+  flex: none;
+  min-height: var(--space-10);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--color-text-muted);
+  background: transparent;
+}
+.notification-center__category-count span,
+.notification-center__day-title span {
+  margin-left: var(--space-1);
+  font-family: var(--font-mono);
+  font-size: var(--type-xs);
+  font-weight: 400;
+}
+.notification-center__category-count:hover {
+  color: var(--color-text);
+}
+.notification-center__category-count[aria-pressed="true"] {
+  border-bottom-color: var(--color-text-strong);
+  color: var(--color-text-strong);
 }
 .notification-center__actions {
   display: flex;
-  align-items: center;
-  gap: var(--space-2);
+  flex: none;
+  gap: var(--space-1);
+  margin-left: auto;
 }
+.notification-center__mark-read,
 .notification-center__clear {
-  appearance: none;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--color-text-muted);
+  min-height: var(--space-8);
   padding: 0 var(--space-2);
-  height: var(--space-6);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
-  cursor: pointer;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  background: transparent;
 }
-.notification-center__clear:hover {
-  color: var(--color-text-strong);
-  border-color: var(--color-border-strong);
-}
-.notification-center__body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--space-3);
+.notification-center__mark-read:disabled,
+.notification-center__clear:disabled {
+  color: var(--color-text-disabled);
+  cursor: default;
 }
 .notification-center__empty {
-  margin: 0;
+  padding: var(--space-12) var(--space-4);
   color: var(--color-text-muted);
-  font-family: var(--font-body);
+  text-align: center;
+}
+.notification-center__empty h3 {
+  margin: 0;
+  color: var(--color-text-strong);
+  font-size: var(--type-sm);
+  font-weight: 600;
+}
+.notification-center__empty p {
+  margin: var(--space-1) 0 0;
+}
+.notification-center__day-title {
+  margin: 0;
+  padding: var(--space-4) 0 var(--space-2);
+  color: var(--color-text);
   font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
+  font-weight: 600;
 }
-.notification-center__list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-/* Issue #3979 — triage row layout (user ruling 2026-09-05). The drawer is where
-   unhandled notices get CLEARED, not read, so a row leads with a severity
-   marker in a fixed gutter and keeps title / clock / dismiss on one scan line,
-   with the message wrapping underneath. Severity is encoded twice — the stripe
-   and marker color AND the marker's shape + glyph — so the list stays sortable
-   by eye in grayscale. None of it uses the accent (--color-focus-ring /
-   --color-state-active): the accent means "current", not "urgent". */
 .notification-center__item {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
-  grid-template-areas:
-    "severity headline category time dismiss"
-    ".        message  message  message message";
-  align-items: center;
-  column-gap: var(--space-2);
-  row-gap: var(--space-1);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border);
-  border-left: var(--space-0-5) solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  color: var(--color-text);
+  grid-template-columns: 6px auto minmax(0, 1fr) auto auto;
+  align-items: start;
+  column-gap: var(--space-3);
+  padding: var(--space-2) var(--space-1);
+  border-top: 1px solid var(--color-border);
+}
+.notification-center__item:hover {
   background: var(--color-surface-elevated);
-  font-family: var(--font-body);
-  font-size: var(--type-sm);
-  text-align: left;
 }
-.notification-center__item[role="button"] {
-  cursor: pointer;
+.notification-center__dot {
+  width: 6px;
+  height: 6px;
+  margin-top: var(--space-2);
+  border-radius: var(--radius-pill);
 }
-.notification-center__item:focus-visible {
-  outline: 2px solid var(--color-focus-ring);
-  outline-offset: 2px;
+.notification-center__item[data-unread="true"] .notification-center__dot {
+  background: var(--color-focus-ring);
 }
-/* Severity stripe. Critical also gets a heavier stripe so the two loud rows
-   are separable from the quiet ones by weight alone. */
-.notification-center__item[data-severity="critical"] {
-  border-left-width: var(--space-1);
-  border-left-color: var(--color-state-blocked);
-}
-.notification-center__item[data-severity="warning"] {
-  border-left-color: var(--color-state-needs-input);
-}
-.notification-center__item[data-severity="good"] {
-  border-left-color: var(--color-state-success);
-}
-.notification-center__item[data-severity="neutral"] {
-  border-left-color: var(--color-border-strong);
-}
-/* Severity marker: one glyph in a chip whose SHAPE differs per severity
-   (sharp square → rounded square → circle → hollow circle), so the severity
-   survives grayscale, forced-colors and color-blind viewing. */
 .notification-center__severity {
-  grid-area: severity;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: var(--space-5);
-  height: var(--space-5);
-  border: 1px solid transparent;
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  font-weight: 600;
-  line-height: 1;
-  user-select: none;
-}
-.notification-center__severity[data-severity="critical"] {
-  border-radius: var(--radius-sm);
-  border-color: var(--color-state-blocked);
-  background: var(--color-state-blocked);
-  color: var(--color-canvas);
-}
-.notification-center__severity[data-severity="warning"] {
-  border-radius: var(--radius-md);
-  border-color: var(--color-state-needs-input);
-  background: color-mix(in oklab, var(--color-state-needs-input) 18%, transparent);
-  color: var(--color-state-needs-input);
-}
-.notification-center__severity[data-severity="good"] {
-  border-radius: var(--radius-pill);
-  border-color: var(--color-state-success);
-  background: color-mix(in oklab, var(--color-state-success) 16%, transparent);
-  color: var(--color-state-success);
-}
-.notification-center__severity[data-severity="neutral"] {
-  border-radius: var(--radius-pill);
-  border-color: var(--color-border-strong);
-  background: transparent;
+  padding-top: var(--space-0-5);
   color: var(--color-text-muted);
 }
-.notification-center__title {
-  grid-area: headline;
-  min-width: 0;
-  font-weight: 600;
-  color: var(--color-text-strong);
-  overflow-wrap: anywhere;
-}
-.notification-center__count {
-  margin-left: var(--space-1);
+.notification-center__severity[data-icon="error"] {
   color: var(--color-state-blocked);
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
 }
-/* Issue #7732 (SPEC #7007 item 211) — the category of a notice, on its row
-   and in the per-category counts above the list. The text names the category;
-   the color only repeats it. */
-.notification-center__categories {
+.notification-center__severity[data-icon="warning"],
+.notification-center__severity[data-icon="decision"] {
+  color: var(--color-state-needs-input);
+}
+.notification-center__open {
+  display: grid;
+  gap: var(--space-0-5);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+}
+.notification-center__title {
+  color: var(--color-text);
+}
+.notification-center__item[data-unread="true"] .notification-center__title {
+  color: var(--color-text-strong);
+  font-weight: 600;
+}
+.notification-center__message {
+  color: var(--color-text-muted);
+  white-space: pre-wrap;
+}
+.notification-center__meta {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
-  margin: 0 0 var(--space-3);
-}
-.notification-center__category {
-  grid-area: category;
-  padding: 0 var(--space-2);
-  border: 1px solid currentColor;
-  border-radius: var(--radius-pill);
-  font-family: var(--font-body);
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin-top: var(--space-0-5);
+  color: var(--color-text-muted);
   font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
+}
+/* Issue #7732 (SPEC #7007 item 211) — the text names the category; the color
+   only repeats it. */
+.notification-center__category {
+  padding: 0 6px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
   white-space: nowrap;
 }
 .notification-center__category[data-category="decision"] {
   color: var(--color-state-needs-input);
 }
 .notification-center__category[data-category="report"] {
-  color: var(--color-state-success);
+  color: var(--color-text);
 }
 .notification-center__category[data-category="info"] {
   color: var(--color-text-muted);
 }
-/* A resolved row is done being triaged: it keeps its place in the history but
-   its marker de-escalates to the quiet treatment. */
-.notification-center__item[data-resolved="true"] {
-  opacity: 0.7;
+.notification-center__source,
+.notification-center__count,
+.notification-center__time {
+  font-family: var(--font-mono);
+  letter-spacing: var(--tracking-mono);
 }
-.notification-center__item[data-resolved="true"] .notification-center__severity {
-  border-color: var(--color-border-strong);
-  background: transparent;
-  color: var(--color-text-disabled);
+.notification-center__count {
+  padding: 0 6px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
 }
-.notification-center__item[data-resolved="true"] .notification-center__title::after {
-  content: " · resolved";
-  color: var(--color-text-muted);
-  font-weight: 400;
-}
-.notification-center__message {
-  grid-area: message;
-  align-self: start;
-  color: var(--color-text-muted);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.notification-center__unread-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 .notification-center__time {
-  grid-area: time;
-  color: var(--color-text-disabled);
-  font-family: var(--font-mono);
+  padding-top: var(--space-0-5);
+  color: var(--color-text-muted);
   font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
   white-space: nowrap;
 }
-.notification-center__dismiss {
-  grid-area: dismiss;
-  width: var(--space-5);
-  border: 0;
-  background: transparent;
-  color: var(--color-text-muted);
-  font-size: var(--type-md);
-  line-height: 1;
-  cursor: pointer;
+.notification-center__row-actions {
+  display: flex;
+  justify-content: flex-end;
+  min-width: calc(2 * var(--space-6));
 }
+.notification-center__expand,
+.notification-center__dismiss {
+  display: grid;
+  place-items: center;
+  width: var(--space-6);
+  height: var(--space-6);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+  background: transparent;
+}
+.notification-center__expand:hover,
 .notification-center__dismiss:hover {
   color: var(--color-text-strong);
 }
-/* SPEC #6476 T-005nc: the drawer controls kept their 20-28px desktop sizes on
-   a phone. The triage row grows to the 44px dismiss; Details stays text-wide. */
+.notification-center__more {
+  grid-column: 3 / -1;
+  min-width: 0;
+  padding-top: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+.notification-center__more[hidden] {
+  display: none;
+}
+.notification-center__more h4 {
+  margin: 0;
+  color: var(--color-text);
+  font-size: inherit;
+}
+.notification-center__more p {
+  margin: 0;
+}
+.notification-center__details-content,
+.notification-center__occurrence-list li {
+  padding-bottom: var(--space-2);
+  white-space: pre-wrap;
+}
+.notification-center__occurrence-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.notification-center__occurrence-list time {
+  display: block;
+  color: var(--color-text);
+  font-family: var(--font-mono);
+}
+.notification-center__dropped {
+  padding: var(--space-3) var(--space-1);
+  border-top: 1px solid var(--color-border);
+}
+.notification-center__footer {
+  margin-top: var(--space-6);
+}
 @media (max-width: 600px) {
-  .op-drawer__close,
+  .notification-center {
+    padding: var(--space-3);
+  }
+  .notification-center__categories {
+    flex-basis: 100%;
+  }
+  .notification-center__category-count {
+    min-height: 44px;
+    padding: 0 var(--space-2);
+  }
+  .notification-center__mark-read,
   .notification-center__clear,
-  .notification-center__dismiss {
-    min-width: 44px;
+  .notification-center__open {
     min-height: 44px;
   }
+  /* The time moves under the buttons, so the text keeps the width. */
+  .notification-center__item {
+    grid-template-columns: 6px auto minmax(0, 1fr) auto;
+    column-gap: var(--space-2);
+  }
+  .notification-center__open {
+    grid-row: 1 / span 2;
+    grid-column: 3;
+  }
+  .notification-center__time {
+    grid-row: 2;
+    grid-column: 4;
+    justify-self: end;
+  }
+  .notification-center__row-actions {
+    min-width: 0;
+    margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-1)) 0 calc(-1 * var(--space-2));
+  }
+  .notification-center__expand,
+  .notification-center__dismiss {
+    width: 44px;
+    height: 44px;
+  }
+}
 
-  /* Keep the list-item display so the disclosure marker stays visible. */
-  .notification-center__occurrences > summary,
-  .notification-center__details > summary {
-    line-height: 44px;
+/* This computer's notifications (notification-toast-center FR-029, FR-031):
+   the rows Settings and the Notifications screen share, and the one offer. */
+.notification-settings {
+  display: grid;
+  gap: var(--space-2);
+  max-width: 840px;
+  color: var(--color-text);
+  font-family: var(--font-body);
+  font-size: var(--type-caption);
+  line-height: 1.5;
+}
+.notification-settings p {
+  margin: 0;
+}
+.notification-settings button,
+.notification-offer button {
+  min-height: var(--space-8);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  background: var(--color-surface);
+  font: inherit;
+  cursor: pointer;
+}
+.notification-settings :focus-visible,
+.notification-offer :focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+.notification-settings button[data-notification-turn-on],
+.notification-offer button[data-notification-turn-on] {
+  border-color: var(--color-text-strong);
+  color: var(--color-canvas);
+  background: var(--color-text-strong);
+}
+.notification-settings__status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+}
+.notification-settings__status p {
+  flex: 1;
+  min-width: 0;
+}
+.notification-settings__status b,
+.notification-settings__switch b {
+  color: var(--color-text);
+  font-weight: 600;
+}
+.notification-settings button.notification-settings__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  color: var(--color-link);
+  background: transparent;
+}
+.notification-settings__rows {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+.notification-settings__rows > p,
+.notification-settings__row {
+  padding: var(--space-3) var(--space-4);
+}
+.notification-settings__row + .notification-settings__row {
+  border-top: 1px solid var(--color-border);
+}
+.notification-settings__switch {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  cursor: pointer;
+}
+.notification-settings__switch > span {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.notification-settings__switch small {
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+.notification-settings__switch input {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: var(--space-5);
+  margin: 0;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-elevated);
+  cursor: pointer;
+}
+.notification-settings__switch input::before {
+  content: "";
+  position: absolute;
+  top: var(--space-0-5);
+  left: var(--space-0-5);
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-pill);
+  background: var(--color-text-muted);
+}
+.notification-settings__switch input:checked {
+  border-color: var(--color-text-strong);
+  background: var(--color-text-strong);
+}
+.notification-settings__switch input:checked::before {
+  left: calc(100% - 16px);
+  background: var(--color-canvas);
+}
+/* Forced colors drop the fills, so the thumb is drawn as a border there. */
+@media (forced-colors: active) {
+  .notification-settings__switch input::before {
+    border: 7px solid CanvasText;
+  }
+}
+.notification-settings__times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  padding-top: var(--space-2);
+}
+.notification-settings__times label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.notification-settings__times input {
+  min-height: var(--space-8);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  background: var(--color-canvas);
+  font: inherit;
+  color-scheme: inherit;
+}
+.notification-settings__error {
+  color: var(--color-state-blocked);
+}
+/* The offer takes its own line; the surfaces keep the rest of the area. */
+.surface-area:has(> .react-island > .notification-offer) {
+  display: flex;
+  flex-direction: column;
+}
+.surface-area:has(> .react-island > .notification-offer) > .split-surfaces {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.notification-offer {
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text);
+  background: var(--color-surface-elevated);
+  font-family: var(--font-body);
+  font-size: var(--type-caption);
+}
+.notification-offer > span {
+  flex: 1;
+  min-width: 0;
+}
+@media (max-width: 600px) {
+  .notification-offer > span {
+    flex-basis: calc(100% - var(--space-8));
+  }
+  .notification-offer button {
+    flex: 1;
+  }
+  .notification-settings button,
+  .notification-settings__switch,
+  .notification-settings__times input,
+  .notification-offer button {
+    min-height: 44px;
+  }
+}
+/* SPEC #6476 T-005nc: the shared drawer's close button on a phone. */
+@media (max-width: 600px) {
+  .op-drawer__close {
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 

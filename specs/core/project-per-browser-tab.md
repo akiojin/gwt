@@ -2,7 +2,7 @@
 id: project-per-browser-tab
 title: Project-per-Browser-Tab — per-project URL・per-client 状態・ハブ・トレイ Projects submenu・ポート安定化
 area: core
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on:
@@ -127,6 +127,13 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **FR-036**: システムはハブ（root `/`）タブの `document.title` と favicon を、プロジェクトタブ（FR-018/FR-019）とは別に規定しなければならない。ハブタブは固定 title（例: `gwt — Hub`）と既定 favicon を用い、特定プロジェクトの Agent 集約状態を反映してはならない。
 - **FR-037**: システムはトレイの `Open Project…` クリックで、ハブのフォルダ選択（Open Folder）画面を、`Clone from GitHub…` クリックで、ハブの GitHub clone 画面を、それぞれ既定ブラウザで直接開かなければならない（例: root `/` に開く画面を指定する query/hash を付けた URL）。ハブを経由して追加のクリックを要求してはならない。
 - **FR-038**: システムはプロジェクトタブのヘッダーから `⌂ Hub` リンク（`aria-label="Open the gwt Hub in a new tab"`）を撤去しなければならない。
+
+通知の許可と、タブがある時の配送（v6、2026-10-26 の Issue #3287 の裁定。署名済み v9.145.0 の macOS で通知が届かなかった確認の結果による。FR-022、EC-010、EC-011、AC-013 と食い違う所は、この 4 項が優先する）：
+
+- **FR-039**（許可を求める）: システムは、利用者がページのボタン（notification-toast-center FR-029）を押した時だけ、通知の許可を求めなければならない。その操作で、ブラウザの許可がまだ決まっていなければブラウザに求め、同時に macOS の gwt アプリの許可がまだ決まっていなければ OS に求める。どちらも、拒否された後は再び求めない。Windows と Linux では、アプリの側に求める許可は無い。
+- **FR-040**（配送の順）: 通知は 1 つの transition につき高々 1 件とし、次の順で配送先を 1 つだけ選ぶ。(1) 見えていて焦点のある client があれば OS 通知を出さない。(2) 接続中で許可済みの client があれば、その 1 つがブラウザの通知を出す。(3) どちらでもなければ、該当 Project のタブが接続中かどうかに依らず、gwt アプリの通知を出す。ただし、まだ焦点の状態を知らせていない client が接続中の間は出さない。
+- **FR-041**（gwt アプリの通知の条件）: gwt アプリの通知は、macOS では OS の許可がある時に出す。この許可は FR-039 の操作でしか得られないため、それ自体を利用者の同意とみなし、process の再起動後も有効とする。Windows では、インストールしただけで OS の設定が有効になるため、同じ process の中で該当 Project の client が許可済みを報告し、その後に取り消していない時だけ出す。配送の途中で焦点のある client が現れたら出さない。
+- **FR-042**（クリックと、出ない理由）: ブラウザの通知のクリックは既存のタブを前面化する。gwt アプリの通知のクリックは per-project URL を既定ブラウザで開く。ブラウザの外から既存のタブを前面化する手段は無いため、許可済みの client がある時は (2) を先に選ぶ。許可が無くて通知を出さなかった時は、理由をログに残し、ページにも今の状態を示す（notification-toast-center FR-029）。ページの中の知らせ（右下の alerts）は、焦点の無いページでは見られていないとみなし、OS 通知との二重表示として扱わない。
 裁定83（2026-12-23、#8115、#8153 O-3）は FR-011 と以下の PW1 の新規起動制限に対する限定例外とする。Monitor が有効かつ自律運転オンで、その端末に予約済みの Issue に限り、実ビューがなくても担当権の取得とその起動依頼の実行を許可する。担当権取得と起動時に対象と予約の一致を再確認する。明示 Stop を優先し、状態を確認できなければ例外を適用しない。表示済みの証明や Continue は生成しない。手動起動、PM、シェル、CI 再実行、自動マージ、Issue 精算は現行の許可条件を維持する。GUI 切断中の使用量取得は増やさない（provider-usage-and-rate-limits FR-007）。
 
 - **FR-PW-001**: cold/new start の入力は、正規 ProjectKey/generation に bind した実 Project view の render 完了・初回 visible-ready を Host が受理した open receipt とする。保存 tab、backend ProjectContext、WebSocket 接続だけを open に代用しない。一度 open した画面の minimize/非表示は close ではない。単なる bool/任意 project 入力で権限を生成しない。
@@ -150,7 +157,7 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **EC-007 — invalid saved port**: 保存値が未設定または 0 の場合は未保存として扱い、implicit 起動で空き port を確保して実際の port を atomic に保存する。保存済み非 0 port の bind が `AddrInUse` の場合だけ空き port へ fallback し、警告と保存更新を行う。他の bind error または既存 config 自体の parse error は理由を失わず起動 error とし、config の他 field を default で上書きしない。
 - **EC-008 — explicit ephemeral port**: 明示的な `--port 0` は transient な ephemeral 指定として扱い、保存済み port を参照せず、確保結果も保存しない。
 - **EC-009 — stale tray event**: Projects submenu rebuild 前の menu id が遅延到着しても、現 generation の id map に無ければ無視し、別 Project を開かない。
-- **EC-010 — notification permission**: Project client が 1 件以上接続中の Browser Notification 経路では `granted` の client だけを候補にし、`default` / `denied` / unknown しか無ければ OS notification を抑止する。Project client が 0 件の native 経路も、同じ gwt process lifetime 中に該当 Project の client が `granted` を報告済みの場合だけ候補にする。Acceptance Scenario 12 の「通知が発火した」Given はこの事前 grant と native OS adapter 自身の permission/availability を満たす状態を含む。permission 履歴は process exit で破棄し、disk へ保存しない。
+- **EC-010 — notification permission**: Project client が 1 件以上接続中の Browser Notification 経路では `granted` の client だけを候補にし、`default` / `denied` / unknown しか無ければ OS notification を抑止する。Project client が 0 件の native 経路も、同じ gwt process lifetime 中に該当 Project の client が `granted` を報告済みの場合だけ候補にする。Acceptance Scenario 12 の「通知が発火した」Given はこの事前 grant と native OS adapter 自身の permission/availability を満たす状態を含む。permission 履歴は process exit で破棄し、disk へ保存しない。（v6 で FR-040・FR-041 に改訂。）
 - **EC-011 — notification attention and dedupe**: 同一 Project の bound client に visible かつ focused な tab が 1 件でもあれば OS notification を抑止する。全 client が attention 外の場合だけ、granted client 1 件または 0-client native adapter 1 件へ配送し、1 transition につき desktop notification は高々 1 件とする。title/favicon/unread state は全 bound client に同期してよい。
 - **EC-012 — popup blocking**: Open Folder / Clone の非同期完了後に新規 tab を開く導線は、ユーザー操作中に確保した blank tab を成功 URL へ遷移させるか、明示的な project link を提示し、非同期 `window.open` の成功を前提にしない。
 - **EC-013 — stale close confirmation**: Close Project preview は ProjectKey、runtime generation、opaque nonce を含む authorization token を返す。confirm は token が現在の open runtime と一致する場合だけ close し、close/reopen 後や別 Project の stale token は client-only error として拒否する。
@@ -219,6 +226,12 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **AC-060**（原典 AC-PW-014、US-PW-03/FR-PW-004..008）: --no-tray 及び通常 resident で、Continue 未完 lineage/停止完了/未継続 last view のとき、明示 Continue 仕事だけ runtime 継続、未継続終了契約を維持。機械全体の daemon 常設や別 project 自動開始を作らない。
 - **AC-061**（原典 #4647 AC-1〜AC-6）: Remaining project ownership の受け入れは #4647 AC-1〜AC-6 による（ProjectRuntimeState への caches / PM session / pending 状態の帰属、A の close/reopen が B を mutate しないこと、source inventory による direct All-target producers の検出）。詳細は原典 Issue #4647 を正本とする。
 
+### 通知の許可と、タブがある時の配送（v6） ＞ 受け入れ基準
+
+- **AC-062**: 接続中のタブがどれも焦点に無く、ブラウザの許可も無いとき、gwt アプリの通知が 1 件だけ選ばれる。許可済みの client があればブラウザの通知が選ばれ、gwt アプリの通知は選ばれない（FR-040。検証方法：Rust の単体テスト）。
+- **AC-063**: macOS の許可がある時は、process 内のブラウザの許可の報告が無くても通知を送る。Windows の設定が有効なだけでは送らず、許可の報告があった時だけ送る（FR-041。検証方法：Rust の単体テスト）。
+- **AC-064**: ページを開いただけ、通知が届いただけでは、ブラウザにも OS にも許可を求めない。ボタンを押すと 1 回だけ求める。OS の許可が拒否済みの時は求めない（FR-039。検証方法：Rust と JS の単体テスト）。実機の確認は AC-NV-1 に含める。
+
 ### 2026-12-06 追記: native 実機確認を受け入れ基準として明示（non-behavioral） ＞ 受け入れ基準（原典）
 
 下の基準は既存の義務を同じ内容で写したものである。`(host-verification)` は、実装 PR ではなく対象 OS 実機での人間による確認で満たすことを示す。実施 OS・build の署名 / インストール形態・手順・結果を記録した時点でのみ `[x]` にする。ブラウザ・mock・自動 E2E の成功、および自動実行の `User Verification Result: n/a (autonomous)` は代替にならない。checkout の adhoc 署名 build では macOS の native 通知 positive 表示を証明できない。
@@ -266,3 +279,4 @@ PW1 current delivery trace（原典要約）: source ecc127d3454b289dee742e75fc8
 - v3 r1（2026-12-08、#8149）：原典（Issue #3287 の現行 spec コメント 7456064949・7456065166、2026-12-06）の ID なしの規範的な記述のうち、仕様に無かった 3 箇所を原文のまま足した（2026-10-19 照合節の Issue #4535 AC-5 の読みと coverage 判定の決まり、Issue #4665 境界の末尾 1 文、2026-12-06 追記の `(host-verification)` の定義）。ID つきの行の差し替え・追加は 0 件（転記時に付番した AC-001〜AC-061・NF-001〜NF-008 の 69 行は原典と照合済みで変更なし）。
 - v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 3 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-002、FR-003、AC-002。文面は変えていない。
 - v5 r1（2026-12-22、#8126）FR-010 と AC-006 に連続切断時の再試行と復旧表示の条件を追記。
+- v6 r1（2026-12-25）：Issue #3287 の 2026-10-26 の裁定を反映し、通知の許可を求める経路と、タブがある時の配送を FR-039〜FR-042、AC-062〜AC-064 として加えた。

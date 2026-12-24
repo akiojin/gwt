@@ -1,38 +1,193 @@
-import { createPortal } from "react-dom";
-import { ToastStack } from "./ToastStack.jsx";
+import { memo, useState } from "react";
+import { StateIcon } from "../components/StateIcon.jsx";
+
+// The notification screen (specs/gui/notification-toast-center.md FR-024 to
+// FR-028, FR-032). The history model owns the rows; this surface groups them
+// by day and draws one notice per row. Issue #3979: severity is encoded twice,
+// by color and by the shape of the mark, so rows stay sortable in grayscale.
+const SEVERITY_BY_LEVEL = { error: "critical", warn: "warning", success: "good" };
+const CATEGORY_ICON = { decision: "decision", report: "done", info: "activity" };
+
+const COPY = {
+  title: "Notifications",
+  lead: "What the PM and the agents reported in this project.",
+  filters: "Kind of notification",
+  all: "All",
+  markRead: count => (count ? `Mark ${count} as read` : "No unread notifications"),
+  clearAll: "Clear all",
+  clearCategory: label => `Clear "${label}"`,
+  emptyTitle: "No notifications",
+  emptyBody: "Questions that need your answer, finished work, and news about limits and updates appear here.",
+  emptyCategoryTitle: "No notifications of this kind",
+  emptyCategoryBody: "Choose another kind to see the rest.",
+  dropped: count => `${count} older notification${count === 1 ? " is" : "s are"} no longer kept.`,
+  today: "Today",
+  yesterday: "Yesterday",
+  machine: "This machine",
+  unread: "Unread",
+  resolved: "Resolved",
+  more: "Show details",
+  less: "Hide details",
+  dismiss: "Dismiss notification",
+  details: "Details",
+  occurrences: "When it happened",
+  latest: (shown, count) => `The latest ${shown} of ${count}.`,
+  detailsGone: "The diagnostic details are not kept after a reload. Logs has the original output.",
+};
+
+const dayKey = date => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+
+function dayLabel(date, now) {
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (dayKey(date) === dayKey(now)) return COPY.today;
+  if (dayKey(date) === dayKey(yesterday)) return COPY.yesterday;
+  return date.toLocaleDateString([], { month: "short", day: "numeric", weekday: "short",
+    year: date.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+}
+
+// Days newest first; the rows of one day keep the order of the history.
+function groupByDay(rows, now) {
+  const days = new Map();
+  for (const row of rows) {
+    const date = new Date(row.latestAt);
+    const key = dayKey(date);
+    const start = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    if (!days.has(key)) days.set(key, { key, start, label: dayLabel(date, now), rows: [] });
+    days.get(key).rows.push(row);
+  }
+  return [...days.values()].sort((left, right) => right.start - left.start);
+}
+
+const clock = value => new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+function sourceLabel(row) {
+  if (row.project === null) return COPY.machine;
+  return [row.project, row.issueNumber && `#${row.issueNumber}`].filter(Boolean).join(" ");
+}
+
+// The latest details stay in the page while hidden, so its own search and a
+// reader's find reach them; the list of occurrences is drawn on demand.
+function RowDetails({ id, row, expanded }) {
+  return (
+    <div className="notification-center__more" id={id} hidden={!expanded}>
+      {row.details ? (
+        <section className="notification-center__details">
+          <h4>{COPY.details}</h4>
+          <div className="notification-center__details-content">{row.details}</div>
+        </section>
+      ) : row.hadDetails ? <p>{COPY.detailsGone}</p> : null}
+      {expanded && row.count > 1 ? (
+        <section className="notification-center__occurrences">
+          <h4>{COPY.occurrences}</h4>
+          {row.count > row.occurrences.length ? <p>{COPY.latest(row.occurrences.length, row.count)}</p> : null}
+          <ol className="notification-center__occurrence-list">
+            {[...row.occurrences].reverse().map((entry, index) => (
+              <li key={index}>
+                <time dateTime={entry.at}>{new Date(entry.at).toLocaleString()}</time>
+                {[entry.title, entry.message, entry.details].filter(Boolean).join("\n")}
+              </li>
+            ))}
+          </ol>
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
+const NoticeRow = memo(function NoticeRow({ row, categoryLabels, activate, markRead, dismiss, bindRow }) {
+  const [expanded, setExpanded] = useState(false);
+  const severity = SEVERITY_BY_LEVEL[row.level] || "neutral";
+  const icon = severity === "critical" ? "error" : severity === "warning" && row.category === "info" ? "warning" : CATEGORY_ICON[row.category];
+  const expandable = Boolean(row.details || row.hadDetails || row.count > 1);
+  const moreId = `notification-${row.id}-more`;
+  const source = sourceLabel(row);
+  const content = (
+    <>
+      <span className="notification-center__title">{row.genericTitle ? row.message : row.title}</span>
+      {row.message && !row.genericTitle ? <span className="notification-center__message">{row.message}</span> : null}
+      <span className="notification-center__meta">
+        <span className="notification-center__category" data-category={row.category}>{categoryLabels[row.category]}</span>
+        {source ? <span className="notification-center__source">{source}</span> : null}
+        {row.count > 1 ? <span className="notification-center__count" title={`${row.count} occurrences`}>×{row.count}</span> : null}
+        {row.resolved ? <span className="notification-center__resolved">{COPY.resolved}</span> : null}
+        {row.unread ? <span className="notification-center__unread-text">{COPY.unread}</span> : null}
+      </span>
+    </>
+  );
+  return (
+    <article ref={node => bindRow(row.id, node)} className="notification-center__item"
+      data-level={row.level} data-kind={row.kind} data-category={row.category} data-severity={severity}
+      data-unread={row.unread} data-resolved={row.surface ? row.resolved : undefined}
+      data-error-key={row.surface && row.key ? row.key : undefined}>
+      <span className="notification-center__dot" aria-hidden="true" />
+      <span className="notification-center__severity" data-severity={severity} data-icon={icon}
+        role={icon === "error" || icon === "warning" ? "img" : undefined}
+        aria-label={icon === "error" ? "Error" : icon === "warning" ? "Warning" : undefined}
+        aria-hidden={icon === "error" || icon === "warning" ? undefined : "true"}>
+        <StateIcon name={icon} />
+      </span>
+      {row.activatable
+        ? <button type="button" className="notification-center__open" onClick={() => activate(row.id)}>{content}</button>
+        : <div className="notification-center__open" onClick={() => markRead(row.id)}>{content}</div>}
+      <time className="notification-center__time" dateTime={row.latestAt}>{clock(row.latestAt)}</time>
+      <span className="notification-center__row-actions">
+        {expandable ? (
+          <button type="button" className="notification-center__expand" aria-expanded={expanded} aria-controls={moreId}
+            aria-label={expanded ? COPY.less : COPY.more} title={expanded ? COPY.less : COPY.more}
+            onClick={() => { setExpanded(!expanded); markRead(row.id); }}>
+            <StateIcon name={expanded ? "up" : "down"} />
+          </button>
+        ) : null}
+        <button type="button" className="notification-center__dismiss" aria-label={COPY.dismiss} title={COPY.dismiss}
+          onClick={() => dismiss(row.id)}><StateIcon name="close" /></button>
+      </span>
+      {expandable ? <RowDetails id={moreId} row={row} expanded={expanded} /> : null}
+    </article>
+  );
+});
 
 export function NotificationCenter({
-  parent, drawerRef, open, categories, categoryCounts, categoryLabels, close, clearAll, rows, ...stack
+  rows, categories, categoryCounts, categoryLabels, filter, dropped, unread, now,
+  setFilter, clear, markAllRead, bindFooter, ...actions
 }) {
-  // Keep the backdrop and drawer siblings in the shell without taking ownership of the shell.
-  return createPortal(
-    <>
-      <div className="op-drawer-backdrop notification-center-backdrop" id="notification-center-backdrop"
-        data-open={open} hidden={!open} onClick={close} />
-      <aside ref={drawerRef} className="op-drawer notification-center-drawer" id="notification-center"
-        role="dialog" aria-modal="true" aria-labelledby="notification-center-title" tabIndex={-1}
-        data-open={open} hidden={!open}>
-        <header className="op-drawer__header">
-          <h2 className="op-drawer__title" id="notification-center-title">Notifications</h2>
-          <div className="notification-center__actions">
-            <button type="button" className="notification-center__clear" onClick={clearAll}>Clear all</button>
-            <button type="button" className="op-drawer__close" aria-label="Close notifications" onClick={close}>×</button>
-          </div>
-        </header>
-        <div className="op-drawer__body notification-center__body">
-          <p className="notification-center__categories" aria-label="Notices by category">
-            {categories.map(category => (
-              <span key={category} className="notification-center__category notification-center__category-count"
-                data-category={category}>{categoryLabels[category]} {categoryCounts[category]}</span>
-            ))}
-          </p>
-          <p className="notification-center__empty" hidden={rows.length > 0}>No notifications yet</p>
-          <aside className="notification-center" role="log" aria-live="polite" aria-label="Notification history">
-            <ToastStack rows={rows} className="notification-center" categoryLabels={categoryLabels} {...stack} />
-          </aside>
+  const shown = filter === "all" ? rows : rows.filter(row => row.category === filter);
+  const filters = [["all", COPY.all, rows.length], ...categories.map(category => [category, categoryLabels[category], categoryCounts[category]])];
+  return (
+    <section className="notification-center" id="notification-center" aria-labelledby="notification-center-title">
+      <header className="notification-center__header">
+        <h2 id="notification-center-title">{COPY.title}</h2>
+        <p>{COPY.lead}</p>
+      </header>
+      <div className="notification-center__bar">
+        <div className="notification-center__categories" role="group" aria-label={COPY.filters}>
+          {filters.map(([value, label, count]) => (
+            <button type="button" key={value} className="notification-center__category-count" data-category={value}
+              aria-pressed={filter === value} onClick={() => setFilter(value)}>{label} <span>{count}</span></button>
+          ))}
         </div>
-      </aside>
-    </>,
-    parent,
+        <div className="notification-center__actions">
+          <button type="button" className="notification-center__mark-read" disabled={!unread} onClick={markAllRead}>{COPY.markRead(unread)}</button>
+          <button type="button" className="notification-center__clear" disabled={!shown.length} onClick={clear}>
+            {filter === "all" ? COPY.clearAll : COPY.clearCategory(categoryLabels[filter])}
+          </button>
+        </div>
+      </div>
+      {shown.length ? null : (
+        <div className="notification-center__empty">
+          <h3>{rows.length ? COPY.emptyCategoryTitle : COPY.emptyTitle}</h3>
+          <p>{rows.length ? COPY.emptyCategoryBody : COPY.emptyBody}</p>
+        </div>
+      )}
+      <div className="notification-center__list" role="log" aria-live="polite" aria-label="Notification history">
+        {groupByDay(shown, now).map(day => (
+          <section key={day.key} className="notification-center__day" aria-label={day.label}>
+            <h3 className="notification-center__day-title">{day.label} <span>{day.rows.length}</span></h3>
+            {day.rows.map(row => <NoticeRow key={row.id} row={row} categoryLabels={categoryLabels} {...actions} />)}
+          </section>
+        ))}
+      </div>
+      {dropped ? <p className="notification-center__dropped">{COPY.dropped(dropped)}</p> : null}
+      <footer className="notification-center__footer" ref={bindFooter} />
+    </section>
   );
 }

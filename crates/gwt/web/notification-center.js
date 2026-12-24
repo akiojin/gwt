@@ -1,4 +1,5 @@
-// SPEC #3206 v2 — notification center: bell + unread badge + history drawer.
+// SPEC #3206 v2 — notification center: bell + unread badge + history screen
+// (specs/gui/notification-toast-center.md v4).
 //
 // Every notification the operator can miss (agent completion / attention /
 // Board mention / autonomous Issues events / surface errors) is
@@ -18,12 +19,13 @@
 // use their content, or the caller's `identity` when the text itself varies.
 // The row then shows the latest text.
 //
-// History is session-scoped and in-memory (FR-013). Its immutable model owns
-// aggregation, unread state and retention; the shared toast stack renders rows.
-// Only explicit dismiss, clear-all and the retained-count cap retire a row.
+// The immutable history model owns aggregation, unread state and retention; the
+// React screen renders its rows. Unread is per row (FR-014): showing the
+// screen reads nothing, using or opening a row does. Only explicit dismiss,
+// clear and the retained-count cap retire a row. `storage` keeps the rows
+// across a reload (FR-032).
 
-import { createDetachedIslandContainer, focusWithoutScroll, mountIsland, revealNotification } from "./react/islands.js";
-import { createFocusTrap } from "./focus-trap.js";
+import { createIslandContainer, mountIsland, placeIslandContainer, revealNotification } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
 const DEFAULT_MAX_RETAINED = 100;
@@ -35,11 +37,11 @@ const HISTORY_LEVELS = ["info", "success", "warn", "error", "done", "neutral"];
 // decides the category and names it with `category`; the center shows that
 // value and never infers one. A notice without a category is information.
 const NOTIFICATION_CATEGORIES = Object.freeze(["decision", "report", "info"]);
-const CATEGORY_LABEL = {
-  decision: "Decision",
-  report: "Completion report",
+const CATEGORY_LABEL = Object.freeze({
+  decision: "Needs answer",
+  report: "Completed",
   info: "Info",
-};
+});
 
 function countByCategory(rows) {
   const counts = { decision: 0, report: 0, info: 0 };
@@ -47,24 +49,67 @@ function countByCategory(rows) {
   return counts;
 }
 
-/** Session history data, independent of the drawer or its DOM lifetime. */
-export function createNotificationHistory({ maxRetained = DEFAULT_MAX_RETAINED, now = () => new Date() } = {}) {
-  const store = createUiStateStore({ rows: [], dropped: 0, open: false, unreadCount: 0, unreadDecisions: 0,
-    unreadHasError: false, categoryCounts: countByCategory([]) });
+// cyrb53, a 53-bit string hash. A row is matched by this value and not by its
+// key or identity, because those can hold a whole diagnostic that must not be
+// written to storage.
+function matchValue(parts) {
+  const text = JSON.stringify(parts);
+  let high = 0xdeadbeef;
+  let low = 0x41c6ce57;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    high = Math.imul(high ^ code, 2654435761);
+    low = Math.imul(low ^ code, 1597334677);
+  }
+  high = Math.imul(high ^ (high >>> 16), 2246822507) ^ Math.imul(low ^ (low >>> 13), 3266489909);
+  low = Math.imul(low ^ (low >>> 16), 2246822507) ^ Math.imul(high ^ (high >>> 13), 3266489909);
+  return (4294967296 * (2097151 & low) + (high >>> 0)).toString(36);
+}
+
+const surfaceMatch = (key, projectRoot) => matchValue(["surface", projectRoot ?? null, String(key)]);
+
+function targetOf(notice) {
+  if (notice.target) return notice.target;
+  return Number.isInteger(notice.issueNumber) && notice.issueNumber > 0
+    ? { type: "issue", number: notice.issueNumber } : null;
+}
+
+/**
+ * History data, independent of the screen or its DOM lifetime.
+ *
+ * `openTarget(target)` opens what a notice names: `{type: "issue", number}`,
+ * `{type: "window", id}` or `{type: "surface", surface}`. A notice can also
+ * bring its own `onActivate`, which lives as long as the page.
+ */
+export function createNotificationHistory({
+  maxRetained = DEFAULT_MAX_RETAINED, now = () => new Date(), openTarget = null, projectName = () => "", saved = null,
+} = {}) {
   // Commands stay outside snapshots; retained row IDs own their callbacks.
   const activations = new Map();
   let nextId = 0;
+  const summarize = (rows, dropped, open) => ({ rows, dropped, open,
+    unreadCount: rows.filter(row => row.unread).length,
+    unreadDecisions: rows.filter(row => row.unread && row.category === "decision").length,
+    categoryCounts: countByCategory(rows),
+    unreadHasError: rows.some(row => row.unread && row.level === "error") });
+  const canOpen = (id, target) => activations.has(id) || Boolean(target && openTarget);
+  const restoredRows = (saved?.rows ?? []).slice(0, maxRetained > 0 ? maxRetained : undefined).map(row => {
+    const id = ++nextId;
+    return { ...row, id, key: "", details: null, restored: true, toastId: null, activatable: canOpen(id, row.target) };
+  });
+  const store = createUiStateStore(summarize(restoredRows, saved?.dropped ?? 0, false));
 
-  function publish(next) {
-    const dropped = maxRetained > 0 ? Math.max(0, next.rows.length - maxRetained) : 0;
-    const rows = dropped ? next.rows.slice(0, maxRetained) : next.rows;
-    const retained = new Set(rows.map(row => row.id));
+  function publish({ rows, dropped, open }) {
+    const overflow = maxRetained > 0 ? Math.max(0, rows.length - maxRetained) : 0;
+    const kept = overflow ? rows.slice(0, maxRetained) : rows;
+    const retained = new Set(kept.map(row => row.id));
     for (const id of activations.keys()) if (!retained.has(id)) activations.delete(id);
-    store.update(() => ({ ...next, rows, dropped: next.dropped + dropped,
-      unreadCount: rows.filter(row => row.unread).length,
-      unreadDecisions: rows.filter(row => row.unread && row.category === "decision").length,
-      categoryCounts: countByCategory(rows),
-      unreadHasError: rows.some(row => row.unread && row.level === "error") }));
+    store.update(() => summarize(kept, dropped + overflow, open));
+  }
+
+  function updateRows(change) {
+    const state = store.read();
+    publish({ ...state, rows: state.rows.map(change) });
   }
 
   function record(notice, surface = false, incrementOccurrence = false) {
@@ -75,17 +120,27 @@ export function createNotificationHistory({ maxRetained = DEFAULT_MAX_RETAINED, 
     const message = notice.message == null ? null : String(notice.message);
     const key = surface && notice.key != null ? String(notice.key) : "";
     const projectRoot = notice.projectRoot || null;
-    const identity = surface ? null : JSON.stringify([
-      notice.kind == null ? "" : String(notice.kind), notice.id == null ? "" : String(notice.id),
+    const kind = surface ? incrementOccurrence ? "error" : "surface-notice" : notice.kind == null ? "" : String(notice.kind);
+    const match = !surface ? matchValue(["notice", projectRoot,
+      kind, notice.id == null ? "" : String(notice.id),
       level, title, notice.issueNumber || "", notice.identity == null ? message : ["identity", String(notice.identity)],
-    ]);
-    const previous = state.rows.find(row => row.projectRoot === projectRoot &&
-      (surface ? key && row.surface && row.key === key : !row.surface && row.identity === identity));
+    ]) : key ? surfaceMatch(key, projectRoot) : null;
+    const previous = match && state.rows.find(row => row.match === match);
     const id = previous?.id ?? ++nextId;
     if (typeof notice.onActivate === "function") activations.set(id, notice.onActivate);
     else if (surface) activations.delete(id);
-    const needsAttention = !surface || incrementOccurrence || !previous || previous.resolved
-      || previous.level !== level || previous.title !== title || (previous.message ?? "") !== (message ?? "");
+    const target = targetOf(notice) ?? (surface ? null : previous?.target ?? null);
+    const toastId = notice.id == null ? null : String(notice.id);
+    const details = surface && notice.details ? String(notice.details) : null;
+    const changed = !previous || previous.resolved || previous.level !== level || previous.title !== title
+      || (previous.message ?? "") !== (message ?? "");
+    // A page that starts reports its current conditions again (`condition`).
+    // The first such report of a restored row is no new occurrence.
+    if (previous?.restored && !changed && notice.condition) {
+      updateRows(row => row.id === id
+        ? { ...row, key, details, target, toastId, restored: false, activatable: canOpen(id, target) } : row);
+      return id;
+    }
     // A keyed status refresh changes the live presentation, not the event history.
     // A repeated stall is an occurrence even when it does not re-arm unread.
     const latestAt = now().toISOString();
@@ -94,16 +149,19 @@ export function createNotificationHistory({ maxRetained = DEFAULT_MAX_RETAINED, 
     const occurrences = append ? [...(previous?.occurrences ?? []), {
       at: latestAt, title, message: original, details: notice.details && notice.details !== original ? String(notice.details) : null,
     }] : previous.occurrences;
-    const row = { id, surface, key, identity, projectRoot,
-      kind: surface ? incrementOccurrence ? "error" : "surface-notice" : notice.kind == null ? "" : String(notice.kind),
+    const project = notice.project === undefined ? projectName() || "" : notice.project;
+    const row = { id, match: match ?? `row-${latestAt}-${id}`, surface, key, projectRoot, project, kind,
       level, category: NOTIFICATION_CATEGORIES.includes(notice.category) ? notice.category : "info",
       title: previous && incrementOccurrence && notice.title == null ? previous.title : title,
       message: previous && incrementOccurrence && notice.message == null ? previous.message : message,
-      issueNumber: surface ? null : notice.issueNumber || null,
-      details: surface && notice.details ? String(notice.details) : null,
-      latestAt, occurrences, count: occurrences.length,
-      resolved: false, unread: !!previous?.unread || (!state.open && needsAttention),
-      activatable: activations.has(id) };
+      // The title only names where the notice comes from, so the row leads
+      // with its message.
+      genericTitle: Boolean(notice.genericTitle && message),
+      issueNumber: notice.issueNumber || null, target, toastId, details,
+      latestAt, occurrences, count: (previous?.count ?? 0) + (append ? 1 : 0),
+      resolved: false, restored: false,
+      unread: !!previous?.unread || !surface || incrementOccurrence || changed,
+      activatable: canOpen(id, target) };
     const rows = surface && previous
       ? state.rows.map(entry => entry.id === id ? row : entry)
       : [row, ...state.rows.filter(entry => entry.id !== id)];
@@ -111,222 +169,228 @@ export function createNotificationHistory({ maxRetained = DEFAULT_MAX_RETAINED, 
     return id;
   }
 
-  function dismiss(id) {
+  function keep(predicate) {
     const state = store.read();
-    if (!state.rows.some(row => row.id === id)) return false;
-    publish({ ...state, rows: state.rows.filter(row => row.id !== id) });
+    const rows = state.rows.filter(predicate);
+    if (rows.length === state.rows.length) return false;
+    publish({ ...state, rows });
     return true;
   }
 
-  function keyedRow(key, projectRoot = null) {
-    return key == null || String(key) === "" ? null : store.read().rows.find(row => row.surface && row.projectRoot === projectRoot && row.key === String(key));
+  function markRead(predicate) {
+    if (store.read().rows.some(row => row.unread && predicate(row))) {
+      updateRows(row => row.unread && predicate(row) ? { ...row, unread: false } : row);
+    }
   }
 
+  function keyedRow(key, projectRoot = null) {
+    if (key == null || String(key) === "") return null;
+    const match = surfaceMatch(key, projectRoot);
+    return store.read().rows.find(row => row.match === match);
+  }
+
+  const dismiss = id => keep(row => row.id !== id);
   return Object.freeze({
     read: store.read, subscribe: store.subscribe,
     record: notice => record(notice),
     recordSurfaceNotice: notice => record(notice, true),
     recordError: notice => notice ? record({ ...notice, level: "error" }, true, true) : null,
-    activate: id => activations.get(id)?.(),
+    /** Reads the row and opens what it names. */
+    activate(id) {
+      const row = store.read().rows.find(entry => entry.id === id);
+      const run = activations.get(id);
+      markRead(entry => entry.id === id);
+      if (run) run();
+      else if (row?.activatable) openTarget(row.target);
+    },
+    markRead: id => markRead(row => row.id === id),
+    markAllRead: () => markRead(() => true),
     dismiss,
     keyedRow,
     resolveError(key, projectRoot) {
       const row = keyedRow(key, projectRoot);
       if (!row) return false;
-      const state = store.read();
-      publish({ ...state, rows: state.rows.map(entry => entry.id === row.id ? { ...entry, resolved: true, unread: false } : entry) });
+      updateRows(entry => entry.id === row.id ? { ...entry, resolved: true, unread: false } : entry);
       return true;
     },
     removeNotice: key => { const row = keyedRow(key); return row ? dismiss(row.id) : false; },
     setOpen(open) {
       const state = store.read();
-      if (state.open === open) return;
-      publish({ ...state, open, rows: open ? state.rows.map(row => row.unread ? { ...row, unread: false } : row) : state.rows });
+      if (state.open !== open) publish({ ...state, open });
     },
-    clearAll: () => publish({ ...store.read(), rows: [] }),
+    clear: category => keep(row => category ? row.category !== category : false),
+    applyRemoteChange({ removed, read }) {
+      const gone = new Set(removed);
+      const seen = new Set(read);
+      markRead(row => seen.has(row.match));
+      keep(row => !gone.has(row.match));
+    },
   });
 }
 
 /**
+ * The screen of the history. The page places `element` through `setHost`;
+ * `show` and `hide` ask the page to bring the screen up or to go back.
+ *
  * @param {object} opts
- * @param {Document} opts.document
  * @param {number} [opts.maxRetained] retained-row cap (default 100)
- * @param {Function} [opts.focusTrap] createFocusTrap-compatible factory
  * @param {() => Date} [opts.now] clock (tests)
+ * @param {() => void} [opts.show]
+ * @param {() => void} [opts.hide]
+ * @param {(target: object) => void} [opts.openTarget]
+ * @param {() => string} [opts.projectName] the project a notice without `project` belongs to
+ * @param {object} [opts.storage] see notification-storage.js
+ * @param {(id: number, toastId: string | null) => void} [opts.onSettled] a notice was read, resolved or removed
  */
 export function createNotificationCenter({
-  document,
   maxRetained = DEFAULT_MAX_RETAINED,
-  focusTrap = createFocusTrap,
   now = () => new Date(),
+  show = null,
+  hide = null,
+  openTarget = null,
+  projectName,
+  storage = null,
+  onSettled = () => {},
 } = {}) {
-  if (!document) {
-    throw new Error("createNotificationCenter requires a document");
-  }
-
   const renderedRows = new Map();
   const bindRow = (id, node) => {
     if (node) renderedRows.set(id, node);
     else renderedRows.delete(id);
   };
 
-  let drawer = null;
-  const history = createNotificationHistory({ maxRetained, now });
-  let focusReturn = null;
-  let releaseFocusTrap = null;
+  let element = null;
+  let island = null;
+  let parking = null;
+  let footer = null;
+  let filter = "all";
+  const history = createNotificationHistory({ maxRetained, now, openTarget, projectName, saved: storage?.load() });
   const unreadListeners = new Set();
   const openListeners = new Set();
   const unreadCount = () => history.read().unreadCount;
   const unreadDecisions = () => history.read().unreadDecisions;
   const unreadHasError = () => history.read().unreadHasError;
 
-  function notifyUnread() {
-    const count = unreadCount();
-    const hasError = unreadHasError();
-    for (const listener of unreadListeners) {
+  function notify(listeners, ...values) {
+    for (const listener of listeners) {
       try {
-        listener(count, hasError);
+        listener(...values);
       } catch (error) {
-        console.error("notification-center unread listener failed", error);
+        console.error("notification-center listener failed", error);
       }
     }
   }
 
-  function notifyOpen() {
-    for (const listener of openListeners) {
-      try {
-        listener(history.read().open);
-      } catch (error) {
-        console.error("notification-center open listener failed", error);
-      }
+  function view() {
+    const { rows, categoryCounts, dropped, unreadCount: unread } = history.read();
+    return {
+      rows, categoryCounts, dropped, unread, filter, now: now(),
+      categories: NOTIFICATION_CATEGORIES, categoryLabels: CATEGORY_LABEL,
+      bindRow, bindFooter: node => { footer = node; },
+      activate: history.activate, dismiss: history.dismiss, markRead: history.markRead,
+      markAllRead: history.markAllRead, setFilter,
+      clear: () => history.clear(filter === "all" ? null : filter),
+    };
+  }
+
+  function setFilter(next) {
+    filter = next;
+    island?.update(view());
+  }
+
+  function settleToasts(previousRows, rows) {
+    const current = new Map(rows.map(row => [row.id, row]));
+    for (const row of previousRows) {
+      if (!row.unread || current.get(row.id)?.unread) continue;
+      // A card can already show a newer notice of the same id.
+      const replaced = row.toastId && rows.some(other => other.id !== row.id && other.unread && other.toastId === row.toastId);
+      onSettled(row.id, replaced ? null : row.toastId);
     }
   }
 
   function mount(parent) {
-    if (!parent || drawer) {
-      return drawer;
-    }
-    const props = {
-      parent, drawerRef: node => { drawer = node; }, close, clearAll,
-      categories: NOTIFICATION_CATEGORIES, categoryLabels: CATEGORY_LABEL,
-      bindRow, activate: history.activate, dismiss: history.dismiss,
-    };
-    let island;
+    if (!parent || element) return element;
+    parking = parent;
+    element = createIslandContainer(parent);
+    placeIslandContainer(element, null, parking);
     let previousRows = history.read().rows;
-    history.subscribe(state => state, ({ rows, categoryCounts, open }) => {
-      const view = { ...props, rows, categoryCounts, open };
-      if (island) island.update(view);
-      else island = mountIsland("notification-center", createDetachedIslandContainer(document), view);
+    history.subscribe(state => state, ({ rows, dropped }) => {
+      if (island) island.update(view());
+      else island = mountIsland("notification-center", element, view());
       if (rows !== previousRows) {
+        const before = previousRows;
         previousRows = rows;
-        notifyUnread();
+        storage?.save({ rows, dropped });
+        notify(unreadListeners, unreadCount(), unreadHasError());
+        settleToasts(before, rows);
       }
     });
-    return drawer;
+    storage?.onRemoteChange(history.applyRemoteChange);
+    return element;
   }
 
-  /**
-   * Record one notification into the history.
-   * `notice` = { kind, level, category?, title?, message?, issueNumber?, identity?, onActivate? }.
-   * Callers' `id` / `timeoutMs` are deliberately NOT forwarded as toast ids and
-   * the history never auto-expires; `id` only separates content identities.
-   */
-  function record(notice) {
-    return drawer ? renderedRows.get(history.record(notice)) ?? null : null;
+  function setHost(host) {
+    if (!element) return;
+    placeIslandContainer(element, host, parking);
+    if (history.read().open === Boolean(host)) return;
+    history.setOpen(Boolean(host));
+    notify(openListeners, Boolean(host));
   }
 
-  function recordSurfaceNotice(notice) {
-    return drawer ? renderedRows.get(history.recordSurfaceNotice(notice)) ?? null : null;
-  }
-
-  function recordError(notice) {
-    return drawer ? renderedRows.get(history.recordError(notice)) ?? null : null;
-  }
+  // Rows enter the history only once the screen exists, so none is recorded
+  // before the page can show it.
+  const recorder = method => notice => element ? history[method](notice) : null;
 
   function open(key, projectRoot) {
-    if (!history.read().open) {
-      history.setOpen(true);
-      focusReturn = document.activeElement;
-      if (drawer) {
-        focusWithoutScroll(drawer);
-        if (typeof releaseFocusTrap === "function") {
-          releaseFocusTrap();
-        }
-        releaseFocusTrap = focusTrap(drawer, { document });
-      }
-      notifyOpen();
-    }
-    if (key == null) return;
+    if (!history.read().open) (show ?? (() => setHost(parking)))();
+    if (key == null) return undefined;
     const row = history.keyedRow(key, projectRoot);
-    const entry = row && renderedRows.get(row.id);
+    if (!row) return false;
+    if (filter !== "all" && filter !== row.category) setFilter("all");
+    const entry = renderedRows.get(row.id);
     if (!entry) return false;
+    history.markRead(row.id);
     revealNotification(entry);
     return true;
   }
 
   function close() {
-    if (!history.read().open) {
-      return;
-    }
-    history.setOpen(false);
-    if (typeof releaseFocusTrap === "function") {
-      releaseFocusTrap();
-      releaseFocusTrap = null;
-    }
-    focusWithoutScroll(focusReturn);
-    focusReturn = null;
-    notifyOpen();
+    if (history.read().open) (hide ?? (() => setHost(null)))();
   }
 
-  function toggle() {
-    if (history.read().open) {
-      close();
-    } else {
-      open();
-    }
-  }
-
-  function clearAll() {
-    history.clearAll();
-  }
-
-  function onUnreadChange(listener) {
-    if (typeof listener !== "function") {
-      return () => {};
-    }
-    unreadListeners.add(listener);
-    return () => unreadListeners.delete(listener);
-  }
-
-  function onOpenChange(listener) {
-    if (typeof listener !== "function") {
-      return () => {};
-    }
-    openListeners.add(listener);
-    return () => openListeners.delete(listener);
+  function subscribeTo(listeners) {
+    return listener => {
+      if (typeof listener !== "function") return () => {};
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    };
   }
 
   return Object.freeze({
     mount,
-    record,
-    recordSurfaceNotice,
-    recordError,
+    setHost,
+    record: recorder("record"),
+    recordSurfaceNotice: recorder("recordSurfaceNotice"),
+    recordError: recorder("recordError"),
     resolveError: history.resolveError,
     removeNotice: history.removeNotice,
+    activate: history.activate,
     open,
     close,
-    toggle,
+    toggle: () => (history.read().open ? close() : open()),
     isOpen: () => history.read().open,
     unreadCount,
     unreadDecisions,
     unreadHasError,
-    clearAll,
-    onUnreadChange,
-    onOpenChange,
+    markAllRead: history.markAllRead,
+    clearAll: () => { history.clear(); },
+    onUnreadChange: subscribeTo(unreadListeners),
+    onOpenChange: subscribeTo(openListeners),
     read: history.read,
     subscribe: history.subscribe,
     count: () => history.read().rows.length,
     droppedCount: () => history.read().dropped,
-    element: () => drawer,
+    element: () => element,
+    footer: () => footer,
+    rowElement: id => renderedRows.get(id) ?? null,
   });
 }
