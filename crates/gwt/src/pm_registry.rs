@@ -49,8 +49,14 @@ pub fn pm_bootstrap_prompt(agent_id: &gwt_agent::AgentId) -> &'static str {
 
 /// Whether a conversation turn is only gwt starting the PM.
 pub fn is_pm_bootstrap_prompt(text: &str) -> bool {
-    [PM_BOOTSTRAP_PROMPT, PM_BOOTSTRAP_REQUEST].contains(&text)
+    [PM_BOOTSTRAP_PROMPT, PM_BOOTSTRAP_REQUEST]
+        .into_iter()
+        .filter_map(|start| text.strip_prefix(start))
+        .any(|rest| rest.is_empty() || rest.starts_with(PM_HANDOVER))
 }
+
+/// Follows the bootstrap prompt of a PM that takes over from another tool's.
+const PM_HANDOVER: &str = "\n\nYou take over from a Project Manager that ran on ";
 
 /// Issue #3632 FR-1/FR-2/FR-3 (user ruling 2026-08-17): how every prompt gwt
 /// injects into the resident PM must end.
@@ -348,10 +354,10 @@ fn project_manager_places(
 /// What a Project Manager is told when its conversation could not come along
 /// to another tool. Everything it decided is on record by its own rules, so it
 /// is pointed there.
-pub fn pm_handover_prompt(before: &str, session_id: &str) -> String {
+pub fn pm_handover_prompt(agent_id: &gwt_agent::AgentId, before: &str, session_id: &str) -> String {
+    let start = pm_bootstrap_prompt(agent_id);
     format!(
-        "{PM_BOOTSTRAP_PROMPT}\n\nYou take over from a Project Manager that ran on {before} \
-         (gwt Session {session_id}) and whose conversation cannot be continued here. Before you \
+        "{start}{PM_HANDOVER}{before} (gwt Session {session_id}) and whose conversation cannot be continued here. Before you \
          answer or start anything, read `pm.request_tasks.read`, `pm.plan.status`, \
          `pm.report.list` and `issue.monitor.status`, and go on from what they say. Do not ask \
          the user again for what is recorded there."

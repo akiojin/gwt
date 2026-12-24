@@ -3489,9 +3489,13 @@ impl AppRuntime {
                 name(before),
                 name(&tool)
             ));
-            for arg in &mut config.args {
-                if arg == PM_BOOTSTRAP_PROMPT {
-                    *arg = pm_registry::pm_handover_prompt(&name(before), session_id);
+            // Hermes Agent takes its first prompt from the environment.
+            let start = pm_registry::pm_bootstrap_prompt(&config.agent_id);
+            let prompt =
+                pm_registry::pm_handover_prompt(&config.agent_id, &name(before), session_id);
+            for text in config.args.iter_mut().chain(config.env_vars.values_mut()) {
+                if text == start {
+                    text.clone_from(&prompt);
                 }
             }
         }
