@@ -12191,7 +12191,7 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let (_tmp, repo, mut env) = close_scan_reopen(crate::IssueMonitorPrefs {
             enabled: true,
-            merged_issues: vec![7],
+            merged_issues: vec![7].into(),
             issue_completion_migration_version:
                 crate::issue_monitor::ISSUE_COMPLETION_MIGRATION_VERSION,
             completion_records: vec![crate::issue_monitor::IssueCompletionRecord {
@@ -12201,7 +12201,8 @@ mod tests {
                 issue_updated_at: Some("2026-09-01T00:00:00Z".to_string()),
                 evidence: crate::issue_monitor::IssueCompletionEvidence::LinkedPr,
                 released_reason: None,
-            }],
+            }]
+            .into(),
             ..crate::IssueMonitorPrefs::default()
         });
 
@@ -14997,7 +14998,7 @@ mod tests {
             &prefs_path,
             &crate::IssueMonitorPrefs {
                 enabled: true,
-                merged_issues: vec![42],
+                merged_issues: vec![42].into(),
                 issue_completion_migration_version:
                     crate::issue_monitor::ISSUE_COMPLETION_MIGRATION_VERSION,
                 completion_records: vec![crate::issue_monitor::IssueCompletionRecord {
@@ -15007,7 +15008,8 @@ mod tests {
                     issue_updated_at: Some("2026-08-15T00:00:00Z".to_string()),
                     evidence: crate::issue_monitor::IssueCompletionEvidence::LinkedPr,
                     released_reason: None,
-                }],
+                }]
+                .into(),
                 ..crate::IssueMonitorPrefs::default()
             },
         )
@@ -16955,9 +16957,9 @@ mod tests {
             &prefs_path,
             &crate::IssueMonitorPrefs {
                 enabled: true,
-                merged_issues: vec![42],
+                merged_issues: vec![42].into(),
                 issue_completion_migration_version: 0,
-                completion_records: Vec::new(),
+                completion_records: Default::default(),
                 ..crate::IssueMonitorPrefs::default()
             },
         )
@@ -21880,7 +21882,7 @@ command = "my-agent-cli"
             &prefs_path,
             &crate::IssueMonitorPrefs {
                 enabled: true,
-                merged_issues: vec![42],
+                merged_issues: vec![42].into(),
                 issue_completion_migration_version:
                     crate::issue_monitor::ISSUE_COMPLETION_MIGRATION_VERSION,
                 completion_records: vec![crate::issue_monitor::IssueCompletionRecord {
@@ -21890,7 +21892,8 @@ command = "my-agent-cli"
                     issue_updated_at: Some("2026-08-15T00:00:00Z".to_string()),
                     evidence: crate::issue_monitor::IssueCompletionEvidence::LinkedPr,
                     released_reason: None,
-                }],
+                }]
+                .into(),
                 ..crate::IssueMonitorPrefs::default()
             },
         )
