@@ -148,6 +148,9 @@ pub struct AgentMemberSchedule {
     pub busy_issue_number: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<String>,
+    /// Absent means the normal speed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<crate::agent_names::TraitSpeed>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,6 +407,7 @@ impl IssueMonitorPrefs {
                         .as_ref()
                         .and_then(|assignment| assignment.issue_number),
                     unavailable_reason: None,
+                    speed: member.traits.speed,
                 }
             })
             .collect();
@@ -431,7 +435,7 @@ impl IssueMonitorPrefs {
     pub(crate) fn decide_work_settings(
         &mut self,
         issue_number: u64,
-        change: IssueWorkSettingsChange,
+        change: &IssueWorkSettingsChange,
         decided_by: AgentAssignmentDecider,
     ) -> Result<(), String> {
         if change.is_empty() {
@@ -443,7 +447,7 @@ impl IssueMonitorPrefs {
                 WorkSettingsAuthor::Person
             }
         };
-        self.set_issue_work_settings(issue_number, change, author)
+        self.set_issue_work_settings(issue_number, change.clone(), author)
     }
 
     fn work_failure(&self, number: u64) -> Option<&AutonomousWorkFailure> {
@@ -1015,7 +1019,7 @@ fn mutate_project_agent_schedule_with_probe(
             )?;
             prefs.assign_queued_issue(&host, *issue_number, member_id, decided_by)?;
             prefs
-                .decide_work_settings(*issue_number, *settings, decided_by)
+                .decide_work_settings(*issue_number, settings, decided_by)
                 .map_err(io::Error::other)
         }
         AgentScheduleAction::Reassign {
@@ -1651,7 +1655,8 @@ mod tests {
     }
 
     /// Issue #8526: a project needs one member. A member's kind is a label, so
-    /// it neither refuses an assignment nor is shown as something to weigh.
+    /// it neither refuses an assignment nor is shown as something to weigh. The
+    /// PM sees only the speed.
     #[test]
     fn issue_8526_one_member_of_any_kind_can_take_every_issue() {
         use crate::agent_names::{AgentRosterAction, AgentTraits, PresetKind};
@@ -1665,6 +1670,7 @@ mod tests {
                 member_id: member.clone(),
                 traits: AgentTraits {
                     preset_kind: Some(PresetKind::Verification),
+                    speed: Some(crate::agent_names::TraitSpeed::Fast),
                     ..Default::default()
                 },
             },
@@ -1679,6 +1685,9 @@ mod tests {
             let read =
                 mutate_project_agent_schedule(&root, &sessions, AgentScheduleAction::Read).unwrap();
             assert_eq!(read.members.len(), 1);
+            let shown = serde_json::to_value(&read.members[0]).unwrap();
+            assert_eq!(shown["speed"], "fast");
+            assert!(shown.get("preset_kind").is_none());
             assert_eq!(
                 read.unassigned[0].recommended_member_id.as_deref(),
                 Some(member.as_str())
@@ -1725,7 +1734,7 @@ mod tests {
             )
             .unwrap();
             let work = read.queued_work.iter().find(|work| work.issue_number == 42);
-            let settings = work.unwrap().settings;
+            let settings = &work.unwrap().settings;
             assert_eq!(settings.kind, Some(PresetKind::Design));
             assert_eq!(settings.level, Proficiency::Level2);
         }

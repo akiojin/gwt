@@ -1216,8 +1216,12 @@ body cannot hold `plan` / `tasks` sections.
   next Issue of that kind one level higher.
 - `reasoning` follows the kind when you leave it out: `high` for design,
   verification and bug fixes, `standard` for implementation. Set `low`,
-  `standard`, `high` or `max` only when this Issue needs something else. gwt
-  picks the execution environment and the model of that level.
+  `standard`, `high` or `max` only when this Issue needs something else.
+- gwt picks the execution environment when the work starts, from those that have
+  the level and quota left, so leave the tool out. Pass `tool` only when the
+  record shows that this kind passes more often on one tool. It is a preference:
+  at that tool's limit, another one of the same level does the work. `tool:"any"`
+  takes it back.
 - Every cycle, read `assignment_waits` in `issue.monitor.status`. Each entry is
   a queued Issue that waits for you (a wake names it as `assign:N`), with
   `since` and a `cause`: `undecided`,
@@ -1227,12 +1231,15 @@ body cannot hold `plan` / `tasks` sections.
   three revisions from that read as `expected_roster_revision`,
   `expected_queue_revision` and `expected_schedule_revision`. On conflict,
   re-read and reconsider. The same call changes a decision that has not started.
-- Give the Issue to a free member. A member is a name, an icon and a personality,
-  and none of them says what they can do: any member can take any Issue, and a
-  project may have only one. Read `busy` with `busy_issue_number`, the Issues
-  already planned and `unavailable_reason` in `schedule.read`.
-  `recommended_member_id` is only a suggestion: the member that last worked on
-  the same SPEC, otherwise the least loaded one. Nobody acts on it but you.
+- Give the Issue to a free member. Any member can take any Issue: a name, an icon
+  and a personality say nothing about what they can do, and a project may have
+  only one member. The one difference is `speed` in `schedule.read` (`normal` when
+  absent, `fast` or `fastest`): give an urgent Issue to a fast member, and keep
+  that member free of work that can wait when something urgent is coming. Read
+  also `busy` with `busy_issue_number`, the Issues already planned and
+  `unavailable_reason`. `recommended_member_id` is only a suggestion: the member
+  that last worked on the same SPEC, otherwise the least loaded one; it ignores
+  speed. Nobody acts on it but you.
 - `queued_work` in `schedule.read` shows what each queued Issue starts with, and
   whether `level` and `reasoning` were decided or are first values. To change
   them, call `issue.monitor.schedule.assign` again with the same member and the

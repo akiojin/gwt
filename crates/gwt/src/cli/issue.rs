@@ -2184,7 +2184,7 @@ fn run_monitor_queue_push<E: CliEnv>(
     if !settings.is_empty() {
         guard_assignment_authority(
             &root,
-            "issue.monitor.queue.push with kind, level or reasoning",
+            "issue.monitor.queue.push with kind, level, reasoning or tool",
         )?;
     }
     if let Some(member) = agent_member_id {
@@ -2444,7 +2444,7 @@ fn run_monitor_queue_push<E: CliEnv>(
         }
         for number in &accepted_numbers {
             prefs
-                .decide_work_settings(*number, settings, decided_by)
+                .decide_work_settings(*number, &settings, decided_by)
                 .map_err(io::Error::other)?;
         }
         Ok(())

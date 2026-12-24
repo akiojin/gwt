@@ -3493,16 +3493,17 @@ fn optional_u64(
     }
 }
 
-/// The optional `kind`, `level` and `reasoning` of an assignment.
+/// The optional `kind`, `level`, `reasoning` and `tool` of an assignment.
 fn work_settings_change(
     params: &Map<String, Value>,
 ) -> Result<crate::issue_monitor::IssueWorkSettingsChange, CliParseError> {
-    let change = ["kind", "level", "reasoning"]
+    let change = ["kind", "level", "reasoning", "tool"]
         .into_iter()
         .filter_map(|key| Some((key.to_string(), lookup(params, key)?.clone())))
         .collect::<Map<_, _>>();
-    serde_json::from_value(Value::Object(change))
-        .map_err(|error| CliParseError::InvalidJson(format!("kind, level or reasoning: {error}")))
+    serde_json::from_value(Value::Object(change)).map_err(|error| {
+        CliParseError::InvalidJson(format!("kind, level, reasoning or tool: {error}"))
+    })
 }
 
 fn optional_usize(
@@ -7967,13 +7968,14 @@ mod tests {
         decided["kind"] = json!("bug_fix");
         decided["level"] = json!("level_2");
         decided["reasoning"] = json!("max");
+        decided["tool"] = json!("codex");
         assert!(matches!(
             ok("issue.monitor.schedule.assign", decided.clone()),
             CliCommand::Issue(IssueCommand::MonitorSchedule {
                 action: crate::issue_monitor::AgentScheduleAction::Assign { settings, .. },
                 ..
-            }) if serde_json::to_value(settings).unwrap()
-                == json!({"kind": "bug_fix", "level": "level_2", "reasoning": "max"})
+            }) if serde_json::to_value(settings.clone()).unwrap()
+                == json!({"kind": "bug_fix", "level": "level_2", "reasoning": "max", "tool": "codex"})
         ));
         decided["level"] = json!("level_9");
         let _ = err("issue.monitor.schedule.assign", decided);
