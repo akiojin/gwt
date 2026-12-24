@@ -574,7 +574,7 @@ async fn ending_a_phones_access_cuts_it_off_here_and_at_github() {
         .await;
     {
         let state = stage.github.lock();
-        assert_eq!(state.revoked, [first.code.token.clone()]);
+        assert_eq!(state.revoked, std::slice::from_ref(&first.code.token));
         assert!(!state.mailboxes[0].open);
         assert_eq!(state.mailboxes[0].body, "{}");
         assert!(state.mailboxes[1].open);
