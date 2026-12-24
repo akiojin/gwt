@@ -2620,7 +2620,12 @@ mod tests {
         fs::create_dir_all(&runtime).unwrap();
         let planning_bytes = fs::read(&planning_path).unwrap();
         let status = invoke(&runtime, PmCommand::PlanStatus).unwrap();
-        for field in ["dependency_cycles", "blocked_owners"] {
+        for field in [
+            "dependency_cycles",
+            "blocked_owners",
+            "critical_path",
+            "delay_impacts",
+        ] {
             assert_eq!(status["policy"].get(field), Some(&serde_json::Value::Null));
         }
         assert_eq!(

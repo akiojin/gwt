@@ -182,6 +182,8 @@ pub struct PlanningAssessment {
     pub dependency_observations: Option<Vec<DependencyObservation>>,
     pub dependency_cycles: Option<BTreeSet<u64>>,
     pub blocked_owners: Option<BTreeSet<u64>>,
+    pub critical_path: Option<Vec<u64>>,
+    pub delay_impacts: Option<Vec<DependencyImpactObservation>>,
     pub dependency_impacts: Option<Vec<DependencyImpactObservation>>,
     pub dependency_reachability: Option<Vec<DependencyImpactObservation>>,
     pub issue_traces: Vec<IssueTrace>,
@@ -207,10 +209,59 @@ pub struct DependencyObservation {
 }
 
 /// Direct dependents of a supplied blocker, not a complete impact graph.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DependencyImpactObservation {
     pub issue_number: u64,
     pub dependent_issues: Vec<u64>,
+}
+
+/// Longest chain by edge count. Process sinks first so each blocker only
+/// needs the length and first hop of its best suffix, even in a diamond.
+fn critical_path(impacts: &[DependencyImpactObservation]) -> Option<Vec<u64>> {
+    use std::cmp::Reverse;
+
+    let mut parents = BTreeMap::<u64, Vec<u64>>::new();
+    let mut remaining = BTreeMap::new();
+    for row in impacts {
+        remaining.insert(row.issue_number, row.dependent_issues.len());
+        for &child in &row.dependent_issues {
+            parents.entry(child).or_default().push(row.issue_number);
+        }
+    }
+    let mut pending: Vec<_> = parents
+        .keys()
+        .copied()
+        .filter(|n| !remaining.contains_key(n))
+        .collect();
+    let mut best = BTreeMap::<u64, (usize, Reverse<u64>)>::new();
+    while let Some(child) = pending.pop() {
+        let length = best.get(&child).map_or(1, |(len, _)| len + 1);
+        for parent in parents.remove(&child).unwrap_or_default() {
+            let candidate = (length, Reverse(child));
+            best.entry(parent)
+                .and_modify(|v| *v = (*v).max(candidate))
+                .or_insert(candidate);
+            let count = remaining.get_mut(&parent)?;
+            *count -= 1;
+            if *count == 0 {
+                pending.push(parent);
+            }
+        }
+    }
+    // The union of observations can contain a cycle even without a cycle flag.
+    if !parents.is_empty() {
+        return None;
+    }
+    let mut path = Vec::new();
+    if let Some((_, Reverse(mut node))) = best.iter().map(|(&n, &(len, _))| (len, Reverse(n))).max()
+    {
+        path.push(node);
+        while let Some(&(_, Reverse(next))) = best.get(&node) {
+            path.push(next);
+            node = next;
+        }
+    }
+    Some(path)
 }
 
 /// Reachable dependents in the union of supplied edges, not a complete graph.
@@ -1252,6 +1303,19 @@ pub fn assess_planning(
                 .collect()
         });
     let dependency_reachability = dependency_impacts.as_deref().map(dependency_reachability);
+    let critical_path = dependency_cycles
+        .as_ref()
+        .filter(|cycles| cycles.is_empty())
+        .and_then(|_| critical_path(dependency_impacts.as_deref()?));
+    let delay_impacts = dependency_reachability
+        .as_ref()
+        .zip(blocked_owners.as_ref())
+        .map(|(rows, blocked)| {
+            rows.iter()
+                .filter(|row| blocked.contains(&row.issue_number))
+                .cloned()
+                .collect()
+        });
     let mut issues = observed.clone();
     let mut roadmap = RoadmapHorizons::default();
     let roadmap_items: Vec<_> = state
@@ -1476,6 +1540,8 @@ pub fn assess_planning(
         dependency_observations,
         dependency_cycles,
         blocked_owners,
+        critical_path,
+        delay_impacts,
         dependency_impacts,
         dependency_reachability,
         issue_traces,
@@ -1740,6 +1806,24 @@ mod tests {
         // imply a wait, and a reported wait can lack dependency details.
         assert_eq!(report.get("dependency_cycles"), Some(&json!([5, 9])));
         assert_eq!(report.get("blocked_owners"), Some(&json!([4, 9])));
+        assert_eq!(report.get("critical_path"), Some(&Value::Null));
+        assert_eq!(report.get("delay_impacts"), Some(&json!([])));
+        let mut dag = monitor.clone();
+        dag.inbox
+            .retain(|row| !row.dependency.as_ref().is_some_and(|d| d.cycle));
+        dag.inbox.push(
+            serde_json::from_value(json!({
+                "issue_number":1,"state":"blocked_by_dependency","attempts":0
+            }))
+            .unwrap(),
+        );
+        let paths = serde_json::to_value(assess_planning(&state, Some(&dag))).unwrap();
+        // 1 → 3 → 8 wins the tie with 1 → 3 → 9, despite the shortcut 1 → 9.
+        assert_eq!(paths["critical_path"], json!([1, 3, 8]));
+        assert_eq!(
+            paths["delay_impacts"],
+            json!([{"issue_number":1,"dependent_issues":[3,8,9]}])
+        );
         monitor.inbox.push(monitor.inbox[0].clone());
         let repeated = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(repeated["dependency_cycles"], report["dependency_cycles"]);
@@ -1785,7 +1869,12 @@ mod tests {
         assert_eq!(empty.get("dependency_impacts"), Some(&json!([])));
         assert_eq!(empty.get("dependency_reachability"), Some(&json!([])));
         let absent = serde_json::to_value(assess_planning(&state, None)).unwrap();
-        for field in ["dependency_cycles", "blocked_owners"] {
+        for field in [
+            "dependency_cycles",
+            "blocked_owners",
+            "critical_path",
+            "delay_impacts",
+        ] {
             assert_eq!(degraded[field], report[field]);
             assert_eq!(aborted[field], report[field]);
             assert_eq!(empty.get(field), Some(&json!([])));
@@ -1828,6 +1917,12 @@ mod tests {
                 {"issue_number":3,"dependent_issues":[2,4]}
             ]))
         );
+        let mut unflagged = monitor.clone();
+        for row in &mut unflagged.inbox {
+            row.dependency.as_mut().unwrap().cycle = false;
+        }
+        let cyclic = serde_json::to_value(assess_planning(&state, Some(&unflagged))).unwrap();
+        assert_eq!(cyclic.get("critical_path"), Some(&Value::Null));
         for surface in ["goals", "milestones", "roadmap_items"] {
             assert_eq!(
                 report[surface][0].get("dependency_reachability"),
