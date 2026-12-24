@@ -4719,6 +4719,13 @@ fn project_identity(
     for entry in &mut prefs.agent_issue_schedule.reservations {
         entry.agent_member_id = resolve(registry, key, &entry.agent_member_id)?;
     }
+    // A decision is history as well as a plan: it may name a member that has
+    // been removed since, which the schedule reports as a new assignment wait.
+    for entry in &mut prefs.agent_issue_schedule.decisions {
+        if let Ok(id) = resolve(registry, key, &entry.agent_member_id) {
+            entry.agent_member_id = id;
+        }
+    }
     for delivery in &mut prefs.pending_launch_deliveries {
         if let Some(id) = &mut delivery.agent_member_id {
             *id = resolve(registry, key, id)?;
