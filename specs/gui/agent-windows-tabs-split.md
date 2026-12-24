@@ -2,7 +2,7 @@
 id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
-version: 19
+version: 20
 revision: 1
 status: current
 depends_on:
@@ -203,7 +203,7 @@ supersedes_issues:
 - **AC-075**（T-27 追補）: Real provider catalog/capability handling rejects unsupported tool/model/reasoning combinations with actionable errors/retry, preserves saved values on retrieval failure and prevents cross-Agent/project leakage. Catalog absence alone does not prove a legitimate existing custom model unsupported. T-27f must establish the canonical writer/capability-validation boundary, including the current free-form model contract, and prove both unsupported rejection and legitimate-value preservation before acceptance.（検証方法：原典 AC-75。原典では未チェック）。
 - **AC-076**（T-27 追補）: Legacy/unset/conflicting profiles and project switching preserve source settings and identity with idempotent/recoverable handling; the common surface routes to the exact project rather than an unqualified snapshot. Unknown running values stay unknown.（検証方法：原典 AC-76。原典では未チェック）。
 - **AC-077**（T-27 追補）: Existing unit/native tests and real headed Chromium dark/light at desktop and about 400px verify PM/implementation saves, current versus configured values, next NEW launch reflection, project switching/reload and no cross-Agent leakage or console/page errors. The PM conversation/status remains available and duplicate model/reasoning editors are removed.（検証方法：原典 AC-77。原典では未チェック）。
-- **AC-078**（PA-1）: 担当を変更する際、登録ツールの起動候補がない場合は保存前に理由を示して拒否し、予約、スケジュールの版、名簿、レジストリ、設定を変更せず、claim や起動を行わない。本人専用の候補がなくても、同じツールの一般候補（`prefer_for` が空）があれば、他の起動条件を満たす限り、再割り当て先の本人設定で起動できる。#7775 / PR #7818 で待機中の登録メンバーを選定できるようになったため改訂。（検証方法：既存の再割り当て、候補不足の理由表示、起動設定の復元テスト。）
+- **AC-078**（PA-1）: 担当を変更する際、登録ツールの起動候補がない場合は保存前に理由を示して拒否し、予約、スケジュールの版、名簿、レジストリ、設定を変更せず、claim や起動を行わない。本人専用の候補がなくても、同じツールの候補があれば、他の起動条件を満たす限り、再割り当て先の本人設定で起動できる。#7775 / PR #7818 で待機中の登録メンバーを選定できるようになったため改訂。（検証方法：既存の再割り当て、候補不足の理由表示、起動設定の復元テスト。）
 - **AC-079**（PA-2）: 自身の登録providerに一致するprofileが選択済みの正当なtargetへの再割当はAssignedByYouとexact memberを保持して成功する。busyだけを新しい保存拒否条件にせず、provider/model/reasoning/runtime/permissions/pool順序を変更しない。（検証方法：原典 AC-79）。
 - **AC-080**（PA-3）: 旧予約が起動条件を満たさない場合も、削除や自動再割り当てを行わない。通常予約では本人の起動候補の不足または登録ツールとの不一致を示し、先頭候補との違いだけでは拒否しない。明示予約では指定先のプロファイル不足または登録プロバイダーとの不一致を示す。最新の予約情報を読み直し、名簿・キュー・スケジュールの各版を照合する既存の `schedule.reassign` で適合する担当に変更して復旧できる。（検証方法：原典 AC-80）。
 - **AC-081**（PA-4）: provider 適合以外の既存 host/project・busy・switch pin・pending claim/delivery・exact replay 防御と legacy unbound pool の挙動を維持する（検証方法：原典 AC-81）。
@@ -217,7 +217,7 @@ supersedes_issues:
 - **AC-044**（2026-11-09 追補、メンバー設定編集）: Agents の選択メンバー詳細で、名前に加えて利用 tool（Claude Code / Codex 等）、model、推論レベル（reasoning effort）、Fast Mode をその場で編集・保存できる。選択肢は tool ごとの実対応範囲から出し、対応しない項目は理由つきで無効表示にする（例: 非対応 model に reasoning/fast を出さない。#4108 / #4228 の回帰を起こさない）。（検証方法：原典 AC-44（2026-11-09 追補）。原典では未チェック。T-24 の AC-044 とは別内容）。置き換え済み: agent-registry AC-020（PM 裁定 2026-12-23）。
 - **AC-045**（2026-11-09 追補）: Codex の Ultrafast モードは、その Codex アカウントで利用可能と判定できるとき（例: Pro 500 プラン）だけ選択肢に出す。利用可否はプラン名の固定表ではなく、Codex 側の実際の可否で判定する。利用不可・判定不能のときは選択肢を出さず、理由を表示する。可否は Codex のモデル一覧（`models_cache.json`）が示すモデルごとの提供速度で判定し、同梱のモデル一覧、未掲載のモデル、速度情報を読めないモデル、モデル未指定（Codex がモデルを選ぶ）は判定不能とする。速度情報を読めなくても、ほかのモデル情報は使う。保存済みの Ultrafast は書き換えず、利用できない設定として表示を残し、選び直せないようにする（検証方法：原典 AC-45（2026-11-09 追補）。原典では未チェック）。
 - **AC-046**（2026-11-09 追補）: Fast / Ultrafast は tool ごとに独立した設定として保存し、別 tool へ伝播しない（#4228）。保存した設定は AC-42 どおり次の新規起動から反映され、起動したエージェントの実際の起動引数・設定に反映されたことを、実 headed E2E（dark/light）と launch 引数の検証テストで確かめる。Fast をオン／オフだけで保存する欄（Issues の起動候補）と、実行環境に保存済みの Fastは、Codex では Codex の速度設定として保存または反映し、保存済みの Ultrafast は、その欄を操作しない限り下げない。起動候補の担当を替えたときは、前の担当の速度を引き継がず、新しい担当の保存値を使う（検証方法：原典 AC-46（2026-11-09 追補）。原典では未チェック）。
-- **AC-085**（2026-11-09 追補、担当割り当て規則）: Issue Settings に、担当エージェントの選択や優先度を設定する欄が存在しない。担当の候補と優先順位は Agents ウィンドウの一覧（有効なメンバー）の並び順だけで決まる。Agents 一覧で並び順を変えると、保存・再読込・再起動の後も、その順が次の割り当てに使われる（検証方法：原典 AC-85（2026-11-09 追補）。原典では未チェック。添付修復節の AC-085 とは別内容）。
+- **AC-085**（2026-11-09 追補、担当割り当て規則）: Issue Settings に、担当エージェントの選択や優先度を設定する欄が存在しない。担当の候補と優先順位は Agents ウィンドウの一覧（有効なメンバー）の並び順だけで決まる。Agents 一覧で並び順を変えると、保存・再読込・再起動の後も、その順が次の割り当てに使われる（検証方法：原典 AC-85（2026-11-09 追補）。原典では未チェック。添付修復節の AC-085 とは別内容）。（#4777 AC-085、2026-12-24 改訂：Issues の設定画面から Candidates 欄を廃止した。並び順は起動時の担当選定に使い、保存済みの `prefer_for` は使わない）
 - **AC-086**（2026-11-09 追補）: Issue の担当は次の順で決まる。(1) Issue 側に担当エージェントが明示指定されていれば、その人。(2) 明示指定が無ければ、同じ project・同じ SPEC/Issue の前回担当（AC-026 の条件どおり、共通名簿で idle かつ eligible のとき）。(3) どちらも無ければ、Agents 一覧の上から順に最初の空いている有効メンバー。明示指定された人が作業中のときは、その Issue は待機し、別の人には回さない。待機の理由を Issue と Agents に表示する（検証方法：原典 AC-86（2026-11-09 追補）。原典では未チェック）。
 - **AC-087**（2026-11-09 追補）: Issue 側で担当エージェントを明示指定・解除する操作がある（Issues の Kanban カード/詳細から）。明示指定の有無と指定先は Issue 上と Agents の「次の担当予定」（AC-033）に表示される。明示指定が無い Issue に、PM や Monitor が勝手に担当を固定しない（検証方法：原典 AC-87（2026-11-09 追補）。原典では未チェック）。（廃止済み：設計正本 #7007 項目 37,116,127,137,139 の決定「課題カンバン／キューボード…は…入れない／作業画面（カンバン含む）は廃止し」により、この行のうち「課題カンバン／キューボード・作業カンバン」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-088**（2026-11-09 追補）: (1)〜(3) の各経路と、明示指定先が作業中で待機する場合、前回担当が作業中で一覧順に回る場合を、既存の schedule の回帰テストで正例・負例として確認する（検証方法：原典 AC-88（2026-11-09 追補）。原典では未チェック）。
@@ -311,6 +311,8 @@ supersedes_issues:
 - **AC-104**: PM の登録と保存 Session の帰属が矛盾した場合は、合わなかった項目と期待値を示す。Restart は他プロジェクトの窓を閉じず、未確認の登録を解除せず、拒否理由と次の操作を要求元の Agents に返す。PM 帰属修復では現在のプロジェクトの誤登録だけを解除し、元の Session と他のプロジェクトの登録を保持する。所属を確認できる候補を明示選択して登録するか、新規会話を開始できる。登録済みの正常な PM は上書きできない。入力待ちの場合は理由を表示し、停止期限を過ぎた場合は保持中の作業と強制停止の確認操作を表示する（裁定52）。
   - Register selected Session が無効なときは明示選択が必要なことを画面と読み上げの両方で伝える。修復候補には作成時刻を相対時刻とローカル時刻で示す。候補と確認文には同じ短縮 ID と候補番号を使い、同じ接頭辞の候補も区別できるようにする。選択後は ID 全文を展開して確認でき、登録では元の ID を送信する（#8920）。
 - **AC-105**: #7775 の受け入れ基準に従い、メンバー単位で選定を永続的に無効にする設定を持たない。実行中・エラー・レート制限などで一時的に選定対象から外れたメンバーは、原因が解消すると操作なしで選定対象に戻る。プロジェクトの停止時は新規割り当てを止め、稼働中の作業が終わってから停止する（#7728 / PR #7856）。
+
+- **AC-107**: 起動候補に入っているメンバーも、Agent roster から削除でき、Project Manager に選べる。候補は同じツールの別のメンバーが引き継ぐ。いなければ残りの候補をそのまま使い、候補が無くなる場合は別のツールのメンバーが引き継ぐ。引き継げるメンバーがいなければ操作を拒否し、別のエージェントの追加を案内する。起動待ちの作業が使っている候補は、起動が終わるまで拒否する（検証方法：名簿の保存テストと、削除・再読込の実 headed テスト。#4777、2026-12-24）。
 - **AC-106**: Agents の PM 状態行は初回読み込みと Starting を区別する。起動中は停止・巡回中と併記せず、起動完了・失敗時は同じ行を更新する。ステータスストリップも同じ通知を使う（#8511）。
 
 ## 非機能要件
@@ -355,3 +357,4 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 - v11 r1（2026-12-19、#4777 PM 裁定） #7775 / PR #7818 に合わせて個別休止と復帰の要件を廃止し、AC-083・AC-83a〜AC-83c を旧定義として残した。FR-023 に旧データの移行、AC-085 に現行の検証範囲、AC-105 に自動復帰とプロジェクト単位のドレイン停止を明記した。
 - v12 r1（2026-12-20、#4777 PM 裁定） #7775 / PR #7818 に合わせ、AC-078 で登録ツールの候補がない場合と一般候補から本人の設定を使える場合を区別した。
 - v13 r1（2026-12-20、#4777 PM 裁定） #7027 / PR #7039 で、先頭候補とツールが違う空き担当も自動予約の対象になった。`schedule.rs:2089` で通常予約も本人のツールを使うことを検証している。 旧 FR-PA2「queue_order/unreserved のprimary/provider条件は維持する。」と旧 AC-080「旧不適合予約を削除・自動再割当せず、通常予約のprimary不一致と明示予約先の登録provider/profile不一致またはprofile不足の原因を表示する。fresh 3 CAS付きの既存schedule.reassignを利用でき、正常な明示操作で回復する。」を改訂した。
+- v20 r1（2026-12-24、#4777）Candidates 欄の廃止を AC-085 に、`prefer_for` を使わないことを AC-078 に反映し、起動候補に入っているメンバーの削除と PM 選定を AC-107 に追加した。
