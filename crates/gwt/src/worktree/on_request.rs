@@ -3,7 +3,7 @@
 //! "Clean Up" on an Issue row and "Clean Up Ready" send branches. The row was
 //! offered from a background scan, so the click authorizes nothing by itself:
 //! every branch is judged here, by the conditions `worktree.remove_merged` and
-//! the cleanup of completed tasks share ([`super::removal`]), and stays with
+//! the cleanup of completed tasks share (`worktree::removal`), and stays with
 //! the reason when one of them fails.
 
 use std::collections::HashSet;
