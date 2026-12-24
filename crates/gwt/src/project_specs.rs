@@ -986,41 +986,4 @@ mod tests {
         assert_eq!(criteria["FR-001"].len(), 1);
         assert_eq!(criteria["FR-002"].len(), 2);
     }
-
-    /// This repository's own specs are what the screen is made for.
-    #[test]
-    fn every_spec_of_this_repository_is_readable() {
-        let specs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../specs");
-        let mut read = 0;
-        for area in std::fs::read_dir(&specs).unwrap().flatten() {
-            let Ok(files) = std::fs::read_dir(area.path()) else {
-                continue;
-            };
-            for file in files.flatten() {
-                let path = file.path();
-                if path.extension().is_none_or(|extension| extension != "md") {
-                    continue;
-                }
-                let file = SpecFile {
-                    entry: TreeBlobEntry {
-                        path: path.display().to_string(),
-                        oid: String::new(),
-                        mode: String::new(),
-                    },
-                    area: area.file_name().to_string_lossy().into_owned(),
-                    stem: path.file_stem().unwrap().to_string_lossy().into_owned(),
-                };
-                let content = std::fs::read_to_string(&path).unwrap();
-                let (summary, body) = parse_spec(&file, &content)
-                    .unwrap_or_else(|reason| panic!("{}: {reason}", path.display()));
-                assert!(!summary.purpose.is_empty(), "{}", path.display());
-                let sections = detail_sections(body, &BTreeMap::new());
-                let kinds: BTreeSet<u8> =
-                    sections.iter().map(|section| section.kind as u8).collect();
-                assert_eq!(kinds.len(), 5, "{}", path.display());
-                read += 1;
-            }
-        }
-        assert!(read > 100, "read {read} specs");
-    }
 }

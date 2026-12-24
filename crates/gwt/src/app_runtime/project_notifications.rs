@@ -289,6 +289,7 @@ mod tests {
     #[test]
     fn an_update_is_saved_and_an_impossible_time_is_refused_with_its_reason() {
         let dir = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(dir.path());
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "debug = true\n").unwrap();
         let mut wanted = NotificationsConfig {
