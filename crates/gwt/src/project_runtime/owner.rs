@@ -1488,6 +1488,8 @@ pub(crate) struct OwnerState {
     pub(crate) continue_work_outcomes:
         HashMap<String, super::continuation::CachedContinueWorkOutcome>,
     pub(crate) continue_work_waiters: HashMap<String, HashSet<String>>,
+    /// Words for the launch this very command admits; empty between commands.
+    first_message: Option<String>,
     deferred_readiness_closes: HashMap<String, DeferredReadinessClose>,
 }
 impl OwnerState {
@@ -1591,6 +1593,7 @@ impl OwnerState {
             close_replies: HashMap::new(),
             continue_work_outcomes: HashMap::new(),
             continue_work_waiters: HashMap::new(),
+            first_message: None,
             deferred_readiness_closes: HashMap::new(),
         };
         spawn_owner_worker(move || {
@@ -3762,6 +3765,27 @@ impl OwnerState {
             let _ = reply.send(Err("project key mismatch".into()));
             return;
         }
+        if let OwnerCommand::WithFirstMessage { text, command } = request.command {
+            if !matches!(
+                *command,
+                OwnerCommand::RestoreSavedSession { .. } | OwnerCommand::ContinueWork { .. }
+            ) {
+                let _ = reply.send(Err("only a resumed agent takes a first message".into()));
+                return;
+            }
+            // A launch is admitted within this call. Whatever did not start an
+            // agent here must not hand these words to a later launch.
+            self.first_message = Some(text);
+            self.request(
+                OwnerRequest {
+                    command: *command,
+                    ..request
+                },
+                reply,
+            );
+            self.first_message = None;
+            return;
+        }
         if let OwnerCommand::InvalidateProjectObservation {
             host_pid,
             host_started_at,
@@ -4619,6 +4643,7 @@ impl OwnerState {
             | OwnerCommand::CancelPmWake { .. }
             | OwnerCommand::PendingCancel { .. }
             | OwnerCommand::PendingCancelExact { .. }
+            | OwnerCommand::WithFirstMessage { .. }
             | OwnerCommand::ContinueWork { .. } => unreachable!(),
         };
         let _ = reply.send(result);
@@ -6137,6 +6162,7 @@ impl OwnerState {
         restore_predecessor: Option<String>,
     ) {
         let started = std::time::Instant::now();
+        let first_message = self.first_message.take();
         if let Err(error) = &self.agent_registry {
             let _ = reply.send(Err(error.clone()));
             return;
@@ -6930,6 +6956,11 @@ impl OwnerState {
                         .filter(|path| crate::pm_registry::is_canonical_pm_worktree(path))
                         .map(|_| root.clone());
                     purpose_title = admitted.purpose_title.take();
+                    if let Some(text) = first_message {
+                        let after_handoff = input.is_continue_work
+                            && config.session_mode == gwt_agent::SessionMode::Normal;
+                        super::launch::append_first_message(&mut config, text, after_handoff);
+                    }
                     if let Some(restore) = restore.as_mut() {
                         restore.launch_started = true;
                     }
@@ -8657,6 +8688,9 @@ impl OwnerState {
             let result = close_runtime(&id, &mut runtime, cause)
                 .and(registry_result)
                 .and_then(|()| publish_closed_monitor_census(&monitor_runtime_scan, &runtime));
+            if result.is_ok() {
+                keep_final_output(&runtime);
+            }
             let _ = sender.send(OwnerMessage::Closed {
                 id,
                 incarnation,
@@ -13769,6 +13803,25 @@ pub(crate) fn close_runtime(
     close_runtime_inner(id, runtime, cause, None)
 }
 
+/// Keep what the ended agent showed, for a reader who comes after its window.
+fn keep_final_output(runtime: &WindowRuntime) {
+    let Some(agent) = runtime.agent.as_ref() else {
+        return;
+    };
+    let snapshot = runtime
+        .pane
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .snapshot_bytes();
+    if let Err(error) = crate::session_output::save(
+        &gwt_core::paths::gwt_sessions_dir(),
+        &agent.snapshot.id,
+        &snapshot,
+    ) {
+        tracing::warn!(%error, session_id = %agent.snapshot.id, "the agent's last output was not kept");
+    }
+}
+
 fn close_runtime_inner(
     id: &str,
     runtime: &mut WindowRuntime,
@@ -14264,6 +14317,7 @@ fn owner_fixture(
         close_replies: HashMap::new(),
         continue_work_outcomes: HashMap::new(),
         continue_work_waiters: HashMap::new(),
+        first_message: None,
         deferred_readiness_closes: HashMap::new(),
     };
     (state, receiver, handle)
@@ -17416,6 +17470,7 @@ mod tests {
             close_replies: HashMap::new(),
             continue_work_outcomes: HashMap::new(),
             continue_work_waiters: HashMap::new(),
+            first_message: None,
             deferred_readiness_closes: HashMap::new(),
         };
         let owner_thread = thread::spawn(move || run_fixture_owner(state, receiver));

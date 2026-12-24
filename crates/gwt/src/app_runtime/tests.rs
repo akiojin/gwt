@@ -2178,6 +2178,7 @@ fn sample_runtime_with_events(
         pending_startup_restore_log: None,
         pending_restore_summaries: Vec::new(),
         restore_launch_windows: HashMap::new(),
+        launch_first_message: Default::default(),
         pending_startup_auto_resume_sessions: Vec::new(),
         startup_admission_session_ids: Default::default(),
         startup_auto_resume_ready_pending: false,
@@ -13279,6 +13280,8 @@ mod registry_sessions_tests;
 mod restore_launch_tests;
 #[cfg(test)]
 mod runtime_contract_tests;
+#[cfg(test)]
+mod session_history_tests;
 #[cfg(test)]
 mod startup_status_tests;
 #[cfg(test)]

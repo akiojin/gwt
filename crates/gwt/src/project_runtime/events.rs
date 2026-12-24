@@ -115,6 +115,19 @@ pub struct OwnerRequest {
     pub command: OwnerCommand,
 }
 
+impl OwnerCommand {
+    /// Attach the words a resumed agent reads first, when there are any.
+    pub fn with_first_message(self, text: Option<String>) -> Self {
+        match text {
+            Some(text) => Self::WithFirstMessage {
+                text,
+                command: Box::new(self),
+            },
+            None => self,
+        }
+    }
+}
+
 /// A pre-row audit observation, never a Session, claim or physical launch grant.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -250,6 +263,13 @@ pub enum OwnerCommand {
         client_id: String,
         operation_id: String,
         work_id: String,
+    },
+    /// Run one launch command with the words the resumed agent reads first.
+    /// The command keeps its own operation identity, so its receipt, replay
+    /// and cancellation stay those of the plain launch.
+    WithFirstMessage {
+        text: String,
+        command: Box<OwnerCommand>,
     },
     PendingCancel {
         id: String,

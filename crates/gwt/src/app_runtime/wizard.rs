@@ -2840,6 +2840,14 @@ impl AppRuntime {
             return reply_error(
                 "The requested Session id is not resumable; use the Work Resume picker or start a new Work.".to_string(),
             );
+        } else if self.launch_first_message.borrow().is_some() {
+            // A picker or the latest conversation would hand the text to a
+            // conversation nobody chose.
+            return reply_error(
+                gwt::session_history::SessionContinuationRefusal::NoConversation
+                    .message()
+                    .to_string(),
+            );
         } else if session.agent_id.supports_resume_picker() {
             builder = builder.session_mode(gwt_agent::SessionMode::Resume);
         } else if session.agent_id.supports_continue_latest() {
@@ -2854,6 +2862,9 @@ impl AppRuntime {
         // Preserve the display name when resuming.
         if !session.display_name.is_empty() {
             config.display_name = session.display_name.clone();
+        }
+        if let Some(text) = self.launch_first_message.borrow_mut().take() {
+            gwt::project_runtime::launch::append_first_message(&mut config, text, false);
         }
 
         // Build a Workspace Resume context so the spawned window's title

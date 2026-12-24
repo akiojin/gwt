@@ -2073,7 +2073,7 @@ fn startup_restore_honors_a_cleared_restore_flag_on_a_surviving_placeholder() {
     );
 }
 
-/// AC-018 of specs/core/agent-interruption-lifecycle.md: the window stays, says
+/// AC-018 of SPEC core/agent-interruption-lifecycle: the window stays, says
 /// why, and waits for a person.
 #[test]
 fn startup_restore_leaves_a_repeatedly_interrupted_agent_to_a_person() {

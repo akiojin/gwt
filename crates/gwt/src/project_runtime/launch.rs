@@ -222,6 +222,29 @@ pub(super) fn check_launch_permission(
     Ok(record)
 }
 
+/// Give a resumed agent the words it reads first.
+///
+/// `after_handoff` means the last argument is already the handoff text of a
+/// new conversation; the words then follow it, because a tool takes one prompt.
+pub fn append_first_message(
+    config: &mut gwt_agent::LaunchConfig,
+    text: String,
+    after_handoff: bool,
+) {
+    let text = if after_handoff {
+        format!("{}\n\n{text}", config.args.pop().unwrap_or_default())
+    } else {
+        text
+    };
+    // A long text would not fit the command line, and one that starts with a
+    // dash would be read as an option. Both travel in a file.
+    if text.chars().count() > 4_096 || text.starts_with('-') {
+        config.pending_initial_prompt = Some(text);
+    } else {
+        config.append_initial_prompt(text);
+    }
+}
+
 /// Prepare the durable Session and process command on the owner's blocking worker.
 pub fn prepare_agent_launch(
     input: AgentLaunchInput,
@@ -2261,5 +2284,31 @@ mod grok_repository_trust_tests {
             None
         );
         assert_eq!(config.args, original);
+    }
+}
+
+#[cfg(test)]
+mod first_message_tests {
+    use super::append_first_message;
+
+    #[test]
+    fn words_a_command_line_cannot_carry_travel_in_a_file() {
+        let build = || {
+            gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::ClaudeCode)
+                .session_mode(gwt_agent::SessionMode::Resume)
+                .resume_session_id("conversation")
+                .build()
+        };
+        let mut config = build();
+        append_first_message(&mut config, "Go on.".into(), false);
+        assert_eq!(config.args.last().map(String::as_str), Some("Go on."));
+        assert_eq!(config.pending_initial_prompt, None);
+
+        for text in ["- fix the list".to_string(), "x".repeat(4_097)] {
+            let mut config = build();
+            append_first_message(&mut config, text.clone(), false);
+            assert_eq!(config.args, build().args);
+            assert_eq!(config.pending_initial_prompt, Some(text));
+        }
     }
 }

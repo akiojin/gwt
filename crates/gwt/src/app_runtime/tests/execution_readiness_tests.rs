@@ -3481,7 +3481,7 @@ fn automatic_resume_successor_created_installs_active_authority_before_pty_spawn
     automatic_resume_capability_install(false, false);
 }
 
-/// FR-004 of specs/core/agent-interruption-lifecycle.md.
+/// FR-004 of SPEC core/agent-interruption-lifecycle.
 #[test]
 fn only_an_automatic_restore_keeps_the_interruption_count() {
     automatic_resume_capability_install(false, true);

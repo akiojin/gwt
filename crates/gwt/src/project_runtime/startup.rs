@@ -854,7 +854,7 @@ fn normalize_project_sessions(project_root: &Path, sessions_dir: &Path) {
 mod tests {
     use super::*;
 
-    /// AC-017, AC-018 of specs/core/agent-interruption-lifecycle.md.
+    /// AC-017, AC-018 of SPEC core/agent-interruption-lifecycle.
     #[test]
     fn a_host_lost_mid_turn_counts_once_and_the_pm_is_exempt() {
         let temp = tempfile::tempdir().unwrap();

@@ -1262,6 +1262,7 @@ mod settings_update;
 mod startup;
 mod themes;
 pub(crate) use gui_slice::GuiSliceBudget;
+mod session_history;
 pub(crate) mod terminal_convergence;
 mod title_sync;
 mod ui_trace;
@@ -1999,6 +2000,9 @@ pub(crate) struct ProjectRuntimeState {
     pub(crate) pm_sessions: HashMap<PathBuf, String>,
     /// One bounded append reader per Project; native file reads stay off tao.
     pub(crate) pm_conversation_reader: Arc<Mutex<gwt::pm_conversation::PmConversationReader>>,
+    /// Apart from the PM's, so that reading an old Session does not make the
+    /// PM conversation read its whole store again.
+    pub(crate) session_history_reader: Arc<Mutex<gwt::pm_conversation::PmConversationReader>>,
     pub(crate) pm_reports_reader: Arc<Mutex<gwt::pm_current::PmReportsReader>>,
     /// SPEC-3431 T-093 (FR-012): per project, the monitor signal set the wake
     /// path has already seen. The first snapshot is a baseline; only signals
@@ -2061,6 +2065,7 @@ pub(crate) fn initial_project_states(
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
                     pm_conversation_reader: Default::default(),
+                    session_history_reader: Default::default(),
                     pm_reports_reader: Default::default(),
                     pm_wake_seen: Default::default(),
                     pm_agent_idle_wakes: Default::default(),
@@ -2477,6 +2482,8 @@ pub struct AppRuntime {
     /// for. Consumed by the authenticated owner launch completion and dropped once
     /// the PTY is live or the window closes.
     pub(crate) restore_launch_windows: HashMap<String, Option<String>>,
+    /// Words for the resume that this very call queues; empty between calls.
+    pub(crate) launch_first_message: std::cell::RefCell<Option<String>>,
     pub(crate) pending_startup_auto_resume_sessions: Vec<PendingStartupAutoResumeSession>,
     /// Issue #5379: a blocking worker holds the queued startup restores while
     /// it evaluates their Project admission off the GUI thread.
@@ -5229,6 +5236,7 @@ impl AppRuntime {
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
                     pm_conversation_reader: Default::default(),
+                    session_history_reader: Default::default(),
                     pm_reports_reader: Default::default(),
                     pm_wake_seen: Default::default(),
                     pm_agent_idle_wakes: Default::default(),
@@ -5615,6 +5623,7 @@ impl AppRuntime {
             pending_startup_restore_log: None,
             pending_restore_summaries: Vec::new(),
             restore_launch_windows: HashMap::new(),
+            launch_first_message: Default::default(),
             pending_startup_auto_resume_sessions: Vec::new(),
             startup_admission_session_ids: Default::default(),
             startup_auto_resume_ready_pending: false,
@@ -12301,6 +12310,8 @@ impl AppRuntime {
             FrontendEvent::CreateWindow { .. }
             | FrontendEvent::RetryWorkspaceStateLoad
             | FrontendEvent::RestartWedgedOwner { .. }
+            | FrontendEvent::LoadSessionHistory { .. }
+            | FrontendEvent::ContinueSession { .. }
             | FrontendEvent::OpenActiveWorkLaunchWizard { .. }
             | FrontendEvent::RunWorkspaceCleanup { .. }
             | FrontendEvent::CycleFocus { .. }
@@ -13572,6 +13583,24 @@ impl AppRuntime {
                 session_id,
                 agent_session_id,
             ),
+            FrontendEvent::LoadSessionHistory {
+                request_id,
+                session_id,
+                before,
+                include_output,
+            } => self.load_session_history_events(
+                context,
+                client_id,
+                request_id,
+                session_id,
+                before,
+                include_output,
+            ),
+            FrontendEvent::ContinueSession {
+                operation_id,
+                session_id,
+                text,
+            } => self.continue_session_events(context, &client_id, operation_id, session_id, &text),
             FrontendEvent::ContinueWork {
                 operation_id,
                 work_id,
@@ -17189,6 +17218,10 @@ impl AppRuntime {
         let session_cache = self.launch_wizard_cache.clone();
         let proxy = self.proxy.clone();
         let failed_window = window_id.clone();
+        let first_message = restore_source
+            .is_some()
+            .then(|| self.launch_first_message.borrow_mut().take())
+            .flatten();
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             let _ = session_cache.sessions();
             let mut restore_refusal = None;
@@ -17245,7 +17278,7 @@ impl AppRuntime {
                     return Err("launch cancelled".into());
                 }
                 launch_sent = true;
-                let receipt = client.command(command).await?;
+                let receipt = client.command(command.with_first_message(first_message)).await?;
                 if let Some(value) = receipt.get("retained_manual_failure") {
                     let failure: gwt::project_runtime::events::OwnerRetainedManualLaunchFailure =
                         serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
@@ -18458,6 +18491,10 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let failure_context = context.clone();
         let failure_request = continue_request.clone();
+        let first_message = continue_request
+            .is_some()
+            .then(|| self.launch_first_message.borrow_mut().take())
+            .flatten();
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             let _ = session_cache.sessions();
             let mut captured_client = None;
@@ -18476,11 +18513,14 @@ impl AppRuntime {
                         captured_client = Some(client.clone());
                         if let Some((client_id, operation_id, work_id)) = &continue_request {
                             client
-                                .command(gwt::project_runtime::events::OwnerCommand::ContinueWork {
-                                    client_id: client_id.clone(),
-                                    operation_id: operation_id.clone(),
-                                    work_id: work_id.clone(),
-                                })
+                                .command(
+                                    gwt::project_runtime::events::OwnerCommand::ContinueWork {
+                                        client_id: client_id.clone(),
+                                        operation_id: operation_id.clone(),
+                                        work_id: work_id.clone(),
+                                    }
+                                    .with_first_message(first_message),
+                                )
                                 .await?;
                         }
                         // Issue #8121: each pane carries its screen; read the

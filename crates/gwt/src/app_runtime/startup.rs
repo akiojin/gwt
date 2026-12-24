@@ -471,7 +471,7 @@ fn spawn_startup_orphan_intake_prune(plans: Vec<(PathBuf, OrphanIntakePrunePlan)
     });
 }
 
-fn session_project_scope_hash(session: &gwt_agent::Session) -> Option<String> {
+pub(super) fn session_project_scope_hash(session: &gwt_agent::Session) -> Option<String> {
     session
         .repo_hash
         .as_deref()

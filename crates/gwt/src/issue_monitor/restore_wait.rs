@@ -1175,7 +1175,7 @@ mod tests {
         assert_eq!(fixture.restore(), None);
     }
 
-    /// AC-018 of specs/core/agent-interruption-lifecycle.md.
+    /// AC-018 of SPEC core/agent-interruption-lifecycle.
     #[test]
     fn only_a_second_interruption_in_a_row_stops_the_automatic_restore() {
         for (count, refusal) in [(1, None), (2, Some("interrupted_repeatedly"))] {
