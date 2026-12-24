@@ -1141,6 +1141,64 @@ mod store_consolidation {
             .exists());
     }
 
+    /// The canonical store records its events in worktree shards, which the
+    /// consolidation does not read, and only a close reaches its local log. The
+    /// projection it already holds has to be enough to keep both Works whole.
+    #[test]
+    fn apply_keeps_canonical_work_recorded_in_worktree_shards() {
+        let fixture = SplitStoreFixture::new("https://example.invalid/acme/shard-history.git");
+        for (id, title) in [
+            ("work-canonical", "Recorded the current way"),
+            ("work-finished", "Closed the current way"),
+        ] {
+            let mut event = start_event(id, title);
+            event.owner = Some("Issue #7".into());
+            gwt_core::workspace_projection::record_workspace_work_event(&fixture.worktree, event)
+                .expect("record canonical Work");
+        }
+        assert!(
+            gwt_core::workspace_projection::emit_workspace_done_event_if_absent(
+                &fixture.worktree,
+                "work-finished",
+                gwt_core::timestamp::UtcTimestamp::now(),
+            )
+            .expect("close canonical Work")
+        );
+        assert_eq!(
+            fixture.canonical_work_ids(),
+            vec!["work-canonical".to_string(), "work-finished".to_string()],
+            "the fixture must record into the canonical store"
+        );
+        let plan = plan_store_consolidation(&fixture.layout_root).expect("plan");
+
+        let outcome = apply_store_consolidation(&fixture.layout_root, &review(&plan), TEST_SESSION)
+            .expect("consolidate");
+
+        assert!(matches!(
+            outcome,
+            StoreConsolidationOutcome::Consolidated {
+                work_item_count: 3,
+                ..
+            }
+        ));
+        let works = gwt_core::workspace_projection::load_workspace_work_items_from_path(
+            &fixture.canonical_works,
+        )
+        .unwrap()
+        .unwrap()
+        .work_items;
+        let find = |id: &str| works.iter().find(|item| item.id == id).unwrap();
+        assert_eq!(find("work-canonical").title, "Recorded the current way");
+        assert_eq!(
+            find("work-orphaned").title,
+            "Work only the split store knows"
+        );
+        let finished = find("work-finished");
+        assert_eq!(finished.title, "Closed the current way");
+        assert_eq!(finished.owner.as_deref(), Some("Issue #7"));
+        assert_eq!(finished.status_category, WorkspaceStatusCategory::Done);
+    }
+
     /// A later rebuild starts from the event logs and never opens a quarantined
     /// store, so the absorbed events have to be in a log it does read.
     #[test]

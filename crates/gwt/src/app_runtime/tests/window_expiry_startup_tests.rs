@@ -2000,6 +2000,34 @@ fn startup_restore_refuses_landed_worktree_before_launch() {
     owner_fixture_block_on(owner.shutdown());
 }
 
+// agent-interruption-lifecycle AC-049: HEAD on the base says nothing about
+// work that was never committed.
+#[test]
+fn landed_restore_refusal_spares_a_worktree_with_uncommitted_work() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let session = gwt_agent::Session::new(&repo, "work/landed", gwt_agent::AgentId::Codex);
+    let refusal =
+        || gwt::project_runtime::installation::landed_restore_refusal(&session, &repo, false);
+    assert_eq!(refusal(), Some("landed_worktree"));
+
+    fs::create_dir_all(repo.join(".gwt/work/events")).unwrap();
+    fs::write(repo.join(".gwt/work/events/record.jsonl"), "{}\n").unwrap();
+    assert_eq!(
+        refusal(),
+        Some("landed_worktree"),
+        "gwt's own records are not uncommitted work"
+    );
+
+    fs::write(repo.join("draft.md"), "draft\n").unwrap();
+    assert_eq!(refusal(), None, "an untracked file is uncommitted work");
+    fs::remove_file(repo.join("draft.md")).unwrap();
+    fs::write(repo.join("README.md"), "edited\n").unwrap();
+    assert_eq!(refusal(), None, "an edited file is uncommitted work");
+}
+
 #[test]
 fn startup_restore_removes_empty_unlinked_landed_windows_but_keeps_diagnostics() {
     let temp = tempdir().expect("tempdir");
