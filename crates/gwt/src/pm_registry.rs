@@ -74,7 +74,8 @@ pub const PM_REQUEST_TASK_WAKE_CLAUSE: &str =
     "Read `pm.request_tasks.read`; absent or unreadable is unresolved.";
 
 /// Issue #8526: the scheduler never chooses a member, so an unassigned Issue
-/// waits until the PM decides.
+/// waits until the PM decides. The Stop-gate continuation carries this; the PTY
+/// wake prompts have no room for it and name the Issue as `assign:N` instead.
 pub const PM_ASSIGNMENT_WAKE_CLAUSE: &str =
     "Each `assignment_waits` Issue waits for you: read `issue.monitor.schedule.read`, then decide its member with `issue.monitor.schedule.assign`.";
 

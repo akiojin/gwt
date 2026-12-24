@@ -1206,19 +1206,23 @@ body cannot hold `plan` / `tasks` sections.
   `issue.monitor.queue.push` with `numbers`, `position` and `agent_member_id`.
   Without `agent_member_id` it is queued unassigned.
 - Every cycle, read `assignment_waits` in `issue.monitor.status`. Each entry is
-  a queued Issue that waits for you, with `since` and a `cause`: `undecided`,
+  a queued Issue that waits for you (a wake names it as `assign:N`), with
+  `since` and a `cause`: `undecided`,
   `work_failed` (with the `failure`), or `member_gone`. Read
   `issue.monitor.schedule.read`, decide, then call
   `issue.monitor.schedule.assign` with `issue_number`, `agent_member_id` and the
   three revisions from that read as `expected_roster_revision`,
   `expected_queue_revision` and `expected_schedule_revision`. On conflict,
   re-read and reconsider. The same call changes a decision that has not started.
-- Weigh what `schedule.read` shows for each member: `proficiency`,
-  `preset_kind`, `reasoning_level`, `busy` with `busy_issue_number`, the Issues
-  already planned, and `unavailable_reason`. `recommended_member_id` is only a
-  suggestion: the member that last worked on the same SPEC, otherwise the least
-  loaded one. Nobody acts on it but you. Give hard work to a proficient member
-  even when that means waiting for them.
+- Give the work to a free member who can do it, as you would with people. Weigh what
+  `schedule.read` shows for each member: `proficiency`, `reasoning_level`, `busy`
+  with `busy_issue_number`, the Issues already planned, and `unavailable_reason`.
+- A member's name and kind are labels. Any member can take any kind of Issue,
+  and a project may have only one member, so never hold or refuse an Issue
+  because of a member's kind. The kind of work belongs to the Issue.
+- `recommended_member_id` is only a suggestion: the member that last worked on
+  the same SPEC, otherwise the least loaded one. Nobody acts on it but you. Give
+  hard work to a proficient member even when that means waiting for them.
 - For `work_failed`, read the failure first. Then decide whether the same member
   retries, another member takes over, or the Issue itself needs a correction.
   Host, network and vanished-window failures are not yours to assign: they

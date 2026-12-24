@@ -87,7 +87,8 @@ pub const ASSIGNMENT_REQUIRED: &str = "assignment_required";
 
 impl AgentAssignmentWait {
     pub fn describe(&self) -> String {
-        let next = "the PM decides with issue.monitor.schedule.read and issue.monitor.schedule.assign";
+        let next =
+            "the PM decides with issue.monitor.schedule.read and issue.monitor.schedule.assign";
         match self.cause {
             AgentAssignmentWaitCause::Undecided => {
                 format!("{ASSIGNMENT_REQUIRED}: no member is assigned (waiting since {}); {next}", self.since)
@@ -144,8 +145,6 @@ pub struct AgentMemberSchedule {
     pub busy_issue_number: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preset_kind: Option<crate::agent_names::PresetKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proficiency: Option<crate::agent_names::Proficiency>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -395,7 +394,6 @@ impl IssueMonitorPrefs {
                         .as_ref()
                         .and_then(|assignment| assignment.issue_number),
                     unavailable_reason: None,
-                    preset_kind: member.traits.preset_kind,
                     proficiency: member.traits.proficiency,
                     reasoning_level: member.traits.reasoning_level,
                 }
@@ -512,11 +510,12 @@ impl IssueMonitorPrefs {
         {
             return Err(io::Error::other("Target Agent must be eligible for implementation and belong to this host; read issue.monitor.schedule.read and choose a local member"));
         }
-        if !self
-            .terminal_queues
-            .get(host)
-            .is_some_and(|queue| queue.entries.iter().any(|entry| entry.number == issue_number))
-        {
+        if !self.terminal_queues.get(host).is_some_and(|queue| {
+            queue
+                .entries
+                .iter()
+                .any(|entry| entry.number == issue_number)
+        }) {
             return Err(io::Error::other(format!("Issue #{issue_number} is not queued on this host; add it with issue.monitor.queue.push")));
         }
         let current = self
@@ -533,11 +532,9 @@ impl IssueMonitorPrefs {
         let override_set = crate::execution_environments::load()
             .is_ok_and(|store| store.agent_priority_ids(member_id).is_some());
         if self.environment_tools().is_none() && !override_set {
-            if let Some(reason) = selected_member_tool_exclusion(
-                &self.launch_profile_pool(),
-                Some(target),
-                member_id,
-            ) {
+            if let Some(reason) =
+                selected_member_tool_exclusion(&self.launch_profile_pool(), Some(target), member_id)
+            {
                 return Err(io::Error::other(format!("Target Agent {member_id}: {reason}; read issue.monitor.schedule.read and choose a matching selected member")));
             }
         }
@@ -633,9 +630,7 @@ fn reconcile(prefs: &mut IssueMonitorPrefs, host: &str) -> io::Result<()> {
     let pins: BTreeMap<u64, String> = prefs
         .agent_switch_intents
         .values()
-        .filter(|intent| {
-            intent.has_admission_pin() && intent.source.assignment.host_id == host
-        })
+        .filter(|intent| intent.has_admission_pin() && intent.source.assignment.host_id == host)
         .filter_map(|intent| {
             Some((
                 intent.request.target_issue_number?,
@@ -667,7 +662,9 @@ fn reconcile(prefs: &mut IssueMonitorPrefs, host: &str) -> io::Result<()> {
     for number in queue {
         if prefs.scheduled_issue_in_flight(number)
             || prefs.scheduled_issue_has_pending_claim(number)
-            || reservations.iter().any(|entry| entry.issue_number == number)
+            || reservations
+                .iter()
+                .any(|entry| entry.issue_number == number)
         {
             continue;
         }
@@ -713,23 +710,23 @@ impl IssueMonitorPrefs {
     /// A launch started before Issue #8526 consumed its plan without leaving a
     /// decision. Keep its member, so a host fault still returns to it.
     fn keep_running_members_as_decisions(&mut self, host: &str) {
-        let running: Vec<_> = self
-            .agent_roster
-            .iter()
-            .flat_map(|roster| &roster.members)
-            .filter_map(|member| {
-                let assignment = member.assignment.as_ref()?;
-                let number = assignment.issue_number?;
-                (assignment.role == crate::agent_names::AgentAssignmentRole::Implementation
-                    && assignment.delivery_id.is_some()
-                    && (assignment.host_id.is_empty() || assignment.host_id == host)
-                    && assignment.project_key.as_deref().is_none_or(|key| {
-                        self.agent_registry_project_key.as_deref() == Some(key)
-                    })
-                    && self.agent_issue_schedule.decision(host, number).is_none())
-                .then(|| (number, member.agent_member_id.clone()))
-            })
-            .collect();
+        let running: Vec<_> =
+            self.agent_roster
+                .iter()
+                .flat_map(|roster| &roster.members)
+                .filter_map(|member| {
+                    let assignment = member.assignment.as_ref()?;
+                    let number = assignment.issue_number?;
+                    (assignment.role == crate::agent_names::AgentAssignmentRole::Implementation
+                        && assignment.delivery_id.is_some()
+                        && (assignment.host_id.is_empty() || assignment.host_id == host)
+                        && assignment.project_key.as_deref().is_none_or(|key| {
+                            self.agent_registry_project_key.as_deref() == Some(key)
+                        })
+                        && self.agent_issue_schedule.decision(host, number).is_none())
+                    .then(|| (number, member.agent_member_id.clone()))
+                })
+                .collect();
         for (issue_number, agent_member_id) in running {
             if self
                 .agent_issue_schedule
@@ -779,8 +776,12 @@ impl IssueMonitorPrefs {
         for wait in waits {
             let spec = specs.get(&wait.issue_number);
             let preferred = spec.and_then(|spec| historical.get(spec));
-            let load =
-                |member: &AgentMember| planned.get(member.agent_member_id.as_str()).copied().unwrap_or(0);
+            let load = |member: &AgentMember| {
+                planned
+                    .get(member.agent_member_id.as_str())
+                    .copied()
+                    .unwrap_or(0)
+            };
             let same_spec = members.iter().copied().find(|member| {
                 member.assignment.is_none()
                     && match preferred {
@@ -1221,16 +1222,16 @@ impl IssueMonitorState {
         // concurrent assignment always wins on disk.
         let current = self.prefs();
         let keep = self
-                .agent_schedule_source
-                .as_ref()
-                .is_some_and(|(schedule, queue, roster)| {
-                    *schedule == disk.agent_issue_schedule
-                        && *queue == current.agent_schedule_queue_revision()
-                        && current
-                            .agent_roster
-                            .as_ref()
-                            .is_some_and(|current| current.revision == *roster)
-                });
+            .agent_schedule_source
+            .as_ref()
+            .is_some_and(|(schedule, queue, roster)| {
+                *schedule == disk.agent_issue_schedule
+                    && *queue == current.agent_schedule_queue_revision()
+                    && current
+                        .agent_roster
+                        .as_ref()
+                        .is_some_and(|current| current.revision == *roster)
+            });
         if !keep {
             self.agent_issue_schedule = disk.agent_issue_schedule.clone();
             self.agent_schedule_source = None;
@@ -1537,8 +1538,7 @@ mod tests {
     fn cold_monitor(root: &Path) -> IssueMonitorState {
         IssueMonitorState::with_prefs(
             IssueMonitorConfig::default(),
-            load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))
-                .unwrap(),
+            load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root)).unwrap(),
         )
     }
 
@@ -1581,7 +1581,10 @@ mod tests {
         assert_eq!(
             read.unassigned
                 .iter()
-                .map(|wait| (wait.issue_number, wait.recommended_member_id.clone().unwrap()))
+                .map(|wait| (
+                    wait.issue_number,
+                    wait.recommended_member_id.clone().unwrap()
+                ))
                 .collect::<Vec<_>>(),
             vec![
                 (41, roster.members[0].agent_member_id.clone()),
@@ -1591,6 +1594,50 @@ mod tests {
         );
         assert!(read.members.iter().all(|member| member.issues.is_empty()));
         assert!(cold_monitor(&root).scheduled_agent_member_id(41).is_none());
+    }
+
+    /// Issue #8526: a project needs one member. A member's kind is a label, so
+    /// it neither refuses an assignment nor is shown as something to weigh.
+    #[test]
+    fn issue_8526_one_member_of_any_kind_can_take_every_issue() {
+        use crate::agent_names::{AgentRosterAction, AgentTraits, PresetKind};
+        let (_temp, _home, root, sessions, roster) = unassigned_fixture();
+        let member = roster.members[0].agent_member_id.clone();
+        for action in [
+            AgentRosterAction::Remove {
+                member_id: roster.members[1].agent_member_id.clone(),
+            },
+            AgentRosterAction::SetTraits {
+                member_id: member.clone(),
+                traits: AgentTraits {
+                    preset_kind: Some(PresetKind::Verification),
+                    ..Default::default()
+                },
+            },
+        ] {
+            let revision = crate::agent_names::read_project_roster(&root, &sessions)
+                .unwrap()
+                .revision;
+            crate::agent_names::mutate_project_roster(&root, &sessions, action, Some(revision))
+                .unwrap();
+        }
+        for number in [41, 42, 43] {
+            let read =
+                mutate_project_agent_schedule(&root, &sessions, AgentScheduleAction::Read).unwrap();
+            assert_eq!(read.members.len(), 1);
+            assert_eq!(
+                read.unassigned[0].recommended_member_id.as_deref(),
+                Some(member.as_str())
+            );
+            mutate_project_agent_schedule(&root, &sessions, assign_action(&read, number, &member))
+                .unwrap();
+        }
+        let mut monitor = cold_monitor(&root);
+        monitor
+            .synchronize_agent_issue_schedule_with_probe(&root, |_| Ok(()))
+            .unwrap();
+        assert!(monitor.assignment_waits().is_empty());
+        assert_eq!(monitor.agent_schedule_launch_exclusion(41), None);
     }
 
     #[test]
@@ -1689,7 +1736,10 @@ mod tests {
         let reason = cold_monitor(&root)
             .agent_schedule_launch_exclusion(41)
             .unwrap();
-        assert!(reason.contains("the review rejected the change"), "{reason}");
+        assert!(
+            reason.contains("the review rejected the change"),
+            "{reason}"
+        );
 
         // The PM may send the same member back. The new decision is later than
         // the failure, so it stands.
@@ -1738,7 +1788,11 @@ mod tests {
             planned_member(&prefs, 42).as_ref(),
             Some(&roster.members[1].agent_member_id)
         );
-        assert_eq!(planned_member(&prefs, 43), None, "a running Issue is not planned");
+        assert_eq!(
+            planned_member(&prefs, 43),
+            None,
+            "a running Issue is not planned"
+        );
         // Its host dies: the Issue returns to the member that had it.
         prefs.agent_roster.as_mut().unwrap().members[0].assignment = None;
         super::reconcile(&mut prefs, &host).unwrap();
@@ -1772,7 +1826,6 @@ mod tests {
             Some(&roster.members[1].agent_member_id)
         );
     }
-
 
     #[test]
     fn issue_8651_ledger_failure_is_not_an_empty_history() {
@@ -1967,7 +2020,11 @@ mod tests {
                 .clone()
         };
         super::reconcile(&mut automatic, &host).unwrap();
-        assert_eq!(owner(&automatic, 41), *member, "the switch keeps its target");
+        assert_eq!(
+            owner(&automatic, 41),
+            *member,
+            "the switch keeps its target"
+        );
         assert_eq!(
             owner(&automatic, 43),
             *member,
@@ -3444,5 +3501,4 @@ mod tests {
             Some(IssueMonitorStallReason::QuotaHold)
         );
     }
-
 }

@@ -43406,8 +43406,10 @@ mod tests {
     #[test]
     fn issue_8526_only_a_work_failure_waits_for_the_pm() {
         let now = "2026-12-24T00:00:00Z";
-        let roster: crate::agent_names::AgentRoster =
-            serde_json::from_value(serde_json::json!({"schema_version": 1, "revision": 1, "members": []})).unwrap();
+        let roster: crate::agent_names::AgentRoster = serde_json::from_value(
+            serde_json::json!({"schema_version": 1, "revision": 1, "members": []}),
+        )
+        .unwrap();
         for (class, outcome, backoff) in [
             (
                 IssueMonitorFailureClass::Agent,
@@ -52569,17 +52571,14 @@ mod tests {
                 "a parked row must not be retried by the next scan"
             );
             assert!(
-                monitor
-                    .failed_issues
-                    .get(&42)
-                    .is_some_and(|reason| reason.contains("exhausted")
-                        && reason.contains(messages[1])),
+                monitor.failed_issues.get(&42).is_some_and(
+                    |reason| reason.contains("exhausted") && reason.contains(messages[1])
+                ),
                 "the hold names why it stopped: {:?}",
                 monitor.failed_issues.get(&42)
             );
         }
     }
-
 
     /// Issue #8121: while a descriptor leak drains the host, every launch
     /// fails with the same `EMFILE` refusal, but the descriptor-budget
