@@ -36,7 +36,8 @@ then read the owner back to confirm the saved state. Leave unproven criteria
 unchecked, including delivery criteria until `origin/develop` contains the
 source. Keep the same launch active through merge and post-merge settlement;
 declare delivery complete only after confirming `origin/develop` contains the
-source.
+source. In a repository without `develop`, the remote default branch takes its
+place.
 
 In gwt-managed execution worktrees the canonical operations enforce part of
 this mechanically (SPEC-3248 P8b): non-draft `pr.create` and `pr.ready`

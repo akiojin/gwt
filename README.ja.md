@@ -274,7 +274,7 @@ gwt の画面では次の用語を使います。括弧内は #7007 の GUI 設�
 | **Project**（プロジェクト） | gwt が管理するリポジトリ。プロジェクトごとに固有の URL とブラウザタブを持ち、**Projects** 一覧から開く・複製する・閉じる操作をします。 |
 | **Theme**（テーマ） | 1 つの目的に向けた Issue のまとまり。sub-issue を持つ GitHub Issue として保持し、PM が Home の会話から記録します。階層は プロジェクト → テーマ → Issue（課題）→ 子課題 です。 |
 | **Issue**（課題） | 作業の単位で、GitHub Issue として保持します。エージェントが実行するのは Issue です。この意味での旧称「Work」は使いません。 |
-| **Sub-issue**（サブ Issue／子課題） | テーマや別の Issue の配下にある Issue（GitHub の sub-issue）。子の完了は親の進捗に集計します。 |
+| **Sub-issue**（サブ Issue） | テーマの配下にある Issue（GitHub の sub-issue）。完了はテーマの進捗に集計します。子課題は sub-issue にせず、Issue の本文の一覧で管理します。 |
 | **SPEC** | 設計が必要な Issue で、`gwt-spec` ラベルを付けます。spec・plan・tasks の各 section が設計の正本です。 |
 | **Agent**（エージェント） | 名前とアバター、特性を持ち、Issue を担当するメンバー。共有の台帳（**Agent roster**）に載ります。 |
 | **Project Manager / PM** | プロジェクトを運営するエージェント。Home であなたと会話し、テーマを記録し、Issue の順番を決めます。待機中のどのエージェントでも PM に選べます。 |
@@ -1246,6 +1246,14 @@ guard 省略時は従来互換で、`null`・空文字・異なる型は拒否�
 `issue.monitor.status` からも理由と観測済みの GitHub ラベル付与者・時刻を確認できます。
 未取得の履歴は不明として表示します。
 
+キューの Issue を誰がどの順で担当するかは PM が決めます。Issues は決まったとおりに
+実行するだけで、担当が決まっていない Issue は待ち、理由と時刻を `assignment_waits` に
+出します。PM が動いていないときは、Agents の画面で自分で割り当てられます。
+`issue.monitor.schedule.read` でメンバー、予定、候補を読み、
+`issue.monitor.schedule.assign` を呼ぶか、`issue.monitor.queue.push` に
+`agent_member_id` を渡します。実行環境の失敗と消えたウィンドウは同じメンバーで自動的に
+やり直し、作業自体の失敗は PM の判断を待ちます。3 回で止まり、人の対応を待ちます。
+
 Agent や自動化からは `issue.monitor.status` で確認し、`issue.monitor.queue.push`、
 `issue.monitor.queue.remove`、`issue.monitor.queue.move` で所属と順序を変更できます。
 `issue.monitor.queue.list` は、選択端末の保存順 `queue_order` を urgent の表示順と別に返します。
@@ -1374,7 +1382,7 @@ Issueのcloseやcancelだけでは数えません。エージェントによる�
 空きが 20 GiB または 5% を下回ると `warning` を載せるため、`verify.run` が
 `No space left on device` で落ちる前にディスク枯渇が見えます。空き容量の回収は
 `worktree.gc_build_artifacts` operation が行います。HEAD が `origin/<base>`
-（`base` の既定は `develop`）にマージ済みで、稼働中プロセスも live な gwt launch も
+（`base` の既定は `develop`。`origin` に `develop` が無ければリモートの既定ブランチ）にマージ済みで、稼働中プロセスも live な gwt launch も
 無い worktree の `target/` ビルドキャッシュを削除します。引数無しの呼び出しは dry run
 で、候補とそのサイズ、および除外した worktree とその理由（`active process …` /
 `tracked launch …` / `not merged …`）を報告します。削除するには `dry_run: false`
@@ -1510,7 +1518,7 @@ SPEC [#3200](https://github.com/akiojin/gwt/issues/3200) を参照してくだ�
 Keychain の項目が無い場合、daemon は何も発行しません。エージェントの
 セッションからこの項目を読むことはできません。
 
-work ブランチが `develop` に merge されると、monitor は delivered な Issue を
+work ブランチが `develop`（`origin` に無ければリモートの既定ブランチ）に merge されると、monitor は delivered な Issue を
 自分で決着させます（`Closes #N` は default branch でしか発火しません）。
 受け入れ基準がすべてチェック済みで、PM がそのすべてを認定していれば、PR 番号と merge
 SHA を含むコメントを投稿して Issue を close します。merge だけでは完了にしません。
@@ -2612,7 +2620,7 @@ project 固有の規約を明示的に渡すには、
 ## サーフェス操作
 
 - プロジェクトのページでは、レールから **Themes**、**Issues**、**Agent history**、**Board**、**Settings** を選びます。ヘッダーの **PM**、**Projects**、**Agent roster**、**Environments**、**Menu ▾ → Settings** はどのページでも同じです（[画面構成](#画面構成) を参照）。
-- **Themes** は、プロジェクトのテーマ（sub-issue を持つ GitHub Issue と、ホームの会話から PM が記録したテーマ）を一覧します。依頼や決定をすると、PM が追加の操作なしにテーマ（`gwt-theme` ラベル付きの GitHub Issue）として記録するか、既存のテーマに追記します。テーマにしたくないものは PM にそう伝えてください。記録されたテーマには **Source of this theme** が表示され、**Show in conversation** で元のメッセージを PM の会話で開けます。各行には、テーマ配下の課題数と完了数を GitHub の集計どおりに表示します。テーマを選ぶと配下の課題が並び、課題を選ぶと Issues で開きます。**Issues completed today** は、gwt が今日取り込んだ Close の件数です。**Delete theme** は確認のあとで、テーマの GitHub Issue を not planned で閉じます。配下の課題は残り、GitHub で Issue を開き直すとテーマが戻ります。
+- **Themes** は、プロジェクトのテーマ（sub-issue を持つ GitHub Issue と、ホームの会話から PM が記録したテーマ）を一覧します。依頼や決定をすると、PM が追加の操作なしにテーマ（`gwt-theme` ラベル付きの GitHub Issue）として記録するか、既存のテーマに追記します。テーマにしたくないものは PM にそう伝えてください。記録されたテーマには **Source of this theme** が表示され、**Show in conversation** で元のメッセージを PM の会話で開けます。作業の単位を Issue として登録すると、PM はそのままテーマの配下に付けます。テーマの無い Issue を後から付けることや、別のテーマに付けた Issue の移動は、PM に伝えてください。各行には、テーマ配下の課題数と完了数を GitHub の集計どおりに表示します。テーマを選ぶと配下の課題が並び、課題を選ぶと Issues で開きます。**Issues completed today** は、gwt が今日取り込んだ Close の件数です。**Delete theme** は確認のあとで、テーマの GitHub Issue を not planned で閉じます。配下の課題は残り、GitHub で Issue を開き直すとテーマが戻ります。
 - **Logs**・**Index**・**Env vars** はサイドバーの各項目から直接開けます。高さが足りないときはサイドバーを縦にスクロールします。個別エージェントの停止・再起動は既存の操作から実行できます。
 - フッターに担当の Project Manager の名前が表示されます。ヘッダーの **PM** から判断待ちを、**Agent roster** から PM の設定と端末を開けます。
 - エージェント端末の一覧 **Works** は **Split view** で開きます（レールの入口ではありません）。端末上で稼働する Agent を1人1行で表示し、直近の出力を載せます。**Settings → System → Works output lines** で3〜10行（既定3行）を選べ、読み取り専用の一覧にも即時反映し、再読み込み・アプリ再起動後も保持します。出力は選択・スクロールでき、端末を開きません。セッションから Work を特定できる行では、**Board** で引き継ぎ前の投稿と General を含む履歴を開けます。**Load earlier entries** で過去の投稿を、**All** でプロジェクト全体を表示します。行の背景のクリック・Enter・Space で同じネイティブ端末を開き、**Back to Works** で一覧へ戻ります。矢印で前後の Agent へ移り、Esc などのキーは端末へ渡します。

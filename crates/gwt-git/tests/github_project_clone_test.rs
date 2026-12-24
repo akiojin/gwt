@@ -133,61 +133,63 @@ fn clone_project_as_nested_bare_creates_workspace_home_without_default_worktree(
 }
 
 #[test]
-fn clone_project_as_nested_bare_creates_remote_develop_without_local_default_worktree() {
-    let (_remote_temp, remote) = remote_repo("main", false);
+fn clone_project_as_nested_bare_uses_default_branch_without_creating_develop() {
+    // workspace-initialization FR-060 / FR-061 (AC-043). The hook proves that
+    // gwt does not even try to push `develop`.
+    let (_remote_temp, remote) = remote_repo("trunk", false);
+    install_reject_develop_hook(&remote);
     let parent = tempfile::tempdir().expect("parent tempdir");
+    let refs_before = git_output(&["for-each-ref"], &remote);
 
     let outcome = clone_project_as_nested_bare(remote.to_str().unwrap(), parent.path())
         .expect("clone project");
 
-    assert!(
-        !outcome.workspace_home.join("main").exists(),
-        "Clone Project must not create a local main worktree"
-    );
-    assert!(
-        !outcome.workspace_home.join("develop").exists(),
-        "Clone Project must not create a local develop worktree"
-    );
     assert_eq!(
-        git_output(&["show-ref", "--verify", "refs/heads/develop"], &remote)
-            .split_whitespace()
-            .last(),
-        Some("refs/heads/develop"),
-        "remote develop must be created from the remote default branch"
+        git_output(&["for-each-ref"], &remote),
+        refs_before,
+        "Clone Project must not write any ref to the remote"
     );
+    for local in ["trunk", "develop"] {
+        assert!(
+            !outcome.workspace_home.join(local).exists(),
+            "Clone Project must not create a local {local} worktree"
+        );
+    }
     assert_eq!(
         git_output(
-            &["show-ref", "--verify", "refs/remotes/origin/develop"],
+            &["symbolic-ref", "refs/remotes/origin/HEAD"],
             &outcome.bare_repo_path
-        )
-        .split_whitespace()
-        .last(),
-        Some("refs/remotes/origin/develop")
+        ),
+        "refs/remotes/origin/trunk"
+    );
+    assert_eq!(
+        gwt_git::integration_base_branch(&outcome.workspace_home),
+        "trunk"
     );
 }
 
 #[test]
-fn clone_project_as_nested_bare_cleans_up_when_remote_develop_creation_fails() {
-    let (_remote_temp, remote) = remote_repo("main", false);
-    install_reject_develop_hook(&remote);
+fn clone_project_as_nested_bare_cleans_up_when_default_branch_is_unknown() {
+    // workspace-initialization FR-062 (AC-046): an empty remote has neither
+    // `develop` nor a default branch, so gwt must not guess a name.
+    let remote_temp = tempfile::tempdir().expect("remote tempdir");
+    let remote = remote_temp.path().join("sample.git");
+    git(
+        &["init", "--bare", "-b", "main", remote.to_str().unwrap()],
+        remote_temp.path(),
+    );
     let parent = tempfile::tempdir().expect("parent tempdir");
-    let workspace_home = parent.path().join("sample");
 
     let error = clone_project_as_nested_bare(remote.to_str().unwrap(), parent.path())
-        .expect_err("remote develop creation must fail");
+        .expect_err("a remote without any branch has no base to start from");
 
     assert!(
-        error.to_string().contains("origin/develop")
-            || error.to_string().contains("develop rejected by test hook"),
-        "error should explain the failed develop preparation: {error}"
+        error.to_string().contains("default branch"),
+        "error should name what could not be found: {error}"
     );
     assert!(
-        !workspace_home.exists(),
+        !parent.path().join("sample").exists(),
         "failed Clone Project must clean up the partial Workspace Home"
-    );
-    assert!(
-        git_output(&["for-each-ref", "refs/heads/work"], &remote).is_empty(),
-        "failed develop preparation must not create remote work branches"
     );
 }
 

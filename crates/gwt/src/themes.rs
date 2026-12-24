@@ -23,6 +23,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::issue_monitor_settlement::{settle_issue, IssueSettlement};
 
+mod links;
+pub use links::{
+    check_theme, find_registered_issue, link_issue, unlink_issue, IssueThemeCheck, ThemeLink,
+    THEME_CHECK_RECOVERY,
+};
+
 /// The longest theme description the list and the detail show.
 const SUMMARY_MAX_CHARS: usize = 280;
 
@@ -197,6 +203,19 @@ pub fn record_theme(
 ) -> Result<Option<u64>, ThemeRefusal> {
     match decision {
         ThemeDecision::Create { title, summary } => {
+            // A create whose reply was lost, or whose local record failed, is
+            // run again: the theme it left behind is the answer.
+            let recorded = client.list_recent_open_issues()?.into_iter().find(|issue| {
+                issue.title.trim() == title.trim()
+                    && issue.labels.iter().any(|label| label == THEME_LABEL)
+                    && parse_theme_source(&issue.body).is_some_and(|recorded| {
+                        recorded.session_id == source.session_id
+                            && recorded.message_id == source.message_id
+                    })
+            });
+            if let Some(theme) = recorded {
+                return Ok(Some(theme.number.0));
+            }
             let issue = client.create_issue(
                 title,
                 &recorded_theme_body(summary, source),
@@ -534,6 +553,27 @@ mod tests {
         );
         assert_eq!(parse_theme_source(&issue.body), Some(source()));
         assert!(issue.body.contains("PM conversation"));
+    }
+
+    #[test]
+    fn a_theme_whose_create_reply_was_lost_is_not_created_twice() {
+        let client = FakeIssueClient::new();
+        let create = |title: &str| ThemeDecision::Create {
+            title: title.into(),
+            summary: "Make Home the place to talk to the PM.".into(),
+        };
+        client.fail_next_create_issue_reply(ApiError::Network("reset".into()));
+        assert!(record_theme(&client, &create("Rebuild the GUI"), &source()).is_err());
+
+        let again = record_theme(&client, &create("Rebuild the GUI"), &source()).unwrap();
+
+        assert_eq!(client.list_themes().unwrap().themes.len(), 1);
+        assert_eq!(again, Some(1));
+        // Another theme of the same message is no repeat.
+        assert_eq!(
+            record_theme(&client, &create("Search"), &source()).unwrap(),
+            Some(2)
+        );
     }
 
     #[test]
