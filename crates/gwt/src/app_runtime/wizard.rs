@@ -816,6 +816,19 @@ pub(crate) struct PendingIssueMonitorLaunch {
     request: super::DeferredIssueMonitorLaunch,
     reusable: Option<IssueMonitorLaunchPreparation>,
     prefetch: IssueMonitorFactsPrefetch,
+    wait_reason: Option<&'static str>,
+}
+
+impl PendingIssueMonitorLaunch {
+    /// Issue #8971: the queue is evaluated far more often than a wait changes,
+    /// so record why a launch waits only when the reason does.
+    fn record_wait(&mut self, reason: &'static str) {
+        if self.wait_reason.replace(reason) != Some(reason) {
+            tracing::info!(target: "gwt.launch.timing", issue_number = self.request.issue_number,
+                delivery_id = self.request.delivery_id.as_deref().unwrap_or("none"),
+                reason, "Issues launch waiting");
+        }
+    }
 }
 
 fn issue_monitor_launch_preparation_key(
@@ -4077,6 +4090,9 @@ impl AppRuntime {
         request: super::DeferredIssueMonitorLaunch,
     ) -> Vec<OutboundEvent> {
         let (issue_number, delivery_id) = (request.issue_number, &request.delivery_id);
+        tracing::info!(target: "gwt.launch.timing", issue_number,
+            delivery_id = delivery_id.as_deref().unwrap_or("none"),
+            "Issues launch request received");
         let context = self.project_context_for_root(&request.project_root);
         if let Err(reason) = context
             .as_ref()
@@ -4098,7 +4114,8 @@ impl AppRuntime {
                     })
             })
         {
-            tracing::warn!(issue_number, %reason, "Monitor materialization withheld by Project execution policy");
+            tracing::warn!(issue_number, delivery_id = delivery_id.as_deref().unwrap_or("none"),
+                %reason, "Monitor materialization withheld by Project execution policy");
             // Issue #7665: keep the delivery; a registered view resumes it.
             if let Some(state) = context.and_then(|context| self.project_state_mut(&context)) {
                 let withheld = request;
@@ -4131,22 +4148,32 @@ impl AppRuntime {
         })
     }
 
-    fn issue_monitor_preparation_held(
+    /// Why the preparation of this Issue's launch may not begin yet.
+    fn issue_monitor_preparation_hold(
         &self,
         context: &super::ProjectContext,
         issue_number: u64,
         now: std::time::Instant,
-    ) -> bool {
-        self.project_state(context)
+    ) -> Option<&'static str> {
+        if self
+            .project_state(context)
             .is_some_and(|state| state.startup_pm_wait_issues.contains(&issue_number))
-            || self
-                .issue_monitor_stale_retry_at
-                .get(&(context.project_key.clone(), issue_number))
-                .is_some_and(|until| now < *until)
-            || self.issue_monitor_cleanup_retries.values().any(|retry| {
-                retry.issue_number == issue_number
-                    && retry.completion.context.project_key == context.project_key
-            })
+        {
+            Some("startup is waiting for the PM")
+        } else if self
+            .issue_monitor_stale_retry_at
+            .get(&(context.project_key.clone(), issue_number))
+            .is_some_and(|until| now < *until)
+        {
+            Some("stale launch facts are waiting for their retry delay")
+        } else if self.issue_monitor_cleanup_retries.values().any(|retry| {
+            retry.issue_number == issue_number
+                && retry.completion.context.project_key == context.project_key
+        }) {
+            Some("cleanup of the previous launch is still being retried")
+        } else {
+            None
+        }
     }
 
     fn queue_issue_monitor_launch(
@@ -4175,6 +4202,7 @@ impl AppRuntime {
                     request,
                     reusable,
                     prefetch: IssueMonitorFactsPrefetch::NotStarted,
+                    wait_reason: None,
                 },
             );
         }
@@ -4205,11 +4233,13 @@ impl AppRuntime {
         for index in 0..self.issue_monitor_launch_queue.len() {
             let pending = &self.issue_monitor_launch_queue[index];
             if !self.project_context_is_current(&pending.context)
-                || self.issue_monitor_preparation_held(
-                    &pending.context,
-                    pending.request.issue_number,
-                    now,
-                )
+                || self
+                    .issue_monitor_preparation_hold(
+                        &pending.context,
+                        pending.request.issue_number,
+                        now,
+                    )
+                    .is_some()
             {
                 continue;
             }
@@ -4324,13 +4354,14 @@ impl AppRuntime {
             .retain(|_, until| now < *until);
         let mut events = Vec::new();
         let mut waiting = HashSet::new();
-        for pending in std::mem::take(&mut self.issue_monitor_launch_queue) {
+        for mut pending in std::mem::take(&mut self.issue_monitor_launch_queue) {
             if self.project_context_is_current(&pending.context) {
-                if self.issue_monitor_preparation_held(
+                if let Some(reason) = self.issue_monitor_preparation_hold(
                     &pending.context,
                     pending.request.issue_number,
                     now,
                 ) {
+                    pending.record_wait(reason);
                     self.issue_monitor_launch_queue.push(pending);
                     continue;
                 }
@@ -4381,15 +4412,23 @@ impl AppRuntime {
                     // this delivery. Its duplicate must not block later Issues.
                     continue;
                 }
-                if self.issue_monitor_launch_lane_busy(&pending.context)
-                    || self.issue_monitor_issue_launch_pending(
-                        &pending.context,
-                        pending.request.issue_number,
-                        pending.request.linked_issue_kind,
-                    )
-                    || waiting.contains(&pending.context.project_key)
-                    || matches!(pending.prefetch, IssueMonitorFactsPrefetch::Pending(_))
-                {
+                let wait = if self.issue_monitor_launch_lane_busy(&pending.context) {
+                    Some("another launch of this project is being prepared")
+                } else if self.issue_monitor_issue_launch_pending(
+                    &pending.context,
+                    pending.request.issue_number,
+                    pending.request.linked_issue_kind,
+                ) {
+                    Some("another launch worker owns this Issue")
+                } else if waiting.contains(&pending.context.project_key) {
+                    Some("an earlier launch of this project is waiting")
+                } else if matches!(pending.prefetch, IssueMonitorFactsPrefetch::Pending(_)) {
+                    Some("launch facts are still being read")
+                } else {
+                    None
+                };
+                if let Some(reason) = wait {
+                    pending.record_wait(reason);
                     waiting.insert(pending.context.project_key.clone());
                     self.issue_monitor_launch_queue.push(pending);
                     continue;
@@ -4402,6 +4441,10 @@ impl AppRuntime {
                         true,
                     ),
                 );
+            } else {
+                tracing::warn!(target: "gwt.launch.timing", issue_number = pending.request.issue_number,
+                    delivery_id = pending.request.delivery_id.as_deref().unwrap_or("none"),
+                    reason = "project context changed", "Issues queued launch discarded");
             }
         }
         self.prefetch_issue_monitor_launch_facts();
@@ -4492,7 +4535,12 @@ impl AppRuntime {
             deferred.push(request);
             return Vec::new();
         }
-        if self.issue_monitor_preparation_held(&context, issue_number, std::time::Instant::now()) {
+        if let Some(reason) =
+            self.issue_monitor_preparation_hold(&context, issue_number, std::time::Instant::now())
+        {
+            tracing::warn!(target: "gwt.launch.timing", issue_number,
+                delivery_id = request.delivery_id.as_deref().unwrap_or("none"),
+                reason, "Issues preparation deferred");
             self.queue_issue_monitor_launch(context, request, reusable, queue_head);
             return Vec::new();
         }
@@ -4628,6 +4676,9 @@ impl AppRuntime {
         let failed_request = request.clone();
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             let _phase_span = tracing::info_span!(target: "gwt.launch.timing", "issue_monitor_launch", issue_number = request.issue_number, delivery_id = request.delivery_id.as_deref().unwrap_or("none")).entered();
+            tracing::info!(target: "gwt.launch.timing", issue_number,
+                delivery_id = request.delivery_id.as_deref().unwrap_or("none"),
+                "Issues launch preparation started");
             let mut phase_started = std::time::Instant::now();
             let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&request.project_root);
             let prefs = gwt::load_issue_monitor_prefs(&prefs_path).ok();
