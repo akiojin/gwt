@@ -830,6 +830,13 @@ pub enum FrontendEvent {
     LoadThemes {
         request_id: u64,
     },
+    /// SPEC #7007: the Branches screen reads the project's repository. Cleaning
+    /// up goes through [`FrontendEvent::RunBranchCleanup`].
+    Repository {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::repository_screen::RepositoryRequest,
+    },
     /// SPEC specs-screen: read this project's spec files, or one of them in
     /// full when `spec` names it.
     LoadSpecs {
@@ -3546,6 +3553,12 @@ pub enum BackendEvent {
         request_id: u64,
         message: String,
     },
+    /// Client-scoped replies to [`FrontendEvent::Repository`].
+    Repository {
+        request_id: u64,
+        #[serde(flatten)]
+        reply: Box<crate::repository_screen::RepositoryReply>,
+    },
     /// SPEC specs-screen: client-scoped replies to [`FrontendEvent::LoadSpecs`].
     /// The list, one spec in full, or why it could not be read.
     Specs {
@@ -4459,6 +4472,12 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // One request to check a cleanup is answered once per branch.
+    BackendEventPolicy::new(
+        "repository",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
     BackendEventPolicy::new(
         "specs",
         BackendEventDeliveryClass::Snapshot,
@@ -5248,6 +5267,7 @@ impl BackendEvent {
             BackendEvent::IssueMonitorProfiles { .. } => "issue_monitor_profiles",
             BackendEvent::Themes { .. } => "themes",
             BackendEvent::ThemeError { .. } => "theme_error",
+            BackendEvent::Repository { .. } => "repository",
             BackendEvent::Specs { .. } => "specs",
             BackendEvent::SpecDetail { .. } => "spec_detail",
             BackendEvent::SpecsError { .. } => "specs_error",

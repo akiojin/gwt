@@ -50,6 +50,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createExecutionEnvironments, createToolNavigation } from "/execution-environments.js";
       import { createProjectSpecs } from "/project-specs.js";
       import { createProjectThemes } from "/project-themes.js";
+      import { createRepositoryScreen, REPOSITORY_SCREEN_ID } from "/repository-screen.js";
       import { createAppChrome, projectPm } from "/app-chrome.js";
       import { renderPmExecutionEnvironments, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
       import { createTerminalAttachments } from "/terminal-attachments.js";
@@ -357,6 +358,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       let splitSurfaces = null;
       let loadIssueThemes = () => {};
       let updateThemeConnection = () => {};
+      let updateRepositoryConnection = () => {};
       let projectSpecs = null;
       let worksSurface = null;
       let agentsSurface = null;
@@ -537,6 +539,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const poolLoginEventModel = createUiStateStore(null);
       // Issue #7643: the last answer to a Themes screen request.
       const themeRepliesModel = createUiStateStore({ reply: null });
+      const repositoryRepliesModel = createUiStateStore({ reply: null });
       // SPEC specs-screen: the last answer to a Specs screen request.
       const specRepliesModel = createUiStateStore({ reply: null });
       let routeProjectMissing = false;
@@ -892,6 +895,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // These live in surfaces whose factories run after this one, so close
         // over the bindings instead of passing consts that are not set yet.
         focusBoardEntry: (entryId) => focusBoardEntry(entryId),
+        openSpec: (id) => {
+          projectSpecs.openSpec(id);
+          openSurface("specs");
+        },
+        showFile: (target) => {
+          repositoryScreen.showFile(target);
+          openSurface("branches");
+        },
         requestKnowledgeDetail: (...args) => requestKnowledgeDetail(...args),
         notify: (notice) => alertsToasts.push(notice),
         storage: () => window.localStorage,
@@ -1227,6 +1238,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         else if (worksHost) landedMetric.request();
         showConnectionStatus(connected);
         updateThemeConnection(connected);
+        updateRepositoryConnection(connected);
         handleLaunchWizardTransportChange(connected);
         if (!connected) {
           failAgentEnvironmentPriority("Connection lost before the priority change was confirmed.");
@@ -1311,7 +1323,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (!socketProjectKey) return;
         const ids = (activeWorkspace()?.windows || []).map((entry) => entry.id);
         resyncBoardLogs(ids);
-        resyncBranches(ids);
+        resyncBranches([...ids, REPOSITORY_SCREEN_ID]);
         resyncKnowledge(ids);
         resyncProfile(ids);
         resyncProjectIndexSearch(ids);
@@ -4390,6 +4402,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         syncRunningBranchCleanups,
         failLoadingBranchesOnConnectionLoss,
         openWorkspaceCleanup,
+        openCheckedCleanup,
         mountBranchesWindow,
         clearBranchCleanupForWindow,
         applyBranchCleanupReceiveEvent,
@@ -5904,6 +5917,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "branch_cleanup_progress":
           case "branch_error":
             applyBranchCleanupReceiveEvent(event);
+            repositoryRepliesModel.update(() => ({ reply: event }));
+            break;
+          case "repository":
+            repositoryRepliesModel.update(() => ({ reply: event }));
             break;
           // SPEC-3064 Phase 3 (E6e): profile state and rendering live in
           // the profile window surface.
@@ -6647,6 +6664,27 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (updatesElement.parentElement !== targetHost) targetHost.appendChild(updatesElement);
         releaseNotesWindow.setVisible(Boolean(host));
       }
+      // SPEC #7007: the Branches screen reads the repository each time it opens
+      // and after a cleanup, never on a timer.
+      const repositoryScreen = createRepositoryScreen({
+        document, send, repliesModel: repositoryRepliesModel,
+        onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
+        onOpenWindow: requestWindowFrame,
+        onStart: branch => send({ kind: "open_active_work_launch_wizard", branch_name: branch }),
+        onCleanUp: checked => openCheckedCleanup(REPOSITORY_SCREEN_ID, checked),
+        copyText: text => navigator.clipboard.writeText(text),
+      });
+      updateRepositoryConnection = repositoryScreen.updateConnection;
+      repositoryScreen.element.hidden = true;
+      document.querySelector(".surface-area").appendChild(repositoryScreen.element);
+      function setBranchesHost(host) {
+        const { element } = repositoryScreen;
+        const changed = element.hidden === Boolean(host);
+        element.hidden = !host;
+        const targetHost = host || document.querySelector(".surface-area");
+        if (element.parentElement !== targetHost) targetHost.appendChild(element);
+        if (host && changed) repositoryScreen.reload();
+      }
       // SPEC specs-screen: the project's spec files, read-only.
       projectSpecs = createProjectSpecs({
         document, send, repliesModel: specRepliesModel,
@@ -6682,6 +6720,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onEnvironmentsHost: setEnvironmentsHost,
         onThemesHost: setThemesHost,
         onUpdatesHost: setUpdatesHost,
+        onBranchesHost: setBranchesHost,
         onSpecsHost: setSpecsHost,
         onNotificationsHost: host => notificationCenter.setHost(host),
 
@@ -6967,7 +7006,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             focusOrSpawnPreset("logs");
             return;
           case "open-branches":
-            focusOrSpawnPreset("work");
+            openSurface("branches");
             return;
           case "open-profile":
             focusOrSpawnPreset("profile");

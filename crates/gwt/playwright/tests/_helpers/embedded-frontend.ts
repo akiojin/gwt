@@ -45,6 +45,7 @@ const ROOT_MODULES = new Set([
   "project-execution-environments.js",
   "project-specs.js",
   "project-themes.js",
+  "repository-screen.js",
   // SPEC #7007 T-014 — typed window command error presentation imported by app.js.
   "window-command-error.js",
   // Issue #4538 — route bootstrap, route helpers, and the Hub picker.

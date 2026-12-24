@@ -114,6 +114,7 @@ pub mod protocol;
 pub mod provider_reset;
 pub mod pty_start_gate;
 pub mod recovery_delivery;
+pub mod repository_screen;
 pub mod runtime_daemon_events;
 pub mod runtime_gc;
 pub mod seat_host;

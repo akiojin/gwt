@@ -1,0 +1,95 @@
+/* SPEC #7007, specs/gui/repository-browser-window.md FR-077 to FR-093 — the
+ * Branches screen of a project.
+ *
+ * AC-039: one screen holds branches, worktrees and files.
+ * AC-041, AC-042: a cleanup is checked first; the dialog names what goes and
+ *         what stays, and the branch on GitHub stays unless it is ticked.
+ * AC-045, AC-046: an open screen does not poll, and every part fits at 1440,
+ *         1024, 390 and 360 pixels.
+ *
+ * Runs against the embedded frontend with a stub backend, in both themes,
+ * with zero console / page errors. Nothing real is deleted.
+ */
+import { expect, test, type Page } from "@playwright/test";
+import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { installRepositoryBackend, REPOSITORY } from "./_helpers/repository-backend";
+
+type Sent = { kind?: string; action?: string; branches?: string[]; delete_remote?: boolean };
+
+const theme = () => (test.info().project.name.includes("light") ? "light" : "dark");
+const sentOf = (page: Page, kind: string): Promise<Sent[]> =>
+  page.evaluate(kind => (window as any).__repositorySent.filter((message: Sent) => message.kind === kind), kind);
+
+async function open(page: Page) {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(String(error)));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await installEmbeddedRoutes(page);
+  await page.addInitScript(installRepositoryBackend, { fixture: REPOSITORY, appOrigin: new URL(APP_URL).origin, theme: theme() });
+  await page.goto(APP_URL);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme());
+  const entry = page.locator('.op-rail__surface[data-surface="branches"]');
+  await entry.click();
+  await expect(entry).toHaveAttribute("aria-pressed", "true");
+  const screen = page.locator(".repo-screen");
+  await expect(screen.getByRole("heading", { level: 1, name: "Branches" })).toBeVisible();
+  await expect(screen.locator("[data-repo-branch]")).toHaveCount(6);
+  return { screen, errors };
+}
+
+test.describe("Branches", () => {
+  test.use({ viewport: { width: 1440, height: 1000 } });
+
+  test("a cleanup says what goes and what stays before anything is deleted (AC-041, AC-042)", async ({ page }) => {
+    const { screen, errors } = await open(page);
+    await screen.getByRole("button", { name: "Select 1 merged" }).click();
+    await screen.locator('[data-repo-pick="work/issue-127-table-widths"]').check();
+    await screen.getByRole("button", { name: "Clean up 2…" }).click();
+
+    const dialog = page.locator("#branch-cleanup-modal .modal-shell");
+    await expect(dialog.getByRole("heading", { name: "Clean up branches" })).toBeVisible();
+    await expect(dialog.locator("[data-cleanup-kept]")).toContainText("Its last commit is not in origin/develop");
+    await expect(dialog).not.toContainText(/discard/i);
+    expect(await sentOf(page, "run_branch_cleanup"), "nothing is deleted by checking").toEqual([]);
+
+    await dialog.getByRole("button", { name: "Run cleanup" }).click();
+    await expect(dialog.getByRole("heading", { name: "Cleanup result" })).toBeVisible();
+    const [run] = await sentOf(page, "run_branch_cleanup");
+    expect([run.branches, run.delete_remote]).toEqual([["work/issue-131-login-timeout"], false]);
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(screen.locator('[data-repo-worktree="work/issue-131-login-timeout"]')).toHaveCount(0);
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
+  test("branches, worktrees and files fit at every width (AC-039, AC-045, AC-046)", async ({ page }, info) => {
+    const { screen, errors } = await open(page);
+    await screen.locator('[data-repo-file="src"]').click();
+    await screen.locator('[data-repo-file="src/main.ts"]').click();
+    await expect(screen.locator(".repo-screen__text")).toContainText("createServer({ port: 3000 })");
+    for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
+      await page.setViewportSize({ width, height });
+      for (const [part, target] of [["branches", ".repo-screen__header"], ["worktrees", '[aria-label="Worktrees"]'], ["files", ".repo-screen__files"]]) {
+        await screen.locator(target).evaluate(node => {
+          const root = node.closest(".repo-screen")!;
+          root.scrollTop += node.getBoundingClientRect().top - root.getBoundingClientRect().top;
+        });
+        const shot = info.outputPath(`branches-${part}-${width}.png`);
+        await page.screenshot({ path: shot });
+        await info.attach(`branches-${part}-${width}`, { path: shot, contentType: "image/png" });
+      }
+      const wide = await page.evaluate(() => {
+        const root = document.querySelector(".repo-screen")!;
+        // Long lines of a file scroll in their own box.
+        return [document.documentElement, root, ...root.querySelectorAll("*")]
+          .filter(node => !node.closest(".repo-screen__code") && node.scrollWidth > node.clientWidth + 1
+            && node.clientWidth > 1 && !["hidden", "clip"].includes(getComputedStyle(node).overflowX)
+            && getComputedStyle(node).display !== "inline")
+          .map(node => `${node.tagName}.${node.className}`);
+      });
+      expect(wide, `nothing runs past its box at ${width}px`).toEqual([]);
+    }
+    const loads = (await sentOf(page, "repository")).filter(({ action }) => action === "load");
+    expect(loads, "an open screen reads once").toHaveLength(1);
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+});

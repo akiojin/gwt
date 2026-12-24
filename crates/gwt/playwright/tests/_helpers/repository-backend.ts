@@ -1,0 +1,120 @@
+/* A stub backend for the Branches screen (specs/gui/repository-browser-window.md
+ * FR-077 to FR-093). Installed in the page before the app loads, so it may only
+ * use what it is given.
+ */
+export type RepositoryFixture = {
+  view: unknown;
+  files: Record<string, unknown[]>;
+  contents: Record<string, unknown>;
+  kept: Record<string, string>;
+};
+
+const agent = (id: string, name: string) => ({ window_id: `tab-1::${id}`, name });
+const branch = (name: string, extra: Record<string, unknown> = {}) => ({
+  name, shared: false, upstream: `origin/${name}`, upstream_gone: false, ahead: 0, behind: 0,
+  updated: "2026-12-22 18:20:00 +0900", issue: null, worktree: null, agents: [], kept: "Not merged into origin/develop", ...extra,
+});
+const worktree = (place: string, name: string | null, extra: Record<string, unknown> = {}) => ({
+  path: `/fixture/${place}`, place, branch: name, agents: [], kept: null, readable: true, ...extra,
+});
+const text = (value: string) => ({ state: "text", text: value });
+
+export const REPOSITORY: RepositoryFixture = {
+  view: {
+    path: "/fixture", base: "develop",
+    branches: [
+      branch("develop", { shared: true, behind: 2, worktree: "/fixture/develop", kept: "A shared branch" }),
+      branch("main", { shared: true, behind: 14, kept: "A shared branch" }),
+      branch("work/issue-142-invoice-export", { ahead: 3, issue: 142, worktree: "/fixture/work/issue-142", agents: [agent("agent-1", "Hana")] }),
+      branch("work/issue-138-csv-import-of-long-customer-names", { ahead: 1, behind: 6, issue: 138, worktree: "/fixture/work/issue-138" }),
+      branch("work/issue-131-login-timeout", { upstream_gone: true, issue: 131, worktree: "/fixture/work/issue-131" }),
+      branch("work/issue-127-table-widths", { upstream: null, issue: 127, kept: null }),
+    ],
+    worktrees: [
+      worktree("develop", "develop", { kept: "gwt works from this folder" }),
+      worktree("work/issue-142", "work/issue-142-invoice-export", { agents: [agent("agent-1", "Hana")], kept: "In use by Hana" }),
+      worktree("work/issue-138", "work/issue-138-csv-import-of-long-customer-names", { kept: "Has work that is not in origin/develop" }),
+      worktree("work/issue-131", "work/issue-131-login-timeout"),
+      worktree("work/issue-120", "work/issue-120-old-report", { kept: "Its folder is missing", readable: false }),
+    ],
+    auto_cleanup: { device: "off", project: null, repository_known: true, recent: [] },
+  },
+  files: {
+    "": [
+      { path: "docs", name: "docs", directory: true },
+      { path: "src", name: "src", directory: true },
+      { path: ".gitignore", name: ".gitignore", directory: false },
+      { path: "README.md", name: "README.md", directory: false },
+    ],
+    src: [
+      { path: "src/export", name: "export", directory: true },
+      { path: "src/main.ts", name: "main.ts", directory: false },
+    ],
+  },
+  contents: {
+    "src/main.ts": text("import { createServer } from \"./server\";\n\n// Starts the application and keeps the port it was given.\nconst server = createServer({ port: 3000 });\nserver.start();\n"),
+  },
+  kept: { "work/issue-127-table-widths": "Its last commit is not in origin/develop" },
+};
+
+export function installRepositoryBackend({ fixture, appOrigin, theme }: { fixture: RepositoryFixture; appOrigin: string; theme: string }) {
+  // Init scripts can also run in the opaque document before app navigation.
+  if (location.origin === appOrigin) localStorage.setItem("gwt:ui:theme", theme);
+  (window as any).__gwtPlaywrightTestBridge = true;
+  const sent: unknown[] = [];
+  (window as any).__repositorySent = sent;
+  const view = fixture.view as any;
+  const projectKey = location.pathname.split("/")[2];
+  class FixtureWebSocket extends EventTarget {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSING = 2;
+    static CLOSED = 3;
+    readyState = 0;
+    url: string;
+    constructor(url: string) {
+      super();
+      this.url = url;
+      setTimeout(() => { this.readyState = 1; this.dispatchEvent(new Event("open")); }, 0);
+    }
+    send(raw: string) {
+      const message = JSON.parse(raw);
+      sent.push(message);
+      if (message.kind === "frontend_ready" && location.pathname !== "/") {
+        this.emit({ kind: "workspace_state", workspace: {
+          app_version: "playwright", active_tab_id: "tab-1", recent_projects: [],
+          tabs: [{
+            id: "tab-1", title: "Invoice app", project_root: "/fixture", project_key: projectKey, kind: "git",
+            workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [] },
+          }],
+        } });
+      }
+      if (message.kind === "repository") {
+        const reply = (body: object) => this.emit({ kind: "repository", request_id: message.request_id, ...body });
+        if (message.action === "load") reply({ reply: "view", view });
+        if (message.action === "list_files") reply({ reply: "files", entries: fixture.files[message.directory] ?? [], truncated: false });
+        if (message.action === "read_file") reply({ reply: "file", content: fixture.contents[message.path] });
+        if (message.action === "set_auto_cleanup") {
+          view.auto_cleanup.project = message.mode;
+          reply({ reply: "auto_cleanup", auto_cleanup: view.auto_cleanup });
+        }
+        if (message.action === "check_cleanup") {
+          message.branches.forEach((name: string, index: number) => reply({
+            reply: "cleanup_check", branch: name, kept: fixture.kept[name] ?? null, index: index + 1, total: message.branches.length,
+          }));
+        }
+      }
+      if (message.kind === "run_branch_cleanup") {
+        view.worktrees = view.worktrees.filter((row: any) => !message.branches.includes(row.branch));
+        view.branches = view.branches.filter((row: any) => !message.branches.includes(row.name));
+        this.emit({ kind: "branch_cleanup_result", id: message.id, operation_id: message.operation_id, results: message.branches.map(
+          (name: string) => ({ branch: name, execution_branch: name, status: "success", message: "Deleted local branch" })) });
+      }
+    }
+    close() { this.readyState = 3; this.dispatchEvent(new CloseEvent("close")); }
+    emit(event: unknown) {
+      setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) })), 0);
+    }
+  }
+  (window as any).WebSocket = FixtureWebSocket;
+}

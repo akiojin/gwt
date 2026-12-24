@@ -47,6 +47,7 @@ import { HomePlaces } from "../surfaces/HomePlaces.jsx";
 import { ProjectAgents } from "../surfaces/ProjectAgents.jsx";
 import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
+import { RepositoryScreen } from "../surfaces/RepositoryScreen.jsx";
 import { MemberRemoval } from "../surfaces/MemberRemoval.jsx";
 import { AgentHistoryPlans } from "../surfaces/AgentHistoryPlans.jsx";
 import { CrewSettings } from "../surfaces/CrewSettings.jsx";
@@ -103,6 +104,7 @@ const islands = Object.freeze({
   "project-agents": ProjectAgents,
   "project-specs": ProjectSpecs,
   "project-themes": ProjectThemes,
+  "repository-screen": RepositoryScreen,
   "member-removal": MemberRemoval,
   "agent-history-plans": AgentHistoryPlans,
   "first-run-setup": FirstRunSetup,

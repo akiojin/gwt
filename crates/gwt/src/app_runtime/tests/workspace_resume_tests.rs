@@ -2809,6 +2809,115 @@ fn issues_window_cleans_up_a_merged_worktree_and_refreshes_the_rows() {
     assert!(!worktree.exists());
 }
 
+/// specs/gui/repository-browser-window.md FR-084 to FR-086: the Branches screen
+/// is not a window, and what it asks to delete is judged like every other
+/// cleanup: work nobody committed stays, whatever the page sent.
+#[test]
+fn branches_screen_lists_the_repository_and_a_cleanup_keeps_uncommitted_work() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join("codex"));
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let place = |name: &str| temp.path().join(name);
+    for (name, branch) in [("merged", "work/issue-1"), ("dirty", "work/issue-2")] {
+        let path = place(name);
+        let path = path.to_str().expect("utf8");
+        run_git(&repo, &["worktree", "add", "-q", "-b", branch, path]);
+    }
+    fs::write(place("dirty").join("draft.txt"), "not committed").expect("draft");
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.test_context();
+    let answered = |wanted: fn(&BackendEvent) -> bool| {
+        wait_for_recorded_event("an answer to the Branches screen", &events, |events| {
+            events.iter().any(|event| {
+                matches!(
+                    recorded_project_payload(event),
+                    UserEvent::Dispatch(events) | UserEvent::ProjectDispatch { events, .. }
+                        if events.iter().any(|outbound| wanted(&outbound.event))
+                )
+            })
+        });
+        let recorded = events.lock().expect("events");
+        recorded
+            .iter()
+            .find_map(|event| match recorded_project_payload(event) {
+                UserEvent::Dispatch(events) | UserEvent::ProjectDispatch { events, .. } => events
+                    .iter()
+                    .find(|outbound| wanted(&outbound.event))
+                    .map(|outbound| outbound.event.clone()),
+                _ => None,
+            })
+            .expect("the answer")
+    };
+
+    let immediate = runtime.handle_frontend_event_for_project(
+        &context,
+        "client-1".into(),
+        serde_json::from_value(serde_json::json!({
+            "kind": "repository", "request_id": 7, "action": "load",
+        }))
+        .expect("load request"),
+    );
+    assert!(immediate.is_empty(), "{immediate:?}");
+    let view = serde_json::to_value(answered(|event| {
+        matches!(event, BackendEvent::Repository { .. })
+    }))
+    .expect("view");
+    assert_eq!(
+        (&view["request_id"], &view["reply"]),
+        (&7.into(), &"view".into())
+    );
+    let branches: Vec<_> = view["view"]["branches"]
+        .as_array()
+        .expect("branches")
+        .iter()
+        .filter_map(|branch| branch["name"].as_str())
+        .collect();
+    assert!(branches.contains(&"work/issue-1"), "{branches:?}");
+
+    let immediate = runtime.handle_frontend_event_for_project(
+        &context,
+        "client-1".into(),
+        serde_json::from_value(serde_json::json!({
+            "kind": "run_branch_cleanup", "id": "repository-screen", "operation_id": "op-1",
+            "branches": ["work/issue-1", "work/issue-2"],
+            "delete_remote": false, "force_filesystem_delete": true,
+        }))
+        .expect("cleanup request"),
+    );
+    assert!(immediate.is_empty(), "{immediate:?}");
+    let BackendEvent::BranchCleanupResult { id, results, .. } =
+        answered(|event| matches!(event, BackendEvent::BranchCleanupResult { .. }))
+    else {
+        panic!("a cleanup result");
+    };
+    assert_eq!(id, "repository-screen");
+    let status = |branch: &str| {
+        results
+            .iter()
+            .find(|result| result.branch == branch)
+            .map(|result| result.status)
+    };
+    assert_eq!(
+        status("work/issue-1"),
+        Some(gwt::BranchCleanupResultStatus::Success)
+    );
+    assert_eq!(
+        status("work/issue-2"),
+        Some(gwt::BranchCleanupResultStatus::Failed)
+    );
+    assert!(!place("merged").exists());
+    assert_eq!(
+        fs::read_to_string(place("dirty").join("draft.txt")).expect("the draft stays"),
+        "not committed"
+    );
+}
+
 #[test]
 fn app_runtime_active_work_projection_exposes_saved_pr_metadata_without_live_agents() {
     let _env_lock = env_test_lock()

@@ -2369,8 +2369,8 @@ fn embedded_web_index_window_exposes_project_index_search_contract() {
         "Index Search must search on Enter and show friendly match scores and file-only worktree context"
     );
     assert!(
-        window.contains("can't be opened from search yet."),
-        "a result without a screen must say so instead of offering Open"
+        window.contains("{result.openable ? <button type=\"button\""),
+        "only a result that has a screen may offer Open"
     );
     assert!(
         html.contains(".index-search-panel:has(.index-result-detail)")
