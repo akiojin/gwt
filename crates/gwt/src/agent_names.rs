@@ -2463,7 +2463,9 @@ pub(crate) fn session_successor(root: &Path, session_id: &str) -> io::Result<Opt
                     .iter()
                     .any(|id| id == session_id)
         })
-        .find_map(|assignment| assignment.session_id))
+        // While the next restore is prepared no Session is bound yet, and the
+        // seat still belongs to the conversation it restores (Issue #8985).
+        .find_map(|assignment| assignment.seat_session().map(str::to_string)))
 }
 
 /// Sessions whose assignment waits for a restore, from the saved record alone.
