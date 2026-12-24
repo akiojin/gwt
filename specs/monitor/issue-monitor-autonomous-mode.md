@@ -2,8 +2,8 @@
 id: issue-monitor-autonomous-mode
 title: Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 area: monitor
-version: 11
-revision: 2
+version: 12
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -298,7 +298,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-3620-01（#3620 実測マシン予算）: Apple Silicon の hw.perflevel0.logicalcpu を優先し、利用不能なら hw.ncpu / logical CPU。GUI root process の複数サンプル raw CPU を core equivalent に換算して控除する。agent child は GUI overhead に含めない。
 - FR-3620-02: CPU 候補は P-core − GUI core equivalent の切り捨て。RAM/disk の空き容量は追加可能数なので、live pane 総数を加えて物理総数へ正規化する。候補はそれぞれ live + floor(available RAM / agent RAM cost)、live + floor(free disk / measured target cost)。RAM cost は 0.5 GiB を下限とし実測 RSS を利用する。disk cost は完了した正の実測 target サイズであり固定値 fallback はない。3候補の最小値と同値の全制約を表示する。
 - FR-3620-03: machine budget から他 PJ live total、自 PJ PM（不在時も常駐 PM 用に1枠予約）、Monitor 会計外の自 PJ pane を引き worker limit を求める。PM予約は重複控除しない。PM/worker/unknown を含む消費を共有 runtime の単一 snapshot に保持し、prefs には mode/override のみ保存する。
-- FR-3620-04: runtime sidecar の対象のみ列挙し、登録 directory 全走査を行わない。PID再利用、重複、不確実性を保守的に処理する。CPU sampler は UI client 有無に依存しない。target は少数の current/live worktree を時間・entry budget と TTL 付きで計測し、途中値を採用しない。
+- FR-3620-04: runtime sidecar の対象のみ列挙し、登録 directory 全走査を行わない。PID再利用、重複、不確実性を保守的に処理する。CPU sampler は UI client 有無に依存しない。target は少数の current/live worktree を時間・entry budget と TTL 付きで計測し、途中値を採用しない。計測に時間がかかる target ほど、次の計測までの間隔を長くする（計測にかけた時間の 10 倍、5 分以上 1 時間以下。計測値の有効期間はその 2 倍。使われなくなった target は 10 分で除く。target が消えたら間隔を待たずに測り直す）。
 - FR-3620-05: 新規 prefs は Auto。mode の無い旧 positive prefs は明示設定だった可能性を守る legacy Manual として保持する。正値操作のみ Manual 化し、別設定保存では mode を変えない。必要測定の warming/missing/stale/error は Auto cap 0＋診断。manual positive は recovery 操作として許可する。cap低下で既存 process/binding を削除しない。
 - FR-3620-06: GUI と issue.monitor.status は同型 agent_capacity を返す。max_active_agents は effective cap、max_active_agents_override は整数または null。既存 set_issue_monitor_max_active_agents の整数は Manual、null は Auto。警告は英語、Operator tokens と既存 native details を使う。
 - FR-3620-18（#3620 machine-wide Max active policy）: One machine-scoped policy stores Auto/Manual and the positive Manual worker limit. All projects in the same application HOME read it by their next scan/capacity tick and before new admission. Project prefs no longer own these fields after migration. Explicit GUI/JSON changes preserve the supplied timestamp/source; automatic scans never manufacture or overwrite explicit changes.
@@ -699,3 +699,4 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - v10 r1（2026-12-23、#7697）意味変更。独立レビューの起動時に渡す基準の出所と、scan に Issue の行が無い場合の扱いを FR-167・AC-174 に追加した。
 - v11 r2（2026-12-23、#8938）意味変更なし。復元の準備中に許す違いの範囲、先に準備した場合の期限の起点、ホスト側の拒否の扱いを FR-168・AC-175 に明記した。
 - v11 r1（2026-12-23、#8938）意味変更。起動時に完全一致する未完了の席を固定 300 秒まで復元待ちとして保持する規則を FR-168・AC-175 に追加した。
+- v12 r1（2026-12-24、#8121）：意味変更。FR-3620-04 に、target の大きさを測り直す間隔を計測の負荷に合わせて延ばす規則を加えた。
