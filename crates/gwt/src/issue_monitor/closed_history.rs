@@ -560,23 +560,60 @@ pub(crate) fn is_split(record: &str) -> io::Result<bool> {
     Ok(name_in(record)?.is_some())
 }
 
-/// The files that a commit must keep: what it names and what the record it
-/// replaces named. `None` when both name the same history, so that nothing is
-/// superseded.
-pub(crate) fn kept_by_commit(replaced: &str, committed: &str) -> io::Result<Option<Vec<String>>> {
-    let names = [name_in(replaced)?, name_in(committed)?];
-    Ok((names[0] != names[1]).then(|| {
-        names
-            .into_iter()
-            .flatten()
-            .map(|name| format!("{}.json", name.sha256))
-            .collect()
-    }))
+/// The histories a commit names, for the cleanup after it.
+pub(crate) struct CommittedHistories {
+    /// What it names and what the record it replaces named.
+    kept: Vec<String>,
+    /// What the record it replaces named, when this commit names another.
+    superseded: Option<String>,
 }
 
-/// Drop the histories that no generation of this project names any more.
-pub(crate) fn collect_superseded(project: &str, kept: &[String]) -> io::Result<()> {
-    let entries = match fs::read_dir(directory(project)?) {
+pub(crate) fn histories_of_commit(
+    replaced: &str,
+    committed: &str,
+) -> io::Result<CommittedHistories> {
+    let file = |record| -> io::Result<_> {
+        Ok(name_in(record)?
+            .filter(|name| name.entries > 0)
+            .map(|name| format!("{}.json", name.sha256)))
+    };
+    let (replaced, committed) = (file(replaced)?, file(committed)?);
+    Ok(CommittedHistories {
+        superseded: replaced.clone().filter(|_| replaced != committed),
+        kept: replaced.into_iter().chain(committed).collect(),
+    })
+}
+
+/// When this process last looked for superseded histories, by project folder.
+static COLLECTED: Mutex<BTreeMap<std::path::PathBuf, std::time::Instant>> =
+    Mutex::new(BTreeMap::new());
+
+/// Drop the histories that no generation of this project has named for a while.
+///
+/// A commit that keeps the history it replaces has nothing new to drop, so it
+/// looks only when the last look is long enough ago.
+pub(crate) fn collect_superseded(project: &str, commit: &CommittedHistories) -> io::Result<()> {
+    let directory = directory(project)?;
+    if let Some(superseded) = &commit.superseded {
+        // Its readers opened the record until now, however old the file is.
+        fs::File::options()
+            .write(true)
+            .open(directory.join(superseded))?
+            .set_modified(std::time::SystemTime::now())?;
+    }
+    {
+        let mut collected = COLLECTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let due = collected
+            .get(&directory)
+            .is_none_or(|last| last.elapsed() > SUPERSEDED_FOR);
+        if commit.superseded.is_none() && !due {
+            return Ok(());
+        }
+        collected.insert(directory.clone(), std::time::Instant::now());
+    }
+    let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
@@ -590,7 +627,7 @@ pub(crate) fn collect_superseded(project: &str, kept: &[String]) -> io::Result<(
             .modified()?
             .elapsed()
             .is_ok_and(|age| age > SUPERSEDED_FOR);
-        if is_history && superseded && !kept.contains(&file) {
+        if is_history && superseded && !commit.kept.contains(&file) {
             fs::remove_file(entry.path())?;
         }
     }
@@ -906,13 +943,37 @@ mod tests {
             2,
             "the committed one and the one it replaced"
         );
+        // Its grace began when it was replaced, not when it was written.
+        close(53);
+        assert_eq!(histories(&path).len(), 3);
+        // A save that leaves the history as it is drops what became due.
+        for name in histories(&path) {
+            fs::File::options()
+                .write(true)
+                .open(path.with_file_name(DIRECTORY).join(name))
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+        }
+        let save_a_setting = |urgent_limit| {
+            try_mutate_issue_monitor_prefs(&path, |prefs| {
+                prefs.urgent_queue.limit = urgent_limit;
+                Ok(())
+            })
+            .unwrap();
+        };
+        save_a_setting(7);
+        assert_eq!(histories(&path).len(), 3, "it looked a moment ago");
+        COLLECTED.lock().unwrap().clear();
+        save_a_setting(8);
+        assert_eq!(histories(&path).len(), 1);
         assert!(path.with_file_name(DIRECTORY).join(BEFORE_SPLIT).is_file());
         assert_eq!(
             load_issue_monitor_prefs(&path)
                 .unwrap()
                 .closure_records
                 .len(),
-            5
+            6
         );
     }
 

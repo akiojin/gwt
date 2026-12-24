@@ -33,7 +33,8 @@ pub(crate) fn prepare_owner_shell_launch(
         return Err("shell launch cancelled before preparation".into());
     }
     progress(crate::launch_stage::LaunchStage::Worktree);
-    crate::launch_runtime::resolve_shell_launch_worktree(project_root, config)?;
+    let worktree_hold =
+        crate::launch_runtime::resolve_and_hold_shell_launch_worktree(project_root, config)?;
     let worktree_path = config
         .working_dir
         .clone()
@@ -58,7 +59,7 @@ pub(crate) fn prepare_owner_shell_launch(
     )?
     .with_project_root(&worktree_path)
     .apply_to_parts(&mut config.env_vars, &mut config.remove_env);
-    let launch = crate::launch_runtime::build_shell_process_launch_with_stages(
+    let mut launch = crate::launch_runtime::build_shell_process_launch_with_stages(
         project_root,
         config,
         &mut progress,
@@ -66,6 +67,7 @@ pub(crate) fn prepare_owner_shell_launch(
     if !current.load(Ordering::Acquire) {
         return Err("shell launch cancelled before PTY spawn".into());
     }
+    launch.worktree_hold = worktree_hold;
     Ok(launch)
 }
 

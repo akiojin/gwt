@@ -4946,7 +4946,17 @@ pub fn move_closed_histories_out() -> io::Result<usize> {
 /// Put every closed history back in its record, for a gwt older than
 /// Issue #7575. Stop the app and the daemon first: their next start moves the
 /// histories out again.
+///
+/// A registry whose activation was interrupted is refused: it can hold moved
+/// histories that nothing here may rewrite, and the older gwt would still
+/// refuse them.
 pub fn restore_closed_histories() -> io::Result<RegistryStatus> {
+    if load_proving(Mirrors::None)?.is_some_and(|registry| registry.phase != RegistryPhase::Active)
+    {
+        return Err(invalid(
+            "Agent registry is prepared, so no closed Issue history was restored; inspect agent.registry.status, reconcile, then repeat",
+        ));
+    }
     for key in enrolled_projects()? {
         rewrite_closed_history(&key, false)?;
     }
@@ -5669,8 +5679,8 @@ impl RegistryWrite {
             ));
         }
         let previous = source.transaction_id.clone();
-        let kept =
-            closed_history::kept_by_commit(&source.after_json, &next.sources[key].after_json)?;
+        let histories =
+            closed_history::histories_of_commit(&source.after_json, &next.sources[key].after_json)?;
         self.registry = Some(next.clone());
         self.committed = Some(proven);
         // `acquire` proved both mirrors under the locks this transaction still holds.
@@ -5687,7 +5697,7 @@ impl RegistryWrite {
         })?;
         self.mirrors_current = true;
         self.before = Some(saved.clone());
-        if let Some(Err(error)) = kept.map(|kept| closed_history::collect_superseded(key, &kept)) {
+        if let Err(error) = closed_history::collect_superseded(key, &histories) {
             tracing::warn!(target: "gwt::storage", project = key, %error, "superseded closed Issue histories stay on disk");
         }
         Ok(Some(saved))
@@ -8237,6 +8247,11 @@ mod tests {
             .error
             .unwrap()
             .contains("recovery"));
+        // A rollback that restores nothing must not read as done.
+        assert!(restore_closed_histories()
+            .unwrap_err()
+            .to_string()
+            .contains("no closed Issue history was restored"));
         assert_eq!(fs::read(path()).unwrap(), prepared_bytes);
     }
 

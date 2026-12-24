@@ -459,10 +459,22 @@ server.
 
 ### Mobile access (in development)
 
-Safe access from iOS Safari and Android Chrome is being developed in
-[SPEC #6476](https://github.com/akiojin/gwt/issues/6476). The running GUI can restore and revoke saved devices locally.
-Mobile pairing, encrypted remote transport,
-automatic Direct/Relay selection, and validation on physical phones are not available yet.
+Your phone connects directly to gwt on your PC, also from outside your home
+([SPEC #6476](https://github.com/akiojin/gwt/issues/6476)). You run no server,
+and gwt runs none for you:
+
+- The two find each other through one empty private repository in your own
+  GitHub account. It carries only signed connection requests, never code,
+  conversations or terminal text.
+- Everything else goes directly between them, encrypted (WebRTC). gwt never
+  relays it, so some networks cannot connect; the phone then says why.
+- The first time, the PC shows a QR code, the phone reads it, and you allow
+  the phone on the PC. The phone never signs in to GitHub. Later connections
+  need neither.
+
+It is turned off by default and lives in Settings > Phone connection. It is
+**not available yet**: gwt's GitHub App and the page the phone opens are not
+published, and it has not been verified on physical phones or on Windows.
 `--bind` changes the listening address; it does not enable these protections.
 Keep the existing browser server on loopback or a trusted network.
 
@@ -508,25 +520,8 @@ is still in development.
 echo '{"schema_version":1,"operation":"mobile.revoke","params":{"device_id":"ab107a86-2d73-4247-b341-26786cd70623"}}' | gwtd
 ```
 
-The planned self-hosted connection has these prerequisites:
-
-- A mobile-reachable HTTPS origin with a browser-trusted certificate to load
-  the client and exchange connection information. The PC's loopback HTTP URL
-  is not a remote bootstrap URL; serving a private LAN IP over HTTP does not
-  provide the secure context required by the planned browser authentication.
-- Explicit approval on the PC before a phone can operate its paired project.
-  The PC continues to run CLI/Git/agents and enforce authorization.
-- A reachable self-hosted relay when a direct path cannot be established.
-  NAT traversal cannot guarantee a direct connection on every network; an
-  absent or unreachable relay must leave the client disconnected.
-- No required Tailscale account/app or paid service subscription. Existing
-  operator-controlled hardware and connectivity may be used, but hosting,
-  bandwidth, a suitable hostname, and certificate management still need to
-  be provided. Free public relay capacity is not included.
-
-The SPEC records the planned deployment, HTTPS bootstrap, network conditions,
-and failure behavior. Runnable mobile setup instructions will follow transport
-integration and validation; the existing LAN bind example is not that setup.
+The following sections describe an earlier, self-hosted design. Its commands
+still work, but the phone connection above does not use them.
 
 #### Offline Host credential administration (Unix, from source)
 

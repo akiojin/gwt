@@ -130,7 +130,7 @@ ring = "0.17"
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
-zeroize = "1"
+zeroize = { version = "1", features = ["serde"] }
 subtle = "2.6"
 hex.workspace = true
 zip.workspace = true

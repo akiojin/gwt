@@ -1524,6 +1524,7 @@ impl WorktreeManager {
 
         self.cleanup_branch_with_resolved_worktree_path(
             branch,
+            None,
             worktree_path.as_deref(),
             force_filesystem_delete,
         )
@@ -1535,9 +1536,14 @@ impl WorktreeManager {
     /// worktree. Revalidating the binding prevents a later inventory lookup
     /// from deleting a rebound worktree whose state was not part of the same
     /// transaction.
+    ///
+    /// `judged_tip` is the commit the caller found disposable. A branch that
+    /// points elsewhere by now is refused; one that moves while the worktree is
+    /// being removed stays, with the commits nobody judged (Issue #9053).
     pub fn cleanup_branch_at_path_with_force_filesystem_delete(
         &self,
         branch: &str,
+        judged_tip: Option<&str>,
         expected_path: &Path,
         force_filesystem_delete: bool,
     ) -> Result<Option<String>> {
@@ -1565,11 +1571,13 @@ impl WorktreeManager {
             }
             Some(_) => self.cleanup_branch_with_resolved_worktree_path(
                 branch,
+                judged_tip,
                 Some(expected_path),
                 force_filesystem_delete,
             ),
             None => self.cleanup_branch_with_resolved_worktree_path(
                 branch,
+                judged_tip,
                 None,
                 force_filesystem_delete,
             ),
@@ -1579,9 +1587,18 @@ impl WorktreeManager {
     fn cleanup_branch_with_resolved_worktree_path(
         &self,
         branch: &str,
+        judged_tip: Option<&str>,
         worktree_path: Option<&Path>,
         force_filesystem_delete: bool,
     ) -> Result<Option<String>> {
+        let tip = crate::branch::local_branch_tip(&self.repo_path, branch)?;
+        if let (Some(tip), Some(judged)) = (tip.as_deref(), judged_tip) {
+            if tip != judged {
+                return Err(GwtError::Git(format!(
+                    "branch {branch} moved from {judged} to {tip} after it was checked; refusing cleanup"
+                )));
+            }
+        }
         let mut rescue_ref = None;
         if let Some(path) = worktree_path {
             // Issue #3649: fail closed — never force-remove a worktree whose
@@ -1609,8 +1626,15 @@ impl WorktreeManager {
             }
         }
 
-        crate::branch::delete_local_branch(&self.repo_path, branch, true)?;
-        Ok(rescue_ref)
+        let Some(tip) = tip else {
+            return Ok(rescue_ref);
+        };
+        match crate::branch::delete_local_branch_at(&self.repo_path, branch, &tip)? {
+            crate::BranchDeletion::Deleted => Ok(rescue_ref),
+            crate::BranchDeletion::Kept(reason) => Err(GwtError::Git(format!(
+                "the branch {branch} stays: {reason}"
+            ))),
+        }
     }
 
     /// Snapshot the uncommitted work of the worktree at `path` (tracked
@@ -4059,6 +4083,7 @@ prunable gitdir file points to non-existent location
         let error = manager
             .cleanup_branch_at_path_with_force_filesystem_delete(
                 "feature/rebound",
+                None,
                 &stale_path,
                 false,
             )
@@ -4076,6 +4101,54 @@ prunable gitdir file points to non-existent location
         assert!(branches
             .iter()
             .any(|branch| branch.is_local && branch.name == "feature/rebound"));
+    }
+
+    /// Issue #9053: the branch was judged at one commit and has another now.
+    #[test]
+    fn cleanup_branch_at_path_refuses_a_branch_that_moved_since_it_was_judged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_path = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo_path).unwrap();
+        init_git_repo(&repo_path);
+        git_commit_allow_empty(&repo_path, "initial commit");
+        let manager = WorktreeManager::new(&repo_path);
+        let path = sibling_worktree_path(&repo_path, "work/moved");
+        manager
+            .create_from_base("main", "work/moved", &path)
+            .or_else(|_| manager.create_from_base("master", "work/moved", &path))
+            .unwrap();
+        let tip = || {
+            crate::branch::local_branch_tip(&repo_path, "work/moved")
+                .unwrap()
+                .unwrap()
+        };
+        let judged = tip();
+        git_commit_allow_empty(&path, "after the check");
+
+        let error = manager
+            .cleanup_branch_at_path_with_force_filesystem_delete(
+                "work/moved",
+                Some(&judged),
+                &path,
+                false,
+            )
+            .expect_err("nobody judged the new commit");
+        assert!(error.to_string().contains("refusing cleanup"), "{error}");
+        assert!(path.exists());
+
+        let judged = tip();
+        manager
+            .cleanup_branch_at_path_with_force_filesystem_delete(
+                "work/moved",
+                Some(&judged),
+                &path,
+                false,
+            )
+            .unwrap();
+        assert!(!path.exists());
+        assert!(crate::branch::local_branch_tip(&repo_path, "work/moved")
+            .unwrap()
+            .is_none());
     }
 
     #[test]
