@@ -2,7 +2,7 @@
 id: autonomous-work-model
 title: Autonomous 時代の作業モデル（Issue / Execution 2概念・Issue Monitor 主実行）
 area: core
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on: []
@@ -112,12 +112,12 @@ autonomous Issue Monitor の完成を前提に、gwt の作業モデルを「人
 ### 2026-07-27 Amendment: コンセプト整理（2026-07-31／08-07 に改訂）
 
 - FR-035: Issues ビュー（Knowledge Bridge の Issue/SPEC 表示）と Issue Monitor は単一の Issue サーフェスに統合しなければならない。閲覧系（キャッシュ・セマンティック検索・Kanban・detail）と実行管理系（queue・priority・max_active・claim・実行状態）を同一サーフェスで提供し、`IssueMonitorInboxItem` / `KnowledgeListItem` の二重データモデルを解消する
-- FR-036: ユーザー向け概念は Issue / Execution の 2 つに限定しなければならない（2026-07-31 改訂。当初の 3 概念（Intake / Issue / Execution）から Intake を概念ごと廃止）。「Workspace」の語彙・サーフェス・操作をユーザー向け UI から撤去する（#2359 US-85 の read-only 化を supersede）。branch⇄worktree⇄PR 帳簿、Session⇄Work 束縛、Board audience scope 等の内部責務は実装詳細として維持し、`workspace.update` 等の agent 向け操作は互換を保ちながら段階的に execution 系語彙へ寄せる
-- FR-037: 既存 Workspace 画面は「Execution」サーフェスとして再編しなければならない。Issue 起点・単発を問わず実行中／中断中の実行を全表示し、resume / Done / Discard / Execution 単発起動（ephemeral detached worktree・固有名なし）を提供する
+- FR-036: ユーザー向け概念は Issue / Execution の 2 つに限定しなければならない（2026-07-31 改訂。当初の 3 概念（Intake / Issue / Execution）から Intake を概念ごと廃止）。「Workspace」の語彙・サーフェス・操作をユーザー向け UI から撤去する（#2359 US-85 の read-only 化を supersede）。branch⇄worktree⇄PR 帳簿、Session⇄Work 束縛、Board audience scope 等の内部責務は実装詳細として維持し、`workspace.update` 等の agent 向け操作は互換を保ちながら段階的に execution 系語彙へ寄せる（2026-12-24 注記：残っている画面の文言の撤去は、画面を作り直す #7007・#6943 で扱う）
+- FR-037: 既存 Workspace 画面は「Execution」サーフェスとして再編しなければならない。Issue 起点・単発を問わず実行中／中断中の実行を全表示し、resume / Done / Discard / Execution 単発起動（ephemeral detached worktree・固有名なし）を提供する（2026-12-24 注記：画面の再編は #7007・#6943 で扱う）
 - FR-038: Issue と `gwt-spec` Issue の区別は #3273 のとおり case-insensitive exact label match とし、区別の残る意味は readiness 判定に限定する。plan/tasks の両 section が存在して trim 後に非空になるまで not-ready とし、Monitor は起動せず `NotReady` と理由「plan/tasks の整備が必要（gwt-plan-spec）」を保持する。未チェック task は readiness を阻害しない。判定前に live `updatedAt` と cache generation を一致させ、refresh／parse 失敗時は fail-closed とする（2026-08-05 明確化: readiness の正本は `gwt-github::CacheEntry` の comment-resident section）
 - FR-039: 自動実行はデフォルトとしなければならない（全 open Issue が候補。現行実装の追認であり、`trigger_label` の dead config は撤去する）。除外は case-insensitive exact `hold` label によるオプトアウト方式とし、`hold/*` や alias を暗黙採用しない。除外中の Issue は `HoldExcluded` と元 label を含む理由を保持し、scan ごとに再評価する。（2026-08-05 明確化: `hold` と not-ready が同時成立する場合は `HoldExcluded` を優先する）
-- FR-040: パイプラインの責務は PR 作成までとしなければならない。PR 作成時点で Issue は Resolved(PR) 状態に遷移し、max_active スロットを解放して次の Issue の起動を可能にする。PR 後の CI 失敗・レビュー変更要求は Monitor が検知し、同一 Issue を自動再キューして追従する。merge / close の検知で Done とする（自動終了）。
-- FR-041: auto-merge は Issue 単位の `auto-merge` ラベルで制御しなければならない（2026-07-29 ユーザー裁定による改訂。プロジェクト設定方式は不採用）。登録テンプレートがラベルを既定付与し、明示 opt-out は (a) 登録時フィールド、(b) 任意時点のラベル除去（kill switch）とする。`autonomous_mode` は既定 ON。#3200 の強い自動ゲート（実 CI パス + 独立レビュー + 受け入れ基準）の要件は緩和しない。エージェントがラベル付与／除去を実行できる operation（#3376）を前提として bundled-required 扱いにする
+- FR-040: パイプラインの責務は PR 作成までとしなければならない。PR 作成時点で Issue は Resolved(PR) 状態に遷移し、max_active スロットを解放して次の Issue の起動を可能にする。PR 後の CI 失敗・レビュー変更要求は Monitor が検知し、同一 Issue を自動再キューして追従する。merge / close の検知で Done とする（自動終了）。（取り下げ、2026-12-24。実装しない。実装エージェントは PR のマージと精算まで同じ課題を持ち、実行枠は精算で空く。正本は specs/core/scheduler.md FR-005 と specs/core/issue-completion-settlement.md）
+- FR-041: auto-merge は Issue 単位の `auto-merge` ラベルで制御しなければならない（2026-07-29 ユーザー裁定による改訂。プロジェクト設定方式は不採用）。登録テンプレートがラベルを既定付与し、明示 opt-out は (a) 登録時フィールド、(b) 任意時点のラベル除去（kill switch）とする。`autonomous_mode` は既定 ON。#3200 の強い自動ゲート（実 CI パス + 独立レビュー + 受け入れ基準）の要件は緩和しない。エージェントがラベル付与／除去を実行できる operation（#3376）を前提として bundled-required 扱いにする（2026-12-24 注記：この改訂形で配送済み。その後の裁定65・68（2026-12-15）で、ラベルは無人実行の許可とマージの制御に使わなくなった。現行の正本は specs/monitor/issue-monitor-autonomous-mode.md FR-003・FR-018）
 
 ### 2026-09-15 Amendment: agent-facing Issue lifecycle mutation
 
@@ -164,9 +164,9 @@ autonomous Issue Monitor の完成を前提に、gwt の作業モデルを「人
 
 ### コンセプト整理（原典 AS-C01〜AS-C07）
 
-- AC-022:（原典 AS-C01）Given Issue Monitor が有効, when ready な Issue を登録する, then 人手ゼロで自動起動→実装→PR 作成→Resolved(PR) まで進み、スロットが解放されて次の Issue が起動する。
+- AC-022:（原典 AS-C01）Given Issue Monitor が有効, when ready な Issue を登録する, then 人手ゼロで自動起動→実装→PR 作成→Resolved(PR) まで進み、スロットが解放されて次の Issue が起動する。（2026-12-24：「PR 作成→Resolved(PR)」で枠を空ける部分は FR-040 とともに取り下げ。枠は精算で空く）
 - AC-023:（原典 AS-C02）Given `gwt-spec` label 付き Issue の plan または tasks section が欠損または trim 後に空, when Monitor が scan する, then その Issue は起動されず `NotReady` と理由「plan/tasks の整備が必要（gwt-plan-spec）」を持つ。
-- AC-024:（原典 AS-C03）Given Resolved(PR) の Issue の PR で CI 失敗またはレビュー変更要求が発生, when Monitor が検知する, then 同一 Issue が自動再キューされ fix が実行される。
+- AC-024:（原典 AS-C03）Given Resolved(PR) の Issue の PR で CI 失敗またはレビュー変更要求が発生, when Monitor が検知する, then 同一 Issue が自動再キューされ fix が実行される。（FR-040 とともに取り下げ、2026-12-24。CI の失敗とレビューの指摘は、課題を持ち続けている実装エージェントが直す）
 - AC-025:（原典 AS-C04 の改訂形）`auto-merge` ラベル付き Issue の PR が強ゲートを通過すると自動マージされ merge 検知で Done になる。ラベルなしでは人間のマージを待ち、merge 検知で同様に Done になる
 - AC-026:（原典 AS-C05）Given case-insensitive exact `hold` label を付けた open Issue, when Monitor が scan する, then その Issue は自動実行の対象外の `HoldExcluded` となり、元 label を含む除外理由を持つ。
 - AC-027:（原典 AS-C06 の改訂形）実装後の GUI の全サーフェスに「Workspace」と「Intake」のユーザー向け語彙・操作が存在せず、Issue / Execution だけでワークフローが完結する
@@ -260,3 +260,4 @@ Issue #3376 の delivery boundary（2026-09-19）: close/reopen の基本形と 
 - v2 r1（2026-12-08、#8149）：機能要件 20 行・受け入れ基準 12 行（計 32 行）の文面を、原典（Issue #3214 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
 - v3 r1（2026-12-08、#8149）：原典に同じ ID の無い行を原典（Issue #3214 のコメント 4921751849）と照合し、要約・切り詰めになっていた受け入れ基準 15 行（原典シナリオ 1〜11 の AC-001〜AC-011、成功基準の AC-044・AC-045・AC-049・AC-064）を原典の全文に差し替えた。原典にあって仕様に無かった 2026-08-10 Clarification の第 3 項を AC-068 として、2026-09-15 Amendment の Out of Scope の 1 項目（自由文 comment と lifecycle mutation の複合 transaction）を対象外へ、原文のまま追加した。既存 ID の付け替えはない。
 - v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 2 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-028、AC-058。文面は変えていない。
+- v5 r1（2026-12-24、#3214）：残っていた 3 段の扱いを決めた。FR-040・AC-024 と AC-022 の一部は、精算まで同じ実装エージェントが持つ現行の契約と矛盾するので取り下げた。FR-041 は配送済みで、その後の裁定65・68 に置き換わったことを注記した。FR-036・FR-037 の残りの画面の作業は #7007・#6943 へ移した。根拠は Issue #3214 の 2026-12-06 の実行前調査。
