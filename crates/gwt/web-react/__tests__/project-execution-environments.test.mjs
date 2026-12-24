@@ -122,7 +122,8 @@ test("a list that was never saved says so, and a tool without an environment kee
 // Issue #4777 AC-DK1 and AC-DK4: the Docker service differs by project, so it
 // is chosen on the project's own list.
 const DOCKER_HELP = "Docker service and lifecycle apply only when Issues starts an agent in Docker in this project. "
-  + "Launch Agent keeps its own choices. Choose a service to set its lifecycle.";
+  + "Launch Agent keeps its own choices. Choose a service to set its lifecycle. "
+  + "Not set keeps what this project saved earlier, or the default service.";
 const options = select => [...select.querySelectorAll("option")].map(option => [option.getAttribute("value"), option.textContent]);
 
 test("a project with a Docker setup sets the service and lifecycle of each environment", async () => {
@@ -131,7 +132,7 @@ test("a project with a Docker setup sets the service and lifecycle of each envir
   Object.assign(current.project.entries[1], { docker_service: "db", docker_lifecycle_intent: "Recreate" });
   const { document, docker, saved, change } = await mount(current);
   const field = label => document.querySelector(`select[aria-label="${label}"]`);
-  const own = ["", "Each launch candidate's own setting"];
+  const own = ["", "Not set"];
   assert.deepEqual(options(field("Docker service for Claude Code 1")), [own, ["web", "web"], ["db", "db"]]);
   assert.deepEqual(options(field("Docker lifecycle for Codex 1")), [own, ["Start", "Start if needed, then launch"],
     ["Restart", "Restart, then launch"], ["Recreate", "Recreate, then launch"]]);

@@ -1071,69 +1071,19 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       };
       await assertSaved();
       await assertSharedSaved();
-      const beforeTuningRoster = await readRoster(page);
-      const beforeCoreRevision = (beforeTuningRoster.members.find(value => value.agent_member_id === memberId) as any)?.saved_implementation_core_revision;
-      expect(beforeCoreRevision).toBeTruthy();
-      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
       await expect(surface.locator(".roster-current-config")).toHaveText(expected);
-      await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "agents" } })));
-      const settings = page.locator('.workspace-window[data-preset="settings"] [data-settings-candidates]');
-      await expect(settings).toBeVisible();
-      await page.getByRole("button", { name: "Split view", exact: true }).click();
-      await page.getByRole("combobox", { name: "Right pane surface", exact: true }).selectOption("agents");
-      await surface.evaluate(node => { (window as any).__savedCandidateRoster = node; });
-      const beforeInlineSave = await cursor(page);
-      const candidate = settings.locator(`fieldset[data-agent-member-id="${memberId}"]`);
-      await expect(candidate.locator('[data-profile-field="model"], [data-profile-field="reasoning"]')).toHaveCount(0);
-      const reasoning = candidate.locator('[data-member-tuning-field="reasoning"]');
-      await expect(reasoning).toBeEnabled();
-      await expect(reasoning).toHaveValue("medium");
-      const requestCount = tuningRequests.length;
-      await reasoning.focus();
-      await expect(reasoning).toBeFocused();
-      await reasoning.fill("high");
-      await expect.poll(() => tuningRequests.length).toBe(requestCount + 1);
-      const tuningRequest = tuningRequests[requestCount];
-      expect(tuningRequest).toMatchObject({ kind: "agent_roster", project_key: firstProjectKey,
-        action: { kind: "set_tuning", member_id: memberId, model: savedCandidate.model, reasoning: "high", expected_core_revision: beforeCoreRevision } });
-      expect(typeof tuningRequest.request_id).toBe("string");
-      expect(tuningRequest.request_id).toBeTruthy();
-      const inlineReply = await page.waitForFunction(({ after, requestId }) => ((window as any).__gwtPlaywrightMessages || []).find((entry: any) =>
-        entry.sequence > after && entry.payload.request_id === requestId
-        && ["agent_roster", "agent_roster_error"].includes(entry.payload.kind))?.payload,
-      { after: beforeInlineSave, requestId: tuningRequest.request_id }).then(handle => handle.jsonValue());
-      expect(inlineReply.kind, inlineReply.message).toBe("agent_roster");
-      expect(inlineReply.roster.project_key).toBe(firstProjectKey);
-      expect(inlineReply.roster.error).toBeFalsy();
-      const tuned = inlineReply.roster.members.find((value: any) => value.agent_member_id === memberId);
-      expect(tuned.saved_implementation_core).toMatchObject({ agent_id: "codex", model: savedCandidate.model, reasoning: "high" });
-      expect(tuned.saved_implementation_core_revision).toBeTruthy();
-      expect(tuned.saved_implementation_core_revision).not.toBe(beforeCoreRevision);
-      // No manual read, host change or reload can mask a missing ACK invalidation.
-      await expect.poll(async () => (await readRoster(page)).members.find(value => value.agent_member_id === memberId)!.saved_manual_revision).not.toBe(savedRevision);
-      const retuned = (await readRoster(page)).members.find(value => value.agent_member_id === memberId)!;
-      expect(retuned.saved_manual_profile).toMatchObject({ reasoning: "high" });
-      savedRevision = retuned.saved_manual_revision!;
-      expect(savedRevision).toMatch(/^manual-profile-v1:[a-f0-9]{64}$/);
-      await expect(surface.locator(".roster-current-config")).toHaveText(expected);
-      expect(await surface.evaluate(node => node === (window as any).__savedCandidateRoster)).toBe(true);
-      savedCandidate.reasoning = "high";
-      await assertSharedSaved();
-      // Exercise the same saved core from Agents, through the actual writer.
       const detail = surface.locator(".roster-detail");
-      // Issue #7647: the ledger offers no tool, model or reasoning for an
-      // implementation member. Settings holds them for a pooled candidate.
-      const launchTuning = candidate;
+      // Issue #7647: no screen offers a tool, model or reasoning for an
+      // implementation member, so the catalog is exercised for the PM below.
       const checkCatalogRecovery = async (role: string) => {
-        const scope = role === "implementation" ? launchTuning : detail;
         const cache = join(fixture.home, ".codex/models_cache.json");
         await writeFile(cache, "{broken");
         let after = await cursor(page);
-        await scope.locator('[data-action="reload-tuning"]').click();
+        await detail.locator('[data-action="reload-tuning"]').click();
         await rosterAfter(page, after);
-        await expect(scope.locator('[data-model-catalog-status]')).toContainText("live Codex model catalog is unavailable");
+        await expect(detail.locator('[data-model-catalog-status]')).toContainText("live Codex model catalog is unavailable");
         await detail.screenshot({ path: info.outputPath(`catalog-${role}-unavailable-${theme}.png`) });
-        const input = scope.locator('[data-member-tuning-field="model"]');
+        const input = detail.locator('[data-member-tuning-field="model"]');
         const original = await input.inputValue(), writes = tuningRequests.length + pmProfileRequests.length;
         await input.evaluate(node => { (window as any).__catalogDraftInput = node; });
         await input.dispatchEvent("compositionstart");
@@ -1143,9 +1093,9 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
           supported_reasoning_levels: ["low", "medium", "high", "xhigh", "max", "ultra"].map(effort => ({ effort })),
         })) }));
         after = await cursor(page);
-        await scope.locator('[data-action="retry-model-catalog"]').click();
+        await detail.locator('[data-action="retry-model-catalog"]').click();
         await rosterAfter(page, after);
-        await expect(scope.locator('[data-model-catalog-status]')).toBeHidden();
+        await expect(detail.locator('[data-model-catalog-status]')).toBeHidden();
         await expect(input.locator('..').locator('datalist option[value="catalog-recovered-4777"]')).toHaveCount(1);
         expect(await input.evaluate(node => node === (window as any).__catalogDraftInput)).toBe(true);
         await expect(input).toHaveValue("未確定-model");
@@ -1157,57 +1107,6 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         await expect.poll(() => tuningRequests.length + pmProfileRequests.length).toBe(writes + 1);
         await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
       };
-      const agentReasoning = launchTuning.locator('[data-member-tuning-field="reasoning"]');
-      const requestsBeforeComposition = tuningRequests.length;
-      await agentReasoning.dispatchEvent("compositionstart");
-      await agentReasoning.fill("ultracode");
-      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-      expect(tuningRequests).toHaveLength(requestsBeforeComposition);
-      const beforeRefusal = await cursor(page);
-      await agentReasoning.dispatchEvent("compositionend");
-      await expect.poll(() => tuningRequests.length).toBe(requestsBeforeComposition + 1);
-      const refusedRequest = tuningRequests[requestsBeforeComposition];
-      expect(refusedRequest.action).toMatchObject({ member_id: memberId, reasoning: "ultracode",
-        expected_core_revision: tuned.saved_implementation_core_revision });
-      const refused = await page.waitForFunction(({ after, requestId }) => ((window as any).__gwtPlaywrightMessages || []).find((entry: any) =>
-        entry.sequence > after && entry.payload.request_id === requestId && entry.payload.kind === "agent_roster")?.payload.roster,
-      { after: beforeRefusal, requestId: refusedRequest.request_id }).then(handle => handle.jsonValue());
-      expect(refused.error).toContain("unsupported");
-      const unchanged = refused.members.find((value: any) => value.agent_member_id === memberId);
-      expect(unchanged.saved_implementation_core_revision).toBe(tuned.saved_implementation_core_revision);
-      expect(unchanged.saved_manual_revision).toBe(savedRevision);
-      await expect(agentReasoning).toHaveValue("ultracode");
-      await expect(detail.locator('[data-member-tuning-status]')).toContainText("unsupported");
-      await agentReasoning.fill("medium");
-      expect(tuningRequests).toHaveLength(requestsBeforeComposition + 1);
-      await detail.locator('[data-action="retry-tuning"]').click();
-      await expect.poll(() => tuningRequests.length).toBe(requestsBeforeComposition + 2);
-      await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
-      await expect.poll(async () => (await readRoster(page)).members.find(value => value.agent_member_id === memberId)!.saved_manual_revision).not.toBe(savedRevision);
-      const retunedAgain = (await readRoster(page)).members.find(value => value.agent_member_id === memberId)!;
-      expect(retunedAgain.saved_manual_profile).toMatchObject({ reasoning: "medium" });
-      savedRevision = retunedAgain.saved_manual_revision!;
-      savedCandidate.reasoning = "medium";
-      await expect(surface.locator(".roster-current-config")).toHaveText(expected);
-      await assertSharedSaved();
-      // Issue #7647: the ledger no longer offers an implementation member a
-      // model, so its catalog recovery is exercised for the Project Manager below.
-      const agentModel = launchTuning.locator('[data-member-tuning-field="model"]');
-      const requestsBeforeCustom = tuningRequests.length;
-      await agentModel.fill("private-model-4777");
-      await expect.poll(() => tuningRequests.length).toBe(requestsBeforeCustom + 1);
-      const customRequest = tuningRequests[requestsBeforeCustom];
-      const custom = await page.waitForFunction(requestId => ((window as any).__gwtPlaywrightMessages || []).find((entry: any) =>
-        entry.payload.request_id === requestId && entry.payload.kind === "agent_roster")?.payload.roster,
-      customRequest.request_id).then(handle => handle.jsonValue());
-      expect(custom.error).toBeNull();
-      expect(custom.members.find((value: any) => value.agent_member_id === memberId).saved_manual_profile.model).toBe("private-model-4777");
-      await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
-      await expect(launchTuning.locator('[data-model-unavailable]')).toContainText("an unlisted model may still be supported");
-      await agentModel.fill(savedCandidate.model);
-      await expect.poll(() => tuningRequests.length).toBe(requestsBeforeCustom + 2);
-      await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
-      await expect(surface.locator(".roster-current-config")).toHaveText(expected);
       const beforeSettings = await cursor(secondPage);
       await sendLiveGwtEvent(secondPage, { kind: "issue_monitor_configure_profile" });
       const openedSettings = await latestWizard(secondPage, beforeSettings, true);
@@ -1237,8 +1136,6 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await secondPage.locator('.app-head [data-destination=agents]').click();
       await assertSharedSaved();
       expect(await savedSettings()).toEqual(beforeSelection);
-      await page.getByRole("button", { name: "Close split", exact: true }).click();
-      await page.locator('.app-head [data-destination=agents]').click();
       // Exercise the new fields while the exact original child is still alive.
       // Restore inherited settings before the pre-existing two-project assertions.
       const liveRecord = await sessionRecord(fixture.home, launch.gwt_session_id);
@@ -1248,7 +1145,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       const beforeLiveEdits = (await readRoster(page)).members.find(member => member.agent_member_id === memberId)!;
       const saveLiveField = async (field: string, value: string) => {
         const offset = tuningRequests.length;
-        await (["agent_id", "model", "reasoning"].includes(field) ? launchTuning : detail).locator(`[data-member-tuning-field="${field}"]`).selectOption(value);
+        await detail.locator(`[data-member-tuning-field="${field}"]`).selectOption(value);
         await expect.poll(() => tuningRequests.length).toBe(offset + 1);
         const request = tuningRequests[offset];
         const reply = await page.waitForFunction(id => ((window as any).__gwtPlaywrightMessages || []).find(entry =>
@@ -1257,7 +1154,6 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         expect(reply.error).toBeNull();
         const saved = reply.members.find(member => member.agent_member_id === memberId).saved_implementation_core;
         expect(saved[field]).toBe(value || null);
-        if (field === "agent_id") expect(saved).toMatchObject({ model: null, reasoning: null });
         await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
         expect(await sessionRecord(fixture.home, launch.gwt_session_id)).toBe(liveRecord);
         expect(await readProcessState(launch.pid)).toEqual(liveBirth);

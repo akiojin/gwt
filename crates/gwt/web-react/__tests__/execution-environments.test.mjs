@@ -527,7 +527,8 @@ test("an environment sets where it runs and its Windows shell without losing its
   const hints = document => [...document.querySelectorAll('[aria-label="Where it runs"] .exec-env__hint')].map(item => item.textContent);
   // AC-RUN5: the whole sentences, so the form cannot promise other launches.
   const scope = "These apply only when Issues starts an agent here. Launch Agent keeps its own choices.";
-  const runsOn = "An agent's own Runtime overrides Runs on. A project without a Docker setup runs on the host.";
+  const runsOn = "An agent's own Runtime overrides Runs on. A project without a Docker setup runs on the host. "
+    + "Not set keeps what each project saved earlier; without a saved choice, the agent runs on the host in the default shell.";
   assert.deepEqual(hints(own.document), [scope, runsOn, "Windows shell is used when the agent runs on the host."]);
   assert.deepEqual(hints(via.document), [scope, runsOn, "Windows shell can be changed only on Windows."]);
   await via.change(field(via.document, "Runs on"), "");

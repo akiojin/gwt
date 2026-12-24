@@ -1362,9 +1362,9 @@ body cannot hold `plan` / `tasks` sections.
   candidate pool (ordered providers with their holds);
   `issue.monitor.profiles.set` replaces the whole pool with
   `params.profiles` (`[{"agent_id":"codex"},{"agent_id":"claude"}]`, unique
-  per provider, known agents only, optional `prefer_for` tags such as
-  `type:fix` / `kind:spec` / `label:bug`). The Monitor skips held providers
-  and launches the first eligible candidate (`prefer_for` routing applies),
+  per provider, known agents only). `prefer_for` is retired: a saved value is
+  read and kept, and no launch uses it. The Monitor skips held providers
+  and launches the first eligible candidate,
   so a held provider never stalls the queue while another candidate exists.
   Prefer adding a candidate over stopping the Monitor when one provider hits
   its limit.
@@ -1392,7 +1392,7 @@ body cannot hold `plan` / `tasks` sections.
   so a plain reorder changes nothing else; a provider that is new to the pool
   inherits the saved head's `skip_permissions`, `docker_lifecycle_intent`,
   `windows_shell` and `runtime_target`. Write a field explicitly (`"model":
-  null`, `"prefer_for": []`) to clear it. The reply's `changes` list names
+  null`) to clear it. The reply's `changes` list names
   every omitted field that was inherited or reset (Issue #4079).
 
 ## Observing the running agents
@@ -1666,10 +1666,10 @@ error and its preferences/fence paths; do not delete the fence or hand-edit the
 preferences to bypass it.
 
 For a launch storm, five launches of one Issue within 300 seconds exhaust its
-budget. The next launch stops Monitor and parks that Issue in `needs_human`.
-Inspect the recorded reason, resolve the cause, then use `issue.monitor.requeue`
-and enable Monitor after the five-minute window expires. Restarting the app does
-not reset this budget.
+budget. The next launch parks only that Issue in `needs_human`; Monitor and the
+other Issues continue. Inspect the recorded reason, resolve the cause, then use
+`issue.monitor.requeue` after the five-minute window expires. Restarting the app
+does not reset this budget.
 
 - Apply `issue.label {number, action:"add", labels:["hold"]}` to each
   affected owner and require successful GitHub readback. A `hold` label

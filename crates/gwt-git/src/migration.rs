@@ -138,6 +138,198 @@ pub fn copy_hooks_to_bare(source_dot_git: &Path, bare: &Path) -> Result<()> {
     Ok(())
 }
 
+const STASH_CARRY_REF_PREFIX: &str = "refs/gwt-migration/stash/";
+
+/// Bring everything that exists only in the old `.git/` into the bare clone:
+/// refs, stashes, local config, exclude and attribute rules, and LFS objects.
+/// A clone of `origin` knows none of it, and the old directory is deleted once
+/// the migration succeeds.
+///
+/// Both repositories are written. The caller restores the old one from its
+/// backup when a later step fails.
+pub fn carry_local_state_to_bare(dot_git: &Path, bare: &Path) -> Result<()> {
+    let stashes = list_stashes(dot_git)?;
+    // Only the newest stash is a ref; the others live in its reflog, which a
+    // fetch does not transfer. Name them all for the duration of the fetch.
+    for (index, stash) in stashes.iter().enumerate() {
+        run_git_dir(
+            dot_git,
+            &[
+                "update-ref",
+                &format!("{STASH_CARRY_REF_PREFIX}{index}"),
+                &stash.commit,
+            ],
+        )?;
+    }
+    let source = path_str(dot_git)?;
+    run_git_dir(bare, &["fetch", source, "+refs/*:refs/*"])?;
+    if !stashes.is_empty() {
+        // Rebuild the stash list oldest first, as `git stash` itself grew it.
+        run_git_dir(bare, &["update-ref", "-d", "refs/stash"])?;
+        for stash in stashes.iter().rev() {
+            let output = migration_git_command()
+                .arg("--git-dir")
+                .arg(bare)
+                .args(["update-ref", "--create-reflog", "-m", &stash.message])
+                .args(["refs/stash", &stash.commit])
+                .env("GIT_COMMITTER_NAME", &stash.committer_name)
+                .env("GIT_COMMITTER_EMAIL", &stash.committer_email)
+                .env("GIT_COMMITTER_DATE", &stash.committer_date)
+                .output()
+                .map_err(|e| GwtError::Git(format!("git update-ref refs/stash: {e}")))?;
+            require_success("git update-ref refs/stash", &output)?;
+        }
+        for index in 0..stashes.len() {
+            run_git_dir(
+                bare,
+                &[
+                    "update-ref",
+                    "-d",
+                    &format!("{STASH_CARRY_REF_PREFIX}{index}"),
+                ],
+            )?;
+        }
+    }
+    carry_local_config(dot_git, bare)?;
+    for name in ["exclude", "attributes"] {
+        let from = dot_git.join("info").join(name);
+        if from.is_file() {
+            fs::create_dir_all(bare.join("info")).map_err(GwtError::Io)?;
+            fs::copy(&from, bare.join("info").join(name)).map_err(GwtError::Io)?;
+        }
+    }
+    let lfs = dot_git.join("lfs");
+    if lfs.is_dir() {
+        copy_dir_recursive(&lfs, &bare.join("lfs")).map_err(GwtError::Io)?;
+    }
+    Ok(())
+}
+
+struct StashEntry {
+    commit: String,
+    message: String,
+    committer_name: String,
+    committer_email: String,
+    committer_date: String,
+}
+
+/// Every stash, newest first.
+fn list_stashes(dot_git: &Path) -> Result<Vec<StashEntry>> {
+    let exists = migration_git_command()
+        .arg("--git-dir")
+        .arg(dot_git)
+        .args(["show-ref", "--verify", "--quiet", "refs/stash"])
+        .output()
+        .map_err(|e| GwtError::Git(format!("git show-ref refs/stash: {e}")))?;
+    if !exists.status.success() {
+        return Ok(Vec::new());
+    }
+    let listed = run_git_dir(
+        dot_git,
+        &[
+            "log",
+            "-g",
+            "-z",
+            "--format=%H%x1f%gs%x1f%cn%x1f%ce%x1f%cd",
+            "--date=raw",
+            "refs/stash",
+            "--",
+        ],
+    )?;
+    listed
+        .split('\0')
+        .filter(|record| !record.trim().is_empty())
+        .map(|record| {
+            let mut fields = record.trim_start().split('\u{1f}').map(str::to_string);
+            let mut next = || {
+                fields
+                    .next()
+                    .ok_or_else(|| GwtError::Git(format!("unreadable stash entry: {record:?}")))
+            };
+            Ok(StashEntry {
+                commit: next()?,
+                message: next()?,
+                committer_name: next()?,
+                committer_email: next()?,
+                committer_date: next()?,
+            })
+        })
+        .collect()
+}
+
+/// Settings that describe the repository's own shape, or that the clone and
+/// the refspec normalization already set for the new one.
+fn config_key_stays_with_repository(key: &str) -> bool {
+    key.starts_with("extensions.")
+        || matches!(
+            key,
+            "core.repositoryformatversion"
+                | "core.bare"
+                | "core.worktree"
+                | "core.sparsecheckout"
+                | "core.sparsecheckoutcone"
+                | "index.sparse"
+                | "remote.origin.url"
+                | "remote.origin.fetch"
+        )
+}
+
+fn carry_local_config(dot_git: &Path, bare: &Path) -> Result<()> {
+    let source = dot_git.join("config");
+    if !source.is_file() {
+        return Ok(());
+    }
+    let listed = run_git_dir(
+        dot_git,
+        &["config", "--file", path_str(&source)?, "--list", "-z"],
+    )?;
+    let target = bare.join("config");
+    let target = path_str(&target)?;
+    let _config_write = crate::repository::lock_repository_config_write(bare)?;
+    let mut replaced = std::collections::HashSet::new();
+    for entry in listed.split('\0').filter(|entry| !entry.is_empty()) {
+        // A key without `=` is a boolean that is on.
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, "true"));
+        if config_key_stays_with_repository(key) {
+            continue;
+        }
+        // The first value replaces what the clone wrote, the rest join it.
+        let mode = if replaced.insert(key.to_string()) {
+            "--replace-all"
+        } else {
+            "--add"
+        };
+        run_git_dir(bare, &["config", "--file", target, mode, key, value])?;
+    }
+    Ok(())
+}
+
+fn path_str(path: &Path) -> Result<&str> {
+    path.to_str()
+        .ok_or_else(|| GwtError::Git(format!("invalid repository path: {}", path.display())))
+}
+
+fn run_git_dir(git_dir: &Path, args: &[&str]) -> Result<String> {
+    let output = migration_git_command()
+        .arg("--git-dir")
+        .arg(git_dir)
+        .args(args)
+        .output()
+        .map_err(|e| GwtError::Git(format!("git {}: {e}", args[0])))?;
+    require_success(&format!("git {}", args[0]), &output)?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn require_success(command: &str, output: &std::process::Output) -> Result<()> {
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(GwtError::Git(format!(
+        "{command} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    )))
+}
+
 /// Parse `git worktree list --porcelain` output into migration worktree
 /// records. Detached worktrees are ignored because the migration layout is
 /// branch-addressed.

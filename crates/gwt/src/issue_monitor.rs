@@ -2547,8 +2547,8 @@ pub struct IssueMonitorLaunchProfile {
     pub docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent,
     #[serde(default)]
     pub windows_shell: Option<gwt_agent::WindowsShellKind>,
-    /// SPEC #3914 FR-002: work kinds this candidate prefers (`type:<cc>`,
-    /// `kind:spec` / `kind:issue`, `label:<lowercase>`). Empty is general.
+    /// Retired (Issue #4777 AC-CAND2). A saved value is read and kept, but no
+    /// selection uses it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prefer_for: Vec<String>,
 }
@@ -5433,10 +5433,9 @@ pub(crate) fn custom_coding_agent_definition(
 /// SPEC #3914 FR-004: pick the launch candidate for one Issue.
 ///
 /// Pure, so the decision can be tested without a clock. Held candidates
-/// (`reset_at > now`) are excluded; the rest are ranked by work-kind routing
-/// (`prefer_for` ∩ `work_tags` → general → mismatch, each in pool order; no
-/// tags means no routing), then by `avoid_provider` as a soft demotion, and
-/// the first one wins.
+/// (`reset_at > now`) are excluded; the rest keep pool order with
+/// `avoid_provider` as a soft demotion, and the first one wins. A saved
+/// `prefer_for` is not an input (Issue #4777 AC-CAND2).
 ///
 /// Issue #4908 AC-1: usage is deliberately not an input. A candidate leaves
 /// the pool when its provider refuses a launch, never because a reading or a
@@ -5446,7 +5445,6 @@ pub(crate) fn custom_coding_agent_definition(
 pub fn select_launch_profile(
     pool: &[IssueMonitorLaunchProfile],
     holds: &BTreeMap<String, String>,
-    work_tags: &[String],
     avoid_provider: Option<&str>,
     now: &str,
 ) -> LaunchProfileSelection {
@@ -5490,23 +5488,11 @@ pub fn select_launch_profile(
         }
         eligible.push((index, profile, provider));
     }
-    // Rank: routing group, then avoid demotion, then pool order.
-    let routing_rank = |profile: &IssueMonitorLaunchProfile| -> u8 {
-        if work_tags.is_empty() {
-            0
-        } else if profile.prefer_for.is_empty() {
-            1
-        } else if profile.prefer_for.iter().any(|tag| work_tags.contains(tag)) {
-            0
-        } else {
-            2
-        }
-    };
+    // Rank: avoid demotion, then pool order.
     selection.selected = eligible
         .iter()
-        .min_by_key(|(index, profile, provider)| {
+        .min_by_key(|(index, _, provider)| {
             (
-                routing_rank(profile),
                 u8::from(avoid_provider.is_some() && *provider == avoid_provider),
                 *index,
             )
@@ -11347,7 +11333,7 @@ impl IssueMonitorState {
             if self
                 .shared_prefs(prefs)
                 .select_auto_launch_profile(issue_number, is_spec, None, |pool| {
-                    select_launch_profile(pool, &holds, &[], None, now)
+                    select_launch_profile(pool, &holds, None, now)
                 })
                 .is_none()
             {
@@ -11357,7 +11343,7 @@ impl IssueMonitorState {
             let pool = self
                 .shared_prefs(prefs)
                 .registered_launch_profiles_for_issue(issue_number);
-            if select_launch_profile(&pool, &self.provider_quota_holds, &[], None, now)
+            if select_launch_profile(&pool, &self.provider_quota_holds, None, now)
                 .selected
                 .is_none()
             {
@@ -14161,7 +14147,7 @@ impl IssueMonitorState {
         } else {
             reason.push_str(&format!(" held until {reset_at}"));
         }
-        let selection = select_launch_profile(&self.launch_profiles, &holds, &[], None, now);
+        let selection = select_launch_profile(&self.launch_profiles, &holds, None, now);
         let selected = selection
             .selected
             .and_then(|index| Some((index, self.launch_profiles.get(index)?)));
@@ -14200,9 +14186,8 @@ impl IssueMonitorState {
     ) -> Option<crate::cli::permission_readiness::PermissionReadinessRecord> {
         let now_instant = parse_rfc3339_utc(now)?;
         let holds = self.admission_provider_quota_holds(now_instant);
-        let select = |pool: &[IssueMonitorLaunchProfile]| {
-            select_launch_profile(pool, &holds, &[], None, now)
-        };
+        let select =
+            |pool: &[IssueMonitorLaunchProfile]| select_launch_profile(pool, &holds, None, now);
         let automatic = if self.launch_auto {
             let is_spec = self
                 .inbox_item(issue_number)
@@ -14215,14 +14200,7 @@ impl IssueMonitorState {
                     })
                 });
             self.prefs()
-                .select_auto_launch_profile(issue_number, is_spec, None, |pool| {
-                    let work_tags = vec![if is_spec {
-                        "kind:spec".to_string()
-                    } else {
-                        "kind:issue".to_string()
-                    }];
-                    select_launch_profile(pool, &holds, &work_tags, None, now)
-                })
+                .select_auto_launch_profile(issue_number, is_spec, None, select)
         } else {
             None
         };
@@ -22676,14 +22654,10 @@ impl IssueMonitorState {
             launches.insert(identity.to_owned(), now.to_owned());
             return true;
         }
-        let reason = "launch storm: five launches within 300 seconds; Monitor stopped. Inspect the repeated launches, then requeue the Issue and enable Monitor after the window expires.";
-        // Use the same epoch revocation and claim compensation as explicit OFF.
-        // Overflow must still close local admission; never emit another launch.
-        if self.set_enabled_with_effect_revocation(false).is_none() {
-            self.config.enabled = false;
-            self.pending_launches.clear();
-            self.pending_launch_deliveries.clear();
-        }
+        let reason = "launch storm: five launches within 300 seconds; this Issue is parked and the others continue. Inspect the repeated launches, then requeue the Issue after the window expires.";
+        // Parking removes this Issue from the queue, so it cannot launch again.
+        // Stopping the whole Monitor would also drop the window bindings,
+        // reviews and deliveries of Issues that did nothing wrong.
         self.escalate_to_needs_human(issue_number, NeedsHumanKind::UserChoiceRequired, reason);
         false
     }
@@ -24000,9 +23974,20 @@ impl IssueMonitorState {
         // Consume the recovery fence here, never by comparing timestamps.
         // Issue #4630: an operator's reason for that recovery travels on with
         // the delivery, which is what the launch prompt is built from.
-        let requeue_reason = self
-            .released_failures
-            .remove(&issue_number)
+        let release = self.released_failures.remove(&issue_number);
+        // Until this point the fence kept resetting the autonomous record, also
+        // the phase that the eligibility check of this very launch had set. An
+        // idle record is invisible to the review and merge steps, so state the
+        // phase again now that the fence is gone.
+        if release.is_some()
+            && self.autonomous_mode
+            && self.autonomous_record(issue_number).is_some_and(|record| {
+                record.phase == AutonomousPhase::Idle && record.acceptance_snapshot.is_some()
+            })
+        {
+            self.set_autonomous_phase(issue_number, AutonomousPhase::Implementing);
+        }
+        let requeue_reason = release
             .filter(|release| release.operator_requested && !release.reason.trim().is_empty())
             .map(|release| release.reason)
             .or(saved_context);
@@ -35680,7 +35665,6 @@ mod tests {
         let selected = select_launch_profile(
             &[profiles[0].clone(), test_launch_profile("claude")],
             &BTreeMap::from([("codex".into(), "2099-01-01T00:00:00Z".into())]),
-            &[],
             None,
             "2026-10-26T00:00:00Z",
         );
@@ -36133,7 +36117,7 @@ mod tests {
             let selected = monitor
                 .prefs()
                 .select_auto_launch_profile(42, false, None, |pool| {
-                    select_launch_profile(pool, &BTreeMap::new(), &[], None, "2026-09-29T00:00:00Z")
+                    select_launch_profile(pool, &BTreeMap::new(), None, "2026-09-29T00:00:00Z")
                 })
                 .unwrap();
             assert_eq!(selected.tier, expected_tier);
@@ -36192,7 +36176,7 @@ mod tests {
         let choose = |prefs: IssueMonitorPrefs| {
             prefs
                 .select_auto_launch_profile(42, false, None, |pool| {
-                    select_launch_profile(pool, &BTreeMap::new(), &[], None, "2026-09-29T00:00:00Z")
+                    select_launch_profile(pool, &BTreeMap::new(), None, "2026-09-29T00:00:00Z")
                 })
                 .unwrap()
         };
@@ -36275,7 +36259,7 @@ mod tests {
         let available = vec!["codex".to_string(), "claude".to_string()];
         let holds = BTreeMap::from([("codex".to_string(), "2026-09-30T00:00:00Z".to_string())]);
         let select = |pool: &[IssueMonitorLaunchProfile]| {
-            select_launch_profile(pool, &holds, &[], None, "2026-09-29T00:00:00Z")
+            select_launch_profile(pool, &holds, None, "2026-09-29T00:00:00Z")
         };
         let choice = prefs
             .select_auto_launch_profile(42, false, Some(&available), select)
@@ -36302,7 +36286,7 @@ mod tests {
         );
         let choice = roundtrip
             .select_auto_launch_profile(42, false, None, |pool| {
-                select_launch_profile(pool, &BTreeMap::new(), &[], None, "2026-09-29T00:00:00Z")
+                select_launch_profile(pool, &BTreeMap::new(), None, "2026-09-29T00:00:00Z")
             })
             .unwrap();
         assert_eq!(choice.tier, 1);
@@ -36397,7 +36381,7 @@ mod tests {
         let unsupported = test_launch_profile("openclaw");
         let hermes = test_launch_profile("hermes");
         let pool = vec![unsupported.clone(), hermes.clone()];
-        let selection = select_launch_profile(&pool, &BTreeMap::new(), &[], None, now);
+        let selection = select_launch_profile(&pool, &BTreeMap::new(), None, now);
         assert_eq!(selection.selected, Some(1));
         assert!(selection.skipped[0].reason.contains("initial prompt"));
 
@@ -36440,7 +36424,7 @@ mod tests {
         let now = "2026-08-22T03:00:00Z";
         let held = BTreeMap::from([("codex".to_string(), "2026-08-22T04:00:00Z".to_string())]);
 
-        let selection = select_launch_profile(&pool, &held, &[], None, now);
+        let selection = select_launch_profile(&pool, &held, None, now);
         assert_eq!(selected_agent(&pool, &selection).as_deref(), Some("claude"));
         assert_eq!(selection.skipped.len(), 1);
         assert_eq!(selection.skipped[0].index, 0);
@@ -36448,7 +36432,7 @@ mod tests {
         assert!(selection.skipped[0].reason.contains("04:00"));
 
         let expired = BTreeMap::from([("codex".to_string(), "2026-08-22T02:00:00Z".to_string())]);
-        let selection = select_launch_profile(&pool, &expired, &[], None, now);
+        let selection = select_launch_profile(&pool, &expired, None, now);
         assert_eq!(selected_agent(&pool, &selection).as_deref(), Some("codex"));
         assert!(selection.skipped.is_empty());
 
@@ -36458,7 +36442,7 @@ mod tests {
             "codex".to_string(),
             PROVIDER_QUOTA_UNKNOWN_RESET_AT.to_string(),
         )]);
-        let selection = select_launch_profile(&pool, &unknown, &[], None, now);
+        let selection = select_launch_profile(&pool, &unknown, None, now);
         assert_eq!(selected_agent(&pool, &selection).as_deref(), Some("claude"));
         assert_eq!(selection.skipped[0].reason, "Held codex → reset unknown");
 
@@ -36466,69 +36450,48 @@ mod tests {
             ("codex".to_string(), "2026-08-22T04:00:00Z".to_string()),
             ("claude".to_string(), "2026-08-22T05:00:00Z".to_string()),
         ]);
-        let selection = select_launch_profile(&pool, &all_held, &[], None, now);
+        let selection = select_launch_profile(&pool, &all_held, None, now);
         assert_eq!(selection.selected, None);
         assert_eq!(selection.skipped.len(), 2);
 
-        let selection = select_launch_profile(&[], &BTreeMap::new(), &[], None, now);
+        let selection = select_launch_profile(&[], &BTreeMap::new(), None, now);
         assert_eq!(selection.selected, None);
         assert!(selection.skipped.is_empty());
     }
 
     #[test]
-    fn select_launch_profile_avoids_a_provider_softly_and_routes_by_work_tags() {
+    fn select_launch_profile_avoids_a_provider_softly() {
         let now = "2026-08-22T03:00:00Z";
         let pool = vec![test_launch_profile("codex"), test_launch_profile("claude")];
-        let selection = select_launch_profile(&pool, &BTreeMap::new(), &[], Some("codex"), now);
+        let selection = select_launch_profile(&pool, &BTreeMap::new(), Some("codex"), now);
         assert_eq!(selected_agent(&pool, &selection).as_deref(), Some("claude"));
         let claude_held =
             BTreeMap::from([("claude".to_string(), "2026-08-22T04:00:00Z".to_string())]);
-        let selection = select_launch_profile(&pool, &claude_held, &[], Some("codex"), now);
+        let selection = select_launch_profile(&pool, &claude_held, Some("codex"), now);
         assert_eq!(
             selected_agent(&pool, &selection).as_deref(),
             Some("codex"),
             "avoid is a soft preference, not an exclusion"
         );
+    }
 
+    /// Issue #4777 AC-CAND2: "Prefer for" is retired. A saved value neither
+    /// fails to load nor changes which candidate starts.
+    #[test]
+    fn a_saved_prefer_for_does_not_change_the_choice() {
+        let now = "2026-08-22T03:00:00Z";
         let mut codex = test_launch_profile("codex");
-        codex.prefer_for = vec!["type:perf".to_string(), "type:fix".to_string()];
+        codex.prefer_for = vec!["type:perf".to_string(), "not a tag".to_string()];
         let mut claude = test_launch_profile("claude");
         claude.prefer_for = vec!["kind:spec".to_string()];
-        let grok = test_launch_profile("grok");
-        let pool = vec![codex, claude, grok];
-        let holds = BTreeMap::new();
-
-        let perf = vec!["type:perf".to_string(), "kind:issue".to_string()];
-        let selection = select_launch_profile(&pool, &holds, &perf, None, now);
+        let mut prefs = IssueMonitorPrefs::default();
+        prefs.set_launch_profile_pool(vec![codex, claude, test_launch_profile("grok")]);
+        let saved = serde_json::to_string(&prefs).unwrap();
+        let loaded: IssueMonitorPrefs = serde_json::from_str(&saved).unwrap();
+        let pool = loaded.launch_profile_pool();
+        assert_eq!(pool, prefs.launch_profile_pool());
+        let selection = select_launch_profile(&pool, &BTreeMap::new(), None, now);
         assert_eq!(selected_agent(&pool, &selection).as_deref(), Some("codex"));
-
-        let spec = vec!["type:feat".to_string(), "kind:spec".to_string()];
-        let selection = select_launch_profile(&pool, &holds, &spec, None, now);
-        assert_eq!(selected_agent(&pool, &selection).as_deref(), Some("claude"));
-
-        let docs = vec!["type:docs".to_string(), "kind:issue".to_string()];
-        let selection = select_launch_profile(&pool, &holds, &docs, None, now);
-        assert_eq!(
-            selected_agent(&pool, &selection).as_deref(),
-            Some("grok"),
-            "a general candidate outranks mismatched ones"
-        );
-
-        let codex_held =
-            BTreeMap::from([("codex".to_string(), "2026-08-22T04:00:00Z".to_string())]);
-        let selection = select_launch_profile(&pool, &codex_held, &perf, None, now);
-        assert_eq!(
-            selected_agent(&pool, &selection).as_deref(),
-            Some("grok"),
-            "a preferred candidate never crosses its hold"
-        );
-
-        let selection = select_launch_profile(&pool, &holds, &[], None, now);
-        assert_eq!(
-            selected_agent(&pool, &selection).as_deref(),
-            Some("codex"),
-            "without work tags routing is off and pool order stands"
-        );
     }
 
     /// Issue #4249 AC-5 / T-124..T-127: `stall_reason` names the one gate
@@ -42622,19 +42585,18 @@ mod tests {
                 .collect(),
         );
         assert!(monitor.next_launch_request(now).is_none());
-        assert!(!monitor.config.enabled);
+        assert!(monitor.config.enabled);
         assert!(monitor.recent_launches[&42].values().all(|at| at == now));
         let later = "2026-11-11T00:05:01Z";
         assert!(matches!(
             monitor.requeue_failed_issue(42, "repaired clock", later),
             IssueMonitorRequeueOutcome::Requeued { .. }
         ));
-        monitor.set_enabled_with_effect_revocation(true).unwrap();
         assert_eq!(monitor.next_launch_request(later).unwrap().issue_number, 42);
     }
 
     #[test]
-    fn issue_4804_launch_storm_survives_restart_and_stops_monitor() {
+    fn issue_4804_launch_storm_survives_restart_and_parks_the_issue() {
         for durable in [false, true] {
             let now = "2026-11-11T00:00:00Z";
             let mut monitor = test_monitor(IssueMonitorConfig {
@@ -42680,11 +42642,8 @@ mod tests {
                 &effect.payload, IssueMonitorEffectPayload::ReleaseClaim { claim_id, .. }
                     if claim_id == "claim-overflow")));
             }
-            assert!(!monitor.config.enabled);
-            assert_eq!(
-                monitor.prepare_claim_effects_with_probe("owner", now, 2, |_| false),
-                0
-            );
+            assert!(monitor.config.enabled);
+            assert!(!monitor.queue.contains(&42));
             assert!(monitor.take_pending_launch_requests().is_empty());
             assert_eq!(
                 monitor.inbox_item(42).unwrap().state,
@@ -42699,7 +42658,7 @@ mod tests {
                 .contains("launch storm"));
             let mut restored = test_monitor_with_prefs(monitor.config.clone(), monitor.prefs());
             scan_queued_candidates(&mut restored, &[issue(42), issue(43)], now);
-            assert!(!restored.config.enabled);
+            assert!(restored.config.enabled);
             assert_eq!(
                 restored.inbox_item(42).unwrap().state,
                 MonitorInboxState::NeedsHuman
@@ -42709,13 +42668,49 @@ mod tests {
                 restored.requeue_failed_issue(42, "storm resolved", later),
                 IssueMonitorRequeueOutcome::Requeued { .. }
             ));
-            assert!(restored.set_enabled_with_effect_revocation(true).is_some());
             restored.set_gui_connected(true);
             assert_eq!(
                 restored.next_launch_request(later).unwrap().issue_number,
                 42
             );
         }
+    }
+
+    /// One Issue that keeps relaunching must not stop the Issues beside it.
+    #[test]
+    fn launch_storm_leaves_other_issues_running() {
+        let now = "2026-11-11T00:00:00Z";
+        let mut monitor = test_monitor(IssueMonitorConfig {
+            enabled: true,
+            max_active: 3,
+            ..IssueMonitorConfig::default()
+        });
+        monitor.set_gui_connected(true);
+        scan_queued_candidates(&mut monitor, &[issue(43), issue(42), issue(44)], now);
+        monitor.complete_active_launch(43, "tab-1::agent-43");
+        monitor.set_autonomous_phase(43, AutonomousPhase::Reviewing);
+        let epoch = monitor.effect_authority_epoch();
+        for attempt in 0..5 {
+            assert!(monitor.reserve_launch_attempt(42, &format!("attempt-{attempt}"), now));
+        }
+
+        assert!(!monitor.reserve_launch_attempt(42, "attempt-overflow", now));
+
+        assert!(monitor.config.enabled);
+        assert_eq!(monitor.effect_authority_epoch(), epoch);
+        assert_eq!(
+            monitor.inbox_item(42).unwrap().state,
+            MonitorInboxState::NeedsHuman
+        );
+        assert_eq!(
+            monitor.launched_windows.get(&43).map(String::as_str),
+            Some("tab-1::agent-43")
+        );
+        assert_eq!(
+            monitor.autonomous_record(43).unwrap().phase,
+            AutonomousPhase::Reviewing
+        );
+        assert_eq!(monitor.next_launch_request(now).unwrap().issue_number, 44);
     }
 
     /// Issue #4150 AC-1 / AC-2 / AC-3 / AC-4 / AC-5: the generation guard
@@ -44044,6 +44039,40 @@ mod tests {
         assert!(stale_observer.prefs().released_failures.is_empty());
         assert_eq!(stale_observer.active_issue_numbers(), vec![42]);
         assert_eq!(stale_observer.prefs().pending_launch_deliveries.len(), 1);
+    }
+
+    /// The daemon rebases on disk between the eligibility check and the claim.
+    /// Each rebase replays the release, and used to leave the relaunched Issue
+    /// idle: nothing then dispatched its review or merged its PR.
+    #[test]
+    fn a_requeued_issue_stays_visible_to_the_review_step_after_its_relaunch() {
+        let candidate = auto_issue(42, "## Acceptance Criteria\n- [ ] AC-1: x\n");
+        let mut monitor = launched_monitor_for_issue(candidate.clone(), "tab-1::agent-1");
+        monitor.set_autonomous_mode(true);
+        monitor.record_agent_issue_failed(42, "attempts exhausted");
+        assert!(matches!(
+            monitor.requeue_failed_issue(42, "operator recovery", "2026-08-26T00:10:00Z"),
+            IssueMonitorRequeueOutcome::Requeued { .. }
+        ));
+        let protection = gwt_git::branch_protection::BranchProtectionStatus::Verified {
+            required_checks: vec!["ci".to_string()],
+        };
+        assert_eq!(
+            monitor.prepare_autonomous_candidate(&candidate, &protection, "2026-08-26T00:11:00Z"),
+            EligibilityDecision::Eligible
+        );
+        let disk = monitor.prefs();
+        monitor.rebase_daemon_driver_prefs(&disk);
+
+        assert!(monitor.apply_confirmed_claim(
+            42,
+            "fresh-claim",
+            "host/session",
+            "fresh-effect",
+            "2026-08-26T00:12:00Z",
+        ));
+
+        assert_eq!(monitor.autonomous_in_flight_issues(), vec![42]);
     }
 
     /// Issue #3757 / SPEC #3165 FR-134: an AcquireClaim that crossed its
