@@ -35,6 +35,9 @@ pub enum UsageProvider {
     OpenClaw,
     /// No usage source of its own yet: reported as [`UsageState::Unknown`].
     Hermes,
+    /// `muse usage` exists, but its output format is undocumented (Issue
+    /// #9054): reported as [`UsageState::Unknown`].
+    MuseCode,
 }
 
 impl UsageProvider {
@@ -49,6 +52,7 @@ impl UsageProvider {
             UsageProvider::OpenCode => "opencode",
             UsageProvider::OpenClaw => "openclaw",
             UsageProvider::Hermes => "hermes",
+            UsageProvider::MuseCode => "muse_code",
         }
     }
 
@@ -64,6 +68,7 @@ impl UsageProvider {
             UsageProvider::OpenCode => "opencode",
             UsageProvider::OpenClaw => "openclaw",
             UsageProvider::Hermes => "hermes",
+            UsageProvider::MuseCode => "muse",
         }
     }
 }
@@ -450,6 +455,7 @@ mod tests {
             // SPEC #7347: every built-in agent has a provider row.
             (UsageProvider::OpenCode, "opencode", "opencode"),
             (UsageProvider::OpenClaw, "openclaw", "openclaw"),
+            (UsageProvider::MuseCode, "muse_code", "muse"),
             (UsageProvider::Hermes, "hermes", "hermes"),
         ] {
             assert_eq!(provider.as_str(), wire);
