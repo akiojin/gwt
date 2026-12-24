@@ -51,8 +51,10 @@ Issues, SPECs, search, and Board context rather than from branch management.
   starts undelivered work on an Issue runs without permission prompts, whatever
   Permissions says. A tool that cannot skip them, such as OpenClaw or a custom
   agent without skip arguments, is refused there. It is not refused, and keeps
-  its own prompts, when you yourself open an Issue whose work is already
-  delivered, resume or continue a session, or launch without an Issue. Tools that read their own
+  its own prompts, when you yourself open a delivered Issue, resume or continue
+  a session, or launch without an Issue. An Issue is delivered when it is closed
+  and no undelivered changes are found for it; one that is still open is not,
+  even if all its changes are merged. Tools that read their own
   settings file show those values read-only. In Settings → Issues execution
   settings, and on the Environments screen of an open project,
   **Available execution environments** lists the ones a project
@@ -163,7 +165,9 @@ identity reset is retired; startup preserves saved purpose and focus values and
 leaves `agent_identity.migration.json` unchanged (or absent).
 
 The embedded frontend requires an operation ID for cleanup requests. Reload older
-open tabs after upgrading. Launch Wizard always skips permission prompts.
+open tabs after upgrading. Launch Wizard asks
+to skip permission prompts. A tool that cannot skip them keeps its own prompts,
+or is refused when a new session starts undelivered work on an Issue.
 Agent Settings save model, reasoning and speed defaults for launches: Codex offers
 Off / Fast / Ultrafast, and Claude Code offers its own Fast toggle. Monitor and PM
 profiles can select speed as well. Legacy Codex Fast booleans retain effective Off;
