@@ -923,6 +923,54 @@ fn bare(key: &str) -> Option<OsString> {
     );
 }
 
+/// Issue #8954: a fixture that builds its path from the process HOME writes into
+/// the developer's real home, even while the test pins another one.
+#[test]
+fn tests_never_build_a_path_from_the_process_home() {
+    let root = workspace_root();
+    let direct_reads: Vec<String> = target_sources(&root)
+        .into_iter()
+        .filter(|source| source.relative_path != "crates/gwt-core/tests/test_hygiene_test.rs")
+        .flat_map(|source| {
+            let text = fs::read_to_string(root.join(&source.relative_path))
+                .unwrap_or_else(|error| panic!("read {}: {error}", source.relative_path));
+            hygiene::test_home_reads(&text, source.kind)
+                .into_iter()
+                .map(move |(line, snippet)| format!("{}:{line}: {snippet}", source.relative_path))
+        })
+        .collect();
+    assert!(
+        direct_reads.is_empty(),
+        "a test reads HOME / USERPROFILE from the process env, which its \
+         ScopedGwtHome pin does not change. Use `gwt_core::paths::gwt_home()` or \
+         the fixture's own TempDir. A read that writes nothing declares \
+         `// home-seam: allow <reason>`:\n{}",
+        direct_reads.join("\n")
+    );
+}
+
+#[test]
+fn test_home_reads_cover_test_code_only() {
+    let text = r#"
+fn production() { let _ = std::env::var_os("HOME"); }
+#[cfg(test)]
+mod tests {
+    fn fixture() { let _ = std::env::var_os("HOME"); }
+    // home-seam: allow only compares the value
+    fn declared() { let _ = std::env::var("HOME"); }
+    fn through_the_seam() { let _ = gwt_core::env::var_os("HOME"); }
+}
+"#;
+    let lines = |kind| -> Vec<usize> {
+        hygiene::test_home_reads(text, kind)
+            .iter()
+            .map(|(line, _)| *line)
+            .collect()
+    };
+    assert_eq!(lines(SourceKind::CfgTestBlocksOnly), vec![5]);
+    assert_eq!(lines(SourceKind::WholeFileIsTest), vec![2, 5]);
+}
+
 #[test]
 fn only_cfg_test_blocks_are_scanned_in_crate_sources() {
     let text = r#"
@@ -2402,6 +2450,34 @@ mod hygiene {
             .filter(|(index, _)| !home_seam_allowed(&raw, *index))
             .map(|(index, _)| (index + 1, raw[index].trim().to_string()))
             .collect()
+    }
+
+    /// Lines (1-based) of test code, outside comments, that read HOME or
+    /// USERPROFILE from `std::env` (Issue #8954).
+    pub fn test_home_reads(text: &str, kind: SourceKind) -> Vec<(usize, String)> {
+        let raw: Vec<&str> = text.lines().collect();
+        let lexical = lex_source(&raw);
+        let code: Vec<_> = lexical.iter().map(|(line, _)| line.clone()).collect();
+        let depths = brace_depths(&code);
+        let tests = scannable_lines(&code, &depths, kind);
+        raw.iter()
+            .zip(&lexical)
+            .enumerate()
+            .filter(|(index, _)| tests[*index])
+            .filter(|(_, (line, (_, comment)))| {
+                process_home_read_regex().is_match(&line[..comment.unwrap_or(line.len())])
+            })
+            .filter(|(index, _)| !home_seam_allowed(&raw, *index))
+            .map(|(index, (line, _))| (index + 1, line.trim().to_string()))
+            .collect()
+    }
+
+    fn process_home_read_regex() -> &'static Regex {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        RE.get_or_init(|| {
+            Regex::new(r#"(?:\bstd::|(?:^|[^:\w]))env::var(?:_os)?\s*\(\s*"(?:HOME|USERPROFILE)""#)
+                .expect("valid regex")
+        })
     }
 
     /// A read whose subject is the process env itself (a guard restoring it)

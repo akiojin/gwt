@@ -2020,7 +2020,7 @@ fn app_runtime_knowledge_search_replies_through_async_dispatch() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    write_fake_project_index_runtime(temp.path());
+    write_fake_project_index_runtime();
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
