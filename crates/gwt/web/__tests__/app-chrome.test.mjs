@@ -23,7 +23,7 @@ const click = async node => {
 const FRAME = {
   ".app-head__nav": ["decisions", "notifications"],
   ".app-side__main": ["home", "side-decisions"],
-  ".app-tools": ["projects", "environments", "agents"],
+  ".app-tools": ["projects", "environments", "agents", "updates"],
   ".app-side__pm": ["pm"],
   ".app-tabs": ["tab-home", "tab-decisions", "tab-issues", "tab-works", "tab-more"],
 };
@@ -35,7 +35,7 @@ function projectPage() {
   globalThis.document = document;
   globalThis.window = window;
   const calls = [];
-  const handlers = Object.fromEntries(["decisions", "pm", "notifications", "projects", "agents", "environments", "settings", "issues", "works"]
+  const handlers = Object.fromEntries(["decisions", "pm", "notifications", "projects", "agents", "environments", "updates", "settings", "issues", "works"]
     .map(id => [id, () => calls.push(id)]));
   const chrome = createAppChrome({ document, handlers });
   chrome.mountContext(document.getElementById("app-head-context"));
@@ -49,10 +49,10 @@ test("AC-1: the header lists its destinations in one fixed order and opens each 
   const { document, calls, item } = projectPage();
   assert.equal(document.querySelector(".app-head .app-head__brand").textContent, "gwt");
   for (const [part, ids] of Object.entries(FRAME)) assert.deepEqual(drawn(document, part), ids, part);
-  for (const id of ["decisions", "pm", "notifications", "projects", "agents", "environments"]) item(id).click();
-  assert.deepEqual(calls, ["decisions", "pm", "notifications", "projects", "agents", "environments"]);
+  for (const id of ["decisions", "pm", "notifications", "projects", "agents", "environments", "updates"]) item(id).click();
+  assert.deepEqual(calls, ["decisions", "pm", "notifications", "projects", "agents", "environments", "updates"]);
   for (const id of ["home", "side-decisions", "tab-home", "tab-decisions", "tab-issues", "tab-works"]) item(id).click();
-  assert.deepEqual(calls.slice(6), ["pm", "decisions", "pm", "decisions", "issues", "works"], "a second entry opens the same screen");
+  assert.deepEqual(calls.slice(7), ["pm", "decisions", "pm", "decisions", "issues", "works"], "a second entry opens the same screen");
 });
 
 test("a phone's More opens the whole list, and choosing a screen or Escape closes it", async () => {
@@ -113,8 +113,8 @@ test("AC-1/AC-2: pages without a project get the same header and footer and say 
   document.body.append(page.header, page.side, page.footer, page.tabs);
   const item = id => document.querySelector(`[data-destination="${id}"]`);
   assert.deepEqual(drawn(document, ".app-side__main"), ["home", "side-decisions", "themes", "issues", "works", "board", "index"]);
-  assert.deepEqual(drawn(document, ".app-tools"), ["projects", "environments", "agents", "settings"]);
-  for (const id of ["decisions", "pm", "notifications", "projects", "agents", "environments", "settings", "issues", "tab-works"]) {
+  assert.deepEqual(drawn(document, ".app-tools"), ["projects", "environments", "agents", "updates", "settings"]);
+  for (const id of ["decisions", "pm", "notifications", "projects", "agents", "environments", "updates", "settings", "issues", "tab-works"]) {
     assert.equal(item(id).getAttribute("aria-disabled"), "true", id);
     assert.match(item(id).getAttribute("title"), /Open a project/, id);
   }
