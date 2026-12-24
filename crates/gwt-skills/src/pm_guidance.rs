@@ -248,6 +248,9 @@ A reported cycle or a cycle in the combined edges yields `null` for the path.
 `policy.delay_impacts` lists reachable dependents of blocked owners, excluding each owner
 itself and omitting owners with no known dependents. Both fields are `null` without a
 Monitor and otherwise return `[]` for no matches. These observations do not predict elapsed time.
+Each milestone's `delay_impacts` filters global delay impacts to existing member Issues,
+retaining external blockers and intermediate Issues. Absent Monitor yields `null`;
+no matching dependents yields `[]`.
 `policy.dependency_reachability` follows only the union of supplied blocked_by edges.
 Each row lists distinct direct and indirect dependent Issues in numeric order, excluding its root.
 Traversal terminates on cycles and self-loops; cycle/bundle declarations do not create edges.
@@ -1305,8 +1308,9 @@ body cannot hold `plan` / `tasks` sections.
   member and each shared file, generated file and dependency lock one owner
   with `issue.monitor.assignment.set_scope`. Members read them with
   `issue.monitor.assignment.read`. A gwt restart keeps them with the member's
-  reservation. A member shown as `waiting_for_restore` takes no other Issue;
-  give it up with `issue.monitor.assignment.release`.
+  reservation. A member shown as `waiting_for_restore` takes no other Issue.
+  Another member launched for the same Issue takes over and frees it; without
+  one, give it up with `issue.monitor.assignment.release`.
 - `issue.monitor.config.set`: the registered PM for this repository may turn
   `enabled` / `autonomous_mode` ON or OFF. Other JSON callers may only turn
   them OFF; enabling either requires the GUI. `max_active` changes are allowed
