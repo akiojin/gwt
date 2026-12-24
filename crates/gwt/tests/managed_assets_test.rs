@@ -832,35 +832,9 @@ fn refresh_managed_gwt_assets_keeps_command_assets_on_gwtd_cli_surface() {
         "PR command asset must not default to the GUI front door, got: {manage_pr}"
     );
 
-    let release = std::fs::read_to_string(dir.path().join(".claude/commands/release.md"))
-        .expect("read release command");
     assert!(
-        release.contains("GWT_BIN_PATH"),
-        "release command asset should shell out through GWT_BIN_PATH, got: {release}"
-    );
-    assert!(
-        release.contains("resolve_gwt_bin()"),
-        "release command asset should define the gwtd resolver, got: {release}"
-    );
-    assert!(
-        release.contains("command -v gwtd"),
-        "release command asset should fall back to PATH gwtd, got: {release}"
-    );
-    assert!(
-        release.contains("target/debug/gwtd"),
-        "release command asset should fall back to repo-local gwtd, got: {release}"
-    );
-    assert!(
-        release.contains("gwtd not found"),
-        "release command asset should fail with an actionable gwtd error, got: {release}"
-    );
-    assert!(
-        !release.contains("GWT_BIN=\"${GWT_BIN_PATH:-gwtd}\""),
-        "release command asset must not fall back directly to a bare gwtd lookup, got: {release}"
-    );
-    assert!(
-        !release.contains("GWT_BIN=\"${GWT_BIN_PATH:-gwt}\""),
-        "release command asset must not default to the GUI front door, got: {release}"
+        !dir.path().join(".claude/commands/release.md").exists(),
+        "gwt's own release command must not reach other projects"
     );
 }
 
