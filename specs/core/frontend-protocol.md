@@ -2,7 +2,7 @@
 id: frontend-protocol
 title: フロントエンドプロトコル — WebSocket イベント契約・トランスポート・状態同期
 area: core
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on: []
@@ -208,32 +208,36 @@ As a developer, I want to drop text, image, archive, and binary files onto a Cod
 
 ### FrontendEvent（フロントエンド → バックエンド、17 種）
 
+> 2026-12-25 補足：この節の一覧は、転記のとき（初めの 27 種）のままで、いまの全件ではない。イベントの全件は `crates/gwt/src/protocol.rs` を正とし、本仕様は個々のイベントの追加では改版しない。
+
 - **FR-001**: `FrontendReady` — ペイロードなし。フロントエンドが接続後に送信し、初期同期を要求する。バックエンドはリクエスト元クライアントのみに `WorkspaceState`, `TerminalStatus`, `TerminalSnapshot`, `LaunchWizardState` を返す。
 - **FR-002**: `OpenProjectDialog` — ペイロードなし。ネイティブのフォルダ選択ダイアログを表示し、選択されたパスでプロジェクトタブを追加する。ダイアログキャンセル時はイベントなし。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-003**: `ReopenRecentProject` — ペイロード：`path: String`。最近のプロジェクト一覧から選択されたパスでプロジェクトタブを再オープンする。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-004**: `SelectProjectTab` — ペイロード：`tab_id: String`。アクティブなプロジェクトタブを切り替える。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-005**: `CloseProjectTab` — ペイロード：`tab_id: String`。指定タブとその全ウィンドウ・プロセスを終了する。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
-- **FR-006**: `CreateWindow` — ペイロード：`preset: WindowPreset`。アクティブタブに新しいウィンドウを作成する。WindowPreset は `shell`, `claude`, `codex`, `agent`, `file_tree`, `branches`, `settings`, `memo`, `profile`, `logs`, `issue`, `spec`, `board`, `pr` のいずれか（差異注記：`memo` は #2016 で除去済みで legacy 互換値としてのみ残る）。
+- **FR-006**: `CreateWindow` — ペイロード：`preset: WindowPreset`。アクティブタブに新しいウィンドウを作成する。WindowPreset は `shell`, `claude`, `codex`, `agent`, `file_tree`, `branches`, `settings`, `memo`, `profile`, `logs`, `issue`, `spec`, `board`, `pr` のいずれか（差異注記：`memo` は #2016 で除去済みで legacy 互換値としてのみ残る）。（2026-12-25 補足：`file_tree`・`memo`・`pr` は、保存済みの状態を読むためだけに残る値で、新しい窓は作らない。`spec` を含む窓の種類の現在の一覧は `crates/gwt/src/preset.rs` を正とする）
 - **FR-007**: `FocusWindow` — ペイロード：`id: String`。ウィンドウ ID は `<tab_id>::<raw_id>` 形式。指定ウィンドウにフォーカスを移動し、z_index を最前面に更新する。
 - **FR-008**: `CycleFocus` — ペイロード：`direction: FocusCycleDirection`, `bounds: WindowGeometry`。`direction` は `forward` または `backward`。z_index 順でフォーカスを巡回する。
-- **FR-009**: `UpdateViewport` — ペイロード：`viewport: CanvasViewport`。キャンバスのパン・ズーム状態を更新する。`CanvasViewport` は `{x: f64, y: f64, zoom: f64}`。
-- **FR-010**: `ArrangeWindows` — ペイロード：`mode: ArrangeMode`, `bounds: WindowGeometry`。`mode` は `tile`（グリッド配置）または `stack`（オフセット重ね配置）。`bounds` は配置対象の矩形領域。
-- **FR-011**: `UpdateWindowGeometry` — ペイロード：`id: String`, `geometry: WindowGeometry`, `cols: u16`, `rows: u16`。ウィンドウの位置・サイズを更新し、ターミナルウィンドウの場合は PTY のサイズを `cols` x `rows` に変更する。
+- **FR-009**: `UpdateViewport` — ペイロード：`viewport: CanvasViewport`。キャンバスのパン・ズーム状態を更新する。`CanvasViewport` は `{x: f64, y: f64, zoom: f64}`。（廃止済み、2026-12-25 に明記：自由に置けるキャンバスと窓の自由な配置は廃止し、画面の配置は固定にした（#7007 の廃止一覧）。このイベントと型は、いまの `crates/gwt/src/protocol.rs` に無い。削除せず明記して残す）
+- **FR-010**: `ArrangeWindows` — ペイロード：`mode: ArrangeMode`, `bounds: WindowGeometry`。`mode` は `tile`（グリッド配置）または `stack`（オフセット重ね配置）。`bounds` は配置対象の矩形領域。（廃止済み、2026-12-25 に明記：自由に置けるキャンバスと窓の自由な配置は廃止し、画面の配置は固定にした（#7007 の廃止一覧）。このイベントと型は、いまの `crates/gwt/src/protocol.rs` に無い。削除せず明記して残す）
+- **FR-011**: `UpdateWindowGeometry` — ペイロード：`id: String`, `geometry: WindowGeometry`, `cols: u16`, `rows: u16`。ウィンドウの位置・サイズを更新し、ターミナルウィンドウの場合は PTY のサイズを `cols` x `rows` に変更する。（廃止済み、2026-12-25 に明記：自由に置けるキャンバスと窓の自由な配置は廃止し、画面の配置は固定にした（#7007 の廃止一覧）。このイベントと型は、いまの `crates/gwt/src/protocol.rs` に無い。削除せず明記して残す）
 - **FR-012**: `CloseWindow` — ペイロード：`id: String`。ウィンドウの削除と関連プロセスの終了を行う。
 - **FR-013**: `TerminalInput` — ペイロード：`id: String`, `data: String`。UTF-8 文字列を PTY プロセスの stdin に書き込む。
-- **FR-014**: `LoadFileTree` — ペイロード：`id: String`, `path: Option<String>`。`path` が `null` の場合はプロジェクトルート、それ以外はルート相対パスのディレクトリエントリを取得する。
+- **FR-014**: `LoadFileTree` — ペイロード：`id: String`, `path: Option<String>`。`path` が `null` の場合はプロジェクトルート、それ以外はルート相対パスのディレクトリエントリを取得する。（廃止済み、2026-12-25 に明記：File Tree の窓は撤去し、このイベントも通信から外した（specs/gui/file-tree-console-surface-removal.md FR-005）。ブランチ画面でファイルを読むための通信は、作るときに定める（gui/repository-browser-window FR-075・FR-076）。削除せず明記して残す）
 - **FR-015**: `LoadBranches` — ペイロード：`id: String`。プロジェクトの Git ブランチ一覧を取得する。
 - **FR-016**: `OpenLaunchWizard` — ペイロード：`id: String`, `branch_name: String`。Branches ウィンドウから Launch Wizard を開始する。
-- **FR-017**: `LaunchWizardAction` — ペイロード：`action: LaunchWizardAction`。Launch Wizard の操作を送信する。`LaunchWizardAction` は `Select`, `Back`, `Cancel`, `SubmitText`, `ApplyQuickStart`, `FocusExistingSession`, `SetBranchMode`, `SetBranchType`, `SetBranchName`, `SetAgent`, `SetModel`, `SetReasoning`, `SetRuntimeTarget`, `SetDockerService`, `SetDockerLifecycle`, `SetVersion`, `SetExecutionMode`, `SetSkipPermissions`, `SetCodexFastMode`, `Submit` のいずれか。
+- **FR-017**: `LaunchWizardAction` — ペイロード：`action: LaunchWizardAction`。Launch Wizard の操作を送信する。`LaunchWizardAction` は `Select`, `Back`, `Cancel`, `SubmitText`, `ApplyQuickStart`, `FocusExistingSession`, `SetBranchMode`, `SetBranchType`, `SetBranchName`, `SetAgent`, `SetModel`, `SetReasoning`, `SetRuntimeTarget`, `SetDockerService`, `SetDockerLifecycle`, `SetVersion`, `SetExecutionMode`, `SetSkipPermissions`, `SetCodexFastMode`, `Submit` のいずれか。（一部置き換え、2026-12-25 に明記：人はモデルと推論を選ばない（オーナー決定 2026-12-25「人がモデル選択をする必要はないと思いました」）。`SetModel` と `SetReasoning` を画面から送る部分は廃止済み。実装にはまだ残っており、外すのは起動の画面の変更に合わせる。削除せず明記して残す）
 
 ### BackendEvent（バックエンド → フロントエンド、10 種）
+
+> 2026-12-25 補足：この節の一覧は、転記のとき（初めの 27 種）のままで、いまの全件ではない。イベントの全件は `crates/gwt/src/protocol.rs` を正とし、本仕様は個々のイベントの追加では改版しない。
 
 - **FR-018**: `WorkspaceState` — ペイロード：`workspace: AppStateView`。`AppStateView` は `{tabs: ProjectTabView[], active_tab_id: Option<String>, recent_projects: RecentProjectView[]}`。各 `ProjectTabView` は `{id, title, project_root, kind, workspace: WorkspaceView}`。`WorkspaceView` は `{viewport: CanvasViewport, windows: PersistedWindowState[]}`。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-019**: `TerminalOutput` — ペイロード：`id: String`, `data_base64: String`。PTY プロセスからの差分出力を base64（standard alphabet、パディングあり）でエンコードした文字列。リアルタイムストリーミング用。
 - **FR-020**: `TerminalSnapshot` — ペイロード：`id: String`, `data_base64: String`。vt100 スクリーンバッファの全内容を base64 エンコードした文字列。`FrontendReady` 時の初期同期専用で、接続要求元クライアントのみに送信する。snapshot 生成は直前の geometry shrink で right-edge wide glyph が収まらなくなった場合でも panic してはならず、収まらない glyph は省略されてもよい。
 - **FR-021**: `TerminalStatus` — ペイロード：`id: String`, `status: WindowProcessStatus`, `detail: Option<String>`。`status` は `starting`, `running`, `ready`, `exited`, `error` のいずれか。`detail` はプロセスのコマンドライン情報や終了理由。
-- **FR-022**: `FileTreeEntries` — ペイロード：`id: String`, `path: String`, `entries: Vec<FileTreeEntry>`。`FileTreeEntry` は `{name: String, path: String, kind: "directory" | "file"}`。ディレクトリ優先・アルファベット順にソート済み。
-- **FR-023**: `FileTreeError` — ペイロード：`id: String`, `path: String`, `message: String`。ファイルツリーの読み込みに失敗した場合のエラー。
+- **FR-022**: `FileTreeEntries` — ペイロード：`id: String`, `path: String`, `entries: Vec<FileTreeEntry>`。`FileTreeEntry` は `{name: String, path: String, kind: "directory" | "file"}`。ディレクトリ優先・アルファベット順にソート済み。（廃止済み、2026-12-25 に明記：File Tree の窓は撤去し、このイベントも通信から外した（specs/gui/file-tree-console-surface-removal.md FR-005）。ブランチ画面でファイルを読むための通信は、作るときに定める（gui/repository-browser-window FR-075・FR-076）。削除せず明記して残す）
+- **FR-023**: `FileTreeError` — ペイロード：`id: String`, `path: String`, `message: String`。ファイルツリーの読み込みに失敗した場合のエラー。（廃止済み、2026-12-25 に明記：File Tree の窓は撤去し、このイベントも通信から外した（specs/gui/file-tree-console-surface-removal.md FR-005）。ブランチ画面でファイルを読むための通信は、作るときに定める（gui/repository-browser-window FR-075・FR-076）。削除せず明記して残す）
 - **FR-024**: `BranchEntries` — ペイロード：`id: String`, `phase: "inventory" | "hydrated"`, `entries: Vec<BranchListEntry>`。`phase = "inventory"` は branch inventory の即時描画用、`phase = "hydrated"` は cleanup metadata 解決済み state を表す。`BranchListEntry` は `{name, scope: "local" | "remote", is_head, upstream: Option<String>, ahead: u32, behind: u32, last_commit_date: Option<String>, cleanup_ready: bool, cleanup: BranchCleanupInfo}` を含む。`BranchCleanupInfo` は `{availability: "safe" | "risky" | "blocked", execution_branch: Option<String>, merge_target: Option<{kind: "main" | "develop" | "gone", reference: String}>, upstream: Option<String>, blocked_reason: Option<"protected_branch" | "current_head" | "active_session" | "remote_tracking_without_local" | "unknown">, risks: Vec<"unmerged" | "remote_tracking">}` を含み、`merge_target.reference` は actual merge target ref を運び frontend copy で abstract label に丸めてはならない。repo browser contract に従って newest-first にソート済み。
 - **FR-025**: `BranchError` — ペイロード：`id: String`, `message: String`。ブランチ一覧の取得に失敗した場合のエラー。
 - **FR-026**: `ProjectOpenError` — ペイロード：`message: String`。プロジェクトのオープンに失敗した場合のエラー。
@@ -241,12 +245,12 @@ As a developer, I want to drop text, image, archive, and binary files onto a Cod
 
 ### 共通型
 
-- **FR-028**: `WindowGeometry` — `{x: f64, y: f64, width: f64, height: f64}`。キャンバス座標系でのウィンドウの位置とサイズ。
-- **FR-029**: `CanvasViewport` — `{x: f64, y: f64, zoom: f64}`。デフォルト値は `{x: 0.0, y: 0.0, zoom: 1.0}`。
-- **FR-030**: `ArrangeMode` — `"tile"` | `"stack"`。ウィンドウ自動配置のモード。
+- **FR-028**: `WindowGeometry` — `{x: f64, y: f64, width: f64, height: f64}`。キャンバス座標系でのウィンドウの位置とサイズ。（廃止済み、2026-12-25 に明記：自由に置けるキャンバスと窓の自由な配置は廃止し、画面の配置は固定にした（#7007 の廃止一覧）。このイベントと型は、いまの `crates/gwt/src/protocol.rs` に無い。削除せず明記して残す）
+- **FR-029**: `CanvasViewport` — `{x: f64, y: f64, zoom: f64}`。デフォルト値は `{x: 0.0, y: 0.0, zoom: 1.0}`。（廃止済み、2026-12-25 に明記：自由に置けるキャンバスと窓の自由な配置は廃止し、画面の配置は固定にした（#7007 の廃止一覧）。このイベントと型は、いまの `crates/gwt/src/protocol.rs` に無い。削除せず明記して残す）
+- **FR-030**: `ArrangeMode` — `"tile"` | `"stack"`。ウィンドウ自動配置のモード。（廃止済み、2026-12-25 に明記：自由に置けるキャンバスと窓の自由な配置は廃止し、画面の配置は固定にした（#7007 の廃止一覧）。このイベントと型は、いまの `crates/gwt/src/protocol.rs` に無い。削除せず明記して残す）
 - **FR-031**: `FocusCycleDirection` — `"forward"` | `"backward"`。フォーカス巡回の方向。
 - **FR-032**: `WindowProcessStatus` — `"starting"` | `"running"` | `"ready"` | `"exited"` | `"error"`。ウィンドウのプロセスライフサイクル状態。
-- **FR-033**: `WindowPreset` — `"shell"` | `"claude"` | `"codex"` | `"agent"` | `"file_tree"` | `"branches"` | `"settings"` | `"memo"` | `"profile"` | `"logs"` | `"issue"` | `"spec"` | `"board"` | `"pr"`。14 種のウィンドウプリセット（差異注記：`memo` は #2016 で除去済みで legacy 互換値としてのみ残る）。
+- **FR-033**: `WindowPreset` — `"shell"` | `"claude"` | `"codex"` | `"agent"` | `"file_tree"` | `"branches"` | `"settings"` | `"memo"` | `"profile"` | `"logs"` | `"issue"` | `"spec"` | `"board"` | `"pr"`。14 種のウィンドウプリセット（差異注記：`memo` は #2016 で除去済みで legacy 互換値としてのみ残る）。（2026-12-25 補足：`file_tree`・`memo`・`pr` は、保存済みの状態を読むためだけに残る値で、新しい窓は作らない。`spec` を含む窓の種類の現在の一覧は `crates/gwt/src/preset.rs` を正とする）
 - **FR-034**: `ProjectKind` — `"git"` | `"bare"` | `"non_repo"`。プロジェクトのリポジトリ種別。
 
 ### トランスポート
@@ -447,3 +451,4 @@ BackendEvent の例：
 - v1（2026-12-04、#8148）：Issue #2012 から転記。本体に US-10／US-11 と 2026-05-25／05-28（2件）／06-01／06-04／07-06 の各 Amendment を含む。`memo` preset の除去（#2016）を差異注記として記録し、原典 artifact の重複断片（SC-010 末尾）と US-2 のシナリオ番号の乱れを転記時に整理した。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B18 として、項目159（全ての操作は gwtd 経由とし、PM は全ての変更が可能とする）を統合し、FR-086〜FR-088・AC-038 を追記した。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 12 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-060、FR-064、US-4、（ID なし）、FR-002、FR-003、FR-004、FR-005、FR-018。文面は変えていない。
+- v3 r1（2026-12-25、#8149）：意味変更。無くなった画面（自由配置のキャンバス、File Tree）の行に「廃止済み」を、人がモデルと推論を選ぶ操作（FR-017）に置き換えを明記した。イベントの一覧の正本を `crates/gwt/src/protocol.rs` とした。文面は変えていない。

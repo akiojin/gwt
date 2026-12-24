@@ -2,7 +2,7 @@
 id: managed-hooks-v2
 title: gwt Managed-Hooks v2（Execution Control / Evidence / Gate 契約）
 area: skills
-version: 6
+version: 7
 revision: 1
 status: current
 depends_on: []
@@ -167,6 +167,8 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 
 ### Active Execution Artifact Revision Gate（FR-058〜FR-066）
 
+> 置き換え（2026-12-25 に明記）：この節のうち、仕様や課題の版が変わったこと、または確かめられないことを理由に、作業中の書き込み・起動・終了を止める部分は廃止済みである。根拠は specs/core/execution-gate-removal.md（ユーザー裁定 2026-08-15「作業の進行を拒否しうる実行ゲートの全廃」、FR-021・FR-025・FR-026、新しい停止は FR-034 の 3 問を通ったものに限る）。変わったことの検出、記録、担当と PM への知らせは有効とし、止めずに警告として残す。検証の証拠が古いかどうかを検証の判定に使うことは、この置き換えの対象ではない。文面は原典の記録として残す。
+
 - FR-058: Execution Control Record must store Owner Artifact Snapshots for the Primary owner and all bundled-required owners at launch and after each accepted refresh
 - FR-059: `issue.spec.edit`, Issue/SPEC update operations, and issue cache refresh/pull must produce or expose Artifact Revisions that include updated_at, section/body hashes, labels, acceptance digest, and tasks digest where available.
 - FR-060: Completion and PR gates must refresh or validate latest owner Artifact Revisions before accepting evidence. They must reject stale snapshots for Primary or bundled-required owners.
@@ -178,6 +180,8 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-066: Repeated attempts to complete or PR handoff against stale owner artifacts must trigger self-improvement capture with stable dedupe
 
 ### Artifact Update Atomicity and Freshness Gate（FR-067〜FR-076）
+
+> 置き換え（2026-12-25 に明記）：この節のうち、仕様や課題の版が変わったこと、または確かめられないことを理由に、作業中の書き込み・起動・終了を止める部分は廃止済みである。根拠は specs/core/execution-gate-removal.md（ユーザー裁定 2026-08-15「作業の進行を拒否しうる実行ゲートの全廃」、FR-021・FR-025・FR-026、新しい停止は FR-034 の 3 問を通ったものに限る）。変わったことの検出、記録、担当と PM への知らせは有効とし、止めずに警告として残す。検証の証拠が古いかどうかを検証の判定に使うことは、この置き換えの対象ではない。文面は原典の記録として残す。
 
 - FR-067: Issue/SPEC mutation operations that can affect active Execution owners must require or derive a fresh remote Expected Artifact Revision before writing. Local cache may optimize reads but must not be authoritative for active-owner mutation or completion/PR gates.
 - FR-068: Active-owner artifact updates must acquire an Artifact Write Lease keyed by owner kind/number. A second gwt-originated writer must conflict or wait through an explicit retry policy; silent last-writer-wins is not allowed.
@@ -192,6 +196,8 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 
 ### Runtime Stale Interruption and Legacy Backfill Gate（FR-077〜FR-085）
 
+> 置き換え（2026-12-25 に明記）：この節のうち、仕様や課題の版が変わったこと、または確かめられないことを理由に、作業中の書き込み・起動・終了を止める部分は廃止済みである。根拠は specs/core/execution-gate-removal.md（ユーザー裁定 2026-08-15「作業の進行を拒否しうる実行ゲートの全廃」、FR-021・FR-025・FR-026、新しい停止は FR-034 の 3 問を通ったものに限る）。変わったことの検出、記録、担当と PM への知らせは有効とし、止めずに警告として残す。検証の証拠が古いかどうかを検証の判定に使うことは、この置き換えの対象ではない。文面は原典の記録として残す。
+
 - FR-077: PreToolUse workflow policy must consult Execution Control Record state for linked producing-work sessions and deny mutating implementation/verification/PR-prep tools when state is `stale`, `conflict`, `transaction_in_progress`, `backfill_required`, `blocked`, or schema-incompatible.
 - FR-078: UserPromptSubmit / SessionStart must inject a Runtime Stale Interruption context for stale/conflict/backfill-required Execution sessions, including owner, changed sections, old/new revisions, current state, and stale-safe next commands.
 - FR-079: Stale-safe operation allowlist must be explicit and tested. It must allow read-only inspection, owner refresh/adopt/backfill, Board/diagnostics, memory/self-improvement, and blocked reporting while denying production source edits, verification runs that would create pass evidence, PR mutation, autonomous review/merge, and child execution launch.
@@ -203,6 +209,8 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-085: Runtime stale interruption, legacy backfill blocks, bypass attempts, and autonomous stale pauses must feed self-improvement capture after repeated violation with stable dedupe and Board-visible diagnostics.
 
 ### Repo-Scoped Execution Control Store and Recovery Gate（FR-086〜FR-095）
+
+> 置き換え（2026-12-25 に明記）：この節のうち、仕様や課題の版が変わったこと、または確かめられないことを理由に、作業中の書き込み・起動・終了を止める部分は廃止済みである。根拠は specs/core/execution-gate-removal.md（ユーザー裁定 2026-08-15「作業の進行を拒否しうる実行ゲートの全廃」、FR-021・FR-025・FR-026、新しい停止は FR-034 の 3 問を通ったものに限る）。変わったことの検出、記録、担当と PM への知らせは有効とし、止めずに警告として残す。検証の証拠が古いかどうかを検証の判定に使うことは、この置き換えの対象ではない。文面は原典の記録として残す。
 
 - FR-086: Execution Control Records, Verification Run Records, User Verification Records, Artifact Write Transactions, write leases, ownership transfer chains, and completion/blocked evidence must use a repo-scoped trusted store keyed by normalized repo identity. Worktree-local skill state must not be authoritative for producing-work gates.
 - FR-087: Launch, hook, Issue/SPEC mutation, verification, completion, and PR JSON operations must resolve the same repo-scoped store via `GWT_REPO_HASH` or repo identity detection. If identity is missing or ambiguous for an active GitHub owner, producing-work gates fail closed with repair instructions.
@@ -216,6 +224,8 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-095: Store health failures, detached-identity attempts, unsafe legacy imports, GC mistakes, repeated fanout failures, and local-state override attempts must feed self-improvement capture with stable dedupe and Board-visible diagnostics.
 
 ### Remote Owner Freshness Gate（FR-096〜FR-105）
+
+> 置き換え（2026-12-25 に明記）：この節のうち、仕様や課題の版が変わったこと、または確かめられないことを理由に、作業中の書き込み・起動・終了を止める部分は廃止済みである。根拠は specs/core/execution-gate-removal.md（ユーザー裁定 2026-08-15「作業の進行を拒否しうる実行ゲートの全廃」、FR-021・FR-025・FR-026、新しい停止は FR-034 の 3 問を通ったものに限る）。変わったことの検出、記録、担当と PM への知らせは有効とし、止めずに警告として残す。検証の証拠が古いかどうかを検証の判定に使うことは、この置き換えの対象ではない。文面は原典の記録として残す。
 
 - FR-096: Execution Control Record must store Remote Owner Freshness Tokens for Primary and bundled-required owners separately from Issue cache/index freshness. Tokens include owner revision, validated_at, expires_at, source, network/auth/rate-limit metadata, and validation outcome.
 - FR-097: Producing-work PreToolUse, UserPromptSubmit/SessionStart interruption, verification evidence acceptance, autonomous monitor tick, and child execution launch must require a current owner freshness lease or a successful remote stale pull. Expired/missing freshness is stale-safe only.
@@ -264,7 +274,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-131: Repeated identical gate denials without state progress must be coalesced, counted, Board-visible at a useful milestone, and routed to self-improvement capture with stable dedupe
 - FR-132: Hook hot paths must obey Gate Performance Budget. They may read local trusted state and freshness tokens, but must not perform unbounded remote calls, heavy index repair, large log scans, synchronous GUI fanout, or repeated store migrations. Slow diagnostics move to explicit doctor/refresh paths.
 - FR-133: Gate diagnostics and status fanout must be quiet-by-default. Successful high-frequency checks should not flood logs, Board, or browser events; failed/suspicious states remain observable with enough detail for repair.
-- FR-134: Enforcement modes must be explicit, auditable, and safe. Runtime observe/warn modes may help rollout, but final accepted evidence/completion/Ready/merge/trusted mutation gates for producing work must fail closed when required evidence is absent or stale.
+- FR-134: Enforcement modes must be explicit, auditable, and safe. Runtime observe/warn modes may help rollout, but final accepted evidence/completion/Ready/merge/trusted mutation gates for producing work must fail closed when required evidence is absent or stale.（一部置き換え、2026-12-25 に明記：仕様や課題の版、記帳の状態だけを理由に終了や PR を拒む部分は、specs/core/execution-gate-removal.md FR-020・FR-021・FR-026 により廃止済み）
 - FR-135: Break-glass overrides must be typed, human-attributed where applicable, audited, time-limited, and unable to mark work complete, accept verification, Ready/merge PRs, or bless untrusted remote mutation
 - FR-136: Mixed-version hook/binary/schema states must surface skew and repair commands through Gate Doctor and hook health. Missing enforcement cannot be reported as healthy; final gates must block or require repair.
 - FR-137: E2E/managed lifecycle coverage must include block diagnostics, gate doctor output, recovery plan execution, repeated denial coalescing, break-glass limits, observe/warn rollout behavior, mixed-version repair, and hook performance budget assertions
@@ -381,19 +391,19 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-258: `build.complete` の current binding、fresh verification、Work receipt、obligation gate は一切緩和してはならない
 - FR-259: `execution.status` は same-session の active build state が terminal Blocked と併存する場合のみ `build.abort` を `available_recoveries` に追加し、`execution.blocked` は残存 lifecycle と次の操作を明示しなければならない。
 - FR-260: canonical `gwt-execute` guidance は、実装不能時に build lifecycle が active なら `build.abort` を先に実行し、その後 `execution.blocked` で ECR を settle する順序を規定しなければならない。
-- FR-261: canonical `pr.create` は non-Release の `draft:false`（省略 default を含む）を external mutation 前に拒否し、Draft create と review convergence の recovery path を machine-readable envelope に含めなければならない
+- FR-261: canonical `pr.create` は non-Release の `draft:false`（省略 default を含む）を external mutation 前に拒否し、Draft create と review convergence の recovery path を machine-readable envelope に含めなければならない（置き換え、2026-12-25 に明記：通常の PR は Ready で作り、作成のときに自動マージを有効にする。gwtd は Draft での作成を拒む（2026-10-25 の変更）。Draft にするのは、マージを止めたいときだけとする（リポジトリの AGENTS.md「Ready PR Gate」）。この行のうち、Draft での作成を必須とする部分と、Draft でない作成を拒む部分は廃止済み。削除せず明記して残す）
 - FR-262: Release PR exemption は exact `base=main`／`head=develop` の create に限定し、既存 Release PR gate と挙動を変更してはならない
 - FR-263: canonical `pr.ready` は GitHub Reviews API と reviewThreads API の current readback を行い、submitted CodeRabbit review の欠落または unresolved thread の存在を fail-closed で拒否しなければならない。outdated thread も未解決なら blocker とする。
 - FR-264: review preflight の API/parse failure、unknown author、または不完全 record は pass にしてはならない。拒否時は Ready transport と PR obligation settlement を実行しない
-- FR-265: `gwt-manage-pr` の SKILL.md、`references/create-flow.md`、`references/deliver-flow.md` と `gwt-execute` は、通常 PR を常に Draft 作成し、CI/CodeRabbit review/thread 対応後に担当 agent が `pr.ready` を実行する手順へ更新しなければならない。skill 本文は英語を維持する。
+- FR-265: `gwt-manage-pr` の SKILL.md、`references/create-flow.md`、`references/deliver-flow.md` と `gwt-execute` は、通常 PR を常に Draft 作成し、CI/CodeRabbit review/thread 対応後に担当 agent が `pr.ready` を実行する手順へ更新しなければならない。skill 本文は英語を維持する。（置き換え、2026-12-25 に明記：通常の PR は Ready で作り、作成のときに自動マージを有効にする。gwtd は Draft での作成を拒む（2026-10-25 の変更）。Draft にするのは、マージを止めたいときだけとする（リポジトリの AGENTS.md「Ready PR Gate」）。この行のうち、Draft での作成を必須とする部分と、Draft でない作成を拒む部分は廃止済み。削除せず明記して残す）
 - FR-266: canonical coordination guidance の英語版、日本語版、hook reminder/generated guidance の三つの注入 surface は新しい terminal delivery 順序を共有し、materialized Claude/Codex assets と byte/semantic parity を維持しなければならない。
-- FR-267: 回帰テストは non-draft create refusal、Release create pass-through、CodeRabbit missing refusal、unresolved thread refusal、resolved/completed positive path、no-transport/no-settlement negative path、JSON envelope、managed asset parity を固定しなければならない
+- FR-267: 回帰テストは non-draft create refusal、Release create pass-through、CodeRabbit missing refusal、unresolved thread refusal、resolved/completed positive path、no-transport/no-settlement negative path、JSON envelope、managed asset parity を固定しなければならない（置き換え、2026-12-25 に明記：通常の PR は Ready で作り、作成のときに自動マージを有効にする。gwtd は Draft での作成を拒む（2026-10-25 の変更）。Draft にするのは、マージを止めたいときだけとする（リポジトリの AGENTS.md「Ready PR Gate」）。この行のうち、Draft での作成を必須とする部分と、Draft でない作成を拒む部分は廃止済み。削除せず明記して残す）
 
 ### Issue #4237 系列
 
 - FR-4237-001: Both launch kinds identify Issue Monitor as the source and do not claim that the human user said or approved the instructions.
 - FR-4237-002: verify.run and pr.create / pr.edit / pr.ready reject autonomous `confirmed` submissions. Resolve the durable Session launch_route first; use the legacy GWT_AUTONOMOUS_EXECUTION signal only for an unknown route.
-- FR-4237-003: Explain the rejected value, current route, and retry operation. Preserve legitimate manual confirmation and correction to autonomous `deferred (autonomous execution)`, `n/a`, or legacy `n/a (autonomous)`. The current #4217 / AGENTS.md result vocabulary supersedes the older n/a-only spelling in #4237 AC-3. Deferred PRs remain Draft.
+- FR-4237-003: Explain the rejected value, current route, and retry operation. Preserve legitimate manual confirmation and correction to autonomous `deferred (autonomous execution)`, `n/a`, or legacy `n/a (autonomous)`. The current #4217 / AGENTS.md result vocabulary supersedes the older n/a-only spelling in #4237 AC-3. Deferred PRs remain Draft.（2026-12-25 補足：最後の文は、止める目的で Draft にした PR にだけ当てはまる。確認が後回し（deferred）であることだけを理由に、PR を Draft にしない）
 - FR-4237-004: Agent Visual Check remains a separate self-reported result
 
 ### Issue・Amendment の節の ID の無い要件（転記時付番）
@@ -942,3 +952,4 @@ Edge Cases（原典）: lane file が破損／未知 lane id の場合は execut
 - v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 2 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-180、FR-182。文面は変えていない。
 - v5 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定 H02 を反映し、FR-H02-1〜FR-H02-3 と AC-H02-1 を追加した（フックの規則は順序に依存しない前提で統一、拒否は最終決定、書き換えの競合だけ後勝ち）。FR-006 の「順序付き gate pipeline」は 1 つのフックの中の処理順であり、フックどうしの順序ではないので変えていない。 既存の文面は変えていない。
 - v6 r1（2026-12-24、#5170）：整形と rustdoc の検査をやめる決定（pr-ci-throughput FR-027）に合わせ、FR-301 と AC-5197-2 から両方を外した。
+- v7 r1（2026-12-25、#8149）：意味変更。Draft での PR の作成を必須とする FR-261・FR-265・FR-267 と、仕様の版の変化で作業を止める FR-058〜FR-105・FR-134 に、後の決まりによる置き換えを明記した。FR-4237-003 に Draft の範囲の補足を付けた。文面は変えていない。
