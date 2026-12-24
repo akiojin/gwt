@@ -242,6 +242,12 @@ even when dependency details are missing. Each list includes an Issue number onc
 in ascending order if any supplied row matches. An Issue can appear in both lists.
 An absent Monitor yields `null`. No matching rows yields `[]`. Degraded or aborted
 scans retain reported facts. Neither list establishes readiness or authorizes a launch.
+`policy.critical_path` lists the longest observed chain from blocker to dependent by edge count.
+Ties use the numerically smallest Issue sequence in lexicographic order.
+A reported cycle or a cycle in the combined edges yields `null` for the path.
+`policy.delay_impacts` lists reachable dependents of blocked owners, excluding each owner
+itself and omitting owners with no known dependents. Both fields are `null` without a
+Monitor and otherwise return `[]` for no matches. These observations do not predict elapsed time.
 `policy.dependency_reachability` follows only the union of supplied blocked_by edges.
 Each row lists distinct direct and indirect dependent Issues in numeric order, excluding its root.
 Traversal terminates on cycles and self-loops; cycle/bundle declarations do not create edges.
@@ -5347,6 +5353,8 @@ This paragraph says it is reported immediately and never held for a digest.\n\
             "`successful_monitor_scan` is missing and saved WIP/queue-age comparisons stay unknown",
             "`policy.dependency_observations` preserves every supplied inbox row",
             "`policy.dependency_impacts` reverses only supplied canonical blocked_by edges",
+            "`policy.critical_path` lists the longest observed chain",
+            "`policy.delay_impacts` lists reachable dependents of blocked owners",
             "`policy.dependency_cycles` lists Issues with a reported `cycle: true`",
             "`policy.blocked_owners` lists Issues with a reported `blocked_by_dependency` state",
             "`policy.dependency_reachability` follows only the union of supplied blocked_by edges",
