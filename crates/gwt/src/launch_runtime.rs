@@ -3023,6 +3023,14 @@ exit 0
         let _docker_bin =
             gwt_core::test_support::ScopedEnvOverride::set("GWT_DOCKER_BIN", wrapper.as_os_str());
         let _home = gwt_core::test_support::ScopedGwtHome::set(&home);
+        // The launch downloads the Linux binaries only when they are missing.
+        let bundle_dir = crate::docker_launch::resolve_user_home_dir()
+            .unwrap()
+            .join(".gwt/bin");
+        fs::create_dir_all(&bundle_dir).unwrap();
+        for name in ["gwt-linux", "gwtd-linux"] {
+            fs::write(bundle_dir.join(name), "elf").unwrap();
+        }
         let mut config = ShellLaunchConfig {
             working_dir: Some(project.clone()),
             branch: None,

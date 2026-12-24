@@ -2773,7 +2773,7 @@ fn resolve_docker_launch_plan(
         compose_files: docker_launch_compose_files(worktree, &compose_file),
         service: service.name.clone(),
         container_cwd,
-        target_arch: docker_bundle_target_arch(service)?,
+        target_arch: docker_bundle_target_arch(&service.name, service.platform.as_deref())?,
     })
 }
 
@@ -2781,12 +2781,12 @@ fn docker_binary_for_launch() -> String {
     gwt_core::env::var("GWT_DOCKER_BIN").unwrap_or_else(|_| "docker".to_string())
 }
 
-fn docker_bundle_target_arch(service: &gwt_docker::ComposeService) -> Result<String, String> {
-    if let Some(platform) = service.platform.as_deref() {
+/// Architecture of the Linux bundle a Compose service needs.
+pub fn docker_bundle_target_arch(service: &str, platform: Option<&str>) -> Result<String, String> {
+    if let Some(platform) = platform {
         return docker_platform_target_arch(platform).ok_or_else(|| {
             format!(
-                "Docker service {} specifies unsupported platform {}; expected x86_64/amd64 or aarch64/arm64",
-                service.name, platform
+                "Docker service {service} specifies unsupported platform {platform}; expected x86_64/amd64 or aarch64/arm64"
             )
         });
     }
