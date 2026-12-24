@@ -292,6 +292,9 @@ pub enum CapabilityGapReason {
     // Retain the FR-003 reason schema even when every current gap is implemented.
     #[allow(dead_code)]
     MissingOperation,
+    /// The PM must not have it: sign-ins, keys, who the PM is, stopping
+    /// running agents at once. The user does it on the screen.
+    OwnerOnly,
 }
 
 /// One row of `pm.capabilities`.
@@ -330,18 +333,30 @@ pub(crate) fn capabilities_report() -> CapabilitiesReport {
     let dispatched = crate::cli::operation_catalog::canonical_names().map(|name| {
         // Issue #8617: repository administration stays with the owner until
         // the PM has a GitHub identity of its own.
-        let owner_only = gwt_core::pm_authorization::ADMINISTRATION.contains(&name);
+        let administration = gwt_core::pm_authorization::ADMINISTRATION.contains(&name);
         Capability {
             operation: name.to_string(),
             params: None,
-            executable: !owner_only,
-            reason: owner_only.then_some(CapabilityGapReason::Permission),
-            owner_action: owner_only
+            executable: !administration,
+            reason: administration.then_some(CapabilityGapReason::Permission),
+            owner_action: administration
                 .then(|| super::pm_authorization::administration::owner_action(name).to_string()),
-            permission_stage: None,
+            permission_stage: gwt_core::pm_authorization::needs_confirmation(name)
+                .then(|| gwt_core::pm_authorization::CONFIRMED.into()),
             alternative_operation: None,
         }
     });
+    let owner_only = crate::host_operations::OWNER_ONLY
+        .iter()
+        .map(|(event, owner_action)| Capability {
+            operation: format!("gui.{}", crate::host_operations::event_kind(event)),
+            params: None,
+            executable: false,
+            reason: Some(CapabilityGapReason::OwnerOnly),
+            owner_action: Some((*owner_action).to_string()),
+            permission_stage: None,
+            alternative_operation: None,
+        });
     let gaps = CAPABILITY_GAPS
         .iter()
         .map(|(operation, params, reason, owner_action)| Capability {
@@ -356,7 +371,7 @@ pub(crate) fn capabilities_report() -> CapabilitiesReport {
         });
     CapabilitiesReport {
         schema_version: 1,
-        capabilities: dispatched.chain(gaps).chain([
+        capabilities: dispatched.chain(gaps).chain(owner_only).chain([
             "actions.diagnostic.request",
             "actions.diagnostic.cancel",
         ].into_iter().map(|operation| Capability {
@@ -1577,16 +1592,18 @@ pub(crate) fn ambient_session_id() -> Option<String> {
 /// repository's PM registrations — so a stray envelope from any other process
 /// still cannot flip the switch.
 pub(crate) fn caller_is_registered_pm(repo_path: &Path) -> bool {
-    let Some(caller_session) = ambient_session_id() else {
-        return false;
-    };
+    ambient_session_id().is_some_and(|session| session_is_registered_pm(repo_path, &session))
+}
+
+/// The same authority for a session identity another gwt process passed on.
+pub(crate) fn session_is_registered_pm(repo_path: &Path, caller_session: &str) -> bool {
     // Two stores answer this question and neither covers the other: the
     // per-path prefs file is the one a plain directory has, and the
     // repository-scoped registry is the one that still resolves when the PM
     // runs from a sibling worktree. Either registration is authority.
     if pm_registry::session_is_registered_pm(
         &pm_registry::pm_prefs_path_for_repo_path(repo_path),
-        &caller_session,
+        caller_session,
     ) {
         return true;
     }
@@ -2934,8 +2951,27 @@ mod tests {
                     "{} is dispatched now; drop it from the missing list",
                     gap.operation
                 ),
+                Some(CapabilityGapReason::OwnerOnly) => assert!(
+                    gap.operation.starts_with("gui.") && !dispatched(&gap.operation),
+                    "{} stays with the user, so it has no operation",
+                    gap.operation
+                ),
                 None => panic!("{} is not executable without a reason", gap.operation),
             }
+        }
+
+        // Issue #7518: the PM reads from here which runs wait for the user.
+        for (operation, stage) in [
+            ("pm.theme.delete", Some("confirmation")),
+            ("settings.system.set", None),
+        ] {
+            let row = report
+                .capabilities
+                .iter()
+                .find(|row| row.operation == operation)
+                .unwrap();
+            assert!(row.executable);
+            assert_eq!(row.permission_stage.as_deref(), stage, "{operation}");
         }
 
         for operation in ["issue.monitor.config.set", "workspace.close"] {
