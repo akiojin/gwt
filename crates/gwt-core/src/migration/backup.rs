@@ -130,7 +130,9 @@ pub fn restore(snapshot: &BackupSnapshot) -> Result<(), BackupError> {
             }
             let path = entry.path();
             let metadata = fs::symlink_metadata(&path)?;
-            if metadata.file_type().is_symlink() || metadata.is_file() {
+            if metadata.file_type().is_symlink() {
+                remove_symlink(&path)?;
+            } else if metadata.is_file() {
                 fs::remove_file(&path)?;
             } else if metadata.is_dir() {
                 fs::remove_dir_all(&path)?;
@@ -177,9 +179,7 @@ fn copy_dir_contents(src: &Path, dst: &Path, excluded: &[&str]) -> io::Result<()
         let file_type = metadata.file_type();
 
         if file_type.is_symlink() {
-            // Skip symlinks for now: backup semantics for symlinks are
-            // undefined in the spec and copying targets is potentially
-            // dangerous on a Normal Git repo (e.g. `.git` worktree markers).
+            copy_symlink(&from, &to)?;
             continue;
         }
         if file_type.is_dir() {
@@ -200,6 +200,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
         let metadata = fs::symlink_metadata(&from)?;
         let file_type = metadata.file_type();
         if file_type.is_symlink() {
+            copy_symlink(&from, &to)?;
             continue;
         }
         if file_type.is_dir() {
@@ -211,11 +212,37 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Recreate the link itself. Its target is never read or copied, so a link
+/// that points outside the project, or nowhere, survives a rollback as it was.
+#[cfg(unix)]
+fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(fs::read_link(from)?, to)
+}
+
+#[cfg(windows)]
+fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::fs::{symlink_dir, symlink_file, FileTypeExt};
+
+    let target = fs::read_link(from)?;
+    if fs::symlink_metadata(from)?.file_type().is_symlink_dir() {
+        symlink_dir(target, to)
+    } else {
+        symlink_file(target, to)
+    }
+}
+
+fn remove_symlink(path: &Path) -> io::Result<()> {
+    // Windows removes a link to a directory as a directory.
+    fs::remove_file(path).or_else(|error| fs::remove_dir(path).map_err(|_| error))
+}
+
 fn remove_path_if_exists(path: &Path) -> io::Result<()> {
     let Ok(metadata) = fs::symlink_metadata(path) else {
         return Ok(());
     };
-    if metadata.file_type().is_symlink() || metadata.is_file() {
+    if metadata.file_type().is_symlink() {
+        remove_symlink(path)
+    } else if metadata.is_file() {
         fs::remove_file(path)
     } else if metadata.is_dir() {
         fs::remove_dir_all(path)
