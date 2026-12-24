@@ -1686,10 +1686,10 @@ error and its preferences/fence paths; do not delete the fence or hand-edit the
 preferences to bypass it.
 
 For a launch storm, five launches of one Issue within 300 seconds exhaust its
-budget. The next launch stops Monitor and parks that Issue in `needs_human`.
-Inspect the recorded reason, resolve the cause, then use `issue.monitor.requeue`
-and enable Monitor after the five-minute window expires. Restarting the app does
-not reset this budget.
+budget. The next launch parks only that Issue in `needs_human`; Monitor and the
+other Issues continue. Inspect the recorded reason, resolve the cause, then use
+`issue.monitor.requeue` after the five-minute window expires. Restarting the app
+does not reset this budget.
 
 - Apply `issue.label {number, action:"add", labels:["hold"]}` to each
   affected owner and require successful GitHub readback. A `hold` label
