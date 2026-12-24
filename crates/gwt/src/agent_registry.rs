@@ -4971,7 +4971,7 @@ pub fn restore_closed_histories() -> io::Result<RegistryStatus> {
     if load_proving(Mirrors::None)?.is_some_and(|registry| registry.phase != RegistryPhase::Active)
     {
         return Err(invalid(
-            "Agent registry is prepared, so no closed Issue history was restored; inspect agent.registry.status, reconcile, then repeat",
+            "Agent registry is prepared, so no closed Issue history was restored. Start this gwt once so that it completes the activation, stop it, then repeat. If agent.registry.status still reports prepared, reconcile the sources it names first",
         ));
     }
     for key in enrolled_projects()? {

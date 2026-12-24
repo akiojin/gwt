@@ -18931,8 +18931,10 @@ impl IssueMonitorState {
     }
 
     /// Read which of the Issues waiting for certification the PM has fully
-    /// certified, so their recorded delivery settles again.
+    /// certified, so their recorded delivery settles again. One that only its
+    /// merged CI keeps open is tried again every ten minutes.
     pub(crate) fn refresh_newly_certified_issues(&mut self, project_root: &Path) {
+        let now = gwt_core::timestamp::UtcTimestamp::now();
         self.newly_certified_issues = self
             .inbox
             .iter()
@@ -18941,16 +18943,37 @@ impl IssueMonitorState {
                 let criteria = crate::issue_monitor_gate::classify_acceptance_criteria(
                     item.issue.body.as_deref().unwrap_or(""),
                 );
+                let number = item.issue.number;
+                let is_spec = item.issue.is_spec();
                 crate::issue_monitor_settlement::outstanding_criteria(
                     project_root,
-                    item.issue.number,
+                    number,
                     &criteria,
-                    item.issue.is_spec(),
+                    is_spec,
                 )
                 .is_empty()
+                    || (self.settled_ten_minutes_ago(number, now)
+                        && crate::issue_monitor_settlement::awaits_merged_ci(
+                            project_root,
+                            number,
+                            &criteria,
+                            is_spec,
+                            now,
+                        ))
             })
             .map(|item| item.issue.number)
             .collect();
+    }
+
+    fn settled_ten_minutes_ago(
+        &self,
+        issue_number: u64,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) -> bool {
+        self.merged_issue_settlements
+            .get(&issue_number)
+            .and_then(|settlement| parse_rfc3339_utc(&settlement.settled_at))
+            .is_some_and(|settled| now.whole_seconds_since(settled) >= 10 * 60)
     }
 
     /// Keep a delivered Issue out of the launch queue while it waits for the
@@ -60649,6 +60672,82 @@ mod tests {
             "closing the Issue launches nothing"
         );
         assert!(propose(&mut monitor).is_empty(), "proposed once");
+    }
+
+    /// FR-017: a merge whose required CI could not be confirmed is settled
+    /// again without the PM, but not at every scan, and not for ever.
+    #[test]
+    fn an_unconfirmed_merged_ci_is_read_again() {
+        use crate::issue_monitor_settlement::{
+            record_passed_review, save_certification, CertifiedCriterion, IssueCertification,
+            PassedReview,
+        };
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = tempfile::tempdir().unwrap();
+        let hours_ago = |hours: i64| {
+            let now = gwt_core::timestamp::UtcTimestamp::now().timestamp();
+            gwt_core::timestamp::UtcTimestamp::from_unix_seconds(now - hours * 60 * 60)
+                .unwrap()
+                .to_rfc3339_seconds()
+        };
+        let retried = |settled_at: &str, certified_at: &str, met: bool| {
+            let mut monitor = test_monitor(IssueMonitorConfig {
+                enabled: true,
+                ..IssueMonitorConfig::default()
+            });
+            monitor.set_autonomous_mode(true);
+            scan_queued_candidates(&mut monitor, &[checked_issue(42)], "2026-09-01T00:00:00Z");
+            monitor.record_merged_issue_settlement(
+                42,
+                7,
+                Some("aaa".into()),
+                MergedIssueSettlementAction::AwaitClose {
+                    unmet: vec!["AC-1".into()],
+                },
+                settled_at,
+            );
+            save_certification(
+                repo.path(),
+                &IssueCertification {
+                    issue_number: 42,
+                    certified_by: "pm".into(),
+                    certified_at: certified_at.into(),
+                    criteria: vec![CertifiedCriterion {
+                        id: "AC-1".into(),
+                        text: "done".into(),
+                        met,
+                        evidence: "PR #7".into(),
+                        owner_approval: None,
+                        delivery: None,
+                        handed_to: None,
+                    }],
+                    settled: false,
+                    completed: None,
+                },
+            )
+            .unwrap();
+            monitor.refresh_newly_certified_issues(repo.path());
+            monitor.merged_issue_settlement_applies(42, &merged_delivery(7, "aaa", &hours_ago(3)))
+        };
+        assert!(
+            !retried(&hours_ago(1), &hours_ago(2), true),
+            "no review passed the criterion, so the CI is not what is missing"
+        );
+        record_passed_review(
+            repo.path(),
+            42,
+            PassedReview {
+                pr_number: 7,
+                reviewed_sha: "aaa".into(),
+                criteria: vec![("AC-1".into(), "done".into())],
+            },
+        )
+        .unwrap();
+        assert!(retried(&hours_ago(1), &hours_ago(2), true));
+        assert!(!retried(&hours_ago(0), &hours_ago(2), true), "just tried");
+        assert!(!retried(&hours_ago(1), &hours_ago(25), true), "given up");
+        assert!(!retried(&hours_ago(1), &hours_ago(2), false), "not met");
     }
 
     #[test]
