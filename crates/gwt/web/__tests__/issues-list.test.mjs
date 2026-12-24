@@ -120,6 +120,8 @@ test("AC-049: an issue in the queue says why it does not start, and says nothing
   status({});
   page.openDetail(waiting);
   assert.equal(rule(), "Launches from top to bottom");
+  status({ enabled: true, state: "disabled" });
+  assert.equal(rule(), "Launches from top to bottom", "a started project is not called stopped before its next scan");
   assert.equal(detail(), null);
   for (const [change, text] of [
     [{ enabled: false, state: "disabled" }, /project is stopped/],
@@ -267,6 +269,19 @@ test("AC-044: a new title is sent with the one on screen and shows once GitHub t
   page.answer({ title: "Clearer title" });
   assert.equal(page.body.querySelector(".issue-detail-title").textContent, "Clearer title");
   assert.match(page.body.querySelector('.knowledge-row[data-issue-number="6"]').textContent, /Clearer title/);
+});
+
+test("AC-044: the row's copy of an issue cannot be changed before the issue itself arrives", async t => {
+  const page = await mount();
+  t.after(page.close);
+  page.show([issue(6)]);
+  page.surface.requestKnowledgeDetail("win-1", "issue", 6);
+  assert.match(page.body.querySelector(".issue-detail-title").textContent, /Issue 6/);
+  for (const action of ["rename-issue", "close-issue"]) assert.equal(page.action(action), null, action);
+  const request = page.sent.filter(message => message.kind === "select_knowledge_bridge_entry").at(-1);
+  page.surface.applyKnowledgeReceiveEvent({ kind: "knowledge_detail", id: "win-1", knowledge_kind: "issue", request_id: request.request_id,
+    detail: { number: 6, title: "Issue 6", state: "open", labels: [], sections: [], related_works: [] } });
+  for (const action of ["rename-issue", "close-issue"]) assert.ok(page.action(action), action);
 });
 
 test("AC-045: a comment is posted once, keeps its draft when refused, and shows who wrote it and when", async t => {

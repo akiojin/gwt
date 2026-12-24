@@ -151,7 +151,7 @@ test.describe("Surface rail", () => {
         node.clientWidth > 0 && node.scrollWidth <= node.clientWidth)), `counts fit at ${width}px`).toBe(true);
       expect(box.scroll, `strip fits at ${width}px`).toBeLessThanOrEqual(box.client);
       expect(box.height, `strip stays on one line at ${width}px`).toBeLessThan(box.line * 2);
-      await expect(page.locator("#op-strip-idle")).toBeVisible({ visible: width > 1100 });
+      await expect(page.locator("#op-strip-idle")).toBeHidden();
     }
     await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /starts agents on queued Issues automatically/);
     await expect(page.locator(".op-status-strip__cell--error .op-status-strip__label")).toHaveText("Agent errors");
@@ -651,14 +651,18 @@ test.describe("Surface rail", () => {
     const settings = page.locator('.workspace-window[data-preset="settings"]');
     const railPopup = page.locator("#rail-control-explanation");
     const systemTab = settings.getByRole("tab", { name: "System", exact: true });
-    // Agents now lines up with the System tab. Exercise click-through
-    // where the rail explanation covers that tab.
-    await page.locator('#op-rail [data-surface="agents"]').hover();
-    await expect(railPopup).toBeVisible();
-    const popupBounds = await railPopup.boundingBox(), tabBounds = await systemTab.boundingBox();
-    expect(popupBounds && tabBounds).toBeTruthy();
-    const left = Math.max(popupBounds!.x, tabBounds!.x), right = Math.min(popupBounds!.x + popupBounds!.width, tabBounds!.x + tabBounds!.width);
-    const top = Math.max(popupBounds!.y, tabBounds!.y), bottom = Math.min(popupBounds!.y + popupBounds!.height, tabBounds!.y + tabBounds!.height);
+    // Exercise click-through where a rail explanation covers that tab:
+    // use whichever entry lines up with it.
+    const tabBounds = await systemTab.boundingBox();
+    let left = 0, right = 0, top = 0, bottom = 0;
+    for (const item of await page.locator("#op-rail .op-rail__surface:visible").all()) {
+      await item.hover();
+      await expect(railPopup).toBeVisible();
+      const popupBounds = (await railPopup.boundingBox())!;
+      left = Math.max(popupBounds.x, tabBounds!.x); right = Math.min(popupBounds.x + popupBounds.width, tabBounds!.x + tabBounds!.width);
+      top = Math.max(popupBounds.y, tabBounds!.y); bottom = Math.min(popupBounds.y + popupBounds.height, tabBounds!.y + tabBounds!.height);
+      if (right > left && bottom > top) break;
+    }
     expect(right - left).toBeGreaterThan(0); expect(bottom - top).toBeGreaterThan(0);
     const point = { x: (left + right) / 2, y: (top + bottom) / 2 };
     await page.mouse.move(point.x, point.y);

@@ -180,6 +180,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     if (exactWork(targetFor(entry.work)) && isPresented() && (moved || rehost)) mountTerminal(entry.work.data.id, entry.terminal, { readOnly: true, identity: targetFor(entry.work) });
   }
   function back(restore = true) {
+    awaited = null;
     const previous = selected; selected = null; full.hidden = true; overview.hidden = false;
     for (const entry of entries.values()) park(entry);
     if (restore) entries.get(previous?.window_id)?.row.focus({ preventScroll: true });
@@ -218,11 +219,15 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     // Attachment progress may remain after another surface moves the native xterm.
     if ((rehost || !entry.terminal.querySelector(".xterm")) && work.ready && isPresented()) { mountTerminal(work.data.id, entry.terminal, { readOnly: work.retained === true, identity: targetFor(work) }); entry.revoked = false; }
   }
-  function openWork(target) {
+  // A link can name a window before its live activity arrives; with `wait` the
+  // work opens as soon as it can, unless the list is asked for or left first.
+  let awaited = null;
+  function openWork(target, { wait = false } = {}) {
     if (disposed) return false;
+    awaited = null;
     render(false);
     const work = exactWork(target);
-    if (!work) return false;
+    if (!work) { if (wait) awaited = target; return false; }
     showFull(work); syncPreview(); onLayout(); onFocus(work.data.id); return true;
   }
   function boardWork(work) {
@@ -479,6 +484,8 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     renderedCatalog = catalog; renderedActivity = activity; renderedRoster = roster; syncPreview();
     // A model update can wrap the header while hidden ResizeObservers pause.
     if (changed || rehost || (header && header.textContent !== previousHeader)) onLayout();
+    if (awaited && !isPresented()) awaited = null;
+    else if (awaited && exactWork(awaited)) openWork(awaited);
   }
   function stepWork(delta) {
     if (!exactWork(selected)) return;

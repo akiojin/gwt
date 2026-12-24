@@ -134,7 +134,7 @@ test('typed model content selects the renderer across surfaces', async ({ page }
     expect(evidence.types).toEqual([Array(4).fill('markdown_tree'), Array(2).fill('markdown_tree')]);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     const host = page.locator('#typed-content-host');
-    await host.locator('[data-surface="knowledge"] .knowledge-section').last().locator('summary').click();
+    await host.locator('[data-surface="knowledge"] details.knowledge-section').last().locator('summary').click();
     for (const surface of ['board', 'knowledge', 'release']) {
       const panel = host.locator(`:scope > [data-surface="${surface}"]`);
       await expect(panel.locator('.knowledge-markdown-body strong')).toHaveCount(surface === 'board' ? 2 : 1);

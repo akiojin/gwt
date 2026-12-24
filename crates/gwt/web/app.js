@@ -6760,8 +6760,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           requestedSession = null;
           if (target || issue > 0) {
             initialSurfaceSelected = true;
-            if (target) frameWindow(target.id, { notifyFocus: false });
-            else runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue });
+            if (target) {
+              frameWindow(target.id, { notifyFocus: false });
+              if (surfaceForWindow(target) === "works") worksSurface.openWork(target.id, { wait: true });
+            } else runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue });
             return;
           }
         }

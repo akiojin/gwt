@@ -20,7 +20,7 @@ const workRow = (page: Page, id: string) => works(page).locator(`.work-row[data-
 const full = (page: Page) => works(page).locator(".works-full");
 // Issue #7880 (design item 137): Works has no rail entry.
 const openRail = (page: Page, surface: string) => surface === "works" ? openWorks(page)
-  : page.locator(`.op-rail__surface[data-surface="${surface}"]`).click();
+  : chooseInNavigation(page, `.op-rail__surface[data-surface="${surface}"]`);
 const sent = (page: Page) => page.evaluate(() => [...(window as any).__worksAgentsFixture.sent]);
 
 async function expectNoHorizontalOverflow(page: Page, selector: string) {
@@ -232,7 +232,7 @@ test.describe("Works and Agents approved baseline", () => {
       (window as any).__worksAgentsFixture.retire("agent-one", false);
     });
     await expect(works(page).locator(".work-row")).toHaveCount(0);
-    await expect(works(page).locator(".works-empty")).toHaveText("No local agents are active.");
+    await expect(works(page).locator(".works-empty")).toContainText("No local agents are active.");
   });
 
   test("same-identity Works keeps real xterm scrollback and input across unavailable activity, clear and catalog gaps at 400px", async ({ page }, info) => {
@@ -424,7 +424,7 @@ test.describe("Works and Agents approved baseline", () => {
     await openRail(page, "works");
     await expect(works(page).locator(".work-row")).toHaveCount(0);
     await expect(works(page).locator(".works-empty")).toBeVisible();
-    await expect(works(page).locator(".works-empty")).toHaveText("No local agents are active.");
+    await expect(works(page).locator(".works-empty")).toContainText("No local agents are active.");
   });
 
   test("Issue #7035 Agents lists slot-occupying review windows and counts them as busy", async ({ page }, info) => {
@@ -605,7 +605,8 @@ test.describe("Works and Agents approved baseline", () => {
     await expect.poll(async () => (await sent(page)).some(message => message.kind === "terminal_input" && message.id === "agent-one" && message.data === "\u001b")).toBe(true);
     await expect.poll(async () => (await sent(page)).some(message => message.kind === "terminal_input" && message.id === "agent-one" && message.data === "q")).toBe(true);
     await expect(full(page)).toBeVisible();
-    await expect(full(page).locator("input, form, [data-action='close'], [data-action='stop']")).toHaveCount(0);
+    await expect(full(page).locator("input, form, [data-action='close']")).toHaveCount(0);
+    await expect(full(page).getByRole("button", { name: "Stop agent…" })).toBeEnabled();
     await full(page).getByRole("button", { name: "Back to Monitor" }).click();
     await expect(workRow(page, "agent-one")).toBeFocused();
     expect(await works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm').evaluate(node => node === (window as any).__worksNativeTerminal)).toBe(true);

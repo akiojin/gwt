@@ -1471,6 +1471,7 @@ body {
    ============================================================ */
 
 .op-status-strip {
+  container: status-strip / inline-size;
   height: 28px;
   background: var(--color-status-strip-bg);
   color: var(--color-status-strip-fg);
@@ -1504,21 +1505,22 @@ body {
 }
 
 /* Keep Load units visible until the Auto-run card needs the space. */
-@media (max-width: 1200px) {
+@container status-strip (max-width: 1000px) {
   .op-status-strip__cell--runtime-health {
     flex-shrink: 1;
   }
 }
 
-/* Issue #8516: lower-priority cells give way on narrow widths. */
-@media (max-width: 1100px) {
+/* Issue #8516: lower-priority cells give way on a narrow strip. The strip is
+   measured itself: the navigation and the version row stand beside it. */
+@container status-strip (max-width: 1100px) {
   .op-status-strip__cell--secondary {
     display: none;
   }
 }
 
 /* Share the available width even when Auto-run has an attention count. */
-@media (max-width: 899px) {
+@container status-strip (max-width: 899px) {
   .app-foot .op-status-strip__cell {
     gap: var(--space-0-5);
     flex-shrink: 1;
@@ -1556,7 +1558,7 @@ body {
   }
 }
 
-@media (max-width: 600px) {
+@container status-strip (max-width: 600px) {
   .app-foot .op-status-strip__cell {
     padding-inline: var(--space-0-5);
   }
