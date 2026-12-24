@@ -926,7 +926,7 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     await page.getByRole("button", { name: "Close notifications", exact: true }).click();
     await page.locator("#app-version").click();
     const releaseNotes = page.locator("#release-notes-window");
-    await releaseNotes.locator('.release-notes-sidebar-item[data-version="9.99.0"]').click();
+    await releaseNotes.locator('.gwt-updates__release[data-version="9.99.0"] .gwt-updates__release-head[aria-expanded="true"]').waitFor();
     await expect(releaseNotes.getByRole("button", { name: "Update to v9.99.0", exact: true })).toBeVisible();
   });
 

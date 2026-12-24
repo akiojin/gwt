@@ -2672,8 +2672,9 @@ Dark Operator palette に固定し、開発向けに大きめの font metrics �
 端末 window の chrome は overall theme に追従します。
 Workspace Overview と Release Notes のような Quiet Work UI サーフェスでは、
 status-board レイアウト、個別 fixed overlay、本文への display font 適用を避けます。
-Workspace Overview は List + Detail の作業サーフェス、Release Notes は共通の
-app-global window chrome を使い、このルールは SPEC-2356 と frontend UI contract
+Workspace Overview は List + Detail の作業サーフェス、Release Notes は画面の下の
+版の表示から開く `gwt updates` 画面（使っている版、更新の状態、版ごとの変更点）の
+一部です。このルールは SPEC-2356 と frontend UI contract
 test で検証されます。
 `prefers-reduced-motion: reduce` を有効にすると Living Telemetry
 の pulse rim・Status Strip の ticking・Mission Briefing intro が静止表現に
