@@ -24184,6 +24184,7 @@ mod tests {
             let modified = fs::metadata(&ledger).unwrap().modified().unwrap();
             let bytes = fs::read(&ledger).unwrap();
             let rewrite = |path: &Path| {
+                // test-hygiene: allow-short-duration one step of the file system clock
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 fs::write(path, &bytes).unwrap();
                 fs::File::options()
