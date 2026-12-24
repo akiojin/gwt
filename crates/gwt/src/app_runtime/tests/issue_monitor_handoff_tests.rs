@@ -5578,6 +5578,48 @@ fn app_runtime_issue_monitor_status_reports_last_settings_source() {
     );
 }
 
+/// The settings wizard cannot open while the project migration is pending. The
+/// launch wizard that is already open belongs to the person and must stay.
+#[test]
+fn app_runtime_issue_monitor_configure_leaves_another_open_wizard_alone_when_it_cannot_open() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let mut tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    tab.migration_pending = true;
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.test_context();
+    let session = sample_ready_agent_launch_wizard_session("tab-1", &repo);
+    let wizard_id = session.wizard_id.clone();
+    runtime.project_state_mut(&context).unwrap().launch_wizard = Some(session);
+
+    let events = runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::IssueMonitorConfigureIssue {
+            issue_number: 3165,
+            linked_issue_kind: Some(LinkedIssueKind::Issue),
+        },
+    );
+
+    assert!(events.iter().any(|event| matches!(
+        &event.event,
+        BackendEvent::IssueMonitorToast { level, .. } if level == "error"
+    )));
+    let kept = runtime
+        .project_state(&context)
+        .unwrap()
+        .launch_wizard
+        .as_ref()
+        .expect("the open wizard is kept");
+    assert_eq!(kept.wizard_id, wizard_id);
+    assert!(kept.issue_monitor_profile_save.is_none());
+}
+
 #[test]
 fn app_runtime_issue_monitor_configure_recovers_malformed_prefs_without_launching() {
     let _env_lock = env_test_lock()

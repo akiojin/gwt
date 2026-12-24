@@ -2,8 +2,8 @@
 id: process-env-thread-local-seam
 title: "ScopedEnvVar による process-global env 差し替えを variable 非依存の thread-local seam に一般化し、テストからの std::env::set_var を CI で禁止する"
 area: core
-version: 1
-revision: 4
+version: 2
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -110,6 +110,9 @@ supersedes_issues:
 - AC-12 (#5339 AC-3): gwt-config / gwt-core / gwt の全体設定・HOME 書き込みテストを監査し、隔離経路と実子プロセスの一覧を PR に記録する。
 - AC-13 (#5339 AC-4): 実 HOME の番兵と既存 config.toml の内容・mtime が `cargo test -p gwt-core -p gwt -p gwt-config --all-features` 前後で不変と確認できる。
 
+- AC-14 (#8954 AC-1, AC-2): テスト用の偽の実行ファイルは `gwt_core::test_support::write_fake_program` で書く。書き込み先が、リンクをたどった結果も含めて一時の場所の外なら panic し、何も作らない。既存のリンクは、その先のファイルを書き換えずに置き換える。
+- AC-15 (#8954): テストのコードが `std::env` から HOME / USERPROFILE を直接読むと、ソースの検査が失敗する。書き込みに使わない読み取りだけ、理由つきの `// home-seam: allow` で許す。
+
 ### Notes
 
 - **2026-09-30 の実測（AC-9 の一次証跡）。** #4777 の担当が canonical verify を回したところ、7 本中 nextest だけが FAIL した。
@@ -149,3 +152,4 @@ supersedes_issues:
 ## 変更履歴
 
 - v1 r1（2026-12-03）：Issue #4072 から移行（初版）
+- v2 r1（2026-12-25）：#8954 を受けて、AC-14（偽の実行ファイルは一時の場所にだけ書き、リンクの先を書き換えない）と AC-15（テストが本物の HOME を直接読まない検査）を加えた。
