@@ -1483,9 +1483,9 @@ body cannot hold `plan` / `tasks` sections.
   candidate pool (ordered providers with their holds);
   `issue.monitor.profiles.set` replaces the whole pool with
   `params.profiles` (`[{"agent_id":"codex"},{"agent_id":"claude"}]`, unique
-  per provider, known agents only, optional `prefer_for` tags such as
-  `type:fix` / `kind:spec` / `label:bug`). The Monitor skips held providers
-  and launches the first eligible candidate (`prefer_for` routing applies),
+  per provider, known agents only). `prefer_for` is retired: a saved value is
+  read and kept, and no launch uses it. The Monitor skips held providers
+  and launches the first eligible candidate,
   so a held provider never stalls the queue while another candidate exists.
   Prefer adding a candidate over stopping the Monitor when one provider hits
   its limit.
@@ -1513,7 +1513,7 @@ body cannot hold `plan` / `tasks` sections.
   so a plain reorder changes nothing else; a provider that is new to the pool
   inherits the saved head's `skip_permissions`, `docker_lifecycle_intent`,
   `windows_shell` and `runtime_target`. Write a field explicitly (`"model":
-  null`, `"prefer_for": []`) to clear it. The reply's `changes` list names
+  null`) to clear it. The reply's `changes` list names
   every omitted field that was inherited or reset (Issue #4079).
 
 ## Observing the running agents

@@ -1033,10 +1033,8 @@ signal で停止できます。
   バック)。設定はグローバルで `~/.gwt/config.toml` の `[ai].language` に保存
   されます。UI 文言は引き続き英語固定です (SPEC-1933 NFR-005)。
   アプリ全体とプロジェクトごとの設定は区別して表示します。`Issues execution settings` では
-  Autonomous、Monitoring、キュー補充、許可ラベル、起動プロファイルと候補の
-  順序・優先条件を同じ欄で編集できます。
-  起動候補の変更は確定時に自動保存され、テキスト欄はフォーカスを外すと保存されます。
-  拒否された入力は保持され、該当欄の近くにエラーを表示します。
+  Autonomous、Monitoring、キュー補充、許可ラベルを編集できます。
+  新しい Issue の担当は PM が決めます。**Agent roster** の並び順は、PM に示す推奨候補の順に使います。
   Settings は Application / Project の左ナビと右の内容ペインに分かれ、編集対象の名前を表示します。
   `System > Auto-apply updates` は全プロジェクト共通で、開いて
   いるプロジェクトの少なくとも1つで Autonomous が有効なときに適用します。
@@ -1092,7 +1090,7 @@ Agents の同じ行に各プロジェクトの担当を表示し、別プロジ�
 新しい Issue では空いているメンバーを再利用し、SPEC の続きでは前回の担当が空いていれば優先します。
 新しいメンバー名は共有名簿内で重複せず、候補が尽きると言語に合う姓で候補を広げます。
 Agents の共有編集欄で、メンバーのツール・モデル・推論・実行先を編集できます。実行先はメンバーの指定を優先し、未指定なら各プロジェクトの既存設定を引き継ぎます。Docker service・shell・routing はプロジェクト固有です。ツール変更時は以前のツール固有の設定を消去します。Manage tools からインストール・更新を開けます。Open shell for sign-in でシェルを開き、ツールの通常のサインインを行えます。コマンドは自動実行しません。
-メンバーの保存設定は、保存済みプロファイル候補からの次の NEW 起動に適用します。Launch Agent は現在のフォームを使い、ツールが対応していれば権限プロンプトを省略します。Auto は tier 設定を使います。未配送の Issue の作業を新しいセッションで始めるときは、権限確認なしで動き、省略に対応しないツールでは起動を拒否します。実行中の Session と同じ会話の再開は記録済み設定を保持します。
+メンバーの保存設定は、保存済みの起動プロファイルを使う次の NEW 起動に適用します。Launch Agent は現在のフォームを使い、ツールが対応していれば権限プロンプトを省略します。Auto は tier 設定を使います。未配送の Issue の作業を新しいセッションで始めるときは、権限確認なしで動き、省略に対応しないツールでは起動を拒否します。実行中の Session と同じ会話の再開は記録済み設定を保持します。
 Issue に対する新規の Launch Agent は、**Configure and start** を選んだあと 3 段で進みます。**Issue & assignee**（登録済みエージェントを選びます。推論・速度・性格を表示し、保存値は変わりません）、**Launch plan**（担当・実行環境・ブランチ・実行場所・権限）、**Confirm** の順です。セッションは選んだエージェントとして、プロジェクトの実行環境で始まります。再開、前回の設定での開始、既存ブランチを開く操作、**Open a shell** は最初の画面に残ります。Issue の無い起動と、登録済みエージェントがいないプロジェクトは、従来の設定フォームのままです。
 既存名簿は project runtime 起動時または Agents 読み取り時に移行され、旧バージョンから新形式の設定は編集できません。
 移行元で名前が同じ人物も別メンバーとして保持します。
@@ -1156,7 +1154,7 @@ Waiting（Full / Hold / Empty）、Stopped（停止）、Error の状態、Activ
 スイッチの On / Off はサーバーで確定した状態を示します。現在の障害だけを赤く表示し、
 エラーの詳細と履歴は通知センターで確認できます。**Issues settings** から **Settings → Project → Issues execution settings** を開き、
 **Launch control（起動制御）**で Autonomous・Monitoring、**Refill（補充）**で Auto-refill と上限、
-**Target（対象）**で Allowed labels を設定します。その下に候補プロファイルが並びます。
+**Target（対象）**で Allowed labels を設定します。担当は PM が決め、推奨候補の順は **Agent roster** の並び順で変えます。
 Issues と Settings は独立した面で、Split view で並べても Issue の検索・選択と設定の編集中入力を保持します。
 Auto-apply updates は **System** で設定します。
 メンバーは **Agent roster** で登録します。Project settings では名簿人数や機械上限を変更しません。
@@ -1329,7 +1327,7 @@ preferences を変更せず拒否するので、profiles を再読して変更�
 読み戻してください。token の対象は保存プールと継承元の先頭候補であり、他の設定、
 runtime 状態、ABA 履歴は対象外です。guard を省略した既存呼び出しは互換です。
 候補が 2 件以上あると、Monitor は各 Issue を最初の適格な候補
-で起動する（rate limit の hold と `prefer_for` routing が適格性を決め、provider は
+で起動する（rate limit の hold が適格性を決め、保存済みの `prefer_for` は使いません。provider は
 使用率の読み値による予測ではなく、起動を拒否した時点でプールから外れる。
 詳細な規則は SPEC [#3914](https://github.com/akiojin/gwt/issues/3914) に定義）
 ため、1 つの provider が rate limit に入ってもキューは止まりません。
@@ -1337,9 +1335,8 @@ runtime 状態、ABA 履歴は対象外です。guard を省略した既存呼�
 返し、読み値が無い場合はその理由を返します。レートリミットの初回拒否で provider を
 hold し、全候補が hold 中なら最も早い既知の reset 時刻に自動再開します。
 reset がすべて不明なら定期再試行せず、`needs_human_fleet` の
-`launch_candidates_exhausted` として通知します。GUI の Issues 設定フォーム
-（`⚙ Settings`）は同じプールを Agent Settings の組として並べ、`＋` で組を追加、
-`−` で削除、矢印で並べ替えができ、保存した並び順がそのまま起動候補の順序になります。
+`launch_candidates_exhausted` として通知します。GUI にはこのプールの編集欄が
+ありません。担当は PM が決め、推奨候補の順は **Agent roster** の並び順で変えます。
 各 operation
 は省略可能な `project_root` を受け取り、省略時は現在の worktree を対象にします。
 Priority の変更と daemon 不在時の設定変更は、実行中 instance の next scan/rebase で
@@ -2666,7 +2663,7 @@ project 固有の規約を明示的に渡すには、
 - **Agent roster** でメンバーを登録し、表示名や特性を編集できます。プロジェクトのレールの **Agent history** で、そのプロジェクトの履歴や担当予定を確認できます。
 - **Switch to next issue** は現在の作業が静止するまで待ち、エージェントが区切りのよい状態を保存・push してから、同じメンバーで選択した Issue を開始します。静止や保存を確認できなければ現在のタスクを保持します。停止前は **Cancel switch** で取り消せ、次の起動に失敗した場合は **Continue saved work** から保存済みタスクの通常の継続操作へ進めます。Host の再起動では未実行の切替要求を破棄します。
 - **Register** は共有名簿にメンバーを1人追加します。端末の安全上限により実際の割当数が少なくなる場合があります。
-- ヘッダーの **Agent roster** はエージェント台帳を開きます。各メンバーの行にある **▲** / **▼** でメンバーの並び順を変えられ、待機中のメンバーは上にあるほど先に割り当てられます。**Delete** は確認のうえ、そのメンバーをこの端末の全プロジェクトから削除します。現在の Project Manager、作業を担当中のメンバー、起動候補に入っているメンバーは、その役割や作業を外すまで削除できません。**Settings → System → Open agent ledger** からも同じ台帳を開けます。Home では、ヘッダーの **Agent roster** が最初に開いているプロジェクトで台帳を開きます。プロジェクトが開いていないときは **Projects** を表示します。
+- ヘッダーの **Agent roster** はエージェント台帳を開きます。各メンバーの行にある **▲** / **▼** でメンバーの並び順を変えられ、待機中のメンバーは上にあるほど先に、PM へ推奨候補として示されます。**Delete** は確認のうえ、そのメンバーをこの端末の全プロジェクトから削除します。現在の Project Manager と作業を担当中のメンバーは、その役割や作業を外すまで削除できません。プロジェクトの保存済み起動プロファイルがそのメンバーを指しているときは、同じツールの別のメンバーが引き継ぎます。プロジェクトで作業を始められるメンバーがほかにいないときは、別のエージェントを追加するまで削除できません。**Settings → System → Open agent ledger** からも同じ台帳を開けます。Home では、ヘッダーの **Agent roster** が最初に開いているプロジェクトで台帳を開きます。プロジェクトが開いていないときは **Projects** を表示します。
 - 待機中のメンバーなら誰でも Project Manager にできます。メンバーを選び **Select as Project Manager** を押します。選んだメンバーは、プロジェクトページのフッターにすぐ表示されます。プロジェクトの Project Manager 設定にも **Project Manager for this project** として表示されます。台帳の並び順は Project Manager の選出に使いません。
 - 台帳の各メンバーの **Traits**（特性）は、どのツールで動くときもそのエージェントに固定です。**Reasoning level**（Low / Standard / High / Max）と **Speed**（Normal / Fast / Fastest）は全ツール共通の段階で、Issues がそのエージェントで始めるセッションは、選んだ段階以下でそのツールが持つ最も近い段階を使います。**Tool default** はツール自身の設定のままにします。Speed が効くのは Claude Code と Codex です。Project Manager を務めるエージェントにも同じ特性が効き、起動プロファイルの推論と速度より優先されます（次の新しい会話から）。**Personality** は 4,000 文字までの指示文で、Claude Code・Codex・Grok のセッション開始時にエージェントが読み込みます。**Save traits** で保存します。起動時にそのセッションだけ値を上書きできますが、保存した特性は変わりません。
 - サイドバーの **Agent history** には、このプロジェクトのProject Manager を含む全員のセッションが、課題・実行環境・モデル・推論・結果とともに並びます。**Planned assignments** には、各エージェントが次に始める課題が割当計画のとおりに並びます。台帳にはどちらも表示しません。

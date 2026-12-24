@@ -8429,7 +8429,7 @@ fn issue_plan_assignee_candidates(
             } else {
                 match profile.as_ref() {
                     None => Some(
-                        "Not one of this project's launch candidates. Add it under Configure Issues."
+                        "This project has no available execution environment for this agent. Add one in Settings → Issues."
                             .to_string(),
                     ),
                     Some(profile) if !is_installed(&profile.agent_id) => Some(format!(
@@ -9205,7 +9205,7 @@ mod codex_config_candidate_tests {
     }
 
     fn select(pool: &[gwt::IssueMonitorLaunchProfile]) -> gwt::LaunchProfileSelection {
-        gwt::select_launch_profile(pool, &Default::default(), &[], None, "2026-10-23T00:00:00Z")
+        gwt::select_launch_profile(pool, &Default::default(), None, "2026-10-23T00:00:00Z")
     }
 
     #[test]
@@ -9720,7 +9720,6 @@ fn issue_monitor_owner_launch_profile_choice(
                 gwt::select_launch_profile(
                     pool,
                     &prefs.launch_admission_provider_quota_holds(),
-                    &[],
                     None,
                     &now,
                 )
@@ -9862,11 +9861,6 @@ fn select_issue_monitor_automatic_profile_excluding(
     now: &str,
 ) -> Option<gwt::issue_monitor::IssueMonitorTierSelection> {
     let holds = prefs.launch_admission_provider_quota_holds();
-    let work_tags = vec![if is_spec {
-        "kind:spec".to_string()
-    } else {
-        "kind:issue".to_string()
-    }];
     prefs.select_auto_launch_profile_with_tool_filter(
         issue_number,
         is_spec,
@@ -9874,7 +9868,7 @@ fn select_issue_monitor_automatic_profile_excluding(
         usable,
         |pool| {
             select_issue_monitor_profiles_excluding(pool, &exclusion, |pool| {
-                gwt::select_launch_profile(pool, &holds, &work_tags, None, now)
+                gwt::select_launch_profile(pool, &holds, None, now)
             })
         },
     )
@@ -9894,7 +9888,6 @@ fn issue_monitor_launch_profile_choice(
             let selection = gwt::select_launch_profile(
                 &pool,
                 &prefs.launch_admission_provider_quota_holds(),
-                &[],
                 avoid_provider,
                 &now,
             );
