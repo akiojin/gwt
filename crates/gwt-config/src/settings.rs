@@ -256,39 +256,64 @@ fn resolve_existing_settings_target(path: &Path) -> Result<PathBuf> {
 ///
 /// Both sides are complete serializations of the typed settings, so a document
 /// key found in neither belongs to another writer or a newer gwt: it stays.
+/// `rendered` is `after` as document items. The comparison uses the values,
+/// because the text of a hash map has no stable order.
 fn merge_owned_settings(
     document: &mut dyn TableLike,
-    before: &dyn TableLike,
-    after: &dyn TableLike,
+    before: &toml::Table,
+    after: &toml::Table,
+    rendered: &dyn TableLike,
 ) {
-    for (key, _) in before.iter() {
-        if !after.contains_key(key) {
-            document.remove(key);
-        }
+    for key in before.keys().filter(|key| !after.contains_key(*key)) {
+        document.remove(key);
     }
-    let empty = Table::new();
-    for (key, new) in after.iter() {
+    let empty = toml::Table::new();
+    for (key, new) in after {
         let old = before.get(key);
-        match (document.get_mut(key), new.as_table_like()) {
-            (Some(current), Some(new_table)) if current.is_table_like() => {
-                let old_table = old.and_then(Item::as_table_like).unwrap_or(&empty);
+        let Some(item) = rendered.get(key) else {
+            continue;
+        };
+        match (document.get_mut(key), new.as_table(), item.as_table_like()) {
+            (Some(current), Some(new_table), Some(item)) if current.is_table_like() => {
+                let old_table = old.and_then(toml::Value::as_table).unwrap_or(&empty);
                 let current = current.as_table_like_mut().expect("checked table-like");
-                merge_owned_settings(current, old_table, new_table);
+                merge_owned_settings(current, old_table, new_table, item);
             }
             // An untouched value keeps the text and comments the user wrote.
-            (Some(_), _) if old.is_some_and(|old| old.to_string() == new.to_string()) => {}
-            (Some(current), _) => {
+            (Some(_), _, _) if old == Some(new) => {}
+            (Some(current), _, _) => {
                 let decor = current.as_value().map(|value| value.decor().clone());
-                *current = new.clone();
+                *current = without_positions(item);
                 if let (Some(decor), Some(value)) = (decor, current.as_value_mut()) {
                     *value.decor_mut() = decor;
                 }
             }
-            (None, _) => {
-                document.insert(key, new.clone());
+            (None, _, _) => {
+                document.insert(key, without_positions(item));
             }
         }
     }
+}
+
+/// A copy whose tables print next to their parent. Positions taken from
+/// another document would mix its headers with the ones already in this file.
+fn without_positions(item: &Item) -> Item {
+    fn clear_table(table: &mut Table) {
+        table.set_position(None);
+        for (_, item) in table.iter_mut() {
+            clear(item);
+        }
+    }
+    fn clear(item: &mut Item) {
+        match item {
+            Item::Table(table) => clear_table(table),
+            Item::ArrayOfTables(tables) => tables.iter_mut().for_each(clear_table),
+            Item::None | Item::Value(_) => {}
+        }
+    }
+    let mut item = item.clone();
+    clear(&mut item);
+    item
 }
 
 /// Refresh intervals for the shared PR inventory snapshot.
@@ -488,21 +513,26 @@ impl Settings {
 
     /// `existing` with these settings applied and everything else left alone.
     fn merged_into(&self, existing: &str) -> Result<String> {
-        fn parse(content: &str) -> Result<DocumentMut> {
-            content
-                .parse::<DocumentMut>()
-                .map_err(|error| ConfigError::ParseError {
-                    reason: error.to_string(),
-                })
-        }
-        let previous: Self = toml::from_str(existing).map_err(|error| ConfigError::ParseError {
-            reason: error.to_string(),
-        })?;
-        let mut document = parse(existing)?;
+        let parse_error = |reason: String| ConfigError::ParseError { reason };
+        let as_table = |settings: &Self| {
+            toml::Table::try_from(settings).map_err(|e| ConfigError::WriteError {
+                reason: format!("failed to serialize settings: {e}"),
+            })
+        };
+        let previous: Self =
+            toml::from_str(existing).map_err(|error| parse_error(error.to_string()))?;
+        let mut document = existing
+            .parse::<DocumentMut>()
+            .map_err(|error| parse_error(error.to_string()))?;
+        let rendered = self
+            .to_toml()?
+            .parse::<DocumentMut>()
+            .map_err(|error| parse_error(error.to_string()))?;
         merge_owned_settings(
             document.as_table_mut(),
-            parse(&previous.to_toml()?)?.as_table(),
-            parse(&self.to_toml()?)?.as_table(),
+            &as_table(&previous)?,
+            &as_table(self)?,
+            rendered.as_table(),
         );
         Ok(document.to_string())
     }

@@ -658,6 +658,16 @@ fn rewriting_an_existing_file_stores_nested_changes_exactly() {
         expected,
         "{content}"
     );
+    let headers: Vec<_> = content
+        .lines()
+        .filter(|line| line.starts_with("[profiles") || line.starts_with("[[profiles"))
+        .chain(content.lines().filter(|line| line.starts_with("[tools")))
+        .collect();
+    let in_file: Vec<_> = content
+        .lines()
+        .filter(|line| headers.contains(line))
+        .collect();
+    assert_eq!(in_file, headers, "sections must stay together: {content}");
     let raw: toml::Value = toml::from_str(&content).unwrap();
     assert_eq!(
         raw["tools"]["customCodingAgents"]["mine"]["command"].as_str(),
