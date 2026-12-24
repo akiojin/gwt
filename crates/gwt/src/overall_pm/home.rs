@@ -1,0 +1,257 @@
+//! What Home shows of the conversation with the overall PM.
+
+use std::{io, path::PathBuf};
+
+use gwt_core::decision_queue::DecisionItem;
+use serde::Serialize;
+
+use super::{
+    conversation,
+    record::{self, Author, Message},
+};
+use crate::board_remote::markdown_tree::{markdown_to_tree, MarkdownBlock};
+
+const PAGE: usize = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PmState {
+    Running,
+    Starting,
+    Stopped,
+}
+
+/// One open project as the app knows it.
+#[derive(Debug, Clone)]
+pub struct Project {
+    pub key: String,
+    pub name: String,
+    pub root: PathBuf,
+    pub pm_running: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetState {
+    /// It waits for that project's PM to be free or to start.
+    Queued,
+    Delivered,
+    /// The project is not open.
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Target {
+    pub project_key: String,
+    pub name: String,
+    /// The theme's Issue number, once that project's PM recorded one.
+    pub theme: Option<String>,
+    pub state: TargetState,
+    /// Why it still waits, when it is not only for the PM's current turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Source {
+    pub project_key: String,
+    /// The PM's own message, when it is known which one it is.
+    pub message_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Decision {
+    pub project_key: String,
+    pub name: String,
+    pub decision: DecisionItem,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Entry {
+    pub id: String,
+    pub at: String,
+    pub author: Author,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_tree: Option<Vec<MarkdownBlock>>,
+    pub cancelled: bool,
+    pub sent_to: Vec<Target>,
+    pub candidates: Vec<Target>,
+    pub source: Option<Source>,
+    pub decision: Option<Decision>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Unreadable {
+    pub project_key: String,
+    pub name: String,
+    pub reason: String,
+}
+
+/// The `all` part of the Home reply. It is absent while the overall PM is off.
+#[derive(Debug, Clone, Serialize)]
+pub struct HomeOverallView {
+    pub pm_state: PmState,
+    pub replying: bool,
+    pub messages: Vec<Entry>,
+    pub before: Option<String>,
+    pub waiting_total: usize,
+    pub unreadable: Vec<Unreadable>,
+    pub error: Option<String>,
+}
+
+/// Read one page for Home. Nothing here fails as a whole: what cannot be read
+/// is named, and the rest is shown.
+pub fn read(
+    projects: &[Project],
+    pm_state: PmState,
+    replying: bool,
+    before: Option<&str>,
+) -> HomeOverallView {
+    let mut view = HomeOverallView {
+        pm_state,
+        replying,
+        messages: Vec::new(),
+        before: None,
+        waiting_total: 0,
+        unreadable: Vec::new(),
+        error: None,
+    };
+    let mut until = None;
+    match page(projects, before) {
+        Ok((entries, earlier, lost, end)) => {
+            view.messages = entries;
+            view.before = earlier;
+            until = end;
+            if lost > 0 {
+                view.error = Some(format!("{lost} entries of the record could not be read."));
+            }
+        }
+        Err(error) => view.error = Some(error.to_string()),
+    }
+    let from = view
+        .before
+        .as_ref()
+        .and(view.messages.first())
+        .map(|entry| entry.at.clone());
+    for project in projects {
+        let Some(queue) = crate::pm_current::load_decisions(&project.root) else {
+            view.unreadable.push(Unreadable {
+                project_key: project.key.clone(),
+                name: project.name.clone(),
+                reason: "The decision queue could not be read.".into(),
+            });
+            continue;
+        };
+        view.waiting_total += queue.waiting_count;
+        let answered = gwt_core::decision_queue::list(&project.root, None, true)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|item| item.answer.is_some() && item.kind.reaches_user());
+        for item in queue.items.into_iter().chain(answered) {
+            let at = item.created_at.to_rfc3339_millis();
+            // A decision stands where it was raised, on that page only. One that
+            // waits is on the first page however old it is.
+            let waits_here = item.answer.is_none() && before.is_none();
+            if !waits_here
+                && (from.as_ref().is_some_and(|from| at < *from)
+                    || until.as_ref().is_some_and(|until| at >= *until))
+            {
+                continue;
+            }
+            view.messages.push(Entry {
+                id: item.id.clone(),
+                at,
+                author: Author::Pm,
+                text: item.question.clone(),
+                text_tree: None,
+                cancelled: false,
+                sent_to: Vec::new(),
+                candidates: Vec::new(),
+                source: None,
+                decision: Some(Decision {
+                    project_key: project.key.clone(),
+                    name: project.name.clone(),
+                    decision: item,
+                }),
+            });
+        }
+    }
+    view.messages.sort_by(|left, right| left.at.cmp(&right.at));
+    view
+}
+
+type RecordPage = (Vec<Entry>, Option<String>, usize, Option<String>);
+
+/// The recorded messages of one page, where the page before it starts, how
+/// many lines were lost, and the time this page ends at.
+fn page(projects: &[Project], before: Option<&str>) -> io::Result<RecordPage> {
+    let conversation = record::conversation()?;
+    let page = conversation::read_page(before, PAGE)?;
+    let target = |message: &Message, key: &String, theme: Option<u64>| {
+        let project = projects.iter().find(|project| project.key == *key);
+        let due = (message.id.clone(), Some(key.clone()));
+        let (state, reason) = match project {
+            _ if !conversation.undelivered.contains(&due) => (TargetState::Delivered, None),
+            None => (TargetState::Unavailable, Some("The project is not open.")),
+            Some(project) if !project.pm_running => (
+                TargetState::Queued,
+                Some("This project's PM is not running."),
+            ),
+            Some(_) => (TargetState::Queued, None),
+        };
+        Target {
+            project_key: key.clone(),
+            name: project.map_or_else(String::new, |project| project.name.clone()),
+            theme: theme.map(|theme| format!("#{theme}")),
+            state,
+            reason,
+        }
+    };
+    let until = before
+        .and_then(|id| conversation.message(id))
+        .map(|message| message.at.clone());
+    let entries = page
+        .messages
+        .iter()
+        .map(|message| Entry {
+            id: message.id.clone(),
+            at: message.at.clone(),
+            author: message.author,
+            text: message.text.clone(),
+            text_tree: (message.author == Author::Pm).then(|| markdown_to_tree(&message.text)),
+            cancelled: message.cancelled,
+            // A reply stands where the messages it answers stand now.
+            sent_to: std::iter::once(message)
+                .chain(
+                    message
+                        .answers
+                        .iter()
+                        .filter(|_| message.sources.is_empty())
+                        .filter_map(|id| conversation.message(id)),
+                )
+                .flat_map(|message| {
+                    let sent = message.sent_to.iter();
+                    sent.map(|sent| target(message, &sent.project, sent.theme))
+                })
+                .collect(),
+            candidates: message
+                .candidates
+                .iter()
+                .map(|key| target(message, key, None))
+                .collect(),
+            // One summary can come from several answers; the first is enough
+            // to get to the conversation it is about.
+            source: message
+                .sources
+                .iter()
+                .find_map(|id| conversation.outcome(id))
+                .map(|outcome| Source {
+                    project_key: outcome.project.clone(),
+                    message_id: None,
+                }),
+            decision: None,
+        })
+        .collect();
+    Ok((entries, page.before, page.unreadable, until))
+}

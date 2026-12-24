@@ -1241,6 +1241,7 @@ mod launch_errors;
 mod loaders;
 mod migration;
 mod native_project_picker;
+pub(crate) mod overall_pm;
 pub(crate) mod persist_dispatcher;
 pub(crate) mod pm;
 mod pm_chat;
@@ -2114,6 +2115,8 @@ pub(crate) enum ProjectNavigationSource {
     Open {
         request_id: Option<String>,
     },
+    /// gwt opens the overall PM's own place. Nobody navigates to it.
+    OverallPm,
     Clone {
         client_id: String,
         workspace_home: PathBuf,
@@ -2493,6 +2496,8 @@ pub struct AppRuntime {
     /// Decision answers handed to a pane owner and not acknowledged yet.
     pub(crate) decision_answers_in_flight: HashMap<u64, pm_chat::DecisionAnswerInFlight>,
     pub(crate) decision_answer_sequence: u64,
+    /// The overall PM and what waits for any PM (#8152).
+    pub(crate) overall_pm: overall_pm::OverallPmRuntime,
     /// Issue #3927 (SPEC #3340 FR-045): grace candidates for runtime-owned
     /// terminal close, keyed by combined window id. Process-local only.
     /// Issue #4084: agent windows launched as independent review dispatches
@@ -5510,8 +5515,13 @@ impl AppRuntime {
         // project workspace is restored and no two tabs write back the same
         // `~/.gwt/projects/<key>/workspace.json`.
         let legacy_active_tab_id = persisted.legacy_active_tab_id;
+        let overall_pm_on = gwt::overall_pm::enabled();
         let tabs = collapse_duplicate_session_tabs(
-            persisted.tabs,
+            persisted
+                .tabs
+                .into_iter()
+                .filter(|tab| overall_pm_on || !gwt::overall_pm::is_home(&tab.project_root))
+                .collect(),
             legacy_active_tab_id.as_deref(),
             gwt_core::paths::project_scope_hash,
         )
@@ -5623,6 +5633,7 @@ impl AppRuntime {
             pool_account_logins: HashMap::new(),
             decision_answers_sent: HashSet::new(),
             decision_answers_in_flight: HashMap::new(),
+            overall_pm: Default::default(),
             decision_answer_sequence: 0,
             issue_monitor_review_dispatch_windows: HashSet::new(),
             terminal_close_candidates: HashMap::new(),
@@ -12401,7 +12412,23 @@ impl AppRuntime {
             FrontendEvent::LoadHomeConversation {
                 request_id,
                 history,
-            } => self.load_home_conversation_events(client_id, request_id, history),
+                all_before,
+            } => self.load_home_conversation_events(client_id, request_id, history, all_before),
+            FrontendEvent::HomeMessageMove {
+                message_id,
+                project_keys,
+                request_id,
+            } => self.home_message_events(client_id, message_id, Some(project_keys), request_id),
+            FrontendEvent::HomeMessageCancel {
+                message_id,
+                request_id,
+            } => self.home_message_events(client_id, message_id, None, request_id),
+            FrontendEvent::LoadHomeSessions { request_id } => {
+                vec![OutboundEvent::reply(
+                    client_id,
+                    self.home_sessions(request_id),
+                )]
+            }
             FrontendEvent::HomePmSend {
                 project_key,
                 text,
@@ -12858,7 +12885,10 @@ impl AppRuntime {
                 )]
             }
             // Issue #7639: the Home conversation belongs to the Hub connection.
-            FrontendEvent::LoadHomeConversation { .. } => Vec::new(),
+            FrontendEvent::LoadHomeConversation { .. }
+            | FrontendEvent::LoadHomeSessions { .. }
+            | FrontendEvent::HomeMessageMove { .. }
+            | FrontendEvent::HomeMessageCancel { .. } => Vec::new(),
             FrontendEvent::LoadDecisionCounts { request_id } => {
                 self.decision_counts_events(client_id, request_id)
             }
@@ -12876,6 +12906,7 @@ impl AppRuntime {
                     window_id: None,
                     error: Some("Send this from Home.".into()),
                     request_id: Some(request_id),
+                    message_id: None,
                 },
             )],
             FrontendEvent::HomeAnswerDecision {
@@ -14846,8 +14877,7 @@ impl AppRuntime {
             app_version: crate::runtime_support::current_app_version().to_string(),
             device_name: gwt::process::current_hostname(),
             projects: self
-                .tabs
-                .iter()
+                .listed_tabs()
                 .filter_map(|tab| {
                     Some(gwt::HubProjectView {
                         execution: self
