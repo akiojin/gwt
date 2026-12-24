@@ -61,7 +61,7 @@ function loadFunctionWithDeps(name, deps) {
   )();
 }
 
-function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, getThemeManager, activeProjectTab = () => ({ project_root: "/projects/A", title: "Project A" }) } = {}) {
+function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mountNotificationSettings, getThemeManager, activeProjectTab = () => ({ project_root: "/projects/A", title: "Project A" }) } = {}) {
   const { document, window } = parseHTML("<html><body><main></main></body></html>");
   // linkedom exposes HTMLSelectElement.value as getter-only.
   Object.defineProperty(window.HTMLSelectElement.prototype, "value", { configurable: true, writable: true, value: "" });
@@ -88,7 +88,7 @@ function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, ge
     },
     focusWindowLocally() {},
     activeProjectTab,
-    focusOrSpawnPreset() {}, renderUsagePanel() {}, mountEnvironmentSets, getThemeManager,
+    focusOrSpawnPreset() {}, renderUsagePanel() {}, mountEnvironmentSets, mountNotificationSettings, getThemeManager,
     indexStatusByProjectRoot: new Map(), pmSettingsPanel: { mount() {} },
     mountIssues(_windowData, host) {
       host.innerHTML = '<div class="issue-bridge-root"><div class="knowledge-monitor-bar"></div><div class="workspace-toolbar"></div><button data-action="monitor-settings"></button></div>';
@@ -1272,7 +1272,7 @@ test("Settings opens on General with the machine tabs first, then tools and the 
   const groups = [...body.querySelectorAll(".settings-tab-group")].map(group =>
     [...group.querySelectorAll('[role="tab"]')].map(tab => tab.textContent));
   assert.deepEqual(groups, [
-    ["General", "PM", "Work", "Environment variables", "Board", "Measurement", "System"],
+    ["General", "PM", "Work", "Environment variables", "Notifications & Board", "Measurement", "System"],
     ["Supported Agents", "Custom Agents", "Agent Backends", "Usage & Limits"],
     ["Issues execution settings", "Hook Center"],
   ]);
@@ -2166,4 +2166,24 @@ test("General shows the shared theme preference and the latest update check", ()
 
   surface.applyUpdateCheckLabel("Up to date");
   assert.equal(body.querySelector("[data-update-check-status]").textContent, "Up to date");
+});
+
+test("this computer's notifications are placed when their tab first opens and released with the window", () => {
+  const hosts = [];
+  let released = 0;
+  const { surface, body } = createSettingsHarness({ mountNotificationSettings: host => {
+    hosts.push(host);
+    return { unmount: () => { released += 1; } };
+  } });
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  assert.equal(hosts.length, 0, "opening Settings asks nothing about notifications");
+  const open = id => body.querySelector(`[data-settings-tab="${id}"]`).click();
+  open("board");
+  open("general");
+  open("board");
+  assert.equal(hosts.length, 1);
+  assert.ok(body.querySelector('[data-settings-panel="board"]').contains(hosts[0]));
+  assert.equal(body.querySelector('[data-settings-panel="board"] .settings-card-title').textContent, "Board");
+  surface.disposeSettingsBody(body);
+  assert.equal(released, 1);
 });

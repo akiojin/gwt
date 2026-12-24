@@ -112,7 +112,7 @@ test("AC-1/AC-2: pages without a project get the same header and footer and say 
   const page = chrome.mountPage();
   document.body.append(page.header, page.side, page.footer, page.tabs);
   const item = id => document.querySelector(`[data-destination="${id}"]`);
-  assert.deepEqual(drawn(document, ".app-side__main"), ["home", "side-decisions", "themes", "issues", "works", "board", "index"]);
+  assert.deepEqual(drawn(document, ".app-side__main"), ["home", "side-decisions", "themes", "issues", "works", "board", "side-notifications", "index"]);
   assert.deepEqual(drawn(document, ".app-tools"), ["projects", "environments", "agents", "settings"]);
   for (const id of ["decisions", "pm", "notifications", "projects", "agents", "environments", "settings", "issues", "tab-works"]) {
     assert.equal(item(id).getAttribute("aria-disabled"), "true", id);

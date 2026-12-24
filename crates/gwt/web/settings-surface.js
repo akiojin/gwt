@@ -23,6 +23,8 @@ import { shortIdentifier } from "./time-format.js";
 //   imported as a sibling module.
 // - mountEnvironmentSets(windowData, host): the environment variable sets of
 //   the Profile surface, mounted when their tab opens for the first time.
+// - mountNotificationSettings(host): this computer's notifications, mounted
+//   when their tab opens for the first time. Returns the mounted island.
 // - getThemeManager(): the page's one theme preference, or nothing before it starts.
 // - getIndexStatus: per-project shared index status snapshot owned by the
 //   Project Index surface instance created in app.js (E3).
@@ -118,7 +120,7 @@ const MACHINE_SETTINGS_TABS = [
   ["pm", "PM"],
   ["work", "Work"],
   ["environment", "Environment variables"],
-  ["board", "Board"],
+  ["board", "Notifications & Board"],
   ["metrics", "Measurement"],
   ["system", "System"],
 ];
@@ -854,6 +856,7 @@ export function createSettingsSurface({
   renderProjectEnvironments = null,
   renderPmEnvironments = null,
   mountEnvironmentSets = null,
+  mountNotificationSettings = null,
   getThemeManager = null,
   projectEnvironmentSetsModel = createUiStateStore({}),
   // Issue #7728: the PM half of the project stop/start state.
@@ -1628,6 +1631,8 @@ export function createSettingsSurface({
         body.toolNavigation = null;
         body.themeControl?.();
         body.themeControl = null;
+        body.notificationSettings?.unmount();
+        body.notificationSettings = null;
         body.projectAutonomyControl?.unmount?.();
         body.projectAutonomyControl = null;
         settingsWindowBodies.delete(body);
@@ -1908,7 +1913,13 @@ export function createSettingsSurface({
         pmEnvironments.dataset.settingsPmEnvironments = "";
         machinePanels.pm.appendChild(pmEnvironments);
 
-        machinePanels.board.appendChild(card(systemSlot("board")));
+        // FR-018: the rows and their state belong to the notification surface.
+        const notificationHost = createDiv("settings-notifications");
+        machinePanels.board.append(
+          notificationHost,
+          createNode("h3", "settings-card-title", "Board"),
+          card(systemSlot("board")),
+        );
 
         const measurement = settingsSwitch(document, { label: "Always-on measurement" });
         measurement.dataset.machineSetting = "measurement";
@@ -2049,6 +2060,9 @@ export function createSettingsSurface({
           if (event.detail.section === "general" && !setupChecksModel.read().checks) requestSetupChecks();
           if (event.detail.section === "environment" && !machinePanels.environment.firstChild) {
             mountEnvironmentSets?.(windowData, machinePanels.environment);
+          }
+          if (event.detail.section === "board") {
+            body.notificationSettings ??= mountNotificationSettings?.(notificationHost) || null;
           }
           // "Saved" belongs to the tab it was saved on.
           if (systemSettingsModel.read().statusKind === "success") setSystemStatus("", "");

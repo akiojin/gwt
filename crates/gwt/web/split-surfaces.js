@@ -1,10 +1,10 @@
 import { surfaceForWindow } from "./surface-rail.js";
 
-const SURFACES = { themes: "Themes", issues: "Issues", works: "Monitor", agents: "Agent history", board: "Board", settings: "Settings", environments: "Environments" };
+const SURFACES = { themes: "Themes", issues: "Issues", works: "Monitor", agents: "Agent history", board: "Board", settings: "Settings", environments: "Environments", notifications: "Notifications" };
 const PROJECT_SURFACES = ["themes", "issues", "works", "agents", "board"];
 const PRESETS = { issues: "issue", board: "board", settings: "settings" };
 // Surfaces the app hosts itself instead of a backend window.
-const HOSTED = ["agents", "works", "environments", "themes"];
+const HOSTED = ["agents", "works", "environments", "themes", "notifications"];
 
 // A client-local layout: move live views, never clone terminals or persist
 // geometry. One or two panes share the same host; inactive live views stay
@@ -13,6 +13,7 @@ export function createSplitSurfaces({
   document, windowCatalogModel, getWindows, getElement, openSurface, onChange, onLayout,
   isAgentLedger = () => false, selectProjectAgents = () => {},
   onAgentsHost = () => {}, onWorksHost = () => {}, onEnvironmentsHost = () => {}, onThemesHost = () => {},
+  onNotificationsHost = () => {},
 }) {
   const host = document.getElementById("split-surfaces");
   const button = document.getElementById("split-view-button");
@@ -153,7 +154,7 @@ export function createSplitSurfaces({
         }
       }
     }
-    for (const [surface, onHost] of [["agents", onAgentsHost], ["works", onWorksHost], ["environments", onEnvironmentsHost], ["themes", onThemesHost]]) {
+    for (const [surface, onHost] of [["agents", onAgentsHost], ["works", onWorksHost], ["environments", onEnvironmentsHost], ["themes", onThemesHost], ["notifications", onNotificationsHost]]) {
       const surfacePanes = visiblePanes.filter(({ index }) => selections[index] === surface).map(({ pane }) => pane);
       const livePane = selections[active] === surface ? panes[active] : surfacePanes[0];
       const previewPane = surfacePanes.find(pane => pane !== livePane);
@@ -260,6 +261,7 @@ export function createSplitSurfaces({
     onWorksHost(null, null);
     onEnvironmentsHost(null, null);
     onThemesHost(null, null);
+    onNotificationsHost(null, null);
     host.hidden = false;
     host.dataset.split = "false";
     area.classList.remove("is-split");

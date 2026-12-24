@@ -12600,6 +12600,12 @@ impl AppRuntime {
                 },
             )],
             FrontendEvent::GetSystemSettings => self.system_settings_get_events(client_id),
+            FrontendEvent::GetNotificationSettings => {
+                project_notifications::settings_events(client_id, None)
+            }
+            FrontendEvent::UpdateNotificationSettings { settings } => {
+                project_notifications::settings_events(client_id, Some(settings))
+            }
             FrontendEvent::GetBoardAuthStatus => self.board_auth_status_events(client_id, None),
             FrontendEvent::BoardProviderSignIn { provider } => {
                 self.board_provider_sign_in_events(client_id, &provider)
@@ -12921,6 +12927,10 @@ impl AppRuntime {
                     focused,
                     notification_permission,
                 );
+                Vec::new()
+            }
+            FrontendEvent::NativeNotificationPermission { ask } => {
+                self.native_notification_permission_events(context, &client_id, ask);
                 Vec::new()
             }
             FrontendEvent::FrontendReady => {
@@ -14050,6 +14060,12 @@ impl AppRuntime {
                 self.spawn_hook_doctor(context, client_id, request_id, false, Some(change))
             }
             FrontendEvent::GetSystemSettings => self.system_settings_get_events(client_id),
+            FrontendEvent::GetNotificationSettings => {
+                project_notifications::settings_events(client_id, None)
+            }
+            FrontendEvent::UpdateNotificationSettings { settings } => {
+                project_notifications::settings_events(client_id, Some(settings))
+            }
             FrontendEvent::GetBoardAuthStatus => self.board_auth_status_events(client_id, None),
             FrontendEvent::BoardProviderSignIn { provider } => {
                 self.board_provider_sign_in_events(client_id, &provider)

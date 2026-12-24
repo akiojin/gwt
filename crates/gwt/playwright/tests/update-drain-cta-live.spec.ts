@@ -95,7 +95,7 @@ test.describe("Update drain CTA", () => {
     await expect(notice).toBeVisible();
     await expect(notice).toHaveAttribute("data-level", "warn");
     await expect(notice).toContainText("Use the update button to apply manually");
-    await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+    await page.locator("#op-notifications-button").click();
 
     await cta.click();
     const modal = page.locator("#update-modal");

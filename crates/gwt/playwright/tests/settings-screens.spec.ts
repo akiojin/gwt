@@ -23,6 +23,8 @@ test.describe("Machine settings", () => {
       (window as any).__settingsSent = sent;
       const machine: any = { settings_directory: "~/.gwt", terminal_shell: null,
         terminal_shells: ["/bin/zsh", "/opt/homebrew/bin/fish"], measurement_enabled: true, measurement_retention_days: 30 };
+      let notifications: any = { decision: true, report: true, info: true, sound: true,
+        quiet_hours: { enabled: false, start: "22:00", end: "07:00" } };
       const profiles = [
         { name: "default", description: "", env_vars: [], disabled_env: [], is_default: true, is_active: true, assigned_project_count: 0 },
         { name: "review", description: "For reviews", env_vars: [{ key: "SERVICE_TOKEN", value: secret }], disabled_env: ["HTTP_PROXY"],
@@ -51,6 +53,11 @@ test.describe("Machine settings", () => {
           { id: "github", state: "missing", reason: "permission_needed", account: "octo", missing: ["workflow"] },
           { id: "git", state: "ready", account: "Aoi", email: "aoi@example.test" },
         ] }),
+        get_notification_settings: () => ({ kind: "notification_settings", settings: notifications, error: null }),
+        update_notification_settings: ({ settings }) => {
+          notifications = settings;
+          return { kind: "notification_settings", settings, error: null };
+        },
         get_autostart_status: () => ({ kind: "autostart_status", enabled: true, mechanism: "LaunchAgent", install_path: "/fixture/gwt.plist" }),
         get_update_settings: () => ({ kind: "update_settings", project_root: "/fixture", status: {
           auto_apply_updates: false, auto_apply_updates_effective: false, update_drain: null } }),
@@ -94,11 +101,12 @@ test.describe("Machine settings", () => {
     const settings = page.locator(".settings-root");
     for (const [width, height] of WIDTHS) {
       await page.setViewportSize({ width, height });
-      for (const tab of ["general", "environment", "metrics", "system"]) {
+      for (const tab of ["general", "environment", "board", "metrics", "system"]) {
         await settings.locator(`[data-settings-tab="${tab}"]`).click();
         const panel = settings.locator(`[data-settings-panel="${tab}"]`);
         await expect(panel).toBeVisible();
         if (tab === "environment") await expect(panel.getByText('Variables in "review"')).toBeVisible();
+        if (tab === "board") await expect(panel.getByRole("switch", { name: "Quiet hours", exact: true })).toBeVisible();
         if (tab === "general") await expect(panel.getByText(/^Signed in as octo without/)).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
           `${tab} keeps the page still at ${width}px`).toBe(true);
@@ -134,6 +142,19 @@ test.describe("Machine settings", () => {
     await expect(measurement).not.toBeChecked();
     await expect(page.getByLabel("Keep measurements for")).toBeDisabled();
     await expect(page.getByText("Unavailable while measurement is off.")).toBeVisible();
+  });
+
+  test("the notifications of this computer are read once their tab opens, and saved from there", async ({ page }) => {
+    expect(await sent(page, "native_notification_permission")).toEqual([]);
+    expect(await sent(page, "get_notification_settings")).toEqual([]);
+    await page.locator('[data-settings-tab="board"]').click();
+    const panel = page.locator('[data-settings-panel="board"]');
+    await panel.getByRole("switch", { name: "Quiet hours", exact: true }).check();
+    expect((await sent(page, "update_notification_settings")).at(-1).settings.quiet_hours)
+      .toEqual({ enabled: true, start: "22:00", end: "07:00" });
+    expect(await sent(page, "native_notification_permission"), "opening the tab never asks")
+      .toEqual([{ kind: "native_notification_permission", ask: false }]);
+    await expect(panel.getByLabel("Board provider")).toBeVisible();
   });
 
   test("environment values stay hidden, and are read only once their tab opens", async ({ page }) => {

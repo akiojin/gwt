@@ -12,6 +12,7 @@ import { UpdateCta } from "../surfaces/UpdateCta.jsx";
 import { ProviderUsage, UsageSettings } from "../surfaces/ProviderUsage.jsx";
 import { NotificationCenter } from "../surfaces/NotificationCenter.jsx";
 import { ToastStack } from "../surfaces/ToastStack.jsx";
+import { NotificationOffer, NotificationSettings } from "../surfaces/NotificationSettings.jsx";
 import { CustomAgentEnvEditor } from "../surfaces/CustomAgentEnvEditor.jsx";
 import { HookCenter } from "../surfaces/HookCenter.jsx";
 import { IndexSettings } from "../surfaces/IndexSettings.jsx";
@@ -28,7 +29,7 @@ import { MigrationModal } from "../surfaces/MigrationModal.jsx";
 import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-export { createToastRegion, createIslandContainer, createDetachedIslandContainer, removeIslandContainer } from "../hosts/island-container.js";
+export { createToastRegion, createIslandContainer, createDetachedIslandContainer, placeIslandContainer, removeIslandContainer } from "../hosts/island-container.js";
 import { WorkspaceStateNotice } from "../surfaces/WorkspaceStateNotice.jsx";
 import { PmChat } from "../surfaces/PmChat.jsx";
 export { createPmChatHost } from "../hosts/pm-chat.js";
@@ -56,6 +57,8 @@ const islands = Object.freeze({
   "usage-settings": UsageSettings,
   "notification-center": NotificationCenter,
   "toast-stack": ToastStack,
+  "notification-settings": NotificationSettings,
+  "notification-offer": NotificationOffer,
   "pm-settings": PmSettingsPanel,
   "custom-agent-env-editor": CustomAgentEnvEditor,
   "hook-center": HookCenter,

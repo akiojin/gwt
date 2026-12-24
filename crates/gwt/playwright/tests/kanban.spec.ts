@@ -1246,7 +1246,7 @@ test.describe("Issue Bridge load recovery", () => {
     const outage = page.locator('.notification-center__item[data-error-key="issue-monitor:agent_blackout"]');
     await expect(outage).toBeFocused();
     await expect(outage).toContainText("the fleet has been down since");
-    await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+    await page.locator("#op-notifications-button").click();
     await expect(issueSurface.locator(".knowledge-monitor-error")).toHaveCount(
       0,
     );
@@ -1436,7 +1436,7 @@ test.describe("Issue Bridge load recovery", () => {
     const errorNotice = page.locator('.notification-center__item[data-error-key^="issue-monitor:"]').filter({ hasText: "issue #3785: scan failed" });
     await expect(errorNotice).toBeFocused();
     await expect(errorNotice).toContainText("issue #3785: scan failed");
-    await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+    await page.locator("#op-notifications-button").click();
     expect(await root.evaluate((node) => node.childElementCount)).toBe(rootChildren);
 
     const messages = await page.evaluate(() => window.__knowledgeLoadMessages);

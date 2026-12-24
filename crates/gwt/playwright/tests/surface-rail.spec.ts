@@ -43,7 +43,7 @@ test.describe("Surface rail", () => {
     await page.goto(surfaceAppUrl);
     await expect(windowById(page, "board-window")).toBeVisible();
     const rail = page.locator("#op-rail");
-    await expect(rail.locator("button")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board", /Index/]);
+    await expect(rail.locator("button")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board", "Notifications", /Index/]);
     await chooseInNavigation(page, '[data-destination="agents"]');
     await expect(page.locator('.agents-surface[data-view="ledger"]')).toBeVisible();
     await page.locator("#split-view-button").click();
@@ -851,10 +851,10 @@ test.describe("Surface rail", () => {
     const entry = (surface: string) => rail.locator(`[data-surface='${surface}']`);
 
     await expect(windowById(page, "board-window")).toBeVisible({ timeout: 10_000 });
-    await expect(surfaces.locator(".op-rail__surface-label")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board"]);
+    await expect(surfaces.locator(".op-rail__surface-label")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board", "Notifications"]);
     await expect(page.locator("#app-tools .op-rail__surface-label")).toHaveText(["Settings", "Logs", "Env vars"]);
     await expect(entry("pm")).toHaveCount(0);
-    for (const surface of ["themes", "issues", "works", "agents", "board", "settings"]) {
+    for (const surface of ["themes", "issues", "works", "agents", "board", "notifications", "settings"]) {
       await expect(entry(surface).locator("svg")).toBeVisible();
     }
 
@@ -915,7 +915,7 @@ test.describe("Surface rail", () => {
     expect(await createdPresets(page)).toEqual([]);
 
     // Every entry explains itself on hover.
-    for (const surface of ["issues", "agents", "board", "settings"]) {
+    for (const surface of ["issues", "agents", "board", "notifications", "settings"]) {
       await expect(entry(surface)).toHaveAttribute("title", /\S/);
     }
     await expect(entry("issues")).toHaveAttribute("title", /⌘G/);

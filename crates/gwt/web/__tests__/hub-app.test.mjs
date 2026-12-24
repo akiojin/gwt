@@ -690,7 +690,7 @@ test("the header's Agents opens the agent ledger from the Hub", async () => {
 
 test("a project page opened with ?view=agents or settings shows that screen and drops the query", () => {
   const appJs = readFileSync(new URL("../app.js", import.meta.url), "utf8");
-  assert.match(appJs, /target === "agents" \|\| target === "settings" \|\| PROJECT_SCREENS\.includes\(target\)[\s\S]{0,400}replaceState(?:\?\.)?\([\s\S]{0,200}openAgents\("ledger"\)[\s\S]{0,200}openSurface\("settings"\)/);
+  assert.match(appJs, /target === "agents" \|\| target === "settings" \|\| PROJECT_SCREENS\.includes\(target\)[\s\S]{0,400}replaceState(?:\?\.)?\([\s\S]{0,200}openAgents\("ledger"\)[\s\S]{0,300}openSurface\("settings"\)/);
 });
 
 // Mock v4: Home and the decisions list are one screen on two addresses, and

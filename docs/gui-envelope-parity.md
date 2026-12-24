@@ -29,6 +29,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `ReapOrphanDaemon` | 一部対応 | `fleet.orphan.terminate` | orphan の停止に対応する。GUI の観測トークンと envelope のプロセス識別情報は別の契約を持つ。 |
 | `FrontendReady` | GUI 内部 | — | ブラウザ接続ごとに初期スナップショットの配信を開始する。 |
 | `ProjectClientAttention` | GUI 内部 | — | 可視性・フォーカス・通知許可を現在のブラウザ接続に記録する。 |
+| `NativeNotificationPermission` | GUI 内部 | — | このパソコンの通知の許可の状態を読む。利用者がボタンを押した時だけ、OS に許可を求める。 |
 | `RetryWorkspaceStateLoad` | GUI 内部 | — | ワークスペース表示の初期ロードを再試行する。 |
 | `ProjectAggregateAck` | GUI 内部 | — | 集約スナップショットの受領を接続ごとに伝える。 |
 | `SetClaudeAccountUsageEnabled` | 対象外 | — | Claude アカウントの使用量収集はホストの設定とプロバイダー認証に依存する。 |
@@ -116,6 +117,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `RequestWorkAdvisory` | 読み取り | — | Start Work で重複作業を調べるための候補を取得する。 |
 | `SelectKnowledgeBridgeEntry` | GUI 内部 | — | Knowledge ウィンドウ内の選択とプレビューを更新する。 |
 | `EditIssueSubtask` | 一部対応 | `issue.edit` | 課題本文の子課題を追加・削除し、選択中の課題詳細を更新する。エンベロープでは本文を編集できる。 |
+| `EditIssue` | 一部対応 | `issue.edit`, `issue.comment`, `issue.close` | 課題の件名を変える、コメントを足す、閉じる。GUI は読み直した課題詳細で答える。 |
 | `RunBranchCleanup` | 一部対応 | `branch.prune_merged` | マージ済みブランチの削除に対応する。GUI は候補選択、作業ツリーの削除オプションと進捗も扱う。 |
 | `RunWorkspaceCleanup` | 対象外 | — | ブランチに紐づく作業ツリーの除去を、利用中のセッションと削除オプションを確認して実行する。 |
 | `SyncBranchCleanup` | GUI 内部 | — | 再接続したブラウザへ実行中のクリーンアップの履歴を再配信する。 |
@@ -216,6 +218,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SkipMigration` | GUI 内部 | — | 現在のタブを従来のレイアウトで開く。 |
 | `QuitMigration` | GUI 内部 | — | 移行ダイアログの判断からネイティブのアプリ終了経路へ進む。 |
 | `GetSystemSettings` | 読み取り | — | ホストの設定画面に表示する現在値を取得する。 |
+| `GetNotificationSettings` | 読み取り | — | 通知の種類、音、静かな時間の現在値を取得する。 |
 | `GetBoardAuthStatus` | 読み取り | — | Board 用の OAuth 認証状態と接続設定を表示する。 |
 | `BoardProviderSignIn` | 対象外 | — | OS ブラウザで利用者の OAuth 同意を取り、ホストへ認証を戻す。 |
 | `BoardProviderSignOut` | 対象外 | — | ホストのセキュアストアに保存された Board プロバイダー認証を消去する。 |
@@ -224,6 +227,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `GetProjectBoardConfig` | 対応 | `board.config.show` | プロジェクト個別設定と有効な Board のルーティングを確認する。 |
 | `UpdateProjectBoardConfig` | 対応 | `board.config.set` | プロジェクト個別の Board 設定を変更する。envelope は既存の承認契約を使う。 |
 | `UpdateSystemSettings` | 対象外 | — | 言語、hook の信頼設定、Board プロバイダー等のホスト設定を変更する。 |
+| `UpdateNotificationSettings` | 対象外 | — | このパソコンの通知の種類、音、静かな時間を変更する。 |
 | `GetAutostartStatus` | 読み取り | — | OS のユーザー別自動起動登録の状態を取得する。 |
 | `UpdateAutostart` | 対象外 | — | OS のユーザー別自動起動登録を追加または削除する。 |
 | `SaveUiTrace` | GUI 内部 | — | ブラウザで採取した UI トレースをプロジェクトの診断ファイルに保存する。 |
