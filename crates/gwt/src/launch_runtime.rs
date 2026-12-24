@@ -90,7 +90,7 @@ mod materialization_lock_contention {
     }
 }
 
-fn with_launch_worktree_materialization_lock<T>(
+pub(crate) fn with_launch_worktree_materialization_lock<T>(
     main_repo_path: &Path,
     branch_name: &str,
     operation: impl FnOnce() -> Result<T, String>,

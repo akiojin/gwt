@@ -159,7 +159,7 @@ fn generate_hook_config_at_path(settings_path: &Path, target: ManagedHookTarget)
     }
 
     crate::observe_hook_operation("config", settings_path);
-    let mut root = read_existing_settings(settings_path, target)?;
+    let mut root = read_existing_settings(settings_path)?;
     let shell = managed_hook_shell(target);
     let bin = managed_hook_bin_for_config_path(settings_path);
     match target {
@@ -316,10 +316,7 @@ pub fn managed_hook_config_has_user_content(path: &Path) -> bool {
     !existing_user_hooks(root.get("hooks")).is_empty()
 }
 
-fn read_existing_settings(
-    path: &Path,
-    target: ManagedHookTarget,
-) -> io::Result<Map<String, Value>> {
+fn read_existing_settings(path: &Path) -> io::Result<Map<String, Value>> {
     if !path.exists() {
         return Ok(Map::new());
     }
@@ -329,9 +326,8 @@ fn read_existing_settings(
         return Ok(Map::new());
     }
 
-    if target == ManagedHookTarget::Claude {
-        return Ok(serde_json::from_str(&content).unwrap_or_default());
-    }
+    // A file that does not parse still holds what the user wrote. Report it
+    // instead of rewriting it as if it were empty.
     serde_json::from_str(&content).map_err(|err| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1432,7 +1428,7 @@ mod tests {
         );
 
         // A user hook added under `hooks` → user content.
-        let mut root = read_existing_settings(&settings, ManagedHookTarget::Claude).unwrap();
+        let mut root = read_existing_settings(&settings).unwrap();
         let hooks = root
             .entry("hooks".to_string())
             .or_insert_with(|| Value::Object(Map::new()));
@@ -1450,7 +1446,7 @@ mod tests {
 
         // An unrelated top-level key gwt does not manage → user content.
         generate_settings_local(dir.path()).unwrap();
-        let mut root = read_existing_settings(&settings, ManagedHookTarget::Claude).unwrap();
+        let mut root = read_existing_settings(&settings).unwrap();
         root.insert(
             "permissions".to_string(),
             serde_json::json!({"allow": ["*"]}),
@@ -1478,6 +1474,38 @@ mod tests {
             managed_hook_config_has_user_content(&settings),
             "a present-but-unreadable config fails closed (kept), unlike an absent one"
         );
+    }
+
+    #[test]
+    fn unparsable_hook_config_is_reported_and_left_untouched() {
+        for target in [ManagedHookTarget::Claude, ManagedHookTarget::Codex] {
+            // A stray comma is an ordinary hand-editing slip; the second case is
+            // valid JSON that cannot hold settings.
+            for broken in [
+                "{\"permissions\": {\"allow\": [\"Bash(ls:*)\"]},}\n",
+                "[\"not settings\"]\n",
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let settings = target.config_path(dir.path());
+                std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+                std::fs::write(&settings, broken).unwrap();
+
+                let result = generate_hook_config(dir.path(), target);
+
+                assert_eq!(
+                    std::fs::read_to_string(&settings).unwrap(),
+                    broken,
+                    "the user's file must survive for {}",
+                    settings.display()
+                );
+                let error = result.expect_err("an unparsable config must be reported");
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert!(
+                    error.to_string().contains(&settings.display().to_string()),
+                    "the error names the file to repair: {error}"
+                );
+            }
+        }
     }
 
     fn inspected_command(command: &str) -> String {
