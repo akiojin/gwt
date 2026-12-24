@@ -1392,8 +1392,11 @@ fn pm_launch_config_resolves_the_configured_agent_and_defaults_on_a_fresh_projec
         assert_eq!(config.agent_id, agent_id);
         let prompt = gwt::pm_registry::pm_bootstrap_prompt(&agent_id);
         assert!(gwt::pm_registry::is_pm_bootstrap_prompt(prompt));
-        let moved = gwt::pm_registry::pm_handover_prompt(&agent_id, "Codex", "session-1");
+        let moved = gwt::pm_registry::pm_handover_prompt(&agent_id, "Codex", "session-1", false);
         assert!(moved.starts_with(prompt) && gwt::pm_registry::is_pm_bootstrap_prompt(&moved));
+        assert!(moved.contains("`pm.plan.status`"));
+        let over_all = gwt::pm_registry::pm_handover_prompt(&agent_id, "Codex", "session-1", true);
+        assert!(over_all.contains("`pm.projects`") && !over_all.contains("`pm.plan.status`"));
         assert!(prompt.contains("`gwt-pm` skill"));
         let given = |config: &gwt_agent::LaunchConfig| match option {
             Some(option) => config.args.windows(2).any(|pair| pair == [option, prompt]),

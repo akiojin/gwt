@@ -354,12 +354,23 @@ fn project_manager_places(
 /// What a Project Manager is told when its conversation could not come along
 /// to another tool. Everything it decided is on record by its own rules, so it
 /// is pointed there.
-pub fn pm_handover_prompt(agent_id: &gwt_agent::AgentId, before: &str, session_id: &str) -> String {
+/// The PM over all projects keeps no plan or Issue queue of its own; its record
+/// is the projects and the conversation.
+pub fn pm_handover_prompt(
+    agent_id: &gwt_agent::AgentId,
+    before: &str,
+    session_id: &str,
+    over_all_projects: bool,
+) -> String {
     let start = pm_bootstrap_prompt(agent_id);
+    let records = if over_all_projects {
+        "`pm.projects` and `pm.conversation.list`"
+    } else {
+        "`pm.request_tasks.read`, `pm.plan.status`, `pm.report.list` and `issue.monitor.status`"
+    };
     format!(
         "{start}{PM_HANDOVER}{before} (gwt Session {session_id}) and whose conversation cannot be continued here. Before you \
-         answer or start anything, read `pm.request_tasks.read`, `pm.plan.status`, \
-         `pm.report.list` and `issue.monitor.status`, and go on from what they say. Do not ask \
+         answer or start anything, read {records}, and go on from what they say. Do not ask \
          the user again for what is recorded there."
     )
 }

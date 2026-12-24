@@ -3494,8 +3494,12 @@ impl AppRuntime {
             ));
             // Hermes Agent takes its first prompt from the environment.
             let start = pm_registry::pm_bootstrap_prompt(&config.agent_id);
-            let prompt =
-                pm_registry::pm_handover_prompt(&config.agent_id, &name(before), session_id);
+            let prompt = pm_registry::pm_handover_prompt(
+                &config.agent_id,
+                &name(before),
+                session_id,
+                gwt::overall_pm::is_home(project_root),
+            );
             for text in config.args.iter_mut().chain(config.env_vars.values_mut()) {
                 if text == start {
                     text.clone_from(&prompt);
