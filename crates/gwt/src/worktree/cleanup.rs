@@ -347,6 +347,7 @@ fn clean_issue(
     let repo_path =
         dunce::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
     let git_root = worktree_gc::git_root_for(&repo_path);
+    let base = gwt_git::integration_base_branch(&git_root);
     let worktrees = gwt_git::WorktreeManager::new(&git_root)
         .list()
         .map_err(|error| format!("git worktree list failed: {error}"))?;
@@ -366,7 +367,7 @@ fn clean_issue(
             root: &root,
             listed_path: &info.path,
             branch,
-            base: gwt_git::pr_status::SETTLEMENT_BASE_BRANCH,
+            base: &base,
             force_filesystem_delete: false,
         };
         let protected = (index == 0)

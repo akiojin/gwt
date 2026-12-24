@@ -6453,10 +6453,24 @@ fn is_source_triage_refusal(issue_number: u64, message: &str) -> bool {
 
 const SOURCE_TRIAGE_REQUIRED: &str = "PM triage required";
 
+/// SPEC gui/theme-management FR-018: a theme is a purpose, not a unit of work.
+fn is_theme(issue: &IssueMonitorIssue) -> bool {
+    issue
+        .labels
+        .iter()
+        .any(|label| label.eq_ignore_ascii_case(gwt_github::client::THEME_LABEL))
+}
+
 fn issue_monitor_source_exclusion(
     issue: &IssueMonitorIssue,
     source_repository: IssueMonitorSourceRepository,
 ) -> Option<(MonitorInboxState, String)> {
+    if is_theme(issue) {
+        return Some((
+            MonitorInboxState::NotReady,
+            "a theme groups Issues and is never launched; launch the Issues under it".to_string(),
+        ));
+    }
     if source_repository != IssueMonitorSourceRepository::Other
         && (issue
             .labels
@@ -7702,17 +7716,14 @@ pub enum OwnerBranchDelivery {
 }
 
 /// Issues produce integration work independently of the PM's checked-out
-/// branch. Projects without develop keep the normal Launch Agent selection.
+/// branch: `develop`, or the remote default branch without one. Only a
+/// repository without either keeps the normal Launch Agent selection.
 pub fn issue_monitor_implementation_base_branch(project_root: &Path) -> Result<String, String> {
-    let develop_ref = "refs/remotes/origin/develop";
-    let git_root = gwt_git::worktree::main_worktree_root(project_root)
+    gwt_git::worktree::main_worktree_root(project_root)
         .map_err(|error| format!("Issues integration branch is unavailable: {error}"))?;
-    let refs = gwt_git::list_existing_refs(&git_root, &[develop_ref])
-        .map_err(|error| format!("Issues integration branch is unavailable: {error}"))?;
-    if refs.contains(develop_ref) {
-        Ok("develop".to_string())
-    } else {
-        crate::start_work::resolve_launch_agent_base_branch(project_root)
+    match gwt_git::known_integration_base_branch(project_root) {
+        Some(branch) => Ok(branch),
+        None => crate::start_work::resolve_launch_agent_base_branch(project_root),
     }
 }
 
@@ -22204,6 +22215,11 @@ impl IssueMonitorState {
             ));
         };
         if !has_queue_label(parent) && !self.priority_order.contains(&parent_number) {
+            // Every Issue the PM registers sits under a theme. That alone is
+            // no request to admit it, so there is nothing to explain.
+            if is_theme(parent) {
+                return None;
+            }
             return exclude(format!(
                 "parent #{parent_number} is not an autonomous target (no gwt-queued label and not in the priority order)"
             ));
@@ -36796,6 +36812,10 @@ mod tests {
         let selection = select_launch_profile(&pool, &BTreeMap::new(), &[], None, now);
         assert_eq!(selection.selected, Some(1));
         assert!(selection.skipped[0].reason.contains("initial prompt"));
+        // Issue #9054 AC-5: Muse Code is never assigned Issue work.
+        let muse = [test_launch_profile("muse"), hermes.clone()];
+        let selection = select_launch_profile(&muse, &BTreeMap::new(), &[], None, now);
+        assert_eq!(selection.selected, Some(1));
 
         for launch_auto in [false, true] {
             let mut prefs = IssueMonitorPrefs {
@@ -56565,6 +56585,47 @@ mod tests {
         assert_eq!(monitor.local_terminal_queue_numbers(), vec![7655]);
         assert_eq!(monitor.queue, VecDeque::from([7655]));
         assert_eq!(monitor.claim_probe_plan(usize::MAX).1, vec![7655]);
+    }
+
+    /// SPEC gui/theme-management AC-013.
+    #[test]
+    fn a_theme_is_never_launched_and_its_priority_goes_to_the_issues_under_it() {
+        let now = "2026-12-24T00:00:00Z";
+        let theme = |number| {
+            let mut theme = issue(number);
+            theme.labels = vec!["gwt-theme".into()];
+            theme
+        };
+        for queued in [false, true] {
+            let mut monitor = test_monitor(IssueMonitorConfig {
+                enabled: true,
+                ..IssueMonitorConfig::default()
+            });
+            monitor.set_autonomous_mode(true);
+            monitor.set_terminal_queue_auto_refill(true, 2);
+            monitor.set_priority_order(vec![10]);
+            if queued {
+                monitor.terminal_queue_push(&[10], "owner", now);
+            }
+            let (ranked, a) = issue_7845_sub_issue(11, 10);
+            let (unranked, b) = issue_7845_sub_issue(21, 20);
+            monitor.observe_issue_parents(&BTreeMap::from([a, b]));
+
+            // A newer backlog Issue comes before the unranked ones.
+            scan_issue_monitor_candidates(
+                &mut monitor,
+                &[theme(10), theme(20), unranked, ranked],
+                now,
+            );
+
+            let probes = monitor.claim_probe_plan(usize::MAX).1;
+            assert_eq!(probes.first(), Some(&11), "queued: {queued}");
+            assert!(!probes.contains(&10) && !probes.contains(&20), "{probes:?}");
+            assert_eq!(monitor.launch_source_exclusion(10).is_some(), queued);
+            // Sitting under a theme changes nothing about an Issue's own
+            // admission, so it is no exclusion to report.
+            assert!(monitor.agent_status_at(now).sub_issue_exclusions.is_empty());
+        }
     }
 
     /// Issue #8169 AC-1: a parent that only groups sub-issues has nothing to

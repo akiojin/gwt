@@ -193,9 +193,10 @@ test.describe("Execution environments", () => {
     // SPEC #7347 AC-1 / AC-2 / AC-7: every built-in provider is listed with
     // its label; unreadable usage is n/a with the reason as its tooltip.
     const listed = surface(page).getByRole("region", { name: "Usage by provider" }).locator("[data-provider]");
-    await expect(listed).toHaveCount(8);
+    await expect(listed).toHaveCount(9);
     await expect(listed.locator(".exec-env__provider-name")).toHaveText([
       "Claude Code", "Codex", "Grok Build", "Antigravity CLI", "OpenCode", "OpenClaw", "Hermes Agent", "GitHub Copilot",
+      "Muse Code",
     ]);
     await expect(surface(page).locator('.exec-env__provider[data-provider="codex"]')).toContainText("CX");
     await expect(surface(page).locator('.exec-env__provider[data-provider="codex"]')).toContainText("29% used");
@@ -632,6 +633,7 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
       ["openclaw", "OpenClaw", "OW", "none", "openclaw"],
       ["hermes", "Hermes Agent", "HA", "none", "hermes"],
       ["copilot", "GitHub Copilot", "GH", "none", "gh"],
+      ["muse_code", "Muse Code", "MC", "none", "muse"],
     ].map(([provider, display_name, short_label, acquisition, default_account_id]) =>
       ({ provider, display_name, short_label, acquisition, default_account_id }));
     const usageSnapshot = {

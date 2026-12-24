@@ -49,7 +49,7 @@ impl HookSessionId {
             .map(|id| Self(id.to_string()))
     }
 
-    fn is_codex_placeholder(&self) -> bool {
+    pub(crate) fn is_codex_placeholder(&self) -> bool {
         self.0 == CODEX_PLACEHOLDER_SESSION_ID
     }
 

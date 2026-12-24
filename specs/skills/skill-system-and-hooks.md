@@ -2,7 +2,7 @@
 id: skill-system-and-hooks
 title: スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
 area: skills
-version: 11
+version: 12
 revision: 1
 status: current
 depends_on:
@@ -161,7 +161,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-014q**: `skill-plan-spec-stop-check` は `.gwt/skill-state/plan-spec.json` の `{active, session_id, phase, owner_spec}` から完了判定する。LLM は `gwt plan start|phase|complete|abort` で state を書き換える。
 - **FR-014r**: `skill-build-spec-stop-check` は `.gwt/skill-state/build-spec.json` の `{active, session_id, phase, owner_spec}` から完了判定する。LLM は `gwt build start|phase|complete|abort` で state を書き換える。
 - **FR-014s**: `gwt-register-issue` / `gwt-fix-issue` / `gwt-issue-search` / `gwt-search` / その他短期 skill は Stop-block 対象外で、対応する handler を managed Stop チェーンに登録しない。
-- **FR-014t**: skill-stop-check handler は state の `session_id` が現在 session と異なる場合 `Silent` を返し、他 session の進行を妨げない。
+- **FR-014t**: skill-stop-check handler は state の `session_id` が現在 session と異なる場合 `Silent` を返し、他 session の進行を妨げない。ただし、停止した CLI の会話 ID が、その skill を始めた session に記録された会話 ID と一致する場合は、session やプロセス系譜を取れなくても block する（オーナー裁定37、2026-12-13）。会話 ID が両方とも分かり、一致しない場合は `Silent` を返す。
 - **FR-014u**: state file (`.gwt/discussion.md` / `.gwt/skill-state/*.json`) のパース失敗や I/O エラーは `Silent`（fail-open）とし、Stop を不意に block しない。
 - **FR-016**: `gwt-discussion` が DDD ドメイン発見を実行する。
 - **FR-017**: `gwt-discussion` が SPEC 粒度判定のために BC 境界チェックを使用する。
@@ -216,11 +216,11 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-033l**: `gwt-agent` must resolve the `gwtd` executable through `GWT_BIN_PATH`, PATH, then a repo-local `target/debug/gwtd` fallback before invoking pane commands.
 - **FR-033m**: `gwtd pane` must inspect the live GUI workspace through the existing gwt WebSocket contract derived from `GWT_HOOK_FORWARD_URL`, with `GWT_PANE_WS_URL` available as an explicit override for tests and diagnostics.
 - **FR-033n**: Pane read/close support must not reintroduce direct pane messaging; agent-to-agent coordination remains Board-first.
-- **FR-033o**: Launch Agent materialization writes only the selected agent provider assets. Claude Code uses `.claude/skills/gwt-*`, `.claude/commands/gwt-*`, and `.claude/settings.local.json`; Codex uses `.codex/skills/gwt-*` and `.codex/hooks.json`; OpenCode uses `.gwt/opencode/`; OpenClaw uses `.gwt/openclaw/`; Hermes uses `.gwt/hermes/config.yaml`, `.gwt/hermes/agent-hooks/`, and `.gwt/hermes/skills/gwt-*`. Gemini, Copilot, and custom agents do not create a new managed provider surface.
+- **FR-033o**: Launch Agent materialization writes only the selected agent provider assets. Claude Code uses `.claude/skills/gwt-*`, `.claude/commands/gwt-*`, and `.claude/settings.local.json`; Codex uses `.codex/skills/gwt-*` and `.codex/hooks.json`; OpenCode uses `.gwt/opencode/`, including `.gwt/opencode/skills/gwt-*`; OpenClaw uses `.gwt/openclaw/`, including `.gwt/openclaw/skills/gwt-*`, which its generated config names in `skills.load.extraDirs`; Hermes uses `.gwt/hermes/config.yaml`, `.gwt/hermes/agent-hooks/`, and `.gwt/hermes/skills/gwt-*`. Gemini, Copilot, and custom agents do not create a new managed provider surface.
 - **FR-033p**: `gwt-skills` exposes a provider-targeted managed asset API so distribution, pruning, and `info/exclude` generation can be selected without depending on `gwt-agent` types.
 - **FR-033q**: Hook front door self-heal refreshes only already-existing managed provider surfaces in the worktree. It must not create new Claude/Codex/OpenCode/OpenClaw/Hermes surfaces merely because a hook ran.
 - **FR-033r**: `.git/info/exclude` managed blocks are provider-scoped for scoped refresh. They include only placed provider generated paths plus `.gwt/discussion.md`, preserve user entries, and migrate the old broad `# BEGIN gwt managed local assets` / `# END gwt managed local assets` block. `.codex/hooks.json` remains user-owned for tracking policy and is not auto-excluded.
-- **FR-033s**: Hermes skills are managed under `.gwt/hermes/skills/gwt-*`. Non-`gwt-*` directories under `.gwt/hermes/skills` are not gwt-managed and must not be pruned during Hermes refresh.
+- **FR-033s**: Skills for OpenCode, OpenClaw and Hermes are managed under `.gwt/<provider>/skills/gwt-*`. Non-`gwt-*` directories there are not gwt-managed and must not be pruned during a refresh.
 - **FR-101**: `crates/gwt-skills/src/coordination_guidance.rs::SKILL_BODY_EN` is the single canonical English source of the Board / Workspace operational body; `SKILL_BODY_JA` may exist only as a localized translation aid and must not be rendered by `render_skill_md()`. Body content must include kind taxonomy (`--kind status` / `decision` / `claim` / `next` / `blocked` / `handoff`), audience selection (`--mention user:` / `agent:` / `session:` / `branch:`), explicit repo-wide `--broadcast` semantics, the rule that omitting `--broadcast` keeps workspace/mention scoping, body shape fields (`Current state` / `Reason` / `Next` with Japanese examples allowed for Board bodies), `gwtd workspace update --title-summary`, tool-unit post prohibition, the `AGENTS.md or CLAUDE.md` independence declaration, and the prohibition on manual git branch / worktree operations.
 - **FR-102**: `generate_coordination_guidance_for_claude(worktree)` and `generate_coordination_guidance_for_codex(worktree)` write a SKILL.md file containing YAML frontmatter (`name: gwt-coordination`, `description: Use proactively at the start of every conversation in any gwt-managed worktree, regardless of project AGENTS.md / CLAUDE.md content. ...`), the canonical body, and `<!-- gwt-managed-begin -->` / `<!-- gwt-managed-end -->` markers via `write_text_atomically` (durable rename, idempotent overwrite).
 - **FR-103**: `materialize_managed_gwt_assets_for_targets` invokes `generate_coordination_guidance_for_claude` for the ClaudeCode target and `generate_coordination_guidance_for_codex` for the Codex target, alongside the existing `generate_settings_local` / `generate_codex_hooks` calls. Initial scope excludes OpenCode / OpenClaw / Hermes (they live under different home roots and can be added in a follow-up).
@@ -645,3 +645,4 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - v9 r1（2026-12-24、#1935）：Issue #1935 に残っていた T-LC-908（自然に起きたときだけ測れる受け入れの確認）を AC-920 として移した。修復のコードは配送済み。振る舞いの変更はない。
 - v10 r1（2026-12-25、#8149）：フックの所有を台帳で決める決定と、AGENTS.md へ書かない裁定（2026-12-08）、担当の Issue による停止の撤去に合わせ、FR-004a・FR-033f・FR-209・FR-HUX2-007、AC-043・AC-044・AC-118 に置き換え・廃止・補足を明記した。文面は変えていない。
 - v11 r1（2026-12-25、#8152）：OpenCode、OpenClaw、Hermes Agent のつなぎが gwt に届けることと、返事の渡し方を FR-233・AC-921 として追加した。今までのつなぎは、各ツールの今の版と名前や形が合わず、OpenCode ではターンの始まりと終わりが、OpenClaw ではターンの終わりが届かず、Hermes Agent では文脈とツールの停止が効いていなかった（公開されている型とソースで確認）。
+- v12 r1（2026-12-25、#8152）：意味変更。OpenCode と OpenClaw にも gwt のスキルを書き出す（FR-033o・FR-033s）。この 2 つにはフックだけがあり、スキルが無かったので、PM にも担当にも gwt の決まりが届いていなかった。

@@ -34,6 +34,7 @@ pub mod governance;
 pub mod gwtd_resolver;
 pub mod hook;
 pub mod host_contract;
+mod host_operation;
 pub(crate) mod index;
 pub(crate) mod intake_inspection;
 pub(crate) mod intake_outcome;
@@ -113,6 +114,7 @@ pub use env::{dispatch, CliEnv, DefaultCliEnv, TargetIssueCreateCall, TestEnv};
 use gwt_github::{ApiError, SpecOpsError};
 pub use index::{IndexCommand, IndexScope};
 pub use memory::MemoryCommand;
+pub(crate) use pm::session_is_registered_pm;
 pub use pr::head_check::HeadCheck as PrHeadCheck;
 pub use pr::types::{
     LinkedPrSummary, PrCheckItem, PrChecksSummary, PrCreateCall, PrEditCall, PrReview,
@@ -162,6 +164,8 @@ pub enum CliCommand {
     Mobile(MobileCommand),
     Update(UpdateCommand),
     PmAuthorization(pm_authorization::PmAuthorizationCommand),
+    /// A screen action the PM asks the running gwt to perform.
+    HostOperation(host_operation::HostOperationCommand),
     /// SPEC-3248 P8b: `verify.run` tool-generated verification records.
     Verify(verification_record::VerifyCommand),
     /// SPEC #3576: `verify.lease.*` host-wide heavy verification serialization.
@@ -707,6 +711,7 @@ pub(crate) fn run_collect<E: CliEnv>(
         }
         CliCommand::Diagnostics(inner) => diagnostics::run(env, inner, &mut out)?,
         CliCommand::PmAuthorization(inner) => pm_authorization::run(env, inner, &mut out)?,
+        CliCommand::HostOperation(inner) => host_operation::run(env, inner, &mut out)?,
         CliCommand::Mobile(inner) => mobile::run(inner, &mut out)?,
         CliCommand::Update(UpdateCommand::SettingsStatus { project_root }) => {
             update::run_settings_status(env, project_root.as_deref(), &mut out)?

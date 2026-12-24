@@ -772,8 +772,26 @@ Use this wire through the existing operation; do not attach legacy `body`,
   this a theme" as the decision; nothing is written to GitHub.
 - `decision:"none"` with `reason` is for a turn that asked or decided nothing,
   such as a status question or small talk.
+- The user never writes Issues. A theme is the purpose; the units of work
+  inside it are the Issues you register. Record the turn's theme first, then
+  register each unit with `issue.create` or `issue.spec.create` and
+  `theme_check`: `{"theme":123}` puts the new Issue under that theme in the
+  same operation. For work that belongs to no theme (the user declined one, or
+  a stray defect found while working), pass
+  `{"theme":null,"reason":"why it belongs to no theme"}`.
+- When a registration fails or its reply is lost, run the same operation
+  again: it reuses the Issue it already created. When only the theme failed,
+  repeat the `pm.theme.link` the warning names. Never register a second Issue.
+- `pm.theme.link` with `theme` and `issue` puts an existing Issue under a
+  theme. An Issue under the wrong theme moves with `from` naming its current
+  theme; `pm.theme.unlink` takes it out. `pm.theme.list` names the `issues`
+  under each theme. Fix one Issue at a time; do not regroup the backlog
+  unasked.
+- Only an open theme takes Issues, and a theme never sits under another one.
+  A theme is never launched. A priority given to a theme applies to the
+  Issues under it that have none of their own.
 - A wrongly recorded theme is corrected only by deleting it on the Themes
-  screen. Themes are never merged, and issues are never moved between themes.
+  screen. Themes are never merged.
 - The Stop gate reminds you once per turn when the decision is missing.
   Automatic prompts are not human turns and are never recorded as themes.
 
@@ -1100,6 +1118,8 @@ You own the backlog for its whole life, not just at creation.
   `{"owner_spec":null,"search_queries":["PM current state"]}` or
   `{"owner_spec":3431,"search_queries":["PM current state"],"reason":"Independent current-state delivery and verification"}`.
   A recent spec survey does not replace this per-registration evidence.
+- Pass `theme_check` in the same `params`, for `issue.spec.create` too; see
+  "Themes from the conversation".
 - Count the family before you register a defect you hit while working.
   Search for the same failure mode and count how many Issues already
   describe it, closed ones included. At three or more you are looking at
@@ -2834,6 +2854,41 @@ owning Issue in `needs_human` and both carry a four-part body: 事象,
 - A repeated refusal of the same operation is not restated on the Board.
   Do not read one escalation as one occurrence.
 
+## Screen actions you can run
+
+These operations do what the matching button in gwt does, in the running gwt.
+They work only from the registered PM session. Read `status` in the reply:
+`performed: false` means nothing changed.
+
+- Run without asking: `settings.system.set {language?, works_preview_lines?}`,
+  `usage.refresh`, `update.download.cancel {version?}`,
+  `update.auto_apply.cancel`.
+- Run only after the user approves the exact run. Pass `reason`, one sentence
+  for the user in their language:
+  `pm.theme.delete {number}`, `pm.loop_interval.set {loop_interval_secs}`,
+  `project.clone {url, parent_path}`, `project.environment_set.set {name}`,
+  `agent.tool.maintain {agent_id, action}`,
+  `agent.tool.auto_update.set {enabled}`, `agent.custom.delete {agent_id}`,
+  `agent.backend.delete {agent, id}`,
+  `settings.agent_resource.set {agent_resource}`,
+  `settings.board_provider.set {board_provider}`,
+  `settings.autostart.set {enabled}`, `usage.claude_account.set {enabled}`,
+  `update.download {version}`, `update.apply_when_idle {version}`.
+  - The first call changes nothing, puts a card in Decide and returns
+    `confirmation_required`. Tell the user what waits there and continue
+    other work. After they approve it, repeat the call with the same params;
+    it runs once. An approval lasts 24 hours.
+  - Never answer that card yourself. Only the user's own press on the screen
+    counts. After `declined`, do not ask again unless the user brings it up.
+- Read first: `settings.system.read`, `settings.autostart.read`,
+  `settings.board_auth.read`, `project.environment_set.read`,
+  `agent.tool.list`, `agent.custom.list`, `agent.backend.list {agent}`,
+  `update.restart_impact`, `repository.labels`, `repository.search {query}`,
+  `metrics.landed`.
+- `pm.capabilities` rows with reason `owner_only` stay with the user: signing
+  in, entering keys, choosing the PM, restarting gwt at once. Give the user
+  the row's `owner_action`. Never ask them to send you a key or a password.
+
 ## Before handing an action to the owner
 
 Every action you hand the owner is one the fleet waits on. Of the three
@@ -3048,28 +3103,18 @@ pub(crate) const GUIDANCE: Guidance<'static> = Guidance {
     codex_section: "",
 };
 
-/// Materialize the gwt-pm SKILL.md under both `.claude/skills/` and
-/// `.codex/skills/` of the PM session's worktree.
+/// Materialize the gwt-pm SKILL.md where `target` looks for skills.
+///
+/// Atomic and idempotent. User-edited content is overwritten by design: this
+/// is a gwt-managed asset.
+pub fn generate_pm_guidance_for(worktree: &Path, target: ManagedAssetTarget) -> io::Result<()> {
+    write_skill_md(&worktree.join(target.skills_root()), target)
+}
+
+/// The Claude Code and Codex copies together, for standalone callers and tests.
 pub fn generate_pm_guidance(worktree: &Path) -> io::Result<()> {
-    generate_pm_guidance_for_claude(worktree)?;
-    generate_pm_guidance_for_codex(worktree)?;
-    Ok(())
-}
-
-/// Materialize under `.claude/skills/` only.
-pub fn generate_pm_guidance_for_claude(worktree: &Path) -> io::Result<()> {
-    write_skill_md(
-        &worktree.join(".claude").join("skills"),
-        ManagedAssetTarget::ClaudeCode,
-    )
-}
-
-/// Materialize under `.codex/skills/` only.
-pub fn generate_pm_guidance_for_codex(worktree: &Path) -> io::Result<()> {
-    write_skill_md(
-        &worktree.join(".codex").join("skills"),
-        ManagedAssetTarget::Codex,
-    )
+    generate_pm_guidance_for(worktree, ManagedAssetTarget::ClaudeCode)?;
+    generate_pm_guidance_for(worktree, ManagedAssetTarget::Codex)
 }
 
 /// Path of the generated guidance within a provider's skills root.
@@ -3187,7 +3232,7 @@ mod tests {
         );
         assert!(managed_paths(&root).contains(&path));
         assert!(read_contract(&path).unwrap().contains(&policy));
-        generate_pm_guidance_for_codex(dir.path()).unwrap();
+        generate_pm_guidance_for(dir.path(), ManagedAssetTarget::Codex).unwrap();
         assert!(
             !root
                 .join(SKILL_NAME)
@@ -3201,7 +3246,7 @@ mod tests {
     #[test]
     fn pm_policy_cleanup_rejects_symlink_mutation() {
         let root = TempDir::new().unwrap();
-        generate_pm_guidance_for_codex(root.path()).unwrap();
+        generate_pm_guidance_for(root.path(), ManagedAssetTarget::Codex).unwrap();
         let external = TempDir::new().unwrap();
         let sentinel = external.path().join("policy.md");
         std::fs::write(&sentinel, "sentinel").unwrap();
@@ -3224,7 +3269,7 @@ mod tests {
             assert!(output.status.success(), "{output:?}");
         }
 
-        let error = generate_pm_guidance_for_codex(root.path()).unwrap_err();
+        let error = generate_pm_guidance_for(root.path(), ManagedAssetTarget::Codex).unwrap_err();
         assert!(error.to_string().contains("delete"), "{error}");
         assert!(
             error.to_string().contains(&target.display().to_string()),
@@ -3443,6 +3488,13 @@ mod tests {
             "`pm.theme.record`",
             "`decision:\"declined\"`",
             "Read `pm.theme.list` first",
+            "The user never writes Issues",
+            "Record the turn's theme first",
+            "`theme_check`",
+            "`pm.theme.link`",
+            "`pm.theme.unlink`",
+            "Never register a second Issue",
+            "A theme is never launched",
             "corrected only by deleting it on the Themes",
             // FR-004: sole window + full autonomy without mid-confirmations.
             "single conversational window",
@@ -5574,12 +5626,12 @@ This paragraph says it is reported immediately and never held for a digest.\n\
     #[test]
     fn single_target_generators_write_only_their_mirror() {
         let dir = TempDir::new().expect("tempdir");
-        generate_pm_guidance_for_claude(dir.path()).expect("claude only");
+        generate_pm_guidance_for(dir.path(), ManagedAssetTarget::ClaudeCode).expect("claude only");
         assert!(dir.path().join(".claude/skills/gwt-pm/SKILL.md").exists());
         assert!(!dir.path().join(".codex/skills/gwt-pm/SKILL.md").exists());
 
         let dir = TempDir::new().expect("tempdir");
-        generate_pm_guidance_for_codex(dir.path()).expect("codex only");
+        generate_pm_guidance_for(dir.path(), ManagedAssetTarget::Codex).expect("codex only");
         assert!(!dir.path().join(".claude/skills/gwt-pm/SKILL.md").exists());
         assert!(dir.path().join(".codex/skills/gwt-pm/SKILL.md").exists());
     }

@@ -2338,7 +2338,7 @@ fn measure_conflicts(repo_path: &Path, items: &mut [PrInventoryItem]) {
         #[cfg(test)]
         tests::observe_conflict_measurement();
         let base = if item.base_ref_name.is_empty() {
-            SETTLEMENT_BASE_BRANCH.to_string()
+            DEFAULT_PR_BASE_BRANCH.to_string()
         } else {
             item.base_ref_name.clone()
         };
@@ -3262,9 +3262,8 @@ pub fn parse_pr_titles_by_branch(json: &str) -> Result<std::collections::HashMap
         .collect())
 }
 
-/// The base branch whose merges deliver a work branch (Issue #3917). `main`
-/// merges are release integration, not delivery, so they never settle an Issue.
-pub const SETTLEMENT_BASE_BRANCH: &str = "develop";
+/// The base assumed for a PR row that does not name one.
+const DEFAULT_PR_BASE_BRANCH: &str = "develop";
 
 /// One merged pull request for a head branch (Issue #3917). The merge SHA
 /// and base branch are optional because `gh` may omit them for old or
@@ -3308,10 +3307,16 @@ pub(crate) struct MergedPrRow {
 }
 
 impl MergedPrDeliveries {
-    /// Fold merged rows into branches plus the latest `develop` delivery per
-    /// branch. Rows without a PR number still count as merged branches but
+    /// Fold merged rows into branches plus the latest delivery per branch into
+    /// `integration_base` (Issue #3917): `develop`, whose later merges into
+    /// `main` are release integration and deliver nothing, or the default
+    /// branch of a repository without `develop` (workspace-initialization
+    /// FR-060). Rows without a PR number still count as merged branches but
     /// cannot be settled.
-    pub(crate) fn from_rows(rows: impl IntoIterator<Item = MergedPrRow>) -> Self {
+    pub(crate) fn from_rows(
+        rows: impl IntoIterator<Item = MergedPrRow>,
+        integration_base: &str,
+    ) -> Self {
         let mut merged = Self::default();
         for row in rows {
             merged.branches.insert(row.head_ref.clone());
@@ -3321,7 +3326,7 @@ impl MergedPrDeliveries {
             // Issue #3917: only a merge into the integration branch delivers the
             // work. A later merge of the same head branch into `main` (release) or
             // any other base must not become the branch's settlement delivery.
-            if delivery.base_ref.as_deref() != Some(SETTLEMENT_BASE_BRANCH) {
+            if delivery.base_ref.as_deref() != Some(integration_base) {
                 continue;
             }
             let newer = match merged.deliveries.get(&row.head_ref) {
@@ -3377,7 +3382,7 @@ pub fn parse_merged_pr_deliveries(json: &str) -> Result<MergedPrDeliveries> {
             });
         Some(MergedPrRow { head_ref, delivery })
     });
-    Ok(MergedPrDeliveries::from_rows(rows))
+    Ok(MergedPrDeliveries::from_rows(rows, DEFAULT_PR_BASE_BRANCH))
 }
 
 /// Read one PR body for delegation evidence (Issue #3917 AC-2).
