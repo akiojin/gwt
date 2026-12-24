@@ -1198,18 +1198,52 @@ body cannot hold `plan` / `tasks` sections.
 
 ## Priority and launches
 
-- In autonomous mode, the Monitor alone fills the queue. Do not push after registering an Issue.
-  Use `issue.monitor.priority.move` to set an Issue's order, including before it has an inbox row.
-  Read fresh status, pass `expected_priority_order` and a reason, then read back the applied order.
-  Priority grants no readiness or claim authority; it applies when the Issue becomes eligible.
-  Registered PM calls to `issue.monitor.queue.push`, including `force:true`, and
-  `issue.monitor.queue.remove` are refused while autonomous mode is ON. Do not retry them or
-  work around the refusal with another admission operation. Queue membership changes and foreign
-  claim takeovers remain owner GUI controls; autonomous mode OFF retains the existing operations.
-  Existing identity-bound safety stop and user-owned hold controls keep their lifecycle contracts.
-  PR delivery holds do not consume automatic refill capacity. Normal automatic candidates follow
-  the saved priority order; active/pending launches, urgent precedence and explicit owner membership
-  retain their existing protection. The queue-control details below apply where permitted.
+- You decide which member takes each Issue and in what order, and register that
+  decision. Issues only carries it out: it never chooses a member, and it never
+  moves an Issue from a busy member to an idle one. An Issue without your
+  assignment waits, however many members are idle.
+- When an Issue is ready to run, queue it and assign it in one call:
+  `issue.monitor.queue.push` with `numbers`, `position` and `agent_member_id`.
+  Without `agent_member_id` it is queued unassigned.
+- Every cycle, read `assignment_waits` in `issue.monitor.status`. Each entry is
+  a queued Issue that waits for you (a wake names it as `assign:N`), with
+  `since` and a `cause`: `undecided`,
+  `work_failed` (with the `failure`), or `member_gone`. Read
+  `issue.monitor.schedule.read`, decide, then call
+  `issue.monitor.schedule.assign` with `issue_number`, `agent_member_id` and the
+  three revisions from that read as `expected_roster_revision`,
+  `expected_queue_revision` and `expected_schedule_revision`. On conflict,
+  re-read and reconsider. The same call changes a decision that has not started.
+- Give the work to a free member who can do it, as you would with people. Weigh what
+  `schedule.read` shows for each member: `proficiency`, `reasoning_level`, `busy`
+  with `busy_issue_number`, the Issues already planned, and `unavailable_reason`.
+- A member's name and kind are labels. Any member can take any kind of Issue,
+  and a project may have only one member, so never hold or refuse an Issue
+  because of a member's kind. The kind of work belongs to the Issue.
+- `recommended_member_id` is only a suggestion: the member that last worked on
+  the same SPEC, otherwise the least loaded one. Nobody acts on it but you. Give
+  hard work to a proficient member even when that means waiting for them.
+- For `work_failed`, read the failure first. Then decide whether the same member
+  retries, another member takes over, or the Issue itself needs a correction.
+  Host, network and vanished-window failures are not yours to assign: they
+  return to the same member by themselves after a backoff.
+- Dependencies need no action from you. Issues reads the markers itself and
+  starts the Issue when they are met, so queue and assign it in advance. On one
+  member, a later Issue may start first while an earlier one still waits; the
+  swap is recorded as `started_ahead_of`.
+- Attempts are limited. When they are spent, the Issue moves to `needs_human`
+  with the last failure. You may resume it twice with `issue.monitor.requeue`;
+  if it still does not merge, only a person can resume it. Before you resume,
+  change something: the member, the scope or the cause.
+- Use `issue.monitor.priority.move` to set an Issue's order, including before it
+  has an inbox row. Read fresh status, pass `expected_priority_order` and a
+  reason, then read back the applied order. Priority grants no readiness or claim
+  authority. With automatic refill ON, Issues also adds ready Issues to the
+  queue by that order; they arrive unassigned.
+- While autonomous mode is ON, `issue.monitor.queue.push` with `force:true` is
+  refused for you: taking over another owner's claim stays an owner GUI control.
+  `issue.monitor.queue.remove` needs `expected_queue_order`, and `all_terminals`
+  is refused. Do not work around a refusal with another admission operation.
 - Active inbox rows include `agent_name`; `active_launch_details` supplies the
   same assigned name, provider, and Session alongside the window identity.
   Use this current assignment directly rather than joining `pane.list` or
@@ -2733,12 +2767,14 @@ Do not ask agents to acquire a manual lease for these operations.
 - In autonomous mode `needs_human` has exactly two kinds, read from
   `needs_human_kind` on the autonomous row: `destructive_change_approval`
   (the reason line names the change to approve or refuse) and
-  `user_choice_required` (the reason line names the decision to make).
-  Stuck/idle timeouts, exhausted attempts, launch failures, readiness
+  `user_choice_required` (the reason line names the decision to make, and
+  `autonomous attempts exhausted` names spent attempts).
+  Stuck/idle timeouts, single launch failures, readiness
   gaps, CI, review, and branch protection never park an Issue; they
-  requeue, mark the row `not_ready` with its reason, or ask you to steer.
-- A row carrying `steering` (a live window that made no progress, an
-  attempt ladder past its cap, or a gate held by the environment) is
+  requeue, mark the row `not_ready` with its reason, wait for your
+  assignment, or ask you to steer.
+- A row carrying `steering` (a live window that made no progress, or a
+  gate held by the environment) is
   asking you to act now: send that launch a one-line instruction with
   `pm.message.send` or a Board mention, or fix the named environment
   cause. If the window is gone, `issue.monitor.requeue` it. The request
@@ -2887,7 +2923,7 @@ and urgency.
   window. Reuse the sanitized episode summary; subsequent supervision does not
   authorize another `pane.read`.
 - Build a stalled-item inventory every cycle covering `needs_human`,
-  decision waits, ownerless pull requests, open PRs that are `CI-RED`,
+  `assignment_waits`, decision waits, ownerless pull requests, open PRs that are `CI-RED`,
   `CONFLICTED`, `AUTO-MERGE-STALLED`, or `escalation_due`, pending PM-owned feedback triage,
   and quiet agents. Advance at
   least one item from that inventory in every cycle through a launch,
@@ -3703,7 +3739,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_7508_generated_intake_delegates_autonomous_admission_to_monitor() {
+    fn issue_8526_generated_intake_makes_the_pm_decide_member_and_order() {
         let dir = TempDir::new().unwrap();
         generate_pm_guidance(dir.path()).unwrap();
         for provider in [".claude", ".codex"] {
@@ -3712,12 +3748,14 @@ mod tests {
             )))
             .unwrap();
             for required in [
-                "In autonomous mode, the Monitor alone fills the queue",
-                "Do not push after registering an Issue",
+                "You decide which member takes each Issue and in what order",
+                "it never chooses a member",
+                "`assignment_waits`",
+                "`issue.monitor.schedule.assign`",
+                "`recommended_member_id` is only a",
+                "You may resume it twice",
                 "Use `issue.monitor.priority.move`",
-                "before it has an inbox row",
-                "including `force:true`",
-                "`issue.monitor.queue.remove` are refused",
+                "`issue.monitor.queue.push` with `force:true` is",
             ] {
                 assert!(intake.contains(required), "missing {required}");
             }
@@ -4177,7 +4215,7 @@ mod tests {
             "the question, your recommendation and rationale using the",
             "role-and-boundaries.md#choice-first-questions",
             "Build a stalled-item inventory every cycle",
-            "`needs_human`, decision waits, ownerless pull requests, open PRs that are `CI-RED`, `CONFLICTED`, `AUTO-MERGE-STALLED`, or `escalation_due`, pending PM-owned feedback triage, and quiet agents",
+            "`needs_human`, `assignment_waits`, decision waits, ownerless pull requests, open PRs that are `CI-RED`, `CONFLICTED`, `AUTO-MERGE-STALLED`, or `escalation_due`, pending PM-owned feedback triage, and quiet agents",
             "Advance at least one item from that inventory in every cycle",
             "Inventory membership alone does not require another Report",
             "The same material state on the next tick creates zero cards",

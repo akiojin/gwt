@@ -251,6 +251,7 @@ pub enum IssueCommand {
         issue_numbers: Vec<u64>,
         position: Option<usize>,
         force: bool,
+        agent_member_id: Option<String>,
     },
     MonitorQueueRemove {
         project_root: Option<std::path::PathBuf>,

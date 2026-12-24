@@ -82,7 +82,7 @@ On an Issue that is already running, the first instruction adds a second agent.
 To add another one, pass a new `reservation_id`, or name the member with
 `agent_member_id`. A named instruction starts that member or nobody; when the
 member is in use or cannot start, it is refused with the reason. For a queued
-Issue, name the member with `issue.monitor.schedule.reassign` instead:
+Issue, the PM names the member with `issue.monitor.schedule.assign` instead:
 
 ```bash
 "$GWT_BIN" <<'JSON'
