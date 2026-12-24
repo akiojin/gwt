@@ -376,7 +376,7 @@ fn dev_host_reservation_to_admission_probe() {
     first.wait_ready("a", "clippy");
     arena.release("a", "clippy");
     first.wait_ready("a", "markdownlint-cli2");
-    let mut second = Run {
+    let second = Run {
         arena: &arena,
         child: Some(arena.spawn(
             &arena.second,
