@@ -412,7 +412,19 @@ fn resolve_launch_worktree_request_locked(
                 // A stale local ref would otherwise materialize the worktree
                 // behind the pushed work, which is how #3551 spent ten days
                 // off `develop`. A shared worktree stays as its agent has it.
-                fast_forward_stale_launch_ref(main_repo_path, branch_name, &remote_branch_ref)?;
+                // Where the branch is checked out, its files have to move with
+                // the ref: left behind, they would read as a change that undoes
+                // the pushed work.
+                match usable_worktree.as_deref() {
+                    Some(worktree) => {
+                        base_freshness::fast_forward_clean_checkout(worktree, &remote_branch_ref)
+                    }
+                    None => fast_forward_stale_launch_ref(
+                        main_repo_path,
+                        branch_name,
+                        &remote_branch_ref,
+                    )?,
+                }
             }
         }
     }
@@ -2208,6 +2220,64 @@ mod tests {
             fs::read_to_string(worktree.join("unique.txt")).expect("preserved worktree"),
             "preserve me\n"
         );
+    }
+
+    /// The pushed work reaches the files as well as the branch. A ref that moved
+    /// alone would leave a staged change that undoes it.
+    #[test]
+    fn fresh_launch_brings_a_checkout_that_is_behind_up_with_its_files() {
+        let temp = tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = init_launch_test_repo(temp.path());
+        let branch = "work/issue-behind";
+        let worktree = temp.path().join("existing-worktree");
+        run_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                branch,
+                worktree.to_str().unwrap(),
+                "origin/develop",
+            ],
+        );
+        fs::write(worktree.join("pushed.txt"), "pushed\n").expect("write");
+        run_git(&worktree, &["add", "pushed.txt"]);
+        run_git(&worktree, &["commit", "-m", "pushed work"]);
+        run_git(&worktree, &["push", "origin", branch]);
+        run_git(&worktree, &["reset", "--hard", "HEAD~1"]);
+        let resolve = || {
+            resolve_launch_worktree_request(
+                &repo,
+                Some(branch),
+                &mut Some("origin/develop".to_string()),
+                &mut None,
+                &mut HashMap::new(),
+            )
+            .expect("the existing worktree is used")
+        };
+        let staged = || {
+            let output = gwt_core::process::run_git_logged(
+                &["status", "--porcelain", "--untracked-files=no"],
+                Some(&worktree),
+            )
+            .expect("status");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+
+        // Work in progress stays exactly as it is, on the commit it is on.
+        let tracked = worktree.join("README.md");
+        let original = fs::read_to_string(&tracked).expect("a tracked file");
+        fs::write(&tracked, "in progress\n").expect("edit");
+        resolve();
+        assert_eq!(staged(), " M README.md\n");
+        assert!(!worktree.join("pushed.txt").exists());
+
+        fs::write(&tracked, original).expect("restore");
+        resolve();
+        assert_eq!(staged(), "");
+        assert!(worktree.join("pushed.txt").is_file());
     }
 
     #[test]

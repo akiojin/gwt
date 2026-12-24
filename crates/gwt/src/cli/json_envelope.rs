@@ -137,6 +137,19 @@ pub(super) fn dispatch_input<E: CliEnv>(
     let operation = parsed.operation.clone();
     let declared_block = parsed.declared_block;
     let requested_project_root = parsed.requested_project_root;
+    if let Some(message) =
+        super::hook::workflow_policy::operation_denial(&operation, env.repo_path())
+    {
+        let payload = serde_json::json!({
+            "ok": false, "operation": operation, "exit_code": 2,
+            "error_category": "permission", "error_code": "PERMISSION_DENIED", "error": message,
+        });
+        if let Err(error) = write_dispatch_response(env, &mut captured, &payload) {
+            return report_undelivered_response(env, prog, &operation, &error);
+        }
+        let _ = writeln!(env.stderr(), "{prog} {operation}: {message}");
+        return 2;
+    }
     // SPEC #3700 FR-002 / Issue #4145 AC-1: every JSON-envelope operation
     // funnels through here, so one timer covers the whole `op` stream. The
     // collector is fail-open and is only installed by the `gwtd` binary, so
@@ -4146,6 +4159,47 @@ mod tests {
             "params": params,
         })
         .to_string()
+    }
+
+    /// The hook sees a command line. An operation that reaches gwtd another way
+    /// meets the same refusal, before anything runs.
+    #[test]
+    fn gwtd_refuses_what_the_calling_session_may_not_run() {
+        let _guard = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut env = TestEnv::new(repo);
+        let mut call = |operation: &str, params: Value| -> (i32, Value) {
+            env.stdout.clear();
+            env.stderr.clear();
+            env.stdin = envelope(operation, params);
+            let code = super::dispatch(&mut env, "gwtd");
+            (code, serde_json::from_slice(&env.stdout).unwrap())
+        };
+        let create = json!({"title":"t","body":"b"});
+
+        {
+            let _review =
+                ScopedEnvOverride::set(crate::issue_monitor_review::GWT_REVIEW_DISPATCH_ENV, "1");
+            let (code, reply) = call("pr.comment", json!({"number":1,"body":"b"}));
+            assert_eq!((code, &reply["error_category"]), (2, &json!("permission")));
+            assert!(reply["error"].as_str().unwrap().contains("`pr.comment`"));
+            let (_, reply) = call("execution.status", json!({}));
+            assert_ne!(reply["error_category"], "permission", "{reply}");
+        }
+
+        let _pm = ScopedEnvOverride::set(crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV, temp.path());
+        let (code, reply) = call("issue.create", create.clone());
+        assert_eq!((code, &reply["error_category"]), (2, &json!("permission")));
+        assert!(reply["error"].as_str().unwrap().contains("issue.spec.list"));
+        call("issue.spec.list", json!({}));
+        let (code, reply) = call("issue.create", create);
+        assert_eq!(code, 0, "{reply}");
     }
 
     #[test]

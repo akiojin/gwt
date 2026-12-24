@@ -109,7 +109,7 @@ test.describe("The first setup in two steps", () => {
     const started = await page.evaluate(() => (window as any).__sent.filter((message: any) => message.kind === "start_first_run_setup"));
     expect(started).toEqual([{ kind: "start_first_run_setup", crew: {
       pm: { name: "Mio" },
-      agents: [{ name: "Ren", avatar: { kind: "preset", preset_id: "fox" }, personality: "Write the tests first." }, { name: "Sora" }],
+      agents: [{ name: "Ren", avatar: { kind: "preset", preset_id: "fox" }, personality: "Write the tests first." }, { name: "Sora", speed: "fast" }],
     } }]);
   });
 });

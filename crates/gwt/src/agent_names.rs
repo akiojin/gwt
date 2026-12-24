@@ -357,11 +357,30 @@ impl AgentMemberAssignment {
             })
     }
 
+    /// Whether this machine made the reservation. macOS renames a machine whose
+    /// name is taken on the network, so another name alone does not make it
+    /// another machine: the runtime record that the same process left here, with
+    /// its pid and start time, shows it is this one.
+    fn is_from_this_machine(&self, sessions_dir: &Path) -> bool {
+        self.host_id.is_empty()
+            || self.host_id == crate::process::current_hostname()
+            || self
+                .seat_session()
+                .filter(|id| gwt_agent::validate_session_id_path_component(id).is_ok())
+                .zip(self.host_started_at.filter(|started| *started > 0))
+                .is_some_and(|(id, started)| {
+                    let path =
+                        gwt_agent::runtime_state_path_for_pid(sessions_dir, self.host_pid, id);
+                    gwt_agent::SessionRuntimeState::load(&path)
+                        .is_ok_and(|runtime| runtime.host_started_at == Some(started))
+                })
+    }
+
     /// Whether the end of its Session left this seat to be restored: the host
     /// that ran it is gone, or an earlier step already noted the wait.
     fn is_left_for_restore(&self) -> bool {
         self.role == AgentAssignmentRole::Implementation
-            && (self.host_id.is_empty() || self.host_id == crate::process::current_hostname())
+            && self.is_from_this_machine(&gwt_core::paths::gwt_sessions_dir())
             && (self.is_waiting_seat() || !self.reserving_host_is_alive())
     }
 
@@ -1220,6 +1239,10 @@ pub fn mutate_project_roster_snapshot(
                         state: SeatRestoreState::Waiting,
                     });
                     assignment.session_id = assignment.seat_session().map(str::to_string);
+                    // The wait outlasts the runtime record that showed whose it is.
+                    if !assignment.host_id.is_empty() {
+                        assignment.host_id = crate::process::current_hostname();
+                    }
                 }
             }
             apply_roster_action(
@@ -1375,7 +1398,7 @@ fn assignment_busy_probe(
     if !assignment_belongs_to(root, assignment) {
         return Decided(true);
     }
-    if !assignment.host_id.is_empty() && assignment.host_id != crate::process::current_hostname() {
+    if !assignment.is_from_this_machine(sessions_dir) {
         return Decided(true);
     }
     let Some(session_id) = &assignment.session_id else {
@@ -1618,10 +1641,7 @@ fn dead_project_assignments(
         .collect();
     // Missing recovery is deferred inside an existing Session operation;
     // Session leases always precede the prefs writer lock.
-    let host = crate::process::current_hostname();
-    let local = |assignment: &AgentMemberAssignment| {
-        assignment.host_id.is_empty() || assignment.host_id == host
-    };
+    let local = |assignment: &AgentMemberAssignment| assignment.is_from_this_machine(sessions_dir);
     let recover_missing = !gwt_agent::current_thread_holds_session_lease();
     let ids: std::collections::BTreeSet<_> = assignments
         .iter()
@@ -3999,6 +4019,82 @@ mod tests {
         let dead = dead_project_assignments(&root, &path, &sessions).unwrap();
         assert!(dead.assignments.is_empty(), "both Sessions are live");
         assert_eq!(snapshots() - before, 1);
+    }
+
+    #[test]
+    fn a_renamed_machine_still_frees_the_members_its_ended_sessions_held() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        mutate_project_roster(
+            &root,
+            &sessions,
+            AgentRosterAction::Resize { size: 2 },
+            None,
+        )
+        .unwrap();
+        // Both were reserved by a gwt process that is gone, under another
+        // machine name. Only the first left its runtime record here.
+        let (gone_pid, gone_since) = (4_000_000_000, 1);
+        let mut members = Vec::new();
+        let mut ended = Vec::new();
+        for token in ["ours", "elsewhere"] {
+            let member =
+                reserve_project_member(&root, &sessions, token, None, None, None, None).unwrap();
+            let session = gwt_agent::Session::new(&root, "main", gwt_agent::AgentId::Codex);
+            session.save(&sessions).unwrap();
+            bind_project_member_session(&root, &member.agent_member_id, token, &session.id)
+                .unwrap();
+            members.push(member.agent_member_id);
+            ended.push(session);
+        }
+        assert_ne!(members[0], members[1]);
+        for session in &mut ended {
+            session.update_status(gwt_agent::AgentStatus::Stopped);
+            session.save(&sessions).unwrap();
+        }
+        let mut runtime = gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Stopped);
+        runtime.host_started_at = Some(gone_since);
+        runtime.child_pid = Some(gone_pid + 1);
+        runtime.child_started_at = Some(gone_since);
+        runtime
+            .save(&gwt_agent::runtime_state_path_for_pid(
+                &sessions,
+                gone_pid,
+                &ended[0].id,
+            ))
+            .unwrap();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+            for member in &mut prefs.agent_roster.as_mut().unwrap().members {
+                let Some(assignment) = member.assignment.as_mut() else {
+                    continue;
+                };
+                assignment.host_id = "old-name".into();
+                assignment.host_pid = gone_pid;
+                assignment.host_started_at = Some(gone_since);
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let roster = read_project_roster(&root, &sessions).unwrap();
+        let held = |id: &String| {
+            roster
+                .members
+                .iter()
+                .find(|member| &member.agent_member_id == id)
+                .unwrap()
+                .assignment
+                .is_some()
+        };
+        assert!(!held(&members[0]), "its Session ended on this machine");
+        assert!(
+            held(&members[1]),
+            "nothing here shows that the other machine's Session ended"
+        );
     }
 
     #[test]

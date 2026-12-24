@@ -158,7 +158,7 @@ test.describe("Execution environments", () => {
         last_limit: { detected_at: "2026-11-24T02:00:00Z", resets_at: "2099-11-24T06:00:00Z" } },
     ]);
     const rows = surface(page).locator("[data-environment]");
-    expect(await rows.evaluateAll(items => items.map(item => (item as HTMLElement).dataset.environment)))
+    await expect.poll(() => rows.evaluateAll(items => items.map(item => (item as HTMLElement).dataset.environment)))
       .toEqual(["claude", "claude-2", "codex", "grok"]);
     const second = rows.nth(1);
     await expect(second.locator(".gwt-env__state")).toHaveText("Sign-in needed");
@@ -360,8 +360,8 @@ test.describe("Execution environment definitions", () => {
     await open(page);
     await chooseInNavigation(page, '[data-destination="environments"]');
     await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
-    await surface(page).getByText("Advanced", { exact: true }).click();
     await expect(surface(page).getByRole("heading", { level: 1, name: "Claude Code 1" })).toBeFocused();
+    await surface(page).getByText("Advanced", { exact: true }).click();
     await expect(surface(page).getByRole("button", { name: "Clear saved options" })).toHaveCount(0);
     const model = surface(page).getByLabel("Model", { exact: true });
     await model.fill("sonnet");
@@ -427,14 +427,16 @@ test.describe("Execution environment definitions", () => {
     await expect(list.getByRole("button", { name: /^Move / })).toHaveCount(0);
     await page.screenshot({ path: info.outputPath("project-environments.png"), fullPage: true });
 
-    await codex.uncheck();
+    // The row follows the saved answer, not the click.
+    await codex.click();
     await expect(codex).not.toBeChecked();
     await expect(list).not.toContainText("Nothing is chosen");
     // The last one cannot be turned off, and the row says why.
     await expect(claude).toBeDisabled();
     await expect(list).toContainText("At least one stays on.");
 
-    await codex.check();
+    await codex.click();
+    await expect(codex).toBeChecked();
     await expect(claude).toBeEnabled();
     await expect(names).toHaveText(["Claude Code 1", "Codex 1"]);
     expect(await sent(page, "set_project_execution_environments")).toEqual([
@@ -496,7 +498,7 @@ test.describe("Execution environment definitions", () => {
     const names = list.locator(".project-environments__name");
     await expect(names).toHaveText(["Claude Code 1", "Codex 1"]);
     await expect(list.getByRole("button", { name: "Manage execution environments" })).toHaveCount(0);
-    await list.getByRole("switch", { name: "Codex 1", exact: true }).uncheck();
+    await list.getByRole("switch", { name: "Codex 1", exact: true }).click();
     await expect(list.getByRole("switch", { name: "Claude Code 1", exact: true })).toBeDisabled();
     expect(await sent(page, "set_project_execution_environments")).toEqual([
       { kind: "set_project_execution_environments", environment_ids: ["claude"] },

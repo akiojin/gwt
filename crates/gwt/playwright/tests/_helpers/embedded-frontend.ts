@@ -169,6 +169,12 @@ const ROOT_MODULES = new Set([
 export async function installEmbeddedRoutes(page: any): Promise<void> {
   await page.route(`${ORIGIN_URL}**`, async (route: any) => {
     const url = new URL(route.request().url());
+    // Settings > System asks for the phone connection when it opens. This
+    // stands in for a build that has none; a test of its own registers more.
+    if (url.pathname === "/internal/mobile/panel") {
+      await route.fulfill({ json: { available: false, pairing: { stage: "none" } } });
+      return;
+    }
     const assetPath = resolveAssetPath(url.pathname);
     if (!assetPath) {
       await route.fulfill({

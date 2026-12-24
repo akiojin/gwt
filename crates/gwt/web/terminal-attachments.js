@@ -184,8 +184,7 @@ export function createTerminalAttachments({
           }
         }
         const previous = currentAttachmentOperations.get(windowId);
-        previous?.retire(false);
-        if (previous) attachmentProgressControllers.delete(previous.operationId);
+        if (previous && !previous.supersede()) attachmentProgressControllers.delete(previous.operationId);
         dismissAttachmentNotice?.(windowId, previous?.operationId);
         const abortController = new AbortController();
         const fileCount = files.length;
@@ -193,7 +192,7 @@ export function createTerminalAttachments({
         const state = {
           phase: "Uploading", filename: fileCount === 1 ? displayAttachmentBasename(files[0]?.name) : "",
           totalBytes: totalFileBytes(files), loadedBytes: 0,
-          submission: "not_attempted", terminal: null, visible: true, retired: false,
+          submission: "not_attempted", terminal: null, visible: true, retired: false, superseded: false,
         };
 
         function isCurrent() { return currentAttachmentOperations.get(windowId) === controller; }
@@ -263,6 +262,22 @@ export function createTerminalAttachments({
           if (surface) surface.hidden = true;
           if (report && state.terminal !== "attached") reportAttachmentNotice?.({ windowId, operationId, message: state.phase });
         }
+        // A newer attachment takes the surface. Whether this one, already sent,
+        // still has an outcome to report.
+        function supersede() {
+          state.superseded = state.submission === "sent" && !state.terminal;
+          retire(false);
+          return state.superseded;
+        }
+        function applySupersededProgress(event) {
+          if (!sameAttachmentTarget(expectedTarget, event.expected_target)) return;
+          if (!["attached", "failed", "outcome_unknown"].includes(event.phase)) return;
+          attachmentProgressControllers.delete(operationId);
+          if (event.phase === "attached") return;
+          const outcome = event.phase === "failed" ? "Could not attach" : "Outcome unknown";
+          const message = [outcome, state.filename, event.message].filter(Boolean).join(". ");
+          reportAttachmentNotice?.({ windowId, operationId, message });
+        }
         function reconcile() {
           if (state.retired || !isCurrent()) return;
           if (!targetIsCurrent()) retire();
@@ -282,6 +297,7 @@ export function createTerminalAttachments({
           render();
         }
         function applyBackendProgress(event) {
+          if (state.superseded) { applySupersededProgress(event); return; }
           if (!isCurrent() || state.retired || state.terminal || event.id !== windowId || state.submission === "not_attempted") return;
           if (!targetIsCurrent()) { retire(); return; }
           if (!event.expected_target) { unknown("Outcome unknown. Refresh the application before attaching again."); return; }
@@ -296,7 +312,7 @@ export function createTerminalAttachments({
           else { state.phase = attachmentPhaseLabel(event.phase); render(); }
         }
         const controller = {
-          operationId, signal: abortController.signal, retire, reconcile, submit, fail, applyBackendProgress,
+          operationId, signal: abortController.signal, retire, supersede, reconcile, submit, fail, applyBackendProgress,
           canUpload: () => !!expectedTarget && !state.terminal && !state.retired,
           setUploadProgress(loadedBytes, totalBytes = null) {
             if (state.terminal || state.retired || !isCurrent()) return;
@@ -374,8 +390,26 @@ export function createTerminalAttachments({
         return attachments;
       }
 
-      async function uploadPastedImage(windowId, blob, { mimeType, filename, intent } = {}) {
+      // One upload at a time per window: a second paste or drop waits for the
+      // first instead of cancelling it. It keeps the target it was made for.
+      const attachmentUploads = new Map();
+      function uploadInOrder(windowId, intent, upload) {
+        const previous = attachmentUploads.get(windowId);
+        if (previous) intent ??= { captured: captureAttachmentTarget?.(windowId) ?? null };
+        const run = () => upload(intent);
+        const current = previous ? previous.then(run, run) : run();
+        attachmentUploads.set(windowId, current);
+        const done = () => { if (attachmentUploads.get(windowId) === current) attachmentUploads.delete(windowId); };
+        current.then(done, done);
+        return current;
+      }
+
+      function uploadPastedImage(windowId, blob, { mimeType, filename, intent } = {}) {
         const file = uploadFileFromImageBlob(blob, mimeType, filename);
+        return uploadInOrder(windowId, intent, captured => sendPastedImage(windowId, file, { mimeType, filename, intent: captured }));
+      }
+
+      async function sendPastedImage(windowId, file, { mimeType, filename, intent }) {
         const progress = createAttachmentProgressController(windowId, [file], intent);
         if (!progress.canUpload()) return;
         try {
@@ -769,7 +803,11 @@ export function createTerminalAttachments({
           return;
         }
 
-        const progress = createAttachmentProgressController(windowId, files);
+        await uploadInOrder(windowId, undefined, intent => uploadDroppedFiles(windowId, files, intent));
+      }
+
+      async function uploadDroppedFiles(windowId, files, intent) {
+        const progress = createAttachmentProgressController(windowId, files, intent);
         if (!progress.canUpload()) return;
         try {
           const attachments = await uploadFilesAsAttachments(files, progress);

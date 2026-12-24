@@ -80,6 +80,17 @@ pub(crate) struct AccountPoolProbe {
     other_environments: Vec<String>,
 }
 
+/// A pane without an account looks again this often. Signing in, or another
+/// tool freeing an account, reaches it no other way.
+const ACCOUNT_RECHECK: time::Duration = time::Duration::minutes(5);
+/// The account list is saved by another gwt process while this one reads it.
+const ACCOUNT_READ_RETRY: time::Duration = time::Duration::minutes(1);
+
+fn next_account_check(reset: Option<UtcTimestamp>, now: UtcTimestamp) -> UtcTimestamp {
+    let recheck = now + ACCOUNT_RECHECK;
+    reset.map_or(recheck, |reset| reset.min(recheck))
+}
+
 struct SwitchRequest {
     incarnation: u64,
     account_id: String,
@@ -87,6 +98,8 @@ struct SwitchRequest {
     account_deleted: bool,
     selected: Option<String>,
     probing: bool,
+    /// The account list could not be read; said once, tried again quietly.
+    read_failed: bool,
 }
 
 struct RetiredAccountPane {
@@ -188,7 +201,9 @@ impl OwnerState {
                 account_deleted: deleted.is_some(),
                 selected: None,
                 probing: false,
+                read_failed: false,
             });
+            state.next_check = None;
             state.replay = None;
             state.replay_incarnation = None;
         }
@@ -262,6 +277,7 @@ impl OwnerState {
             account_deleted: false,
             selected: None,
             probing: false,
+            read_failed: false,
         });
         state.next_check = None;
         state.replay_incarnation = None;
@@ -358,15 +374,15 @@ impl OwnerState {
         wall: UtcTimestamp,
     ) -> Option<Instant> {
         self.account_switches
-            .values()
-            .filter(|state| {
-                state.retired.is_some()
+            .iter()
+            .filter(|(id, state)| {
+                (state.retired.is_some() || self.runtimes.contains_key(*id))
                     && state
                         .request
                         .as_ref()
                         .is_some_and(|request| !request.probing)
             })
-            .filter_map(|state| state.next_check)
+            .filter_map(|(_, state)| state.next_check)
             .min()
             .map(|at| now + std::time::Duration::try_from(at - wall).unwrap_or_default())
     }
@@ -385,9 +401,11 @@ impl OwnerState {
                     && if state.retired.is_some() {
                         state.next_check.is_some_and(|at| at <= now)
                     } else {
-                        self.runtimes
-                            .get(id)
-                            .is_some_and(|runtime| ready_to_switch(runtime, request))
+                        state.next_check.is_none_or(|at| at <= now)
+                            && self
+                                .runtimes
+                                .get(id)
+                                .is_some_and(|runtime| ready_to_switch(runtime, request))
                     };
                 ready.then(|| id.clone())
             })
@@ -540,13 +558,18 @@ impl OwnerState {
         {
             return;
         }
+        let now = UtcTimestamp::now();
         let Ok(pool) = pool else {
-            state.request = None;
-            state.next_check = None;
-            self.account_switch_notice(id, "Could not read execution accounts for the switch.");
+            state.next_check = Some(now + ACCOUNT_READ_RETRY);
+            if !std::mem::replace(&mut request.read_failed, true) {
+                self.account_switch_notice(
+                    id,
+                    "Could not read execution accounts for the switch. gwt tries again every minute.",
+                );
+            }
             return;
         };
-        let now = UtcTimestamp::now();
+        request.read_failed = false;
         let signed_in = pool.signed_in.iter().map(String::as_str);
         // An explicit request looks at the configured priority. A quota
         // refusal instead walks forward from the account that was refused.
@@ -581,11 +604,15 @@ impl OwnerState {
             );
             return;
         }
-        state.next_check = request
+        let reset = request
             .selected
             .is_none()
             .then(|| state.attempts.next_reset(signed_in, now))
             .flatten();
+        state.next_check = request
+            .selected
+            .is_none()
+            .then(|| next_account_check(reset, now));
         if state.retired.is_some() {
             self.launch_switched_account(id);
             return;
@@ -597,9 +624,9 @@ impl OwnerState {
             "Resuming with another account".into()
         } else if missing_conversation && !pool.signed_in.is_empty() {
             "Waiting to resume (the tool has no saved conversation)".into()
-        } else if request.account_deleted && state.next_check.is_none() {
+        } else if request.account_deleted && reset.is_none() {
             deleted_account_hold(&pool.other_environments)
-        } else if let Some(reset) = state.next_check {
+        } else if let Some(reset) = reset {
             format!(
                 "{} {})",
                 crate::pm_limit::ACCOUNT_RESETS_AT,
@@ -913,6 +940,67 @@ mod tests {
             super::deleted_account_hold(&[]),
             "Waiting to resume (no signed-in account for this tool)"
         );
+    }
+
+    #[test]
+    fn a_pane_without_an_account_always_has_a_next_check() {
+        let now = "2026-12-25T00:00:00Z".parse().unwrap();
+        let minutes = |minutes| now + time::Duration::minutes(minutes);
+        // No account is signed in, or none says when it resets.
+        assert_eq!(super::next_account_check(None, now), minutes(5));
+        // An account may be signed in long before a distant reset.
+        assert_eq!(
+            super::next_account_check(Some(minutes(180)), now),
+            minutes(5)
+        );
+        assert_eq!(super::next_account_check(Some(minutes(2)), now), minutes(2));
+    }
+
+    #[test]
+    fn a_failed_read_of_the_accounts_is_tried_again() {
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let (mut state, _receiver, _handle) = super::super::owner_fixture(root.path());
+        let mut events = state.events.subscribe();
+        state.account_switches.insert(
+            "pane".into(),
+            AccountSwitchState {
+                request: Some(super::SwitchRequest {
+                    incarnation: 1,
+                    account_id: "used".into(),
+                    reason: gwt_agent::AccountSwitchReason::RateLimit,
+                    account_deleted: false,
+                    selected: None,
+                    probing: true,
+                    read_failed: false,
+                }),
+                retired: Some(super::RetiredAccountPane {
+                    source: gwt_agent::Session::new(
+                        root.path(),
+                        "work",
+                        gwt_agent::AgentId::ClaudeCode,
+                    ),
+                    cols: 80,
+                    rows: 24,
+                }),
+                ..Default::default()
+            },
+        );
+        for attempt in 0..2 {
+            state.input_jobs += 1;
+            let before = super::UtcTimestamp::now();
+            state.account_pool_probed("pane", 1, Err(std::io::Error::other("busy")));
+            let next = state.account_switches["pane"].next_check;
+            assert!(
+                next.is_some_and(|at| at >= before + time::Duration::minutes(1)),
+                "the stopped pane would never be opened again"
+            );
+            assert!(state
+                .next_account_switch_deadline(Instant::now(), super::UtcTimestamp::now())
+                .is_some());
+            // Said once, however often it fails.
+            assert_eq!(events.try_recv().is_ok(), attempt == 0);
+        }
     }
 
     #[test]
