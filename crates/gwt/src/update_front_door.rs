@@ -678,7 +678,7 @@ fn stage_graceful_update_apply_with_ops<T>(
         let _lock = gwt_core::update::pending_update_manifest_lock(
             &gwt_core::update::pending_update_dir(),
         )?;
-        if gwt_core::update::load_update_resume_marker().is_some() {
+        if gwt_core::update::update_awaits_restart(UtcTimestamp::now()) {
             return Err("An update is already awaiting restart.".to_string());
         }
         if respect_defer {
@@ -737,6 +737,7 @@ fn stage_graceful_update_apply_with_ops<T>(
                 recorded_at: UtcTimestamp::now().to_rfc3339(),
                 message: Some(err.clone()),
                 notify_on_gui_startup: false,
+                target_exe: marker.target_exe.clone(),
             };
             if let Err(error) = gwt_core::update::persist_update_apply_result(&result) {
                 gwt_core::update::log_update_event(
@@ -832,6 +833,7 @@ fn apply_pending_manifest_and_exit(
         projects: Vec::new(),
         attempt: 1,
         helper_pid: None,
+        target_exe: gwt_core::update::update_resume_target(),
     };
     stage_graceful_update_apply(manifest, &marker, true, || {
         retirement.retire(|| {}, || false)
@@ -936,11 +938,12 @@ fn permits_pending_manifest_at_bootstrap(
 ) -> bool {
     if gwt_core::update::load_update_resume_marker()
         .is_some_and(|marker| marker.to_version == manifest.version)
+        && gwt_core::update::update_awaits_restart(UtcTimestamp::now())
     {
         // Both manual and automatic attempts must settle before another apply.
         return false;
     }
-    let attempted = gwt_core::update::load_update_apply_result().is_some_and(|result| {
+    let attempted = gwt_core::update::load_own_update_apply_result().is_some_and(|result| {
         result.to_version == manifest.version
             && result.outcome == gwt_core::update::UpdateApplyOutcome::Failure
     });
@@ -1459,6 +1462,7 @@ mod poll_state_tests {
             }],
             attempt: 1,
             helper_pid: None,
+            target_exe: None,
         }
     }
 
