@@ -1933,6 +1933,9 @@ pub struct HomeProjectConversationView {
     /// The queue's own waiting count; Home never recounts the items.
     pub waiting_count: usize,
     pub decisions: Vec<gwt_core::decision_queue::DecisionItem>,
+    /// Cards the PM took back, with when and why. Not waiting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawn: Vec<gwt_core::decision_queue::DecisionItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation: Option<crate::pm_conversation::HomeConversationPage>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1965,6 +1968,7 @@ impl HomeProjectConversationView {
             pm_interrupted: false,
             waiting_count: queue.waiting_count,
             decisions: queue.items,
+            withdrawn: queue.withdrawn,
             conversation: None,
             error,
         }
@@ -6313,6 +6317,7 @@ mod tests {
             Ok(gwt_core::decision_queue::QueueSnapshot {
                 waiting_count: 1,
                 items: vec![item],
+                withdrawn: Vec::new(),
             }),
         );
         let event = BackendEvent::HomeConversation {

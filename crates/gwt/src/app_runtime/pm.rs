@@ -1577,9 +1577,7 @@ impl AppRuntime {
         }
         self.provider_api_error_holds
             .get(window_id)
-            .filter(|error| {
-                error.transient && error.summary.starts_with("Selected model is at capacity")
-            })
+            .filter(|error| error.is_codex_at_capacity() || error.is_codex_interrupted())
             .map(|error| error.summary.as_str())
     }
 

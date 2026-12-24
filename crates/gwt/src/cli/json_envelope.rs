@@ -1880,7 +1880,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "hook.doctor" => hook_doctor(params)?,
         "memory.add" => memory_add(params)?,
         "decision.register" | "decision.list" | "decision.attach" | "decision.merge"
-        | "decision.answer" | "decision.defer" => {
+        | "decision.answer" | "decision.defer" | "decision.withdraw" => {
             decision_operation(envelope.operation.as_str(), params)?
         }
         "discussion.update" => discussion_update(params)?,
@@ -2913,6 +2913,7 @@ fn decision_operation(
                     "question",
                     "materials",
                     "options",
+                    "option_effects",
                     "recommendation",
                     "reason",
                 ],
@@ -2925,6 +2926,7 @@ fn decision_operation(
                 question: optional_string(params, "question")?,
                 materials: optional_string(params, "materials")?,
                 options: optional_string_vec(params, "options")?,
+                option_effects: optional_string_vec(params, "option_effects")?,
                 recommendation: optional_string(params, "recommendation")?,
                 reason: optional_string(params, "reason")?,
                 session_id: None,
@@ -2955,6 +2957,21 @@ fn decision_operation(
             DecisionCommand::Answer {
                 id: required_string(params, "id")?,
                 answer: required_string(params, "answer")?,
+            }
+        }
+        "decision.withdraw" => {
+            reject_unknown_params(params, &["id", "gone", "subject", "reason"], operation)?;
+            let gone = required_string(params, "gone")?;
+            DecisionCommand::Withdraw {
+                id: required_string(params, "id")?,
+                gone: gwt_core::decision_queue::GonePremise::parse(&gone).ok_or_else(|| {
+                    CliParseError::InvalidJson(format!(
+                        "params.gone must be {}",
+                        gwt_core::decision_queue::GonePremise::NAMES
+                    ))
+                })?,
+                subject: required_string(params, "subject")?,
+                reason: required_string(params, "reason")?,
             }
         }
         _ => {

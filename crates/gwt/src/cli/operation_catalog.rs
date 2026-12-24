@@ -206,6 +206,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "decision.withdraw",
+        aliases: &[],
+    },
+    Operation {
         name: "diagnostics.cpu",
         aliases: &[],
     },
