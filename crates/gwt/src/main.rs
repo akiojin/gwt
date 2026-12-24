@@ -12393,6 +12393,7 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::RuntimeDaemonEnsureTick) => {
                 app.retry_project_observation_invalidations();
                 app.ensure_runtime_daemons_for_open_projects();
+                app.share_boards_of_open_projects();
             }
             Event::UserEvent(UserEvent::TerminalConvergenceTick) => {
                 app.retry_project_observation_invalidations();

@@ -9602,20 +9602,14 @@ impl AppRuntime {
     pub(crate) fn ensure_runtime_daemons_for_open_projects(&mut self) {
         self.sync_orphan_context();
         self.daemon_supervisor.reap_finished_children();
-        let mut seen = HashSet::new();
-        let roots: Vec<_> = self
-            .project_contexts()
-            .into_iter()
-            .filter(|context| {
-                self.tab(&context.tab_id)
-                    .is_some_and(|tab| !tab.migration_pending)
-            })
-            .filter(|context| seen.insert(context.project_key.clone()))
-            .map(|context| context.project_root)
-            .collect();
-        for root in &roots {
-            self.ensure_runtime_daemon_for(root);
+        for root in self.settled_project_roots() {
+            self.ensure_runtime_daemon_for(&root);
         }
+    }
+
+    /// Give every open project's Board its turn with GitHub Discussions.
+    pub(crate) fn share_boards_of_open_projects(&self) {
+        let roots = self.settled_project_roots();
         if roots.is_empty() {
             return;
         }
@@ -9625,6 +9619,20 @@ impl AppRuntime {
         {
             tracing::debug!(%error, "skipped one Board sharing check");
         }
+    }
+
+    /// One root per open project, without those still being migrated.
+    fn settled_project_roots(&self) -> Vec<PathBuf> {
+        let mut seen = HashSet::new();
+        self.project_contexts()
+            .into_iter()
+            .filter(|context| {
+                self.tab(&context.tab_id)
+                    .is_some_and(|tab| !tab.migration_pending)
+            })
+            .filter(|context| seen.insert(context.project_key.clone()))
+            .map(|context| context.project_root)
+            .collect()
     }
 
     /// Make sure a runtime daemon serves `project_root`.
