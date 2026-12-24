@@ -4950,7 +4950,7 @@ fn a_claude_usage_limit_exit_is_attributed_to_the_panes_own_agent() {
 
     let failure = runtime.issue_monitor_failure_for_window(
         &window_id,
-        CLAUDE_USAGE_LIMIT_SCREEN,
+        &current_claude_usage_limit_screen(),
         gwt_agent::SessionMode::Normal,
     );
 
@@ -4968,7 +4968,7 @@ fn a_claude_usage_limit_exit_is_attributed_to_the_panes_own_agent() {
     );
     assert!(
         resets_at.is_some(),
-        "`resets Aug 20 at 6am` carries a usable instant even without a year"
+        "a month and day carry a usable instant even without a year"
     );
 }
 

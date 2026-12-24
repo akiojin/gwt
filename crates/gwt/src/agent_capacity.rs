@@ -232,7 +232,14 @@ mod notification_tests {
             "roster Manual prefs cannot undo machine Auto"
         );
 
-        std::fs::write(crate::machine_agent_settings::path(), b"corrupt").unwrap();
+        let policy_path = crate::machine_agent_settings::path();
+        std::fs::write(&policy_path, b"corrupt").unwrap();
+        let recovered = CapacityUpdate::read_with(&root, Some(&manual), |_| sample.clone());
+        assert_eq!(
+            recovered.limits, auto.limits,
+            "the last good copy answers for an unreadable policy"
+        );
+        std::fs::write(policy_path.with_extension("last-good.json"), b"corrupt").unwrap();
         let retained = CapacityUpdate::read_with(&root, Some(&manual), |_| sample.clone());
         assert_eq!(
             retained.limits, manual.limits,

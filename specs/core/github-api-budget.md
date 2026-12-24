@@ -3,7 +3,7 @@ id: github-api-budget
 title: GitHub API 予算の徹底改善 — ポイントコスト会計・hot path の REST 化・差分取得・単一ゲート収束
 area: core
 version: 5
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -56,7 +56,7 @@ Issue #3891 / #3928 / #3933 / #3963 で「観測と抑制の骨格」は着地�
 
 - **FR-001**: ポイントコスト会計: gwt が発行する全 GraphQL クエリに `rateLimit { cost remaining resetAt nodeCount }` を含め、`SpawnRecord` に `cost` を追加して台帳を「呼び出し回数」から「消費ポイント」へ切り替える。`ThrottlePolicy` の burst / reserve をポイント基準で再定義する。`gh` CLI 経由で cost を得られない経路は FR-002 / FR-004 で段階的に置換する。（2026-12-25 補足：予算を数える単位は FR-009 による）
 - **FR-002**: hot path の REST 化: `pr list --state merged`（→ `GET /repos/{o}/{r}/pulls?state=closed&per_page=100`）、`issue list --state all`（→ `GET /repos/{o}/{r}/issues?state=all&since=`）、open PR inventory を REST core 予算へ移す。`classify_gh_args` に REST 経路の選択肢を実装し、`pr` / `issue` / `search` / `project` を無条件 GraphQL に倒す分類を解く。
-- **FR-003**: 差分取得と条件付きリクエスト: ETag / `If-None-Match` を `~/.gwt/github-budget/` 隣に永続化し 304 を無課金として扱う。merged PR は最後に見た merge 以降の差分取得（`since` / cursor 前進）に置き換え、`--limit 999` の全件再取得を廃止する（#3821 の恒久解）。
+- **FR-003**: 差分取得と条件付きリクエスト: ETag / `If-None-Match` を `~/.gwt/github-budget/` 隣に永続化し 304 を無課金として扱う。merged PR は最後に見た merge 以降の差分取得（`since` / cursor 前進）に置き換え、`--limit 999` の全件再取得を廃止する（#3821 の恒久解）。 控えは `~/.gwt/cache/rest-conditional/` に置き、課題の一覧、起動待ちの課題の一覧、閉じた PR の一覧に使う。失敗は控えで隠さない。
 - **FR-004**: 全経路を単一ゲートへ収束: `gwt-github` の `HttpIssueClient`（`client/http.rs` の reqwest 直叩き）を `github_budget` に接続する（spawn 前 `suppressed_spawn_detail` 相当 / 成功時 `record_spawn` + cost / 失敗時 `record_block`）。agent pane が撃つ `gh` を hook 経由で少なくとも台帳に計上する（抑止は段階導入）。（2026-12-25 補足：単一ゲートの台帳は、FR-010 により gwtd が 1 つ持つ）
 - **FR-005**: N+1 の除去: completion probe を Issue ごとの timeline query から 1 回の bulk query（GraphQL alias 束ね、または merged PR 側 `closingIssuesReferences` の再利用）へ置き換え、候補数に対してクエリ数が線形に増えない契約をテストで固定する。
 - **FR-006**: backoff 解除と復帰の保証: `reset_at` 経過後の最初の tick で scan が自動再開する。backoff 中の `launch_now` は黙殺せず「backoff 中・再開予定時刻」を返す。復帰時に `last_error` をクリアする（#3737）。
@@ -141,3 +141,4 @@ Issue #6877 の契約（原典「Issue #6877: automatic scan retries retain boun
 - v3 r1（2026-12-09、#8149）：原典に同じ ID の無い行（AC-001〜AC-012）を原典（Issue #4093 の spec コメント 6206262278、2026-11-13 更新）と照合し、いずれも原典と同文であることを確かめた（差し替えなし）。原典にあって本ファイルに無かった ID なしの箇条 3 件を原文のまま追加した（「振る舞い」へ Issue #4308 節のユーザーストーリー US-4308 と Given／When／Then のシナリオ、「設計」へ Issue #6877 節の冒頭にある ID なしの要件）。子 Issue の節の「Acceptance:」「Non-goals:」の段落は、受け入れ基準の節の方針（各 owner Issue が保持する）に従い収録していない。既存の行は変更なし。
 - v4 r1（2026-12-10、#8149）：段落単位の欠け 11 件を原典（Issue の spec コメント）から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 4 行（「Out of scope:」「Non-goals:」の段落）、受け入れ基準に AC-013〜AC-019 の 7 行（「Acceptance:」の段落。元は ID なし、補完時に付番）。文面は原典のまま、補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。
 - v5 r1（2026-12-25、#8149）：意味変更。裁定30（2026-12-13、設計者議論の結論の採用）の、予算の単位、台帳の置き場、Discussions の同期の主体を FR-009〜FR-011・AC-020・AC-021 として足した。
+- v5 r2（2026-12-25）：FR-003 の条件付きリクエストの控えの置き場と、使う一覧を書いた。

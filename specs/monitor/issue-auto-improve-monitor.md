@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 11
+version: 12
 revision: 1
 status: current
 depends_on: []
@@ -382,6 +382,8 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-4158-5: issue.monitor.config.set と GUI から allowed_labels を追加/削除/空配列へ更新できる。GUI 専用の ON 制限は許可ラベルには適用しない。daemon/GUI の disk rebase で設定を保全する。（廃止済み：設計正本 #7007 項目 142 の決定「許可するラベルは…廃止した」により、この行のうち「許可するラベル」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-4158-6: GUI/agent status に allowed_labels、label_excluded_count、label_excluded_issues を同じ観測から返す。除外番号は open Issue のラベル不一致を表し、実行中 Issue の将来の再 admission 除外も含む。（廃止済み：設計正本 #7007 項目 142 の決定「許可するラベルは…廃止した」により、この行のうち「許可するラベル」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-4158-7: 通常 scan の live listing がラベル追加/削除を反映する。手動 issue.view refresh は不要
+- FR-8169-1（#8169 実装に入れない親）: open の sub-issue を持ち、機械が読める受け入れ基準の無い open Issue は、自動補充で端末の待ち行列に入れない。自動補充がすでに入れた行は、起動が始まっていなければ外す。利用者や PM が明示して積んだ行は、そのままにする。親子の関係は scan が読んだ一覧から取り、GitHub の読み取りを増やさない。本文を読めていない Issue は、基準が無いとはみなさない。除外した番号と理由は status の `terminal_queue_refill.excluded` に出す。積む指示そのものを断る規則は specs/core/scheduler.md の FR-040 が定める（自動補充は PM の割り当てに置き換わるまでの当面の方式）。
+- FR-8169-2（#8169 配送の状態が分からないときの起動文）: 作業ブランチと配信先の比較に失敗したときの起動文は、配信先より進んでいるとも、未配送のソースがあるとも書かない。先に取得して `git log origin/<base>..HEAD` で確かめることと、ソースのコミットがあれば verify.run、PR、マージで届けることを書き、分からない間は Issue を閉じないと書く。未配送と書くのは、比較に成功して差分があったときだけとする。（specs/monitor/issue-monitor-autonomous-mode.md FR-119 の「unknown delivery」の扱いを、起動文について具体にしたもの）
 - FR-5080-1（#5080 queue-label inbox completeness）: REST `state=open&labels=gwt-queued` の HTTP continuation を終端まで読む。一般 Issue 一覧の10ページ予算は維持し、queue label の完全集合だけを合成する。一般一覧が capped の場合は全open集合の LiveIncomplete provenance を維持する。途中失敗は部分集合をcompleteにせず、full refreshのfreshnessを進めない。
 - FR-5080-2: scan は queue-labelled open Issue を membership の有無にかかわらず state row として観測する。未admitted行は既存 Skipped と exclusion_reason で説明し、launch queue/claim/needs_human を増やさない。hold/readiness/実行中binding/terminal state と既存 claim owner/expiry/reason を保持する。
 - FR-5080-3: canonical `issue.label add gwt-queued confirm_queue:true` が changed:true を返した後の scan/status にその行を持たせる。ラベル付与を暗黙的な launch admission としない
@@ -622,6 +624,8 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - AC-4158-3: status の設定/除外件数/番号と GUI/JSON 設定更新を確認する。
 - AC-4158-4: 次スキャンの除外/復帰、実行中 binding/slot 保護、自動補充/urgent を確認する。
 - AC-4158-5: focused Rust/JS tests、fmt/Clippy と isolated checkout headed Chromium の dark/light、console/page error ゼロを確認する。
+- AC-8169-1: 受け入れ基準の無い親は、sub-issue があると分かった次の scan で自動補充の行から外れ、sub-issue と、受け入れ基準のある親は残る。保存済みの待ち行列を読み直しても戻らない。status に番号と理由が出る。明示して積むと残る。（検証方法：`issue_8169_auto_refill_skips_a_parent_without_acceptance_criteria`）
+- AC-8169-2: 配信先と同じ作業ブランチの起動文は、未配送のソースを主張しない。比較できないときの起動文は、進んでいると書かず、確かめる手順を書き、閉じる指示を含まない。（検証方法：`relaunch_prompt_delivers_an_ahead_owner_branch_and_closes_an_equal_one`）
 - AC-5140-1: Windowless launches release their slot after the deadline, including after scan commit and restart; claim release addresses the latest expired claim.
 - AC-5140-2: Scanning and admission continue while another windowless delivery is pending and capacity remains.
 - AC-5140-3: Durable and compatibility launching rows expose elapsed-time diagnostics and reach launch failure within the deadline.
@@ -1053,5 +1057,6 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 - v6 r1（2026-12-10、#8149）：意味変更。2026-12-10 のオーナー裁定の要点 (1)(2)(3)(4)(5) と向きが逆の要件 13 行に「置き換え」と後継を明記した（行の全体ではなく、当該の部分が対象）。文面は変えていない。対象：既定値 FR-001／候補・補充を Monitor が自動で決める FR-003・FR-159・FR-165・FR-4158-2・FR-4158-4／依存を Monitor が読む FR-086・FR-088／完了やマージを Monitor が確定させる FR-019・FR-024・FR-090・FR-127・FR-147。FR-4862-R1（窓が無くなったときの自動の再投入）は、PM の判断なしにやり直してよい範囲が未決（specs/core/scheduler.md の未決事項 6）のため、裁定との関係だけを書き、置き換えとは明記していない。全文を読んで付けなかった行：FR-008（同時起動数の既定。根拠は #7007 項目 146・164 で、2026-12-10 の裁定の要点には無い）、FR-075（失敗の証拠の保持で、やり直しを決める主体を定めていない）、FR-4158-5・FR-4158-7（ラベルの設定と読み取りで、候補を決める行ではない。ラベルの役目は specs/core/scheduler.md の未決事項 3）。FR-4158-1・FR-085・FR-087 は v5 r1 で「廃止済み」と明記済み。受け入れ基準の側には付けていない。
 - v7 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-4158-5。文面は変えていない。
 - v8 r1（2026-12-10、#8149）：段落単位の欠け 36 件を原典（Issue の spec コメント）から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 12 行（「Out of scope:」「Non-goals:」の段落）、受け入れ基準に AC-136〜AC-159 の 24 行（「Acceptance:」の段落。元は ID なし、補完時に付番）。文面は原典のまま、補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。
-- v10 r1（2026-12-25、#8526）：意味変更。追跡していない生きた担当がいる課題を人の対応待ちに変える条文（FR-5248-4）を、同居を理由に止めない裁定（2026-12-10 C07、specs/core/same-worktree-cohabitation.md FR-004）に合わせた。課題は開始待ちのまま残り、担当が作業中だという理由を出す。
-- v11 r1（2026-12-25、#8526）：意味変更。FR-158・AC-138 のうち、`urgent` の課題を通常の順番の上に重ねる部分に置き換えを明記した。並びは PM が決めた順だけになる。
+- v10 r1（2026-12-24、#8169）：open の sub-issue を持ち受け入れ基準の無い親を自動補充に入れないこと（FR-8169-1、AC-8169-1）と、配送の状態が分からないときの起動文（FR-8169-2、AC-8169-2）を足した。
+- v11 r1（2026-12-25、#8526）：意味変更。追跡していない生きた担当がいる課題を人の対応待ちに変える条文（FR-5248-4）を、同居を理由に止めない裁定（2026-12-10 C07、specs/core/same-worktree-cohabitation.md FR-004）に合わせた。課題は開始待ちのまま残り、担当が作業中だという理由を出す。
+- v12 r1（2026-12-25、#8526）：意味変更。FR-158・AC-138 のうち、`urgent` の課題を通常の順番の上に重ねる部分に置き換えを明記した。並びは PM が決めた順だけになる。
