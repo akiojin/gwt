@@ -24,6 +24,15 @@ pub struct CriterionJudgment {
     pub owner_approval: Option<String>,
 }
 
+/// Issue starts that wait for the user (FR-026 and FR-028 of the first-run
+/// setup specification).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartGateAction {
+    Read,
+    ProposeFirstOrder { order: String },
+    AskAboutOutsideIssue { issue_number: u64, summary: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IssueCommand {
     SpecReadAll {
@@ -236,6 +245,11 @@ pub enum IssueCommand {
     MonitorSchedule {
         project_root: Option<std::path::PathBuf>,
         action: crate::issue_monitor::AgentScheduleAction,
+    },
+    /// What waits for the user's own answer before an Issue may start.
+    MonitorStartGate {
+        project_root: Option<std::path::PathBuf>,
+        action: StartGateAction,
     },
     /// Issue #8951: areas and shared items of the members in one worktree.
     MonitorAssignment {

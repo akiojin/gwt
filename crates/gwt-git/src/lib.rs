@@ -20,6 +20,7 @@ pub mod pr_status;
 pub mod refs;
 pub mod release_status;
 pub mod repository;
+pub mod repository_writers;
 pub mod worktree;
 mod worktree_inventory;
 

@@ -15,6 +15,8 @@ pub enum IssueStartWaitCode {
     NotReady,
     /// Somebody outside the project wrote the Issue.
     SourceReview,
+    /// The user has not agreed to the project's first order yet.
+    FirstOrder,
     /// An agent the scheduler did not start works on the Issue.
     AlreadyWorking,
     /// Another host or user holds the claim.
@@ -312,6 +314,15 @@ impl IssueMonitorState {
     /// they follow the Issue's own.
     fn push_project_waits(&self, prefs: &SharedPrefs, now: &str, waits: &mut Vec<IssueStartWait>) {
         use IssueStartWaitCode as Code;
+        if let Some(reason) = self.start_gate.first_order_exclusion() {
+            waits.push(
+                IssueStartWait::new(
+                    Code::FirstOrder,
+                    "Waiting for your answer to the PM's first order.",
+                )
+                .detail(Some(reason)),
+            );
+        }
         if !self.config.enabled {
             waits.push(IssueStartWait::new(
                 Code::AutoStartStopped,

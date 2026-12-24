@@ -358,6 +358,10 @@ pub(super) fn run_with_data<E: CliEnv>(
             project_root,
             action,
         } => run_monitor_schedule(env, project_root.as_deref(), action, out)?,
+        IssueCommand::MonitorStartGate {
+            project_root,
+            action,
+        } => run_monitor_start_gate(env, project_root.as_deref(), action, out)?,
         IssueCommand::MonitorAssignment {
             project_root,
             action,
@@ -1930,6 +1934,42 @@ fn run_monitor_schedule<E: CliEnv>(
     )
     .map_err(|error| io_as_api_error(io::Error::other(error)))?;
     out.push_str(&serde_json::to_string(&schedule).map_err(super::serde_as_api_error)?);
+    out.push('\n');
+    Ok(0)
+}
+
+fn run_monitor_start_gate<E: CliEnv>(
+    env: &E,
+    project_root: Option<&Path>,
+    action: super::StartGateAction,
+    out: &mut String,
+) -> Result<i32, SpecOpsError> {
+    use super::StartGateAction;
+    let root = issue_monitor_project_root(env, project_root)?;
+    let reply = match action {
+        StartGateAction::Read => serde_json::to_value(
+            crate::issue_monitor::read_start_gate(&root).map_err(io_as_api_error)?,
+        ),
+        StartGateAction::ProposeFirstOrder { order } => {
+            guard_assignment_authority(&root, "issue.monitor.first_order.propose")?;
+            serde_json::to_value(
+                crate::issue_monitor::propose_first_order(&root, &order)
+                    .map_err(io_as_api_error)?,
+            )
+        }
+        StartGateAction::AskAboutOutsideIssue {
+            issue_number,
+            summary,
+        } => {
+            guard_assignment_authority(&root, "issue.monitor.outside_issue.ask")?;
+            serde_json::to_value(
+                crate::issue_monitor::ask_about_outside_issue(&root, issue_number, &summary)
+                    .map_err(io_as_api_error)?,
+            )
+        }
+    }
+    .map_err(super::serde_as_api_error)?;
+    out.push_str(&reply.to_string());
     out.push('\n');
     Ok(0)
 }

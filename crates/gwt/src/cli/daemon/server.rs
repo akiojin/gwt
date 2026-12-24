@@ -10550,6 +10550,12 @@ fn scan_issue_monitor_from_source(
         || crate::issue_monitor_worker::github_remote_owner_and_repo(&scope.project_root),
     )?;
     monitor.set_source_repository(Some((&owner, &repo)));
+    crate::issue_monitor_worker::refresh_start_gate_for_scan(
+        &mut monitor,
+        &scope.project_root,
+        &owner,
+        &repo,
+    );
     timing.next("candidate-load");
     // Issue #8651 (FR-8651-1): every stage before launch preparation shares the
     // scan deadline minus the launch reserve.

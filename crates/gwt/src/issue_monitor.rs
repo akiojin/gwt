@@ -80,8 +80,13 @@ pub use restore_wait::{
     refuse_issue_restores, IssueMonitorRestoreCandidate, IssueMonitorRestoreWait, RestoreHost,
 };
 mod retention;
+mod start_gate;
 mod start_wait;
 mod tiers;
+pub use start_gate::{
+    ask_about_outside_issue, hold_until_first_order, propose_first_order, read_start_gate,
+    refresh_start_gate, take_start_answers, IssueStartGate, StartGateView, StartQuestionState,
+};
 pub use start_wait::{grouping_issue_refusal, IssueStartWait, IssueStartWaitCode, GROUPS_ISSUES};
 pub(crate) use tiers::record_work_done_tier_landing;
 pub use tiers::{
@@ -1327,6 +1332,10 @@ pub struct IssueMonitorPrefs {
     /// `false` preserves SPEC #3165 human-gated behavior exactly (FR-001).
     #[serde(default)]
     pub autonomous_mode: bool,
+    /// What still waits for the user's own answer before an Issue may start
+    /// (the first-run-setup specification, FR-026 and FR-028).
+    #[serde(default, skip_serializing_if = "IssueStartGate::is_open")]
+    pub start_gate: IssueStartGate,
     /// Issue #3917 AC-5: close delivered Issues after their work merges.
     /// `None` follows `autonomous_mode`; `Some` is an explicit override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1531,6 +1540,7 @@ impl Default for IssueMonitorPrefs {
             completion_records: Vec::new(),
             closure_records: Vec::new(),
             autonomous_mode: false,
+            start_gate: IssueStartGate::default(),
             auto_close_merged_issues: None,
             merged_issue_settlements: Vec::new(),
             autonomous_tuning: AutonomousTuning::default(),
@@ -6153,6 +6163,8 @@ pub struct IssueMonitorState {
     closure_held: BTreeSet<u64>,
     /// SPEC #3200 FR-001: opt-in autonomous (unattended) resolution mode.
     autonomous_mode: bool,
+    #[serde(default)]
+    start_gate: IssueStartGate,
     /// Issue #3917 AC-5: auto-close override; `None` follows `autonomous_mode`.
     #[serde(default)]
     auto_close_merged_issues: Option<bool>,
@@ -9705,6 +9717,7 @@ impl IssueMonitorState {
             newly_certified_issues: BTreeSet::new(),
             closure_held: BTreeSet::new(),
             autonomous_mode: false,
+            start_gate: IssueStartGate::default(),
             auto_close_merged_issues: None,
             merged_issue_settlements: BTreeMap::new(),
             stop_deadline_ms: None,
@@ -9907,6 +9920,7 @@ impl IssueMonitorState {
             state.merge_closure_record(record);
         }
         state.autonomous_mode = prefs.autonomous_mode;
+        state.start_gate = prefs.start_gate;
         state.auto_close_merged_issues = prefs.auto_close_merged_issues;
         for settlement in prefs.merged_issue_settlements {
             state
@@ -10090,6 +10104,7 @@ impl IssueMonitorState {
             completion_records: self.completion_records.values().cloned().collect(),
             closure_records: self.closure_records.values().cloned().collect(),
             autonomous_mode: self.autonomous_mode,
+            start_gate: self.start_gate.clone(),
             auto_close_merged_issues: self.auto_close_merged_issues,
             merged_issue_settlements: self.merged_issue_settlements.values().cloned().collect(),
             stop_deadline_ms: self.stop_deadline_ms,
@@ -13705,6 +13720,8 @@ impl IssueMonitorState {
         }
         self.launch_usage_threshold_percent = disk.launch_usage_threshold_percent;
         self.autonomous_mode = disk.autonomous_mode;
+        // Written only by the first open, the author check and the user's answer.
+        self.start_gate = disk.start_gate.clone();
         // Issue #4037: the drain is raised and cleared through controls that
         // commit to disk, so disk owns it like the other config switches.
         self.update_drain = disk.update_drain.clone();
@@ -17787,15 +17804,12 @@ impl IssueMonitorState {
                             })
                         {
                             item.exclusion_reason.clone().or_else(|| {
-                                issue_monitor_candidate_exclusion(
-                                    &item.issue,
-                                    self.source_repository,
-                                )
-                                .map(|(_, reason)| reason)
-                                .or_else(|| {
-                                    (!self.allows_issue_labels(&item.issue))
-                                        .then(|| "excluded by allowed labels".to_string())
-                                })
+                                self.candidate_exclusion(&item.issue)
+                                    .map(|(_, reason)| reason)
+                                    .or_else(|| {
+                                        (!self.allows_issue_labels(&item.issue))
+                                            .then(|| "excluded by allowed labels".to_string())
+                                    })
                             })
                         } else {
                             item.exclusion_reason.clone()
@@ -21495,7 +21509,7 @@ impl IssueMonitorState {
                         })
                     });
                 (matches!(
-                    issue_monitor_candidate_exclusion(&item.issue, self.source_repository),
+                    self.candidate_exclusion(&item.issue),
                     Some((
                         MonitorInboxState::NotReady | MonitorInboxState::SourceExcluded,
                         _
@@ -21559,7 +21573,8 @@ impl IssueMonitorState {
             self.label_excluded_issues.remove(&issue_number);
         }
         let mut existing = self.inbox_item(issue_number).cloned();
-        let exclusion = issue_monitor_candidate_exclusion(&issue, self.source_repository)
+        let exclusion = self
+            .candidate_exclusion(&issue)
             .or_else(|| self.grouping_exclusion(&issue))
             .or_else(|| {
                 (!allowed).then(|| {
@@ -23116,9 +23131,11 @@ impl IssueMonitorState {
     /// Explain why new work lacks trusted source evidence. Existing-pane ACKs
     /// are checked separately and do not authorize a new materializer or pane.
     pub fn launch_source_exclusion(&self, issue_number: u64) -> Option<String> {
+        if let Some(reason) = self.start_gate.first_order_exclusion() {
+            return Some(reason);
+        }
         match self.inbox_item(issue_number) {
-            Some(item) => issue_monitor_source_exclusion(&item.issue, self.source_repository)
-                .map(|(_, reason)| reason),
+            Some(item) => self.source_exclusion(&item.issue).map(|(_, reason)| reason),
             None if self.source_repository == IssueMonitorSourceRepository::Other => None,
             None => Some("Issue provenance unavailable; refresh required".to_string()),
         }
@@ -23131,6 +23148,7 @@ impl IssueMonitorState {
         issue: &IssueMonitorIssue,
     ) -> Option<(MonitorInboxState, String)> {
         issue_monitor_source_exclusion(issue, self.source_repository)
+            .or_else(|| self.outside_exclusion(issue))
     }
 
     /// The claim slots still open, paired with the ordered queue entries a
@@ -23784,7 +23802,7 @@ impl IssueMonitorState {
         if self
             .inbox_item(delivery.issue_number)
             .map_or(!self.allowed_labels.is_empty(), |item| {
-                issue_monitor_candidate_exclusion(&item.issue, self.source_repository).is_some()
+                self.candidate_exclusion(&item.issue).is_some()
                     || !self.allows_issue_labels(&item.issue)
             })
         {
@@ -28054,9 +28072,9 @@ impl IssueMonitorState {
         self.review_windows.remove(&issue_number);
         // Releasing an old launch does not waive the current candidate gate,
         // including when this fence is replayed after a prefs rebase.
-        let exclusion = self.inbox_item(issue_number).and_then(|item| {
-            issue_monitor_candidate_exclusion(&item.issue, self.source_repository)
-        });
+        let exclusion = self
+            .inbox_item(issue_number)
+            .and_then(|item| self.candidate_exclusion(&item.issue));
         // A block observed after requeue belongs to the new attempt. Only
         // another explicit release or the normal expiry check can lift it.
         let blocked = !revoke_claims
@@ -29584,7 +29602,7 @@ impl IssueMonitorState {
                     && issue.is_spec()
                     && Self::issue_completion_decision(issue) == IssueCompletionDecision::Incomplete
                     && self.allows_issue_labels(issue)
-                    && issue_monitor_candidate_exclusion(issue, self.source_repository).is_none()
+                    && self.candidate_exclusion(issue).is_none()
                     && {
                         let criteria = crate::issue_monitor_gate::classify_acceptance_criteria(
                             issue.body.as_deref().unwrap_or(""),
@@ -30361,7 +30379,7 @@ impl IssueMonitorState {
         };
         if item.issue.state != IssueMonitorIssueState::Open
             || !self.allows_issue_labels(&item.issue)
-            || issue_monitor_candidate_exclusion(&item.issue, self.source_repository).is_some()
+            || self.candidate_exclusion(&item.issue).is_some()
         {
             return;
         }
@@ -30661,7 +30679,7 @@ pub fn scan_issue_monitor_candidates(
         .filter(|issue| {
             issue.state == IssueMonitorIssueState::Open
                 && monitor.allows_issue_labels(issue)
-                && issue_monitor_candidate_exclusion(issue, monitor.source_repository).is_none()
+                && monitor.candidate_exclusion(issue).is_none()
                 && monitor.grouping_exclusion(issue).is_none()
                 && monitor.scan_dependency_exclusion(issue.number).is_none()
                 && !monitor
