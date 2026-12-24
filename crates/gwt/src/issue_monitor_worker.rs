@@ -7828,7 +7828,6 @@ pub(crate) mod tests {
         let selection = crate::select_launch_profile(
             monitor.launch_profile_pool(),
             &Default::default(),
-            &[],
             None,
             "2026-07-02T00:00:10Z",
         );
