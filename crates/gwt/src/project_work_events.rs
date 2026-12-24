@@ -22,6 +22,7 @@
 //! run this off the UI thread.
 
 mod local_payloads;
+mod surviving_copies;
 
 use local_payloads::{FileIdentities, LocalPayloadBuilder, LocalPayloads};
 use std::{
@@ -29,6 +30,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
 };
+use surviving_copies::SurvivingCopies;
 
 use gwt_core::work_events_intake::{
     content_fingerprint, ingest_work_event_sources_with_local_path,
@@ -1093,6 +1095,11 @@ where
     let verified_lookup = std::cell::Cell::new(
         (!rebuild_required).then_some(VerifiedGroupLookup::Intake(&stored_group_snapshots)),
     );
+    let mut surviving = SurvivingCopies::new(
+        project_root,
+        &shard_snapshots_dir,
+        worktree_entries.iter().map(worktree_group_name).collect(),
+    );
     // Keep only one worktree's descriptors alive. A fleet checkout can expose
     // the same thousands of shards through hundreds of worktrees.
     for group in worktree_group_scans(
@@ -1148,10 +1155,14 @@ where
                     )
                 })
                 .collect();
-            match group_additions(&mut store, &group.name, &discovered, Some(&mut retired)) {
+            let additions =
+                group_additions(&mut store, &group.name, &discovered, Some(&mut retired))
+                    .map(|keys| keys.into_iter().map(str::to_owned).collect())
+                    .or_else(|| surviving.settle_changed_worktree(&mut store, &group, &discovered));
+            match additions {
                 Some(keys) => {
                     summary.sources_skipped += discovered.len() - keys.len();
-                    new_local_keys.extend(keys.into_iter().map(str::to_owned));
+                    new_local_keys = keys;
                 }
                 None => {
                     rebuild_required = true;
@@ -1222,12 +1233,16 @@ where
         .map(str::to_owned)
         .collect::<Vec<_>>();
     for name in vanished_local {
-        if !source_discovery_failed {
-            let _ = std::fs::remove_file(shard_snapshot_path(&shard_snapshots_dir, &name));
-        }
-        if store.group(&name).is_some_and(|group| group.sources > 0) {
+        if store.group(&name).is_some_and(|group| group.sources > 0)
+            && !(!rebuild_required
+                && !source_discovery_failed
+                && surviving.cover_removed_worktree(&store, &name))
+        {
             rebuild_required = true;
             summary.note_rebuild_trigger(WorkEventsRebuildCause::WorktreeVanished, Some(&name));
+        }
+        if !source_discovery_failed {
+            let _ = std::fs::remove_file(shard_snapshot_path(&shard_snapshots_dir, &name));
         }
         vanished_groups.push(name);
     }
@@ -1523,6 +1538,9 @@ where
             record_scanned_groups(&mut store, &scanned_groups, &[]);
             for name in &vanished_groups {
                 store.remove_group(name);
+            }
+            if !source_discovery_failed {
+                store.record(SOURCE_LIST, discovered_source_list_fingerprint);
             }
             if save_intake_store(&mut store, &mut summary) {
                 retired.forget_resolved();
@@ -2425,6 +2443,20 @@ struct LocalGroupScan {
     /// Sources this scan stands for: `sources.len()`, or the recorded
     /// count for a verified group.
     source_count: usize,
+    /// The sidecar this scan writes once the group has been compared: until
+    /// then the previous one says what the ledger folded (#8631).
+    _sidecar: DeferredSidecar,
+}
+
+/// Saves the scanned bucket snapshots when dropped.
+struct DeferredSidecar(Option<ShardBucketSnapshots>);
+
+impl Drop for DeferredSidecar {
+    fn drop(&mut self) {
+        if let Some(snapshots) = self.0.take() {
+            snapshots.save();
+        }
+    }
 }
 
 /// Evidence accepted for the discovery pass. A cached payload only defers
@@ -2485,7 +2517,7 @@ struct WorktreeEventScan {
 
 impl WorktreeEventScan {
     fn into_group(mut self) -> Option<LocalGroupScan> {
-        let group = if let Some(record) = self.verified {
+        Some(if let Some(record) = self.verified {
             LocalGroupScan {
                 name: self.group,
                 context: self.context,
@@ -2493,6 +2525,7 @@ impl WorktreeEventScan {
                 sources: Vec::new(),
                 verified_snapshot: true,
                 source_count: record.source_count,
+                _sidecar: DeferredSidecar(Some(self.snapshots)),
             }
         } else {
             #[cfg(test)]
@@ -2536,10 +2569,9 @@ impl WorktreeEventScan {
                 source_count: sources.len(),
                 sources,
                 verified_snapshot: false,
+                _sidecar: DeferredSidecar(Some(self.snapshots)),
             }
-        };
-        self.snapshots.save();
-        Some(group)
+        })
     }
 }
 
@@ -2664,6 +2696,12 @@ fn worktree_container(
     }))
 }
 
+/// The intake group one worktree's event store belongs to.
+fn worktree_group_name(entry: &crate::worktree_inventory::WorktreeEntry) -> String {
+    let events_dir = entry.path.join(EVENTS_TREE_DIR);
+    source_group(&format!("{SOURCE_WORKTREE}{}", events_dir.display())).to_owned()
+}
+
 fn scan_worktree_entry(
     entry: &crate::worktree_inventory::WorktreeEntry,
     shard_snapshots_dir: Option<&Path>,
@@ -2673,8 +2711,7 @@ fn scan_worktree_entry(
     let context = container_context(container.as_deref());
     let legacy_path = entry.path.join(EVENTS_TREE_PATH);
     let events_dir = entry.path.join(EVENTS_TREE_DIR);
-    let group_key = format!("{SOURCE_WORKTREE}{}", events_dir.display());
-    let group = source_group(&group_key).to_owned();
+    let group = worktree_group_name(entry);
     let mut snapshots = ShardBucketSnapshots::default();
     if let Some(dir) = shard_snapshots_dir {
         snapshots.path = Some(shard_snapshot_path(dir, &group));
@@ -6347,9 +6384,239 @@ mod tests {
             .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
             .expect("touch staged shard");
         std::fs::rename(&staged, &main_shard).expect("replace shard");
+        let touched = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+        // Issue #8631: the same event under a new mtime. Only a store that had
+        // settled by the previous pass left a record to compare it with.
+        assert!(!cfg!(unix) || !touched.projection_rebuilt, "{touched:?}");
+        assert_matches_fresh("touch");
+
+        std::fs::remove_file(&main_shard).expect("remove shard");
+        write_shard(&repo, "evt-group-main", "work-group-main-variant");
         let change = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
         assert!(change.projection_rebuilt, "{change:?}");
         assert_matches_fresh("change");
+    }
+
+    /// A main worktree and a detached linked one, both holding the shards of
+    /// `shared`, ingested once from settled stores.
+    #[cfg(unix)]
+    struct GoneWorktree {
+        temp: tempfile::TempDir,
+        repo: PathBuf,
+        linked: PathBuf,
+        works: PathBuf,
+        state: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl GoneWorktree {
+        fn new(shared: &[&str]) -> Self {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let repo = temp.path().join("repo");
+            std::fs::create_dir_all(&repo).expect("repo dir");
+            init_repo(&repo);
+            for id in shared {
+                write_shard(&repo, id, &format!("work-{id}"));
+            }
+            let works = temp.path().join("state/works.json");
+            let state = works.with_file_name("work-events-intake.json");
+            let fixture = Self {
+                linked: temp.path().join("linked"),
+                temp,
+                repo,
+                works,
+                state,
+            };
+            fixture.add_linked(&["--detach"], shared);
+            fixture
+        }
+
+        fn add_linked(&self, branch: &[&str], shards: &[&str]) {
+            run(gwt_core::process::hidden_command("git")
+                .args(["worktree", "add", "--force"])
+                .args(branch)
+                .arg(&self.linked)
+                .current_dir(&self.repo));
+            for id in shards {
+                write_shard(&self.linked, id, &format!("work-{id}"));
+            }
+        }
+
+        fn remove_linked(&self) {
+            run(gwt_core::process::hidden_command("git")
+                .args(["worktree", "remove", "--force"])
+                .arg(&self.linked)
+                .current_dir(&self.repo));
+        }
+
+        fn ingest(&self) -> WorkEventsIngestSummary {
+            for worktree in [&self.repo, &self.linked] {
+                if worktree.join(EVENTS_TREE_DIR).is_dir() {
+                    settle_event_store(worktree);
+                }
+            }
+            ingest_project_work_events_paths(&self.repo, &self.works, &self.state)
+        }
+
+        /// The state and the Works a derivation from scratch arrives at.
+        fn assert_matches_fresh(&self, label: &str) {
+            let fresh = self.temp.path().join(label).join("works.json");
+            let fresh_state = fresh.with_file_name("work-events-intake.json");
+            ingest_project_work_events_paths(&self.repo, &fresh, &fresh_state);
+            assert_eq!(
+                load_work_events_intake_state(&self.state),
+                load_work_events_intake_state(&fresh_state),
+                "{label}"
+            );
+            assert_eq!(folded_work_items(&self.works), folded_work_items(&fresh));
+        }
+    }
+
+    #[cfg(unix)]
+    fn assert_incremental(summary: &WorkEventsIngestSummary) {
+        assert!(
+            !summary.projection_rebuilt && summary.rebuild_trigger.is_none(),
+            "{summary:?}"
+        );
+    }
+
+    /// Issue #8631: removing a worktree must not derive the whole history
+    /// again when the worktrees that remain hold the same events.
+    #[cfg(unix)]
+    #[test]
+    fn removed_worktree_whose_events_survive_keeps_the_pass_incremental() {
+        let fixture = GoneWorktree::new(&["evt-a", "evt-b"]);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(fixture.temp.path());
+        assert!(fixture.ingest().projection_rebuilt);
+        fixture.remove_linked();
+
+        assert_incremental(&fixture.ingest());
+        fixture.assert_matches_fresh("removed");
+        let quiet = fixture.ingest();
+        assert_incremental(&quiet);
+        assert_eq!(quiet.sources_rederived, 0, "{quiet:?}");
+    }
+
+    /// A landed branch's worktree is removed while no other worktree has its
+    /// events yet: the ref that merged it does.
+    #[cfg(unix)]
+    #[test]
+    fn removed_worktree_whose_events_landed_in_a_ref_keeps_the_pass_incremental() {
+        let fixture = GoneWorktree::new(&["evt-a"]);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(fixture.temp.path());
+        write_shard(&fixture.linked, "evt-landed", "work-evt-landed");
+        run(gwt_core::process::hidden_command("git")
+            .args(["add", "-f", EVENTS_TREE_DIR])
+            .current_dir(&fixture.linked));
+        run(gwt_core::process::hidden_command("git")
+            .args(["commit", "-m", "landed"])
+            .current_dir(&fixture.linked));
+        let ref_update = |name: &str| {
+            run(gwt_core::process::hidden_command("git")
+                .args(["update-ref", name, "HEAD"])
+                .current_dir(&fixture.linked));
+        };
+        ref_update("refs/remotes/origin/develop");
+        assert!(fixture.ingest().projection_rebuilt);
+        fixture.remove_linked();
+
+        assert_incremental(&fixture.ingest());
+        let items = folded_work_items(&fixture.works).to_string();
+        assert!(items.contains("work-evt-landed"), "{items}");
+    }
+
+    /// An event only the removed worktree held leaves the history, which only
+    /// a rebuild can do. The same id with another payload is no copy of it.
+    #[cfg(unix)]
+    #[test]
+    fn removed_worktree_with_an_event_of_its_own_still_rebuilds() {
+        for variant in [None, Some("work-evt-own-of-another-size")] {
+            let fixture = GoneWorktree::new(&["evt-a"]);
+            let _home = gwt_core::test_support::ScopedGwtHome::set(fixture.temp.path());
+            write_shard(&fixture.linked, "evt-own", "work-evt-own");
+            if let Some(work) = variant {
+                write_shard(&fixture.repo, "evt-own", work);
+            }
+            fixture.ingest();
+            fixture.remove_linked();
+
+            let summary = fixture.ingest();
+            assert!(summary.projection_rebuilt, "{variant:?}: {summary:?}");
+            assert_eq!(
+                summary.rebuild_trigger.expect("trigger").cause,
+                WorkEventsRebuildCause::WorktreeVanished
+            );
+            fixture.assert_matches_fresh("own");
+        }
+    }
+
+    /// An intake checkout is removed and created again under the same name
+    /// between two passes: every file has a new mtime, no event is new.
+    #[cfg(unix)]
+    #[test]
+    fn recreated_worktree_keeps_the_pass_incremental_and_folds_new_events() {
+        let fixture = GoneWorktree::new(&["evt-a", "evt-b"]);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(fixture.temp.path());
+        fixture.ingest();
+        fixture.remove_linked();
+        // `evt-b` is gone from this checkout but survives in the main one.
+        fixture.add_linked(&["--detach"], &["evt-a", "evt-new"]);
+
+        let summary = fixture.ingest();
+        assert_incremental(&summary);
+        assert_eq!(summary.sources_ingested, 1, "{summary:?}");
+        let items = folded_work_items(&fixture.works).to_string();
+        for work in ["work-evt-a", "work-evt-b", "work-evt-new"] {
+            assert!(items.contains(work), "{work}: {items}");
+        }
+        let quiet = fixture.ingest();
+        assert_incremental(&quiet);
+        assert_eq!(quiet.sources_rederived, 0, "{quiet:?}");
+        fixture.assert_matches_fresh("recreated");
+    }
+
+    /// On another branch the same sources can belong to another container.
+    #[cfg(unix)]
+    #[test]
+    fn worktree_recreated_on_another_branch_still_rebuilds() {
+        let fixture = GoneWorktree::new(&["evt-a"]);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(fixture.temp.path());
+        fixture.ingest();
+        fixture.remove_linked();
+        fixture.add_linked(&["-b", "other"], &["evt-a"]);
+
+        let summary = fixture.ingest();
+        assert_eq!(
+            summary.rebuild_trigger.expect("trigger").cause,
+            WorkEventsRebuildCause::WorktreeSourceChanged
+        );
+        fixture.assert_matches_fresh("branch");
+    }
+
+    /// The legacy log is no immutable shard: an older version only counts as
+    /// surviving where the same version is.
+    #[cfg(unix)]
+    #[test]
+    fn removed_worktree_needs_its_version_of_the_legacy_log_to_survive() {
+        for survives in [true, false] {
+            let fixture = GoneWorktree::new(&["evt-a"]);
+            let _home = gwt_core::test_support::ScopedGwtHome::set(fixture.temp.path());
+            let line = event_line(
+                "evt-legacy",
+                "work-legacy",
+                "Legacy",
+                "2026-08-12T04:07:00Z",
+            );
+            std::fs::write(fixture.linked.join(EVENTS_TREE_PATH), format!("{line}\n")).unwrap();
+            if survives {
+                std::fs::write(fixture.repo.join(EVENTS_TREE_PATH), format!("{line}\n")).unwrap();
+            }
+            fixture.ingest();
+            fixture.remove_linked();
+            let summary = fixture.ingest();
+            assert_eq!(summary.projection_rebuilt, !survives, "{summary:?}");
+            fixture.assert_matches_fresh("legacy");
+        }
     }
 
     /// Issue #4397 AC-5: a legacy flat `work-events-intake.json` migrates in
