@@ -614,6 +614,9 @@ pub(crate) struct UpdateDrainObservation {
     context: ProjectContext,
     drain: Option<(gwt::IssueMonitorPrefs, gwt::IssueMonitorUpdateDrain)>,
     snapshot: gwt::update_drain::UpdateQuiescenceSnapshot,
+    /// Whether `snapshot` holds the host's executions and leases, which are
+    /// read only while a drain is raised.
+    host_read: bool,
 }
 
 /// A notification-center record about the self-update (AC-12), broadcast to
@@ -11019,13 +11022,8 @@ impl AppRuntime {
         (panes, worktrees)
     }
 
-    /// Complete the captured snapshot on a worker when preparing a launch result.
-    pub(super) fn read_update_quiescence_snapshot(
-        panes: Vec<gwt::update_drain::PaneObservation>,
-        worktrees: Vec<PathBuf>,
-        monitor: &gwt::IssueMonitorState,
-    ) -> gwt::update_drain::UpdateQuiescenceSnapshot {
-        let pending_acquire_claims = monitor
+    fn pending_acquire_claims(monitor: &gwt::IssueMonitorState) -> Vec<u64> {
+        monitor
             .pending_effects()
             .iter()
             .filter_map(|effect| match &effect.payload {
@@ -11034,7 +11032,16 @@ impl AppRuntime {
                 }
                 _ => None,
             })
-            .collect();
+            .collect()
+    }
+
+    /// Complete the captured snapshot on a worker when preparing a launch result.
+    pub(super) fn read_update_quiescence_snapshot(
+        panes: Vec<gwt::update_drain::PaneObservation>,
+        worktrees: Vec<PathBuf>,
+        monitor: &gwt::IssueMonitorState,
+    ) -> gwt::update_drain::UpdateQuiescenceSnapshot {
+        let pending_acquire_claims = Self::pending_acquire_claims(monitor);
         let mut active_executions: Vec<String> = worktrees
             .into_iter()
             .filter(|worktree| {
@@ -11389,46 +11396,71 @@ impl AppRuntime {
         let (panes, worktrees) = self.capture_update_quiescence_inputs();
         let sessions_dir = self.sessions_dir.clone();
         let restoring_session_ids = self.restoring_session_ids();
+        // Only a raised drain reads the host's executions and leases; one of
+        // another reason still shows them as its blockers (Issue #8121).
+        let drain_shown = contexts.iter().any(|context| {
+            self.project_state(context).is_some_and(|state| {
+                state
+                    .issue_monitor_status_cache
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|status| status.update_drain.is_some())
+            })
+        });
         let proxy = self.proxy.clone();
         self.update_drain_scan_in_flight = true;
         let spawn = self.blocking_tasks.try_spawn(move || {
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
                 gwt_core::operation_deadline::now() + std::time::Duration::from_secs(2),
             );
-            let observations =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let drains: Vec<_> = contexts
-                        .into_iter()
-                        .map(|context| {
-                            let drain = Self::read_project_auto_update_drain(&context);
-                            (context, drain)
-                        })
-                        .collect();
-                    // Update recovery cannot depend on enabled Issues scans. Use
-                    // the same exact holder/runtime revalidation on this worker,
-                    // retaining admitted restores until their launch completes.
-                    if drains.iter().any(|(_, drain)| drain.is_some()) {
-                        startup::reap_defunct_active_generations(
-                            &sessions_dir,
-                            &worktrees,
-                            &[],
-                            &restoring_session_ids,
-                            startup::GenerationReaperFailureLog::Debug,
-                        );
-                    }
-                    drains.into_iter().filter_map(|(context, drain)| {
-                        let monitor = gwt::IssueMonitorState::with_prefs(
+            let observations = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let drains: Vec<_> = contexts
+                    .into_iter()
+                    .map(|context| {
+                        let drain = Self::read_project_auto_update_drain(&context);
+                        (context, drain)
+                    })
+                    .collect();
+                // Update recovery cannot depend on enabled Issues scans. Use
+                // the same exact holder/runtime revalidation on this worker,
+                // retaining admitted restores until their launch completes.
+                if drains.iter().any(|(_, drain)| drain.is_some()) {
+                    startup::reap_defunct_active_generations(
+                        &sessions_dir,
+                        &worktrees,
+                        &[],
+                        &restoring_session_ids,
+                        startup::GenerationReaperFailureLog::Debug,
+                    );
+                }
+                // They are the same for every project of this tick.
+                let host_read = drain_shown || drains.iter().any(|(_, drain)| drain.is_some());
+                let host = if host_read {
+                    Self::read_update_quiescence_snapshot(
+                        panes,
+                        worktrees,
+                        &gwt::IssueMonitorState::with_prefs(
                             gwt::IssueMonitorConfig::default(),
-                            drain
-                                .as_ref()
-                                .map(|(prefs, _)| prefs.clone())
-                                .unwrap_or_default(),
-                        );
-                        let snapshot = Self::read_update_quiescence_snapshot(
-                            panes.clone(),
-                            worktrees.clone(),
-                            &monitor,
-                        );
+                            Default::default(),
+                        ),
+                    )
+                } else {
+                    gwt::update_drain::UpdateQuiescenceSnapshot {
+                        panes,
+                        ..Default::default()
+                    }
+                };
+                drains
+                    .into_iter()
+                    .filter_map(|(context, drain)| {
+                        let mut snapshot = host.clone();
+                        if let Some((prefs, _)) = &drain {
+                            snapshot.pending_acquire_claims =
+                                Self::pending_acquire_claims(&gwt::IssueMonitorState::with_prefs(
+                                    gwt::IssueMonitorConfig::default(),
+                                    prefs.clone(),
+                                ));
+                        }
                         if let Err(error) =
                             gwt_core::operation_deadline::ensure_remaining("update drain scan")
                         {
@@ -11439,14 +11471,15 @@ impl AppRuntime {
                             context,
                             drain,
                             snapshot,
+                            host_read,
                         })
                     })
                     .collect()
-                }))
-                .unwrap_or_else(|_| {
-                    tracing::warn!("update drain observer panicked; automatic apply deferred");
-                    Vec::new()
-                });
+            }))
+            .unwrap_or_else(|_| {
+                tracing::warn!("update drain observer panicked; automatic apply deferred");
+                Vec::new()
+            });
             proxy.send(UserEvent::UpdateDrainObserved { now, observations });
         });
         if let Err(error) = spawn {
@@ -11476,7 +11509,7 @@ impl AppRuntime {
         {
             // Reuse the same worker observation as automatic apply. Status
             // callbacks only refresh GUI panes and never scan leases or ECRs.
-            self.update_drain_host_blockers = Some(
+            self.update_drain_host_blockers = observation.host_read.then(|| {
                 gwt::update_drain::update_quiescence(&observation.snapshot)
                     .err()
                     .unwrap_or_default()
@@ -11488,8 +11521,8 @@ impl AppRuntime {
                                 | gwt::update_drain::UpdateBlocker::HeldVerificationLease { .. }
                         )
                     })
-                    .collect(),
-            );
+                    .collect()
+            });
         }
         // A launch can arrive while the durable scan is running. Recheck GUI-owned
         // activity before planning an apply; never trust its older pane snapshot.

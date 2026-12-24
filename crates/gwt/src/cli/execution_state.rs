@@ -1524,6 +1524,48 @@ fn push_startup_scan_failure(
     });
 }
 
+/// Owner ledgers that a pass in this process validated and found to need no
+/// recovery, with the file each verdict was read from. The recovery pass runs
+/// every minute for each project, and re-validating every ledger the project
+/// ever wrote was most of its work (Issue #8121). An Active generation is never
+/// kept: its holder can die without a write to the ledger.
+static RECOVERED_OWNER_LEDGERS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, OwnerLedgerStamp>>,
+> = std::sync::LazyLock::new(Default::default);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct OwnerLedgerStamp {
+    modified: std::time::SystemTime,
+    len: u64,
+}
+
+impl OwnerLedgerStamp {
+    fn read(owner_dir: &Path) -> Option<Self> {
+        let metadata = fs::metadata(owner_dir.join(GENERATION_LEDGER_FILE)).ok()?;
+        Some(Self {
+            modified: metadata.modified().ok()?,
+            len: metadata.len(),
+        })
+    }
+
+    /// `self` was read before the ledger, so a write in between leaves a stamp
+    /// that the next pass does not match.
+    fn remember_recovered(self, owner_dir: &Path) {
+        RECOVERED_OWNER_LEDGERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(owner_dir.to_path_buf(), self);
+    }
+
+    fn is_recovered(self, owner_dir: &Path) -> bool {
+        RECOVERED_OWNER_LEDGERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(owner_dir)
+            == Some(&self)
+    }
+}
+
 /// Inspect every repository owner tree exactly once for the supplied startup
 /// worktree inventory. Invalid roots/entries are fail-closed and isolated;
 /// only integrity-valid current Active generations whose worktree binding can
@@ -1633,6 +1675,10 @@ pub fn inspect_startup_active_generation_ledgers(
                 continue;
             };
             scan.owners_inspected += 1;
+            let stamp = OwnerLedgerStamp::read(&path);
+            if stamp.is_some_and(|stamp| stamp.is_recovered(&path)) {
+                continue;
+            }
             let contents = match read_owner_ledger_from_dir(&path) {
                 Ok(Some(contents)) => contents,
                 Ok(None) => {
@@ -1695,6 +1741,9 @@ pub fn inspect_startup_active_generation_ledgers(
                         })
                 });
             if effective_status != ExecutionControlStatus::Active && replay_event.is_none() {
+                if let Some(stamp) = stamp {
+                    stamp.remember_recovered(&path);
+                }
                 continue;
             }
             let Some(worktree) = worktrees_by_binding
@@ -1753,6 +1802,9 @@ pub fn inspect_startup_active_generation_ledgers(
                 // The owner ledger, projection, and pointer already agree.
                 // Replaying this operation on every startup would be logically
                 // idempotent but would still replace authority files/inodes.
+                if let Some(stamp) = stamp {
+                    stamp.remember_recovered(&path);
+                }
                 continue;
             }
             scan.candidates.push(StartupActiveGenerationCandidate {
@@ -23752,6 +23804,63 @@ mod tests {
             .iter()
             .all(|candidate| candidate.owner != owner));
         assert_eq!(generation_authority_bytes(worktree.path(), owner), before);
+    }
+
+    /// The recovery pass repeats every minute, so a ledger it already settled
+    /// is not validated again until it changes. A holder can die without any
+    /// write, so an Active generation is validated on every pass.
+    #[test]
+    fn issue_8121_recovery_validates_only_active_and_changed_owner_ledgers() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let worktree = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
+        let owner = ExecutionOwnerKey {
+            kind: generation_owner().kind,
+            number: generation_owner().number + 8121,
+        };
+        let (candidate, identity) =
+            startup_reaper_active_fixture(worktree.path(), owner, "issue-8121-recovery");
+        let pass = || {
+            GENERATION_LEDGER_VALIDATION_COUNT.with(|count| count.set(0));
+            let scan = inspect_startup_active_generation_ledgers(&[worktree.path().to_path_buf()]);
+            assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+            assert_eq!(scan.owners_inspected, 1);
+            (
+                scan.candidates.len(),
+                GENERATION_LEDGER_VALIDATION_COUNT.with(std::cell::Cell::get),
+            )
+        };
+        assert_eq!(pass().0, 1);
+        let (candidates, validations) = pass();
+        assert_eq!(candidates, 1, "an Active generation stays a candidate");
+        assert!(validations > 0, "an Active generation is always validated");
+
+        assert!(matches!(
+            reap_startup_defunct_active_generation(
+                &candidate,
+                &gwt_core::paths::gwt_sessions_dir(),
+                &identity,
+                &[]
+            )
+            .unwrap(),
+            StartupActiveGenerationReapOutcome::Reaped
+        ));
+        let (candidates, validations) = pass();
+        assert_eq!(candidates, 0);
+        assert!(validations > 0, "a changed ledger is validated");
+        assert_eq!(pass(), (0, 0), "an unchanged settled ledger is not");
+
+        let context = GenerationTransactionContext::resolve(worktree.path(), owner).unwrap();
+        let ledger = context.owner_dir.join(GENERATION_LEDGER_FILE);
+        let mut bytes = fs::read(&ledger).unwrap();
+        bytes.push(b'\n');
+        fs::write(&ledger, bytes).unwrap();
+        assert!(pass().1 > 0, "a rewritten ledger is validated again");
     }
 
     /// Live and ambiguous exact runtime evidence are both zero-mutation
