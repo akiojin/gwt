@@ -1755,6 +1755,8 @@ Issue を示します。各一覧には、該当する行が 1 件でもあれ�
 `policy.delay_impacts` は依存待ちの Issue ごとに、直接・間接にその Issue に依存する後続を示します。
 自身は含めず、後続が見つからない行は省きます。両項目とも Monitor 不在時は `null`、
 該当なしは `[]` です。所要時間や遅延時間の予測には使えません。
+各 milestone の `delay_impacts` は全体の遅延影響から既存の所属 Issue の到達先だけを
+抽出し、外部の起点と中間 Issue を保持します。Monitor 不在は `null`、該当なしは `[]` です。
 `policy.dependency_reachability` は、供給辺を併合して直接・間接の到達先を
 番号順・重複なしで示します。循環や自己参照でも停止し、根自身を除外します。
 cycle・bundle 宣言だけから辺は作りません。Goal・milestone・ロードマップの各診断も

@@ -1044,6 +1044,7 @@ pub struct GoalDiagnostic {
 #[derive(Debug, Serialize)]
 pub struct MilestoneDiagnostic {
     pub id: String,
+    pub delay_impacts: Option<Vec<DependencyImpactObservation>>,
     pub dependency_observations: Option<Vec<DependencyObservation>>,
     pub dependency_impacts: Option<Vec<DependencyImpactObservation>>,
     pub dependency_reachability: Option<Vec<DependencyImpactObservation>>,
@@ -1494,6 +1495,7 @@ pub fn assess_planning(
             }
             MilestoneDiagnostic {
                 id: milestone.id.clone(),
+                delay_impacts: member_dependency_impacts(delay_impacts.as_deref(), &members),
                 dependency_observations: dependency_observations.as_ref().map(|rows| {
                     rows.iter()
                         .filter(|row| members.contains(&row.issue_number))
@@ -3075,6 +3077,39 @@ mod tests {
             absent["milestones"][0].get("dependency_observations"),
             Some(&Value::Null)
         );
+    }
+
+    #[test]
+    fn milestone_delay_impacts_filter_global_reachability_to_members() {
+        let state: PmPlanningState = serde_json::from_value(json!({
+            "milestones":[{"id":"m","issues":[3,3]}],
+            "roadmap_items":[{"id":"r","milestone_id":"m","issues":[4]}]
+        }))
+        .unwrap();
+        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        monitor.inbox = serde_json::from_value(json!([
+            {"issue_number":1,"state":"blocked_by_dependency","attempts":0},
+            {"issue_number":2,"state":"queued","attempts":0,
+             "dependency":{"blocked_by":[{"number":1}],"cycle":false,"bundle_with":[]}},
+            {"issue_number":3,"state":"queued","attempts":0,
+             "dependency":{"blocked_by":[{"number":2}],"cycle":false,"bundle_with":[]}},
+            {"issue_number":4,"state":"queued","attempts":0,
+             "dependency":{"blocked_by":[{"number":2}],"cycle":false,"bundle_with":[]}}
+        ]))
+        .unwrap();
+        let report = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
+        assert_eq!(
+            report["milestones"][0]["delay_impacts"],
+            json!([{"issue_number":1,"dependent_issues":[3,4]}])
+        );
+        let absent = serde_json::to_value(assess_planning(&state, None)).unwrap();
+        assert_eq!(
+            absent["milestones"][0].get("delay_impacts"),
+            Some(&Value::Null)
+        );
+        monitor.inbox.clear();
+        let empty = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
+        assert_eq!(empty["milestones"][0]["delay_impacts"], json!([]));
     }
 
     #[test]
