@@ -3123,6 +3123,61 @@ body {
   margin-top: var(--space-4);
 }
 
+.settings-card-title {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-muted);
+  font-family: var(--font-body);
+  font-size: var(--type-xs);
+  font-weight: 600;
+}
+
+.settings-card + .settings-card-title {
+  margin-top: var(--space-6);
+}
+
+.settings-card-error {
+  padding: var(--space-2) var(--space-4);
+}
+
+.settings-card-error:empty {
+  display: none;
+}
+
+:root[data-theme] .settings-row-text .settings-row-attention {
+  color: var(--color-warning);
+}
+
+.settings-row-text .settings-value {
+  justify-self: start;
+  max-width: 100%;
+  margin-top: var(--space-1);
+}
+
+.settings-inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.settings-inline-field {
+  display: grid;
+  flex: 1 1 180px;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+
+.settings-inline-field .settings-input {
+  min-width: 0;
+}
+
+:is(.settings-inline-form, .settings-value, .settings-row-control > *)[hidden] {
+  display: none;
+}
+
 .settings-slot {
   display: contents;
 }
@@ -3461,6 +3516,11 @@ body {
   display: flex;
   gap: var(--space-2);
   min-width: 0;
+}
+
+.profile-inline-form button {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .profile-inline-form input {

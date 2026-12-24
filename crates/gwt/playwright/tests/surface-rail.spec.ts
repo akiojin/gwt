@@ -975,8 +975,8 @@ test.describe("Surface rail", () => {
   test.describe("Settings touch navigation", () => {
     test.use({ hasTouch: true });
     const settingsPanelIds = [
-      "system", "supported-agents", "custom-agents", "agent-backends",
-      "usage", "issues", "hooks",
+      "general", "pm", "work", "environment", "board", "metrics", "system",
+      "supported-agents", "custom-agents", "agent-backends", "usage", "issues", "hooks",
     ];
     test("Settings navigation tabs are 44px tap targets on a phone", async ({ page }, info) => {
       const errors = captureBrowserErrors(page);
@@ -990,9 +990,10 @@ test.describe("Surface rail", () => {
       expect(await tabs.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-settings-tab"))))
         .toEqual(settingsPanelIds);
       const heights = () => tabs.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
-      expect(await heights()).toEqual(Array(settingsPanelIds.length).fill(30));
+      const desktopHeights = settingsPanelIds.map((_, index) => index < 7 ? 40 : 34);
+      expect(await heights()).toEqual(desktopHeights);
       await page.setViewportSize({ width: 601, height: 900 });
-      expect(await heights(), "601px retains desktop tab heights").toEqual(Array(settingsPanelIds.length).fill(30));
+      expect(await heights(), "601px retains desktop tab heights").toEqual(desktopHeights);
       for (const width of [320, 390]) {
         await page.setViewportSize({ width, height: 844 });
         const sizes = await tabs.evaluateAll(nodes => nodes.map(node => {
@@ -1020,7 +1021,7 @@ test.describe("Surface rail", () => {
 
     // SPEC #6476 T-005sf: inside the panels, checkboxes were 13-16px, selects
     // and inputs 32px and buttons 36px on a phone. A checkbox's tap target is
-    // its label when it has one, otherwise the box itself.
+    // its label when it has one, otherwise the box itself. A switch is its own.
     test("Settings panel form controls are 44px tap targets on a phone", async ({ page }, info) => {
       const errors = captureBrowserErrors(page);
       await installSurfaceAssets(page);
@@ -1042,7 +1043,7 @@ test.describe("Surface rail", () => {
         .filter(node => !node.closest(".settings-tabs") && (node as HTMLElement).offsetParent !== null)
         .map(node => {
           const input = node as HTMLInputElement;
-          const label = input.type === "checkbox"
+          const label = input.type === "checkbox" && input.getAttribute("role") !== "switch"
             ? input.closest("label") || (input.id ? root.querySelector(`label[for="${input.id}"]`) : null)
             : null;
           const target = (label || node) as HTMLElement;
@@ -1083,11 +1084,11 @@ test.describe("Surface rail", () => {
         await page.screenshot({ path: info.outputPath(`settings-form-${width}.png`) });
       }
       const trust = settings.locator('input[type="checkbox"][id$="settings-system-codex-hooks"]');
-      const label = settings.locator("label", { has: page.locator('input[id$="settings-system-codex-hooks"]') });
+      await settings.getByRole("tab", { name: "Work", exact: true }).tap();
       await expect(trust).toBeEnabled();
       const before = await trust.isChecked();
-      const box = (await label.boundingBox())!;
-      await label.tap({ position: { x: box.width - 4, y: box.height - 4 } });
+      const box = (await trust.boundingBox())!;
+      await trust.tap({ position: { x: box.width - 4, y: box.height - 4 } });
       await expect(trust).toBeChecked({ checked: !before });
       expect(errors, "zero console/page errors").toEqual([]);
     });

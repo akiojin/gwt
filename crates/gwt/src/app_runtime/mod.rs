@@ -12864,9 +12864,12 @@ impl AppRuntime {
             // Issue #7731: so does the first-run setup.
             FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
-            | FrontendEvent::GetSetupChecks
-            | FrontendEvent::SaveGitIdentity { .. }
             | FrontendEvent::StartGithubSignIn { .. } => Vec::new(),
+            // Settings shows the same checks (settings-and-profiles FR-029).
+            FrontendEvent::GetSetupChecks => self.setup_check_events(client_id, None),
+            FrontendEvent::SaveGitIdentity { name, email } => {
+                self.setup_check_events(client_id, Some((name, email)))
+            }
             FrontendEvent::HomePmSend { request_id, .. } => vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::PaneSendResult {

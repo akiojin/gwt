@@ -23,7 +23,7 @@ import { shortIdentifier } from "./time-format.js";
 //   imported as a sibling module.
 // - mountEnvironmentSets(windowData, host): the environment variable sets of
 //   the Profile surface, mounted when their tab opens for the first time.
-// - mountThemeControl(host): the header's theme control. Returns its unmount.
+// - getThemeManager(): the page's one theme preference, or nothing before it starts.
 // - getIndexStatus: per-project shared index status snapshot owned by the
 //   Project Index surface instance created in app.js (E3).
 import { createInteractionGuard } from "./interaction-guard.js";
@@ -169,6 +169,40 @@ function agentLimitNote(status) {
   return `Auto now allows ${agents(limit)}${resources.length ? `, held by ${resources.join(", ")}` : ""}.`;
 }
 
+const SETUP_TOOL_NAMES = { claude: "Claude Code", codex: "Codex" };
+
+// What one check of first-run-setup FR-015 found, and the command that fixes a
+// GitHub sign-in. A check that could not run never reads as something missing.
+function setupCheckText(check) {
+  if (!check) return { text: "Not checked yet." };
+  const unknown = {
+    offline: "Could not check: this computer is offline.",
+    timed_out: "Could not check: it took too long.",
+  }[check.reason] || "Could not check.";
+  const signIn = "gh auth login --hostname github.com --git-protocol https --web --scopes workflow";
+  if (check.id === "github") {
+    if (check.state === "ready") return { text: check.account ? `Signed in as ${check.account}.` : "Signed in." };
+    if (check.reason === "not_installed") return { text: "The GitHub CLI (gh) is not installed. Install it, then check again.", attention: true };
+    if (check.reason === "not_signed_in") return { text: "Not signed in. Run this in a terminal, then check again.", command: signIn, attention: true };
+    if (check.reason === "permission_needed") {
+      return {
+        text: `Signed in${check.account ? ` as ${check.account}` : ""} without a permission gwt needs: ${check.missing.join(", ")}. Run this in a terminal, then check again.`,
+        command: "gh auth refresh --hostname github.com --scopes workflow", attention: true,
+      };
+    }
+    return { text: unknown };
+  }
+  if (check.id === "git") {
+    if (check.state === "ready") return { text: `Changes are recorded as ${check.account} <${check.email}>.` };
+    if (check.reason === "not_installed") return { text: "Git is not installed. Install it, then check again.", attention: true };
+    if (check.reason === "identity_needed") return { text: "Git has no name or email address to record changes with.", attention: true };
+    return { text: unknown };
+  }
+  const name = SETUP_TOOL_NAMES[check.id] || check.id;
+  if (check.state === "ready") return { text: `${name}: signed in` };
+  return { text: `${name}: ${{ not_installed: "not installed", not_signed_in: "not signed in" }[check.reason] || "could not check"}` };
+}
+
 function shellName(path) {
   return path.split(/[\\/]/).pop() || path;
 }
@@ -209,6 +243,32 @@ function settingsSwitch(document, { id = "", label = "", checked = false, disabl
   control.checked = checked;
   control.disabled = disabled;
   return control;
+}
+
+// Settings > General: the same preference as the navigation's toggle, which
+// owns the page-wide ids, so this one carries none.
+function mountThemeChoice(container, themeManager) {
+  const group = container.ownerDocument.createElement("div");
+  group.className = "settings-segment";
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "Theme");
+  const buttons = [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]].map(([value, label]) => {
+    const button = container.ownerDocument.createElement("button");
+    button.type = "button";
+    button.dataset.themeChoice = value;
+    button.textContent = label;
+    button.addEventListener("click", () => themeManager.setTheme(value));
+    return button;
+  });
+  const paint = () => {
+    for (const button of buttons) {
+      button.setAttribute("aria-pressed", String(button.dataset.themeChoice === themeManager.getPreference()));
+    }
+  };
+  paint();
+  group.append(...buttons);
+  container.append(group);
+  return themeManager.subscribe(paint);
 }
 
 function settingsTabId(windowId, tabId) {
@@ -794,7 +854,7 @@ export function createSettingsSurface({
   renderProjectEnvironments = null,
   renderPmEnvironments = null,
   mountEnvironmentSets = null,
-  mountThemeControl = null,
+  getThemeManager = null,
   projectEnvironmentSetsModel = createUiStateStore({}),
   // Issue #7728: the PM half of the project stop/start state.
   projectAutonomyPmModel = createUiStateStore({ paused: null }),
@@ -1067,6 +1127,57 @@ export function createSettingsSurface({
         purgeDetachedSettingsBodies();
         for (const body of settingsWindowBodies) renderMachineSettings(body, state);
       });
+      // FR-029: the state of what gwt uses. Checking runs commands and asks
+      // GitHub, so it happens when General is first shown and on request.
+      const setupChecksModel = createUiStateStore({ checks: null, pending: false, error: "" });
+      function requestSetupChecks(identity = null) {
+        if (setupChecksModel.read().pending) return;
+        setupChecksModel.update(state => ({ ...state, pending: true, error: "" }));
+        send(identity ? { kind: "save_git_identity", ...identity } : { kind: "get_setup_checks" });
+      }
+      function applySetupChecks(event) {
+        const state = setupChecksModel.read();
+        if (!state.pending) return;
+        setupChecksModel.update(() => event.kind === "setup_checks"
+          ? { checks: event.checks || [], pending: false, error: "" }
+          : { ...state, pending: false, error: event.message || "Could not check." });
+      }
+      function renderSetupChecks(body, state = setupChecksModel.read()) {
+        const card = body.querySelector("[data-setup-checks]");
+        if (!card) return;
+        const part = name => card.querySelector(`[data-setup-part="${name}"]`);
+        const text = check => state.pending && !state.checks ? { text: "Checking…" } : setupCheckText(check);
+        const find = id => state.checks?.find(check => check.id === id);
+        for (const id of ["github", "git"]) {
+          const found = text(find(id));
+          part(id).textContent = found.text;
+          part(id).classList.toggle("settings-row-attention", Boolean(found.attention));
+        }
+        const { command } = text(find("github"));
+        part("github-command").textContent = command || "";
+        part("github-command").hidden = !command;
+        part("github-terminal").hidden = !command;
+        const tools = state.checks?.filter(check => check.id !== "github" && check.id !== "git") || [];
+        part("tools").textContent = tools.length ? tools.map(check => setupCheckText(check).text).join(" · ") : text(null).text;
+        part("error").textContent = state.error;
+        part("check").disabled = state.pending;
+        part("check").textContent = state.pending ? "Checking…" : "Check again";
+        const git = find("git");
+        // A form in use keeps what was typed.
+        if (part("git-form").hidden) {
+          part("git-name").value = git?.account || "";
+          part("git-email").value = git?.email || "";
+        } else if (!state.pending && !state.error && git?.state === "ready"
+          && git.account === part("git-name").value.trim() && git.email === part("git-email").value.trim()) {
+          part("git-form").hidden = true;
+        }
+        part("git-change").hidden = !git || git.reason === "not_installed" || !part("git-form").hidden;
+        part("git-save").disabled = state.pending;
+      }
+      setupChecksModel.subscribe(state => state, state => {
+        purgeDetachedSettingsBodies();
+        for (const body of settingsWindowBodies) renderSetupChecks(body, state);
+      });
       // Renderer cache only: the model remains the sole source of settings values.
       const renderedSystemPanels = new WeakMap();
       function renderProjectEnvironmentSet(body, snapshots = projectEnvironmentSetsModel.read()) {
@@ -1130,7 +1241,11 @@ export function createSettingsSurface({
           renderHookCenterPanel(panel, {
             projectRoot: root, state: state[root], available: Boolean(root && root === activeProjectTab()?.project_root),
             onRefresh: () => requestHookDoctor(root), onRepair: () => requestHookDoctor(root, true),
-            onChangeUserHook: change => requestHookDoctor(root, false, false, change),
+            onChangeUserHook: change => {
+              if (change.action === "remove" && !window.confirm(
+                `Remove the hook "${change.script}"? New agent sessions stop running it. The script file stays.`)) return;
+              requestHookDoctor(root, false, false, change);
+            },
           });
         }
       }
@@ -1199,11 +1314,13 @@ export function createSettingsSurface({
       const updateCheckModel = createUiStateStore({ label: "" });
       function applyUpdateCheckLabel(label) {
         updateCheckModel.update(() => ({ label }));
+      }
+      updateCheckModel.subscribe(state => state.label, label => {
         purgeDetachedSettingsBodies();
         for (const body of settingsWindowBodies) {
           body.querySelector("[data-update-check-status]").textContent = label;
         }
-      }
+      });
       function projectSettingsSnapshot(body) {
         const root = body.dataset.settingsProjectRoot || "";
         return issueSettingsModel.read()[root] || {};
@@ -1484,6 +1601,11 @@ export function createSettingsSurface({
         purgeDetachedSettingsBodies();
         if (settingsWindowBodies.size) {
           requestSettingsSnapshots(true);
+          // The answer to a check sent before the connection dropped is lost.
+          if (setupChecksModel.read().pending) {
+            setupChecksModel.update(state => ({ ...state, pending: false }));
+            requestSetupChecks();
+          }
           renderSystemPanelInAllSettingsWindows();
         } else {
           // Works shares this global presentation setting without mounting Settings.
@@ -1626,7 +1748,8 @@ export function createSettingsSurface({
         updateCheck.dataset.updateCheckStatus = "";
         updateCheck.setAttribute("role", "status");
         const themeHost = createDiv("settings-theme-control");
-        body.themeControl = mountThemeControl?.(themeHost) || null;
+        const themeManager = getThemeManager?.();
+        body.themeControl = themeManager ? mountThemeChoice(themeHost, themeManager) : null;
         const directory = createNode("code", "settings-value");
         directory.dataset.machineSetting = "directory";
         // Issue #7731: every step of the first-run setup stays reachable
@@ -1670,6 +1793,64 @@ export function createSettingsSurface({
           }),
           setupRow,
         ));
+
+        const setupPart = (node, name) => {
+          node.dataset.setupPart = name;
+          return node;
+        };
+        const setupField = (name, label, type) => {
+          const field = createNode("label", "settings-inline-field", label);
+          const input = setupPart(createNode("input", "settings-input"), name);
+          input.type = type;
+          input.required = true;
+          field.append(input);
+          return field;
+        };
+        const gitForm = setupPart(createNode("form", "settings-inline-form"), "git-form");
+        gitForm.hidden = true;
+        const saveIdentity = setupPart(createNode("button", "wizard-button", "Save"), "git-save");
+        saveIdentity.type = "submit";
+        const cancelIdentity = rowButton("Cancel", () => { gitForm.hidden = true; renderSetupChecks(body); });
+        gitForm.append(setupField("git-name", "Name", "text"), setupField("git-email", "Email address", "email"), saveIdentity, cancelIdentity);
+        gitForm.addEventListener("submit", event => {
+          event.preventDefault();
+          requestSetupChecks({
+            name: gitForm.querySelector('[data-setup-part="git-name"]').value.trim(),
+            email: gitForm.querySelector('[data-setup-part="git-email"]').value.trim(),
+          });
+        });
+        const commandText = setupPart(createNode("code", "settings-value"), "github-command");
+        commandText.hidden = true;
+        const setupState = name => setupPart(createNode("p", "settings-help"), name);
+        const setupCard = card(
+          row({
+            title: "GitHub",
+            details: [setupState("github"), commandText],
+            controls: [
+              setupPart(rowButton("Open a terminal", () => command("spawn-shell")), "github-terminal"),
+              setupPart(rowButton("Check again", () => requestSetupChecks(), { ariaLabel: "Check what gwt uses again" }), "check"),
+            ],
+          }),
+          row({
+            title: "Git",
+            details: [setupState("git"), gitForm],
+            controls: [setupPart(rowButton("Change", () => {
+              gitForm.hidden = false;
+              renderSetupChecks(body);
+              gitForm.querySelector("input").focus();
+            }, { ariaLabel: "Change the name and email address Git records" }), "git-change")],
+          }),
+          row({
+            title: "Agent tools",
+            details: [setupState("tools")],
+            controls: [rowButton("Manage tools", () => switchSettingsTab(body, "supported-agents"), { action: "manage-agent-tools" })],
+          }),
+        );
+        setupCard.dataset.setupChecks = "";
+        const setupError = setupPart(createNode("p", "settings-status settings-card-error"), "error");
+        setupError.setAttribute("role", "alert");
+        setupCard.append(setupError);
+        machinePanels.general.append(createNode("h3", "settings-card-title", "What gwt uses"), setupCard);
 
         const agentLimit = createNode("input", "settings-input");
         agentLimit.type = "number";
@@ -1865,6 +2046,7 @@ export function createSettingsSurface({
         settingsWindowBodies.add(body);
         body.addEventListener("settings:section-changed", event => {
           if (event.detail.section === "hooks") requestHookDoctor(body.dataset.settingsProjectRoot);
+          if (event.detail.section === "general" && !setupChecksModel.read().checks) requestSetupChecks();
           if (event.detail.section === "environment" && !machinePanels.environment.firstChild) {
             mountEnvironmentSets?.(windowData, machinePanels.environment);
           }
@@ -1891,6 +2073,7 @@ export function createSettingsSurface({
         renderPmEnvironmentsPanel(body);
         requestSettingsSnapshots();
         renderMachineSettings(body);
+        renderSetupChecks(body);
         renderSystemPanel(bodyEl);
         renderSupportedAgentsPanel(panelSupportedAgents, supportedAgentsModel.read().agents, supportedAgentPanelOptions());
         renderedSupportedAgentPanels.set(panelSupportedAgents, supportedAgentsModel.read());
@@ -3037,6 +3220,8 @@ export function createSettingsSurface({
         applySystemSettingsEvent,
         machineSettingsModel,
         applyMachineSettings,
+        setupChecksModel,
+        applySetupChecks,
         applyBoardAuthStatus,
         applyAutostartStatus,
         applyAutostartError,

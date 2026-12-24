@@ -61,7 +61,7 @@ function loadFunctionWithDeps(name, deps) {
   )();
 }
 
-function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, activeProjectTab = () => ({ project_root: "/projects/A", title: "Project A" }) } = {}) {
+function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, getThemeManager, activeProjectTab = () => ({ project_root: "/projects/A", title: "Project A" }) } = {}) {
   const { document, window } = parseHTML("<html><body><main></main></body></html>");
   // linkedom exposes HTMLSelectElement.value as getter-only.
   Object.defineProperty(window.HTMLSelectElement.prototype, "value", { configurable: true, writable: true, value: "" });
@@ -88,7 +88,7 @@ function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, ac
     },
     focusWindowLocally() {},
     activeProjectTab,
-    focusOrSpawnPreset() {}, renderUsagePanel() {}, mountEnvironmentSets,
+    focusOrSpawnPreset() {}, renderUsagePanel() {}, mountEnvironmentSets, getThemeManager,
     indexStatusByProjectRoot: new Map(), pmSettingsPanel: { mount() {} },
     mountIssues(_windowData, host) {
       host.innerHTML = '<div class="issue-bridge-root"><div class="knowledge-monitor-bar"></div><div class="workspace-toolbar"></div><button data-action="monitor-settings"></button></div>';
@@ -809,6 +809,7 @@ test("Issue #5531: mounted Settings recovers all lost reads without replaying wr
     { kind: "get_autostart_status" }, { kind: "list_custom_agents" },
     { kind: "list_agent_backends", agent: "claudeCode" },
     { kind: "list_agent_backends", agent: "codex" },
+    { kind: "get_setup_checks" },
   ]);
   assert.equal(body.querySelector('[aria-label="Allowed labels"]'), draft);
   assert.equal(draft.value, "keep-my-draft");
@@ -1293,7 +1294,7 @@ test("every machine setting has one place", () => {
   surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
   const titles = id => [...body.querySelectorAll(`[data-settings-panel="${id}"] .settings-row-title`)].map(title => title.textContent);
   assert.deepEqual(titles("general"), ["Theme", "Output Language", "Terminal shell", "Settings folder",
-    "Auto-apply updates", "Keyboard shortcuts", "Review first-run setup"]);
+    "Auto-apply updates", "Keyboard shortcuts", "Review first-run setup", "GitHub", "Git", "Agent tools"]);
   assert.deepEqual(titles("pm"), ["Agents"]);
   assert.deepEqual(titles("work"), ["Agent limit", "Isolate agent process trees", "Resource preset", "Agent process priority",
     "CPU limit per agent (%, Windows)", "Build parallelism per agent (jobs)", "Trust gwt-managed Codex hooks", "Monitor output lines"]);
@@ -1379,6 +1380,62 @@ test("Agent limit says what Auto allows now and what holds it there", () => {
     "Auto now allows 1 agent. Measuring what this computer can carry…");
   assert.equal(note({ max_active_agents: 8, max_active_agents_override: 8, agent_capacity: capacity }),
     "Fixed at 8 agents. Auto would allow 3 agents now. Lower it if this computer slows down.");
+});
+
+test("General says what gwt lacks and how to fix it, and checks only when shown or asked", () => {
+  const { surface, body, window, sent } = createSettingsHarness();
+  const checks = () => sent.filter(message => message.kind === "get_setup_checks").length;
+  const part = name => body.querySelector(`[data-setup-part="${name}"]`);
+  const answer = (github, git = { id: "git", state: "ready", account: "Aoi", email: "aoi@example.test" }) => {
+    part("check").click();
+    surface.applySetupChecks({ kind: "setup_checks", checks: [{ id: "claude", state: "ready" },
+      { id: "codex", state: "missing", reason: "not_installed" }, { id: "github", ...github }, git] });
+  };
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  assert.equal(checks(), 1);
+  assert.equal(part("github").textContent, "Checking…");
+  surface.applySetupChecks({ kind: "setup_checks", checks: [] });
+
+  answer({ state: "ready", account: "octo" });
+  assert.equal(part("github").textContent, "Signed in as octo.");
+  assert.equal(part("github-command").hidden, true);
+  assert.equal(part("git").textContent, "Changes are recorded as Aoi <aoi@example.test>.");
+  assert.equal(part("tools").textContent, "Claude Code: signed in · Codex: not installed");
+
+  answer({ state: "missing", reason: "not_signed_in" });
+  assert.match(part("github").textContent, /Not signed in/);
+  assert.match(part("github-command").textContent, /^gh auth login /);
+  assert.equal(part("github-terminal").hidden, false);
+  answer({ state: "missing", reason: "permission_needed", account: "octo", missing: ["workflow"] });
+  assert.match(part("github").textContent, /as octo without a permission gwt needs: workflow/);
+  assert.match(part("github-command").textContent, /^gh auth refresh /);
+  answer({ state: "unknown", reason: "offline" }, { id: "git", state: "missing", reason: "identity_needed" });
+  assert.equal(part("github").textContent, "Could not check: this computer is offline.");
+  assert.equal(part("github").classList.contains("settings-row-attention"), false, "unknown is not missing");
+  assert.match(part("git").textContent, /no name or email/);
+
+  part("git-change").click();
+  part("git-name").value = " Aoi ";
+  part("git-email").value = "aoi@example.test";
+  part("git-form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+  assert.deepEqual(sent.at(-1), { kind: "save_git_identity", name: "Aoi", email: "aoi@example.test" });
+  surface.applySetupChecks({ kind: "first_run_setup_error", message: "Enter an email address." });
+  assert.equal(part("error").textContent, "Enter an email address.");
+  assert.equal(part("git-form").hidden, false, "a refused save keeps the form");
+  part("git-form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+  surface.applySetupChecks({ kind: "setup_checks", checks: [{ id: "git", state: "ready", account: "Aoi", email: "aoi@example.test" }] });
+  assert.equal(part("git-form").hidden, true);
+
+  const before = checks();
+  for (const id of ["work", "general", "system"]) body.querySelector(`[data-settings-tab="${id}"]`).click();
+  assert.equal(checks(), before, "moving between tabs checks nothing again");
+});
+
+test("opening Settings on another section checks nothing", () => {
+  const { surface, body, document, sent } = createSettingsHarness();
+  document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { section: "issues" } }));
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  assert.equal(sent.filter(message => message.kind === "get_setup_checks").length, 0);
 });
 
 test("a saved message leaves with the tab it belongs to and an error stays", () => {
@@ -2086,4 +2143,27 @@ test("issue #7248: Settings update status says when no apply has been recorded",
   const panel = body.querySelector("[data-update-settings-status]");
   assert.match(panel.querySelector("[data-update-last-apply-result]").textContent, /Last update: none recorded/);
   assert.equal(panel.querySelector("[data-update-open-log]"), null);
+});
+
+test("General shows the shared theme preference and the latest update check", () => {
+  let preference = "auto";
+  const watchers = new Set();
+  const manager = {
+    getPreference: () => preference,
+    setTheme(value) { preference = value; for (const notify of watchers) notify(); },
+    subscribe(notify) { watchers.add(notify); return () => watchers.delete(notify); },
+  };
+  const { surface, body } = createSettingsHarness({ getThemeManager: () => manager });
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  const pressed = () => body.querySelector('[data-theme-choice][aria-pressed="true"]').textContent;
+  assert.equal(pressed(), "Auto");
+  manager.setTheme("dark");
+  assert.equal(pressed(), "Dark", "a change made in the navigation shows here");
+  body.querySelector('[data-theme-choice="light"]').click();
+  assert.equal(preference, "light");
+  assert.equal(pressed(), "Light");
+  assert.equal(body.querySelector(".settings-segment [id]"), null, "the navigation's toggle owns the page-wide ids");
+
+  surface.applyUpdateCheckLabel("Up to date");
+  assert.equal(body.querySelector("[data-update-check-status]").textContent, "Up to date");
 });

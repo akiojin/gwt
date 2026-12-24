@@ -1229,7 +1229,6 @@ pub enum FrontendEvent {
     },
     /// Check the agent tools, GitHub and Git on this machine
     /// (first-run-setup FR-015). Response is [`BackendEvent::SetupChecks`].
-    /// Hub connections only, as are the two requests after it.
     GetSetupChecks,
     /// Save the name and email address Git records changes with, then check
     /// again.
@@ -1239,7 +1238,7 @@ pub enum FrontendEvent {
     },
     /// Open the terminal that signs `gh` in to GitHub, or that adds the
     /// permissions a sign-in lacks. It is driven and closed like an account's
-    /// sign-in terminal, under the account id `github`.
+    /// sign-in terminal, under the account id `github`. Hub connections only.
     StartGithubSignIn {
         #[serde(default)]
         add_permission: bool,

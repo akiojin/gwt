@@ -67,7 +67,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createWorkspaceRenderSync } from "/issue-render-sync.js";
       import { createRenderDegradationBanner } from "/render-degradation-banner.js";
       import { createWorkspaceStateNotice } from "/workspace-state-notice.js";
-      import { mountThemeChoice } from "/theme-toggle.js";
       import { createUpdateCtaController, updateApplyFailureNotice, updateApplyResultNotice, updateCheckLabel } from "/update-cta.js";
       // SPEC-2356 Anshin Addendum (FR-040): the in-app attention toaster ships
       // alongside the server-intent desktop notifier in the same module.
@@ -4805,6 +4804,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         applyUpdateApplyFailure,
         applyUpdateCheckLabel,
         applyMachineSettings,
+        applySetupChecks,
         applyIssueSettingsStatus,
         applySettingsRepositoryLabels,
         applySettingsLabelsFailure,
@@ -4846,10 +4846,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         renderProjectEnvironments: renderProjectExecutionEnvironments,
         renderPmEnvironments: renderPmExecutionEnvironments,
         mountEnvironmentSets: mountProfileWindow,
-        mountThemeControl: host => {
-          const themeManager = window.__operatorShell?.themeManager;
-          return themeManager ? mountThemeChoice(host, themeManager) : null;
-        },
+        getThemeManager: () => window.__operatorShell?.themeManager,
         projectEnvironmentSetsModel,
         projectAutonomyPmModel,
         // Issue #8511: the project execution state lives with the project
@@ -5937,6 +5934,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             break;
           case "machine_settings":
             applyMachineSettings(event);
+            break;
+          case "setup_checks":
+          case "first_run_setup_error":
+            applySetupChecks(event);
             break;
           case "autostart_status":
             applyAutostartStatus(event);
