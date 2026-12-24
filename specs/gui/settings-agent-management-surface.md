@@ -3,7 +3,7 @@ id: settings-agent-management-surface
 title: 設定画面のエージェント管理（一覧・インストール・バージョン・更新・自動更新）
 area: gui
 version: 3
-revision: 1
+revision: 2
 status: current
 depends_on:
   - settings-and-profiles
@@ -61,7 +61,7 @@ SPEC-1921（エージェント管理）の Launch Settings 撤去 Amendment に�
 - **FR-008**: インストール／更新はツール管理だけに置く（アカウント画面には置かない）。「本体（CLI）をこの端末に入れる操作」でありアカウントの追加とは別、という説明はツール管理側に集約する。アカウントの行に出す内容は specs/usage/multi-account-pool-proxy.md が持つ。（#7007 項目45）
 - **FR-009**: ツールの更新画面のタイトルは「更新 — ＜ツール名＞」の形に統一する（例：「更新 — Codex」）。（#7007 項目140 の分解単位 (f)）
 - **FR-010**: ツール種別に ZCode を追加する（Z.ai／GLM 用の公式ハーネス。デスクトップアプリが本線で、CLI／TUI もある）。ツール管理の対象にも含める。前提の修正として、GLM Coding Plan がアカウント（契約）であり、ZCode でも Claude Code／Codex／OpenCode 等でも使える形とする（「Z.ai は専用ツールが無く、アカウントは1つ」という旧整理は置き換える）。（#7007 項目86）
-- **FR-011**: ツール種別に Qwen Code と Muse Code を追加し、種別は合計11種とする（Muse Code の詳細は specs/core/muse-code-agent-alignment.md。2026-12-09 のオーナー決定）。Qwen は OAuth 型（Qwen Plus／Pro サブスクリプション契約者向け）と APIキー型（Alibaba Cloud Model Studio の Coding Plan）の両方の経路を持つ。アカウントプールの対象の扱いは項目92・222の確定形に従い、プール対象からは外す（specs/usage/multi-account-pool-proxy.md FR-020）。認証・課金の実態の詳細は同仕様の「資格情報の保持」が持つ。（#7007 項目87）
+- **FR-011**: ツール種別に Qwen Code と Muse Code を追加し、種別は合計11種とする（Muse Code の詳細は specs/core/muse-code-agent-alignment.md。2026-12-09 のオーナー決定。Qwen Code と ZCode の導入と起動の詳細は specs/core/qwen-code-and-zcode-alignment.md）。Qwen は OAuth 型（Qwen Plus／Pro サブスクリプション契約者向け）と APIキー型（Alibaba Cloud Model Studio の Coding Plan）の両方の経路を持つ。アカウントプールの対象の扱いは項目92・222の確定形に従い、プール対象からは外す（specs/usage/multi-account-pool-proxy.md FR-020）。認証・課金の実態の詳細は同仕様の「資格情報の保持」が持つ。（#7007 項目87）
 - **FR-012**: ZCode はセット型として扱う（他のセット型 CLI と同じく、バージョン固定を前提とする）。項目86が残した ZCode の駆動方式の未決は、本項目で解消する。（#7007 項目177）
 
 ## 受け入れ基準
@@ -103,6 +103,7 @@ SPEC-1921（エージェント管理）の Launch Settings 撤去 Amendment に�
 
 ## 変更履歴
 
+- v3 r2（2026-12-24、#9072）：FR-011 に、Qwen Code と ZCode の導入と起動の詳細の置き場を加えた。
 - v3 r1（2026-12-24、#9054）：FR-011・AC-012 に Muse Code を加え、ツール種別を合計11種とした（2026-12-09 のオーナー決定）。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B9 として、項目45・86・87・177 と項目140の分解単位 (f) を統合し、FR-007〜FR-012・AC-010〜AC-013 と用語（ツール／アカウント／ツール管理）を追記した。対応表は specs/MIGRATION.md を参照。
 - v1 r1（2026-12-04）：初版。Issue #5017 から転記（#8148 第13弾）。転記時に FR-001〜FR-006 を付番。

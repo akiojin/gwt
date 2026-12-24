@@ -45,6 +45,8 @@ const PROVIDERS = [
   descriptor("hermes", "Hermes Agent", "HA", "hermes"),
   descriptor("copilot", "GitHub Copilot", "GH", "gh"),
   descriptor("muse_code", "Muse Code", "MC", "muse"),
+  descriptor("qwen_code", "Qwen Code", "QC", "qwen"),
+  descriptor("zcode", "ZCode", "ZC", "zcode"),
 ];
 const agents = [
   { id: "claude", name: "Claude Code", installed: true, installed_version: "2.1.3", update_available: false },
