@@ -14,6 +14,7 @@ import { createProjectAutonomyControl } from "./project-autonomy.js";
 //   (Issue #7648 AC-7), the same screen a project page opens from its header.
 import { renderProjectCloneModal, createFolderPickerController, createOpenProjectPathForm } from "./project-clone-modal.js";
 import { HUB_DECISIONS_URL_PATH, HUB_URL_PATH, PROJECT_SCREENS, projectUrlPath, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
+import { formatClockTime } from "./time-format.js";
 import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createAppChrome } from "./app-chrome.js";
@@ -352,8 +353,9 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   function renderList(list, all, emptyText, renderEntry) {
     list.replaceChildren();
     const needle = search.hidden ? "" : search.value.trim().toLowerCase();
+    // A closed project is found by its path too, which the page never shows.
     const entries = needle
-      ? all.filter(entry => projectDisplayName(entry).toLowerCase().includes(needle))
+      ? all.filter(entry => [projectDisplayName(entry), entry.path || ""].some(text => text.toLowerCase().includes(needle)))
       : all;
     if (entries.length === 0) {
       list.append(node("li", "gwt-hub__empty", all.length ? "No project matches." : emptyText));
@@ -395,6 +397,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       const working = project.autonomy?.active_agents;
       const parts = [
         note?.said ? ["said", note.said] : null,
+        note?.said && Number.isFinite(Date.parse(note.at)) ? ["at", `Last message ${formatClockTime(note.at).text}`] : null,
         note ? note.waiting === null ? ["unknown", "Decisions unavailable"]
           : note.waiting > 0 ? ["waiting", `${note.waiting} waiting for you`] : null : null,
         Number.isSafeInteger(working) ? ["working", `${working} working`] : null,

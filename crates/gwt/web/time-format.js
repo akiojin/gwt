@@ -37,7 +37,7 @@ function localTime(date, now, timeZone) {
 
 // When something goes on again: a moment ahead, told by the clock alone. It
 // reads the same until then, so nothing has to redraw it.
-export function formatResumeTime(value, { now = new Date(), timeZone } = {}) {
+export function formatClockTime(value, { now = new Date(), timeZone } = {}) {
   const time = typeof value === "string" && value ? Date.parse(value) : NaN;
   if (!Number.isFinite(time)) return { text: "when it resets", title: "" };
   return { text: localTime(new Date(time), now, timeZone), title: value };
