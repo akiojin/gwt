@@ -180,6 +180,8 @@ pub struct PlanningAssessment {
     pub capacity: CapacityObservation,
     pub missing_inputs: Vec<&'static str>,
     pub dependency_observations: Option<Vec<DependencyObservation>>,
+    pub dependency_cycles: Option<BTreeSet<u64>>,
+    pub blocked_owners: Option<BTreeSet<u64>>,
     pub dependency_impacts: Option<Vec<DependencyImpactObservation>>,
     pub dependency_reachability: Option<Vec<DependencyImpactObservation>>,
     pub issue_traces: Vec<IssueTrace>,
@@ -1210,6 +1212,24 @@ pub fn assess_planning(
             })
             .collect()
     });
+    // Monitor can disable cyclic edges while retaining external blockers.
+    // Keep the two reported facts independent, even when diagnostics are missing.
+    let (dependency_cycles, blocked_owners) = dependency_observations
+        .as_ref()
+        .map(|rows| {
+            let mut cycles = BTreeSet::new();
+            let mut blocked = BTreeSet::new();
+            for row in rows {
+                if row.dependency.as_ref().is_some_and(|status| status.cycle) {
+                    cycles.insert(row.issue_number);
+                }
+                if row.state == MonitorInboxState::BlockedByDependency {
+                    blocked.insert(row.issue_number);
+                }
+            }
+            (cycles, blocked)
+        })
+        .unzip();
     let dependency_impacts: Option<Vec<DependencyImpactObservation>> =
         dependency_observations.as_ref().map(|rows| {
             let mut impacts = BTreeMap::<u64, BTreeSet<u64>>::new();
@@ -1454,6 +1474,8 @@ pub fn assess_planning(
         },
         missing_inputs,
         dependency_observations,
+        dependency_cycles,
+        blocked_owners,
         dependency_impacts,
         dependency_reachability,
         issue_traces,
@@ -1714,6 +1736,15 @@ mod tests {
              "dependency":{"blocked_by":[{"number":1},{"number":3}],"cycle":false,"bundle_with":[]},"missing_inputs":[]}
         ]);
         assert_eq!(report.get("dependency_observations"), Some(&expected));
+        // A cycle can coexist with an external blocker. Edges alone do not
+        // imply a wait, and a reported wait can lack dependency details.
+        assert_eq!(report.get("dependency_cycles"), Some(&json!([5, 9])));
+        assert_eq!(report.get("blocked_owners"), Some(&json!([4, 9])));
+        monitor.inbox.push(monitor.inbox[0].clone());
+        let repeated = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
+        assert_eq!(repeated["dependency_cycles"], report["dependency_cycles"]);
+        assert_eq!(repeated["blocked_owners"], report["blocked_owners"]);
+        monitor.inbox.pop();
         // 8 depends on 3, which depends on 1: do not invent the transitive 1 -> 8 edge.
         let impacts = json!([
             {"issue_number":1,"dependent_issues":[3,9]},
@@ -1754,6 +1785,12 @@ mod tests {
         assert_eq!(empty.get("dependency_impacts"), Some(&json!([])));
         assert_eq!(empty.get("dependency_reachability"), Some(&json!([])));
         let absent = serde_json::to_value(assess_planning(&state, None)).unwrap();
+        for field in ["dependency_cycles", "blocked_owners"] {
+            assert_eq!(degraded[field], report[field]);
+            assert_eq!(aborted[field], report[field]);
+            assert_eq!(empty.get(field), Some(&json!([])));
+            assert_eq!(absent.get(field), Some(&Value::Null));
+        }
         assert_eq!(absent.get("dependency_observations"), Some(&Value::Null));
         assert_eq!(absent.get("dependency_impacts"), Some(&Value::Null));
         assert_eq!(absent.get("dependency_reachability"), Some(&Value::Null));
