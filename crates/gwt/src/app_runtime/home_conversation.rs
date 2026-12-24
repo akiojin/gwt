@@ -42,7 +42,12 @@ impl AppRuntime {
         let projects: Vec<_> = self
             .listed_tabs()
             .filter_map(|tab| {
-                let pm_available = self.pm_session_for_root(&tab.project_root).is_some();
+                let pm_session = self.pm_session_for_root(&tab.project_root);
+                let pm_available = pm_session.is_some();
+                let pm_window = pm_session.and_then(|session| self.live_pm_window_id(session));
+                let pm_limit = pm_window
+                    .as_deref()
+                    .and_then(|window| self.window_quota_wait(window));
                 let reader = self
                     .project_state_for_root(&tab.project_root)
                     .map(|state| std::sync::Arc::clone(&state.pm_conversation_reader));
@@ -51,6 +56,7 @@ impl AppRuntime {
                     tab.title.clone(),
                     tab.project_root.clone(),
                     pm_available,
+                    (pm_window, pm_limit),
                     reader,
                 ))
             })
@@ -61,46 +67,51 @@ impl AppRuntime {
         let spawn = self.blocking_tasks.try_spawn(move || {
             let mut projects: Vec<_> = projects
                 .into_iter()
-                .map(|(project_key, title, root, pm_available, reader)| {
-                    let mut project = gwt::HomeProjectConversationView::from_queue(
-                        project_key,
-                        title,
-                        pm_available,
-                        gwt::pm_current::load_decisions(&root)
-                            .ok_or_else(|| QUEUE_UNREADABLE.to_string()),
-                    );
-                    let conversation = reader.and_then(|reader| {
-                        // The registration also identifies stopped sessions whose
-                        // saved output is still part of the Home conversation.
-                        let registration = pm_registry::load_pm_prefs(
-                            &pm_registry::pm_prefs_path_for_repo_path(&root),
-                        )
-                        .ok()?
-                        .registration?;
-                        let id = registration.session_id;
-                        let session =
-                            gwt_agent::Session::load(&sessions_dir.join(format!("{id}.toml")))
-                                .ok()?;
-                        if session.id != id {
-                            return None;
-                        }
-                        project.pm_interrupted = matches!(
-                            session.status,
-                            gwt_agent::AgentStatus::Stopped | gwt_agent::AgentStatus::Interrupted
+                .map(
+                    |(project_key, title, root, pm_available, (pm_window, pm_limit), reader)| {
+                        let mut project = gwt::HomeProjectConversationView::from_queue(
+                            project_key,
+                            title,
+                            pm_available,
+                            gwt::pm_current::load_decisions(&root)
+                                .ok_or_else(|| QUEUE_UNREADABLE.to_string()),
                         );
-                        Some(
-                            reader
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .read_home_page(
-                                    &session,
-                                    history.get(&project.project_key).map(String::as_str),
-                                ),
-                        )
-                    });
-                    project.conversation = conversation;
-                    project
-                })
+                        project.pm_window_id = pm_window;
+                        project.pm_limit = pm_limit;
+                        let conversation = reader.and_then(|reader| {
+                            // The registration also identifies stopped sessions whose
+                            // saved output is still part of the Home conversation.
+                            let registration = pm_registry::load_pm_prefs(
+                                &pm_registry::pm_prefs_path_for_repo_path(&root),
+                            )
+                            .ok()?
+                            .registration?;
+                            let id = registration.session_id;
+                            let session =
+                                gwt_agent::Session::load(&sessions_dir.join(format!("{id}.toml")))
+                                    .ok()?;
+                            if session.id != id {
+                                return None;
+                            }
+                            project.pm_interrupted = matches!(
+                                session.status,
+                                gwt_agent::AgentStatus::Stopped
+                                    | gwt_agent::AgentStatus::Interrupted
+                            );
+                            Some(
+                                reader
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .read_home_page(
+                                        &session,
+                                        history.get(&project.project_key).map(String::as_str),
+                                    ),
+                            )
+                        });
+                        project.conversation = conversation;
+                        project
+                    },
+                )
                 .collect();
             let all = overall.map(|request| Box::new(request.read(&mut projects)));
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
@@ -261,6 +272,24 @@ impl AppRuntime {
         let Some(session_id) = session_id else {
             return home_send_refusal(&client_id, request_id, NO_PM);
         };
+        let waits_for_quota = self
+            .live_pm_window_id(&session_id)
+            .is_some_and(|window| self.window_quota_wait(&window).is_some());
+        if waits_for_quota && self.overall_pm_is_on() {
+            let root = self.tabs.iter().find_map(|tab| {
+                (self.project_key_for_tab(&tab.id) == Some(&key)).then_some(&tab.project_root)
+            });
+            if let Some(root) = root {
+                return self.hold_channel_message(
+                    client_id,
+                    key.to_string(),
+                    pm_registry::pm_worktree_path_for_repo_path(root),
+                    text.to_owned(),
+                    request_id,
+                    attachments,
+                );
+            }
+        }
         if attachments.is_empty() {
             return self.pane_send_input_for_project_events(
                 client_id,
@@ -366,7 +395,7 @@ pub(super) fn home_send_refusal(
     )]
 }
 
-fn stage_home_attachments(
+pub(super) fn stage_home_attachments(
     worktree: &Path,
     uploads: &crate::attachment_upload::AttachmentUploadStore,
     text: &str,

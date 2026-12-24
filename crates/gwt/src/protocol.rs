@@ -1946,9 +1946,18 @@ pub struct HomeProjectConversationView {
     pub title: String,
     /// Whether a PM session is registered for this project and can be sent to.
     pub pm_available: bool,
+    /// The window with this PM's terminal, while it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_window_id: Option<String>,
     /// The registered PM session stopped or was interrupted.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pm_interrupted: bool,
+    /// The PM waits for its provider's quota. Messages are kept until then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_limit: Option<crate::pm_limit::PmLimit>,
+    /// What was said to this PM meanwhile, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<crate::overall_pm::delivery::Held>,
     /// The queue's own waiting count; Home never recounts the items.
     pub waiting_count: usize,
     pub decisions: Vec<gwt_core::decision_queue::DecisionItem>,
@@ -2012,7 +2021,10 @@ impl HomeProjectConversationView {
             project_key,
             title,
             pm_available,
+            pm_window_id: None,
             pm_interrupted: false,
+            pm_limit: None,
+            held: Vec::new(),
             waiting_count: queue.waiting_count,
             decisions: queue.items,
             conversation: None,

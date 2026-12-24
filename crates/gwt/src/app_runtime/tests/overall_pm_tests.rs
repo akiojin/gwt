@@ -366,3 +366,77 @@ fn home_lists_what_stopped_and_what_is_next_with_their_themes() {
     assert_eq!(shown["next"][0]["theme"], "Faster start");
     assert_eq!(shown["next"][1]["theme"], serde_json::Value::Null);
 }
+
+#[test]
+fn a_pm_that_waits_for_its_quota_says_when_it_goes_on() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, window) = owner_browser_input_fixture(temp.path());
+    let context = runtime.test_context();
+    let session = probe.session.as_ref().unwrap().id.clone();
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .pm_sessions
+        .insert(context.project_root.clone(), session);
+    turn_on();
+    look(&mut runtime);
+    runtime.window_details.insert(
+        window.clone(),
+        "Claude usage limit reached \u{2014} resumes after 2026-12-24T15:00:00Z".into(),
+    );
+    // A detail left behind while the PM works again says nothing.
+    assert_eq!(runtime.window_quota_wait(&window), None);
+    runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Waiting;
+    assert!(runtime.window_quota_wait(&window).is_some());
+
+    let key = context.project_key.to_string();
+    let send = |runtime: &mut AppRuntime, text: &str| {
+        hub(
+            runtime,
+            serde_json::json!({"kind": "home_pm_send", "project_key": key,
+                "text": text, "request_id": 5}),
+        )
+        .remove(0)
+    };
+    let channel = |runtime: &mut AppRuntime| {
+        hub(
+            runtime,
+            serde_json::json!({"kind": "load_home_conversation", "request_id": 1}),
+        )
+        .remove(0)["projects"][0]
+            .clone()
+    };
+    let words = |shown: &serde_json::Value| -> Vec<String> {
+        shown["held"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|held| held["text"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    for text in ["First\r", "Second", "Third"] {
+        let sent = send(&mut runtime, text);
+        assert_eq!(sent["ok"], true, "{sent}");
+    }
+    let shown = channel(&mut runtime);
+    assert_eq!(shown["pm_window_id"], window.as_str());
+    assert_eq!(shown["pm_limit"]["returns_at"], "2026-12-24T15:00:00Z");
+    assert_eq!(words(&shown), ["First", "Second", "Third"]);
+    let cancelled = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "home_message_cancel",
+            "message_id": shown["held"][1]["id"], "request_id": 9}),
+    );
+    assert_eq!(cancelled[0]["ok"], true);
+    assert_eq!(words(&channel(&mut runtime)), ["First", "Third"]);
+
+    // The PM is back: one at a time, in the order they were said.
+    runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Idle;
+    look(&mut runtime);
+    let shown = channel(&mut runtime);
+    assert_eq!(words(&shown), ["Third"]);
+    assert!(shown.get("pm_limit").is_none());
+    look(&mut runtime);
+    assert!(words(&channel(&mut runtime)).is_empty());
+}

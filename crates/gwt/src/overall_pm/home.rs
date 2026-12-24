@@ -103,6 +103,9 @@ pub struct Unreadable {
 #[derive(Debug, Clone, Serialize)]
 pub struct HomeOverallView {
     pub pm_state: PmState,
+    /// The overall PM waits for its provider's quota.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_limit: Option<crate::pm_limit::PmLimit>,
     pub replying: bool,
     pub messages: Vec<Entry>,
     pub before: Option<String>,
@@ -164,6 +167,7 @@ pub fn read(
 ) -> HomeOverallView {
     let mut view = HomeOverallView {
         pm_state,
+        pm_limit: None,
         replying,
         messages: Vec::new(),
         before: None,

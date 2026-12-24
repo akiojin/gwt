@@ -13,7 +13,7 @@ use gwt::overall_pm::{
 };
 
 use super::{
-    home_conversation::{home_send_refusal, store_home_attachments},
+    home_conversation::{home_send_refusal, stage_home_attachments, store_home_attachments},
     *,
 };
 use crate::app_runtime::pm::PmEnsureTrigger;
@@ -221,7 +221,7 @@ impl AppRuntime {
                 .waiting_since
                 .entry(delivery.id.clone())
                 .or_insert_with(Instant::now);
-            let overdue = delivery.owner_message().is_some() && since.elapsed() >= OWNER_WAIT;
+            let overdue = delivery.is_from_owner() && since.elapsed() >= OWNER_WAIT;
             if !self.pm_takes_input(&window_id, overdue) {
                 continue;
             }
@@ -257,10 +257,7 @@ impl AppRuntime {
         };
         // The PM may have started something else, or a person started typing.
         let busy = self.window_status(&claimed.window_id) == Some(WindowProcessStatus::Running);
-        if !self.pm_takes_input(
-            &claimed.window_id,
-            busy && delivery.owner_message().is_some(),
-        ) {
+        if !self.pm_takes_input(&claimed.window_id, busy && delivery.is_from_owner()) {
             self.overall_pm.handing_out.remove(&claimed.to);
             self.put_back(delivery.id, false);
             return Vec::new();
@@ -359,6 +356,14 @@ impl AppRuntime {
         });
     }
 
+    /// The quota wait of one PM window, as its execution owner reports it.
+    pub(super) fn window_quota_wait(&self, window: &str) -> Option<gwt::pm_limit::PmLimit> {
+        if self.window_status(window) != Some(WindowProcessStatus::Waiting) {
+            return None;
+        }
+        gwt::pm_limit::from_status_detail(self.window_details.get(window)?)
+    }
+
     /// What the Home reply needs from the event loop, or nothing while the
     /// overall PM is off.
     pub(super) fn overall_home_request(&self, before: Option<String>) -> Option<HomeRequest> {
@@ -398,9 +403,57 @@ impl AppRuntime {
                 _ if starting => PmState::Starting,
                 _ => PmState::Stopped,
             },
+            pm_limit: window.as_deref().and_then(|id| self.window_quota_wait(id)),
             replying: status == Some(WindowProcessStatus::Running),
             before,
         })
+    }
+
+    /// Keep what the owner said in a project's channel while its PM waits for
+    /// its quota. It is typed in, in order, when the PM is back.
+    pub(super) fn hold_channel_message(
+        &self,
+        client_id: ClientId,
+        key: String,
+        worktree: PathBuf,
+        text: String,
+        request_id: u64,
+        attachments: Vec<gwt::FileAttachment>,
+    ) -> Vec<OutboundEvent> {
+        let uploads = self.attachment_uploads.clone();
+        let proxy = self.proxy.clone();
+        let reply_to = client_id.clone();
+        let spawned = self.blocking_tasks.try_spawn(move || {
+            let words = if attachments.is_empty() {
+                Ok(text)
+            } else {
+                stage_home_attachments(&worktree, &uploads, &text, &attachments)
+            };
+            let held = words
+                .and_then(|text| delivery::hold(&key, &text).map_err(|error| error.to_string()));
+            proxy.send(UserEvent::Dispatch(match held {
+                Ok(held) => vec![OutboundEvent::reply(
+                    &reply_to,
+                    BackendEvent::PaneSendResult {
+                        ok: true,
+                        window_id: None,
+                        error: None,
+                        request_id: Some(request_id),
+                        message_id: Some(held.id),
+                    },
+                )],
+                Err(error) => home_send_refusal(&reply_to, request_id, &error),
+            }));
+            look_again(&proxy);
+        });
+        match spawned {
+            Ok(()) => Vec::new(),
+            Err(error) => home_send_refusal(&client_id, request_id, &error),
+        }
+    }
+
+    pub(super) fn overall_pm_is_on(&self) -> bool {
+        self.overall_pm.enabled == Some(true)
     }
 
     /// Record what the owner said to the overall PM, then hand it out. The
@@ -509,6 +562,7 @@ impl AppRuntime {
 pub(super) struct HomeRequest {
     projects: Vec<home::Project>,
     pm_state: PmState,
+    pm_limit: Option<gwt::pm_limit::PmLimit>,
     replying: bool,
     before: Option<String>,
 }
@@ -524,7 +578,12 @@ impl HomeRequest {
             self.replying,
             self.before.as_deref(),
         );
+        view.pm_limit = self.pm_limit;
         for project in projects {
+            project.held = delivery::held(&project.project_key).unwrap_or_else(|error| {
+                tracing::warn!(%error, "the messages that wait for a PM could not be read");
+                Vec::new()
+            });
             if let Some(page) = &mut project.conversation {
                 view.tie_to_channel(&project.project_key, page);
             }

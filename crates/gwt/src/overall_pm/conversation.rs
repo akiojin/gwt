@@ -363,6 +363,9 @@ pub fn move_message(id: &str, projects: Vec<String>) -> io::Result<()> {
 /// Take back an owner message. The original stays in the record.
 pub fn cancel(id: &str) -> io::Result<()> {
     with_lock(|| {
+        if delivery::drop_held(id)? {
+            return Ok(());
+        }
         let message = owner_message(&*record::conversation()?, id)?;
         if message.cancelled {
             return Ok(());
@@ -699,7 +702,7 @@ pub fn end_turn(
                 delivery::Content::Owner { message_id, text } => {
                     took_up(&text, at).then_some(message_id)
                 }
-                delivery::Content::Notice { .. } => None,
+                delivery::Content::Channel { .. } | delivery::Content::Notice { .. } => None,
             }
         })
         .collect();
