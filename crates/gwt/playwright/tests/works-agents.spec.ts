@@ -1882,9 +1882,9 @@ test.describe("Works and Agents approved baseline", () => {
     // Issue #7647 AC-3: an implementation member's ledger entry offers where
     // it runs and its permissions, but no tool, model or reasoning.
     await expect(detail.locator('[data-member-tuning-field="model"]')).toBeHidden();
-    // #4777: Permissions says which tools can work on an Issue.
+    // #4777: Permissions says where it does not apply once the catalog is known.
     const permissionScope = detail.locator("[data-permissions-support]");
-    await expect(permissionScope).toContainText("cannot be used for work on an Issue");
+    await expect(permissionScope).toContainText("unknown until the tool catalog loads");
     await permissionScope.scrollIntoViewIfNeeded();
     await expect(permissionScope).toBeVisible();
     await page.screenshot({ path: info.outputPath("agent-permissions-scope.png") });

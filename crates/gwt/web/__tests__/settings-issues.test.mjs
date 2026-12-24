@@ -881,7 +881,9 @@ test("implementation execution controls preserve inheritance and offer only supp
   assert.equal(runtime.value, ''); assert.equal(permissions.value, '');
   // #4777: with a tool that can skip prompts, work on an Issue never waits at one.
   assert.equal(panel.querySelector('[data-permissions-support]').textContent,
-    'Work on an Issue starts without permission prompts, whatever Permissions says.');
+    'A new session that starts undelivered work on an Issue runs without permission prompts, whatever Permissions says.');
+  // The rest of the panel must hold for every tool, so it promises no prompt-free start.
+  assert.doesNotMatch(panel.textContent, /prompt-free/);
   selectValue(runtime, 'Docker'); runtime.dispatchEvent(new Event('change'));
   selectValue(permissions, 'false'); permissions.dispatchEvent(new Event('change'));
   selectValue(tool, 'claude'); tool.dispatchEvent(new Event('change'));
@@ -894,7 +896,7 @@ test("implementation execution controls preserve inheritance and offer only supp
   // #4777: a tool that cannot skip prompts is refused for work on an Issue, so
   // the guidance must not offer another Permissions choice as a way around it.
   const support = panel.querySelector('[data-permissions-support]');
-  assert.match(support.textContent, /cannot be used for work on an Issue/);
+  assert.match(support.textContent, /a new session cannot start undelivered work on an Issue with it/);
   assert.doesNotMatch(support.textContent, /Use inherited settings|require prompts/);
   assert.doesNotMatch(panel.textContent, /Work on an Issue always starts/);
   selectValue(permissions, 'true'); permissions.dispatchEvent(new Event('change'));
