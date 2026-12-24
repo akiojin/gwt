@@ -10620,7 +10620,7 @@ fn scan_issue_monitor_from_source(
         timing.next("branch-prune");
         let prune = crate::issue_monitor_worker::prune_delivered_work_branches(
             &scope.project_root,
-            gwt_git::pr_status::SETTLEMENT_BASE_BRANCH,
+            &gwt_git::integration_base_branch(&scope.project_root),
             &merge_reconciliation,
         );
         for line in prune.log_lines() {

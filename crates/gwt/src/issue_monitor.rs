@@ -7598,17 +7598,14 @@ pub enum OwnerBranchDelivery {
 }
 
 /// Issues produce integration work independently of the PM's checked-out
-/// branch. Projects without develop keep the normal Launch Agent selection.
+/// branch: `develop`, or the remote default branch without one. Only a
+/// repository without either keeps the normal Launch Agent selection.
 pub fn issue_monitor_implementation_base_branch(project_root: &Path) -> Result<String, String> {
-    let develop_ref = "refs/remotes/origin/develop";
-    let git_root = gwt_git::worktree::main_worktree_root(project_root)
+    gwt_git::worktree::main_worktree_root(project_root)
         .map_err(|error| format!("Issues integration branch is unavailable: {error}"))?;
-    let refs = gwt_git::list_existing_refs(&git_root, &[develop_ref])
-        .map_err(|error| format!("Issues integration branch is unavailable: {error}"))?;
-    if refs.contains(develop_ref) {
-        Ok("develop".to_string())
-    } else {
-        crate::start_work::resolve_launch_agent_base_branch(project_root)
+    match gwt_git::known_integration_base_branch(project_root) {
+        Some(branch) => Ok(branch),
+        None => crate::start_work::resolve_launch_agent_base_branch(project_root),
     }
 }
 

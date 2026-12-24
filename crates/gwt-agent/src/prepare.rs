@@ -28,7 +28,6 @@ const DOCKER_GWT_OVERRIDE_HEADER: &str =
     "# Auto-generated docker-compose override for gwt bundle mounting";
 const DOCKER_GWT_OVERRIDE_FILE_NAME: &str = "docker-compose.gwt.override.yml";
 const DOCKER_USER_OVERRIDE_FILE_NAME: &str = "docker-compose.override.yml";
-const START_WORK_BASE_BRANCH_CANDIDATES: [&str; 1] = ["origin/develop"];
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct PreparedProcessLaunch {
@@ -725,10 +724,9 @@ pub fn resolve_launch_worktree_request(
     let remote_branch_ref = origin_remote_ref(&branch_name);
 
     if is_start_work_branch_name(&branch_name) {
-        manager
-            .prepare_start_work_remote_develop()
-            .map_err(|err| format!("failed to prepare origin/develop for Start Work: {err}"))?;
-        base_branch = "origin/develop".to_string();
+        base_branch = manager
+            .prepare_start_work_base()
+            .map_err(|err| format!("failed to prepare the base branch for Start Work: {err}"))?;
         remote_base_ref = origin_remote_ref(&base_branch);
     } else {
         manager
@@ -740,21 +738,9 @@ pub fn resolve_launch_worktree_request(
         .remote_branch_exists(&remote_base_ref)
         .map_err(|err| format!("failed to verify remote base branch {remote_base_ref}: {err}"))?
     {
-        if let Some(fallback_base_branch) =
-            refallback_start_work_base_branch(&branch_name, &base_branch, |candidate| {
-                let candidate_ref = origin_remote_ref(candidate);
-                manager.remote_branch_exists(&candidate_ref).map_err(|err| {
-                    format!("failed to verify remote base branch {candidate_ref}: {err}")
-                })
-            })?
-        {
-            base_branch = fallback_base_branch;
-            remote_base_ref = origin_remote_ref(&base_branch);
-        } else {
-            return Err(format!(
-                "remote base branch does not exist: {remote_base_ref}"
-            ));
-        }
+        return Err(format!(
+            "remote base branch does not exist: {remote_base_ref}"
+        ));
     }
 
     if !manager
@@ -3146,30 +3132,6 @@ fn origin_remote_ref(branch_name: &str) -> String {
     } else {
         format!("origin/{branch_name}")
     }
-}
-
-fn refallback_start_work_base_branch<E>(
-    branch_name: &str,
-    selected_base_branch: &str,
-    mut remote_branch_exists: impl FnMut(&str) -> Result<bool, E>,
-) -> Result<Option<String>, E> {
-    if !is_start_work_branch_name(branch_name)
-        || !START_WORK_BASE_BRANCH_CANDIDATES.contains(&selected_base_branch)
-    {
-        return Ok(None);
-    }
-    if remote_branch_exists(selected_base_branch)? {
-        return Ok(Some(selected_base_branch.to_string()));
-    }
-    for candidate in START_WORK_BASE_BRANCH_CANDIDATES {
-        if candidate == selected_base_branch {
-            continue;
-        }
-        if remote_branch_exists(candidate)? {
-            return Ok(Some(candidate.to_string()));
-        }
-    }
-    Ok(None)
 }
 
 fn is_start_work_branch_name(branch_name: &str) -> bool {
