@@ -28,11 +28,21 @@ struct RealOwnerFixture {
 }
 impl RealOwnerFixture {
     fn start(startup_intent: Option<gwt_core::daemon::DaemonStartIntent>) -> Self {
+        Self::start_with_settings(startup_intent, "")
+    }
+
+    fn start_with_settings(
+        startup_intent: Option<gwt_core::daemon::DaemonStartIntent>,
+        settings: &str,
+    ) -> Self {
         let temp = gwt_core::test_support::socket_tempdir().unwrap();
         let home = temp.path().join("home");
         let repo = temp.path().join("repo");
-        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(home.join(".gwt")).unwrap();
         fs::create_dir_all(&repo).unwrap();
+        if !settings.is_empty() {
+            fs::write(home.join(".gwt/config.toml"), settings).unwrap();
+        }
         assert!(gwt_core::process::hidden_command("git")
             .args(["init", "-q", "-b", "main"])
             .current_dir(&repo)
@@ -71,12 +81,37 @@ impl RealOwnerFixture {
             gwt::project_runtime::test_support::seed_actual_project_view(&repo).unwrap();
         }
         let path = scope.endpoint_path(&home.join(".gwt"));
+        let (child, endpoint, deadline) = Self::spawn_daemon(&home, &repo, &path, startup_intent);
+        Self {
+            _temp: temp,
+            home,
+            repo,
+            scope,
+            endpoint_path: path,
+            child,
+            endpoint,
+            deadline,
+        }
+    }
+
+    /// Start the owner that follows one that is gone.
+    fn restart(&mut self, startup_intent: Option<gwt_core::daemon::DaemonStartIntent>) {
+        (self.child, self.endpoint, self.deadline) =
+            Self::spawn_daemon(&self.home, &self.repo, &self.endpoint_path, startup_intent);
+    }
+
+    fn spawn_daemon(
+        home: &std::path::Path,
+        repo: &std::path::Path,
+        path: &std::path::Path,
+        startup_intent: Option<gwt_core::daemon::DaemonStartIntent>,
+    ) -> (ChildGuard, Value, Instant) {
         let mut command = gwt_core::process::hidden_command(env!("CARGO_BIN_EXE_gwtd"));
         command
             .stdin(Stdio::piped())
-            .current_dir(&repo)
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
+            .current_dir(repo)
+            .env("HOME", home)
+            .env("USERPROFILE", home)
             .stdout(Stdio::null())
             .stderr(Stdio::from(
                 fs::File::create(home.join("daemon.stderr")).unwrap(),
@@ -113,9 +148,12 @@ impl RealOwnerFixture {
         .unwrap();
         let deadline = Instant::now() + Duration::from_secs(15); // test-hygiene: allow-wall-clock-deadline Bounds observable process or IPC progress; success depends on the actual owner receipt.
         let endpoint: Value = loop {
-            if let Ok(bytes) = fs::read(&path) {
-                if let Ok(value) = serde_json::from_slice(&bytes) {
-                    break value;
+            if let Ok(bytes) = fs::read(path) {
+                if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+                    // A killed owner leaves its endpoint behind.
+                    if value["pid"] == child.0.id() {
+                        break value;
+                    }
                 }
             }
             assert!(
@@ -126,17 +164,7 @@ impl RealOwnerFixture {
             );
             std::thread::sleep(Duration::from_millis(100));
         };
-        assert_eq!(endpoint["pid"], child.0.id());
-        Self {
-            _temp: temp,
-            home,
-            repo,
-            scope,
-            endpoint_path: path,
-            child,
-            endpoint,
-            deadline,
-        }
+        (child, endpoint, deadline)
     }
 }
 
@@ -731,6 +759,338 @@ fn real_daemon_agent_frontend_uses_its_physical_owner_and_bound_session() {
             // test-hygiene: allow-wall-clock-deadline Real daemon child/PTY and authenticated socket observation has no in-process completion seam.
             assert!(Instant::now()<fixture.deadline,"exact close did not durably remove its owner registry row");
             tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+}
+
+/// An agent in a seat host, and what it was told when it was started.
+struct HostedAgent {
+    id: String,
+    session_id: String,
+    child_pid: u32,
+    incarnation: u64,
+    pane_url: String,
+    token: String,
+    runtime_path: std::path::PathBuf,
+}
+
+const SEAT_HOST_SETTINGS: &str = "[project_owner]\nseat_host = true\n";
+
+impl HostedAgent {
+    async fn launch(fixture: &RealOwnerFixture) -> Self {
+        use gwt::project_runtime::events::OwnerCommand;
+        let client = fixture.client().await;
+        let id = format!("{}::hosted", fixture.scope.repo_hash);
+        let told = fixture.home.join("agent-was-told");
+        let mut config =
+            gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Custom("owner-fixture".into()))
+                .working_dir(&fixture.repo)
+                .branch("main")
+                .base_branch("main")
+                .build();
+        config.command = "/bin/sh".into();
+        config.args = vec![
+            "-c".into(),
+            r#"printf '%s\n%s\n%s\n' "$GWT_PANE_WS_URL" "$GWT_HOOK_FORWARD_TOKEN" "$GWT_SESSION_RUNTIME_PATH" > "$1"; while read -r line; do printf 'heard:%s\n' "$line"; done"#.into(),
+            "owner-fixture".into(),
+            told.display().to_string(),
+        ];
+        config.linked_issue_number = Some(42);
+        config.explicit_follow_up = true;
+        let launched = client
+            .command(OwnerCommand::LaunchAgent {
+                id: id.clone(),
+                operation_id: "hosted-launch".into(),
+                tab_id: fixture.scope.repo_hash.clone(),
+                config: Box::new(config),
+                metadata: Box::default(),
+                cols: 80,
+                rows: 24,
+            })
+            .await
+            .unwrap();
+        let told = loop {
+            if let Ok(told) = fs::read_to_string(&told) {
+                if told.ends_with('\n') && told.lines().count() == 3 {
+                    break told;
+                }
+            }
+            fixture.wait("agent start").await;
+        };
+        let mut told = told.lines().map(str::to_string);
+        Self {
+            id,
+            session_id: launched["session_id"].as_str().unwrap().into(),
+            child_pid: launched["child_pid"].as_u64().unwrap() as u32,
+            incarnation: launched["incarnation"].as_u64().unwrap(),
+            pane_url: told.next().unwrap(),
+            token: told.next().unwrap(),
+            runtime_path: told.next().unwrap().into(),
+        }
+    }
+
+    async fn say(&self, fixture: &RealOwnerFixture, text: &str) {
+        use gwt::project_runtime::events::OwnerCommand;
+        let client = fixture.client().await;
+        client
+            .command(OwnerCommand::Input {
+                id: self.id.clone(),
+                incarnation: self.incarnation,
+                data: format!("{text}\r").into_bytes(),
+            })
+            .await
+            .unwrap();
+        self.shows(fixture, &format!("heard:{text}")).await;
+    }
+
+    async fn shows(&self, fixture: &RealOwnerFixture, text: &str) {
+        use gwt::project_runtime::events::OwnerCommand;
+        let client = fixture.client().await;
+        loop {
+            let snapshot = client
+                .command(OwnerCommand::Snapshot {
+                    id: self.id.clone(),
+                    incarnation: self.incarnation,
+                })
+                .await
+                .unwrap();
+            if snapshot["screen"].as_str().unwrap().contains(text) {
+                break;
+            }
+            fixture.wait(text).await;
+        }
+    }
+
+    /// Ask the owner for its windows as the agent does, with the address and
+    /// the bearer the agent was started with.
+    async fn lists_itself(&self) {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+        let mut request = self.pane_url.as_str().into_client_request().unwrap();
+        request.headers_mut().insert(
+            "Authorization",
+            format!("Bearer {}", self.token).parse().unwrap(),
+        );
+        let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        socket
+            .send(Message::Text(
+                json!({"kind":"list_windows"}).to_string().into(),
+            ))
+            .await
+            .unwrap();
+        // test-hygiene: allow-wall-clock-deadline Bounds a hang only; success is the owner's own reply.
+        let listed = tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
+            loop {
+                let Message::Text(text) = socket.next().await.unwrap().unwrap() else {
+                    continue;
+                };
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if value["kind"] == "workspace_state" {
+                    break value;
+                }
+            }
+        })
+        .await
+        .expect("the owner answers its agent");
+        assert_eq!(
+            listed["workspace"]["tabs"][0]["workspace"]["windows"][0]["session_id"],
+            self.session_id
+        );
+    }
+
+    /// The same process goes on under the present owner.
+    async fn continues(&self, fixture: &RealOwnerFixture) {
+        assert!(gwt::process::is_process_alive(self.child_pid));
+        let sessions = fixture.home.join(".gwt/sessions");
+        let session =
+            gwt_agent::Session::load(&sessions.join(format!("{}.toml", self.session_id))).unwrap();
+        assert_ne!(session.status, gwt_agent::AgentStatus::Interrupted);
+        let owner = fixture.child.0.id();
+        let path = gwt_agent::runtime_takeover::moved_runtime_state_path(&self.runtime_path)
+            .expect("the agent's commands find its moved runtime state");
+        assert_eq!(
+            path,
+            gwt_agent::runtime_state_path_for_pid(&sessions, owner, &self.session_id)
+        );
+        let runtime = gwt_agent::SessionRuntimeState::load(&path).unwrap();
+        assert_eq!(runtime.child_pid, Some(self.child_pid));
+        assert_eq!(
+            runtime.host_started_at,
+            gwt::process::host_process_start_time(owner)
+        );
+        self.lists_itself().await;
+    }
+}
+
+impl RealOwnerFixture {
+    async fn client(&self) -> gwt::project_runtime::client::ProjectRuntimeClient {
+        gwt::project_runtime::client::ProjectRuntimeClient::from_current_project(
+            &self.repo,
+            &self.home.join(".gwt"),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn wait(&self, what: &str) {
+        assert!(
+            Instant::now() < self.deadline, // test-hygiene: allow-wall-clock-deadline Bounds observable process or IPC progress; success depends on the actual owner receipt.
+            "missing: {what}: {:?}",
+            fs::read_to_string(self.home.join("daemon.stderr"))
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    fn seats(&self) -> usize {
+        fs::read_dir(self.home.join(".gwt/seats")).map_or(0, |seats| seats.count())
+    }
+
+    async fn exits(&mut self) {
+        while self.child.0.try_wait().unwrap().is_none() {
+            self.wait("owner exit").await;
+        }
+    }
+}
+
+#[test]
+fn a_hosted_agent_survives_the_crash_of_its_owner() {
+    use gwt::project_runtime::events::OwnerCommand;
+    let mut fixture = RealOwnerFixture::start_with_settings(None, SEAT_HOST_SETTINGS);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let agent = HostedAgent::launch(&fixture).await;
+        agent.say(&fixture, "before").await;
+        // Twice, because the second successor inherits from the first.
+        for _ in 0..2 {
+            fixture.child.0.kill().unwrap();
+            fixture.child.0.wait().unwrap();
+            fixture.restart(None);
+            agent.shows(&fixture, "heard:before").await;
+            agent.say(&fixture, "after").await;
+            agent.continues(&fixture).await;
+        }
+        assert_eq!(fixture.seats(), 1);
+
+        let client = fixture.client().await;
+        client
+            .command(OwnerCommand::Close {
+                id: agent.id.clone(),
+                incarnation: agent.incarnation,
+            })
+            .await
+            .unwrap();
+        assert!(!gwt::process::is_process_alive(agent.child_pid));
+        while fixture.seats() > 0 {
+            fixture.wait("seat cleanup").await;
+        }
+        let session = gwt_agent::Session::load(
+            &fixture
+                .home
+                .join(".gwt/sessions")
+                .join(format!("{}.toml", agent.session_id)),
+        )
+        .unwrap();
+        assert_eq!(session.status, gwt_agent::AgentStatus::Stopped);
+        assert!(!session.restore_window_on_startup);
+    });
+}
+
+#[test]
+fn a_hosted_agent_survives_an_update_and_ends_with_a_quit() {
+    use futures_util::SinkExt;
+    use gwt_core::daemon::DaemonStartIntent::GuiManaged;
+    use tokio_tungstenite::tungstenite::{
+        protocol::{frame::coding::CloseCode, CloseFrame},
+        Message,
+    };
+    let mut fixture = RealOwnerFixture::start_with_settings(Some(GuiManaged), SEAT_HOST_SETTINGS);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let leave = |reason: &'static str| {
+            Message::Close(Some(CloseFrame {
+                code: CloseCode::Normal,
+                reason: reason.into(),
+            }))
+        };
+        let mut gui = Box::pin(fixture.client().await.gui_events().await.unwrap());
+        let agent = HostedAgent::launch(&fixture).await;
+        agent.say(&fixture, "before").await;
+        gui.send(leave("gwt-update")).await.unwrap();
+        fixture.exits().await;
+        assert!(gwt::process::is_process_alive(agent.child_pid));
+
+        fixture.restart(Some(GuiManaged));
+        let mut gui = Box::pin(fixture.client().await.gui_events().await.unwrap());
+        agent.shows(&fixture, "heard:before").await;
+        agent.say(&fixture, "after").await;
+        agent.continues(&fixture).await;
+        gui.send(leave("gwt-quit")).await.unwrap();
+        fixture.exits().await;
+        assert!(!gwt::process::is_process_alive(agent.child_pid));
+        while fixture.seats() > 0 {
+            fixture.wait("seat cleanup").await;
+        }
+    });
+}
+
+#[test]
+fn hosted_agents_without_an_owner_can_be_stopped_by_a_person_only() {
+    let mut fixture = RealOwnerFixture::start_with_settings(None, SEAT_HOST_SETTINGS);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let agent = HostedAgent::launch(&fixture).await;
+        agent.say(&fixture, "before").await;
+        fixture.child.0.kill().unwrap();
+        fixture.child.0.wait().unwrap();
+        let stop = |session: Option<&str>| {
+            let mut command = gwt_core::process::hidden_command(env!("CARGO_BIN_EXE_gwtd"));
+            command
+                .current_dir(&fixture.repo)
+                .env("HOME", &fixture.home)
+                .env("USERPROFILE", &fixture.home)
+                .env_remove("GWT_HOME")
+                .env_remove("GWT_SESSION_ID")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if let Some(session) = session {
+                command.env("GWT_SESSION_ID", session);
+            }
+            let mut child = command.spawn().unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(
+                    b"{\"schema_version\":1,\"operation\":\"daemon.stop_seats\",\"params\":{}}\n",
+                )
+                .unwrap();
+            child.wait_with_output().unwrap()
+        };
+        assert!(!stop(Some(&agent.session_id)).status.success());
+        assert!(gwt::process::is_process_alive(agent.child_pid));
+        let stopped = stop(None);
+        assert!(stopped.status.success(), "{stopped:?}");
+        while gwt::process::is_process_alive(agent.child_pid) || fixture.seats() > 0 {
+            fixture.wait("seat cleanup").await;
+        }
+    });
+}
+
+#[test]
+fn a_hosted_agent_that_cannot_report_to_the_next_owner_is_ended() {
+    let mut fixture = RealOwnerFixture::start_with_settings(None, SEAT_HOST_SETTINGS);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let agent = HostedAgent::launch(&fixture).await;
+        agent.say(&fixture, "before").await;
+        fixture.child.0.kill().unwrap();
+        fixture.child.0.wait().unwrap();
+        let address = agent.pane_url.strip_prefix("ws://").unwrap();
+        let _taken = std::net::TcpListener::bind(address.split('/').next().unwrap()).unwrap();
+        fixture.restart(None);
+        while gwt::process::is_process_alive(agent.child_pid) || fixture.seats() > 0 {
+            fixture.wait("the end of an unreachable agent").await;
         }
     });
 }

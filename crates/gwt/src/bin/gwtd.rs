@@ -76,6 +76,7 @@ fn main() -> ExitCode {
     if argv.get(1).map(String::as_str) == Some(gwt::seat_host::SEAT_HOST_ARG) {
         return run_seat_host();
     }
+    gwt::seat_host::follow_moved_runtime_state();
     match argv.get(1).map(String::as_str) {
         Some("-V" | "--version" | "version") => {
             println!("gwtd {}", env!("CARGO_PKG_VERSION"));
@@ -416,6 +417,7 @@ fn format_daemon_help() -> String {
         "Operations:",
         "  daemon.start                            Bootstrap and serve the runtime daemon",
         "  daemon.status                           Probe the daemon endpoint",
+        "  daemon.stop_seats                        End every agent that runs in a seat host",
         "  daemon.subscribe                         Subscribe to daemon broadcast channels",
         "",
         "Key params:",

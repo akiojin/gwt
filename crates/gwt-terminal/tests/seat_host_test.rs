@@ -15,7 +15,10 @@ use std::{
 
 use gwt_terminal::{
     pty::{PtySpawn, SpawnConfig},
-    seat_host::{run_from_stdin, SeatHostConnection, SeatHostLaunch, SeatRecord, SEAT_HOST_ARG},
+    seat_host::{
+        end_unusable_seat, forget_lost_seat, recorded_seats, run_from_stdin, SeatHostConnection,
+        SeatHostLaunch, SeatRecord, SEAT_HOST_ARG,
+    },
     Pane, PaneStatus, PtyHandle,
 };
 
@@ -156,6 +159,8 @@ fn a_seat_survives_its_owner_and_is_adopted_with_its_screen() {
     let mut reader = first.reader().unwrap();
     read_until(&mut first, &mut *reader, "before");
     let record = first.pty().seat_record().unwrap().clone();
+    assert!(first.pty().note_seat("old".into()).unwrap());
+    assert!(first.pty().note_seat("for the next owner".into()).unwrap());
     // The agent goes on while no owner is connected.
     first.write_input(b"1\r").unwrap();
     assert!(first.pty().leave_seat_running());
@@ -164,6 +169,7 @@ fn a_seat_survives_its_owner_and_is_adopted_with_its_screen() {
     let seat = dir.path().join("seat");
     assert_eq!(SeatRecord::load(&seat).unwrap(), record);
     let connection = SeatHostConnection::attach(&seat).unwrap();
+    assert_eq!(connection.note(), Some("for the next owner"));
     let mut second = Pane::over_seat_host("second".into(), connection).unwrap();
     assert_eq!(second.pty().process_id(), Some(record.child_pid));
     let mut reader = second.reader().unwrap();
@@ -205,6 +211,41 @@ fn a_seat_without_an_owner_ends_after_its_grace() {
     drop(pty);
     wait_until("orphan ends", || !is_running(record.host_pid));
     assert!(!is_running(record.child_pid));
+}
+
+#[test]
+fn only_the_record_of_a_lost_host_is_forgotten() {
+    let dir = tempfile::tempdir().unwrap();
+    let pane =
+        Pane::new_with_spawn_config("lost".into(), hosted(dir.path(), "sleep 300", None)).unwrap();
+    let [(seat, record)] = recorded_seats(dir.path()).try_into().unwrap();
+    assert_eq!(Some(&record), pane.pty().seat_record());
+    assert!(!forget_lost_seat(&seat, &record));
+    // SAFETY: the PID is this test's own seat host.
+    unsafe { libc::kill(record.host_pid as i32, libc::SIGKILL) };
+    // The host's threads may still be closing its socket.
+    wait_until("host ends", || forget_lost_seat(&seat, &record));
+    assert!(!seat.exists());
+}
+
+#[test]
+fn a_seat_whose_host_does_not_answer_can_be_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    // The descendant ignores the hangup that closing the PTY causes.
+    let script = "trap '' HUP; sleep 300 & wait";
+    let pane =
+        Pane::new_with_spawn_config("stuck".into(), hosted(dir.path(), script, None)).unwrap();
+    let [(seat, record)] = recorded_seats(dir.path()).try_into().unwrap();
+    // SAFETY: the PID is this test's own seat host.
+    unsafe { libc::kill(record.host_pid as i32, libc::SIGSTOP) };
+    let mut other = record.clone();
+    other.host_pid = std::process::id();
+    assert!(end_unusable_seat(&seat, &other).is_err());
+    assert!(is_running(record.child_pid));
+    end_unusable_seat(&seat, &record).unwrap();
+    assert!(!is_running(record.child_pid));
+    assert!(!seat.exists());
+    drop(pane);
 }
 
 #[test]

@@ -867,9 +867,31 @@ impl PtyHandle {
     pub fn leave_seat_running(&self) -> bool {
         #[cfg(unix)]
         if let Some(seat) = &self.seat {
-            seat.set_detached(true);
-            return self.disarm_termination().is_ok();
+            if self.disarm_termination().is_err() {
+                return false;
+            }
+            seat.leave();
+            return true;
         }
+        false
+    }
+
+    /// Leave the next owner what it needs to take this seat over. Returns
+    /// false for a PTY that this process owns.
+    pub fn note_seat(&self, note: String) -> std::io::Result<bool> {
+        #[cfg(unix)]
+        if let Some(seat) = &self.seat {
+            return seat.note(note).map(|()| true);
+        }
+        let _ = note;
+        Ok(false)
+    }
+
+    /// Whether another process owns this PTY and can outlive this one.
+    pub fn is_hosted(&self) -> bool {
+        #[cfg(unix)]
+        return self.seat.is_some();
+        #[cfg(not(unix))]
         false
     }
 

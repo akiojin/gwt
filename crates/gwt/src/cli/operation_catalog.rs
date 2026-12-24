@@ -178,6 +178,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "daemon.stop_seats",
+        aliases: &[],
+    },
+    Operation {
         name: "daemon.subscribe",
         aliases: &[],
     },

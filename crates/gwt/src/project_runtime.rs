@@ -21,6 +21,7 @@ pub(crate) mod owner;
 pub mod pm_delivery;
 pub(crate) mod presence;
 pub mod runtime_events;
+pub(crate) mod seat_takeover;
 pub mod startup;
 #[cfg(any(test, feature = "test-gh-guard"))]
 #[doc(hidden)]

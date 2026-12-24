@@ -1870,6 +1870,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             },
         }),
         "daemon.status" => CliCommand::Daemon(DaemonCommand::Status),
+        "daemon.stop_seats" => CliCommand::Daemon(DaemonCommand::StopSeats),
         "daemon.subscribe" => daemon_subscribe(params)?,
         "hook.register_codex_managed_hook_trust" | "hook.register-codex-managed-hook-trust" => {
             hook_register_codex_trust(params)?
@@ -11064,6 +11065,10 @@ mod tests {
         assert!(matches!(
             ok("daemon.status", json!({})),
             CliCommand::Daemon(DaemonCommand::Status)
+        ));
+        assert!(matches!(
+            ok("daemon.stop_seats", json!({})),
+            CliCommand::Daemon(DaemonCommand::StopSeats)
         ));
         assert!(matches!(
             ok("daemon.subscribe", json!({"channels": ["a", "b"]})),

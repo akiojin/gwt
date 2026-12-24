@@ -1058,6 +1058,10 @@ pub fn install_agent_launch(
         .env
         .get(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV)
         .cloned();
+    let agent_port = process_launch
+        .env
+        .get(gwt_agent::GWT_HOOK_FORWARD_URL_ENV)
+        .and_then(|url| crate::seat_host::url_port(url));
     let member_reservation = process_launch.env.get("GWT_AGENT_RESERVATION_ID").cloned();
     let readiness_nonce = process_launch
         .env
@@ -1294,7 +1298,11 @@ pub fn install_agent_launch(
     };
     let spawn_config = gwt_terminal::pty::PtySpawn {
         config: spawn_config,
-        seat_host: crate::seat_host::launch_for_agent(&session_id),
+        seat_host: crate::seat_host::launch_for_agent(
+            &session_id,
+            gwt_core::paths::project_scope_hash(&input.project_root).as_str(),
+            agent_port,
+        ),
     };
     let incarnation = input.incarnation;
     let monitor_admission = pm_root.is_none()

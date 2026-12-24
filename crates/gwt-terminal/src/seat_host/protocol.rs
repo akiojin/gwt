@@ -138,6 +138,11 @@ pub enum ControlRequest {
     Release {
         id: u64,
     },
+    /// What the next owner needs to take the seat over. The host keeps it in
+    /// memory only, without reading it, and does not answer.
+    Note {
+        note: String,
+    },
 }
 
 /// Answers one [`ControlRequest`]. The first reply, with id 0, confirms that
@@ -147,6 +152,9 @@ pub struct ControlReply {
     pub id: u64,
     #[serde(default)]
     pub error: Option<String>,
+    /// The newest [`ControlRequest::Note`], only in the first reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

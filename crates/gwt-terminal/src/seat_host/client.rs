@@ -59,6 +59,8 @@ struct Link {
     exit: Arc<ExitCell>,
     /// Leave the seat running when this connection ends.
     detached: AtomicBool,
+    /// What the previous owner left for this one.
+    note: Option<String>,
 }
 
 #[derive(Default)]
@@ -188,8 +190,11 @@ impl SeatHostConnection {
         let (mut control, welcome) = connect(&record, Role::Control, &owner).map_err(failed)?;
         control
             .set_read_timeout(Some(CONTROL_TIMEOUT))
+            .and_then(|()| control.set_write_timeout(Some(CONTROL_TIMEOUT)))
             .map_err(failed)?;
-        read_json::<ControlReply>(&mut control).map_err(failed)?;
+        let note = read_json::<ControlReply>(&mut control)
+            .map_err(failed)?
+            .note;
         let (watch, _) = connect(&record, Role::Watch, &owner).map_err(failed)?;
         let exit = Arc::new(ExitCell::default());
         let observed = Arc::clone(&exit);
@@ -230,8 +235,24 @@ impl SeatHostConnection {
                 }),
                 exit,
                 detached: AtomicBool::new(false),
+                note,
             }),
         })
+    }
+
+    /// What the previous owner recorded with [`crate::PtyHandle::note_seat`].
+    pub fn note(&self) -> Option<&str> {
+        self.link.note.as_deref()
+    }
+
+    /// The exit status of a seat that ended while it had no owner.
+    pub fn exit(&self) -> Option<ExitStatus> {
+        self.link.exit.get()
+    }
+
+    /// End a seat that cannot be taken over.
+    pub fn end(self) -> io::Result<()> {
+        self.link.request(|id| ControlRequest::Release { id })
     }
 
     pub fn record(&self) -> &SeatRecord {
@@ -274,6 +295,19 @@ impl SeatLink {
         self.0.detached.store(detached, Ordering::Release);
     }
 
+    /// Leave the seat running and give up every connection to it, so that the
+    /// host does not wait for this owner's readers.
+    pub(crate) fn leave(&self) {
+        self.set_detached(true);
+        self.0.exit.closing.store(true, Ordering::Release);
+        let control = self
+            .0
+            .control
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let _ = control.shutdown(std::net::Shutdown::Both);
+    }
+
     /// Tell the host that its seat is being ended on purpose.
     pub(crate) fn announce_end(&self) {
         if let Err(error) = self.0.post(|id| ControlRequest::End { id }) {
@@ -283,6 +317,10 @@ impl SeatLink {
 
     pub(crate) fn record(&self) -> &SeatRecord {
         &self.0.record
+    }
+
+    pub(crate) fn note(&self, note: String) -> io::Result<()> {
+        self.0.post(|_| ControlRequest::Note { note })
     }
 }
 

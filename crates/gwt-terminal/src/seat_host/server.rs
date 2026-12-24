@@ -65,6 +65,7 @@ struct SeatState {
     released_at: Option<Instant>,
     /// An owner ordered the end, so nobody will come back for the exit.
     ending: bool,
+    note: Option<String>,
 }
 
 struct Seat {
@@ -109,7 +110,7 @@ pub fn run_from_stdin() -> Result<(), String> {
     let (seat, listener) = started?;
     detach_standard_streams(&seat.request.dir);
     serve(&seat, listener);
-    cleanup(&seat.request);
+    remove_seat_files(&seat.request.dir, &seat.request.socket);
     Ok(())
 }
 
@@ -159,7 +160,7 @@ fn start(
     let (pane, pty, host_pid, child_pid) = match launched {
         Ok(launched) => launched,
         Err(error) => {
-            cleanup(&request);
+            remove_seat_files(&request.dir, &request.socket);
             return Err(error);
         }
     };
@@ -187,6 +188,7 @@ fn start(
             unowned_since: Some(Instant::now()),
             released_at: None,
             ending: false,
+            note: None,
         }),
         changed: Condvar::new(),
         pty,
@@ -233,16 +235,16 @@ fn write_record(request: &LaunchRequest, host_pid: u32, child_pid: u32) -> io::R
 
 /// Remove only what this host created. A directory that holds anything else
 /// stays.
-fn cleanup(request: &LaunchRequest) {
+pub(super) fn remove_seat_files(dir: &Path, socket: &Path) {
     for path in [
-        request.dir.join(SeatRecord::FILE_NAME),
-        request.dir.join("seat.json.tmp"),
-        request.socket.clone(),
-        request.dir.join(HOST_LOG),
+        &dir.join(SeatRecord::FILE_NAME),
+        &dir.join("seat.json.tmp"),
+        socket,
+        &dir.join(HOST_LOG),
     ] {
         let _ = std::fs::remove_file(path);
     }
-    let _ = std::fs::remove_dir(&request.dir);
+    let _ = std::fs::remove_dir(dir);
 }
 
 const HOST_LOG: &str = "host.log";
@@ -471,7 +473,14 @@ impl Seat {
     fn control_requests(&self, stream: &mut UnixStream) -> io::Result<()> {
         // The owner's other connections wait for this acknowledgement: until
         // it arrives they could be taken for those of an owner that left.
-        write_json(stream, &ControlReply::default())?;
+        let note = self.lock().note.clone();
+        write_json(
+            stream,
+            &ControlReply {
+                note,
+                ..Default::default()
+            },
+        )?;
         loop {
             let request: ControlRequest = read_json(stream)?;
             let (id, error) = match request {
@@ -494,8 +503,19 @@ impl Seat {
                     self.changed.notify_all();
                     (id, None)
                 }
+                ControlRequest::Note { note } => {
+                    self.lock().note = Some(note);
+                    continue;
+                }
             };
-            write_json(stream, &ControlReply { id, error })?;
+            write_json(
+                stream,
+                &ControlReply {
+                    id,
+                    error,
+                    note: None,
+                },
+            )?;
         }
     }
 
@@ -717,7 +737,7 @@ fn same_token(left: &str, right: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn peer_is_same_user(stream: &UnixStream) -> io::Result<bool> {
+fn peer_credentials(stream: &UnixStream) -> io::Result<libc::ucred> {
     // SAFETY: ucred is plain data and its exact size is passed with it.
     let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
@@ -733,8 +753,44 @@ fn peer_is_same_user(stream: &UnixStream) -> io::Result<bool> {
     if result != 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(credentials)
+}
+
+#[cfg(target_os = "linux")]
+fn peer_is_same_user(stream: &UnixStream) -> io::Result<bool> {
     // SAFETY: geteuid has no preconditions.
-    Ok(credentials.uid == unsafe { libc::geteuid() })
+    Ok(peer_credentials(stream)?.uid == unsafe { libc::geteuid() })
+}
+
+/// The process that listens on the other end.
+#[cfg(target_os = "linux")]
+pub(super) fn peer_pid(stream: &UnixStream) -> io::Result<u32> {
+    Ok(peer_credentials(stream)?.pid as u32)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn peer_pid(stream: &UnixStream) -> io::Result<u32> {
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: the descriptor is open and the output has the size passed.
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            std::ptr::from_mut(&mut pid).cast(),
+            &mut len,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pid as u32)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) fn peer_pid(_stream: &UnixStream) -> io::Result<u32> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(not(target_os = "linux"))]
