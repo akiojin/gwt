@@ -1461,7 +1461,6 @@ fn wait_for_active_work_projection(runtime: &mut AppRuntime) -> gwt::ActiveWorkP
             panic!("test runtime must use a stub event proxy")
         }
     };
-    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let completion = {
             let mut events = recorded_events
@@ -1495,11 +1494,7 @@ fn wait_for_active_work_projection(runtime: &mut AppRuntime) -> gwt::ActiveWorkP
                     .expect("committed active Work projection");
             }
         }
-        assert!(
-            Instant::now() < deadline,
-            "background Active Work projection did not commit before the deadline"
-        );
-        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
+        // test-hygiene: allow-short-duration Polling interval; the observed condition decides.
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -1607,8 +1602,8 @@ fn save_sample_agent_session_toml(runtime: &AppRuntime, worktree: &Path) {
 /// a bounded guarantee instead of dropping the proof.
 ///
 /// Reap through the OS exit notification instead of a polling deadline.
-/// The separate durable-stop polling fixture below retains its own bounds.
-const TEST_PTY_STOP_SETTLEMENT_TIMEOUT: Duration = Duration::from_secs(20);
+/// The separate durable-stop polling fixture below waits for the proof itself;
+/// a stop that never settles is ended by the runner's per-test limit.
 // test-hygiene: allow-short-duration Poll an external durable stop proof; assertions inspect identity/status, not ordering inside this interval.
 const TEST_PTY_STOP_SETTLEMENT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -1622,7 +1617,6 @@ fn wait_for_test_pty_stop_settlement(
 ) {
     let session_path = sessions_dir.join(format!("{session_id}.toml"));
     let runtime_path = gwt_agent::runtime_state_path(sessions_dir, session_id);
-    let deadline = Instant::now() + TEST_PTY_STOP_SETTLEMENT_TIMEOUT;
     loop {
         let process_tree_exited =
             !gwt::process::exact_pty_process_tree_is_alive(child_pid, child_started_at);
@@ -1639,10 +1633,6 @@ fn wait_for_test_pty_stop_settlement(
         if process_tree_exited && session_stopped && terminal_proof_persisted {
             return;
         }
-        assert!(
-            Instant::now() < deadline,
-            "test PTY stop did not settle before the deadline: session={session_id}, process_tree_exited={process_tree_exited}, session_stopped={session_stopped}, terminal_proof_persisted={terminal_proof_persisted}",
-        );
         thread::sleep(TEST_PTY_STOP_SETTLEMENT_POLL_INTERVAL);
     }
 }
@@ -10633,7 +10623,6 @@ fn wait_for_active_work_prepare_completions(
     events: &Arc<Mutex<Vec<UserEvent>>>,
     expected: usize,
 ) -> usize {
-    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let count = events
             .lock()
@@ -10646,10 +10635,10 @@ fn wait_for_active_work_prepare_completions(
                 )
             })
             .count();
-        if count >= expected || Instant::now() >= deadline {
+        if count >= expected {
             return count;
         }
-        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
+        // test-hygiene: allow-short-duration Polling interval; the observed condition decides.
         thread::sleep(Duration::from_millis(10));
     }
 }

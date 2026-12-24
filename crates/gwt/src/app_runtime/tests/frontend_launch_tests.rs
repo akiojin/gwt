@@ -159,9 +159,7 @@ fn project_index_bootstrap_runs_in_background_without_blocking_launch() {
             project_root,
             move |_project_root| {
                 started_tx.send(()).expect("signal bootstrap start");
-                release_rx
-                    .recv_timeout(Duration::from_secs(5))
-                    .expect("release bootstrap");
+                release_rx.recv().expect("release bootstrap");
                 Ok(())
             },
             |_project_root| {
@@ -178,8 +176,9 @@ fn project_index_bootstrap_runs_in_background_without_blocking_launch() {
 
     // The bootstrap body cannot complete until `release_tx` fires below.
     // Receiving the return value first proves launch is independent of the
-    // background bootstrap duration. This timeout only bounds a regression.
-    let spawned = match spawn_returned_rx.recv_timeout(Duration::from_secs(2)) {
+    // background bootstrap duration.
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: it ends a spawn that waits for the body; the return decides.
+    let spawned = match spawn_returned_rx.recv_timeout(gwt_core::deadline_budget::HANG_GUARD) {
         Ok(spawned) => {
             spawn_caller.join().expect("join bootstrap spawn caller");
             spawned
@@ -195,9 +194,7 @@ fn project_index_bootstrap_runs_in_background_without_blocking_launch() {
         spawned,
         crate::project_index_bootstrap::ProjectIndexBootstrapRequest::Spawned
     );
-    started_rx
-        .recv_timeout(Duration::from_secs(1))
-        .expect("background bootstrap should start promptly");
+    started_rx.recv().expect("background bootstrap must start");
     assert!(
         events.lock().expect("event log").is_empty(),
         "no status should be emitted before the slow bootstrap completes"
