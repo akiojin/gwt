@@ -10,7 +10,7 @@ use std::{
 
 use fs2::FileExt;
 use serde::{Deserialize, Deserializer, Serialize};
-use toml_edit::{value, DocumentMut, Item, Table};
+use toml_edit::{value, DocumentMut, Item, Table, TableLike};
 use tracing::{debug, error, info, warn};
 
 use crate::{
@@ -27,10 +27,27 @@ use crate::{
 
 static UPDATE_LOCK: Mutex<()> = Mutex::new(());
 
-struct SettingsWriteGuard {
+/// Exclusive right to rewrite one config file, across threads and processes.
+///
+/// `~/.gwt/config.toml` has more than one writer: these settings, custom
+/// agents, and backends. Each of them reads the whole file and writes it back,
+/// so every one must hold this guard from the read to the write.
+pub struct SettingsWriteGuard {
     target: PathBuf,
     _process: MutexGuard<'static, ()>,
     _file: File,
+}
+
+impl SettingsWriteGuard {
+    /// Take the shared config lock. Do not call it again while holding one.
+    pub fn acquire(path: &Path) -> Result<Self> {
+        settings_write_guard(path)
+    }
+
+    /// The file to read and replace, with a user-managed symlink resolved.
+    pub fn target(&self) -> &Path {
+        &self.target
+    }
 }
 
 fn settings_write_guard(path: &Path) -> Result<SettingsWriteGuard> {
@@ -235,6 +252,45 @@ fn resolve_existing_settings_target(path: &Path) -> Result<PathBuf> {
     }
 }
 
+/// Write the settings that changed from `before` to `after` into `document`.
+///
+/// Both sides are complete serializations of the typed settings, so a document
+/// key found in neither belongs to another writer or a newer gwt: it stays.
+fn merge_owned_settings(
+    document: &mut dyn TableLike,
+    before: &dyn TableLike,
+    after: &dyn TableLike,
+) {
+    for (key, _) in before.iter() {
+        if !after.contains_key(key) {
+            document.remove(key);
+        }
+    }
+    let empty = Table::new();
+    for (key, new) in after.iter() {
+        let old = before.get(key);
+        match (document.get_mut(key), new.as_table_like()) {
+            (Some(current), Some(new_table)) if current.is_table_like() => {
+                let old_table = old.and_then(Item::as_table_like).unwrap_or(&empty);
+                let current = current.as_table_like_mut().expect("checked table-like");
+                merge_owned_settings(current, old_table, new_table);
+            }
+            // An untouched value keeps the text and comments the user wrote.
+            (Some(_), _) if old.is_some_and(|old| old.to_string() == new.to_string()) => {}
+            (Some(current), _) => {
+                let decor = current.as_value().map(|value| value.decor().clone());
+                *current = new.clone();
+                if let (Some(decor), Some(value)) = (decor, current.as_value_mut()) {
+                    *value.decor_mut() = decor;
+                }
+            }
+            (None, _) => {
+                document.insert(key, new.clone());
+            }
+        }
+    }
+}
+
 /// Refresh intervals for the shared PR inventory snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -388,7 +444,7 @@ impl Settings {
         })?;
         // Legacy agent fields have no runtime consumer. Report the retired
         // built-in without discarding unrelated settings or touching custom
-        // agent definitions, which live in their own configuration file.
+        // agent definitions, which other writers keep in this same file.
         if settings.agent.default_agent.as_deref() == Some("gemini") {
             warn!(path = %path.display(), "agent.default_agent: unknown built-in agent 'gemini'; setting ignored");
         }
@@ -399,20 +455,56 @@ impl Settings {
     }
 
     /// Save settings to the given path using atomic write.
+    ///
+    /// Keys this type does not own stay in the file, and a file that cannot be
+    /// read as settings is reported instead of being replaced.
     pub fn save(&self, path: &Path) -> Result<()> {
         let guard = settings_write_guard(path)?;
         self.save_unlocked(&guard.target)
     }
 
     fn save_unlocked(&self, path: &Path) -> Result<()> {
-        let content = toml::to_string_pretty(self).map_err(|e| ConfigError::WriteError {
-            reason: format!("failed to serialize settings: {e}"),
-        })?;
+        let content = match std::fs::read_to_string(path) {
+            Ok(existing) => self.merged_into(&existing)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => self.to_toml()?,
+            Err(error) => {
+                return Err(ConfigError::ParseError {
+                    reason: error.to_string(),
+                })
+            }
+        };
 
         write_atomic(path, &content)?;
 
         info!(path = %path.display(), "Settings saved");
         Ok(())
+    }
+
+    fn to_toml(&self) -> Result<String> {
+        toml::to_string_pretty(self).map_err(|e| ConfigError::WriteError {
+            reason: format!("failed to serialize settings: {e}"),
+        })
+    }
+
+    /// `existing` with these settings applied and everything else left alone.
+    fn merged_into(&self, existing: &str) -> Result<String> {
+        fn parse(content: &str) -> Result<DocumentMut> {
+            content
+                .parse::<DocumentMut>()
+                .map_err(|error| ConfigError::ParseError {
+                    reason: error.to_string(),
+                })
+        }
+        let previous: Self = toml::from_str(existing).map_err(|error| ConfigError::ParseError {
+            reason: error.to_string(),
+        })?;
+        let mut document = parse(existing)?;
+        merge_owned_settings(
+            document.as_table_mut(),
+            parse(&previous.to_toml()?)?.as_table(),
+            parse(&self.to_toml()?)?.as_table(),
+        );
+        Ok(document.to_string())
     }
 
     /// Atomically merge the selected embedded-server port into a config file.

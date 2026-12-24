@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use gwt_config::atomic::write_atomic as write_atomic_shared;
+use gwt_config::{atomic::write_atomic as write_atomic_shared, settings::SettingsWriteGuard};
 use toml::{Table, Value};
 use tracing::warn;
 
@@ -74,6 +74,10 @@ pub fn save_backends_for_agent(
 ) -> Result<(), String> {
     validate_unique_ids(profiles, agent)?;
 
+    // Other settings live in the same file: hold their lock from read to write.
+    let guard = SettingsWriteGuard::acquire(path)
+        .map_err(|err| format!("failed to lock config {}: {err}", path.display()))?;
+    let path = guard.target();
     let mut root = load_root_document(path)?;
     let root_table = root
         .as_table_mut()
@@ -547,5 +551,19 @@ model = "m"
         let loaded = load_backends_for_agent(&path, BuiltinAgentId::ClaudeCode).expect("load");
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, "from-key");
+    }
+
+    #[test]
+    fn save_waits_for_the_shared_settings_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "debug = true\n").unwrap();
+        // A lock file that cannot be opened stands in for a held lock.
+        std::fs::create_dir(path.with_extension("settings.lock")).unwrap();
+
+        save_backends_for_agent(&path, BuiltinAgentId::ClaudeCode, &[])
+            .expect_err("the save must not bypass the settings lock");
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "debug = true\n");
     }
 }

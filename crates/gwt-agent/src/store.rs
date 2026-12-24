@@ -8,7 +8,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-use gwt_config::atomic::write_atomic as write_atomic_shared;
+use gwt_config::{atomic::write_atomic as write_atomic_shared, settings::SettingsWriteGuard};
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 use tracing::warn;
@@ -183,6 +183,10 @@ pub fn save_stored_custom_agents_to_path(
 ) -> Result<(), String> {
     validate_unique_custom_agents(agents)?;
 
+    // Other settings live in the same file: hold their lock from read to write.
+    let guard = SettingsWriteGuard::acquire(path)
+        .map_err(|err| format!("failed to lock config {}: {err}", path.display()))?;
+    let path = guard.target();
     let mut root = load_root_document(path)?;
     let root_table = root
         .as_table_mut()
@@ -533,5 +537,19 @@ command = "old-cli"
             DISABLE_GLOBAL_CUSTOM_AGENTS_ENV,
             "GWT_DISABLE_GLOBAL_CUSTOM_AGENTS"
         );
+    }
+
+    #[test]
+    fn save_waits_for_the_shared_settings_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "debug = true\n").unwrap();
+        // A lock file that cannot be opened stands in for a held lock.
+        std::fs::create_dir(path.with_extension("settings.lock")).unwrap();
+
+        save_stored_custom_agents_to_path(&path, &[])
+            .expect_err("the save must not bypass the settings lock");
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "debug = true\n");
     }
 }
