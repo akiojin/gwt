@@ -2296,6 +2296,9 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::GetSetupChecks
             | FrontendEvent::SaveGitIdentity { .. }
             | FrontendEvent::InspectProject { .. }
+            | FrontendEvent::StartFirstRunSetup { .. }
+            | FrontendEvent::ChangeCrew { .. }
+            | FrontendEvent::StartToolSignIn { .. }
             | FrontendEvent::StartGithubSignIn { .. }
             | FrontendEvent::FrontendReady
             | FrontendEvent::StartupFirstFrame { .. }
@@ -2333,6 +2336,22 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::UpdateCustomAgent { .. }
             | FrontendEvent::DeleteCustomAgent { .. }
             | FrontendEvent::TestBackendConnection { .. }
+            // The execution environments belong to this machine, not a project.
+            | FrontendEvent::GetExecutionEnvironments
+            | FrontendEvent::AddPoolAccount { .. }
+            | FrontendEvent::SignInPoolAccount { .. }
+            | FrontendEvent::SaveCopilotAccount { .. }
+            | FrontendEvent::MovePoolAccount { .. }
+            | FrontendEvent::UsePoolAccount { .. }
+            | FrontendEvent::RenamePoolAccount { .. }
+            | FrontendEvent::DeletePoolAccount { .. }
+            | FrontendEvent::ResumeNextPoolAccount { .. }
+            | FrontendEvent::PoolAccountLoginInput { .. }
+            | FrontendEvent::ClosePoolAccountLogin { .. }
+            | FrontendEvent::AddExecutionEnvironment { .. }
+            | FrontendEvent::UpdateExecutionEnvironment { .. }
+            | FrontendEvent::DeleteExecutionEnvironment { .. }
+            | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::ListAgentBackends { .. }
             | FrontendEvent::AddAgentBackend { .. }
             | FrontendEvent::UpdateAgentBackend { .. }
@@ -3464,6 +3483,23 @@ mod tests {
             }
         ));
         assert!(hub_frontend_event_allowed(&FrontendEvent::GetSetupChecks));
+        // The Hub shows this machine's execution environments and their
+        // sign-in terminal; a project's own list stays with the project.
+        for request in [
+            r#"{"kind":"get_execution_environments"}"#,
+            r#"{"kind":"add_pool_account","tool":"claude"}"#,
+            r#"{"kind":"pool_account_login_input","login_id":"l","data":"x"}"#,
+            r#"{"kind":"close_pool_account_login","login_id":"l"}"#,
+            r#"{"kind":"set_pm_execution_environments","environment_ids":["claude"]}"#,
+        ] {
+            let request: FrontendEvent = serde_json::from_str(request).unwrap();
+            assert!(hub_frontend_event_allowed(&request), "{request:?}");
+        }
+        assert!(!hub_frontend_event_allowed(
+            &FrontendEvent::SetProjectExecutionEnvironments {
+                environment_ids: vec!["claude".to_string()]
+            }
+        ));
         assert!(!hub_frontend_event_allowed(
             &FrontendEvent::RestartPmAgent {
                 new_conversation: false

@@ -1246,6 +1246,17 @@ pub enum FrontendEvent {
         #[serde(default)]
         pm_name: Option<String>,
     },
+    /// Create the Project Manager and the agents of a new machine and start
+    /// (first-run-setup FR-017, FR-018). Nothing runs before it. Hub
+    /// connections only.
+    StartFirstRunSetup {
+        crew: Box<crate::first_run_setup::SetupCrew>,
+    },
+    /// Change one member of this machine's crew (agent-registry). Hub
+    /// connections only.
+    ChangeCrew {
+        change: Box<crate::first_run_setup::CrewChange>,
+    },
     /// Check the agent tools, GitHub and Git on this machine
     /// (first-run-setup FR-015). Response is [`BackendEvent::SetupChecks`].
     /// Hub connections only, as are the two requests after it.
@@ -1273,6 +1284,12 @@ pub enum FrontendEvent {
         #[serde(default)]
         add_permission: bool,
     },
+    /// Open the terminal that signs an agent tool in the way it does on its
+    /// own, under the tool's name as the account id. Leaving it half way
+    /// leaves nothing behind. Hub connections only.
+    StartToolSignIn {
+        tool: String,
+    },
     /// Issue #7741: read the execution environments, their accounts, and the
     /// current project's priority list. Response is
     /// [`BackendEvent::ExecutionEnvironments`].
@@ -1295,6 +1312,11 @@ pub enum FrontendEvent {
     },
     UsePoolAccount {
         account_id: String,
+    },
+    /// Rename one sign-in of a tool.
+    RenamePoolAccount {
+        account_id: String,
+        name: String,
     },
     DeletePoolAccount {
         account_id: String,
@@ -2789,6 +2811,8 @@ pub enum PoolAccountDirection {
 pub struct PoolAccountProviderView {
     pub tool: String,
     pub tool_name: String,
+    /// The service the tool signs in to.
+    pub service_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
 }
@@ -2832,6 +2856,8 @@ pub struct ExecutionAccountView {
     pub name: String,
     pub tool: String,
     pub tool_name: String,
+    /// The service the account belongs to.
+    pub service_name: String,
     pub sign_in: AccountSignInView,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign_in_identity: Option<String>,
@@ -2941,6 +2967,9 @@ pub struct ExecutionEnvironmentsView {
         std::collections::BTreeMap<String, crate::execution_environments::AgentEnvironmentPriority>,
     /// Whether this machine has the shells `windows_shell` names.
     pub windows_shell_supported: bool,
+    /// Tools that run without gwt's hooks: nothing gwt forbids is stopped
+    /// there.
+    pub tools_without_hooks: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectExecutionEnvironmentsView>,
 }
@@ -3368,6 +3397,13 @@ pub enum BackendEvent {
         inspection: Option<Box<crate::project_inspection::ProjectInspection>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        /// Where a repository from GitHub would be put: next to the project
+        /// used last. The person can change it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        clone_parent: Option<String>,
+        /// Something with the repository's name is already in `clone_parent`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clone_exists: bool,
     },
     /// What the first setup found on this machine. `can_continue` is whether
     /// GitHub, Git and at least one agent tool are ready.
@@ -6359,6 +6395,8 @@ mod tests {
             request_id: "1".into(),
             inspection: Some(Box::default()),
             error: None,
+            clone_parent: None,
+            clone_exists: false,
         };
         assert_eq!(reply.delivery_policy().kind, "project_inspected");
         assert_eq!(
@@ -6385,6 +6423,18 @@ mod tests {
                 add_permission: false
             }
         ));
+        assert!(matches!(
+            parse(serde_json::json!({ "kind": "start_tool_sign_in", "tool": "claude" })),
+            FrontendEvent::StartToolSignIn { tool } if tool == "claude"
+        ));
+        assert!(matches!(
+            parse(serde_json::json!({
+                "kind": "start_first_run_setup",
+                "crew": { "pm": { "name": "Mio" }, "agents": [{ "name": "Ren", "avatar": { "color": 2 } }] },
+            })),
+            FrontendEvent::StartFirstRunSetup { crew }
+                if crew.pm.name == "Mio" && crew.agents[0].avatar.color == Some(2)
+        ));
         let reply = BackendEvent::SetupChecks {
             checks: vec![SetupCheck {
                 id: "github".into(),
@@ -6393,6 +6443,8 @@ mod tests {
                 account: Some("octo".into()),
                 email: None,
                 missing: vec!["workflow".into()],
+                install_command: None,
+                needs_first: None,
             }],
             can_continue: false,
         };
@@ -6516,6 +6568,7 @@ mod tests {
                     kind: crate::agent_names::AgentAvatarKind::Preset,
                     preset_id: Some("fox".into()),
                     image: None,
+                    ..Default::default()
                 },
             })),
             projects: vec![

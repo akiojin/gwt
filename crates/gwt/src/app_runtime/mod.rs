@@ -1235,6 +1235,7 @@ mod knowledge;
 mod launch;
 pub(crate) use launch::LaunchPermissionChecked;
 mod first_run_setup;
+use first_run_setup::SetupSave;
 mod gui_slice;
 mod home_conversation;
 mod launch_errors;
@@ -12462,7 +12463,16 @@ impl AppRuntime {
             FrontendEvent::SaveFirstRunSetup {
                 pm_member_id,
                 pm_name,
-            } => self.first_run_setup_events(client_id, Some((pm_member_id, pm_name))),
+            } => self.first_run_setup_events(
+                client_id,
+                Some(SetupSave::ProjectManager(pm_member_id, pm_name)),
+            ),
+            FrontendEvent::StartFirstRunSetup { crew } => {
+                self.first_run_setup_events(client_id, Some(SetupSave::Crew(crew)))
+            }
+            FrontendEvent::ChangeCrew { change } => {
+                self.first_run_setup_events(client_id, Some(SetupSave::Change(change)))
+            }
             FrontendEvent::GetSetupChecks => self.setup_check_events(client_id, None),
             FrontendEvent::SaveGitIdentity { name, email } => {
                 self.setup_check_events(client_id, Some((name, email)))
@@ -12474,6 +12484,9 @@ impl AppRuntime {
             } => self.project_inspection_events(client_id, request_id, repository, path),
             FrontendEvent::StartGithubSignIn { add_permission } => {
                 self.start_github_sign_in_events(&client_id, add_permission)
+            }
+            FrontendEvent::StartToolSignIn { tool } => {
+                self.start_tool_sign_in_events(&client_id, &tool)
             }
             FrontendEvent::ReapOrphanDaemon { observation_token } => {
                 self.start_orphan_observation(client_id, Some(observation_token))
@@ -12578,6 +12591,7 @@ impl AppRuntime {
             | FrontendEvent::SaveCopilotAccount { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
+            | FrontendEvent::RenamePoolAccount { .. }
             | FrontendEvent::DeletePoolAccount { .. }
             | FrontendEvent::ResumeNextPoolAccount { .. }
             | FrontendEvent::PoolAccountLoginInput { .. }
@@ -12898,6 +12912,9 @@ impl AppRuntime {
             | FrontendEvent::GetSetupChecks
             | FrontendEvent::SaveGitIdentity { .. }
             | FrontendEvent::InspectProject { .. }
+            | FrontendEvent::StartFirstRunSetup { .. }
+            | FrontendEvent::ChangeCrew { .. }
+            | FrontendEvent::StartToolSignIn { .. }
             | FrontendEvent::StartGithubSignIn { .. } => Vec::new(),
             FrontendEvent::HomePmSend { request_id, .. } => vec![OutboundEvent::reply(
                 client_id,
@@ -14014,6 +14031,7 @@ impl AppRuntime {
             | FrontendEvent::SaveCopilotAccount { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
+            | FrontendEvent::RenamePoolAccount { .. }
             | FrontendEvent::DeletePoolAccount { .. }
             | FrontendEvent::ResumeNextPoolAccount { .. }
             | FrontendEvent::PoolAccountLoginInput { .. }

@@ -1,0 +1,161 @@
+// Opening a project for the first time (specs/gui/first-run-setup.md FR-024 to FR-031).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { parseHTML } from "linkedom";
+
+import { mountHubApp } from "../hub-app.js";
+
+const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const KEY = "0123456789abcdef";
+const found = {
+  repository: "example/library-desk", can_write: true, base_branch: "main", required_checks: 2,
+  issues: { open: 9, more: false, outside: 2, unconfirmed: 0 }, instructions: ["AGENTS.md"],
+};
+
+function fixture(search = "?view=open") {
+  const { document, window } = parseHTML(indexHtml);
+  const sockets = [];
+  const assigned = [];
+  class FakeSocket {
+    static OPEN = 1;
+    constructor() { this.readyState = 0; this.handlers = {}; this.sent = []; sockets.push(this); }
+    addEventListener(kind, handler) { this.handlers[kind] = handler; }
+    send(raw) { this.sent.push(JSON.parse(raw)); }
+    deliver(event) { this.handlers.message({ data: JSON.stringify(event) }); }
+  }
+  const win = Object.assign(window, {
+    location: { href: `http://127.0.0.1:4545/${search}`, pathname: "/", assign: url => assigned.push(url) },
+    WebSocket: FakeSocket,
+    setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    requestAnimationFrame: callback => { callback(); return 1; }, cancelAnimationFrame() {},
+  });
+  mountHubApp({ window: win, document });
+  const socket = sockets[0];
+  socket.readyState = 1;
+  socket.handlers.open();
+  const open = () => document.querySelector("[data-open-project]");
+  const find = selector => open().querySelector(selector);
+  const last = kind => socket.sent.filter(message => message.kind === kind).at(-1);
+  const type = value => {
+    const input = find("[data-open-input]");
+    input.value = value;
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    input.closest("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  };
+  const answer = (inspection, extra = {}) => socket.deliver({ kind: "project_inspected", request_id: last("inspect_project").request_id, inspection, ...extra });
+  return { document, socket, open, find, last, type, answer, assigned, press: selector => find(selector).click(), hub: () => document.querySelector("[data-hub]").dataset.hubView };
+}
+
+test("a repository is searched, looked into, copied and opened", () => {
+  const { open, find, last, type, answer, socket, press, hub } = fixture();
+  assert.equal(hub(), "open");
+  type("library");
+  assert.deepEqual(last("github_repository_search"), { kind: "github_repository_search", query: "library" });
+  socket.deliver({ kind: "github_repository_search_results", query: "library", repositories: [{ full_name: "example/library-desk", description: "Lending", url: "https://github.com/example/library-desk" }] });
+  press("[data-open-results] button");
+  assert.equal(last("inspect_project").repository, "example/library-desk");
+  assert.match(open().textContent, /Nothing has changed/);
+  assert.equal(last("clone_project_start"), undefined);
+  answer(found, { clone_parent: "/home/dev/Workspace" });
+  assert.match(find('[data-open-row="base"]').textContent, /main/);
+  assert.match(find('[data-open-row="place"]').textContent, /\/home\/dev\/Workspace\/library-desk/);
+  assert.match(open().textContent, /2 issues by people who cannot write to the repository/);
+  press("[data-open-start]");
+  assert.deepEqual(last("clone_project_start"), { kind: "clone_project_start", url: "https://github.com/example/library-desk", parent_path: "/home/dev/Workspace" });
+  assert.equal(find("[data-open-start]").disabled, true);
+  socket.deliver({ kind: "clone_project_done", project_key: KEY, workspace_home: "/home/dev/Workspace/library-desk" });
+  assert.equal(hub(), "home");
+  assert.equal(find("[data-open-start]"), null);
+});
+
+test("an address that is not a GitHub repository is refused in place", () => {
+  const { find, last, type } = fixture("?view=open&from=url");
+  type("https://example.com/library");
+  assert.match(find("[data-open-error]").textContent, /not the address of a GitHub repository/);
+  assert.equal(last("inspect_project"), undefined);
+  type("https://github.com/example/library-desk.git");
+  assert.equal(last("inspect_project").repository, "example/library-desk");
+});
+
+test("what could not be read is said, never shown as none", () => {
+  const { open, type, answer } = fixture("?view=open&from=url");
+  type("https://github.com/example/library-desk");
+  answer({ repository: "example/library-desk", can_write: true, base_branch: "main" });
+  assert.match(open().textContent, /required checks could not be read\. Until they are, you are asked before each merge/);
+  assert.equal((open().textContent.match(/Could not be read/g) || []).length, 3);
+});
+
+test("a repository without write access opens for talking only", () => {
+  const { open, type, answer, find } = fixture("?view=open&from=url");
+  type("https://github.com/example/tide-clock");
+  answer({ ...found, repository: "example/tide-clock", can_write: false }, { clone_parent: "/w" });
+  assert.match(open().textContent, /can be opened to talk about it/);
+  assert.match(find('[data-open-row="auto"]').textContent, /Not available/);
+  assert.equal(find("[data-open-start]").disabled, false);
+});
+
+test("a checkout says its layout changes, and the project's page asks again", () => {
+  const { open, type, answer, press, last, socket, assigned } = fixture("?view=open&from=folder");
+  type("/home/dev/kondate-memo/");
+  assert.equal(last("inspect_project").path, "/home/dev/kondate-memo");
+  answer({ ...found, folder: { shape: "checkout", uncommitted: 3, space: { needed_bytes: 4e8, free_bytes: 182e9 } } });
+  assert.match(open().textContent, /asks you once more before that, makes a backup/);
+  assert.match(open().textContent, /400 MB needed, 182\.0 GB free/);
+  press("[data-open-start]");
+  const request = last("reopen_recent_project");
+  assert.equal(request.path, "/home/dev/kondate-memo");
+  socket.deliver({ kind: "project_opened", project_key: KEY, title: "kondate-memo", request_id: request.request_id });
+  assert.deepEqual(assigned, [`/p/${KEY}`]);
+});
+
+test("too little space stops the start and names both sizes", () => {
+  const { find, type, answer } = fixture("?view=open&from=folder");
+  type("/home/dev/photo-archive");
+  answer({ ...found, folder: { shape: "checkout", space: { needed_bytes: 38.2e9, free_bytes: 12.6e9 } } });
+  assert.match(find("[data-open-warning]").textContent, /38\.2 GB.*12\.6 GB/);
+  assert.equal(find("[data-open-start]").disabled, true);
+  assert.ok(find("[data-open-again]"));
+});
+
+test("a locked work folder is named, and stops the change of layout", () => {
+  const { find, type, answer } = fixture("?view=open&from=folder");
+  type("/home/dev/photo-archive");
+  answer({ ...found, folder: { shape: "checkout", locked: ["/home/dev/photo-fix"], space: { needed_bytes: 1, free_bytes: 2 } } });
+  assert.match(find("[data-open-warning]").textContent, /locked \/home\/dev\/photo-fix.*git worktree unlock/);
+  assert.equal(find("[data-open-start]").disabled, true);
+  assert.ok(find("[data-open-again]"));
+});
+
+test("a taken place is said before the copy starts, and another one clears it", () => {
+  const { find, type, answer, press, socket } = fixture("?view=open&from=url");
+  type("https://github.com/example/library-desk");
+  answer(found, { clone_parent: "/home/dev", clone_exists: true });
+  assert.match(find("[data-open-warning]").textContent, /\/home\/dev\/library-desk already exists/);
+  assert.equal(find("[data-open-start]").disabled, true);
+  press('[data-open-row="place"] button');
+  const chosen = { purpose: "clone_parent", request_id: "p1" };
+  socket.deliver({ kind: "picker_started", ...chosen });
+  socket.deliver({ kind: "picker_selected", ...chosen, path: "/home/dev/other" });
+  assert.ok(!find("[data-open-warning]"));
+  assert.equal(find("[data-open-start]").disabled, false);
+});
+
+test("a folder without Git is not started", () => {
+  const { open, find, type, answer } = fixture("?view=open&from=folder");
+  type("/home/dev/haiku-note");
+  answer({ folder: { shape: "no_git" } });
+  assert.match(open().textContent, /not under Git yet/);
+  assert.equal(find("[data-open-start]"), null);
+});
+
+test("a failed copy keeps the choice and links a project that is already here", () => {
+  const { find, type, answer, press, socket } = fixture("?view=open&from=url");
+  type("https://github.com/example/library-desk");
+  answer(found, { clone_parent: "/w" });
+  press("[data-open-start]");
+  socket.deliver({ kind: "clone_project_error", message: "Repository is already registered.", existing_project_key: KEY });
+  assert.match(find("[data-open-error]").textContent, /already registered/);
+  assert.equal(find("[data-open-error] a").getAttribute("href"), `/p/${KEY}`);
+  assert.equal(find("[data-open-start]").disabled, false);
+});

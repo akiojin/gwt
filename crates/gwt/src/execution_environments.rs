@@ -189,6 +189,39 @@ pub fn carries_own_account(tool: &str) -> bool {
     )
 }
 
+/// The service an account of `tool` signs in to, as people know it.
+pub fn service_name(tool: &str) -> Option<&'static str> {
+    Some(match gwt_agent::resolve_agent_id(tool)? {
+        gwt_agent::AgentId::ClaudeCode => "Claude",
+        gwt_agent::AgentId::Codex => "ChatGPT",
+        gwt_agent::AgentId::GrokBuild => "xAI",
+        gwt_agent::AgentId::Antigravity => "Google",
+        gwt_agent::AgentId::Copilot => "GitHub Copilot",
+        _ => return None,
+    })
+}
+
+/// Why the plan behind an account of `tool` may not be used through
+/// `via_tool`, going by what its provider says in public. An environment
+/// saved before this rule stays; only a new pair is refused.
+pub fn plan_refusal(tool: &str, via_tool: &str) -> Option<Refusal> {
+    use gwt_agent::AgentId::{Codex, Copilot, OpenCode};
+    let account = gwt_agent::resolve_agent_id(tool)?;
+    let via = gwt_agent::resolve_agent_id(via_tool)?;
+    match account {
+        Codex => None,
+        Copilot if via == OpenCode => None,
+        gwt_agent::AgentId::ClaudeCode => Some(Refusal(
+            "Anthropic allows a Claude plan only in its own apps.".into(),
+        )),
+        _ => Some(Refusal(format!(
+            "{} has not said that this plan can be used in {}.",
+            service_name(tool).unwrap_or("The provider"),
+            via.display_name()
+        ))),
+    }
+}
+
 impl Store {
     pub fn account(&self, id: &str) -> Option<&Account> {
         self.accounts.iter().find(|account| account.id == id)
@@ -198,6 +231,29 @@ impl Store {
         self.environments
             .iter()
             .find(|environment| environment.id == id)
+    }
+
+    /// Rename the account. The environment of its own tool carries the same
+    /// name while this is the tool's only account.
+    pub fn rename_account(&mut self, account_id: &str, name: &str) -> Result<(), Refusal> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Refusal("Enter a name.".into()));
+        }
+        let account = self
+            .accounts
+            .iter_mut()
+            .find(|account| account.id == account_id)
+            .ok_or_else(|| Refusal("This sign-in is no longer registered.".into()))?;
+        account.name = name.to_string();
+        let tool = account.tool.clone();
+        let only = self.accounts.iter().filter(|a| a.tool == tool).count() == 1;
+        for environment in &mut self.environments {
+            if only && environment.account_id == account_id && environment.via_tool == tool {
+                environment.name = name.to_string();
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn environment_was_deleted(&self, id: &str) -> bool {
@@ -341,7 +397,7 @@ impl Store {
         match self.account(account_id) {
             None => Some(Refusal("This account is no longer registered.".into())),
             Some(account) if account.credential_home.is_none() => Some(Refusal(
-                "Sign out in the provider's CLI to disconnect the native account.".into(),
+                "This is the tool's own sign-in. Sign out in the tool itself to remove it.".into(),
             )),
             Some(_) => None,
         }
@@ -802,7 +858,7 @@ pub fn enroll_pool_account(tool: &str) -> io::Result<Account> {
     let tool = tool_command(tool).expect("supported pool tool");
     if tool == "gh" {
         return Err(io::Error::other(
-            "Enter a fine-grained token in Accounts to add a Copilot account.",
+            "Enter a fine-grained token in Execution environments to add a Copilot sign-in.",
         ));
     }
     adopt_default_accounts(&[&tool])?;
@@ -1180,6 +1236,34 @@ mod tests {
         assert_eq!(environment.via_tool, "claude");
         assert_eq!(store.kind(environment), EnvironmentKind::Set);
         assert_eq!(environment.runtime, RuntimeOptions::default());
+    }
+
+    #[test]
+    fn a_plan_is_offered_only_where_its_provider_allows_it() {
+        let allowed = |tool, via| plan_refusal(tool, via).is_none();
+        for via in ["hermes", "openclaw", "opencode"] {
+            assert!(!allowed("claude", via), "{via}");
+            assert!(allowed("codex", via), "{via}");
+            assert!(!allowed("grok", via), "{via}");
+            assert_eq!(allowed("gh", via), via == "opencode", "{via}");
+        }
+    }
+
+    #[test]
+    fn renaming_a_sign_in_renames_the_environment_only_while_it_is_the_only_one() {
+        let mut store = store_with(&["claude", "codex"]);
+        store.rename_account("claude", "  Work  ").unwrap();
+        assert_eq!(store.account("claude").unwrap().name, "Work");
+        assert_eq!(store.environment("claude").unwrap().name, "Work");
+        assert!(store.rename_account("claude", " ").is_err());
+        assert!(store.rename_account("gone", "x").is_err());
+
+        let mut second = store.account("claude").unwrap().clone();
+        second.id = "claude-2".into();
+        store.accounts.push(second);
+        store.rename_account("claude", "Home").unwrap();
+        assert_eq!(store.account("claude").unwrap().name, "Home");
+        assert_eq!(store.environment("claude").unwrap().name, "Work");
     }
 
     #[test]

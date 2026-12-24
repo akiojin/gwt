@@ -110,6 +110,10 @@ pub struct FolderReport {
     /// Space the layout change needs, and what is free. Only for a checkout.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub space: Option<SpaceReport>,
+    /// Work folders of this repository that Git has locked. The layout cannot
+    /// change while there is one. Only for a checkout.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub locked: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -148,6 +152,7 @@ fn inspect_folder(path: &Path, probe: &Arc<Probe>) -> Result<ProjectInspection, 
             shape,
             uncommitted: None,
             space: None,
+            locked: Vec::new(),
         }),
         ..Default::default()
     };
@@ -179,6 +184,9 @@ fn inspect_folder(path: &Path, probe: &Arc<Probe>) -> Result<ProjectInspection, 
                     needed_bytes,
                     free_bytes,
                 }),
+            locked: git(&["worktree", "list", "--porcelain"])
+                .map(|list| locked_worktrees(&list))
+                .unwrap_or_default(),
         });
     }
     let root = gwt_git::worktree::main_worktree_root(path).unwrap_or_else(|_| path.to_path_buf());
@@ -202,6 +210,19 @@ fn inspect_folder(path: &Path, probe: &Arc<Probe>) -> Result<ProjectInspection, 
             ..report
         },
     })
+}
+
+/// The folders `git worktree list --porcelain` marks as locked.
+fn locked_worktrees(list: &str) -> Vec<String> {
+    list.split("\n\n")
+        .filter(|entry| {
+            entry
+                .lines()
+                .any(|line| line == "locked" || line.starts_with("locked "))
+        })
+        .filter_map(|entry| entry.lines().next()?.strip_prefix("worktree "))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn inspect_github(repository: &str, probe: &Arc<Probe>) -> Result<ProjectInspection, String> {

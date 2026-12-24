@@ -73,7 +73,14 @@ pub struct AgentAvatar {
     /// only in this machine's ledger.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// The color behind the initial, 1 to [`AVATAR_COLOR_COUNT`]. Without one
+    /// the initial is drawn plain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u8>,
 }
+
+/// Colors the GUI can draw behind an initial.
+pub const AVATAR_COLOR_COUNT: u8 = 6;
 
 /// Largest uploaded avatar PNG the ledger keeps, in decoded bytes.
 pub const AVATAR_IMAGE_MAX_BYTES: usize = 64 * 1024;
@@ -85,12 +92,21 @@ impl AgentAvatar {
     }
 
     /// Refuse an avatar the GUI cannot draw.
-    fn validated(self) -> Result<Self, String> {
+    pub(crate) fn validated(self) -> Result<Self, String> {
         match self.kind {
-            AgentAvatarKind::Default => Ok(Self::default()),
+            AgentAvatarKind::Default => match self.color {
+                Some(color) if !(1..=AVATAR_COLOR_COUNT).contains(&color) => {
+                    Err("Choose one of the colors".into())
+                }
+                color => Ok(Self {
+                    color,
+                    ..Self::default()
+                }),
+            },
             AgentAvatarKind::Preset => match self.preset_id.as_deref() {
                 Some(id) if AVATAR_PRESET_IDS.contains(&id) => Ok(Self {
                     image: None,
+                    color: None,
                     ..self
                 }),
                 _ => Err("Choose one of the preset avatars".into()),
@@ -123,6 +139,7 @@ impl AgentAvatar {
                     kind: AgentAvatarKind::Upload,
                     preset_id: None,
                     image: self.image,
+                    color: None,
                 })
             }
         }
@@ -197,7 +214,7 @@ impl AgentTraits {
 
     /// Trim the personality and refuse one over the cap. The text is
     /// otherwise passed through as written (item 180).
-    fn normalized(mut self) -> Result<Self, String> {
+    pub(crate) fn normalized(mut self) -> Result<Self, String> {
         self.personality = self
             .personality
             .map(|text| text.trim().to_string())
@@ -3470,6 +3487,24 @@ fn choose(
     }
 }
 
+/// Names to propose for `count` new agents, with different initials. Nothing
+/// is reserved: the person may change every one before anything is saved.
+pub fn suggest(count: usize) -> Vec<String> {
+    let language = gwt_config::Settings::load()
+        .map(|settings| settings.ai.effective_language())
+        .unwrap_or("en");
+    let mut names = HashSet::new();
+    let mut proposed = Vec::with_capacity(count);
+    while proposed.len() < count {
+        let Ok(name) = choose(language, &HashSet::new(), &names) else {
+            break;
+        };
+        names.insert(name.clone());
+        proposed.push(name);
+    }
+    proposed
+}
+
 struct HistoryLock(std::fs::File);
 
 impl Drop for HistoryLock {
@@ -5978,6 +6013,7 @@ mod tests {
             kind: AgentAvatarKind::Upload,
             preset_id: None,
             image,
+            ..Default::default()
         };
         let accepted = upload(Some(encode(&png))).validated().unwrap();
         assert_eq!(accepted.image, Some(encode(&png)));
@@ -6000,6 +6036,7 @@ mod tests {
             kind: AgentAvatarKind::Preset,
             preset_id: Some("fox".into()),
             image: Some(encode(&png)),
+            ..Default::default()
         };
         assert_eq!(preset.validated().unwrap().image, None);
         let default = AgentAvatar {

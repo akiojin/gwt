@@ -327,3 +327,12 @@ fn space_is_enough_only_when_it_covers_the_need() {
     assert!(space(10, 10).is_enough());
     assert!(!space(11, 10).is_enough());
 }
+
+// workspace-initialization FR-055: the folder that stops the change is named.
+#[test]
+fn locked_work_folders_are_named() {
+    let list = "worktree /src/app\nHEAD 1\nbranch refs/heads/main\n\n\
+                worktree /src/app fix\nHEAD 2\nbranch refs/heads/locked\nlocked on a drive\n\n\
+                worktree /src/old\nHEAD 3\ndetached\nlocked\n";
+    assert_eq!(locked_worktrees(list), ["/src/app fix", "/src/old"]);
+}

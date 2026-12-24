@@ -219,6 +219,14 @@ root_js_modules! {
     // settings-surface.js import this at module top level, so the asset
     // MUST be registered or the ES module load 404s.
     "first-run-setup.js" => "createFirstRunSetup",
+    // The setup in two steps; hub-app.js imports it at top level.
+    "initial-setup.js" => "createInitialSetup",
+    // What a person decides about an agent, shared by the setup and the page
+    // that changes the crew later.
+    "agent-editor-model.js" => "editorView",
+    "crew-settings.js" => "createCrewSettings",
+    // Opening a project for the first time; hub-app.js imports it at top level.
+    "open-project.js" => "createOpenProject",
     // Issue #7741 — host of a project's available execution environments
     // list. app.js imports this at module top level, so the asset
     // MUST be registered or the ES module load 404s and the splash hangs.

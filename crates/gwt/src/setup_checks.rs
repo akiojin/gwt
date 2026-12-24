@@ -73,6 +73,13 @@ pub struct SetupCheck {
     /// Permissions a GitHub sign-in lacks.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
+    /// The command that installs it by hand, while it is not installed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_command: Option<String>,
+    /// What has to be installed before it can be (`node`), when that is
+    /// missing too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs_first: Option<String>,
 }
 
 impl SetupCheck {
@@ -84,6 +91,10 @@ impl SetupCheck {
             account: None,
             email: None,
             missing: Vec::new(),
+            install_command: (reason == Some(CheckReason::NotInstalled))
+                .then(|| install_command(id, std::env::consts::OS))
+                .flatten(),
+            needs_first: None,
         }
     }
 
@@ -109,6 +120,34 @@ impl SetupCheck {
 
     fn is_ready(&self) -> bool {
         self.state == CheckState::Ready
+    }
+}
+
+/// How a person installs `id` in a terminal. Linux distributions differ, so
+/// there only the npm tools have one command.
+fn install_command(id: &str, os: &str) -> Option<String> {
+    let command = match (id, os) {
+        ("github", "macos") => "brew install gh",
+        ("github", "windows") => "winget install --id GitHub.cli",
+        ("git", "macos") => "xcode-select --install",
+        ("git", "windows") => "winget install --id Git.Git",
+        ("github" | "git", _) => return None,
+        (tool, _) => {
+            let package = gwt_agent::builtin_agent_descriptor_for_command(tool)?
+                .distribution
+                .npm_package()?;
+            return Some(format!("npm install -g {package}"));
+        }
+    };
+    Some(command.to_owned())
+}
+
+/// How a person installs Node.js in a terminal, where there is one way.
+fn node_install_command(os: &str) -> Option<&'static str> {
+    match os {
+        "macos" => Some("brew install node"),
+        "windows" => Some("winget install --id OpenJS.NodeJS.LTS"),
+        _ => None,
     }
 }
 
@@ -182,7 +221,17 @@ fn not_run(id: &str, error: &io::Error) -> SetupCheck {
 
 fn check_tool(tool: &str, probe: &Probe) -> SetupCheck {
     if let Err(error) = probe(tool, &["--version"]) {
-        return not_run(tool, &error);
+        let mut check = not_run(tool, &error);
+        // npm comes with Node.js. Without it an npm tool cannot be installed
+        // from here either (setup-prerequisites-discoverability FR-001).
+        if check.reason == Some(CheckReason::NotInstalled)
+            && crate::agent_maintenance::installs_with_npm(tool)
+            && matches!(probe("npm", &["--version"]), Err(error) if error.kind() == io::ErrorKind::NotFound)
+        {
+            check.needs_first = Some("node".into());
+            check.install_command = node_install_command(std::env::consts::OS).map(str::to_owned);
+        }
+        return check;
     }
     match tool {
         "claude" => match probe(tool, &["auth", "status", "--json"]) {

@@ -44,6 +44,9 @@ import { HomePlaces } from "../surfaces/HomePlaces.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
 import { MemberRemoval } from "../surfaces/MemberRemoval.jsx";
 import { AgentHistoryPlans } from "../surfaces/AgentHistoryPlans.jsx";
+import { CrewSettings } from "../surfaces/CrewSettings.jsx";
+import { InitialSetup } from "../surfaces/InitialSetup.jsx";
+import { OpenProject } from "../surfaces/OpenProject.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
@@ -88,6 +91,9 @@ const islands = Object.freeze({
   "member-removal": MemberRemoval,
   "agent-history-plans": AgentHistoryPlans,
   "first-run-setup": FirstRunSetup,
+  "crew-settings": CrewSettings,
+  "initial-setup": InitialSetup,
+  "open-project": OpenProject,
   "project-autonomy": ProjectAutonomy,
   "workspace-resume-picker": WorkspaceResumePicker,
   "branch-cleanup-modal": BranchCleanupModal,

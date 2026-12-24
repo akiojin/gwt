@@ -38,6 +38,10 @@ const ROOT_MODULES = new Set([
   "attachment-upload.js",
   // Issue #7731 — first-run setup host imported by hub-app.js and settings-surface.js.
   "first-run-setup.js",
+  "agent-editor-model.js",
+  "crew-settings.js",
+  "initial-setup.js",
+  "open-project.js",
   "project-execution-environments.js",
   "project-themes.js",
   // SPEC #7007 T-014 — typed window command error presentation imported by app.js.

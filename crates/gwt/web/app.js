@@ -4786,7 +4786,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const toolActions = {
         agents: () => openAgents("ledger"),
         tools: () => openToolSettings("supported-agents"),
-        accounts: () => openExecutionEnvironments("accounts"),
         envs: () => openExecutionEnvironments(),
         hooks: () => openToolSettings("hooks"),
       };

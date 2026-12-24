@@ -90,6 +90,32 @@ fn a_machine_that_never_used_it_does_nothing() {
     assert!(!overall_pm::directory().exists());
 }
 
+/// first-run-setup FR-017: on a new machine the PM starts with the person's
+/// Start, not with the switch.
+#[test]
+fn on_a_new_machine_it_waits_for_the_setup_to_start_it() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    runtime.tabs.clear();
+    runtime.recent_projects.clear();
+    overall_pm::set_enabled(true).unwrap();
+    look(&mut runtime);
+    assert!(runtime.tabs.is_empty(), "nothing starts by itself");
+    gwt::agent_registry::prepare_agent_storage().unwrap();
+    assert!(gwt::first_run_setup::waits_for_start().unwrap());
+
+    let tools = [gwt::first_run_setup::SetupToolView {
+        name: "Claude Code 1".into(),
+        tool: "claude".into(),
+        installed: true,
+    }];
+    let offered = gwt::first_run_setup::SetupCrew::proposed().unwrap();
+    gwt::first_run_setup::start(&tools, offered).unwrap();
+    look(&mut runtime);
+    assert!(runtime.tabs.iter().any(|tab| tab.is_overall_pm_home()));
+}
+
 #[test]
 fn turning_it_on_opens_its_place_out_of_sight() {
     let temp = tempdir().unwrap();
