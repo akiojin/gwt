@@ -1430,7 +1430,10 @@ Workspace パネルの `Clean Up Ready` 件数も、worktree 単位で同じ考�
 堆積した worktree を整理するには、`Issues` の `Other` を展開し、Workspace の
 `Clean Up` または候補をまとめる `Clean Up Ready` を使います。既存の Issue worktree は
 Work を閉じた後も一覧に残り、Work 履歴は閉じたまま、稼働中の owner を持ちません。
-削除前に確認画面を表示します。`[worktree_cleanup]` を有効にしない限り、worktree 全体の
+削除前に確認画面を表示します。実行すると、
+[worktree の片付けの仕様](specs/workspace/worktree-cleanup.md) の条件で 1 件ずつ調べ直し、
+コミットが統合先に無いもの（squash マージを含む）や、消すと失うものがある worktree は、
+理由を結果に示して残します。`[worktree_cleanup]` を有効にしない限り、worktree 全体の
 自動 prune は行いません。稼働中の agent / process や製品ファイルの変更がある
 Workspace は整理可能なグループから除外します。
 
