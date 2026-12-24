@@ -236,6 +236,12 @@ Absent Monitor yields null; supplied snapshots with no blocker edges yield [].
 Degraded or aborted snapshots retain these facts with the enclosing Monitor provenance and limits.
 An empty inverse does not prove no impact, and dependent counts do not establish importance,
 current blockage, critical path, priority, readiness or permission to act.
+`policy.dependency_cycles` lists Issues with a reported `cycle: true` flag.
+`policy.blocked_owners` lists Issues with a reported `blocked_by_dependency` state,
+even when dependency details are missing. Each list includes an Issue number once
+in ascending order if any supplied row matches. An Issue can appear in both lists.
+An absent Monitor yields `null`. No matching rows yields `[]`. Degraded or aborted
+scans retain reported facts. Neither list establishes readiness or authorizes a launch.
 `policy.dependency_reachability` follows only the union of supplied blocked_by edges.
 Each row lists distinct direct and indirect dependent Issues in numeric order, excluding its root.
 Traversal terminates on cycles and self-loops; cycle/bundle declarations do not create edges.
@@ -5341,6 +5347,8 @@ This paragraph says it is reported immediately and never held for a digest.\n\
             "`successful_monitor_scan` is missing and saved WIP/queue-age comparisons stay unknown",
             "`policy.dependency_observations` preserves every supplied inbox row",
             "`policy.dependency_impacts` reverses only supplied canonical blocked_by edges",
+            "`policy.dependency_cycles` lists Issues with a reported `cycle: true`",
+            "`policy.blocked_owners` lists Issues with a reported `blocked_by_dependency` state",
             "`policy.dependency_reachability` follows only the union of supplied blocked_by edges",
             "Traverse globally before filtering endpoints to each diagnostic's existing member Issues",
             "Direct impact observations never expand transitive chains or cycle/bundle declarations",
