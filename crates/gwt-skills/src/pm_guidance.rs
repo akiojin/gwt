@@ -248,7 +248,7 @@ A reported cycle or a cycle in the combined edges yields `null` for the path.
 `policy.delay_impacts` lists reachable dependents of blocked owners, excluding each owner
 itself and omitting owners with no known dependents. Both fields are `null` without a
 Monitor and otherwise return `[]` for no matches. These observations do not predict elapsed time.
-Each milestone's `delay_impacts` filters global delay impacts to existing member Issues,
+Each Goal and milestone's `delay_impacts` filters global delay impacts to existing member Issues,
 retaining external blocked roots and traversing intermediate Issues. An intermediate
 Issue appears as a dependent only if it is a member. Absent Monitor yields `null`;
 no matching dependents yields `[]`.
