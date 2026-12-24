@@ -36644,7 +36644,7 @@ mod tests {
         // Issues #9054, #9072: these are never assigned Issue work.
         for agent in ["muse", "qwen", "zcode"] {
             let pool = [test_launch_profile(agent), hermes.clone()];
-            let selection = select_launch_profile(&pool, &BTreeMap::new(), &[], None, now);
+            let selection = select_launch_profile(&pool, &BTreeMap::new(), None, now);
             assert_eq!(selection.selected, Some(1), "{agent}");
         }
 
