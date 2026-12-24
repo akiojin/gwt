@@ -2288,17 +2288,6 @@ fn run_monitor_queue_push<E: CliEnv>(
         } else {
             None
         };
-        if let Some(reason) =
-            monitor_snapshot_source_exclusion(&source_monitor, *number, snapshot.as_ref())
-        {
-            outcomes.push(QueuePushOutcome {
-                number: *number,
-                accepted: false,
-                refusal_code: Some(QUEUE_PUSH_REFUSAL_UNTRUSTED_SOURCE),
-                refusal_detail: Some(reason),
-            });
-            continue;
-        }
         if let Some(reason) = snapshot.as_ref().and_then(|snapshot| {
             crate::issue_monitor::grouping_issue_refusal(
                 &monitor_issue_from_snapshot(*number, Some(snapshot)),
@@ -2309,6 +2298,17 @@ fn run_monitor_queue_push<E: CliEnv>(
                 number: *number,
                 accepted: false,
                 refusal_code: Some(QUEUE_PUSH_REFUSAL_GROUPS_ISSUES),
+                refusal_detail: Some(reason),
+            });
+            continue;
+        }
+        if let Some(reason) =
+            monitor_snapshot_source_exclusion(&source_monitor, *number, snapshot.as_ref())
+        {
+            outcomes.push(QueuePushOutcome {
+                number: *number,
+                accepted: false,
+                refusal_code: Some(QUEUE_PUSH_REFUSAL_UNTRUSTED_SOURCE),
                 refusal_detail: Some(reason),
             });
             continue;
