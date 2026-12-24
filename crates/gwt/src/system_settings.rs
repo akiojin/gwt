@@ -223,6 +223,19 @@ fn load_settings_or_default(path: &Path) -> Result<Settings, SystemSettingsError
     }
 }
 
+/// Read, change and save under one lock. Saving what was read earlier would
+/// undo a setting another save wrote in between.
+fn update_settings(
+    path: &Path,
+    change: impl FnOnce(&mut Settings),
+) -> Result<(), SystemSettingsError> {
+    Settings::update_at_path(path, |settings| {
+        change(settings);
+        Ok(())
+    })
+    .map_err(|error| SystemSettingsError::Storage(error.to_string()))
+}
+
 fn normalize_field(value: &Option<String>) -> Option<String> {
     value
         .as_ref()
@@ -263,11 +276,9 @@ pub fn write_oauth_redirect_port(path: &Path, port: u16) -> Result<u16, SystemSe
     } else {
         port
     };
-    let mut settings = load_settings_or_default(path)?;
-    settings.board.oauth_redirect_port = canonical;
-    settings
-        .save(path)
-        .map_err(|err| SystemSettingsError::Storage(err.to_string()))?;
+    update_settings(path, |settings| {
+        settings.board.oauth_redirect_port = canonical;
+    })?;
     Ok(canonical)
 }
 
@@ -278,18 +289,16 @@ pub fn write_board_discussions(
     enabled: Option<bool>,
     category: Option<String>,
 ) -> Result<(), SystemSettingsError> {
-    let mut settings = load_settings_or_default(path)?;
-    let discussions = &mut settings.board.discussions;
-    if let Some(enabled) = enabled {
-        discussions.enabled = enabled;
-    }
-    if category.is_some() {
-        discussions.category = normalize_field(&category)
-            .unwrap_or_else(|| gwt_config::BoardDiscussionsConfig::default().category);
-    }
-    settings
-        .save(path)
-        .map_err(|err| SystemSettingsError::Storage(err.to_string()))
+    update_settings(path, |settings| {
+        let discussions = &mut settings.board.discussions;
+        if let Some(enabled) = enabled {
+            discussions.enabled = enabled;
+        }
+        if category.is_some() {
+            discussions.category = normalize_field(&category)
+                .unwrap_or_else(|| gwt_config::BoardDiscussionsConfig::default().category);
+        }
+    })
 }
 
 /// Read the current provider config using the default credentials directory.
@@ -324,8 +333,7 @@ pub fn write_board_provider_config_in(
         }
     };
 
-    let mut settings = load_settings_or_default(path)?;
-    match kind {
+    update_settings(path, |settings| match kind {
         BoardProviderKind::Slack => {
             if let Some(v) = &client_id {
                 settings.board.slack.client_id = normalize_field(&Some(v.clone()));
@@ -346,10 +354,7 @@ pub fn write_board_provider_config_in(
             }
         }
         BoardProviderKind::Local => unreachable!(),
-    }
-    settings
-        .save(path)
-        .map_err(|err| SystemSettingsError::Storage(err.to_string()))?;
+    })?;
 
     if let Some(secret) = client_secret {
         let trimmed = secret.trim();
@@ -1074,5 +1079,75 @@ mod tests {
         assert_eq!(json["agent_resource"]["priority"], "below-normal");
         assert!(json["agent_resource"]["cpu_limit_percent"].is_null());
         assert!(json["agent_resource"]["build_jobs"].is_null());
+    }
+
+    /// Two saves at once: the later one must not write back what it read before
+    /// the earlier one finished.
+    #[test]
+    fn board_settings_are_saved_on_top_of_a_save_that_was_under_way() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "debug = false\n").unwrap();
+        let credentials = dir.path().join("credentials");
+        let saves: [&(dyn Fn(&Path) + Sync); 3] = [
+            &|path| {
+                write_oauth_redirect_port(path, 9001).unwrap();
+            },
+            &|path| write_board_discussions(path, Some(true), None).unwrap(),
+            &|path| {
+                write_board_provider_config_in(
+                    path,
+                    &credentials,
+                    "slack",
+                    Some("client".into()),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+            },
+        ];
+
+        for (index, save) in saves.into_iter().enumerate() {
+            let language = ["en", "ja", "auto"][index];
+            let (loaded_tx, loaded_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            std::thread::scope(|scope| {
+                let path = path.as_path();
+                scope.spawn(move || {
+                    Settings::update_at_path(path, |settings| {
+                        loaded_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                        settings.ai.language = Some(language.into());
+                        Ok(())
+                    })
+                    .unwrap();
+                });
+                loaded_rx.recv().unwrap();
+                let (started_tx, started_rx) = std::sync::mpsc::channel();
+                scope.spawn(move || {
+                    started_tx.send(()).unwrap();
+                    save(path);
+                });
+                started_rx.recv().unwrap();
+                // Gives a save that reads outside the lock time to do so. The
+                // assertions hold for the locked one however long this takes.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                release_tx.send(()).unwrap();
+            });
+            assert_eq!(
+                Settings::load_from_path(&path)
+                    .unwrap()
+                    .ai
+                    .language
+                    .as_deref(),
+                Some(language)
+            );
+        }
+
+        let settings = Settings::load_from_path(&path).unwrap();
+        assert_eq!(settings.board.oauth_redirect_port, 9001);
+        assert!(settings.board.discussions.enabled);
+        assert_eq!(settings.board.slack.client_id.as_deref(), Some("client"));
     }
 }

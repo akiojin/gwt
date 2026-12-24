@@ -7658,7 +7658,10 @@ fn append_workspace_journal_entries_if_missing(
     Ok(())
 }
 
-fn append_workspace_work_events_if_missing(path: &Path, events: &[WorkEvent]) -> Result<()> {
+pub(super) fn append_workspace_work_events_if_missing(
+    path: &Path,
+    events: &[WorkEvent],
+) -> Result<()> {
     let mut seen = existing_jsonl_ids(path)?;
     let missing = events
         .iter()

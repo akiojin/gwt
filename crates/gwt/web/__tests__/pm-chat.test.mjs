@@ -939,7 +939,7 @@ async function attachmentLifecycleFixture(run) {
   const finish = async () => { finishUpload(); await flush(); };
   const receipt = (phase, extra = {}) => bridge.handleAttachmentProgress({ id: 'agent', operation_id: sent.at(-1)?.operation_id,
     expected_target: sent.at(-1)?.expected_target, phase, ...extra });
-  try { await run({ bridge, root, pane, terminalMap, sent, notices, timers, uploads, dismissed, drop, paste, beginContextPaste, finish, receipt,
+  try { await run({ bridge, root, pane, terminalMap, sent, notices, timers, uploads, dismissed, flush, drop, paste, beginContextPaste, finish, receipt,
     target: () => context, replace: value => { context = value; }, sendResult: value => { sendResult = value; } }); }
   finally {
     for (const cleanup of clipboardCleanups) cleanup();
@@ -1016,6 +1016,46 @@ test('old attachment timers and receipts cannot overwrite a new operation or its
     const movedTimer = f.timers.at(-1);
     secondTimer(); assert.equal(moved.querySelector('.attachment-progress').hidden, false, 'old host timer cannot hide moved host');
     movedTimer(); assert.equal(moved.querySelector('.attachment-progress').hidden, true);
+  });
+});
+
+test('a second attachment waits for the first upload and both files are sent', async () => {
+  await attachmentLifecycleFixture(async f => {
+    await f.drop(); await f.paste();
+    assert.deepEqual(f.uploads, ['input.txt'], 'the second upload has not started');
+    await f.finish(); await f.flush();
+    assert.deepEqual(f.uploads, ['input.txt', 'clipboard-image.png']);
+    await f.finish();
+    assert.deepEqual(f.sent.map(message => message.kind), ['attach_files', 'paste_image_uploaded']);
+    assert.equal(f.notices.length, 0);
+    f.receipt('attached');
+    assert.match(f.root.textContent, /Attached/);
+  });
+});
+
+test('an attachment that fails after a newer one took its place is reported', async () => {
+  await attachmentLifecycleFixture(async f => {
+    await f.drop(); await f.drop();
+    await f.finish(); await f.flush(); await f.finish();
+    const [first, second] = f.sent;
+    f.receipt('failed', { operation_id: first.operation_id, message: 'The file is too large.' });
+    assert.match(f.notices.at(-1).message, /input\.txt.*too large/);
+    assert.equal(f.notices.length, 1);
+    f.receipt('attached', { operation_id: second.operation_id });
+    assert.match(f.root.textContent, /Attached/);
+    assert.equal(f.notices.length, 1);
+  });
+});
+
+test('an attachment that waited is not sent to a session that replaced its target', async () => {
+  await attachmentLifecycleFixture(async f => {
+    await f.drop(); await f.drop();
+    f.replace({ ...f.target(), expected_target: { ...f.target().expected_target, session_id: 'replacement' } });
+    await f.finish(); await f.flush();
+    assert.equal(f.uploads.length, 1);
+    assert.equal(f.sent.length, 0);
+    assert.equal(f.notices.length, 2, 'each file that was not sent is named');
+    for (const notice of f.notices) assert.match(notice.message, /not sent/i);
   });
 });
 

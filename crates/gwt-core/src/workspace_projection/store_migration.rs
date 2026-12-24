@@ -45,12 +45,18 @@ use crate::{
     },
     timestamp::UtcTimestamp,
     work_events_intake::rebuild_work_events_contents_locked,
-    workspace_projection::load_workspace_work_items_from_path,
+    workspace_projection::{
+        decode_workspace_work_event_line, load_workspace_work_items_from_path,
+        read_machine_local_workspace_work_events_from_path_read_only, DecodedWorkspaceWorkEvent,
+        WorkEvent,
+    },
 };
 
 use super::persistence::{
-    container_detachments_path, load_container_detachments, merge_container_detachments,
-    workspace_work_items_overlay_path, WORKSPACE_STATE_TRANSACTION_COORDINATOR_DIR,
+    append_workspace_work_events_if_missing, container_detachments_path,
+    load_container_detachments, merge_container_detachments,
+    resolve_workspace_work_event_container, workspace_work_items_overlay_path,
+    WORKSPACE_STATE_TRANSACTION_COORDINATOR_DIR,
 };
 
 /// Schema version of [`QuarantineManifest`].
@@ -443,10 +449,12 @@ pub fn apply_store_consolidation(
     }
 
     let canonical_works = gwt_project_state_works_path(&confirmed.canonical_hash);
+    let canonical_closed = gwt_workspace_work_events_closed_path(&confirmed.canonical_hash);
     // The overlay holds the updates made since `works.json` was last written
     // whole, and the rebuild discards it. Both have to come back together.
     let snapshots = [
         canonical_works.clone(),
+        canonical_closed.clone(),
         workspace_work_items_overlay_path(&canonical_works),
         container_detachments_path(&canonical_works),
     ]
@@ -461,7 +469,9 @@ pub fn apply_store_consolidation(
         for orphan in &confirmed.orphans {
             moved.push(quarantine_store(&confirmed, orphan)?);
         }
-        rebuild_canonical_projection(&confirmed, &canonical_works, &moved)
+        let count = rebuild_canonical_projection(&confirmed, &canonical_works, &moved)?;
+        carry_event_history(&canonical_closed, &moved)?;
+        Ok(count)
     })();
 
     match result {
@@ -823,6 +833,43 @@ fn rebuild_canonical_projection(
         ));
     }
     Ok(readback.work_items.len())
+}
+
+/// Keep the absorbed stores' events where every later rebuild reads them.
+///
+/// `works.json` alone is not enough: a rebuild starts from the event logs, and
+/// none of them reads a quarantined store. The canonical store's machine-local
+/// log is read each time and accepts every event kind (FR-485).
+fn carry_event_history(canonical_closed: &Path, moved: &[MovedStore]) -> ConsolidationResult<()> {
+    let corrupt = |path: &Path, error: &dyn fmt::Display| {
+        NeedsHuman::new(
+            StoreConsolidationRefusal::CorruptInput,
+            format!("{}: {error}", path.display()),
+        )
+    };
+    let mut events: Vec<WorkEvent> = Vec::new();
+    for entry in moved {
+        let store_state = entry.quarantined.join("project-state");
+        let shared = read_optional_string(&store_state.join("work-events.jsonl"))?;
+        for line in shared.iter().flat_map(|content| content.lines()) {
+            // The rebuild has already skipped a line it cannot apply. It stays
+            // in the quarantined log.
+            if let Ok(DecodedWorkspaceWorkEvent::Known(mut event)) =
+                decode_workspace_work_event_line(line.as_bytes())
+            {
+                // `.` named a checkout of the absorbed store, not of this one.
+                resolve_workspace_work_event_container(&mut event, None, None);
+                events.push(*event);
+            }
+        }
+        let closed = store_state.join("work-events-closed.jsonl");
+        events.extend(
+            read_machine_local_workspace_work_events_from_path_read_only(&closed)
+                .map_err(|error| corrupt(&closed, &error))?,
+        );
+    }
+    append_workspace_work_events_if_missing(canonical_closed, &events)
+        .map_err(|error| corrupt(canonical_closed, &error))
 }
 
 /// Work ids currently recorded in one store's projection. A missing file is an

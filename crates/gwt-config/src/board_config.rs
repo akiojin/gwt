@@ -139,10 +139,25 @@ impl ProjectBoardConfig {
     /// empty config (inherit global), mirroring `Settings::load`'s
     /// default-on-error behaviour so a stray file never breaks Board loading.
     pub fn load_from_work_dir(work_dir: &Path) -> Self {
-        let path = work_dir.join(PROJECT_BOARD_FILE);
-        match std::fs::read_to_string(&path) {
-            Ok(raw) => toml::from_str(&raw).unwrap_or_default(),
-            Err(_) => Self::default(),
+        Self::try_load_from_work_dir(work_dir).unwrap_or_else(|error| {
+            tracing::warn!(
+                path = %work_dir.join(PROJECT_BOARD_FILE).display(),
+                %error,
+                "project Board config is unreadable; the global settings apply"
+            );
+            Self::default()
+        })
+    }
+
+    /// Like [`Self::load_from_work_dir`], but a file that is there and cannot be
+    /// read is an error. For callers that write the result back: an empty
+    /// config in its place would erase what the file holds.
+    pub fn try_load_from_work_dir(work_dir: &Path) -> std::io::Result<Self> {
+        match std::fs::read_to_string(work_dir.join(PROJECT_BOARD_FILE)) {
+            Ok(raw) => toml::from_str(&raw)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error),
         }
     }
 
