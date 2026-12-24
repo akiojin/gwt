@@ -252,6 +252,7 @@ impl IssueMonitorState {
             self.observe_urgent_issue(issue, now);
             if self.allows_issue_labels(issue)
                 && issue_monitor_candidate_exclusion(issue, self.source_repository).is_none()
+                && self.grouping_exclusion(issue).is_none()
             {
                 self.admit_observed_urgent(issue.number, now);
             }

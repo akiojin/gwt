@@ -250,7 +250,8 @@ pub(crate) fn redact(value: &str) -> String {
     token.replace_all(&redacted, "***redacted***").into_owned()
 }
 
-pub(crate) fn redact_json(value: serde_json::Value) -> serde_json::Value {
+/// Remove secret values from JSON that leaves gwt's own stores.
+pub fn redact_json(value: serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
     match value {
         Value::String(text) => Value::String(redact(&text)),

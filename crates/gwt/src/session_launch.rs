@@ -122,7 +122,8 @@ pub fn launch_config_from_persisted_session(
     if pm_scratch.is_some()
         && crate::pm_registry::pm_autonomous_bootstrap_allowed(&session.worktree_path)
     {
-        builder = builder.extra_arg(crate::pm_registry::PM_BOOTSTRAP_PROMPT);
+        builder =
+            builder.initial_prompt(crate::pm_registry::pm_bootstrap_prompt(&session.agent_id));
     }
 
     if let Some(resume_id) = session.exact_resume_session_id() {
@@ -273,7 +274,7 @@ pub enum NamedIssueActivity {
     Completed,
 }
 
-const NAMED_ACTIVITY_PREFIX: &str = "<!-- gwt-agent-work ";
+pub(crate) const NAMED_ACTIVITY_PREFIX: &str = "<!-- gwt-agent-work ";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct NamedIssueRecord {

@@ -234,6 +234,11 @@ impl LaunchWizardState {
             opencode_needs_setup: show_opencode_options
                 && self.agent_needs_configuration("opencode"),
             agent_setup: self.agent_setup_view(show_setup_form),
+            safety_hooks_notice: self
+                .launch_target_is_agent()
+                .then(|| agent_id_from_key(self.effective_agent_id()).safety_hooks_notice())
+                .flatten()
+                .map(str::to_string),
             // Issue #4079 AC-2: only the app runtime knows the saved candidate
             // pool, so it fills this in when the wizard is Issues
             // Agent Settings form.
@@ -1230,6 +1235,43 @@ mod tests {
             .launch_summary
             .iter()
             .any(|item| item.label == "Effort" && item.value == "high"));
+    }
+
+    /// Issue #9054 AC-2 / AC-4: Muse Code offers its documented efforts, takes
+    /// a free-text model, and says gwt's safety hooks do not run there.
+    #[test]
+    fn muse_code_view_offers_efforts_and_warns_about_missing_safety_hooks() {
+        let mut state = grok_manual_state();
+        assert_eq!(state.view().safety_hooks_notice, None);
+        state.detected_agents.push(AgentOption {
+            id: "muse".to_string(),
+            name: "Muse Code".to_string(),
+            available: true,
+            installed_version: Some("1.5.5".to_string()),
+            custom_agent: None,
+        });
+        state.set_agent_id("muse");
+        state.set_model("muse-wonder-1.0");
+        assert_eq!(state.reasoning_level_for_launch(), None);
+        state.set_reasoning("xhigh");
+
+        let view = state.view();
+        let efforts: Vec<&str> = view
+            .reasoning_options
+            .iter()
+            .map(|option| option.value.as_str())
+            .collect();
+        assert_eq!(
+            efforts,
+            ["auto", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+        );
+        assert!(view.show_reasoning);
+        assert_eq!(view.selected_model, "muse-wonder-1.0");
+        assert_eq!(state.reasoning_level_for_launch(), Some("xhigh"));
+        assert!(view
+            .safety_hooks_notice
+            .expect("notice")
+            .contains("safety hooks do not run in Muse Code"));
     }
 
     #[test]

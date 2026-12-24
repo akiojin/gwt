@@ -370,6 +370,7 @@ fn backend_issue_monitor_status_serializes_for_monitor_card() {
 #[test]
 fn backend_issue_monitor_inbox_and_toast_are_serializable() {
     let item = IssueMonitorInboxItem {
+        start_waits: Vec::new(),
         dependency: None,
         issue: IssueMonitorIssue {
             author_login: None,
@@ -475,6 +476,7 @@ fn backend_exclusion_states_and_reason_use_stable_wire_names() {
         ),
     ] {
         let item = IssueMonitorInboxItem {
+            start_waits: Vec::new(),
             dependency: None,
             issue: IssueMonitorIssue {
                 author_login: None,

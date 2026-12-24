@@ -1,5 +1,8 @@
-//! Persistent member plans over the canonical terminal queue (Issue #4777).
-pub(super) mod history;
+//! Member assignments over the canonical terminal queue (Issue #4777).
+//!
+//! Issue #8526: the PM decides which member takes each queued Issue. This
+//! module keeps that decision and carries it out; it never chooses a member.
+//! What it would have chosen is only shown to the PM as a recommendation.
 use super::*;
 use crate::agent_names::AgentMember;
 
@@ -19,16 +22,101 @@ pub struct AgentIssueReservation {
     pub reason: AgentScheduleReason,
 }
 
+/// Who decided an assignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentAssignmentDecider {
+    Pm,
+    User,
+    /// Planned or running before assignments needed a decision (Issue #8526).
+    CarriedOver,
+}
+
+/// The standing decision for one Issue. A launch consumes the reservation but
+/// keeps this, so a retry after a host fault returns to the same member. A
+/// failure of the work itself ends it, and the PM decides again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentAssignmentDecision {
+    pub host_id: String,
+    pub agent_member_id: String,
+    pub issue_number: u64,
+    pub decided_by: AgentAssignmentDecider,
+    pub decided_at: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentIssueSchedule {
     pub revision: u64,
     pub reservations: Vec<AgentIssueReservation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<AgentAssignmentDecision>,
+}
+
+/// Why a queued Issue has no member yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentAssignmentWaitCause {
+    /// Nobody was assigned yet.
+    Undecided,
+    /// The last attempt failed because of its own work.
+    WorkFailed,
+    /// The assigned member is no longer registered.
+    MemberGone,
+}
+
+/// A queued Issue that waits for the PM's assignment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentAssignmentWait {
+    pub issue_number: u64,
+    pub cause: AgentAssignmentWaitCause,
+    pub since: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+    /// The member of the ended decision, when there was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_member_id: Option<String>,
+    /// Shown to the PM only; the scheduler never acts on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_member_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommendation: Option<AgentScheduleReason>,
+}
+
+/// Prefix of the exclusion reason of a row that waits for an assignment.
+pub const ASSIGNMENT_REQUIRED: &str = "assignment_required";
+
+impl AgentAssignmentWait {
+    pub fn describe(&self) -> String {
+        let next =
+            "the PM decides with issue.monitor.schedule.read and issue.monitor.schedule.assign";
+        match self.cause {
+            AgentAssignmentWaitCause::Undecided => {
+                format!("{ASSIGNMENT_REQUIRED}: no member is assigned (waiting since {}); {next}", self.since)
+            }
+            AgentAssignmentWaitCause::WorkFailed => format!(
+                "{ASSIGNMENT_REQUIRED}: the last attempt failed in its own work at {} ({}); {next} whether the same or another member retries",
+                self.since,
+                self.failure.as_deref().unwrap_or("no message")
+            ),
+            AgentAssignmentWaitCause::MemberGone => {
+                format!("{ASSIGNMENT_REQUIRED}: the assigned member is no longer registered (waiting since {}); {next}", self.since)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentScheduleAction {
     Read,
+    /// Decide or change the member of a queued Issue.
+    Assign {
+        issue_number: u64,
+        member_id: String,
+        expected_roster_revision: u64,
+        expected_queue_revision: String,
+        expected_schedule_revision: u64,
+    },
     Reassign {
         issue_number: u64,
         source_member_id: String,
@@ -50,6 +138,17 @@ pub struct AgentMemberSchedule {
     pub agent_member_id: String,
     pub issues: Vec<AgentScheduledIssue>,
     pub empty_reason: Option<String>,
+    /// Issue #8526: what the PM weighs when it assigns.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub busy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy_issue_number: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proficiency: Option<crate::agent_names::Proficiency>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_level: Option<crate::agent_names::TraitReasoningLevel>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +159,76 @@ pub struct AgentScheduleSnapshot {
     pub queue_revision: String,
     pub schedule_revision: u64,
     pub members: Vec<AgentMemberSchedule>,
+    /// Queued Issues that wait for an assignment, in queue order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unassigned: Vec<AgentAssignmentWait>,
+}
+
+/// Decisions kept per project. Retention also drops those of closed Issues.
+const DECISION_RETENTION: usize = 512;
+
+/// The standing decision, unless the work failed after it was made. An
+/// unreadable time never keeps a decision that a failure may have ended.
+fn standing_decision<'a>(
+    schedule: &'a AgentIssueSchedule,
+    host: &str,
+    number: u64,
+    work_failure: Option<&AutonomousWorkFailure>,
+) -> Option<&'a AgentAssignmentDecision> {
+    schedule.decision(host, number).filter(|decision| {
+        work_failure.is_none_or(|failure| {
+            parse_rfc3339_utc(&decision.decided_at)
+                .zip(parse_rfc3339_utc(&failure.failed_at))
+                .is_some_and(|(decided, failed)| decided > failed)
+        })
+    })
+}
+
+fn assignment_wait(
+    schedule: &AgentIssueSchedule,
+    roster: &crate::agent_names::AgentRoster,
+    host: &str,
+    queued: &IssueMonitorTerminalQueueEntry,
+    work_failure: Option<&AutonomousWorkFailure>,
+) -> Option<AgentAssignmentWait> {
+    let number = queued.number;
+    let previous = schedule.decision(host, number);
+    let registered = |id: &str| {
+        roster
+            .members
+            .iter()
+            .any(|member| member.agent_member_id == id)
+    };
+    let standing = standing_decision(schedule, host, number, work_failure);
+    if standing.is_some_and(|decision| registered(&decision.agent_member_id)) {
+        return None;
+    }
+    let (cause, since, failure) = match (standing, work_failure) {
+        (None, Some(failure)) => (
+            AgentAssignmentWaitCause::WorkFailed,
+            failure.failed_at.clone(),
+            Some(failure.message.clone()),
+        ),
+        (Some(_), _) => (
+            AgentAssignmentWaitCause::MemberGone,
+            queued.queued_at.clone(),
+            None,
+        ),
+        (None, None) => (
+            AgentAssignmentWaitCause::Undecided,
+            queued.queued_at.clone(),
+            None,
+        ),
+    };
+    Some(AgentAssignmentWait {
+        issue_number: number,
+        cause,
+        since,
+        failure,
+        previous_member_id: previous.map(|decision| decision.agent_member_id.clone()),
+        recommended_member_id: None,
+        recommendation: None,
+    })
 }
 
 impl AgentIssueSchedule {
@@ -78,6 +247,7 @@ impl AgentIssueSchedule {
     }
 
     pub(crate) fn consume(&mut self, host: &str, number: u64) -> io::Result<()> {
+        self.keep_reservations_as_decisions();
         let before = self.reservations.len();
         self.reservations
             .retain(|entry| entry.host_id != host || entry.issue_number != number);
@@ -85,6 +255,41 @@ impl AgentIssueSchedule {
             self.advance()?;
         }
         Ok(())
+    }
+
+    fn decision(&self, host: &str, number: u64) -> Option<&AgentAssignmentDecision> {
+        self.decisions
+            .iter()
+            .find(|entry| entry.issue_number == number && entry.host_id == host)
+    }
+
+    /// Record one decision, replacing the Issue's earlier one.
+    fn decide(&mut self, decision: AgentAssignmentDecision) {
+        self.decisions
+            .retain(|entry| entry.issue_number != decision.issue_number);
+        self.decisions.push(decision);
+        let excess = self.decisions.len().saturating_sub(DECISION_RETENTION);
+        self.decisions.drain(..excess);
+    }
+
+    /// A plan written before Issue #8526 carries no decision. It was already
+    /// decided, so it stands and the running schedule does not stop.
+    pub(super) fn keep_reservations_as_decisions(&mut self) {
+        let carried: Vec<_> = self
+            .reservations
+            .iter()
+            .filter(|entry| self.decision(&entry.host_id, entry.issue_number).is_none())
+            .cloned()
+            .collect();
+        for entry in carried {
+            self.decide(AgentAssignmentDecision {
+                host_id: entry.host_id,
+                agent_member_id: entry.agent_member_id,
+                issue_number: entry.issue_number,
+                decided_by: AgentAssignmentDecider::CarriedOver,
+                decided_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            });
+        }
     }
 
     fn advance(&mut self) -> io::Result<()> {
@@ -183,6 +388,14 @@ impl IssueMonitorPrefs {
                     agent_member_id: member.agent_member_id.clone(),
                     empty_reason: issues.is_empty().then(|| "No queued issue".into()),
                     issues,
+                    busy: member.assignment.is_some(),
+                    busy_issue_number: member
+                        .assignment
+                        .as_ref()
+                        .and_then(|assignment| assignment.issue_number),
+                    unavailable_reason: None,
+                    proficiency: member.traits.proficiency,
+                    reasoning_level: member.traits.reasoning_level,
                 }
             })
             .collect();
@@ -192,7 +405,183 @@ impl IssueMonitorPrefs {
             queue_revision: self.agent_schedule_queue_revision(),
             schedule_revision: self.agent_issue_schedule.revision,
             members,
+            unassigned: self.assignment_waits(host),
         })
+    }
+
+    fn work_failure(&self, number: u64) -> Option<&AutonomousWorkFailure> {
+        self.autonomous_records
+            .iter()
+            .find(|record| record.issue_number == number)
+            .and_then(|record| record.work_failure.as_ref())
+    }
+
+    /// This host's queued Issues without a standing assignment, in queue order.
+    fn assignment_waits(&self, host: &str) -> Vec<AgentAssignmentWait> {
+        let Some(roster) = &self.agent_roster else {
+            return Vec::new();
+        };
+        self.projected_queue(host)
+            .iter()
+            .filter(|entry| {
+                !self.scheduled_issue_in_flight(entry.number)
+                    && !self.scheduled_issue_has_pending_claim(entry.number)
+                    && !self
+                        .agent_issue_schedule
+                        .reservations
+                        .iter()
+                        .any(|reservation| reservation.issue_number == entry.number)
+            })
+            .filter_map(|entry| {
+                assignment_wait(
+                    &self.agent_issue_schedule,
+                    roster,
+                    host,
+                    entry,
+                    self.work_failure(entry.number),
+                )
+            })
+            .collect()
+    }
+
+    fn projected_queue(&self, host: &str) -> Vec<IssueMonitorTerminalQueueEntry> {
+        self.terminal_queues
+            .get(host)
+            .map(|queue| {
+                self.urgent_queue
+                    .projection(queue, &self.priority_order, self.priority_launch_now)
+                    .entries
+            })
+            .unwrap_or_default()
+    }
+
+    /// Refuse a member that no assignment can name, before any other effect.
+    pub(crate) fn check_assignable_member(&self, member_id: &str) -> io::Result<()> {
+        self.agent_roster
+            .as_ref()
+            .is_some_and(|roster| {
+                roster.members.iter().any(|member| {
+                    member.agent_member_id == member_id && member.implementation_eligible()
+                })
+            })
+            .then_some(())
+            .ok_or_else(|| {
+                io::Error::other(format!("Agent {member_id} is not a registered implementation member; read issue.monitor.schedule.read and choose one"))
+            })
+    }
+
+    /// Assign a queued Issue that has not started. Shared by every caller that
+    /// carries a decision of the PM or the user.
+    pub(crate) fn assign_queued_issue(
+        &mut self,
+        host: &str,
+        issue_number: u64,
+        member_id: &str,
+        decided_by: AgentAssignmentDecider,
+    ) -> io::Result<()> {
+        if self.agent_switch_intents.values().any(|intent| {
+            intent.has_admission_pin() && intent.request.target_issue_number == Some(issue_number)
+        }) {
+            return Err(io::Error::other("Switch target is pinned to its selected member; wait for the switch or resume its saved source work"));
+        }
+        if self.scheduled_issue_in_flight(issue_number)
+            || self.scheduled_issue_has_pending_claim(issue_number)
+        {
+            return Err(io::Error::other("Issue already claiming, launching or running; read issue.monitor.schedule.read and retry"));
+        }
+        let target = self
+            .agent_roster
+            .as_ref()
+            .and_then(|roster| {
+                roster
+                    .members
+                    .iter()
+                    .find(|member| member.agent_member_id == member_id)
+            })
+            .ok_or_else(|| {
+                io::Error::other(
+                    "Target Agent member is absent; read issue.monitor.schedule.read and retry",
+                )
+            })?;
+        if !target.implementation_eligible()
+            || target.assignment.as_ref().is_some_and(|assignment| {
+                !assignment.host_id.is_empty() && assignment.host_id != host
+            })
+        {
+            return Err(io::Error::other("Target Agent must be eligible for implementation and belong to this host; read issue.monitor.schedule.read and choose a local member"));
+        }
+        if !self.terminal_queues.get(host).is_some_and(|queue| {
+            queue
+                .entries
+                .iter()
+                .any(|entry| entry.number == issue_number)
+        }) {
+            return Err(io::Error::other(format!("Issue #{issue_number} is not queued on this host; add it with issue.monitor.queue.push")));
+        }
+        let current = self
+            .agent_issue_schedule
+            .reservations
+            .iter()
+            .find(|entry| entry.issue_number == issue_number);
+        if current.is_some_and(|entry| entry.host_id != host) {
+            return Err(io::Error::other("Issue is scheduled on another host; read issue.monitor.schedule.read on its queue owner"));
+        }
+        if current.is_some_and(|entry| entry.agent_member_id == member_id) {
+            return Ok(());
+        }
+        let override_set = crate::execution_environments::load()
+            .is_ok_and(|store| store.agent_priority_ids(member_id).is_some());
+        if self.environment_tools().is_none() && !override_set {
+            if let Some(reason) =
+                selected_member_tool_exclusion(&self.launch_profile_pool(), Some(target), member_id)
+            {
+                return Err(io::Error::other(format!("Target Agent {member_id}: {reason}; read issue.monitor.schedule.read and choose a matching selected member")));
+            }
+        }
+        let schedule = &mut self.agent_issue_schedule;
+        schedule
+            .reservations
+            .retain(|entry| entry.issue_number != issue_number);
+        schedule.reservations.push(AgentIssueReservation {
+            host_id: host.into(),
+            agent_member_id: member_id.into(),
+            issue_number,
+            reason: AgentScheduleReason::AssignedByYou,
+        });
+        schedule.decide(AgentAssignmentDecision {
+            host_id: host.into(),
+            agent_member_id: member_id.into(),
+            issue_number,
+            decided_by,
+            decided_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        });
+        self.sort_reservations(host);
+        self.agent_issue_schedule.advance()
+    }
+
+    /// Keep this host's plans in queue order; other hosts' plans stay as saved.
+    fn sort_reservations(&mut self, host: &str) {
+        let order: BTreeMap<_, _> = self
+            .projected_queue(host)
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.number, index))
+            .collect();
+        self.agent_issue_schedule
+            .reservations
+            .sort_by_cached_key(|entry| {
+                (
+                    entry.host_id.clone(),
+                    if entry.host_id == host {
+                        order
+                            .get(&entry.issue_number)
+                            .copied()
+                            .unwrap_or(usize::MAX)
+                    } else {
+                        0
+                    },
+                )
+            });
     }
 }
 
@@ -221,323 +610,212 @@ fn automatic_member_ineligibility(
     None
 }
 
-/// Build preferences only; reservations never acquire claims or authorize launches.
-/// Returns the idle local members that could not be planned, with reasons.
-fn reconcile_with_health(
-    prefs: &mut IssueMonitorPrefs,
-    specs: &BTreeMap<u64, u64>,
-    historical: &BTreeMap<u64, String>,
-    host: &str,
-    runner_health: &BTreeMap<String, String>,
-) -> io::Result<BTreeMap<String, String>> {
-    reconcile_with_history(prefs, host, runner_health, |_| HistoryBatch {
-        data: (specs.clone(), historical.clone()),
-        ..Default::default()
-    })
-}
-
-type ScheduleHistory = (BTreeMap<u64, u64>, BTreeMap<u64, String>);
-
-#[derive(Default, Clone, PartialEq)]
-struct HistoryBatch {
-    data: ScheduleHistory,
-    pending: BTreeSet<u64>,
-}
-
-fn reconcile_with_history(
-    prefs: &mut IssueMonitorPrefs,
-    host: &str,
-    runner_health: &BTreeMap<String, String>,
-    history: impl FnOnce(&[u64]) -> HistoryBatch,
-) -> io::Result<BTreeMap<String, String>> {
-    let Some(roster) = prefs.agent_roster.as_ref() else {
-        return Ok(BTreeMap::new());
-    };
+/// Carry out the standing decisions; reservations never acquire claims or
+/// authorize launches. An Issue without one stays unassigned.
+fn reconcile(prefs: &mut IssueMonitorPrefs, host: &str) -> io::Result<()> {
+    if prefs.agent_roster.is_none() {
+        return Ok(());
+    }
     prefs
         .agent_issue_schedule
         .validate()
         .map_err(io::Error::other)?;
-    let queue = prefs
+    prefs.agent_issue_schedule.keep_reservations_as_decisions();
+    prefs.keep_running_members_as_decisions(host);
+    let queue: BTreeSet<u64> = prefs
         .terminal_queues
         .get(host)
-        .map(|queue| {
-            prefs
-                .urgent_queue
-                .projection(queue, &prefs.priority_order, prefs.priority_launch_now)
-                .entries
-        })
+        .map(|queue| queue.entries.iter().map(|entry| entry.number).collect())
         .unwrap_or_default();
-    let pool = prefs.launch_profile_pool();
-    let bound = prefs.environment_tools().is_none()
-        && pool
-            .first()
-            .is_some_and(|profile| profile.agent_member_id.is_some());
-    let store = crate::execution_environments::load().ok();
-    let mut ineligible = BTreeMap::new();
-    let mut members = Vec::new();
-    for member in roster.members.iter().filter(|member| {
-        member.implementation_eligible()
-            && member.assignment.as_ref().is_none_or(|assignment| {
-                assignment.host_id.is_empty() || assignment.host_id == host
-            })
-    }) {
-        match runner_health
-            .get(&member.agent_member_id)
-            .cloned()
-            .or_else(|| {
-                (bound
-                    && store.as_ref().is_none_or(|store| {
-                        store.agent_priority_ids(&member.agent_member_id).is_none()
-                    }))
-                .then(|| automatic_member_ineligibility(&pool, member))
-                .flatten()
-            }) {
-            Some(reason) if member.assignment.is_none() => {
-                ineligible.insert(member.agent_member_id.clone(), reason);
-            }
-            Some(_) => {}
-            None => members.push(member),
-        }
-    }
+    let pins: BTreeMap<u64, String> = prefs
+        .agent_switch_intents
+        .values()
+        .filter(|intent| intent.has_admission_pin() && intent.source.assignment.host_id == host)
+        .filter_map(|intent| {
+            Some((
+                intent.request.target_issue_number?,
+                intent.request.member_id.clone(),
+            ))
+        })
+        .collect();
     let before = prefs.agent_issue_schedule.reservations.clone();
-    let mut reservations = before
+    let mut reservations: Vec<_> = before
         .iter()
         .filter(|entry| {
-            (entry.host_id != host
-                && prefs
+            let number = entry.issue_number;
+            if entry.host_id != host {
+                return prefs
                     .terminal_queues
                     .get(&entry.host_id)
                     .is_some_and(|queue| {
-                        queue
-                            .entries
-                            .iter()
-                            .any(|queued| queued.number == entry.issue_number)
-                    }))
-                || (entry.host_id == host
-                    && queue
-                        .iter()
-                        .any(|queued| queued.number == entry.issue_number)
-                    && !prefs.scheduled_issue_in_flight(entry.issue_number)
-                    && (prefs.scheduled_issue_has_pending_claim(entry.issue_number)
-                        || entry.reason == AgentScheduleReason::AssignedByYou
-                        || prefs.agent_switch_intents.values().any(|intent| {
-                            intent.has_admission_pin()
-                                && intent.request.target_issue_number == Some(entry.issue_number)
-                                && intent.request.member_id == entry.agent_member_id
-                                && intent.source.assignment.host_id == host
-                        })
-                        || members
-                            .iter()
-                            .any(|member| member.agent_member_id == entry.agent_member_id)))
+                        queue.entries.iter().any(|queued| queued.number == number)
+                    });
+            }
+            queue.contains(&number)
+                && !prefs.scheduled_issue_in_flight(number)
+                && (prefs.scheduled_issue_has_pending_claim(number)
+                    || pins.get(&number) == Some(&entry.agent_member_id)
+                    || prefs.standing_member(host, number) == Some(&entry.agent_member_id))
         })
         .cloned()
-        .collect::<Vec<_>>();
-    // Resolve history only for automatic assignments that survived the same
-    // reservation, claim and switch checks used to build this plan.
-    let mut unassigned = Vec::new();
-    for entry in queue {
-        if prefs.scheduled_issue_in_flight(entry.number)
-            || prefs.scheduled_issue_has_pending_claim(entry.number)
-            || reservations.iter().any(|r| r.issue_number == entry.number)
+        .collect();
+    for number in queue {
+        if prefs.scheduled_issue_in_flight(number)
+            || prefs.scheduled_issue_has_pending_claim(number)
+            || reservations
+                .iter()
+                .any(|entry| entry.issue_number == number)
         {
             continue;
         }
-        let pin = prefs.agent_switch_intents.values().find(|intent| {
-            intent.has_admission_pin()
-                && intent.request.target_issue_number == Some(entry.number)
-                && intent.source.assignment.host_id == host
-        });
-        unassigned.push((entry.number, pin));
-    }
-    let needed = unassigned
-        .iter()
-        .filter_map(|(number, pin)| pin.is_none().then_some(*number))
-        .collect::<Vec<_>>();
-    let HistoryBatch {
-        data: (specs, historical),
-        pending,
-    } = if needed.is_empty() {
-        HistoryBatch::default()
-    } else {
-        history(&needed)
-    };
-    let mut deferred = false;
-    for (number, pin) in unassigned {
-        if let Some(pin) = pin {
-            reservations.push(AgentIssueReservation {
-                host_id: host.into(),
-                agent_member_id: pin.request.member_id.clone(),
-                issue_number: number,
-                reason: AgentScheduleReason::QueueOrder,
-            });
-            continue;
-        }
-        deferred |= pending.contains(&number);
-        if deferred {
-            continue;
-        }
-        let spec = specs.get(&number);
-        let preferred = spec.and_then(|spec| historical.get(spec));
-        let same_spec = members
-            .iter()
-            .copied()
-            .find(|member| {
-                member.assignment.is_none()
-                    && spec.is_some()
-                    && preferred.is_some_and(|id| id == &member.agent_member_id)
-            })
-            .or_else(|| {
-                // A busy previous owner does not make an older participant the successor.
-                if preferred.is_some() {
-                    return None;
-                }
-                members.iter().copied().find(|member| {
-                    member.assignment.is_none()
-                        && spec.is_some()
-                        && member.last_spec_number.as_ref() == spec
-                        && member.last_owner_project_key.as_deref().is_none_or(|key| {
-                            prefs.agent_registry_project_key.as_deref() == Some(key)
-                        })
-                })
-            });
-        let load = |member: &AgentMember| {
-            reservations
-                .iter()
-                .filter(|entry| entry.agent_member_id == member.agent_member_id)
-                .count()
+        let (member, reason) = match (pins.get(&number), prefs.standing_member(host, number)) {
+            (Some(member), _) => (member.clone(), AgentScheduleReason::QueueOrder),
+            // Back to its member after a launch. Only a new decision is
+            // `AssignedByYou`, which a saved switch resume must not override.
+            (None, Some(member)) => (member.clone(), AgentScheduleReason::QueueOrder),
+            (None, None) => continue,
         };
-        let minimum = members.iter().map(|member| load(member)).min().unwrap_or(0);
-        let same_spec = same_spec.filter(|member| load(member) == minimum);
-        let member = same_spec.or_else(|| {
-            members
-                .iter()
-                .copied()
-                .min_by_key(|member| (load(member), member.assignment.is_some()))
+        reservations.push(AgentIssueReservation {
+            host_id: host.into(),
+            agent_member_id: member,
+            issue_number: number,
+            reason,
         });
-        if let Some(member) = member {
-            // Transfers compare the load *after* every initial assignment.
-            // Never persist a provisional busy owner or an early transfer.
-            if !pending.is_empty()
-                && (member.assignment.is_some()
-                    || prefs
-                        .agent_switch_admission_exclusion(
-                            Some(number),
-                            &member.agent_member_id,
-                            false,
-                            host,
-                        )
-                        .is_some())
-            {
-                deferred = true;
-                continue;
-            }
-            reservations.push(AgentIssueReservation {
-                host_id: host.into(),
-                agent_member_id: member.agent_member_id.clone(),
-                issue_number: number,
-                reason: if same_spec.is_some() {
-                    AgentScheduleReason::SameSpecContinuation
-                } else {
-                    AgentScheduleReason::QueueOrder
-                },
-            });
-        }
     }
-    // Automatic plans are preferences until claiming starts. A busy member
-    // must not strand them while another member can admit the work now.
-    let switch_exclusion = |number, member: &str| {
-        prefs.agent_switch_admission_exclusion(Some(number), member, false, host)
-    };
-    for index in 0..reservations.len() {
-        if !pending.is_empty() {
-            break;
-        }
-        let entry = &reservations[index];
-        if entry.host_id != host
-            || entry.reason == AgentScheduleReason::AssignedByYou
-            || prefs.scheduled_issue_has_pending_claim(entry.issue_number)
-            || prefs.agent_switch_intents.values().any(|intent| {
-                intent.request.target_issue_number == Some(entry.issue_number)
-                    && intent.request.member_id == entry.agent_member_id
-                    && intent.source.assignment.host_id == host
-                    && !matches!(
-                        intent.stage,
-                        AgentSwitchStage::Completed
-                            | AgentSwitchStage::Cancelled
-                            | AgentSwitchStage::Failed
-                    )
-            })
-            || !members.iter().any(|member| {
-                member.agent_member_id == entry.agent_member_id
-                    && (member.assignment.is_some()
-                        || switch_exclusion(entry.issue_number, &member.agent_member_id).is_some())
-            })
-        {
-            continue;
-        }
-        let idle = members
-            .iter()
-            .copied()
-            .filter(|member| {
-                member.assignment.is_none()
-                    && switch_exclusion(entry.issue_number, &member.agent_member_id).is_none()
-                    && !prefs.pending_launch_deliveries.iter().any(|delivery| {
-                        delivery.agent_member_id.as_deref() == Some(&member.agent_member_id)
-                    })
-                    && !reservations.iter().any(|reservation| {
-                        reservation.agent_member_id == member.agent_member_id
-                            && prefs.scheduled_issue_has_pending_claim(reservation.issue_number)
-                    })
-            })
-            .min_by_key(|member| {
-                reservations
-                    .iter()
-                    .filter(|entry| entry.agent_member_id == member.agent_member_id)
-                    .count()
-            });
-        if let Some(member) = idle {
-            reservations[index]
-                .agent_member_id
-                .clone_from(&member.agent_member_id);
-            reservations[index].reason = AgentScheduleReason::QueueOrder;
-        }
-    }
-    // Preserve the canonical queue order within each member's plan.
-    let local_order: Vec<_> = prefs
-        .terminal_queues
-        .get(host)
-        .map(|queue| {
-            prefs
-                .urgent_queue
-                .projection(queue, &prefs.priority_order, prefs.priority_launch_now)
-                .entries
-                .into_iter()
-                .map(|entry| entry.number)
-                .collect()
-        })
-        .unwrap_or_default();
-    reservations.sort_by_key(|entry| {
-        (
-            entry.host_id.clone(),
-            if entry.host_id == host {
-                local_order
-                    .iter()
-                    .position(|number| *number == entry.issue_number)
-                    .unwrap_or(usize::MAX)
-            } else {
-                before
-                    .iter()
-                    .position(|old| old == entry)
-                    .unwrap_or(usize::MAX)
-            },
-        )
-    });
-    if reservations != before {
-        prefs.agent_issue_schedule.reservations = reservations;
+    prefs.agent_issue_schedule.reservations = reservations;
+    prefs.sort_reservations(host);
+    if prefs.agent_issue_schedule.reservations != before {
         prefs.agent_issue_schedule.advance()?;
     }
-    Ok(ineligible)
+    Ok(())
 }
+
+impl IssueMonitorPrefs {
+    /// The registered member of the Issue's standing decision.
+    fn standing_member(&self, host: &str, number: u64) -> Option<&String> {
+        let decision = standing_decision(
+            &self.agent_issue_schedule,
+            host,
+            number,
+            self.work_failure(number),
+        )?;
+        self.agent_roster
+            .as_ref()?
+            .members
+            .iter()
+            .any(|member| member.agent_member_id == decision.agent_member_id)
+            .then_some(&decision.agent_member_id)
+    }
+
+    /// A launch started before Issue #8526 consumed its plan without leaving a
+    /// decision. Keep its member, so a host fault still returns to it.
+    fn keep_running_members_as_decisions(&mut self, host: &str) {
+        let running: Vec<_> =
+            self.agent_roster
+                .iter()
+                .flat_map(|roster| &roster.members)
+                .filter_map(|member| {
+                    let assignment = member.assignment.as_ref()?;
+                    let number = assignment.issue_number?;
+                    (assignment.role == crate::agent_names::AgentAssignmentRole::Implementation
+                        && assignment.delivery_id.is_some()
+                        && (assignment.host_id.is_empty() || assignment.host_id == host)
+                        && assignment.project_key.as_deref().is_none_or(|key| {
+                            self.agent_registry_project_key.as_deref() == Some(key)
+                        })
+                        && self.agent_issue_schedule.decision(host, number).is_none())
+                    .then(|| (number, member.agent_member_id.clone()))
+                })
+                .collect();
+        for (issue_number, agent_member_id) in running {
+            if self
+                .agent_issue_schedule
+                .decision(host, issue_number)
+                .is_none()
+            {
+                self.agent_issue_schedule.decide(AgentAssignmentDecision {
+                    host_id: host.into(),
+                    agent_member_id,
+                    issue_number,
+                    decided_by: AgentAssignmentDecider::CarriedOver,
+                    decided_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                });
+            }
+        }
+    }
+
+    /// Name a candidate for each waiting Issue: the idle member that last
+    /// worked on its SPEC, then the least planned member in roster order. The
+    /// PM reads this and decides; nothing here is saved.
+    fn recommend_members(
+        &self,
+        host: &str,
+        waits: &mut [AgentAssignmentWait],
+        specs: &BTreeMap<u64, u64>,
+        historical: &BTreeMap<u64, String>,
+        unavailable: &BTreeMap<String, String>,
+    ) {
+        let Some(roster) = &self.agent_roster else {
+            return;
+        };
+        let members: Vec<_> = roster
+            .members
+            .iter()
+            .filter(|member| {
+                member.implementation_eligible()
+                    && !unavailable.contains_key(&member.agent_member_id)
+                    && member.assignment.as_ref().is_none_or(|assignment| {
+                        assignment.host_id.is_empty() || assignment.host_id == host
+                    })
+            })
+            .collect();
+        let mut planned: BTreeMap<&str, usize> = BTreeMap::new();
+        for entry in &self.agent_issue_schedule.reservations {
+            *planned.entry(entry.agent_member_id.as_str()).or_default() += 1;
+        }
+        for wait in waits {
+            let spec = specs.get(&wait.issue_number);
+            let preferred = spec.and_then(|spec| historical.get(spec));
+            let load = |member: &AgentMember| {
+                planned
+                    .get(member.agent_member_id.as_str())
+                    .copied()
+                    .unwrap_or(0)
+            };
+            let same_spec = members.iter().copied().find(|member| {
+                member.assignment.is_none()
+                    && match preferred {
+                        Some(id) => id == &member.agent_member_id,
+                        // Without a recorded owner, the member's own last SPEC counts.
+                        None => {
+                            spec.is_some()
+                                && member.last_spec_number.as_ref() == spec
+                                && member.last_owner_project_key.as_deref().is_none_or(|key| {
+                                    self.agent_registry_project_key.as_deref() == Some(key)
+                                })
+                        }
+                    }
+            });
+            let (member, reason) = match same_spec {
+                Some(member) => (Some(member), AgentScheduleReason::SameSpecContinuation),
+                None => (
+                    members
+                        .iter()
+                        .copied()
+                        .min_by_key(|member| (member.assignment.is_some(), load(member))),
+                    AgentScheduleReason::QueueOrder,
+                ),
+            };
+            if let Some(member) = member {
+                wait.recommended_member_id = Some(member.agent_member_id.clone());
+                wait.recommendation = Some(reason);
+                *planned.entry(member.agent_member_id.as_str()).or_default() += 1;
+            }
+        }
+    }
+}
+
+type ScheduleHistory = (BTreeMap<u64, u64>, BTreeMap<u64, String>);
 
 fn context(root: &Path, numbers: &[u64], sessions: &Path) -> ScheduleHistory {
     gwt_core::repo_hash::with_repo_identity_memo(|_| {
@@ -590,8 +868,10 @@ fn check_member_runner(root: &Path, profile: &IssueMonitorLaunchProfile) -> Resu
     gwt_agent::check_idle_host_runner_health(&mut config)
 }
 
+/// Probe the runners of the idle members `inspect` selects.
 fn member_runner_health(
     prefs: &IssueMonitorPrefs,
+    inspect: impl Fn(&str) -> bool,
     mut probe: impl FnMut(&IssueMonitorLaunchProfile) -> Result<(), String>,
 ) -> BTreeMap<String, String> {
     let mut failures = BTreeMap::new();
@@ -605,8 +885,11 @@ fn member_runner_health(
     };
     for member in &roster.members {
         // An existing assignment (including one on another host) retains its
-        // delivery authority; only future local automatic work is inspected.
-        if !member.implementation_eligible() || member.assignment.is_some() {
+        // delivery authority; only a future local launch is inspected.
+        if !member.implementation_eligible()
+            || member.assignment.is_some()
+            || !inspect(&member.agent_member_id)
+        {
             continue;
         }
         let id = &member.agent_member_id;
@@ -645,57 +928,72 @@ fn mutate_project_agent_schedule_with_probe(
     probe: impl FnMut(&IssueMonitorLaunchProfile) -> Result<(), String>,
 ) -> Result<AgentScheduleSnapshot, String> {
     let path = crate::issue_monitor_prefs_path_for_repo_path(root);
-    if matches!(action, AgentScheduleAction::Read) {
+    let reading = matches!(action, AgentScheduleAction::Read);
+    if reading {
         crate::agent_names::read_project_roster(root, sessions_dir)?;
     }
     let host = crate::process::current_hostname();
-    let (specs, historical, runner_health) = if matches!(action, AgentScheduleAction::Read) {
-        let observed = load_issue_monitor_prefs(&path).map_err(|error| error.to_string())?;
-        let numbers = observed
-            .terminal_queues
-            .values()
-            .flat_map(|queue| queue.entries.iter().map(|e| e.number))
-            .collect::<Vec<_>>();
-        let (specs, historical) = context(root, &numbers, sessions_dir);
-        (specs, historical, member_runner_health(&observed, probe))
-    } else {
-        (BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
-    };
-    let (saved, _) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
-        if let AgentScheduleAction::Reassign {issue_number, source_member_id, target_member_id, expected_roster_revision, expected_queue_revision, expected_schedule_revision} = &action {
-            let snapshot = prefs.agent_schedule_snapshot(&host)?;
-            if snapshot.roster_revision != *expected_roster_revision || snapshot.queue_revision != *expected_queue_revision || snapshot.schedule_revision != *expected_schedule_revision {
-                return Err(io::Error::other(format!("Agent schedule changed: expected roster={expected_roster_revision}, queue={expected_queue_revision}, schedule={expected_schedule_revision}; current roster={}, queue={}, schedule={}; read issue.monitor.schedule.read and retry",snapshot.roster_revision,snapshot.queue_revision,snapshot.schedule_revision)));
-            }
-            if prefs.agent_switch_intents.values().any(|intent| intent.has_admission_pin() && intent.request.target_issue_number == Some(*issue_number)) {
-                return Err(io::Error::other("Switch target is pinned to its selected member; wait for the switch or resume its saved source work"));
-            }
-            if prefs.scheduled_issue_in_flight(*issue_number) || prefs.scheduled_issue_has_pending_claim(*issue_number) {return Err(io::Error::other("Issue already claiming, launching or running; read issue.monitor.schedule.read and retry"));}
-            let target = prefs.agent_roster.as_ref().and_then(|roster| roster.members.iter().find(|member| member.agent_member_id == *target_member_id)).ok_or_else(|| io::Error::other("Target Agent member is absent; read issue.monitor.schedule.read and retry"))?;
-            if !target.implementation_eligible() || target.assignment.as_ref().is_some_and(|assignment| !assignment.host_id.is_empty() && assignment.host_id != host) {
-                return Err(io::Error::other("Target Agent must be eligible for implementation and belong to this host; read issue.monitor.schedule.read and choose a local member"));
-            }
-            let override_set = crate::execution_environments::load().is_ok_and(|store| store.agent_priority_ids(target_member_id).is_some());
-            let tool_exclusion = if source_member_id != target_member_id && prefs.environment_tools().is_none() && !override_set {
-                selected_member_tool_exclusion(&prefs.launch_profile_pool(), Some(target), target_member_id)
-            } else {
-                None
-            };
-            let queued = prefs.terminal_queues.get(&host).is_some_and(|queue| queue.entries.iter().any(|entry| entry.number == *issue_number));
-            let reservation = prefs.agent_issue_schedule.reservations.iter_mut().find(|entry| entry.issue_number == *issue_number && entry.host_id == host && entry.agent_member_id == *source_member_id).filter(|_| queued).ok_or_else(|| io::Error::other("Expected source member does not own this queued Issue on this host; read issue.monitor.schedule.read and retry"))?;
-            if source_member_id != target_member_id {
-                if let Some(reason) = tool_exclusion {
-                    return Err(io::Error::other(format!("Target Agent {target_member_id}: {reason}; read issue.monitor.schedule.read and choose a matching selected member")));
-                }
-                reservation.agent_member_id.clone_from(target_member_id);
-                reservation.reason = AgentScheduleReason::AssignedByYou;
-                prefs.agent_issue_schedule.advance()?;
-            }
-        } else {
-            reconcile_with_health(prefs, &specs, &historical, &host, &runner_health)?;
+    let check_revisions = |prefs: &IssueMonitorPrefs, roster: u64, queue: &str, schedule: u64| {
+        let current = prefs.agent_schedule_snapshot(&host)?;
+        if current.roster_revision != roster
+            || current.queue_revision != queue
+            || current.schedule_revision != schedule
+        {
+            return Err(io::Error::other(format!("Agent schedule changed: expected roster={roster}, queue={queue}, schedule={schedule}; current roster={}, queue={}, schedule={}; read issue.monitor.schedule.read and retry", current.roster_revision, current.queue_revision, current.schedule_revision)));
         }
         Ok(())
-    }).map_err(|error| error.to_string())?;
+    };
+    let decided_by = if crate::cli::caller_is_registered_pm(root) {
+        AgentAssignmentDecider::Pm
+    } else {
+        AgentAssignmentDecider::User
+    };
+    let (saved, _) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| match &action {
+        AgentScheduleAction::Read => reconcile(prefs, &host),
+        AgentScheduleAction::Assign {
+            issue_number,
+            member_id,
+            expected_roster_revision,
+            expected_queue_revision,
+            expected_schedule_revision,
+        } => {
+            check_revisions(
+                prefs,
+                *expected_roster_revision,
+                expected_queue_revision,
+                *expected_schedule_revision,
+            )?;
+            prefs.assign_queued_issue(&host, *issue_number, member_id, decided_by)
+        }
+        AgentScheduleAction::Reassign {
+            issue_number,
+            source_member_id,
+            target_member_id,
+            expected_roster_revision,
+            expected_queue_revision,
+            expected_schedule_revision,
+        } => {
+            check_revisions(
+                prefs,
+                *expected_roster_revision,
+                expected_queue_revision,
+                *expected_schedule_revision,
+            )?;
+            let owned = prefs.agent_issue_schedule.reservations.iter().any(|entry| {
+                entry.issue_number == *issue_number
+                    && entry.host_id == host
+                    && entry.agent_member_id == *source_member_id
+            });
+            if !owned
+                && !prefs.scheduled_issue_in_flight(*issue_number)
+                && !prefs.scheduled_issue_has_pending_claim(*issue_number)
+            {
+                return Err(io::Error::other("Expected source member does not own this queued Issue on this host; read issue.monitor.schedule.read and retry"));
+            }
+            prefs.assign_queued_issue(&host, *issue_number, target_member_id, decided_by)
+        }
+    })
+    .map_err(|error| error.to_string())?;
     let readback = load_issue_monitor_prefs(&path).map_err(|error| error.to_string())?;
     let accepted = saved
         .agent_schedule_snapshot(&host)
@@ -707,7 +1005,68 @@ fn mutate_project_agent_schedule_with_probe(
         return Err("Agent schedule changed during readback; read issue.monitor.schedule.read before retrying (the previous move may already be saved)".into());
     }
     canonical.project_key = gwt_core::paths::project_scope_hash(root).to_string();
+    if reading {
+        // Runner probes and the Session ledger stay outside the prefs
+        // transaction: they only inform the PM, and a slow one must not hold
+        // the shared queue and roster lock.
+        let unavailable = readback.member_unavailability(probe);
+        for member in &mut canonical.members {
+            member.unavailable_reason = unavailable.get(&member.agent_member_id).cloned();
+        }
+        if !canonical.unassigned.is_empty() {
+            let numbers: Vec<_> = canonical
+                .unassigned
+                .iter()
+                .map(|wait| wait.issue_number)
+                .collect();
+            let (specs, historical) = context(root, &numbers, sessions_dir);
+            readback.recommend_members(
+                &host,
+                &mut canonical.unassigned,
+                &specs,
+                &historical,
+                &unavailable,
+            );
+        }
+    }
     Ok(canonical)
+}
+
+impl IssueMonitorPrefs {
+    /// Idle members that could not start now, with the reason.
+    fn member_unavailability(
+        &self,
+        probe: impl FnMut(&IssueMonitorLaunchProfile) -> Result<(), String>,
+    ) -> BTreeMap<String, String> {
+        let mut unavailable = member_runner_health(self, |_| true, probe);
+        let pool = self.launch_profile_pool();
+        let bound = self.environment_tools().is_none()
+            && pool
+                .first()
+                .is_some_and(|profile| profile.agent_member_id.is_some());
+        if !bound {
+            return unavailable;
+        }
+        let store = crate::execution_environments::load().ok();
+        for member in self
+            .agent_roster
+            .iter()
+            .flat_map(|roster| &roster.members)
+            .filter(|member| member.implementation_eligible() && member.assignment.is_none())
+        {
+            let id = &member.agent_member_id;
+            if store
+                .as_ref()
+                .is_some_and(|store| store.agent_priority_ids(id).is_some())
+            {
+                continue;
+            }
+            if let Some(reason) = automatic_member_ineligibility(&pool, member) {
+                unavailable.entry(id.clone()).or_insert(reason);
+            }
+        }
+        unavailable
+    }
 }
 
 fn selected_member_tool_exclusion(
@@ -778,32 +1137,63 @@ impl IssueMonitorState {
                 .revision,
         ));
         let host = crate::process::current_hostname();
-        let runner_health = member_runner_health(&prefs, probe);
-        self.agent_history_source = None;
-        let reader = history::lookup(root);
-        let mut requested = false;
+        reconcile(&mut prefs, &host)?;
+        let assigned: BTreeSet<_> = prefs
+            .agent_issue_schedule
+            .reservations
+            .iter()
+            .filter(|entry| entry.host_id == host)
+            .map(|entry| entry.agent_member_id.clone())
+            .collect();
+        // Only an assigned member can start, so only its runner is probed.
         self.agent_schedule_ineligible =
-            reconcile_with_history(&mut prefs, &host, &runner_health, |needed| {
-                requested = true;
-                if let Some(reader) = &reader {
-                    let (batch, revision) = reader.request(needed);
-                    self.agent_history_source = revision.map(|r| (root.to_path_buf(), r));
-                    batch
-                } else {
-                    // GUI-only synchronization has no resident daemon reader.
-                    HistoryBatch {
-                        data: context(root, needed, &sessions),
-                        ..Default::default()
-                    }
-                }
-            })?;
-        if !requested {
-            if let Some(reader) = reader {
-                reader.idle();
-            }
-        }
+            member_runner_health(&prefs, |id| assigned.contains(id), probe);
         self.agent_issue_schedule = prefs.agent_issue_schedule;
         Ok(())
+    }
+
+    /// This host's queued Issues that wait for the PM's assignment, in order.
+    pub fn assignment_waits(&self) -> Vec<AgentAssignmentWait> {
+        let active: BTreeSet<_> = self.active_issue_numbers().into_iter().collect();
+        self.local_terminal_queue_numbers()
+            .into_iter()
+            .filter(|number| {
+                !active.contains(number)
+                    && self
+                        .autonomous_record(*number)
+                        .is_none_or(|record| record.phase != AutonomousPhase::NeedsHuman)
+            })
+            .filter_map(|number| self.assignment_wait(number))
+            .collect()
+    }
+
+    /// Why this queued Issue has no member, or `None` when one is decided or
+    /// the project has no registered members.
+    pub fn assignment_wait(&self, number: u64) -> Option<AgentAssignmentWait> {
+        let roster = self.agent_roster.as_ref()?;
+        let host = crate::process::current_hostname();
+        if self.scheduled_agent_member_id(number).is_some()
+            || self
+                .pending_launch_deliveries
+                .iter()
+                .any(|delivery| delivery.issue_number == number)
+        {
+            return None;
+        }
+        let queued = self
+            .terminal_queues
+            .get(&host)?
+            .entries
+            .iter()
+            .find(|entry| entry.number == number)?;
+        assignment_wait(
+            &self.agent_issue_schedule,
+            roster,
+            &host,
+            queued,
+            self.autonomous_record(number)
+                .and_then(|record| record.work_failure.as_ref()),
+        )
     }
 
     pub fn scheduled_agent_member_id(&self, number: u64) -> Option<&str> {
@@ -827,36 +1217,21 @@ impl IssueMonitorState {
             })
     }
 
-    pub(crate) fn schedule_history_publication(&self) -> Option<history::Publication> {
-        self.agent_history_source
-            .as_ref()
-            .map(|(root, revision)| history::Publication::new(root, *revision))
-    }
-
-    pub(crate) fn schedule_history_current(&self) -> bool {
-        self.agent_history_source
-            .as_ref()
-            .is_none_or(|(root, revision)| {
-                history::lookup(root).is_some_and(|reader| reader.current(*revision))
-            })
-    }
-
     pub(super) fn rebase_agent_issue_schedule(&mut self, disk: &IssueMonitorPrefs) {
-        // A scan may propose automatic plans. Retain them only while all their
-        // inputs still match; a concurrent operator move always wins on disk.
+        // Keep this scan's plan only while all its inputs still match; a
+        // concurrent assignment always wins on disk.
         let current = self.prefs();
-        let keep = self.schedule_history_current()
-            && self
-                .agent_schedule_source
-                .as_ref()
-                .is_some_and(|(schedule, queue, roster)| {
-                    *schedule == disk.agent_issue_schedule
-                        && *queue == current.agent_schedule_queue_revision()
-                        && current
-                            .agent_roster
-                            .as_ref()
-                            .is_some_and(|current| current.revision == *roster)
-                });
+        let keep = self
+            .agent_schedule_source
+            .as_ref()
+            .is_some_and(|(schedule, queue, roster)| {
+                *schedule == disk.agent_issue_schedule
+                    && *queue == current.agent_schedule_queue_revision()
+                    && current
+                        .agent_roster
+                        .as_ref()
+                        .is_some_and(|current| current.revision == *roster)
+            });
         if !keep {
             self.agent_issue_schedule = disk.agent_issue_schedule.clone();
             self.agent_schedule_source = None;
@@ -962,7 +1337,12 @@ impl IssueMonitorState {
         let id = match self.scheduled_agent_member_id(number) {
             Some(id) => id,
             None if legacy => return None,
-            None => return Some(format!("agent_plan_missing: expected a local member reservation, current plan is absent; read issue.monitor.schedule.read or wait for the next Monitor scan; member exclusions: {:?}", self.agent_schedule_ineligible)),
+            None => {
+                return Some(self.assignment_wait(number).map_or_else(
+                    || "agent_plan_missing: the assignment is decided but not planned yet; wait for the next Monitor scan".into(),
+                    |wait| wait.describe(),
+                ))
+            }
         };
         if let Some(reason) = self.agent_schedule_ineligible.get(id) {
             return Some(format!(
@@ -1048,21 +1428,7 @@ impl IssueMonitorState {
             reason => format!("; this Issue cannot start on its tools now: {reason}"),
         };
         let current = format!("{current}{own}{tools}");
-        let excluded = self
-            .agent_schedule_ineligible
-            .iter()
-            .filter(|(member, _)| member.as_str() != id)
-            .map(|(member, reason)| format!("{member}={reason}"))
-            .collect::<Vec<_>>();
-        let excluded = if excluded.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "; idle members not eligible for automatic plans: {}",
-                excluded.join(", ")
-            )
-        };
-        (!available).then(|| format!("scheduled_member_unavailable: expected local idle member {id}; current {current} (including pending claims/deliveries){excluded}; move it with issue.monitor.schedule.reassign (read issue.monitor.schedule.read for revisions) or wait for that member"))
+        (!available).then(|| format!("scheduled_member_unavailable: expected local idle member {id}; current {current} (including pending claims/deliveries); it waits for that member unless the PM assigns another with issue.monitor.schedule.assign (read issue.monitor.schedule.read for revisions)"))
     }
 }
 
@@ -1077,15 +1443,39 @@ mod tests {
     ) -> Result<AgentScheduleSnapshot, String> {
         super::mutate_project_agent_schedule_with_probe(root, sessions, action, |_| Ok(()))
     }
-    fn reconcile(
-        prefs: &mut IssueMonitorPrefs,
-        specs: &BTreeMap<u64, u64>,
-        historical: &BTreeMap<u64, String>,
-        host: &str,
-    ) -> io::Result<BTreeMap<String, String>> {
-        reconcile_with_health(prefs, specs, historical, host, &BTreeMap::new())
-    }
+    /// A project upgraded with an automatic plan: 41 and 43 on the first
+    /// member, 42 on the second. The plan carries over as decided.
     fn fixture() -> (
+        tempfile::TempDir,
+        gwt_core::test_support::ScopedGwtHome,
+        std::path::PathBuf,
+        std::path::PathBuf,
+        AgentRoster,
+    ) {
+        let (temp, home, root, sessions, roster) = unassigned_fixture();
+        let host = crate::process::current_hostname();
+        crate::try_mutate_issue_monitor_prefs(
+            &crate::issue_monitor_prefs_path_for_repo_path(&root),
+            |prefs| {
+                for (issue_number, member) in [(41, 0), (42, 1), (43, 0)] {
+                    prefs
+                        .agent_issue_schedule
+                        .reservations
+                        .push(AgentIssueReservation {
+                            host_id: host.clone(),
+                            agent_member_id: roster.members[member].agent_member_id.clone(),
+                            issue_number,
+                            reason: AgentScheduleReason::QueueOrder,
+                        });
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        (temp, home, root, sessions, roster)
+    }
+    /// Two members and three queued Issues that nobody has assigned.
+    fn unassigned_fixture() -> (
         tempfile::TempDir,
         gwt_core::test_support::ScopedGwtHome,
         std::path::PathBuf,
@@ -1129,193 +1519,318 @@ mod tests {
         .unwrap();
         (temp, home, root, sessions, roster)
     }
-    #[test]
-    fn issue_8651_reserved_queue_skips_historical_issue_stamps() {
-        use crate::issue_monitor_worker::SPEC_OWNER_PROBES;
-        use gwt_github::{Cache, IssueNumber, IssueSnapshot, IssueState, UpdatedAt};
-        let temp = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
-        let root = temp.path().join("repo");
-        fs::create_dir_all(&root).unwrap();
-        let sessions = gwt_core::paths::gwt_sessions_dir();
-        for args in [
-            vec!["init"],
-            vec![
-                "remote",
-                "add",
-                "origin",
-                "https://github.com/fixture/schedule.git",
-            ],
-        ] {
-            assert!(gwt_core::process::hidden_command("git")
-                .current_dir(&root)
-                .args(args)
-                .output()
-                .unwrap()
-                .status
-                .success());
+    fn assign_action(
+        snapshot: &AgentScheduleSnapshot,
+        issue_number: u64,
+        member: &str,
+    ) -> AgentScheduleAction {
+        AgentScheduleAction::Assign {
+            issue_number,
+            member_id: member.into(),
+            expected_roster_revision: snapshot.roster_revision,
+            expected_queue_revision: snapshot.queue_revision.clone(),
+            expected_schedule_revision: snapshot.schedule_revision,
         }
-        let roster = crate::agent_names::mutate_project_roster(
-            &root,
-            &sessions,
-            crate::agent_names::AgentRosterAction::Resize { size: 2 },
-            None,
+    }
+
+    fn planned_member(prefs: &IssueMonitorPrefs, number: u64) -> Option<String> {
+        prefs
+            .agent_issue_schedule
+            .reservations
+            .iter()
+            .find(|entry| entry.issue_number == number)
+            .map(|entry| entry.agent_member_id.clone())
+    }
+
+    fn cold_monitor(root: &Path) -> IssueMonitorState {
+        IssueMonitorState::with_prefs(
+            IssueMonitorConfig::default(),
+            load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root)).unwrap(),
         )
-        .unwrap();
-        let cache = Cache::new(crate::issue_cache::issue_cache_root_for_repo_path(&root).unwrap());
-        for number in [41, 42, 43, 901, 902] {
-            cache
-                .write_snapshot(&IssueSnapshot {
-                    number: IssueNumber(number),
-                    author_login: None,
-                    title: format!("Issue {number}"),
-                    body: "## Related SPECs\n\n#3671\n".into(),
-                    labels: vec!["bug".into()],
-                    state: IssueState::Open,
-                    updated_at: UpdatedAt::new("t1"),
-                    comments: vec![],
+    }
+
+    /// Issue #8526: idle members and a queue are not an assignment. Without
+    /// the PM's decision nothing is planned, however often the scan runs.
+    #[test]
+    fn issue_8526_the_scheduler_never_chooses_a_member() {
+        use crate::issue_monitor_worker::SPEC_OWNER_PROBES;
+        let (_temp, _home, root, sessions, roster) = unassigned_fixture();
+        let mut monitor = cold_monitor(&root);
+        for _ in 0..3 {
+            monitor
+                .synchronize_agent_issue_schedule_with_probe(&root, |_| {
+                    panic!("no runner is probed for a member nobody assigned")
                 })
                 .unwrap();
         }
-        for number in [901, 902] {
-            let mut session = gwt_agent::Session::new(
-                &root,
-                format!("work/issue-{number}"),
-                gwt_agent::AgentId::Codex,
-            );
-            session.linked_issue_number = Some(number);
-            session.agent_member_id = Some(roster.members[0].agent_member_id.clone());
-            session.save(&sessions).unwrap();
-        }
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-        let mut monitor = IssueMonitorState::with_prefs(
-            IssueMonitorConfig::default(),
-            load_issue_monitor_prefs(&path).unwrap(),
+        assert!(monitor.prefs().agent_issue_schedule.reservations.is_empty());
+        assert!(
+            SPEC_OWNER_PROBES.take().is_empty(),
+            "a scan reads no Session history to rank members"
         );
-        monitor.terminal_queue_push(&[41, 42, 43], "owner", "2026-12-18T00:00:00Z");
+        for number in [41, 42, 43] {
+            let reason = monitor.agent_schedule_launch_exclusion(number).unwrap();
+            assert!(reason.starts_with(ASSIGNMENT_REQUIRED), "{reason}");
+            assert!(reason.contains("2026-10-25T00:00:00Z"), "{reason}");
+        }
+        let waits = monitor.assignment_waits();
+        assert_eq!(
+            waits
+                .iter()
+                .map(|wait| (wait.issue_number, wait.cause))
+                .collect::<Vec<_>>(),
+            [41, 42, 43].map(|number| (number, AgentAssignmentWaitCause::Undecided))
+        );
+
+        // Reading shows the PM a candidate for each, and saves none of them.
+        let read =
+            mutate_project_agent_schedule(&root, &sessions, AgentScheduleAction::Read).unwrap();
+        assert_eq!(
+            read.unassigned
+                .iter()
+                .map(|wait| (
+                    wait.issue_number,
+                    wait.recommended_member_id.clone().unwrap()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                (41, roster.members[0].agent_member_id.clone()),
+                (42, roster.members[1].agent_member_id.clone()),
+                (43, roster.members[0].agent_member_id.clone()),
+            ]
+        );
+        assert!(read.members.iter().all(|member| member.issues.is_empty()));
+        assert!(cold_monitor(&root).scheduled_agent_member_id(41).is_none());
+    }
+
+    /// Issue #8526: a project needs one member. A member's kind is a label, so
+    /// it neither refuses an assignment nor is shown as something to weigh.
+    #[test]
+    fn issue_8526_one_member_of_any_kind_can_take_every_issue() {
+        use crate::agent_names::{AgentRosterAction, AgentTraits, PresetKind};
+        let (_temp, _home, root, sessions, roster) = unassigned_fixture();
+        let member = roster.members[0].agent_member_id.clone();
+        for action in [
+            AgentRosterAction::Remove {
+                member_id: roster.members[1].agent_member_id.clone(),
+            },
+            AgentRosterAction::SetTraits {
+                member_id: member.clone(),
+                traits: AgentTraits {
+                    preset_kind: Some(PresetKind::Verification),
+                    ..Default::default()
+                },
+            },
+        ] {
+            let revision = crate::agent_names::read_project_roster(&root, &sessions)
+                .unwrap()
+                .revision;
+            crate::agent_names::mutate_project_roster(&root, &sessions, action, Some(revision))
+                .unwrap();
+        }
+        for number in [41, 42, 43] {
+            let read =
+                mutate_project_agent_schedule(&root, &sessions, AgentScheduleAction::Read).unwrap();
+            assert_eq!(read.members.len(), 1);
+            assert_eq!(
+                read.unassigned[0].recommended_member_id.as_deref(),
+                Some(member.as_str())
+            );
+            mutate_project_agent_schedule(&root, &sessions, assign_action(&read, number, &member))
+                .unwrap();
+        }
+        let mut monitor = cold_monitor(&root);
         monitor
             .synchronize_agent_issue_schedule_with_probe(&root, |_| Ok(()))
             .unwrap();
-        let before = monitor.prefs().agent_issue_schedule;
-        assert_eq!(before.reservations.len(), 3);
-        assert!(SPEC_OWNER_PROBES.take().contains(&901));
-        monitor
-            .synchronize_agent_issue_schedule_with_probe(&root, |_| Ok(()))
-            .unwrap();
-        assert_eq!(before, monitor.prefs().agent_issue_schedule);
-        assert_eq!(SPEC_OWNER_PROBES.take(), Vec::<u64>::new());
-        monitor
-            .agent_issue_schedule
-            .reservations
-            .retain(|r| r.issue_number != 41);
-        monitor
-            .synchronize_agent_issue_schedule_with_probe(&root, |_| Ok(()))
-            .unwrap();
-        let probes = SPEC_OWNER_PROBES.take();
-        assert!(probes.contains(&41) && probes.contains(&902));
-        assert!(!probes.contains(&42) && !probes.contains(&43));
-        // Both daemon paths share this synchronization entrypoint. A cold
-        // background reader may not fall back to a synchronous history walk.
-        let reader = history::Reader::install(&root);
-        monitor
-            .agent_issue_schedule
-            .reservations
-            .retain(|r| r.issue_number != 41);
-        let disk = monitor.prefs();
-        monitor
-            .synchronize_agent_issue_schedule_with_probe(&root, |_| Ok(()))
-            .unwrap();
-        assert!(monitor.scheduled_agent_member_id(41).is_none());
-        assert!(monitor.scheduled_agent_member_id(42).is_some());
-        assert!(SPEC_OWNER_PROBES.take().is_empty());
-        let mut index = history::Index::default();
-        assert!(index.refresh(&reader, &root).unwrap().0);
-        monitor
-            .synchronize_agent_issue_schedule_with_probe(&root, |_| Ok(()))
-            .unwrap();
-        assert!(monitor.scheduled_agent_member_id(41).is_some());
-        assert!(monitor.schedule_history_current());
-        reader.invalidate(Some(41), false);
-        assert!(!monitor.schedule_history_current());
-        monitor.rebase_agent_issue_schedule(&disk);
-        assert!(monitor.scheduled_agent_member_id(41).is_none());
+        assert!(monitor.assignment_waits().is_empty());
+        assert_eq!(monitor.agent_schedule_launch_exclusion(41), None);
     }
 
     #[test]
-    fn issue_8651_unresolved_tail_cannot_reverse_a_busy_member_transfer() {
-        let (_temp, _home, root, sessions, _) = fixture();
-        let roster = crate::agent_names::mutate_project_roster(
+    fn issue_8526_an_assignment_is_carried_out_and_survives_a_launch() {
+        let (_temp, _home, root, sessions, roster) = unassigned_fixture();
+        let member = &roster.members[1].agent_member_id;
+        let read =
+            mutate_project_agent_schedule(&root, &sessions, AgentScheduleAction::Read).unwrap();
+        let action = assign_action(&read, 42, member);
+        let assigned = mutate_project_agent_schedule(&root, &sessions, action.clone()).unwrap();
+        assert_eq!(
+            assigned.members[1].issues,
+            vec![AgentScheduledIssue {
+                issue_number: 42,
+                reason: AgentScheduleReason::AssignedByYou
+            }]
+        );
+        assert_eq!(
+            assigned
+                .unassigned
+                .iter()
+                .map(|wait| wait.issue_number)
+                .collect::<Vec<_>>(),
+            vec![41, 43]
+        );
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let saved = fs::read(&path).unwrap();
+        assert!(mutate_project_agent_schedule(&root, &sessions, action)
+            .unwrap_err()
+            .contains("Agent schedule changed"));
+        assert!(mutate_project_agent_schedule(
             &root,
             &sessions,
-            crate::agent_names::AgentRosterAction::Resize { size: 3 },
-            None,
+            assign_action(&assigned, 77, member)
         )
-        .unwrap();
+        .unwrap_err()
+        .contains("not queued"));
+        assert!(mutate_project_agent_schedule(
+            &root,
+            &sessions,
+            assign_action(&assigned, 41, "nobody")
+        )
+        .is_err());
+        assert_eq!(fs::read(&path).unwrap(), saved, "a refusal writes nothing");
+
+        let monitor = cold_monitor(&root);
+        assert_eq!(monitor.agent_schedule_launch_exclusion(42), None);
+        assert!(monitor.agent_schedule_launch_exclusion(41).is_some());
+
+        // A host fault leaves the Issue queued: the decision still stands.
         let host = crate::process::current_hostname();
-        let ids: Vec<_> = roster
-            .members
-            .iter()
-            .map(|m| m.agent_member_id.clone())
-            .collect();
-        let busy = crate::agent_names::reserve_project_member(
+        let mut prefs = load_issue_monitor_prefs(&path).unwrap();
+        prefs.agent_issue_schedule.consume(&host, 42).unwrap();
+        assert_eq!(planned_member(&prefs, 42), None);
+        super::reconcile(&mut prefs, &host).unwrap();
+        assert_eq!(planned_member(&prefs, 42).as_ref(), Some(member));
+        assert!(prefs.agent_issue_schedule.decisions.iter().any(|decision| {
+            decision.issue_number == 42 && decision.decided_by == AgentAssignmentDecider::User
+        }));
+    }
+
+    #[test]
+    fn issue_8526_a_work_failure_returns_the_issue_to_the_pm() {
+        let (_temp, _home, root, sessions, roster) = unassigned_fixture();
+        let host = crate::process::current_hostname();
+        let member = roster.members[0].agent_member_id.clone();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let fail = |failed_at: &str| {
+            crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+                prefs.agent_issue_schedule.consume(&host, 41)?;
+                let mut record = AutonomousIssueRecord::new(41);
+                record.work_failure = Some(AutonomousWorkFailure {
+                    failed_at: failed_at.into(),
+                    message: "the review rejected the change".into(),
+                });
+                prefs.autonomous_records = vec![record];
+                Ok(())
+            })
+            .unwrap();
+        };
+        let assign = || {
+            let read =
+                mutate_project_agent_schedule(&root, &sessions, AgentScheduleAction::Read).unwrap();
+            mutate_project_agent_schedule(&root, &sessions, assign_action(&read, 41, &member))
+                .unwrap()
+        };
+        assign();
+        fail("2999-01-01T00:00:00Z");
+        let read =
+            mutate_project_agent_schedule(&root, &sessions, AgentScheduleAction::Read).unwrap();
+        let wait = &read.unassigned[0];
+        assert_eq!(wait.issue_number, 41);
+        assert_eq!(wait.cause, AgentAssignmentWaitCause::WorkFailed);
+        assert_eq!(wait.previous_member_id.as_deref(), Some(member.as_str()));
+        assert_eq!(wait.since, "2999-01-01T00:00:00Z");
+        let reason = cold_monitor(&root)
+            .agent_schedule_launch_exclusion(41)
+            .unwrap();
+        assert!(
+            reason.contains("the review rejected the change"),
+            "{reason}"
+        );
+
+        // The PM may send the same member back. The new decision is later than
+        // the failure, so it stands.
+        fail("2020-01-01T00:00:00Z");
+        assign();
+        assert_eq!(
+            cold_monitor(&root).scheduled_agent_member_id(41),
+            Some(member.as_str())
+        );
+    }
+
+    /// The switch must not strand what already runs: plans and running members
+    /// saved before decisions existed keep their member.
+    #[test]
+    fn issue_8526_an_upgraded_project_keeps_its_plans_and_running_members() {
+        let (_temp, _home, root, sessions, roster) = fixture();
+        let host = crate::process::current_hostname();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        crate::agent_names::reserve_project_member(
             &root,
             &sessions,
-            "busy",
-            Some(99),
+            "running-43",
+            Some(43),
             None,
-            None,
-            Some(&ids[2]),
+            Some("delivery-43"),
+            Some(&roster.members[0].agent_member_id),
         )
         .unwrap();
-        let mut initial =
+        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+            // The older version consumed the plan and kept no decision.
+            prefs.agent_issue_schedule.decisions.clear();
+            prefs
+                .agent_issue_schedule
+                .reservations
+                .retain(|entry| entry.issue_number != 43);
+            Ok(())
+        })
+        .unwrap();
+        let mut prefs = load_issue_monitor_prefs(&path).unwrap();
+        super::reconcile(&mut prefs, &host).unwrap();
+        assert_eq!(
+            planned_member(&prefs, 41).as_ref(),
+            Some(&roster.members[0].agent_member_id)
+        );
+        assert_eq!(
+            planned_member(&prefs, 42).as_ref(),
+            Some(&roster.members[1].agent_member_id)
+        );
+        assert_eq!(
+            planned_member(&prefs, 43),
+            None,
+            "a running Issue is not planned"
+        );
+        // Its host dies: the Issue returns to the member that had it.
+        prefs.agent_roster.as_mut().unwrap().members[0].assignment = None;
+        super::reconcile(&mut prefs, &host).unwrap();
+        assert_eq!(
+            planned_member(&prefs, 43).as_ref(),
+            Some(&roster.members[0].agent_member_id)
+        );
+        assert!(prefs
+            .agent_issue_schedule
+            .decisions
+            .iter()
+            .all(|decision| decision.decided_by == AgentAssignmentDecider::CarriedOver));
+    }
+
+    #[test]
+    fn issue_8526_a_removed_member_leaves_its_issue_for_the_pm() {
+        let (_temp, _home, root, _sessions, roster) = fixture();
+        let host = crate::process::current_hostname();
+        let mut prefs =
             load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
                 .unwrap();
-        initial.agent_roster.as_mut().unwrap().members[2] = busy;
-        let entries = &mut initial.terminal_queues.get_mut(&host).unwrap().entries;
-        let mut fourth = entries[0].clone();
-        fourth.number = 44;
-        entries.push(fourth);
-        let specs = BTreeMap::from([(44, 900)]);
-        let history = BTreeMap::from([(900, ids[0].clone())]);
-        let mut complete = initial.clone();
-        reconcile(&mut complete, &specs, &history, &host).unwrap();
-        let assignment = |p: &IssueMonitorPrefs| {
-            p.agent_issue_schedule
-                .reservations
-                .iter()
-                .map(|r| ids.iter().position(|id| id == &r.agent_member_id).unwrap())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(assignment(&complete), [0, 1, 1, 0]);
+        super::reconcile(&mut prefs, &host).unwrap();
+        prefs.agent_roster.as_mut().unwrap().members.remove(1);
+        super::reconcile(&mut prefs, &host).unwrap();
+        assert_eq!(planned_member(&prefs, 42), None);
+        let waits = prefs.assignment_waits(&host);
+        assert_eq!(waits.len(), 1);
+        assert_eq!(waits[0].cause, AgentAssignmentWaitCause::MemberGone);
         assert_eq!(
-            complete.agent_issue_schedule.reservations[3].reason,
-            AgentScheduleReason::SameSpecContinuation
-        );
-        let mut reversed = initial.clone();
-        reconcile_with_history(&mut reversed, &host, &BTreeMap::new(), |_| HistoryBatch {
-            pending: BTreeSet::from([41]),
-            data: (specs.clone(), history.clone()),
-        })
-        .unwrap();
-        assert!(reversed.agent_issue_schedule.reservations.is_empty());
-        reconcile(&mut reversed, &specs, &history, &host).unwrap();
-        assert_eq!(
-            reversed.agent_issue_schedule.reservations,
-            complete.agent_issue_schedule.reservations
-        );
-        let mut partial = initial;
-        // Q4 has not been observed yet. The partial result cannot determine Q3's transfer.
-        reconcile_with_history(&mut partial, &host, &BTreeMap::new(), |_| HistoryBatch {
-            pending: BTreeSet::from([44]),
-            ..Default::default()
-        })
-        .unwrap();
-        assert_eq!(assignment(&partial), [0, 1]);
-        let mut restored = serde_json::from_slice(&serde_json::to_vec(&partial).unwrap()).unwrap();
-        reconcile(&mut restored, &specs, &history, &host).unwrap();
-        assert_eq!(
-            restored.agent_issue_schedule.reservations,
-            complete.agent_issue_schedule.reservations
+            waits[0].previous_member_id.as_ref(),
+            Some(&roster.members[1].agent_member_id)
         );
     }
 
@@ -1377,6 +1892,7 @@ mod tests {
             .unwrap()
             .entries
             .retain(|entry| entry.number == 42);
+        super::reconcile(&mut prefs, &host).unwrap();
         let foreign = serde_json::from_value(serde_json::json!({
             "reservation_id":"foreign-reservation", "session_id":"foreign-session",
             "project_key":"aaaaaaaaaaaaaaaa", "issue_number":42, "spec_number":null,
@@ -1390,7 +1906,7 @@ mod tests {
             !prefs.scheduled_issue_in_flight(42),
             "another project running its Issue 42 does not run this project's Issue 42"
         );
-        reconcile(&mut prefs, &BTreeMap::new(), &BTreeMap::new(), &host).unwrap();
+        super::reconcile(&mut prefs, &host).unwrap();
         let planned = prefs
             .agent_issue_schedule
             .reservations
@@ -1423,7 +1939,7 @@ mod tests {
             prefs.scheduled_issue_in_flight(42),
             "a genuine local assignment still consumes the local owner"
         );
-        reconcile(&mut prefs, &BTreeMap::new(), &BTreeMap::new(), &host).unwrap();
+        super::reconcile(&mut prefs, &host).unwrap();
         assert!(prefs
             .agent_issue_schedule
             .reservations
@@ -1435,42 +1951,42 @@ mod tests {
             member.last_spec_number = None;
             member.last_owner_project_key = None;
         }
-        prefs.agent_issue_schedule.reservations.clear();
+        prefs.agent_issue_schedule = AgentIssueSchedule::default();
         prefs.agent_roster.as_mut().unwrap().members[1].last_spec_number = Some(900);
-        prefs.agent_roster.as_mut().unwrap().members[1].last_owner_project_key =
-            Some("aaaaaaaaaaaaaaaa".into());
-        reconcile(
-            &mut prefs,
-            &BTreeMap::from([(42, 900)]),
-            &BTreeMap::new(),
-            &host,
-        )
-        .unwrap();
-        let planned = &prefs.agent_issue_schedule.reservations[0];
-        assert_eq!(
-            planned.agent_member_id, roster.members[0].agent_member_id,
-            "another project's SPEC 900 does not prefer its former member for local SPEC 900"
-        );
-        assert_eq!(planned.reason, AgentScheduleReason::QueueOrder);
-        prefs.agent_issue_schedule.reservations.clear();
-        prefs.agent_roster.as_mut().unwrap().members[1].last_owner_project_key =
-            Some("bbbbbbbbbbbbbbbb".into());
-        reconcile(
-            &mut prefs,
-            &BTreeMap::from([(42, 900)]),
-            &BTreeMap::new(),
-            &host,
-        )
-        .unwrap();
-        assert_eq!(
-            prefs.agent_issue_schedule.reservations[0].agent_member_id,
-            roster.members[1].agent_member_id,
-            "a genuine local same-SPEC continuation remains preferred"
-        );
-        assert_eq!(
-            prefs.agent_issue_schedule.reservations[0].reason,
-            AgentScheduleReason::SameSpecContinuation
-        );
+        let recommend = |prefs: &IssueMonitorPrefs| {
+            let mut waits = prefs.assignment_waits(&host);
+            prefs.recommend_members(
+                &host,
+                &mut waits,
+                &BTreeMap::from([(42, 900)]),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+            );
+            let wait = waits.remove(0);
+            (wait.recommended_member_id.unwrap(), wait.recommendation)
+        };
+        for (project, member, reason, why) in [
+            (
+                "aaaaaaaaaaaaaaaa",
+                0,
+                AgentScheduleReason::QueueOrder,
+                "another project's SPEC 900 does not name its former member",
+            ),
+            (
+                "bbbbbbbbbbbbbbbb",
+                1,
+                AgentScheduleReason::SameSpecContinuation,
+                "this project's SPEC continuation is recommended",
+            ),
+        ] {
+            prefs.agent_roster.as_mut().unwrap().members[1].last_owner_project_key =
+                Some(project.into());
+            assert_eq!(
+                recommend(&prefs),
+                (roster.members[member].agent_member_id.clone(), Some(reason)),
+                "{why}"
+            );
+        }
     }
 
     #[test]
@@ -1494,11 +2010,11 @@ mod tests {
             .get_mut(&operation)
             .unwrap()
             .stage = AgentSwitchStage::Checkpointing;
-        let mut assignment = automatic.agent_switch_intents[&operation]
+        let assignment = automatic.agent_switch_intents[&operation]
             .source
             .assignment
             .clone();
-        automatic.agent_roster.as_mut().unwrap().members[0].assignment = Some(assignment.clone());
+        automatic.agent_roster.as_mut().unwrap().members[0].assignment = Some(assignment);
         let host = crate::process::current_hostname();
         let owner = |prefs: &IssueMonitorPrefs, number| {
             prefs
@@ -1510,32 +2026,17 @@ mod tests {
                 .agent_member_id
                 .clone()
         };
-        reconcile(&mut automatic, &BTreeMap::new(), &BTreeMap::new(), &host).unwrap();
-        let selected_target_kept = owner(&automatic, 41) == *member;
-        let unrelated_moved = owner(&automatic, 43) == roster.members[1].agent_member_id;
-
-        automatic
-            .agent_switch_intents
-            .get_mut(&operation)
-            .unwrap()
-            .stage = AgentSwitchStage::Unknown;
-        automatic.agent_roster.as_mut().unwrap().members[0].assignment = None;
-        automatic
-            .agent_issue_schedule
-            .reservations
-            .iter_mut()
-            .find(|entry| entry.issue_number == 43)
-            .unwrap()
-            .agent_member_id = member.clone();
-        reconcile(&mut automatic, &BTreeMap::new(), &BTreeMap::new(), &host).unwrap();
-        let pinned_plan_moved = owner(&automatic, 43) == roster.members[1].agent_member_id;
-        assignment.issue_number = Some(100);
-        assignment.session_id = None;
-        automatic.agent_roster.as_mut().unwrap().members[1].assignment = Some(assignment);
-        reconcile(&mut automatic, &BTreeMap::new(), &BTreeMap::new(), &host).unwrap();
-        let pinned_destination_skipped = owner(&automatic, 42) == roster.members[1].agent_member_id;
-        assert!(selected_target_kept && unrelated_moved && pinned_plan_moved && pinned_destination_skipped,
-            "selected target kept={selected_target_kept}, ordinary busy plan moved={unrelated_moved}, unrelated pinned plan moved={pinned_plan_moved}, pinned destination skipped={pinned_destination_skipped}");
+        super::reconcile(&mut automatic, &host).unwrap();
+        assert_eq!(
+            owner(&automatic, 41),
+            *member,
+            "the switch keeps its target"
+        );
+        assert_eq!(
+            owner(&automatic, 43),
+            *member,
+            "a busy member's plan waits; only the PM moves it"
+        );
 
         let monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs.clone());
         assert!(
@@ -2197,19 +2698,10 @@ mod tests {
         })
         .unwrap();
         mutate_project_agent_schedule(&root, &sessions, AgentScheduleAction::Read).unwrap();
-        // Retain an explicit saved plan while checking a stale launch projection.
-        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
-            let entry = prefs
-                .agent_issue_schedule
-                .reservations
-                .iter_mut()
-                .find(|entry| entry.issue_number == 41)
-                .unwrap();
-            entry.agent_member_id.clone_from(other_tool);
-            entry.reason = AgentScheduleReason::AssignedByYou;
-            prefs.agent_issue_schedule.advance()
-        })
-        .unwrap();
+        let read =
+            mutate_project_agent_schedule(&root, &sessions, AgentScheduleAction::Read).unwrap();
+        mutate_project_agent_schedule(&root, &sessions, assign_action(&read, 41, other_tool))
+            .unwrap();
         crate::agent_names::reserve_project_member(
             &root,
             &sessions,
@@ -2416,39 +2908,13 @@ mod tests {
         assert_eq!(outcomes.iter().filter(|result| result.is_err()).count(), 1);
     }
     #[test]
-    fn agent_schedule_same_spec_busy_retention_removal_and_short_queue() {
+    fn issue_8526_a_busy_member_keeps_its_plans_and_nothing_is_transferred() {
         let (_temp, _home, root, sessions, roster) = fixture();
         let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
         let host = crate::process::current_hostname();
-        let mut stored = serde_json::to_value(load_issue_monitor_prefs(&path).unwrap()).unwrap();
-        stored["max_active_agents"] = 1.into();
-        stored["agent_roster"]["members"][1]["enabled"] = false.into();
-        let mut prefs =
-            finish_issue_monitor_prefs_load(&path, serde_json::from_value(stored).unwrap())
-                .unwrap();
-        assert_eq!(prefs.max_active_agents, roster.members.len());
-        prefs.agent_roster.as_mut().unwrap().members[1].last_spec_number = Some(41);
-        reconcile(
-            &mut prefs,
-            &BTreeMap::from([(41, 41)]),
-            &BTreeMap::new(),
-            &host,
-        )
-        .unwrap();
-        let reservation = prefs
-            .agent_issue_schedule
-            .reservations
-            .iter()
-            .find(|entry| entry.issue_number == 41)
-            .unwrap();
-        assert_eq!(
-            reservation.agent_member_id,
-            roster.members[1].agent_member_id
-        );
-        assert_eq!(
-            reservation.reason,
-            AgentScheduleReason::SameSpecContinuation
-        );
+        let mut prefs = load_issue_monitor_prefs(&path).unwrap();
+        super::reconcile(&mut prefs, &host).unwrap();
+        let planned = prefs.agent_issue_schedule.clone();
         let busy = crate::agent_names::reserve_project_member(
             &root,
             &sessions,
@@ -2456,84 +2922,36 @@ mod tests {
             Some(99),
             None,
             None,
-            Some(&roster.members[1].agent_member_id),
-        )
-        .unwrap();
-        prefs.agent_roster.as_mut().unwrap().members[1] = busy;
-        let mut manual = prefs.clone();
-        manual
-            .agent_issue_schedule
-            .reservations
-            .iter_mut()
-            .find(|entry| entry.issue_number == 41)
-            .unwrap()
-            .reason = AgentScheduleReason::AssignedByYou;
-        reconcile(&mut manual, &BTreeMap::new(), &BTreeMap::new(), &host).unwrap();
-        let manual = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), manual);
-        assert_eq!(
-            manual.scheduled_agent_member_id(41),
-            Some(roster.members[1].agent_member_id.as_str()),
-            "an explicit member choice keeps its busy reservation"
-        );
-        assert!(manual.agent_schedule_launch_exclusion(41).is_some());
-
-        let revision = prefs.agent_issue_schedule.revision;
-        reconcile(&mut prefs, &BTreeMap::new(), &BTreeMap::new(), &host).unwrap();
-        let monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs.clone());
-        assert!(monitor.agent_schedule_launch_exclusion(41).is_none());
-        assert_eq!(
-            monitor.scheduled_agent_member_id(41),
-            Some(roster.members[0].agent_member_id.as_str()),
-            "an automatic reservation uses the idle member even with more future work"
-        );
-        assert_eq!(prefs.agent_issue_schedule.revision, revision + 1);
-        assert_eq!(
-            prefs
-                .agent_issue_schedule
-                .reservations
-                .iter()
-                .map(|entry| (entry.issue_number, entry.reason))
-                .collect::<Vec<_>>(),
-            [41, 42, 43].map(|number| (number, AgentScheduleReason::QueueOrder))
-        );
-        let planned = prefs.agent_issue_schedule.clone();
-        prefs = serde_json::from_value(serde_json::to_value(&prefs).unwrap()).unwrap();
-        reconcile(&mut prefs, &BTreeMap::new(), &BTreeMap::new(), &host).unwrap();
-        assert_eq!(prefs.agent_issue_schedule, planned);
-
-        let busy = crate::agent_names::reserve_project_member(
-            &root,
-            &sessions,
-            "busy-other",
-            Some(100),
-            None,
-            None,
             Some(&roster.members[0].agent_member_id),
         )
         .unwrap();
-        let mut all_busy = prefs.clone();
-        all_busy.agent_roster.as_mut().unwrap().members[0] = busy;
-        reconcile(&mut all_busy, &BTreeMap::new(), &BTreeMap::new(), &host).unwrap();
-        assert_eq!(all_busy.agent_issue_schedule, planned);
+        prefs.agent_roster.as_mut().unwrap().members[0] = busy;
+        super::reconcile(&mut prefs, &host).unwrap();
+        assert_eq!(
+            prefs.agent_issue_schedule, planned,
+            "an idle second member does not take the first member's Issues"
+        );
+        let monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs.clone());
+        assert!(monitor
+            .agent_schedule_launch_exclusion(41)
+            .is_some_and(|reason| reason.starts_with("scheduled_member_unavailable")));
+        assert_eq!(monitor.agent_schedule_launch_exclusion(42), None);
+
         prefs
             .terminal_queues
             .get_mut(&host)
             .unwrap()
             .entries
             .retain(|entry| entry.number == 42);
-        reconcile(&mut prefs, &BTreeMap::new(), &BTreeMap::new(), &host).unwrap();
+        super::reconcile(&mut prefs, &host).unwrap();
         let snapshot = prefs.agent_schedule_snapshot(&host).unwrap();
-        assert_eq!(snapshot.members[0].issues.len(), 1);
+        assert!(snapshot.members[0].busy);
+        assert_eq!(snapshot.members[0].busy_issue_number, Some(99));
         assert_eq!(
-            snapshot.members[1].empty_reason.as_deref(),
+            snapshot.members[0].empty_reason.as_deref(),
             Some("No queued issue")
         );
-        assert!(prefs
-            .agent_issue_schedule
-            .reservations
-            .iter()
-            .all(|entry| entry.issue_number == 42
-                && entry.agent_member_id == roster.members[0].agent_member_id));
+        assert_eq!(snapshot.members[1].issues.len(), 1);
     }
     #[test]
     fn agent_schedule_queue_revision_and_wrong_source_reject_without_a_write() {
@@ -2732,7 +3150,7 @@ mod tests {
         for entry in &mut prefs.agent_issue_schedule.reservations {
             entry.host_id = "old-host".into();
         }
-        reconcile(&mut prefs, &BTreeMap::new(), &BTreeMap::new(), &host).unwrap();
+        super::reconcile(&mut prefs, &host).unwrap();
         let mut monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs);
         assert!(
             monitor
@@ -2746,7 +3164,7 @@ mod tests {
             3
         );
         let mut adopted = monitor.prefs();
-        reconcile(&mut adopted, &BTreeMap::new(), &BTreeMap::new(), &host).unwrap();
+        super::reconcile(&mut adopted, &host).unwrap();
         assert!(
             adopted
                 .agent_issue_schedule
@@ -2820,85 +3238,68 @@ mod tests {
     }
 
     #[test]
-    fn agent_schedule_explicit_choice_precedes_history_then_roster_order() {
-        use AgentScheduleReason::{AssignedByYou, QueueOrder, SameSpecContinuation};
+    fn issue_8526_recommendations_prefer_history_then_the_least_loaded_idle_member() {
+        use AgentScheduleReason::{QueueOrder, SameSpecContinuation};
 
-        let (_temp, _home, roster, mut base) = issue_7027_busy_plan();
+        let (_temp, _home, roster, mut prefs) = issue_7027_busy_plan();
         let host = crate::process::current_hostname();
-        base.terminal_queues
-            .get_mut(&host)
-            .unwrap()
-            .entries
-            .retain(|entry| entry.number == 41);
-        base.agent_issue_schedule.reservations.clear();
-        let busy = &roster.members[0].agent_member_id;
-        let first_idle = &roster.members[1].agent_member_id;
-        let previous = &roster.members[2].agent_member_id;
-        let chosen = &roster.members[3].agent_member_id;
-        let specs = BTreeMap::from([(41, 900)]);
+        prefs.agent_issue_schedule = AgentIssueSchedule::default();
+        let id = |index: usize| roster.members[index].agent_member_id.clone();
         // An older participant still remembers this SPEC after someone else took over.
-        let older = &mut base.agent_roster.as_mut().unwrap().members[3];
+        let project = prefs.agent_registry_project_key.clone();
+        let older = &mut prefs.agent_roster.as_mut().unwrap().members[3];
         older.last_spec_number = Some(900);
-        older.last_owner_project_key = base.agent_registry_project_key.clone();
-
-        for (explicit, history, expected, reason, waits) in [
-            (Some(chosen), previous, chosen, AssignedByYou, false),
-            (Some(busy), previous, busy, AssignedByYou, true),
-            (None, previous, previous, SameSpecContinuation, false),
-            (None, busy, first_idle, QueueOrder, false),
+        older.last_owner_project_key = project;
+        let specs = BTreeMap::from([(41, 900)]);
+        for (history, unavailable, expected, reason) in [
+            (Some(2), vec![], 2, SameSpecContinuation),
+            (None, vec![], 3, SameSpecContinuation),
+            // The last owner is busy, so the plan falls back to an idle member.
+            (Some(0), vec![], 1, QueueOrder),
+            (Some(0), vec![1], 2, QueueOrder),
         ] {
-            let mut prefs = base.clone();
-            if let Some(id) = explicit {
-                prefs
-                    .agent_issue_schedule
-                    .reservations
-                    .push(AgentIssueReservation {
-                        host_id: host.clone(),
-                        agent_member_id: id.clone(),
-                        issue_number: 41,
-                        reason: AssignedByYou,
-                    });
-            }
-            reconcile(
-                &mut prefs,
-                &specs,
-                &BTreeMap::from([(900, history.clone())]),
+            let mut waits = prefs.assignment_waits(&host);
+            prefs.recommend_members(
                 &host,
-            )
-            .unwrap();
-            let planned = &prefs.agent_issue_schedule.reservations[0];
-            assert_eq!(
-                (&planned.agent_member_id, planned.reason),
-                (expected, reason)
+                &mut waits,
+                &specs,
+                &history.map(|index| (900, id(index))).into_iter().collect(),
+                &unavailable
+                    .into_iter()
+                    .map(|index| (id(index), "runner failed".to_string()))
+                    .collect(),
             );
-            let monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs);
-            assert_eq!(monitor.agent_schedule_launch_exclusion(41).is_some(), waits);
+            assert_eq!(waits[0].recommended_member_id, Some(id(expected)));
+            assert_eq!(waits[0].recommendation, Some(reason));
+            assert_ne!(
+                waits[1].recommended_member_id, waits[0].recommended_member_id,
+                "each idle member is suggested once before any is suggested twice"
+            );
         }
+        assert!(prefs.agent_issue_schedule.reservations.is_empty());
     }
 
     #[test]
-    fn issue_7027_busy_claude_plan_moves_to_idle_pooled_codex_members() {
+    fn issue_7027_assigned_codex_members_launch_with_their_own_profile() {
         let (_temp, _home, roster, mut prefs) = issue_7027_busy_plan();
         let host = crate::process::current_hostname();
-        let ineligible = reconcile(&mut prefs, &BTreeMap::new(), &BTreeMap::new(), &host).unwrap();
-        assert_eq!(
-            ineligible,
-            BTreeMap::from([(
-                roster.members[4].agent_member_id.clone(),
-                "not_in_launch_profiles".to_string()
-            )])
-        );
+        for (number, index) in [(41, 1), (42, 2)] {
+            prefs
+                .assign_queued_issue(
+                    &host,
+                    number,
+                    &roster.members[index].agent_member_id,
+                    AgentAssignmentDecider::Pm,
+                )
+                .unwrap();
+        }
+        super::reconcile(&mut prefs, &host).unwrap();
         let monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs);
-        let codex: Vec<_> = roster.members[1..4]
-            .iter()
-            .map(|member| member.agent_member_id.as_str())
-            .collect();
-        let planned: Vec<_> = [41, 42]
-            .map(|number| monitor.scheduled_agent_member_id(number).unwrap())
-            .to_vec();
-        assert!(planned.iter().all(|id| codex.contains(id)), "{planned:?}");
-        assert_ne!(planned[0], planned[1], "each idle member takes one Issue");
-        for number in [41, 42] {
+        for (number, index) in [(41, 1), (42, 2)] {
+            assert_eq!(
+                monitor.scheduled_agent_member_id(number),
+                Some(roster.members[index].agent_member_id.as_str())
+            );
             assert_eq!(monitor.agent_schedule_launch_exclusion(number), None);
             let profiles = monitor.prefs().registered_launch_profiles_for_issue(number);
             assert_eq!(profiles.len(), 1);
@@ -2907,7 +3308,7 @@ mod tests {
     }
 
     #[test]
-    fn configured_environment_schedules_idle_members_without_saved_profiles() {
+    fn configured_environment_starts_an_assigned_member_without_a_saved_profile() {
         let (_temp, _home, root, _sessions, roster) = fixture();
         let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
         let host = crate::process::current_hostname();
@@ -2922,22 +3323,13 @@ mod tests {
         }];
 
         let omitted = &roster.members[1].agent_member_id;
-        let health = member_runner_health(&prefs, |profile| {
+        let health = prefs.member_unavailability(|profile| {
             assert_eq!(profile.agent_id, "claude");
             Err("runner check failed".into())
         });
         assert!(health.contains_key(omitted));
-        reconcile_with_health(
-            &mut prefs,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &host,
-            &health,
-        )
-        .unwrap();
-        assert!(prefs.agent_issue_schedule.reservations.is_empty());
 
-        reconcile(&mut prefs, &BTreeMap::new(), &BTreeMap::new(), &host).unwrap();
+        super::reconcile(&mut prefs, &host).unwrap();
         let monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs);
         assert_eq!(
             monitor.scheduled_agent_member_id(42),
@@ -2954,38 +3346,22 @@ mod tests {
     }
 
     #[test]
-    fn issue_7027_ineligible_idle_members_are_named_in_the_exclusion() {
+    fn issue_7027_the_pm_reads_why_each_idle_member_cannot_start() {
         let (_temp, _home, roster, mut prefs) = issue_7027_busy_plan();
-        let host = crate::process::current_hostname();
         // The codex members now run grok, which their pooled profiles do not.
         for member in &mut prefs.agent_roster.as_mut().unwrap().members[1..4] {
             member.agent_id = Some("grok".into());
         }
-        let ineligible = reconcile(&mut prefs, &BTreeMap::new(), &BTreeMap::new(), &host).unwrap();
-        let mut monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs);
-        monitor.agent_schedule_ineligible = ineligible;
-        let busy = roster.members[0].agent_member_id.as_str();
-        assert_eq!(monitor.scheduled_agent_member_id(41), Some(busy));
-        let reason = monitor.agent_schedule_launch_exclusion(41).unwrap();
-        assert!(
-            reason.starts_with("scheduled_member_unavailable:"),
-            "{reason}"
-        );
+        let unavailable = prefs.member_unavailability(|_| Ok(()));
         for member in &roster.members[1..4] {
-            let named = format!(
-                "{}=tool_mismatch(profile codex, member grok)",
-                member.agent_member_id
+            assert_eq!(
+                unavailable[&member.agent_member_id],
+                "tool_mismatch(profile codex, member grok)"
             );
-            assert!(reason.contains(&named), "{reason}");
         }
-        let grok = format!(
-            "{}=not_in_launch_profiles",
-            roster.members[4].agent_member_id
-        );
-        assert!(reason.contains(&grok), "{reason}");
-        assert!(
-            reason.contains("issue.monitor.schedule.reassign"),
-            "{reason}"
+        assert_eq!(
+            unavailable[&roster.members[4].agent_member_id],
+            "not_in_launch_profiles"
         );
     }
 
@@ -3044,79 +3420,36 @@ mod tests {
     }
 
     #[test]
-    fn issue_7181_new_work_and_retry_skip_failed_runner_until_probe_succeeds() {
-        let (_temp, _home, roster, mut prefs) = issue_7027_busy_plan();
-        let host = crate::process::current_hostname();
-        let unhealthy = roster.members[1].agent_member_id.clone();
-        let other_unhealthy = roster.members[2].agent_member_id.clone();
-        let mut pool = prefs.launch_profile_pool();
-        for index in [1, 2] {
-            prefs.agent_roster.as_mut().unwrap().members[index].agent_id = Some("hermes".into());
-            pool[index].agent_id = "hermes".into();
-        }
-        prefs.set_launch_profile_pool(pool);
-        let mut hermes_probes = 0;
-        let health = member_runner_health(&prefs, |profile| {
-            if profile.agent_id == "hermes" {
-                hermes_probes += 1;
+    fn issue_7181_a_failed_runner_holds_its_assignments_until_a_probe_succeeds() {
+        let (_temp, _home, root, _sessions, roster) = fixture();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+            prefs.launch_profile = Some(IssueMonitorLaunchProfile::for_tool("codex"));
+            Ok(())
+        })
+        .unwrap();
+        let mut monitor = cold_monitor(&root);
+        let mut probes = 0;
+        monitor
+            .synchronize_agent_issue_schedule_with_probe(&root, |_| {
+                probes += 1;
                 Err("installed runner failed its health check".into())
-            } else {
-                Ok(())
-            }
-        });
-        assert_eq!(health.len(), 2);
-        assert_eq!(hermes_probes, 1);
-        assert_eq!(health.get(&unhealthy), health.get(&other_unhealthy));
-        let excluded = reconcile_with_health(
-            &mut prefs,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &host,
-            &health,
-        )
-        .unwrap();
-        assert_eq!(excluded.get(&unhealthy), health.get(&unhealthy));
-        assert!(prefs
-            .agent_issue_schedule
-            .reservations
-            .iter()
-            .all(|entry| !health.contains_key(&entry.agent_member_id)));
-
-        // Launch consumes the PM's healthy reservation. Its unrelated startup
-        // failure leaves the Issue queued, so retry must choose a fresh member.
-        prefs.agent_issue_schedule.reservations[0].reason = AgentScheduleReason::AssignedByYou;
-        prefs.agent_issue_schedule.consume(&host, 41).unwrap();
-        reconcile_with_health(
-            &mut prefs,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &host,
-            &health,
-        )
-        .unwrap();
-        assert!(prefs
-            .agent_issue_schedule
-            .reservations
-            .iter()
-            .all(|entry| !health.contains_key(&entry.agent_member_id)));
-
-        // A successful recheck, rather than elapsed time, makes it eligible.
-        let healthy = member_runner_health(&prefs, |_| Ok(()));
-        assert!(healthy.is_empty());
-        prefs.agent_issue_schedule.reservations.clear();
-        reconcile_with_health(
-            &mut prefs,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &host,
-            &healthy,
-        )
-        .unwrap();
-        assert!(prefs
-            .agent_issue_schedule
-            .reservations
-            .iter()
-            .any(|entry| entry.agent_member_id == unhealthy));
+            })
+            .unwrap();
+        assert_eq!(probes, 1, "members of one tool share one probe");
+        for number in [41, 42] {
+            let reason = monitor.agent_schedule_launch_exclusion(number).unwrap();
+            assert!(reason.contains("runner_health_check_failed"), "{reason}");
+        }
+        assert_eq!(
+            monitor.scheduled_agent_member_id(42),
+            Some(roster.members[1].agent_member_id.as_str()),
+            "a host fault does not change the PM's decision"
+        );
+        monitor
+            .synchronize_agent_issue_schedule_with_probe(&root, |_| Ok(()))
+            .unwrap();
+        assert_eq!(monitor.agent_schedule_launch_exclusion(42), None);
     }
 
     /// Issue #9052: the level belongs to the Issue, so an agent is planned
@@ -3136,7 +3469,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(member_runner_health(&prefs, |_| Ok(())).is_empty());
+        assert!(member_runner_health(&prefs, |_| true, |_| Ok(())).is_empty());
         prefs.agent_issue_schedule.reservations[0]
             .agent_member_id
             .clone_from(&roster.members[1].agent_member_id);
@@ -3175,10 +3508,9 @@ mod tests {
             .expect("a manual reservation must not bypass an observed runner health failure");
         assert!(reason.contains("runner_health_check_failed"), "{reason}");
 
-        monitor.agent_issue_schedule.reservations.clear();
+        monitor.agent_issue_schedule = AgentIssueSchedule::default();
         let reason = monitor.agent_schedule_launch_exclusion(41).unwrap();
-        assert!(reason.starts_with("agent_plan_missing:"), "{reason}");
-        assert!(reason.contains("runner_health_check_failed"), "{reason}");
+        assert!(reason.starts_with(ASSIGNMENT_REQUIRED), "{reason}");
     }
 
     /// Issue #7171 AC-1/AC-3: one provider's quota hold only gates Issues
@@ -3186,9 +3518,18 @@ mod tests {
     /// pooled member tool is held.
     #[test]
     fn issue_7171_head_provider_hold_does_not_hold_other_tool_members() {
-        let (_temp, _home, _roster, mut prefs) = issue_7027_busy_plan();
+        let (_temp, _home, roster, mut prefs) = issue_7027_busy_plan();
         let host = crate::process::current_hostname();
-        reconcile(&mut prefs, &BTreeMap::new(), &BTreeMap::new(), &host).unwrap();
+        for (number, index) in [(41, 1), (42, 2)] {
+            prefs
+                .assign_queued_issue(
+                    &host,
+                    number,
+                    &roster.members[index].agent_member_id,
+                    AgentAssignmentDecider::Pm,
+                )
+                .unwrap();
+        }
         let mut monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs);
         let now = "2026-11-13T03:00:00Z";
         monitor
@@ -3205,42 +3546,6 @@ mod tests {
         assert_eq!(
             monitor.launch_admission_hold_at(now),
             Some(IssueMonitorStallReason::QuotaHold)
-        );
-    }
-
-    #[test]
-    fn agent_schedule_new_plan_uses_idle_member_when_future_load_is_equal() {
-        let (_temp, _home, root, sessions, roster) = fixture();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
-            prefs
-                .terminal_queues
-                .get_mut(&crate::process::current_hostname())
-                .unwrap()
-                .entries
-                .retain(|entry| entry.number == 41);
-            Ok(())
-        })
-        .unwrap();
-        crate::agent_names::reserve_project_member(
-            &root,
-            &sessions,
-            "busy-first",
-            Some(99),
-            None,
-            None,
-            Some(&roster.members[0].agent_member_id),
-        )
-        .unwrap();
-        let planned =
-            mutate_project_agent_schedule(&root, &sessions, AgentScheduleAction::Read).unwrap();
-        assert!(planned.members[0].issues.is_empty(), "a new plan must not wait on the busy first member while an equally loaded member is idle");
-        assert_eq!(
-            planned.members[1].issues,
-            vec![AgentScheduledIssue {
-                issue_number: 41,
-                reason: AgentScheduleReason::QueueOrder
-            }]
         );
     }
 }
