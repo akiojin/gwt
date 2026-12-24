@@ -484,7 +484,7 @@ mod tests {
         let first = Instant::now();
         let mut state = State::default();
         let wakes = (0..2_000)
-            .map(|index| first + Duration::from_micros(index * 50))
+            .map(|index| first + STALL_THRESHOLD * index / 2_000)
             .filter(|started| state.begin(ActiveDispatch::new("output".into(), *started)))
             .count();
         assert_eq!(wakes, 1);
