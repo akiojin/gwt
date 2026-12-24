@@ -2,7 +2,7 @@
 id: skill-system-and-hooks
 title: スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
 area: skills
-version: 8
+version: 9
 revision: 1
 status: current
 depends_on:
@@ -26,7 +26,7 @@ supersedes_issues:
 >
 > 委譲注記（2026-11-01 PM curation、コメント c4）：SPEC-3248 の現行 normative baseline は、managed-hook の配布と health/doctor 基盤を本仕様（SPEC-1935）へ明示的に委譲している。
 >
-> 状態注記：親 Issue #1935 は 2026-11-04 再投稿時点でも OPEN であり、有限 slice 単位で配送が進んでいる（LC source 配送、Codex doctor、Hook repair plan、T-HUX2-022、Hook Center 前提・設定 UI 等が 2026-11-03 に配送記録済み）。T-LC-908 の実 installed actor 受入は未実施として保持され、旧 #4735 / #3165 / #6576 の FAIL/UNKNOWN・期限・上限は解消済みにされていない。
+> 状態注記：親 Issue #1935 は 2026-11-04 再投稿時点でも OPEN であり、有限 slice 単位で配送が進んでいる（LC source 配送、Codex doctor、Hook repair plan、T-HUX2-022、Hook Center 前提・設定 UI 等が 2026-11-03 に配送記録済み）。T-LC-908 の実 installed actor 受入は未実施として保持され（2026-12-24 に AC-920 へ移した）、旧 #4735 / #3165 / #6576 の FAIL/UNKNOWN・期限・上限は解消済みにされていない。
 
 ## 目的と対象範囲
 
@@ -575,6 +575,7 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 ### LC — 完了済みWorkを保つbuild技能の終了（有限修復）
 
 - **AS-LC-01**: exact current Blocked/Done/active skill/非空reasonなら技能だけinactiveへ。Work/ECR/旧FAIL/上限は不変。
+- **AC-920**: 実際に入れた gwt で、実装エージェント本人のセッションが「Blocked・Work は完了・技能は動作中」に自然になったとき、本人の `build.abort` で AS-LC-01 が成り立つ。条件を人工的に作らない。別のセッションに代行させない。この測定だけのために課題を起動しない。（検証方法：自然に起きたときの記録）（FR-LC-001。Issue #1935 の T-LC-908 から移した）
 - **AS-LC-02**: Blocked+Active/Discarded Workやinactive replayは既挙動を維持。
 - **AS-LC-03**: Active ECR/Completed、foreign/曖昧/欠測は新例外へ入らず、正当な既経路を保護。
 - **AS-LC-04**: snapshot後の世代/Session/技能変更・保存I/O失敗は後継状態を壊さず成功としない。
@@ -639,3 +640,4 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - v6 r1（2026-12-21、#8815）：振る舞いを変えない変更の分岐を追加した（US-9、FR-218〜FR-229、AC-911〜AC-918、用語 2 件、対象外 3 行、依存仕様 1 件）。FR-019 に、維持する部分は RED を求めない旨の補足を付けた。根拠は Issue #8815 の 2 席の議論と収束判定（コメント 7890332267・7890411731）、第2段の目的を定めた裁定77（コメント 7890955907）、合意との監査（コメント 7890983386）。ほかの行は変更なし。
 - v7 r1（2026-12-21、#8829）：SKILL.md の `name` と `description` のビルド時検証を、Claude Code と Codex に同じスキルを配る gwt 共通スキルのビルド規則として追加した（FR-230、AC-919）。FR-002 に補足を付けた。根拠は #8829 の試行3、その差分確定時の見直しで見つけた git が使えない場合の検証対象の扱い、監査（#8829）で指摘された検証対象の範囲・非 ASCII のパス・根拠の訂正と、再監査で指摘された走査段階の権限エラーの扱い。ほかの行は変更なし。
 - v8 r1（2026-12-21、#8840）：着手前の下調べで既存の調査とプロジェクト検索を活用し、経路の追跡を根拠が不足する区間に絞った。検索の任意性、未確認点の記録、差異の扱いと監査との境界を明記し、差分確定時の照合範囲は維持した（FR-231・FR-232、AC-920）。
+- v9 r1（2026-12-24、#1935）：Issue #1935 に残っていた T-LC-908（自然に起きたときだけ測れる受け入れの確認）を AC-920 として移した。修復のコードは配送済み。振る舞いの変更はない。
