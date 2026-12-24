@@ -650,6 +650,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
     let params = params_object(&envelope.params)?;
     let recording = param_audit::Recording::start();
     let command = match envelope.operation.as_str() {
+        "agent.registry.restore_closed_history" => {
+            reject_unknown_params(params, &[], &envelope.operation)?;
+            CliCommand::AgentRegistry(super::AgentRegistryCommand::RestoreClosedHistory)
+        }
         "agent.registry.restore_schema3" => {
             reject_unknown_params(params, &[], &envelope.operation)?;
             CliCommand::AgentRegistry(super::AgentRegistryCommand::RestoreSchema3)
@@ -1001,7 +1005,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             )
             .map_err(|error| {
                 CliParseError::InvalidJson(format!(
-                    "criteria must be a list of {{id, met, evidence, owner_approval?}}: {error}"
+                    "criteria must be a list of {{id, met, evidence, owner_approval?, handed_to?}}: {error}"
                 ))
             })?,
             confirm_delivered: optional_bool(params, "confirm_delivered")?.unwrap_or(false),
@@ -8695,6 +8699,7 @@ mod tests {
                     met: true,
                     evidence: "CI".into(),
                     owner_approval: None,
+                    handed_to: None,
                 }],
                 confirm_delivered: false,
             })

@@ -322,7 +322,7 @@ fn restore_closed_diagnostic_keeps_placeholder_without_spawning() {
     gwt::save_issue_monitor_prefs(
         &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
         &gwt::IssueMonitorPrefs {
-            merged_issues: vec![4143],
+            merged_issues: vec![4143].into(),
             ..Default::default()
         },
     )
@@ -380,7 +380,7 @@ fn automatic_restore_retires_finished_sources_and_keeps_real_errors() {
             gwt::save_issue_monitor_prefs(
                 &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
                 &gwt::IssueMonitorPrefs {
-                    merged_issues: vec![6725],
+                    merged_issues: vec![6725].into(),
                     ..Default::default()
                 },
             )
@@ -1027,7 +1027,7 @@ fn startup_restore_admits_only_resumable_sessions_with_live_work() {
             .expect("fixed project source");
     }
     let prefs = gwt::IssueMonitorPrefs {
-        merged_issues: vec![4003],
+        merged_issues: vec![4003].into(),
         ..gwt::IssueMonitorPrefs::default()
     };
     gwt::save_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo), &prefs)
@@ -1200,7 +1200,7 @@ fn startup_restore_limits_a_large_history_to_unterminated_windows() {
         );
     }
     let prefs = gwt::IssueMonitorPrefs {
-        merged_issues,
+        merged_issues: merged_issues.into(),
         ..gwt::IssueMonitorPrefs::default()
     };
     gwt::save_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo), &prefs)
@@ -2566,7 +2566,7 @@ fn restore_admits_only_resumable_open_work_windows_at_history_scale() {
         &gwt::issue_monitor_prefs_path_for_repo_path(&worktree),
         &gwt::IssueMonitorPrefs {
             enabled: true,
-            merged_issues: closed_issues.clone(),
+            merged_issues: closed_issues.clone().into(),
             ..gwt::IssueMonitorPrefs::default()
         },
     )

@@ -1,5 +1,5 @@
 //! Which Issue is responsible for which criterion of a spec, and how far it
-//! has come (SPEC issue-completion-settlement FR-022 to FR-024, SPEC
+//! has come (SPEC issue-completion-settlement FR-028 and FR-029, SPEC
 //! spec-progress-view).
 //!
 //! An Issue takes criteria on with a line in its body:
@@ -18,13 +18,13 @@ use std::{
     sync::LazyLock,
 };
 
-use gwt_github::{Cache, IssueSnapshot, IssueState, IssueSummary};
+use gwt_github::{Cache, IssueState, IssueSummary};
 use regex::Regex;
 use serde::Serialize;
 
 use crate::{
-    issue_monitor_settlement::{load_certification, IssueCertification},
-    project_specs::{criteria_changed_for_issue, load_criteria, SpecCriteria},
+    issue_monitor_settlement::{load_certification, CertifiedCriterion, IssueCertification},
+    project_specs::{load_criteria, SpecCriteria},
 };
 
 /// The longest range one line may take on (`FR-001 to FR-200`).
@@ -242,6 +242,11 @@ fn issue_progress(
             certified_at: certification.certified_at.clone(),
         })
     };
+    // A judgment counts once the proof its kind needs is in; what was handed on
+    // is for the Issue that took it to prove.
+    let proven = |judged: &CertifiedCriterion| {
+        judged.met && judged.handed_to.is_none() && (certification.settled || judged.completes())
+    };
     // An Issue's own criterion that names the spec's criterion is judged for it.
     let named: Vec<_> = certification
         .criteria
@@ -254,15 +259,17 @@ fn issue_progress(
             .map(|judged| judged.evidence.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        let state = if named.iter().all(|judged| judged.met) {
+        let state = if named.iter().all(|judged| proven(judged)) {
             CriterionState::Met
-        } else {
+        } else if named.iter().any(|judged| !judged.met) {
             CriterionState::NotMet
+        } else {
+            unproven
         };
         return (state, evidence(Some(text)));
     }
     // Completing the Issue took every one of its criteria.
-    if !issue.open && certification.settled && certification.criteria.iter().all(|one| one.met) {
+    if !issue.open && certification.settled && certification.criteria.iter().all(proven) {
         return (CriterionState::Met, evidence(None));
     }
     (unproven, None)
@@ -304,53 +311,6 @@ pub fn refuse_ambiguous_claims(project_root: &Path, body: &str) -> Result<(), St
     ))
 }
 
-/// What keeps a SPEC Issue from being handed over (spec-management FR-019):
-/// every criterion added or reworded for it needs exactly one Issue.
-pub fn handover_gaps(project_root: &Path, cache: &Cache, snapshot: &IssueSnapshot) -> Vec<String> {
-    if !gwt_github::body::is_spec_body(&snapshot.body) {
-        return Vec::new();
-    }
-    let changed = match criteria_changed_for_issue(project_root, snapshot.number.0) {
-        Ok(changed) => changed,
-        // A project without readable spec files has nothing to hand over.
-        Err(error) => {
-            tracing::warn!(
-                issue_number = snapshot.number.0,
-                error = error.message(),
-                "specs were not read"
-            );
-            return Vec::new();
-        }
-    };
-    let mut gaps = Vec::new();
-    for (path, criteria) in changed {
-        let claimed = claims_on(cache, &path);
-        for (id, texts) in criteria {
-            let issues = claimed.get(&id).map(Vec::as_slice).unwrap_or_default();
-            let gap = match issues {
-                _ if texts.len() > 1 => "the number is used twice".to_string(),
-                [] => "no Issue".to_string(),
-                [_] => continue,
-                several => several
-                    .iter()
-                    .map(|issue| format!("#{}", issue.number))
-                    .collect::<Vec<_>>()
-                    .join(" and "),
-            };
-            gaps.push(format!("{path} {id} ({gap})"));
-        }
-    }
-    gaps
-}
-
-/// The refusal for [`handover_gaps`].
-pub fn handover_refusal(number: u64, gaps: &[String]) -> String {
-    format!(
-        "Issue #{number} cannot be completed: every criterion its specs gained or reworded needs exactly one Issue that takes it on, with a body line such as `Spec: specs/core/example.md FR-001`. Missing or doubled: {}.",
-        named_list(gaps)
-    )
-}
-
 fn named_list(items: &[String]) -> String {
     let named = items[..items.len().min(NAMED_IN_REFUSAL)].join(", ");
     match items.len().saturating_sub(NAMED_IN_REFUSAL) {
@@ -362,7 +322,7 @@ fn named_list(items: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::issue_monitor_settlement::CertifiedCriterion;
+    use crate::issue_monitor_settlement::ProvenDelivery;
 
     fn claims(body: &str) -> Vec<(String, Vec<String>)> {
         spec_claims(body)
@@ -431,6 +391,11 @@ mod tests {
                     met: *met,
                     evidence: format!("evidence {index}"),
                     owner_approval: None,
+                    delivery: Some(ProvenDelivery {
+                        pr_number: 1,
+                        reviewed_sha: "a".repeat(40),
+                    }),
+                    handed_to: None,
                 })
                 .collect(),
             settled,
@@ -472,6 +437,12 @@ mod tests {
             ),
             (NotMet, Some(Some("evidence 0\nevidence 1".into())))
         );
+        // Neither a judgment without its proof nor one handed on is met here.
+        let mut waiting = certified(false, &[("does FR-001", true)]);
+        waiting.criteria[0].delivery = None;
+        assert_eq!(state(vec![issue(5, true)], Some(waiting.clone())).0, Open);
+        waiting.criteria[0].handed_to = Some(8);
+        assert_eq!(state(vec![issue(5, true)], Some(waiting)).0, Open);
         // Another number is not this one, and part of an Issue proves nothing.
         let partly = certified(false, &[("FR-0012 and XFR-001", true)]);
         assert_eq!(state(vec![issue(5, true)], Some(partly)), (Open, None));
@@ -506,21 +477,8 @@ mod tests {
         );
     }
 
-    fn snapshot(number: u64, body: &str) -> IssueSnapshot {
-        IssueSnapshot {
-            number: gwt_github::IssueNumber(number),
-            author_login: None,
-            title: format!("Issue {number}"),
-            body: body.to_string(),
-            labels: Vec::new(),
-            state: IssueState::Open,
-            updated_at: gwt_github::client::UpdatedAt::new("2026-12-24T00:00:00Z"),
-            comments: Vec::new(),
-        }
-    }
-
     #[test]
-    fn a_spec_issue_waits_until_each_new_criterion_has_one_issue() {
+    fn an_issue_cannot_take_on_a_number_the_spec_uses_twice() {
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(repo.join("specs/core")).unwrap();
@@ -532,25 +490,6 @@ mod tests {
         git(&repo, &["init", "-q"]);
         git(&repo, &["add", "-A"]);
         git(&repo, &["commit", "-q", "-m", "spec"]);
-        let cache = Cache::new(temp.path().join("issues"));
-        cache
-            .write_snapshot(&snapshot(4, "Spec: specs/core/alpha.md FR-001, FR-002"))
-            .unwrap();
-        cache
-            .write_snapshot(&snapshot(5, "- 仕様: `specs/core/alpha.md` FR-002"))
-            .unwrap();
-
-        let spec_issue = snapshot(9, "<!-- gwt-spec id=9 version=1 -->\n");
-        assert!(gwt_github::body::is_spec_body(&spec_issue.body));
-        assert_eq!(
-            handover_gaps(&repo, &cache, &spec_issue),
-            [
-                "specs/core/alpha.md FR-002 (#4 and #5)",
-                "specs/core/alpha.md FR-003 (the number is used twice)"
-            ]
-        );
-        // An ordinary Issue completes by its own criteria.
-        assert!(handover_gaps(&repo, &cache, &snapshot(9, "plain")).is_empty());
 
         assert!(refuse_ambiguous_claims(&repo, "Spec: specs/core/alpha.md FR-001").is_ok());
         let refusal =

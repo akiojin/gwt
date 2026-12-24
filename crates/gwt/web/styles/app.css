@@ -6975,6 +6975,11 @@ a.gwt-hub__project:hover,
 .issue-bridge-root .settings-issues-options:not([open]) { display: none; }
 .issue-list-filters { flex-wrap: wrap; justify-self: start; }
 .issue-list-filters button { white-space: nowrap; }
+/* Too narrow for one row: the filters take the row below the search. */
+@container (max-width: 1100px) {
+  .issue-bridge-root .workspace-toolbar-main { grid-template-columns: minmax(0, 1fr) max-content; }
+  .issue-bridge-root .issue-list-filters { grid-column: 1 / -1; }
+}
 .issue-bridge-root .issue-list-filters[hidden] { display: none; }
 .issue-queue-rule { padding: var(--space-1) var(--space-3); color: var(--color-text-muted); font-size: var(--type-xs); }
 .issue-queue-column[data-queue-column="needs"] .issue-queue-heading { color: var(--color-state-needs-input); }
