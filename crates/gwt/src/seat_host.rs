@@ -81,6 +81,14 @@ pub(crate) fn seats_of_project(project_key: &str) -> Vec<(PathBuf, SeatRecord)> 
         .collect()
 }
 
+/// The Sessions whose agents run in a seat host of this user.
+pub fn hosted_sessions() -> std::collections::HashSet<String> {
+    gwt_terminal::seat_host::recorded_seats(&gwt_core::paths::gwt_seats_dir())
+        .into_iter()
+        .filter_map(|(_, mut record)| record.labels.remove("session_id"))
+        .collect()
+}
+
 /// Whether agents of this project may outlive their owner right now.
 pub fn project_has_seats(project_key: &str) -> bool {
     !seats_of_project(project_key).is_empty()
