@@ -2076,11 +2076,12 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
 
       // Every window entry point selects the rail host. Saved geometry is ignored.
-      function frameWindow(windowId, { notifyFocus = true } = {}) {
+      // `wait` opens an agent's session once its live activity arrives.
+      function frameWindow(windowId, { notifyFocus = true, wait = false } = {}) {
         const data = workspaceWindowById(windowId);
         if (!data) return;
         windowCatalogModel.update(state => ({ ...state, pendingSurface: null, navigation: {
-          windowId, notifyFocus, serial: (state.navigation?.serial || 0) + 1,
+          windowId, notifyFocus, wait, serial: (state.navigation?.serial || 0) + 1,
         } }));
       }
 
@@ -6512,12 +6513,12 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
       windowCatalogModel.subscribe(model => model.navigation, navigation => {
         if (!navigation) return;
-        const { windowId, notifyFocus } = navigation;
+        const { windowId, notifyFocus, wait } = navigation;
         const data = workspaceWindowById(windowId);
         if (surfaceForWindow(data) !== "works") splitSurfaces.showWindow(windowId);
         else {
           openSurface("works");
-          worksSurface.openWork(windowId);
+          worksSurface.openWork(windowId, { wait });
         }
         if (notifyFocus) focusWindowRemotely(windowId);
         else focusWindowLocally(windowId);
@@ -6581,10 +6582,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           requestedSession = null;
           if (target || issue > 0) {
             initialSurfaceSelected = true;
-            if (target) {
-              frameWindow(target.id, { notifyFocus: false });
-              if (surfaceForWindow(target) === "works") worksSurface.openWork(target.id, { wait: true });
-            } else runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue });
+            if (target) frameWindow(target.id, { notifyFocus: false, wait: true });
+            else runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue });
             return;
           }
         }
