@@ -964,10 +964,21 @@ test("Profile reconnect preserves newer edits while a sent rename is unconfirmed
   assert.equal(currentInput.value, 'newer unsaved draft');
   assert.equal(pane.querySelector('.profile-status').textContent, 'profile not found: review');
   // A confirmed rename releases the local uncertainty; ordinary reads resume.
+  // The refused edits are still in the editor, so they are saved again under the
+  // confirmed name; that save undoes the rename and awaits its own reply.
   surface.applyProfileReceiveEvent({ kind: 'profile_snapshot', id: 'profile', snapshot: snapshot('renamed') });
+  assert.equal(sends.length, before + 1);
+  assert.deepEqual(sends.at(-1), { kind: 'save_profile', id: 'profile', current_name: 'renamed', name: 'review',
+    description: 'newer unsaved draft', env_vars: [], disabled_env: [] });
+  surface.resyncProfile(['profile']);
+  assert.equal(sends.length, before + 1, 'the retried save also has an unconfirmed rename');
+  const saved = snapshot('review');
+  saved.profiles[0].description = 'newer unsaved draft';
+  surface.applyProfileReceiveEvent({ kind: 'profile_snapshot', id: 'profile', snapshot: saved });
+  assert.equal(pane.querySelector('.profile-textarea').value, 'newer unsaved draft');
   surface.resyncProfile(['profile']);
   assert.deepEqual(sends.at(-1), { kind: 'load_profile', id: 'profile' });
-  assert.equal(sends.length, before + 1);
+  assert.equal(sends.length, before + 2);
   const nextName = pane.querySelector('.profile-field input');
   nextName.value = 'next-rename'; nextName.dispatchEvent(new window.Event('input'));
   surface.flushProfileSave('profile');

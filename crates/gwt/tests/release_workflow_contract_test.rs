@@ -134,6 +134,22 @@ fn release_pr_freezes_the_pushed_develop_version() {
     assert!(!pr_step.contains("--head develop"));
 }
 
+/// Merging the Release PR publishes a formal release, and auto-merge.yml arms
+/// every Ready PR of the owner. The PR opens as a draft and no step marks it
+/// Ready, so the owner's own action is what releases.
+#[test]
+fn release_pull_request_waits_for_the_owner_as_a_draft() {
+    let workflow = prepare_release_workflow();
+    let (_, pr_step) = workflow
+        .split_once("- name: Create or update Release PR")
+        .unwrap();
+    assert!(pr_step.contains("gh pr create --draft --base main"));
+    assert!(!workflow.contains("gh pr ready"));
+    let auto_merge =
+        fs::read_to_string(repo_root().join(".github/workflows/auto-merge.yml")).unwrap();
+    assert!(auto_merge.contains("github.event.pull_request.draft == false &&"));
+}
+
 #[test]
 fn release_branch_merges_trigger_release_without_reverse_sync() {
     let workflow = fs::read_to_string(repo_root().join(".github/workflows/release.yml")).unwrap();
@@ -189,7 +205,7 @@ fn the_release_is_created_only_after_every_build_succeeded() {
         .split("\n  upload-release:\n")
         .nth(1)
         .expect("release.yml must keep the upload-release job");
-    assert!(upload.contains("needs: [create-tag, build-gwt, build-msi, build-dmg]"));
+    assert!(upload.contains("needs: [create-tag, build-gwt, build-msi, build-dmg, "));
     let download = upload
         .find("uses: actions/download-artifact@")
         .expect("upload-release must download every asset first");
