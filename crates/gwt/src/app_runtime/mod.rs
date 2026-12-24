@@ -12631,6 +12631,10 @@ impl AppRuntime {
                 agent_resource,
                 works_preview_lines,
             ),
+            FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
+            FrontendEvent::UpdateMachineSettings { change } => {
+                self.machine_settings_events(client_id, Some(change))
+            }
             FrontendEvent::GetAutostartStatus => self.autostart_status_events(client_id),
             FrontendEvent::UpdateAutostart { enabled } => {
                 self.autostart_update_events(client_id, enabled)
@@ -14087,6 +14091,10 @@ impl AppRuntime {
                 agent_resource,
                 works_preview_lines,
             ),
+            FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
+            FrontendEvent::UpdateMachineSettings { change } => {
+                self.machine_settings_events(client_id, Some(change))
+            }
             FrontendEvent::GetAutostartStatus => self.autostart_status_events(client_id),
             FrontendEvent::UpdateAutostart { enabled } => {
                 self.autostart_update_events(client_id, enabled)

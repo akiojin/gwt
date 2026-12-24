@@ -2310,6 +2310,8 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::SaveUiTrace { .. }
             | FrontendEvent::GetSystemSettings
             | FrontendEvent::UpdateSystemSettings { .. }
+            | FrontendEvent::GetMachineSettings
+            | FrontendEvent::UpdateMachineSettings { .. }
             | FrontendEvent::GetAutostartStatus
             | FrontendEvent::UpdateAutostart { .. }
             | FrontendEvent::GetBoardAuthStatus

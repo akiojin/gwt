@@ -65,7 +65,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createWorkspaceRenderSync } from "/issue-render-sync.js";
       import { createRenderDegradationBanner } from "/render-degradation-banner.js";
       import { createWorkspaceStateNotice } from "/workspace-state-notice.js";
-      import { createUpdateCtaController, updateApplyFailureNotice, updateApplyResultNotice } from "/update-cta.js";
+      import { mountThemeToggle } from "/theme-toggle.js";
+      import { createUpdateCtaController, updateApplyFailureNotice, updateApplyResultNotice, updateCheckLabel } from "/update-cta.js";
       // SPEC-2356 Anshin Addendum (FR-040): the in-app attention toaster ships
       // alongside the server-intent desktop notifier in the same module.
       import {
@@ -4796,6 +4797,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         applyHookDoctorEvent,
         applyGlobalUpdateSettings,
         applyUpdateApplyFailure,
+        applyUpdateCheckLabel,
+        applyMachineSettings,
         applyIssueSettingsStatus,
         applySettingsRepositoryLabels,
         applySettingsLabelsFailure,
@@ -4836,6 +4839,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onOpenAgents: () => pmSettingsPanel.openAgents(),
         renderProjectEnvironments: renderProjectExecutionEnvironments,
         renderPmEnvironments: renderPmExecutionEnvironments,
+        mountEnvironmentSets: mountProfileWindow,
+        mountThemeControl: host => {
+          const themeManager = window.__operatorShell?.themeManager;
+          return themeManager ? mountThemeToggle(host, themeManager) : null;
+        },
         projectEnvironmentSetsModel,
         projectAutonomyPmModel,
         // Issue #8511: the project execution state lives with the project
@@ -5831,6 +5839,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             break;
           case "update_check_result":
             updateCheckResultModel.update(() => event);
+            applyUpdateCheckLabel(updateCheckLabel(event));
             break;
           case "update_progress":
             applyUpdateProgress({
@@ -5919,6 +5928,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "system_settings_error":
             applyGlobalUpdateSettings(event);
             applySystemSettingsEvent(event);
+            break;
+          case "machine_settings":
+            applyMachineSettings(event);
             break;
           case "autostart_status":
             applyAutostartStatus(event);

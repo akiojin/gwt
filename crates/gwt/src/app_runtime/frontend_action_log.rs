@@ -680,6 +680,12 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         } => FrontendUserActionLog::new("update_system_settings", "settings")
             .target(language)
             .force(codex_trust_managed_hooks.unwrap_or(false)),
+        FrontendEvent::GetMachineSettings => {
+            FrontendUserActionLog::new("get_machine_settings", "settings")
+        }
+        FrontendEvent::UpdateMachineSettings { .. } => {
+            FrontendUserActionLog::new("update_machine_settings", "settings")
+        }
         FrontendEvent::GetAutostartStatus => {
             FrontendUserActionLog::new("get_autostart_status", "settings")
         }

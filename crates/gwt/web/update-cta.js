@@ -52,6 +52,25 @@ export function updateApplyResultNotice(result) {
   };
 }
 
+/** What a manual check found, for the header menu and Settings > General. */
+export function updateCheckLabel(payload) {
+  if (payload?.checking) return "Checking…";
+  const result = payload?.result;
+  switch (result?.state) {
+    case "available": {
+      const label = `Update available: v${result.latest}`;
+      if (payload.offer_update === false) return `${label} — Check again after the current download finishes.`;
+      return result.asset_url ? label : `${label} — No applicable asset for this platform.`;
+    }
+    case "failed":
+      return `Check failed: ${result.message}${result.retry_at ? ` — Retry after ${result.retry_at}` : ""}`;
+    case "up_to_date":
+      return "Up to date";
+    default:
+      return "";
+  }
+}
+
 export function createUpdateCtaController({
   document,
   send,
@@ -161,35 +180,20 @@ export function createUpdateCtaController({
     const offerUpdate = payload.offer_update !== false;
     // Keep the previous details visible while a new check is pending.
     if (checking) {
-      updateCheckView({ checking, label: "Checking…", state: "checking" });
+      updateCheckView({ checking, label: updateCheckLabel(payload), state: "checking" });
       return;
     }
-    let label;
-    switch (result?.state) {
-      case "available": {
-        label = `Update available: v${result.latest}`;
-        if (!offerUpdate) {
-          label += " — Check again after the current download finishes.";
-        } else if (!result.asset_url) {
-          label += " — No applicable asset for this platform.";
-          retractIdleManualOffer();
-        } else {
-          const sameActiveTarget = (pendingVersion || latestVersion) === result.latest
-            && ["applying", "ready", "draining", "scheduled"].includes(status);
-          if (!sameActiveTarget) handleUpdateState(result);
-        }
-        break;
+    const label = updateCheckLabel(payload);
+    if (result?.state === "available" && offerUpdate) {
+      if (!result.asset_url) {
+        retractIdleManualOffer();
+      } else {
+        const sameActiveTarget = (pendingVersion || latestVersion) === result.latest
+          && ["applying", "ready", "draining", "scheduled"].includes(status);
+        if (!sameActiveTarget) handleUpdateState(result);
       }
-      case "failed":
-        label = `Check failed: ${result.message}`;
-        if (result.retry_at) label += ` — Retry after ${result.retry_at}`;
-        break;
-      case "up_to_date":
-        label = "Up to date";
-        if (offerUpdate) retractIdleManualOffer();
-        break;
-      default:
-        label = "";
+    } else if (result?.state === "up_to_date" && offerUpdate) {
+      retractIdleManualOffer();
     }
     const failure = payload.previous_failure;
     const mismatch = failure?.outcome === "failure"

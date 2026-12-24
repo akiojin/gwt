@@ -23,7 +23,11 @@ export function createThemeToggleModel(themeManager) {
 export function wireThemeToggle({ doc, themeManager }) {
   const container = doc.getElementById("theme-toggle-island");
   if (!container) return;
+  return mountThemeToggle(container, themeManager);
+}
 
+// The header and Settings > General show the same control over one manager.
+export function mountThemeToggle(container, themeManager) {
   const { store, onSelect, dispose } = createThemeToggleModel(themeManager);
   const island = mountIsland("theme-toggle", container, { store, onSelect });
   return () => {

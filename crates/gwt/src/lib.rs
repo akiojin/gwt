@@ -66,6 +66,7 @@ pub mod launch_wizard;
 mod local_control;
 pub mod machine_agent_admission;
 pub mod machine_agent_settings;
+pub mod machine_settings;
 pub mod managed_assets;
 pub mod memory_pressure;
 pub mod migration;

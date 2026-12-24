@@ -1,7 +1,7 @@
 import { shortIdentifier } from "./time-format.js";
 // SPEC-3064 Phase 3 (E4) — Settings windows surface extracted from app.js.
-// Owns the Settings window body (tabbed System / Custom Agents / Agent
-// Backends / Usage & Limits surface), the customAgentsModel /
+// Owns the Settings window body (the tabs of SPEC settings-and-profiles
+// FR-021), the customAgentsModel /
 // agentBackendsModel / systemSettingsModel stores, the Teams channel link
 // converters, the add-from-preset flow, the autostart appliers, and the
 // systemSettingsInteractionGuard that defers destructive System panel
@@ -21,6 +21,9 @@ import { shortIdentifier } from "./time-format.js";
 //   function created by createProviderUsageSurface in app.js (its usage
 //   snapshot state lives there), so it must be injected rather than
 //   imported as a sibling module.
+// - mountEnvironmentSets(windowData, host): the environment variable sets of
+//   the Profile surface, mounted when their tab opens for the first time.
+// - mountThemeControl(host): the header's theme control. Returns its unmount.
 // - getIndexStatus: per-project shared index status snapshot owned by the
 //   Project Index surface instance created in app.js (E3).
 import { createInteractionGuard } from "./interaction-guard.js";
@@ -105,6 +108,107 @@ function renderUpdateSettingsStatus(panel, status, send) {
     });
     panel.appendChild(openLog);
   }
+}
+
+// SPEC settings-and-profiles FR-021: the tabs of Settings, in this order. The
+// first group is the redesigned machine settings; the others stay reachable
+// here until their own screens replace them.
+const MACHINE_SETTINGS_TABS = [
+  ["general", "General"],
+  ["pm", "PM"],
+  ["work", "Work"],
+  ["environment", "Environment variables"],
+  ["board", "Board"],
+  ["metrics", "Measurement"],
+  ["system", "System"],
+];
+const TOOL_SETTINGS_TABS = [
+  ["supported-agents", "Supported Agents"],
+  // Built-in backend profiles stay apart from External CLI agents (FR-099).
+  ["custom-agents", "Custom Agents"],
+  ["agent-backends", "Agent Backends"],
+  ["usage", "Usage & Limits"],
+];
+const PROJECT_SETTINGS_TABS = [
+  ["issues", "Issues execution settings"],
+  ["hooks", "Hook Center"],
+];
+
+// How long measurements can be kept, in days. Any other saved value stays
+// offered until another one is chosen.
+const RETENTION_CHOICES = [
+  [7, "7 days"],
+  [30, "30 days"],
+  [90, "90 days"],
+  [365, "1 year"],
+];
+
+function retentionLabel(days) {
+  if (days === 0) return "Keep everything";
+  return RETENTION_CHOICES.find(([value]) => value === days)?.[1] || `${days} day${days === 1 ? "" : "s"}`;
+}
+
+// What the shared limit is now and what holds it there, so Auto is not a
+// number nobody can see (core/scheduler FR-041).
+function agentLimitNote(status) {
+  const limit = status?.max_active_agents;
+  if (!Number.isInteger(limit) || limit < 1) return "";
+  const manual = Number.isInteger(status.max_active_agents_override);
+  const agents = count => `${count} agent${count === 1 ? "" : "s"}`;
+  const capacity = status.agent_capacity;
+  if (!capacity?.measurement_complete) {
+    return manual ? `Fixed at ${agents(limit)}.` : `Auto now allows ${agents(limit)}. Measuring what this computer can carry…`;
+  }
+  if (manual) {
+    const recommended = capacity.recommended_worker_limit;
+    return `Fixed at ${agents(limit)}. Auto would allow ${agents(recommended)} now.`
+      + (limit > recommended ? " Lower it if this computer slows down." : "");
+  }
+  const resources = String(capacity.limiting_constraint || "").split(",").filter(Boolean)
+    .map(name => ({ cpu: "CPU", ram: "memory", disk: "free disk space" })[name] || name);
+  return `Auto now allows ${agents(limit)}${resources.length ? `, held by ${resources.join(", ")}` : ""}.`;
+}
+
+function shellName(path) {
+  return path.split(/[\\/]/).pop() || path;
+}
+
+// FR-022: one setting per row, with its name and a short explanation on the
+// left and its control on the right.
+function settingsRow(document, { title, help = "", labelFor = "", controls = [], details = [] }) {
+  const row = document.createElement("div");
+  row.className = "settings-row";
+  const text = document.createElement("div");
+  text.className = "settings-row-text";
+  const name = document.createElement(labelFor ? "label" : "span");
+  name.className = "settings-row-title";
+  name.textContent = title;
+  if (labelFor) name.setAttribute("for", labelFor);
+  text.append(name);
+  if (help) {
+    const copy = document.createElement("p");
+    copy.className = "settings-help";
+    copy.textContent = help;
+    text.append(copy);
+  }
+  text.append(...details);
+  const control = document.createElement("div");
+  control.className = "settings-row-control";
+  control.append(...controls);
+  row.append(text, control);
+  return row;
+}
+
+function settingsSwitch(document, { id = "", label = "", checked = false, disabled = false }) {
+  const control = document.createElement("input");
+  control.type = "checkbox";
+  control.className = "settings-checkbox settings-switch";
+  control.setAttribute("role", "switch");
+  if (id) control.id = id;
+  if (label) control.setAttribute("aria-label", label);
+  control.checked = checked;
+  control.disabled = disabled;
+  return control;
 }
 
 function settingsTabId(windowId, tabId) {
@@ -624,6 +728,7 @@ export function switchSettingsTab(body, target, focus = false) {
     const isSelected = tab.dataset.settingsTab === target;
     tab.setAttribute("aria-selected", String(isSelected));
     tab.classList.toggle("active", isSelected);
+    if (isSelected) tab.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   });
   const panels = body.querySelectorAll(".settings-panel");
   panels.forEach((panel) => {
@@ -650,7 +755,7 @@ export function installSettingsOpenHandler(options) {
     activeProjectTab,
   } = options;
   document.addEventListener("settings:open", (event) => {
-    const target = event?.detail?.section || event?.detail?.target || "system";
+    const target = event?.detail?.section || event?.detail?.target || "general";
     const projectRoot = event?.detail?.project_root || activeProjectTab?.()?.project_root || "";
     const surfaceOwner = event?.detail?.surface_owner === "pm" ? "pm" : null;
     if (target === "project-manager") {
@@ -668,7 +773,7 @@ export function installSettingsOpenHandler(options) {
     if (existingBody) {
       focusOrSpawnPreset("settings", { surfaceOwner });
       switchSettingsTab(existingBody, target, true);
-      if (target === "system") send({ kind: "get_update_settings" });
+      if (target === "general") send({ kind: "get_update_settings" });
       return;
     }
     setPendingTarget(target, surfaceOwner);
@@ -688,6 +793,8 @@ export function createSettingsSurface({
   onOpenAgents,
   renderProjectEnvironments = null,
   renderPmEnvironments = null,
+  mountEnvironmentSets = null,
+  mountThemeControl = null,
   projectEnvironmentSetsModel = createUiStateStore({}),
   // Issue #7728: the PM half of the project stop/start state.
   projectAutonomyPmModel = createUiStateStore({ paused: null }),
@@ -881,9 +988,87 @@ export function createSettingsSurface({
         autostartStatusMessage: "",
         autostartStatusKind: "",
       }, { scheduleFrame });
+      const settingsWindowBodies = new Set();
+      // SPEC settings-and-profiles FR-024, FR-025 and FR-027.
+      const machineSettingsModel = createUiStateStore({
+        loaded: false,
+        settingsDirectory: "",
+        terminalShell: null,
+        terminalShells: [],
+        measurementEnabled: true,
+        measurementRetentionDays: 30,
+      }, { scheduleFrame });
+      function setSystemStatus(statusMessage, statusKind) {
+        systemSettingsModel.update(state => ({ ...state, statusMessage, statusKind }));
+      }
+      // Set by a save, so the answer to a plain read claims nothing was saved.
+      let machineSettingsSaving = false;
+      function saveMachineSettings(change) {
+        machineSettingsSaving = true;
+        setSystemStatus("Saving…", "info");
+        renderSystemPanelInAllSettingsWindows();
+        send({ kind: "update_machine_settings", ...change });
+      }
+      function applyMachineSettings(event) {
+        const saving = machineSettingsSaving;
+        machineSettingsSaving = false;
+        machineSettingsModel.update(() => ({
+          loaded: true,
+          settingsDirectory: event.settings_directory || "",
+          terminalShell: event.terminal_shell || null,
+          terminalShells: event.terminal_shells || [],
+          measurementEnabled: event.measurement_enabled !== false,
+          measurementRetentionDays: Number.isInteger(event.measurement_retention_days) ? event.measurement_retention_days : 30,
+        }));
+        if (event.error) setSystemStatus(`Settings were not saved: ${event.error}`, "error");
+        else if (saving) setSystemStatus("Saved.", "success");
+      }
+      // Every control stays in place, so an answer never closes an open list.
+      function renderMachineSettings(body, state = machineSettingsModel.read()) {
+        const shell = body.querySelector("[data-machine-setting='shell']");
+        if (!shell) return;
+        const fillSelect = (select, choices, value) => {
+          const signature = JSON.stringify(choices);
+          if (select.dataset.choices !== signature) {
+            select.dataset.choices = signature;
+            select.replaceChildren(...choices.map(([choice, label]) => {
+              const option = createNode("option", "", label);
+              option.value = String(choice);
+              return option;
+            }));
+          }
+          select.value = String(value);
+        };
+        const saved = state.terminalShell;
+        const missing = Boolean(saved) && !state.terminalShells.includes(saved);
+        fillSelect(shell, [
+          ["", "Automatic (login shell)"],
+          ...state.terminalShells.map(path => [path, shellName(path)]),
+          ...(missing ? [[saved, `${shellName(saved)} (not found)`]] : []),
+        ], saved || "");
+        shell.disabled = !state.loaded;
+        const shellNote = body.querySelector("[data-machine-setting='shell-note']");
+        shellNote.hidden = !missing;
+        shellNote.textContent = missing
+          ? `${saved} is not on this computer now, so new terminals use Automatic.` : "";
+        body.querySelector("[data-machine-setting='directory']").textContent =
+          state.settingsDirectory || "Loading…";
+        const enabled = body.querySelector("[data-machine-setting='measurement']");
+        enabled.checked = state.measurementEnabled;
+        enabled.disabled = !state.loaded;
+        const retention = body.querySelector("[data-machine-setting='retention']");
+        const days = state.measurementRetentionDays;
+        fillSelect(retention, RETENTION_CHOICES.some(([value]) => value === days)
+          ? RETENTION_CHOICES : [...RETENTION_CHOICES, [days, retentionLabel(days)]], days);
+        retention.disabled = !state.loaded || !state.measurementEnabled;
+        body.querySelector("[data-machine-setting='retention-note']").hidden = state.measurementEnabled;
+      }
+      machineSettingsModel.subscribe(state => state, state => {
+        purgeDetachedSettingsBodies();
+        for (const body of settingsWindowBodies) renderMachineSettings(body, state);
+      });
       // Renderer cache only: the model remains the sole source of settings values.
       const renderedSystemPanels = new WeakMap();
-      const settingsWindowBodies = new Set();
       function renderProjectEnvironmentSet(body, snapshots = projectEnvironmentSetsModel.read()) {
         const event = snapshots[body.dataset.settingsProjectRoot];
         const select = body.querySelector("[data-project-environment-set]");
@@ -1011,6 +1196,14 @@ export function createSettingsSurface({
         globalUpdateModel.update(state => ({ ...state,
           last_apply_error: { ...failure, at: new Date().toISOString() } }));
       }
+      const updateCheckModel = createUiStateStore({ label: "" });
+      function applyUpdateCheckLabel(label) {
+        updateCheckModel.update(() => ({ label }));
+        purgeDetachedSettingsBodies();
+        for (const body of settingsWindowBodies) {
+          body.querySelector("[data-update-check-status]").textContent = label;
+        }
+      }
       function projectSettingsSnapshot(body) {
         const root = body.dataset.settingsProjectRoot || "";
         return issueSettingsModel.read()[root] || {};
@@ -1042,6 +1235,7 @@ export function createSettingsSurface({
           limit.disabled = !current.status || activeProjectTab()?.project_root !== root;
           if (!limit.dataset.draft) limit.value = String(override ?? "");
           body.querySelector('[data-action="monitor-limit-auto"]').disabled = limit.disabled || override == null;
+          body.querySelector("[data-agent-limit-note]").textContent = agentLimitNote(current.status);
         }
         const project = { project_root: root, name: body.dataset.settingsProjectName };
         const launchControls = [...body.querySelectorAll('[data-action="monitor-autonomous"]')];
@@ -1252,6 +1446,7 @@ export function createSettingsSurface({
         }
         send({ kind: "list_supported_agents" });
         send({ kind: "get_system_settings" });
+        send({ kind: "get_machine_settings" });
         send({ kind: "get_update_settings" });
         send({ kind: "get_board_auth_status" });
         const autostart = systemSettingsModel.read();
@@ -1309,6 +1504,8 @@ export function createSettingsSurface({
         body.settingsExplanations?.dispose();
         body.toolNavigation?.unmount();
         body.toolNavigation = null;
+        body.themeControl?.();
+        body.themeControl = null;
         body.projectAutonomyControl?.unmount?.();
         body.projectAutonomyControl = null;
         settingsWindowBodies.delete(body);
@@ -1333,7 +1530,7 @@ export function createSettingsSurface({
         disposeSettingsBody(body);
         while (body.firstChild) body.removeChild(body.firstChild);
         const project = activeProjectTab();
-        body.dataset.settingsSection = "system";
+        body.dataset.settingsSection = "general";
         body.dataset.settingsWindowId = windowData.id;
         body.dataset.surfaceOwner = windowData.surface_owner || "";
         body.dataset.settingsProjectRoot = project?.project_root || "";
@@ -1351,63 +1548,129 @@ export function createSettingsSurface({
         const tabs = document.createElement("nav");
         tabs.className = "settings-tabs";
         tabs.setAttribute("role", "tablist");
-        tabs.setAttribute("aria-orientation", "vertical");
         tabs.setAttribute("aria-label", "Settings sections");
-        const appScope = createNode("span", "settings-label", "Application settings");
-        tabs.appendChild(appScope);
-        tabs.appendChild(buildSettingsTab("system", "System", false, windowData.id));
-        tabs.appendChild(
-          buildSettingsTab("supported-agents", "Supported Agents", false, windowData.id),
-        );
-        tabs.appendChild(
-          buildSettingsTab("custom-agents", "Custom Agents", false, windowData.id),
-        );
-        // SPEC-1921 2026-05-18 amendment / FR-099: Agent Backends tab is the
-        // dedicated surface for Claude Code / Codex Backend Override profiles.
-        // Kept distinct from `custom-agents` so External CLI rows and
-        // built-in LLM redirection have separate physical UI.
-        tabs.appendChild(
-          buildSettingsTab("agent-backends", "Agent Backends", false, windowData.id),
-        );
-        // SPEC-2970: provider usage display preferences (Claude opt-in).
-        tabs.appendChild(
-          buildSettingsTab("usage", "Usage & Limits", false, windowData.id),
-        );
-        tabs.appendChild(createNode("span", "settings-label", `Project settings · ${body.dataset.settingsProjectName}`));
-        tabs.appendChild(buildSettingsTab("issues", "Issues execution settings", false, windowData.id));
-        tabs.appendChild(buildSettingsTab("hooks", "Hook Center", false, windowData.id));
+        for (const [scope, label, entries] of [
+          ["machine", "", MACHINE_SETTINGS_TABS],
+          ["tools", "Agents and tools", TOOL_SETTINGS_TABS],
+          ["project", `Project settings · ${body.dataset.settingsProjectName}`, PROJECT_SETTINGS_TABS],
+        ]) {
+          const group = createDiv("settings-tab-group");
+          group.setAttribute("role", "presentation");
+          group.dataset.settingsScope = scope;
+          if (label) group.appendChild(createNode("span", "settings-label", label));
+          for (const [id, text] of entries) group.appendChild(buildSettingsTab(id, text, false, windowData.id));
+          tabs.appendChild(group);
+        }
 
         toolbar.appendChild(heading);
 
         const bodyEl = createDiv("settings-body");
+        bodyEl.dataset.systemSettingsContent = "";
 
-        const panelSystem = document.createElement("section");
-        panelSystem.className = "settings-panel";
-        panelSystem.setAttribute("role", "tabpanel");
-        panelSystem.dataset.settingsPanel = "system";
-        linkSettingsPanel(panelSystem, windowData.id, "system");
-        panelSystem.appendChild(createNode("h3", "settings-section-heading", "Application settings"));
-        const updateSection = createDiv("settings-section");
-        const updateLabel = createNode("label", "settings-checkbox-label");
-        const updateToggle = document.createElement("input");
-        updateToggle.type = "checkbox";
-        updateToggle.className = "settings-checkbox";
-        updateToggle.setAttribute("aria-label", "Auto-apply updates");
-        updateToggle.checked = globalUpdateModel.read().auto_apply_updates_effective;
-        updateToggle.disabled = !globalUpdateModel.read().loaded;
+        const machinePanels = Object.fromEntries(MACHINE_SETTINGS_TABS.map(([id]) => {
+          const panel = document.createElement("section");
+          panel.className = "settings-panel hidden";
+          panel.setAttribute("role", "tabpanel");
+          panel.dataset.settingsPanel = id;
+          linkSettingsPanel(panel, windowData.id, id);
+          bodyEl.appendChild(panel);
+          return [id, panel];
+        }));
+        // The rows of the saved system settings live in these slots, which
+        // renderSystemPanel fills, beside the rows built here once.
+        const systemSlot = id => {
+          const slot = createDiv("settings-slot");
+          slot.dataset.systemSettingsSlot = id;
+          slot.id = `${machinePanels[id].id}-content`;
+          return slot;
+        };
+        const card = (...rows) => {
+          const element = createDiv("settings-card");
+          element.append(...rows);
+          return element;
+        };
+        const row = options => settingsRow(document, options);
+        const rowButton = (label, onClick, options = {}) => {
+          const button = createNode("button", "wizard-button", label);
+          button.type = "button";
+          if (options.action) button.dataset.action = options.action;
+          if (options.ariaLabel) button.setAttribute("aria-label", options.ariaLabel);
+          button.addEventListener("click", onClick);
+          return button;
+        };
+        const machineSelect = (name, label, onChange) => {
+          const select = createNode("select", "settings-select");
+          select.dataset.machineSetting = name;
+          select.setAttribute("aria-label", label);
+          select.addEventListener("change", () => onChange(select.value));
+          return select;
+        };
+        const machineNote = (name, text = "") => {
+          const note = createNode("p", "settings-help settings-row-reason", text);
+          note.dataset.machineSetting = name;
+          note.hidden = true;
+          return note;
+        };
+        const command = id => document.dispatchEvent(new document.defaultView.CustomEvent("op:command", { detail: { id } }));
+
+        const updateToggle = settingsSwitch(document, {
+          label: "Auto-apply updates",
+          checked: globalUpdateModel.read().auto_apply_updates_effective,
+          disabled: !globalUpdateModel.read().loaded,
+        });
         updateToggle.addEventListener("change", () => send({ kind: "set_auto_apply_updates", enabled: updateToggle.checked }));
-        updateLabel.appendChild(updateToggle);
-        updateLabel.appendChild(document.createTextNode("Auto-apply updates"));
-        updateSection.appendChild(updateLabel);
-        updateSection.appendChild(createNode("p", "settings-help", "Applies across all projects when at least one open project has Autonomous enabled. Updates wait until agents finish."));
         const updateStatus = createDiv();
         updateStatus.dataset.updateSettingsStatus = "";
         updateStatus.setAttribute("role", "status");
-        updateSection.appendChild(updateStatus);
-        panelSystem.appendChild(updateSection);
-        panelSystem.appendChild(createNode("h3", "settings-section-heading", "Performance"));
-        const performanceSection = createDiv("settings-section");
-        const limitLabel = createNode("label", "settings-field", "Agent limit");
+        const updateCheck = createNode("p", "settings-help", updateCheckModel.read().label);
+        updateCheck.dataset.updateCheckStatus = "";
+        updateCheck.setAttribute("role", "status");
+        const themeHost = createDiv("settings-theme-control");
+        body.themeControl = mountThemeControl?.(themeHost) || null;
+        const directory = createNode("code", "settings-value");
+        directory.dataset.machineSetting = "directory";
+        // Issue #7731: every step of the first-run setup stays reachable
+        // from here. The setup lives on the Hub page.
+        const setupLinks = createDiv("settings-link-row");
+        for (const { step, label } of SETUP_REVIEW_STEPS) {
+          const link = createNode("a", "wizard-button", label);
+          link.href = firstRunSetupUrlPath(step);
+          link.dataset.setupStep = step;
+          setupLinks.appendChild(link);
+        }
+        const setupRow = row({
+          title: "Review first-run setup",
+          help: "Open any step of the setup again. It shows this machine's current state.",
+          controls: [setupLinks],
+        });
+        setupRow.dataset.firstRunSetupReview = "";
+        machinePanels.general.appendChild(card(
+          row({ title: "Theme", help: "Auto follows this computer's appearance.", controls: [themeHost] }),
+          systemSlot("general"),
+          row({
+            title: "Terminal shell",
+            help: "Used by the next terminal you open. Terminals and agents already running keep theirs.",
+            controls: [machineSelect("shell", "Terminal shell", value => saveMachineSettings({ terminal_shell: value }))],
+            details: [machineNote("shell-note")],
+          }),
+          row({ title: "Settings folder", help: "Where gwt keeps its settings.", controls: [directory] }),
+          row({
+            title: "Auto-apply updates",
+            help: "Applies across all projects when at least one open project has Autonomous enabled. Updates wait until agents finish.",
+            controls: [
+              rowButton("Check for updates", () => send({ kind: "check_for_updates" }), { action: "check-for-updates" }),
+              updateToggle,
+            ],
+            details: [updateStatus, updateCheck],
+          }),
+          row({
+            title: "Keyboard shortcuts",
+            help: "Every key you can use in gwt.",
+            controls: [rowButton("View shortcuts", () => command("open-help"), { action: "open-shortcuts" })],
+          }),
+          setupRow,
+        ));
+
         const agentLimit = createNode("input", "settings-input");
         agentLimit.type = "number";
         agentLimit.min = "1";
@@ -1416,7 +1679,6 @@ export function createSettingsSurface({
         agentLimit.setAttribute("aria-label", "Agent limit");
         agentLimit.dataset.action = "monitor-limit";
         agentLimit.disabled = true;
-        limitLabel.appendChild(agentLimit);
         const automatic = createNode("button", "wizard-button is-compact", "Auto");
         automatic.type = "button";
         automatic.dataset.action = "monitor-limit-auto";
@@ -1440,42 +1702,63 @@ export function createSettingsSurface({
           else resetLimit();
         });
         automatic.addEventListener("click", () => { if (!automatic.disabled) setLimit(null); });
-        performanceSection.append(limitLabel, automatic, createNode("p", "settings-help",
-          "Shared across all projects. Existing agents continue running when the limit changes."));
-        panelSystem.appendChild(performanceSection);
+        const limitNote = createNode("p", "settings-help");
+        limitNote.dataset.agentLimitNote = "";
+        machinePanels.work.appendChild(card(
+          row({
+            title: "Agent limit",
+            help: "Shared across all projects. Existing agents continue running when the limit changes.",
+            controls: [agentLimit, automatic],
+            details: [limitNote],
+          }),
+          systemSlot("work"),
+        ));
+
         // Issue #7646: members, their order and deletion live in the agent
         // ledger. Settings only links there.
-        const ledgerSection = createDiv("settings-section");
-        ledgerSection.appendChild(createNode("p", "settings-help", "Agent members, their order and deletion are managed in the agent ledger."));
-        const ledgerLink = createNode("button", "wizard-button", "Open agent ledger");
-        ledgerLink.type = "button";
-        ledgerLink.dataset.action = "open-agent-ledger";
-        ledgerLink.addEventListener("click", () => document.dispatchEvent(new document.defaultView.CustomEvent("agents:open")));
-        ledgerSection.appendChild(ledgerLink);
-        panelSystem.appendChild(ledgerSection);
+        machinePanels.pm.appendChild(card(row({
+          title: "Agents",
+          help: "Agent members, their order and deletion are managed in the agent ledger.",
+          controls: [rowButton("Open agent ledger",
+            () => document.dispatchEvent(new document.defaultView.CustomEvent("agents:open")), { action: "open-agent-ledger" })],
+        })));
         // Issue #7732: the Project Manager's execution environments.
         const pmEnvironments = createDiv();
         pmEnvironments.dataset.settingsPmEnvironments = "";
-        panelSystem.appendChild(pmEnvironments);
-        // Issue #7731: every step of the first-run setup stays reachable
-        // from here. The setup lives on the Hub page.
-        const setupSection = createDiv("settings-section");
-        setupSection.dataset.firstRunSetupReview = "";
-        setupSection.appendChild(createNode("h4", "settings-section-heading", "Review first-run setup"));
-        setupSection.appendChild(createNode("p", "settings-help", "Open any step of the setup again. It shows this machine's current state."));
-        const setupLinks = createDiv("settings-link-row");
-        for (const { step, label } of SETUP_REVIEW_STEPS) {
-          const link = createNode("a", "wizard-button", label);
-          link.href = firstRunSetupUrlPath(step);
-          link.dataset.setupStep = step;
-          setupLinks.appendChild(link);
-        }
-        setupSection.appendChild(setupLinks);
-        panelSystem.appendChild(setupSection);
-        const systemContent = createDiv();
-        systemContent.id = `${panelSystem.id}-content`;
-        systemContent.dataset.systemSettingsContent = "";
-        panelSystem.appendChild(systemContent);
+        machinePanels.pm.appendChild(pmEnvironments);
+
+        machinePanels.board.appendChild(card(systemSlot("board")));
+
+        const measurement = settingsSwitch(document, { label: "Always-on measurement" });
+        measurement.dataset.machineSetting = "measurement";
+        measurement.addEventListener("change", () => saveMachineSettings({ measurement_enabled: measurement.checked }));
+        machinePanels.metrics.appendChild(card(
+          row({
+            title: "Always-on measurement",
+            help: "Records how long gwt's own work takes. Turning it off stops new records and keeps the ones already saved.",
+            controls: [measurement],
+          }),
+          row({
+            title: "Keep measurements for",
+            help: "Older records are deleted, also when you shorten this.",
+            controls: [machineSelect("retention", "Keep measurements for",
+              value => saveMachineSettings({ measurement_retention_days: Number(value) }))],
+            details: [machineNote("retention-note", "Unavailable while measurement is off.")],
+          }),
+        ));
+
+        machinePanels.system.appendChild(card(
+          row({
+            title: "Menu bar icon",
+            help: "gwt stays in the menu bar or system tray while it runs. Its menu opens gwt or one of your projects, shows how many agents run or fail in each, copies the server URL and quits gwt.",
+          }),
+          systemSlot("system"),
+          row({
+            title: "Logs",
+            help: "What gwt, its background process, updates and terminals recorded.",
+            controls: [rowButton("Open logs", () => focusOrSpawnPreset("logs"), { action: "open-logs" })],
+          }),
+        ));
 
         const panelSupportedAgents = document.createElement("section");
         panelSupportedAgents.className = "settings-panel hidden";
@@ -1506,7 +1789,6 @@ export function createSettingsSurface({
         linkSettingsPanel(panelUsage, windowData.id, "usage");
         panelUsage.dataset.role = "settings-scroll";
 
-        bodyEl.appendChild(panelSystem);
         bodyEl.appendChild(panelSupportedAgents);
         bodyEl.appendChild(panelAgents);
         bodyEl.appendChild(panelBackends);
@@ -1523,6 +1805,10 @@ export function createSettingsSurface({
         panelHooks.dataset.settingsPanel = "hooks";
         linkSettingsPanel(panelHooks, windowData.id, "hooks");
         bodyEl.appendChild(panelHooks);
+        const systemStatus = createNode("p", "settings-status settings-save-status");
+        systemStatus.dataset.role = "system-settings-status";
+        systemStatus.setAttribute("role", "status");
+        bodyEl.appendChild(systemStatus);
         const controls = createDiv();
         controls.dataset.settingsIssuesControls = "";
         panelIssues.appendChild(controls);
@@ -1579,6 +1865,11 @@ export function createSettingsSurface({
         settingsWindowBodies.add(body);
         body.addEventListener("settings:section-changed", event => {
           if (event.detail.section === "hooks") requestHookDoctor(body.dataset.settingsProjectRoot);
+          if (event.detail.section === "environment" && !machinePanels.environment.firstChild) {
+            mountEnvironmentSets?.(windowData, machinePanels.environment);
+          }
+          // "Saved" belongs to the tab it was saved on.
+          if (systemSettingsModel.read().statusKind === "success") setSystemStatus("", "");
           if (event.detail.section === "issues" && body.dataset.settingsProjectRoot) {
             send({ kind: "get_project_environment_set" });
           }
@@ -1599,7 +1890,8 @@ export function createSettingsSurface({
         renderProjectEnvironmentSet(body);
         renderPmEnvironmentsPanel(body);
         requestSettingsSnapshots();
-        renderSystemPanel(systemContent);
+        renderMachineSettings(body);
+        renderSystemPanel(bodyEl);
         renderSupportedAgentsPanel(panelSupportedAgents, supportedAgentsModel.read().agents, supportedAgentPanelOptions());
         renderedSupportedAgentPanels.set(panelSupportedAgents, supportedAgentsModel.read());
         renderUsagePanel(panelUsage);
@@ -1613,7 +1905,7 @@ export function createSettingsSurface({
         // Honour any pending settings:open dispatch (e.g. from the badge
         // click) by switching to the requested tab once the panel is mounted.
         const target = pendingSettingsTabTargets.get(windowData.surface_owner || null);
-        switchSettingsTab(body, target || "system", Boolean(target));
+        switchSettingsTab(body, target || "general", Boolean(target));
         pendingSettingsTabTargets.delete(windowData.surface_owner || null);
       }
 
@@ -1876,16 +2168,6 @@ export function createSettingsSurface({
           renderedSystemPanels.set(panel, state);
           return;
         }
-        while (panel.firstChild) panel.removeChild(panel.firstChild);
-
-        const section = createDiv("settings-section");
-
-        const label = document.createElement("label");
-        label.className = "settings-label";
-        label.setAttribute("for", "settings-system-language");
-        label.textContent = "Output Language";
-        section.appendChild(label);
-
         const select = document.createElement("select");
         select.className = "settings-select";
         select.id = "settings-system-language";
@@ -1907,18 +2189,14 @@ export function createSettingsSurface({
           renderSystemPanelInAllSettingsWindows();
           send({ kind: "update_system_settings", language: next });
         });
-        section.appendChild(select);
+        const languageRow = settingsRow(document, {
+          title: "Output Language",
+          help: "Used for narrative outputs (Work summaries and Board post bodies). "
+            + "Settings UI text and gwtd subcommands stay English.",
+          labelFor: "settings-system-language",
+          controls: [select],
+        });
 
-        const help = document.createElement("p");
-        help.className = "settings-help";
-        help.textContent =
-          "Used for narrative outputs (Work summaries and Board post bodies). " +
-          "Settings UI text and gwtd subcommands stay English.";
-        section.appendChild(help);
-
-        const worksSection = createDiv("settings-section");
-        const worksLabel = createNode("label", "settings-label", "Monitor output lines");
-        worksLabel.setAttribute("for", "settings-works-preview-lines");
         const worksLines = document.createElement("input");
         worksLines.id = "settings-works-preview-lines";
         worksLines.className = "settings-input";
@@ -1939,19 +2217,17 @@ export function createSettingsSurface({
           renderSystemPanelInAllSettingsWindows();
           send({ kind: "update_system_settings", language: systemSettingsModel.read().language || "auto", works_preview_lines: next });
         });
-        worksSection.append(worksLabel, worksLines, createNode("p", "settings-help",
-          "Show 3–10 lines of terminal output in Monitor and its read-only list. Default: 3. Applies across projects."));
+        const worksRow = settingsRow(document, {
+          title: "Monitor output lines",
+          help: "Show 3–10 lines of terminal output in Monitor and its read-only list. Default: 3. Applies across projects.",
+          labelFor: "settings-works-preview-lines",
+          controls: [worksLines],
+        });
 
-        const trustSection = createDiv("settings-section");
-        const trustLabel = document.createElement("label");
-        trustLabel.className = "settings-checkbox-label";
-        trustLabel.setAttribute("for", "settings-system-codex-hooks");
-
-        const trustCheckbox = document.createElement("input");
-        trustCheckbox.type = "checkbox";
-        trustCheckbox.className = "settings-checkbox";
-        trustCheckbox.id = "settings-system-codex-hooks";
-        trustCheckbox.checked = state.codexTrustManagedHooks !== false;
+        const trustCheckbox = settingsSwitch(document, {
+          id: "settings-system-codex-hooks",
+          checked: state.codexTrustManagedHooks !== false,
+        });
         trustCheckbox.addEventListener("change", (e) => {
           const next = e.target.checked === true;
           systemSettingsModel.update(state => ({ ...state, codexTrustManagedHooks: next,
@@ -1964,22 +2240,16 @@ export function createSettingsSurface({
           });
         });
 
-        const trustText = document.createElement("span");
-        trustText.textContent = "Trust gwt-managed Codex hooks";
-        trustLabel.appendChild(trustCheckbox);
-        trustLabel.appendChild(trustText);
-        trustSection.appendChild(trustLabel);
-
-        const trustHelp = document.createElement("p");
-        trustHelp.className = "settings-help";
-        trustHelp.textContent =
-          "Enabled by default. Registers only generated gwt hook commands in Codex hook trust state.";
-        trustSection.appendChild(trustHelp);
+        const trustRow = settingsRow(document, {
+          title: "Trust gwt-managed Codex hooks",
+          help: "Enabled by default. Registers only generated gwt hook commands in Codex hook trust state.",
+          labelFor: "settings-system-codex-hooks",
+          controls: [trustCheckbox],
+        });
 
         // SPEC #1921 Phase 86 (#3813): agent process-tree resource isolation.
         // Every control sends the complete policy object so the backend can
         // validate it as a unit and echo the authoritative result.
-        const resourceSection = createDiv("settings-section");
         const agentResource = state.agentResource;
         const resourceEnabled = agentResource.enabled !== false;
         const sendAgentResourceUpdate = patch => {
@@ -1999,38 +2269,24 @@ export function createSettingsSurface({
           renderSystemPanelInAllSettingsWindows();
         };
 
-        const resourceLabel = document.createElement("label");
-        resourceLabel.className = "settings-checkbox-label";
-        resourceLabel.setAttribute("for", "settings-system-agent-resource-enabled");
-        const resourceCheckbox = document.createElement("input");
-        resourceCheckbox.type = "checkbox";
-        resourceCheckbox.className = "settings-checkbox";
-        resourceCheckbox.id = "settings-system-agent-resource-enabled";
-        resourceCheckbox.checked = resourceEnabled;
+        const resourceCheckbox = settingsSwitch(document, {
+          id: "settings-system-agent-resource-enabled",
+          checked: resourceEnabled,
+        });
         resourceCheckbox.addEventListener("change", (e) => {
           sendAgentResourceUpdate({ enabled: e.target.checked === true });
         });
-        const resourceText = document.createElement("span");
-        resourceText.textContent = "Isolate agent process trees";
-        resourceLabel.appendChild(resourceCheckbox);
-        resourceLabel.appendChild(resourceText);
-        resourceSection.appendChild(resourceLabel);
-
-        const resourceHelp = document.createElement("p");
-        resourceHelp.className = "settings-help";
-        resourceHelp.textContent =
-          "Enabled by default. Agent launches (and everything they spawn: cargo, bun, tsc, " +
-          "docker build, ...) run below gwt's scheduling priority; on Windows the whole tree " +
-          "also gets a CPU cap.";
-        resourceSection.appendChild(resourceHelp);
+        const resourceRow = settingsRow(document, {
+          title: "Isolate agent process trees",
+          help: "Enabled by default. Agent launches (and everything they spawn: cargo, bun, tsc, "
+            + "docker build, ...) run below gwt's scheduling priority; on Windows the whole tree "
+            + "also gets a CPU cap.",
+          labelFor: "settings-system-agent-resource-enabled",
+          controls: [resourceCheckbox],
+        });
 
         // User feedback 2026-09-02: thresholds are hard to pick by hand, so the
         // preset carries the intent and Custom is the only place with numbers.
-        const presetLabel = document.createElement("label");
-        presetLabel.className = "settings-label";
-        presetLabel.setAttribute("for", "settings-system-agent-preset");
-        presetLabel.textContent = "Resource preset";
-        resourceSection.appendChild(presetLabel);
         const presetSelect = document.createElement("select");
         presetSelect.className = "settings-select";
         presetSelect.id = "settings-system-agent-preset";
@@ -2050,25 +2306,19 @@ export function createSettingsSurface({
         presetSelect.addEventListener("change", (e) => {
           sendAgentResourceUpdate({ preset: e.target.value });
         });
-        resourceSection.appendChild(presetSelect);
+        const presetRow = settingsRow(document, {
+          title: "Resource preset",
+          help: "Automatic: below-normal priority, CPU and build parallelism shared by the max "
+            + "active agents. GUI responsiveness: idle priority and half of that budget. "
+            + "Build speed: below-normal priority with no CPU cap and full parallelism.",
+          labelFor: "settings-system-agent-preset",
+          controls: [presetSelect],
+        });
 
-        const presetHelp = document.createElement("p");
-        presetHelp.className = "settings-help";
-        presetHelp.textContent =
-          "Automatic: below-normal priority, CPU and build parallelism shared by the max " +
-          "active agents. GUI responsiveness: idle priority and half of that budget. " +
-          "Build speed: below-normal priority with no CPU cap and full parallelism.";
-        resourceSection.appendChild(presetHelp);
-
-        const customSection = createDiv("settings-section");
+        const customSection = createDiv("settings-slot");
         customSection.dataset.role = "agent-resource-custom";
         customSection.hidden = agentResource.preset !== "custom";
 
-        const priorityLabel = document.createElement("label");
-        priorityLabel.className = "settings-label";
-        priorityLabel.setAttribute("for", "settings-system-agent-priority");
-        priorityLabel.textContent = "Agent process priority";
-        customSection.appendChild(priorityLabel);
         const prioritySelect = document.createElement("select");
         prioritySelect.className = "settings-select";
         prioritySelect.id = "settings-system-agent-priority";
@@ -2087,13 +2337,12 @@ export function createSettingsSurface({
         prioritySelect.addEventListener("change", (e) => {
           sendAgentResourceUpdate({ priority: e.target.value });
         });
-        customSection.appendChild(prioritySelect);
+        customSection.appendChild(settingsRow(document, {
+          title: "Agent process priority",
+          labelFor: "settings-system-agent-priority",
+          controls: [prioritySelect],
+        }));
 
-        const cpuLabel = document.createElement("label");
-        cpuLabel.className = "settings-label";
-        cpuLabel.setAttribute("for", "settings-system-agent-cpu-limit");
-        cpuLabel.textContent = "CPU limit per agent (%, Windows)";
-        customSection.appendChild(cpuLabel);
         const cpuInput = document.createElement("input");
         cpuInput.type = "number";
         cpuInput.className = "settings-input";
@@ -2118,13 +2367,13 @@ export function createSettingsSurface({
           }
           sendAgentResourceUpdate({ cpuLimitPercent: next });
         });
-        customSection.appendChild(cpuInput);
+        customSection.appendChild(settingsRow(document, {
+          title: "CPU limit per agent (%, Windows)",
+          help: "Empty is automatic: 100 / max active agents. macOS and Linux have no CPU cap; there, use the priority.",
+          labelFor: "settings-system-agent-cpu-limit",
+          controls: [cpuInput],
+        }));
 
-        const jobsLabel = document.createElement("label");
-        jobsLabel.className = "settings-label";
-        jobsLabel.setAttribute("for", "settings-system-agent-build-jobs");
-        jobsLabel.textContent = "Build parallelism per agent (jobs)";
-        customSection.appendChild(jobsLabel);
         const jobsInput = document.createElement("input");
         jobsInput.type = "number";
         jobsInput.className = "settings-input";
@@ -2148,28 +2397,20 @@ export function createSettingsSurface({
           }
           sendAgentResourceUpdate({ buildJobs: next });
         });
-        customSection.appendChild(jobsInput);
-
-        const customHelp = document.createElement("p");
-        customHelp.className = "settings-help";
-        customHelp.textContent =
-          "Leave a field empty for automatic values: CPU limit = 100 / max active agents, " +
-          "parallelism = logical cores / max active agents. The parallelism is handed to " +
-          "build tools through their environment (CARGO_BUILD_JOBS, MAKEFLAGS); an explicit " +
-          "value already in the launch environment always wins.";
-        customSection.appendChild(customHelp);
-        resourceSection.appendChild(customSection);
+        customSection.appendChild(settingsRow(document, {
+          title: "Build parallelism per agent (jobs)",
+          help: "Empty is automatic: logical cores / max active agents. The value is handed to "
+            + "build tools through their environment (CARGO_BUILD_JOBS, MAKEFLAGS); an explicit "
+            + "value already in the launch environment always wins.",
+          labelFor: "settings-system-agent-build-jobs",
+          controls: [jobsInput],
+        }));
 
         // SPEC-2959/2963: Board provider selector. `local` keeps the Board
         // offline; `slack` / `teams` are network-backed and selectable. Picking
         // a remote provider reveals its config form (client id / channel /
         // secret) and a sign-in affordance below.
-        const boardSection = createDiv("settings-section");
-        const boardLabel = document.createElement("label");
-        boardLabel.className = "settings-label";
-        boardLabel.setAttribute("for", "settings-system-board-provider");
-        boardLabel.textContent = "Board provider";
-        boardSection.appendChild(boardLabel);
+        const boardSection = createDiv("settings-board");
 
         const boardSelect = document.createElement("select");
         boardSelect.className = "settings-select";
@@ -2197,14 +2438,13 @@ export function createSettingsSurface({
             board_provider: next,
           });
         });
-        boardSection.appendChild(boardSelect);
-
-        const boardHelp = document.createElement("p");
-        boardHelp.className = "settings-help";
-        boardHelp.textContent =
-          "Where the coordination Board is stored. Local keeps the Board offline and " +
-          "on this machine. Slack / Teams require sign-in and are network-backed.";
-        boardSection.appendChild(boardHelp);
+        boardSection.appendChild(settingsRow(document, {
+          title: "Board provider",
+          help: "Where the coordination Board is stored. Local keeps the Board offline and "
+            + "on this machine. Slack / Teams require sign-in and are network-backed.",
+          labelFor: "settings-system-board-provider",
+          controls: [boardSelect],
+        }));
 
         // SPEC-2963 FR-011/FR-012: sign-in affordance + auth status for the
         // selected remote provider. Local needs no sign-in.
@@ -2473,15 +2713,7 @@ export function createSettingsSurface({
           }
         }
 
-        const autostartSection = createDiv("settings-section");
-        const autostartLabel = document.createElement("label");
-        autostartLabel.className = "settings-checkbox-label";
-        autostartLabel.setAttribute("for", "settings-system-autostart");
-
-        const autostartCheckbox = document.createElement("input");
-        autostartCheckbox.type = "checkbox";
-        autostartCheckbox.className = "settings-checkbox";
-        autostartCheckbox.id = "settings-system-autostart";
+        const autostartCheckbox = settingsSwitch(document, { id: "settings-system-autostart" });
         syncAutostartCheckbox(autostartCheckbox, state);
         autostartCheckbox.addEventListener("change", (e) => {
           const next = e.target.checked === true;
@@ -2493,18 +2725,7 @@ export function createSettingsSurface({
           send({ kind: "update_autostart", enabled: next });
         });
 
-        const autostartText = document.createElement("span");
-        autostartText.textContent = "Launch GWT at login";
-        autostartLabel.appendChild(autostartCheckbox);
-        autostartLabel.appendChild(autostartText);
-        autostartSection.appendChild(autostartLabel);
-
-        const autostartHelp = document.createElement("p");
-        autostartHelp.className = "settings-help";
-        autostartHelp.textContent =
-          "Starts GWT in the menu bar when you log in. The browser does not open automatically.";
-        autostartSection.appendChild(autostartHelp);
-
+        const autostartDetails = [];
         if (state.autostartLoaded) {
           const autostartDetail = document.createElement("p");
           autostartDetail.className = "settings-help";
@@ -2513,7 +2734,7 @@ export function createSettingsSurface({
           autostartDetail.textContent = installPath
             ? `Autostart: ${mechanism} · ${installPath}`
             : `Autostart: ${mechanism}`;
-          autostartSection.appendChild(autostartDetail);
+          autostartDetails.push(autostartDetail);
         }
 
         const autostartStatus = document.createElement("p");
@@ -2522,20 +2743,25 @@ export function createSettingsSurface({
         autostartStatus.setAttribute("role", "status");
         autostartStatus.setAttribute("aria-live", "polite");
         renderAutostartStatus(autostartStatus, state);
-        autostartSection.appendChild(autostartStatus);
+        autostartDetails.push(autostartStatus);
+        const autostartRow = settingsRow(document, {
+          title: "Launch GWT at login",
+          help: "Starts GWT in the menu bar when you log in. The browser does not open automatically.",
+          labelFor: "settings-system-autostart",
+          controls: [autostartCheckbox],
+          details: autostartDetails,
+        });
 
-        const status = document.createElement("p");
-        status.className = "settings-status";
-        status.dataset.role = "system-settings-status";
-
-        panel.appendChild(section);
-        panel.appendChild(worksSection);
-        panel.appendChild(trustSection);
-        panel.appendChild(resourceSection);
-        panel.appendChild(boardSection);
-        panel.appendChild(autostartSection);
-        panel.appendChild(status);
-        scopeSettingsControlIds(panel);
+        for (const [id, rows] of [
+          ["general", [languageRow]],
+          ["work", [resourceRow, presetRow, customSection, trustRow, worksRow]],
+          ["board", [boardSection]],
+          ["system", [autostartRow]],
+        ]) {
+          const slot = panel.querySelector(`[data-system-settings-slot="${id}"]`);
+          slot.replaceChildren(...rows);
+          scopeSettingsControlIds(slot);
+        }
         renderSystemPanelStatus(panel, state);
         renderedSystemPanels.set(panel, state);
       }
@@ -2796,6 +3022,7 @@ export function createSettingsSurface({
         applyHookDoctorEvent,
         applyGlobalUpdateSettings,
         applyUpdateApplyFailure,
+        applyUpdateCheckLabel,
         applyIssueSettingsStatus,
         applySettingsRepositoryLabels,
         applySettingsLabelsFailure,
@@ -2808,6 +3035,8 @@ export function createSettingsSurface({
         systemSettingsModel,
         systemSettingsInteractionGuard,
         applySystemSettingsEvent,
+        machineSettingsModel,
+        applyMachineSettings,
         applyBoardAuthStatus,
         applyAutostartStatus,
         applyAutostartError,

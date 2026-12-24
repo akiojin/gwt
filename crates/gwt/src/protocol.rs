@@ -1629,6 +1629,15 @@ pub enum FrontendEvent {
         #[serde(default)]
         works_preview_lines: Option<u32>,
     },
+    /// SPEC settings-and-profiles FR-024..FR-027: terminal shell, settings
+    /// directory and measurement. Answered by [`BackendEvent::MachineSettings`].
+    GetMachineSettings,
+    /// Save the given fields only; the reply carries the saved state and, when
+    /// the change was refused, the reason.
+    UpdateMachineSettings {
+        #[serde(flatten)]
+        change: crate::machine_settings::MachineSettingsChange,
+    },
     /// SPEC #2920 Phase 11: Settings > System opened. Backend replies with
     /// the current OS autostart registration state for this user.
     GetAutostartStatus,
@@ -3837,6 +3846,20 @@ pub enum BackendEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         works_preview_lines: Option<u32>,
     },
+    /// Saved terminal and measurement settings of this computer. `error` holds
+    /// the reason of a change that was not saved.
+    MachineSettings {
+        /// Where gwt keeps its settings, with the home directory as `~`.
+        settings_directory: String,
+        /// None is Automatic: the login shell.
+        terminal_shell: Option<String>,
+        terminal_shells: Vec<String>,
+        measurement_enabled: bool,
+        /// Zero keeps every record.
+        measurement_retention_days: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// SPEC-2963: remote Board provider sign-in state, the editable provider
     /// configuration (non-secret), and an optional status message. The settings
     /// UI uses the `*_client_id` / `*_default_channel` / `*_tenant_id` fields to
@@ -4913,6 +4936,7 @@ impl BackendEvent {
             BackendEvent::HookDoctor { .. } => "hook_doctor",
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
+            BackendEvent::MachineSettings { .. } => "machine_settings",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",
             BackendEvent::ProjectBoardConfig { .. } => "project_board_config",
             BackendEvent::SystemSettingsUpdated { .. } => "system_settings_updated",

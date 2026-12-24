@@ -83,7 +83,7 @@ test("Settings entry points reuse only the requested surface owner", () => {
   assert.deepEqual(focused.at(-1), ["agents"]);
 });
 
-test("Reopening an existing System Settings window reloads CLI update preferences", () => {
+test("Reopening an existing Settings window on General reloads CLI update preferences", () => {
   const { document, CustomEvent } = parseHTML('<html><body><div id="settings"></div></body></html>');
   const body = document.getElementById("settings");
   body.dataset.settingsProjectRoot = "/A";
@@ -93,7 +93,7 @@ test("Reopening an existing System Settings window reloads CLI update preference
     focusOrSpawnPreset: () => {}, setPendingTarget: () => assert.fail("reuse the existing window"),
     send: message => sent.push(message),
   });
-  document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "system" } }));
+  document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "general" } }));
   assert.deepEqual(sent, [{ kind: "get_update_settings" }]);
 });
 
@@ -325,7 +325,7 @@ test("Issues settings follow the server status and offer no launch candidates", 
   });
   const body = document.querySelector("main");
   surface.renderSettingsWindow(body, { id: "settings" });
-  const limit = document.querySelector('[data-settings-panel="system"] [data-action="monitor-limit"]');
+  const limit = document.querySelector('[data-settings-panel="work"] [data-action="monitor-limit"]');
   const auto = document.querySelector('[data-action="monitor-limit-auto"]');
   assert.ok(limit.disabled && auto.disabled);
   const status = {agent_roster_capacity:2, max_active_agents:2, max_active_agents_override:8};
@@ -401,10 +401,8 @@ test("section-addressed Settings selects and focuses the requested project panel
 });
 
 test("Settings contains execution settings without mounting the Issues Kanban", () => {
-  assert.match(source, /buildSettingsTab\("issues", "Issues execution settings"/);
+  assert.match(source, /\["issues", "Issues execution settings"\]/);
   assert.doesNotMatch(source, /mountIssues\(windowData, issuesHost\)/);
-  assert.match(source, /aria-orientation.*vertical/);
-  assert.match(source, /Application settings/);
   assert.match(source, /Auto-apply updates/);
   assert.match(source, /at least one open project.*Autonomous/);
   assert.match(source, /set_auto_apply_updates/);

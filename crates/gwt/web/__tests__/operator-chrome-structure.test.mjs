@@ -2592,8 +2592,8 @@ test("Selected list rows mark active item with aria-current", () => {
     `expected >= 5 aria-current set calls (project tab + 4 row types), got ${setMatches.length}`,
   );
   assert.ok(
-    removeMatches.length >= 5,
-    `expected >= 5 aria-current remove calls (one per set call), got ${removeMatches.length}`,
+    removeMatches.length >= 4,
+    `expected >= 4 aria-current remove calls (the environment set list is rebuilt instead), got ${removeMatches.length}`,
   );
 });
 
@@ -2647,9 +2647,9 @@ test("Dynamically-created form fields without surrounding <label> have aria-labe
   // profile window surface.
   const expected = [
     { source: launchWizardSource, selector: 'input\\.setAttribute\\("aria-label", "Branch name"\\)', desc: "wizard branch name" },
-    { source: profileWindowSurfaceSource, selector: 'keyInput\\.setAttribute\\("aria-label", `Environment variable key, row ', desc: "env var key" },
-    { source: profileWindowSurfaceSource, selector: 'modeSelect\\.setAttribute\\("aria-label", `Environment variable mode, row ', desc: "env var mode" },
-    { source: profileWindowSurfaceSource, selector: 'valueInput\\.setAttribute\\("aria-label", `Set value, row ', desc: "profile env value" },
+    { source: profileWindowSurfaceSource, selector: 'keyInput\\.setAttribute\\("aria-label", "Environment variable key"\\)', desc: "env var key" },
+    { source: profileWindowSurfaceSource, selector: 'valueInput\\.setAttribute\\("aria-label",\\s*`Set value for ', desc: "profile env value" },
+    { source: profileWindowSurfaceSource, selector: 'input\\.setAttribute\\("aria-label", "Name of a variable not to pass"\\)', desc: "variable not to pass" },
     { source: launchWizardSource, selector: 'select\\.setAttribute\\("aria-label", label\\)', desc: "launch-field select reuses label" },
   ];
   for (const { source, selector, desc } of expected) {
