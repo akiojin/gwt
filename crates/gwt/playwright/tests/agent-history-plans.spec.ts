@@ -46,7 +46,7 @@ test.describe("Agent history and planned assignments", () => {
 
     const history = surface(page).getByRole("table", { name: "Agent history" });
     await expect(history.locator("thead th")).toHaveText(
-      ["Agent", "Issue", "Execution environment", "Model", "Reasoning", "Result", "Started (UTC)"]);
+      ["Agent", "Issue", "Execution environment", "Model", "Reasoning", "Result", "Started"]);
     const rows = history.locator("tbody tr");
     await expect(rows).toHaveCount(3);
     // Newest first, across members.

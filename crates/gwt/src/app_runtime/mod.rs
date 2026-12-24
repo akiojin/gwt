@@ -14379,9 +14379,13 @@ impl AppRuntime {
                 WindowProcessStatus::Running | WindowProcessStatus::Starting => {
                     aggregate.running_count += 1
                 }
-                WindowProcessStatus::Waiting
-                | WindowProcessStatus::Stopped
-                | WindowProcessStatus::Interrupted => aggregate.block_count += 1,
+                WindowProcessStatus::Waiting => {
+                    aggregate.block_count += 1;
+                    aggregate.waiting_count += 1;
+                }
+                WindowProcessStatus::Stopped | WindowProcessStatus::Interrupted => {
+                    aggregate.block_count += 1
+                }
                 WindowProcessStatus::Error => {
                     aggregate.block_count += 1;
                     aggregate.error_count += 1;

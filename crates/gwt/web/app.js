@@ -105,6 +105,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // SPEC #3885 FR-011: the Agents view of a Windowized agent is an Issue
         // header above the interactive terminal, built from the Issue surface's
         // own badge/action vocabulary so both faces read identically.
+        issueWaitingReason,
         issueWindowHeaderModel,
         renderIssueWindowHeader,
       } from "/knowledge-kanban-surface.js";
@@ -557,6 +558,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         return state.tabs.find(tab => tab.id === state.active_tab_id)?.workspace?.windows || [];
       }
 
+      // States an agent does not leave by itself; their detail says why.
+      const HALTED_RUNTIME_STATES = new Set(["stopped", "exited", "error", "interrupted"]);
+
       function publishWindowCatalog() {
         if (reconcilingWindowCatalog) return;
         // Camera echoes and other chrome updates do not invalidate the window
@@ -569,24 +573,28 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         };
         const runtimeStates = Object.fromEntries(windowRuntimeStateMap);
         const waitingDetails = Object.fromEntries([...detailMap].filter(([id]) => runtimeStates[id] === "waiting"));
+        const haltDetails = Object.fromEntries([...detailMap].filter(([id]) => HALTED_RUNTIME_STATES.has(runtimeStates[id])));
         windowCatalogModel.update(state => {
           if (state.catalog.focusedId === focusedId
               && JSON.stringify(state.catalog.waitingDetails || {}) === JSON.stringify(waitingDetails)
+              && JSON.stringify(state.catalog.haltDetails || {}) === JSON.stringify(haltDetails)
               && JSON.stringify(state.catalog.appState) === JSON.stringify(catalogAppState)
               && JSON.stringify(state.catalog.runtimeStates) === JSON.stringify(runtimeStates)) return state;
           return { ...state, catalog: {
-            appState: catalogAppState, runtimeStates, waitingDetails, focusedId,
+            appState: catalogAppState, runtimeStates, waitingDetails, haltDetails, focusedId,
             version: state.catalog.version + 1,
           } };
         });
       }
 
-      function publishWindowCatalogRuntime(windowId, status, waitingDetail) {
+      function publishWindowCatalogRuntime(windowId, status, waitingDetail, haltDetail) {
         if (reconcilingWindowCatalog) return;
         windowCatalogModel.update(state => state.catalog.runtimeStates[windowId] === status
-            && state.catalog.waitingDetails?.[windowId] === waitingDetail ? state : ({
+            && state.catalog.waitingDetails?.[windowId] === waitingDetail
+            && state.catalog.haltDetails?.[windowId] === haltDetail ? state : ({
           ...state, catalog: { ...state.catalog,
             waitingDetails: { ...state.catalog.waitingDetails, [windowId]: waitingDetail },
+            haltDetails: { ...state.catalog.haltDetails, [windowId]: haltDetail },
             runtimeStates: { ...state.catalog.runtimeStates, [windowId]: status },
             version: state.catalog.version + 1,
           },
@@ -2835,7 +2843,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
               detailMap.delete(windowId);
             }
             const effectiveDetail = detailMap.get(windowId) || "";
-            publishWindowCatalogRuntime(windowId, status, runtimeState === "waiting" && effectiveDetail || undefined);
+            publishWindowCatalogRuntime(windowId, status, runtimeState === "waiting" && effectiveDetail || undefined,
+              HALTED_RUNTIME_STATES.has(runtimeState) && effectiveDetail || undefined);
             // SPEC-2356 Anshin Addendum (FR-040): only agent panes (the presets
             // that carry a waiting state) raise in-app attention toasts.
             if (windowData && presetSupportsWaitingStatus(windowData.preset)) {
@@ -6079,7 +6088,26 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         renderedIssuePreviewBodyKeys.clear();
         requestAnimationFrame(() => renderWorkspace(activeWorkspace()));
       }
+      const worksAutonomy = projectAutonomyControl({
+        projectTitle: () => activeProjectTab()?.title || "",
+        send: (running, force_stop) => send({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }) }),
+      });
+      function syncWorksAutonomy() {
+        const { status, statusObserved } = issueMonitorModel.read();
+        worksAutonomy.update(statusObserved ? {
+          monitor_enabled: status.enabled === true, pm_paused: projectAutonomyPmModel.read().paused,
+          active_agents: status.active_count ?? 0, drain: status.drain,
+        } : null);
+      }
+      issueMonitorModel.subscribe(model => model.statusObserved ? model.status : null, syncWorksAutonomy);
+      projectAutonomyPmModel.subscribe(state => state.paused, syncWorksAutonomy);
+      syncWorksAutonomy();
       worksSurface = createWorksSurface({
+        autonomyControl: worksAutonomy.element,
+        issueReason: number => issueWaitingReason(issueMonitorModel.read().inboxByIssue?.[number]),
+        onStop: id => send({ kind: "stop_window", id }),
+        onResume: id => send({ kind: "restart_window", id }),
+        onOpenIssues: () => openSurface("issues"),
         projectKey: routeProjectKey,
         systemSettingsModel,
         summaryModel: projectAgentSummaryModel,
@@ -6155,6 +6183,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (reply) landedMetric.apply(reply);
       });
       landedMetric.model.subscribeFrame(state => state.count, () => worksSurface.sync(false));
+      // Only a changed reason of an issue someone works on redraws the list.
+      issueMonitorModel.subscribeFrame(model => JSON.stringify((agentActivityModel.read().agents || [])
+        .map(agent => agent.issue_number && issueWaitingReason(model.inboxByIssue?.[agent.issue_number]))),
+        () => { if (worksHost) worksSurface.sync(false); });
       let latestSessionUsage = [];
       function updateWorksTelemetry(sessions = latestSessionUsage) {
         latestSessionUsage = sessions;
@@ -6294,6 +6326,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       agentsSurface = createAgentsSurface({ document, mountToolNavigation, storage: createBrowserEnv(document, window).storage, executionEnvironmentsModel, rosterModel, tuningController, pmSettingsPanel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
         onReloadProfile: () => requestAgentRoster(),
+        onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         onNavigateProject: projectKey => window.location.assign(projectUrlPath(projectKey)),
         onRenameMember: editAgentMemberName,
         onRetryName: retryAgentMemberName,

@@ -14,6 +14,9 @@ export function projectAgentSummary(aggregate = {}) {
   return Object.freeze({
     running: count(aggregate?.running_count),
     block: count(aggregate?.block_count),
+    // The parts of `block` a reader acts on differently; errors have their own count.
+    waiting: count(aggregate?.waiting_count),
+    stopped: count(count(aggregate?.block_count) - count(aggregate?.waiting_count) - count(aggregate?.error_count)),
     idle: count(aggregate?.idle_count),
     error: count(aggregate?.error_count),
   });

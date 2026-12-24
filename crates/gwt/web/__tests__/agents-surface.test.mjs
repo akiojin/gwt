@@ -9,6 +9,9 @@ import { createAgentsSurface } from "../agents-surface.js";
 import { projectPm } from "../app-chrome.js";
 import { createAgentRosterModel, createMemberTuningModel } from "../agent-activity-model.js";
 
+// Times follow the reader's clock.
+process.env.TZ = "Asia/Tokyo";
+
 const source = readFileSync(new URL("../agents-surface.js", import.meta.url), "utf8");
 const styles = readFileSync(new URL("../styles/works-agents.css", import.meta.url), "utf8");
 
@@ -270,7 +273,7 @@ test("Agents keeps Team and Past tabs, capacity, member details, four real aggre
   }) })); f.flush();
   assert.doesNotMatch(f.surface.element.querySelector(".roster-detail").textContent, /saved-model/);
   assert.equal(f.surface.element.querySelector(".roster-current-config").textContent, "Recorded name: Launch author · Tool: codex · Recorded model: launch-model");
-  assert.equal(started(f.surface.element), "Started: 2026-10-23 00:15 UTC");
+  assert.equal(started(f.surface.element), "Started: 2026-10-23 09:15");
   assert.equal(f.surface.element.querySelector('.roster-current-role').textContent, 'Role: Implementation');
   assert.deepEqual([...f.surface.element.querySelectorAll('.roster-history-role')].map(node => node.textContent), ['Role: —', 'Role: Project Manager']);
   const history = [...f.surface.element.querySelectorAll(".roster-history li")];
@@ -1560,7 +1563,7 @@ test("Agents shows a short member ID with the full ID on hover", async () => {
   assert.equal(id.title, "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
   const heading = id.closest("header");
   assert.equal(heading.querySelector("h3").textContent, "One");
-  assert.match(id.previousElementSibling.textContent, /^Member since .+ UTC$/);
+  assert.match(id.previousElementSibling.textContent, /^Member since \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
   f.surface.dispose();
   assert.ok(!heading.querySelector("h3, .roster-member-id"));
 });

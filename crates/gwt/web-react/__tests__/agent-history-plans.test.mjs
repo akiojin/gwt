@@ -30,14 +30,17 @@ const snapshot = { roster_revision: 3, members: [
   { agent_member_id: "m2", issues: [{ issue_number: 7016, reason: "same_spec_continuation" }] },
 ] };
 
-async function mount(state) {
+// A reader in Kyoto sees their own clock, not UTC.
+process.env.TZ = "Asia/Tokyo";
+
+async function mount(state, props = {}) {
   const { document, window } = parseHTML("<!doctype html><html><body></body></html>");
   globalThis.document = document;
   globalThis.window = window;
   const store = createUiStateStore(state);
   const update = change => act(async () => store.update(change));
   const root = createRoot(document.body);
-  await act(async () => root.render(React.createElement(AgentHistoryPlans, { store })));
+  await act(async () => root.render(React.createElement(AgentHistoryPlans, { ...props, store })));
   const cells = () => [...document.querySelectorAll('table[aria-label="Agent history"] tbody tr')]
     .map(row => [...row.children].map(cell => cell.textContent));
   const plans = () => [...document.querySelectorAll('[aria-label="Planned assignments"] li')].map(item => item.textContent);
@@ -47,14 +50,14 @@ async function mount(state) {
 test("AC-1: every agent's sessions are listed newest first with issue, environment, model, reasoning and result", async () => {
   const { document, cells } = await mount({ members, pmMemberIds: ["pm"], rosterRevision: 3, schedule: { snapshot } });
   assert.deepEqual([...document.querySelectorAll('table[aria-label="Agent history"] thead th')].map(cell => cell.textContent),
-    ["Agent", "Issue", "Execution environment", "Model", "Reasoning", "Result", "Started (UTC)"]);
+    ["Agent", "Issue", "Execution environment", "Model", "Reasoning", "Result", "Started"]);
   assert.deepEqual(cells(), [
-    ["Oda", "#7048 Shared state model", "Codex pool", "gpt-6.2", "high", "Waiting for input", "2026-11-20 10:00"],
+    ["Oda", "#7048 Shared state model", "Codex pool", "gpt-6.2", "high", "Waiting for input", "2026-11-20 19:00"],
     // The Project Manager's row is part of the history, and its model is the
     // environment's own when the session recorded none.
-    ["HikariPM", "Project Manager", "Claude pool", "claude-opus", "Tool default", "Running", "2026-11-20 09:00"],
+    ["HikariPM", "Project Manager", "Claude pool", "claude-opus", "Tool default", "Running", "2026-11-20 18:00"],
     // Missing facts are named, never left blank.
-    ["Oda", "#7047", "codex (not registered as an execution environment)", "Tool default", "Tool default", "Stopped", "2026-11-19 10:00"],
+    ["Oda", "#7047", "codex (not registered as an execution environment)", "Tool default", "Tool default", "Stopped", "2026-11-19 19:00"],
   ]);
   assert.equal(document.querySelector("tbody tr:nth-child(2)").dataset.role, "pm");
 });
@@ -92,4 +95,14 @@ test("AC-2: an unread, failed or outdated plan is never shown as the current one
   await update(state => ({ ...state, rosterRevision: 4, schedule: { snapshot } }));
   assert.equal(status(), "Members changed. Refresh plans to see the current plan.");
   assert.deepEqual(plans(), []);
+});
+
+test("mock v4: an issue in the history or the plan opens that issue", async () => {
+  const opened = [];
+  const { document } = await mount({ members, pmMemberIds: ["pm"], rosterRevision: 3, schedule: { snapshot } },
+    { onOpenIssue: number => opened.push(number) });
+  document.querySelector('.agent-history [data-open-issue="7048"]').click();
+  document.querySelector('.agent-plans [data-open-issue="5561"]').click();
+  assert.deepEqual(opened, [7048, 5561]);
+  assert.equal(document.querySelector('.agent-history tr[data-role="pm"] [data-open-issue]'), null);
 });

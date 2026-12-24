@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
@@ -14,6 +14,12 @@ function Counts({ summary }) {
         <span className="work-count-card" key={key} title={key === "block" ? summary?.stuck : undefined}>
           <span className="work-count-label">{label}</span>{" "}
           <b data-count={key}>{summary ? String(summary[key]) : "—"}</b>
+          {key === "block" && summary && (summary.waiting > 0 || summary.stopped > 0) ? (
+            <small data-block-parts>{[
+              summary.waiting > 0 && `${summary.waiting} waiting for you`,
+              summary.stopped > 0 && `${summary.stopped} stopped`,
+            ].filter(Boolean).join(" · ")}</small>
+          ) : null}
         </span>
       ))}
     </div>
@@ -58,7 +64,7 @@ export function WorkTerminalHeader({ previewHost, ...props }) {
 }
 
 function TerminalControls({ readOnly, onBack, onStep, nameProps, issue, purpose, state, elapsed,
-  provider, model, available, input, cache, output, context }) {
+  provider, model, available, input, cache, output, context, reason, session }) {
   const buttonProps = readOnly ? { disabled: true, tabIndex: -1 } : {};
   return (
     <>
@@ -70,9 +76,34 @@ function TerminalControls({ readOnly, onBack, onStep, nameProps, issue, purpose,
       <span className="works-full-usage">
         {nameProps && `${input} input / ${cache} cache / ${output} output · Context ${context}`}
       </span>
+      {session && <SessionControl key={session.key} {...session} buttonProps={buttonProps} />}
+      {reason && <span className="works-full-reason">{reason}</span>}
       <button {...buttonProps} type="button" data-action="previous" aria-label="Previous work" onClick={() => onStep(-1)}>↑</button>
       <button {...buttonProps} type="button" data-action="next" aria-label="Next work" onClick={() => onStep(1)}>↓</button>
     </>
+  );
+}
+
+// Stops or resumes the agent whose terminal is open. A stop asks once, so a
+// stray click cannot halt a run (#3885 FR-015); a control that cannot be used
+// stays in place and says why.
+function SessionControl({ kind, name, disabledReason, onRun, buttonProps }) {
+  const [confirming, setConfirming] = useState(false);
+  if (kind === "resume") {
+    return <button {...buttonProps} type="button" data-action="resume" title={`Continue ${name}'s saved conversation in this window`}
+      onClick={onRun}>Resume</button>;
+  }
+  if (!confirming) {
+    return <button {...buttonProps} type="button" data-action="stop" disabled={buttonProps.disabled || Boolean(disabledReason)}
+      title={disabledReason || "The output stays, and the work can be resumed later"} onClick={() => setConfirming(true)}>Stop agent…</button>;
+  }
+  return (
+    <span className="works-full-confirm" role="group" aria-label={`Stop ${name}?`}>
+      <span>Stop {name}? The output stays, and the work can be resumed.</span>
+      <button {...buttonProps} type="button" data-action="stop-cancel" autoFocus onClick={() => setConfirming(false)}>Keep running</button>
+      <button {...buttonProps} type="button" className="wizard-button destructive" data-action="stop-confirm"
+        onClick={() => { setConfirming(false); onRun(); }}>Stop agent</button>
+    </span>
   );
 }
 
@@ -83,6 +114,7 @@ function WorkIdentity({ row, readOnly }) {
       <div className="work-name-host"><WorkName {...row.nameProps} buttonProps={buttonProps} /></div>
       <span className="work-purpose" title={row.title}>{row.purpose}</span>
       <span className="work-identity">{row.identity}</span>
+      {row.reason && <span className="work-reason" title={row.reason}>{row.reason}</span>}
       <button type="button" className="work-open" disabled={!row.ready} {...buttonProps} onClick={row.onOpen}>
         {row.ready ? "Open terminal" : "Syncing terminal…"}
       </button>
@@ -159,10 +191,13 @@ function WorkRow({ row, readOnly = false }) {
   );
 }
 
-export function WorksOverview({ summaryModel, rows = [], list, emptyHost, unavailable, previewList, previewHost, previewKey }) {
-  const empty = (
+export function WorksOverview({ summaryModel, rows = [], list, emptyHost, unavailable, previewList, previewHost, previewKey, onOpenIssues }) {
+  const emptyNote = (interactive) => (
     <p className="works-empty" hidden={rows.length > 0}>
       {unavailable ? "Local agent activity is unavailable." : "No local agents are active."}
+      {!unavailable && interactive && onOpenIssues ? (
+        <> Agents start on queued issues while the project runs. <button type="button" className="text-button" data-action="open-issues" onClick={onOpenIssues}>Open Issues</button></>
+      ) : null}
     </p>
   );
   return (
@@ -170,7 +205,7 @@ export function WorksOverview({ summaryModel, rows = [], list, emptyHost, unavai
       {summaryModel
         ? <LiveHeading store={summaryModel} previewHost={previewList?.heading} />
         : <OverviewHeading previewHost={previewList?.heading} />}
-      {emptyHost && createPortal(empty, emptyHost)}
+      {emptyHost && createPortal(emptyNote(true), emptyHost)}
       {previewHost && createPortal(
         <>
           <p className="surface-readonly-note">Read-only preview · Select this pane to interact</p>
@@ -188,7 +223,7 @@ export function WorksOverview({ summaryModel, rows = [], list, emptyHost, unavai
           <div className="works-list" role="list" aria-label="Current agent works">
             {rows.map(row => <WorkRow key={row.previewKey} row={row} readOnly />)}
           </div>
-          <div className="works-empty-host">{empty}</div>
+          <div className="works-empty-host">{emptyNote(false)}</div>
         </>,
         previewList.overview
       )}

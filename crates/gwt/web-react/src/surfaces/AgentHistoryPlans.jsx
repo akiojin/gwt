@@ -19,8 +19,20 @@ const REASON_LABELS = {
 };
 const TOOL_DEFAULT = "Tool default";
 
-const utcMinute = value => value && Number.isFinite(Date.parse(value))
-  ? new Date(value).toISOString().replace("T", " ").slice(0, 16) : "Unknown";
+const pad = value => String(value).padStart(2, "0");
+// A session is remembered by the reader's own clock; the exact value stays in the title.
+export function localMinute(value) {
+  const time = value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(time)) return "Unknown";
+  const at = new Date(time);
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+}
+
+// An issue number opens its issue where the page can do so.
+function IssueLink({ number, label, onOpenIssue }) {
+  if (!number || !onOpenIssue) return label;
+  return <button type="button" className="agent-history__issue" data-open-issue={number} onClick={() => onOpenIssue(number)}>{label}</button>;
+}
 
 function issueLabel(item) {
   const title = item.title ? ` ${item.title}` : "";
@@ -38,6 +50,7 @@ export function historyRows(members = []) {
     agent: member.name || item.name || "Unknown agent",
     pm: item.role === "pm",
     issue: issueLabel(item),
+    issueNumber: item.issue_number || null,
     environment: item.environment
       || (item.provider ? `${item.provider} (not registered as an execution environment)` : "Unknown"),
     model: item.model || item.environment_model || TOOL_DEFAULT,
@@ -67,7 +80,7 @@ export function plannedAssignments({ members = [], pmMemberIds = [], rosterRevis
   return { status: "", rows };
 }
 
-function HistoryPlans({ store }) {
+function HistoryPlans({ store, onOpenIssue }) {
   const model = useStoreSelector(store, selectModel) || {};
   const history = historyRows(model.members);
   const plan = plannedAssignments(model);
@@ -91,7 +104,7 @@ function HistoryPlans({ store }) {
                   <th scope="col">Model</th>
                   <th scope="col">Reasoning</th>
                   <th scope="col">Result</th>
-                  <th scope="col">Started (UTC)</th>
+                  <th scope="col">Started</th>
                 </tr>
               </thead>
               <tbody>
@@ -101,12 +114,12 @@ function HistoryPlans({ store }) {
                       {row.agent}
                       {row.pm ? <span className="window-role-badge">PM</span> : null}
                     </td>
-                    <td>{row.issue}</td>
+                    <td><IssueLink number={row.issueNumber} label={row.issue} onOpenIssue={onOpenIssue} /></td>
                     <td>{row.environment}</td>
                     <td>{row.model}</td>
                     <td>{row.reasoning}</td>
                     <td>{row.result}</td>
-                    <td>{utcMinute(row.startedAt)}</td>
+                    <td title={row.startedAt || undefined}>{localMinute(row.startedAt)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -124,7 +137,7 @@ function HistoryPlans({ store }) {
           <ol aria-label="Planned assignments">
             {plan.rows.map(row => (
               <li key={row.key} data-member-id={row.memberId} data-issue-number={row.issueNumber}>
-                <strong>{`${row.agent} → #${row.issueNumber}`}</strong>
+                <strong>{`${row.agent} → `}<IssueLink number={row.issueNumber} label={`#${row.issueNumber}`} onOpenIssue={onOpenIssue} /></strong>
                 <span className="roster-plan-reason">{row.reason}</span>
                 <span className="agent-plans__badge">Planned</span>
               </li>
@@ -197,7 +210,7 @@ function MemberStats({ member, number }) {
   ));
 }
 
-const PAST_COLUMNS = ["Agent", "Kind", "Issues", "Period (UTC)", "Posts"];
+const PAST_COLUMNS = ["Agent", "Kind", "Issues", "Period", "Posts"];
 
 function PastContributors({ contributors, complete, date, number }) {
   const stats = [
@@ -214,7 +227,7 @@ function PastContributors({ contributors, complete, date, number }) {
           <div key={label} className="roster-stat"><b>{number(complete === false ? null : value)}</b><span>{label}</span></div>
         ))}
       </div>
-      <p className="roster-description">Previous contributors recorded in sessions and Board. Periods are shown in UTC.</p>
+      <p className="roster-description">Previous contributors recorded in sessions and Board. Times are in your local time.</p>
       <table>
         <thead><tr>{PAST_COLUMNS.map(label => <th key={label}>{label}</th>)}</tr></thead>
         <tbody>
@@ -250,7 +263,7 @@ function CurrentWork({ member, current, title, onOpen, date, recordedConfig, rec
         <li className="roster-now">
           <small>Now</small>
           <button type="button" onClick={onOpen}>{current.issue_number ? `#${current.issue_number}` : "—"} {title}</button>
-          <small className="roster-current-start">{started === "—" ? "Started: —" : `Started: ${started} UTC`}</small>
+          <small className="roster-current-start">{started === "—" ? "Started: —" : `Started: ${started}`}</small>
           <small className="roster-current-config">{recordedConfig(record)}</small>
           <small className="roster-current-role">{recordedRole(record)}</small>
           <span>Current work</span>
@@ -272,7 +285,7 @@ function AssignmentHistory({ member, current, date, recordedConfig, recordedRole
         {entries.length === 0 && <li>No assignment history yet.</li>}
         {entries.map(item => (
           <li key={item.session_id}>
-            <small>{date(item.started_at)} – {date(item.ended_at)} UTC</small>
+            <small>{date(item.started_at)} – {date(item.ended_at)}</small>
             <span>{item.issue_number ? `#${item.issue_number}` : "—"} {item.title || "—"}</span>
             <small className="roster-history-config">{recordedConfig(item)}</small>
             <small className="roster-history-role">{recordedRole(item)}</small>
@@ -352,10 +365,10 @@ function PmIdentity({ name, reason, onOpenWork, onOpenTerminal }) {
   );
 }
 
-export function AgentHistoryPlans({ store, pmIdentity, rowContents = [], capacity, assignment, past, reviewHost, reviews, disabled, onOpenReview }) {
+export function AgentHistoryPlans({ store, pmIdentity, rowContents = [], capacity, assignment, past, reviewHost, reviews, disabled, onOpenReview, onOpenIssue }) {
   return (
     <>
-      <MemoHistoryPlans store={store} />
+      <MemoHistoryPlans store={store} onOpenIssue={onOpenIssue} />
       {pmIdentity && createPortal(<PmIdentity {...pmIdentity} />, pmIdentity.host)}
       {rowContents.map(({ host, memberId, ...props }) =>
         createPortal(<MemberRowContent {...props} />, host, `member:${memberId}`))}
@@ -364,7 +377,7 @@ export function AgentHistoryPlans({ store, pmIdentity, rowContents = [], capacit
       {assignment && createPortal(
         <>
           <h3>{assignment.member.name}</h3>
-          <p>Member since {assignment.date(assignment.member.created_at)} UTC</p>
+          <p>Member since {assignment.date(assignment.member.created_at)}</p>
           <p className="roster-member-id" title={assignment.shortId.title}>Member ID: {assignment.shortId.text}</p>
         </>, assignment.identityHost)}
       {assignment && createPortal(

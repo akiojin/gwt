@@ -17,7 +17,7 @@ const windows = [
 const live = windows.slice(0, 2).map((w, i) => ({ window_id: w.id, session_id: w.session_id, runtime_incarnation: i + 1, is_pm: !!w.is_pm, issue_number: w.is_pm ? null : 4777,
   current_task: w.is_pm ? "Coordinate the current project work" : null }));
 function catalog(wins, version = 1) { return { version, runtimeStates: {}, appState: { active_tab_id: "p", tabs: [{ id: "p", workspace: { windows: wins } }] } }; }
-async function fixture(telemetry = null, initialCatalog = catalog(windows), previewAvailable = () => true, observed = false, initialActivity = { agents: live, count: 2 }) {
+async function fixture(telemetry = null, initialCatalog = catalog(windows), previewAvailable = () => true, observed = false, initialActivity = { agents: live, count: 2 }, surfaceOptions = {}) {
   const { createWorksSurface } = await import(moduleUrl);
   const { document, window } = parseHTML("<main></main>");
   const frames = new Set();
@@ -32,7 +32,7 @@ async function fixture(telemetry = null, initialCatalog = catalog(windows), prev
   const systemSettingsModel = createUiStateStore({ worksPreviewLines: 3 }, options);
   const summaryModel = createUiStateStore({ running: 0, block: 0, idle: 0, error: 0 }, options);
   const workProjectionModel = createUiStateStore({ projection: { active_works: [] } }, options);
-  const surface = createWorksSurface({ workProjectionModel, onOpenBoard() {}, projectKey: observed ? "project" : undefined, document, windowCatalogModel, activityModel, rosterModel, systemSettingsModel, summaryModel,
+  const surface = createWorksSurface({ ...surfaceOptions, workProjectionModel, onOpenBoard() {}, projectKey: observed ? "project" : undefined, document, windowCatalogModel, activityModel, rosterModel, systemSettingsModel, summaryModel,
     windowDisplayTitle: w => `${w.agent_name || w.title || "Agent"}${w.dynamic_title ? ` — ${w.dynamic_title}` : ""}`,
     mountTerminal(id, root, options) { let input = runtimes.get(id); if (!input) { input = document.createElement("textarea"); input.className = "xterm"; runtimes.set(id, input); } root.appendChild(input); mounts.push({ id, root, readOnly: options?.readOnly }); },
     onRevokeTerminal(id, root) { revocations.push({ id, root }); },
@@ -379,7 +379,7 @@ test("Works full view reuses one runtime, preserves Esc and returns to the list 
   surface.element.querySelector('[data-action="next"]').click();
   assert.equal(surface.isVisible("one"), true);
   assert.ok(mounts.filter(mount => mount.id === "one").every(mount => mount.root === nativeRoot), "one native root survives list/full/previous/next");
-  assert.equal(surface.element.querySelector('[aria-label*="Stop"], [aria-label*="Close"]'), null);
+  assert.equal(surface.element.querySelector('[aria-label*="Close"]'), null);
 });
 
 test("Works batches bursts, resolves synchronous navigation and rejects ended or rebound assignments", async () => {
@@ -1039,4 +1039,55 @@ test("Works removed shell without a native clears old queued bytes before same-i
   batcher.flushNow();
   assert.deepEqual(writes, [], "the new Session cannot receive the old id-keyed batch");
   f.dispose();
+});
+
+test("mock v4: a row says why its agent is not moving, and a working one does not", async () => {
+  const wins = [{ ...windows[0], status: "waiting" }, { ...windows[1], status: "running" }];
+  const state = { ...catalog(wins), waitingDetails: { one: "Allow the command to run?", pm: "ignored while running" } };
+  const f = await fixture(null, state, undefined, false, undefined, { issueReason: number => `Issue ${number} waits for a decision` });
+  const reason = id => f.surface.element.querySelector(`.works-list .work-row[data-window-id="${id}"] .work-reason`)?.textContent;
+  assert.equal(reason("one"), "Allow the command to run?");
+  assert.equal(reason("pm"), undefined);
+  f.windowCatalogModel.update(({ catalog }) => ({ catalog: { ...catalog, waitingDetails: {}, version: 2 } })); f.flush();
+  assert.equal(reason("one"), "Issue 4777 waits for a decision", "the issue's own reason is used when the runtime gave none");
+  f.windowCatalogModel.update(({ catalog }) => ({ catalog: { ...catalog, runtimeStates: { one: "error" }, haltDetails: { one: "Exited with code 1" }, version: 3 } })); f.flush();
+  assert.equal(reason("one"), "Exited with code 1");
+});
+
+test("mock v4: the open terminal stops its agent after one confirmation and resumes a stopped one", async () => {
+  const stopped = [], resumed = [];
+  const f = await fixture(null, projectCatalog(), undefined, true, undefined, { onStop: id => stopped.push(id), onResume: id => resumed.push(id) });
+  const act = action => f.surface.element.querySelector(`.works-full-header [data-action="${action}"]`);
+  const click = async action => { act(action).click(); await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve)); };
+  assert.equal(f.surface.element.querySelector('.works-list [data-action="stop"]'), null, "the list has no one-click stop");
+  f.surface.openWork(live[0]);
+  await click("stop");
+  assert.deepEqual(stopped, [], "one click only asks");
+  assert.match(f.surface.element.querySelector(".works-full-confirm").textContent, /Stop One\?/);
+  await click("stop-cancel");
+  assert.equal(f.surface.element.querySelector(".works-full-confirm"), null);
+  await click("stop"); await click("stop-confirm");
+  assert.deepEqual(stopped, ["one"]);
+  f.surface.openWork(live[1]);
+  assert.equal(act("stop").disabled, true);
+  assert.match(act("stop").title, /Project Manager/);
+  const ended = projectCatalog([{ ...windows[0], persist: false, status: "stopped" }], 2);
+  f.surface.showList();
+  f.activity.applyAgentActivitySnapshot(activitySnapshot([live[1]], 1));
+  f.windowCatalogModel.update(() => ({ catalog: ended })); f.flush();
+  assert.equal(f.surface.openWork("one"), true);
+  assert.equal(act("stop"), null);
+  await click("resume");
+  assert.deepEqual(resumed, ["one"]);
+});
+
+test("mock v4: the project is started and stopped where its agents are listed", async () => {
+  const { document } = parseHTML("<main></main>");
+  const control = document.createElement("span"); control.className = "project-autonomy";
+  const opened = [];
+  const f = await fixture(null, catalog([]), undefined, false, { agents: [], count: 0 }, { autonomyControl: control, onOpenIssues: () => opened.push(true) });
+  assert.ok(f.surface.element.querySelector(".works-controls").contains(control));
+  assert.match(f.surface.element.querySelector(".works-empty").textContent, /No local agents are active\./);
+  f.surface.element.querySelector('.works-empty-host [data-action="open-issues"]').click();
+  assert.deepEqual(opened, [true]);
 });

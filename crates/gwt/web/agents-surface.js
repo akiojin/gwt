@@ -54,11 +54,17 @@ const traitsSummary = member => {
   return [traitLabel("preset_kind", traits.preset_kind), traitLabel("proficiency", traits.proficiency), traits.reasoning_level && `Reasoning ${traitLabel("reasoning_level", traits.reasoning_level)}`,
     traits.speed && `Speed ${traitLabel("speed", traits.speed)}`, excerpt].filter(Boolean).join(" · ");
 };
-const date = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString().replace("T", " ").slice(0, 16) : "—";
+// Times read by the reader's own clock.
+function date(value) {
+  const time = value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(time)) return "—";
+  const at = new Date(time), pad = part => String(part).padStart(2, "0");
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+}
 
 export function createAgentsSurface({ document, mountToolNavigation, storage, executionEnvironmentsModel, rosterModel, activityModel, windowCatalogModel,
   tuningController, pmSettingsPanel, scheduleModel, switchModel, onSwitch = () => {}, onOpenSavedWork = () => {}, onContinueSavedWork = () => {}, isContinuePending = () => false, onReassign = () => {}, onRefreshSchedule = () => {},
-  onAddMember = () => {}, onMoveMember = () => {}, onRemoveMember = () => {}, onSetTraits = () => {}, onSetEnvironmentPriority = () => {}, onSetAvatar = () => {}, onRenameMember = () => {}, onRetryName = () => {}, onNavigateProject = () => {}, onReloadProfile = null, onOpenWork = () => {}, onOpenPmTerminal = () => {} }) {
+  onAddMember = () => {}, onMoveMember = () => {}, onRemoveMember = () => {}, onSetTraits = () => {}, onSetEnvironmentPriority = () => {}, onSetAvatar = () => {}, onRenameMember = () => {}, onRetryName = () => {}, onNavigateProject = () => {}, onReloadProfile = null, onOpenWork = () => {}, onOpenPmTerminal = () => {}, onOpenIssue }) {
   const element = document.createElement("section"); element.className = "agents-surface";
   element.innerHTML = `<header class="roster-heading"><h2></h2><div class="roster-tabs" role="tablist" aria-label="Agent history views" data-project-only><button type="button" id="roster-tab-team" data-tab="team" role="tab" aria-controls="roster-team" aria-selected="true">Team</button><button type="button" id="roster-tab-past" data-tab="past" role="tab" aria-controls="roster-past" aria-selected="false" tabindex="-1">Past</button></div></header>
     <div class="roster-pm-identity" role="group" aria-label="Project Manager" hidden></div>
@@ -114,7 +120,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   const toolNavigation = mountToolNavigation?.(element);
   let view = "project";
   const historyPlansStore = createUiStateStore({ members: [], pmMemberIds: [], rosterRevision: null, schedule: {} });
-  const historyPlans = mountIsland("agent-history-plans", element.querySelector(".agent-history-plans-host"), { store: historyPlansStore });
+  const historyPlans = mountIsland("agent-history-plans", element.querySelector(".agent-history-plans-host"), { store: historyPlansStore, onOpenIssue });
   const memberRows = new Map();
   const nameFields = new Map();
   const memberPriority = memberId => executionEnvironmentsModel?.read().view?.agent_priorities?.[memberId];
@@ -639,7 +645,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     // Commit before selectReview looks up the button and syncPreview clones it.
     const field = selected && memberNameField(selected);
     historyPlans.update({
-      store: historyPlansStore, rowContents, reviewHost, onOpenReview: openReview,
+      store: historyPlansStore, onOpenIssue, rowContents, reviewHost, onOpenReview: openReview,
       pmIdentity: pm && {
         host: identity, name: pm.agent_name || "Project Manager", reason: catalog.waitingDetails?.[pm.id],
         onOpenWork: pmTarget && (() => {

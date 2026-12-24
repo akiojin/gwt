@@ -2544,6 +2544,9 @@ pub enum UpdateAutoApplyPhase {
 pub struct ProjectAgentAggregate {
     pub running_count: usize,
     pub block_count: usize,
+    /// The part of `block_count` that waits for the operator's input.
+    #[serde(default)]
+    pub waiting_count: usize,
     #[serde(default)]
     pub idle_count: usize,
     pub error_count: usize,

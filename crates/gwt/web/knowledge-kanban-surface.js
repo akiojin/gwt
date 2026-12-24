@@ -596,6 +596,12 @@ export function issueRowStateModel({
   };
 }
 
+// What an issue is held for, in the words its Issues row shows.
+export function issueWaitingReason(entry) {
+  return (entry && issueRowSecondaryItems({ entry, primary: issueRowPrimaryView({ entry }) })
+    .find(item => item.key === "reason")?.label) || "";
+}
+
 // SPEC #3885 Phase 5 (T-035 / FR-023): the detail pane's AC progress. Only the
 // `- [ ] AC-N:` checklist lines count — the same shape Issues'
 // readiness gate reads — so the gauge never disagrees with "Missing AC".
