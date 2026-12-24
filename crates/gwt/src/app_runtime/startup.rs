@@ -160,6 +160,8 @@ pub(super) enum RestoreRefusal {
     LaunchNotStarted,
     WindowClosed,
     WindowNotOpen,
+    /// The agent was interrupted again after its one automatic resume.
+    InterruptedRepeatedly,
     NotAutoResumeCandidate,
     Stale,
     /// The Session carries no conversation handle gwt could hand the agent
@@ -204,6 +206,7 @@ impl RestoreRefusal {
             Self::LaunchNotStarted => "launch_not_started".to_string(),
             Self::WindowClosed => "window_closed".to_string(),
             Self::WindowNotOpen => "window_not_open".to_string(),
+            Self::InterruptedRepeatedly => "interrupted_repeatedly".to_string(),
             Self::NotAutoResumeCandidate => "not_auto_resume_candidate".to_string(),
             Self::Stale => "stale".to_string(),
             Self::NoResumeSession => "no_resume_session".to_string(),
@@ -244,6 +247,7 @@ impl RestoreRefusal {
             "worktree_already_restoring" => Self::WorktreeAlreadyRestoring,
             "worktree_missing" => Self::WorktreeMissing,
             "window_closed" => Self::WindowNotOpen,
+            "interrupted_repeatedly" => Self::InterruptedRepeatedly,
             "needs_human" => Self::MonitorHold("needs_human"),
             "failure_hold" => Self::MonitorHold("failure_hold"),
             "launch_revoked" => Self::MonitorHold("launch_revoked"),
@@ -506,6 +510,8 @@ pub(super) struct StartupRestoreFacts {
     pub has_placeholder: bool,
     /// [`startup_auto_resume_window_was_open`].
     pub window_was_open: bool,
+    /// [`gwt_agent::Session::interrupted_repeatedly`].
+    pub interrupted_repeatedly: bool,
     /// [`gwt_agent::Session::exact_auto_resume_candidate`].
     pub auto_resume_candidate: bool,
     /// The project was open when an in-place update began (Issue #4038 AC-4).
@@ -564,6 +570,9 @@ pub(super) fn startup_restore_selection(facts: StartupRestoreFacts) -> Result<()
     }
     if !facts.resumes_after_update && !facts.fresh {
         return Err(RestoreRefusal::Stale);
+    }
+    if facts.interrupted_repeatedly {
+        return Err(RestoreRefusal::InterruptedRepeatedly);
     }
     // Issue #4143 (AC-2): a Session with no conversation handle cannot be
     // resumed, so restoring it only produces a pane that sits idle.
@@ -1023,6 +1032,8 @@ impl AppRuntime {
                 worktree_exists: session.worktree_path.is_dir(),
                 has_placeholder: placeholder_tab.is_some(),
                 window_was_open: startup_auto_resume_window_was_open(&session),
+                interrupted_repeatedly: session.interrupted_repeatedly()
+                    && !gwt::pm_registry::is_pm_worktree(&session.worktree_path),
                 auto_resume_candidate: session.exact_auto_resume_candidate(),
                 resumes_after_update,
                 fresh: startup_auto_resume_is_fresh(&session, now),

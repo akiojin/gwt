@@ -93,6 +93,11 @@ pub(crate) struct OwnerRestoreRefusal {
     pub retryable: bool,
 }
 
+/// Shown on the paused window of a conversation that needs a person now.
+pub const INTERRUPTED_REPEATEDLY_DETAIL: &str =
+    "This agent was interrupted again after it had been resumed automatically, \
+     so it stays paused. Resume it when you want it to try again.";
+
 /// Known restore admission decisions that do not describe a failed launch.
 pub fn is_expected_restore_exclusion(code: &str) -> bool {
     matches!(
@@ -113,6 +118,7 @@ pub fn is_expected_restore_exclusion(code: &str) -> bool {
             | "launch_revoked"
             | "unregistered_pm"
             | "window_closed"
+            | "interrupted_repeatedly"
     )
 }
 
@@ -611,6 +617,13 @@ pub(crate) fn prepare_owner_saved_session_restore(
         ));
     }
     if restore.origin == gwt_agent::SessionLaunchOrigin::AutomaticRestore {
+        if !is_pm && session.interrupted_repeatedly() {
+            return Err(restore.refuse(
+                "interrupted_repeatedly",
+                INTERRUPTED_REPEATEDLY_DETAIL,
+                false,
+            ));
+        }
         if !session.restore_window_on_startup {
             // Issue #6991: an expected exclusion, not a launch failure. A
             // non-Stopped status still passes the GUI's legacy "window was

@@ -836,11 +836,55 @@ fn normalize_project_sessions(project_root: &Path, sessions_dir: &Path) {
                 && current.worktree_path.exists()
                 && current.should_mark_interrupted_from_lifecycle()
             {
-                current.update_status(gwt_agent::AgentStatus::Interrupted);
+                if crate::pm_registry::is_pm_worktree(&current.worktree_path) {
+                    // The PM has its own backoff and always comes back.
+                    current.update_status(gwt_agent::AgentStatus::Interrupted);
+                } else {
+                    current.record_interruption();
+                }
             }
             Ok(())
         }) {
             tracing::warn!(%error, session_id = id, "owner startup Session normalization retained for retry");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AC-017, AC-018 of specs/core/agent-interruption-lifecycle.md.
+    #[test]
+    fn a_host_lost_mid_turn_counts_once_and_the_pm_is_exempt() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("repo");
+        let pm = gwt_core::paths::gwt_project_dir_for_repo_path(&root).join("pm/worktree");
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let normalize = |worktree: &Path, count: u8| {
+            std::fs::create_dir_all(worktree).unwrap();
+            let mut session =
+                gwt_agent::Session::new(worktree, "work", gwt_agent::AgentId::ClaudeCode);
+            session.project_state_root = Some(root.clone());
+            session.consecutive_interruptions = count;
+            session.record_hook_event("PreToolUse");
+            session.save(&sessions).unwrap();
+            // A second start of the host sees the same interruption.
+            for _ in 0..2 {
+                normalize_project_sessions(&root, &sessions);
+            }
+            let path = sessions.join(format!("{}.toml", session.id));
+            let session = gwt_agent::Session::load(&path).unwrap();
+            assert_eq!(session.status, gwt_agent::AgentStatus::Interrupted);
+            session
+        };
+        std::fs::create_dir_all(&root).unwrap();
+        let first = normalize(&root, 0);
+        assert_eq!(first.consecutive_interruptions, 1);
+        assert!(!first.interrupted_repeatedly());
+        assert!(normalize(&root, 1).interrupted_repeatedly());
+        assert!(crate::pm_registry::is_pm_worktree(&pm), "{}", pm.display());
+        assert_eq!(normalize(&pm, 0).consecutive_interruptions, 0);
     }
 }

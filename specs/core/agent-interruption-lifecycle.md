@@ -2,7 +2,7 @@
 id: agent-interruption-lifecycle
 title: Agent window 完了セマンティクス（DONE 廃止・明示 STOP 保持・Interrupted 回復）
 area: core
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on:
@@ -88,6 +88,8 @@ Agent window では、PTY process の終了という観測事実、agent turn �
 - **FR-002**: internal WindowState に Interrupted を追加し、serde / protocol enum generation / frontend normalization を通じて同じ wire value を伝播する。
 - **FR-003**: live PTY Stopped 経路は explicit intent と lifecycle evidence を区別する。explicit STOP / Close は Stopped、completed Stop boundary がなく lifecycle interruption evidence がある observed exit は Interrupted、Error は Error とする。
 - **FR-004**: Session は serde-defaulted な consecutive interruption count を保持する。最初の interruption は 1、二度目は 2 とし、2 以上では auto-resume しない。exact auto-resume successor は spawn 前に source count を継承する。completed Stop boundary と manual Restart / Resume success で 0 に reset する。
+- **FR-061**（v6）: 回数に数えるのは、Agent が作業の途中のまま、持ち主のプロセスが終了の手順を踏まずに消えた場合とする。gwt の終了と更新のように、手順を踏んで止めた場合は数えない。PM は数えず、再開の間隔を空ける PM の仕組みに従う。
+- **FR-062**（v6）: 回数が 2 に達した Agent は、窓を残し、自動で再開しない理由と、手動で再開できることを表示する。Issue の席を持つ場合は、理由を付けて席を返す。
 - **FR-005**: Interrupted auto-resume は exact provider session id、existing worktree、single live conversation、retry budget をすべて満たす場合だけ、同一 window で行う。recovery 中に transient Stopped、Work Done、finished notice を確定せず、success または terminal INTR だけを投影する。
 - **FR-006**: Interrupted detail は終了直前の non-empty screen tail、classification reason、retry count、auto/manual recovery result を保持する。
 - **FR-007**: explicit STOP は PTY を停止し、Work-backed Session では停止完了応答前に Paused Work を耐久記録し、window を in-memory の `persist=false` として current app session 内だけ保持する。Session の Stopped と `restore_window_on_startup=false` は一つの durable update 境界で記録する。Pause 永続化失敗は STOP 自体を妨げないが、可視化して再試行可能にする。Stop All も同じ per-window contract を使う。（廃止済み：設計正本 #7007 項目 259(2),179(5) の決定「全エージェント停止は廃止する」により、この行のうち「全エージェント停止 / Stop All」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
@@ -263,3 +265,4 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - v3 r1（2026-12-08、#8149）：原典に同じ ID の無い行を原典（Issue #3340 のコメント 5173567134）と照合し、翻訳で句・参照が落ちていた 3 行（AC-028＝AS-26、AC-040＝AS-38、FR-054＝#5495）を原典の全文に差し替えた。原典にあって仕様に無かった 3 件（#4783 AC-R8 の Acceptance を AC-058、#3504 addendum と #3927 の Success criteria の検証項目を NF-009・NF-010）と、#3756 addendum の Out of scope の 1 項目（#3758 / #3752 は独立 owner）を対象外へ、原文のまま追加した。既存 ID の付け替えはない。
 - v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-007。文面は変えていない。
 - v5 r1（2026-12-23、#8144）：段0 の反例 9 の結果（<https://github.com/akiojin/gwt/issues/8144#issuecomment-7980268655>）を受け、FR-047・AC-050 に、PM の有効な割当を持つ同居の席の例外を加え、AC-059 を追加した。1 Session の既定は残した。execution-gate-removal との既存の食い違いは、所在だけを依存仕様の節に記録した。根拠：追補案（<https://github.com/akiojin/gwt/issues/8144#issuecomment-7980410038>、同日承認）。
+- v6 r1（2026-12-25、#3340）：FR-004 の回数を、実際に数えて使うようにした。あわせて、何を 1 回と数えるか（FR-061）と、2 回目に止めた後の扱い（FR-062）を足した。任された範囲での決定であり、後から変えられる。

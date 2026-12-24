@@ -15437,13 +15437,14 @@ impl AppRuntime {
                 }
                 let combined = combined_window_id(&tab.id, &window.id);
                 if crate::runtime_support::window_is_agent_pane(window) {
-                    if self.restored_window_is_exact_auto_resume_candidate(window) {
-                        continue;
-                    }
-                    seeded.push((
-                        combined,
-                        Self::EXACT_SESSION_RESTORE_UNAVAILABLE_DETAIL.to_string(),
-                    ));
+                    let detail = match self.restored_window_session(window) {
+                        Some(session) if session.interrupted_repeatedly() => {
+                            gwt::project_runtime::installation::INTERRUPTED_REPEATEDLY_DETAIL
+                        }
+                        Some(_) => continue,
+                        None => Self::EXACT_SESSION_RESTORE_UNAVAILABLE_DETAIL,
+                    };
+                    seeded.push((combined, detail.to_string()));
                 } else {
                     seeded.push((
                         combined,
@@ -15456,19 +15457,17 @@ impl AppRuntime {
         self.window_details.extend(seeded);
     }
 
-    /// True when a restored, stopped Agent-family placeholder is backed by a
-    /// persisted session that supports exact resume (real provider session id
+    /// The persisted session behind a restored, stopped Agent-family
+    /// placeholder when it supports exact resume (real provider session id
     /// and an existing worktree) — the same gate the startup auto-resume queue
     /// applies to placeholder-backed sessions (SPEC-1921 Phase 65).
-    fn restored_window_is_exact_auto_resume_candidate(
+    fn restored_window_session(
         &self,
         window: &gwt::PersistedWindowState,
-    ) -> bool {
-        let Some(session_id) = window.session_id.as_deref() else {
-            return false;
-        };
+    ) -> Option<gwt_agent::Session> {
+        let session_id = window.session_id.as_deref()?;
         let path = self.sessions_dir.join(format!("{session_id}.toml"));
-        gwt_agent::Session::load(&path).is_ok_and(|session| {
+        gwt_agent::Session::load(&path).ok().filter(|session| {
             session.exact_resume_session_id().is_some() && session.worktree_path.exists()
         })
     }

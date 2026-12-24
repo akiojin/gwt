@@ -1175,6 +1175,23 @@ mod tests {
         assert_eq!(fixture.restore(), None);
     }
 
+    /// AC-018 of specs/core/agent-interruption-lifecycle.md.
+    #[test]
+    fn only_a_second_interruption_in_a_row_stops_the_automatic_restore() {
+        for (count, refusal) in [(1, None), (2, Some("interrupted_repeatedly"))] {
+            let mut fixture = Fixture::new();
+            assert!(fixture.tick(80).is_empty());
+            fixture.save_monitor();
+            gwt_agent::update_session(&fixture.sessions, SESSION, |session| {
+                session.consecutive_interruptions = count - 1;
+                session.record_interruption();
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(fixture.restore().as_deref(), refusal);
+        }
+    }
+
     #[test]
     fn issue_8938_wait_ends_300_seconds_after_the_host_started() {
         let mut fixture = Fixture::new();

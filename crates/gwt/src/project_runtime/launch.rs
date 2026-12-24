@@ -525,6 +525,9 @@ pub fn prepare_agent_launch(
         let agent_id = config.agent_id.clone();
         let mut session =
             initialize_launch_session(&worktree_path, Path::new(&project_root), &config);
+        if let Some(source) = predecessor.as_ref().filter(|_| config.automatic_restore) {
+            session.inherit_interruption_count(source);
+        }
         gwt::account_switch::record_launch_account(
             &mut session,
             predecessor.as_ref(),
