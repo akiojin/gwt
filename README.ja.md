@@ -3278,7 +3278,8 @@ release head とその CI は変わりません。ローカルで `develop` に�
 リリースできます。`bump` 入力は `auto`（既定）/ `patch` / `minor` / `major`。
 `auto` がメジャーになることはありません。コミットの breaking marker は
 Release PR 本文に列挙されるだけで、メジャー昇格は `major` を明示した場合のみです。
-生成された Release PR をレビューしてマージすると、`main` 側でリリース
+Release PR は Draft で作られます。内容を確認して Ready にすると、必須 CI の成功後に
+自動でマージされ、`main` 側でリリース
 パイプライン（タグ・GitHub Release・各プラットフォームのバイナリ）が走り
 ます。リリース復旧手順は `.claude/commands/release.md` にあります。
 

@@ -285,7 +285,9 @@ jobs:
             gh pr edit "$EXISTING" --title "chore(release): ${TAG_NAME}" --add-label release --body-file "$BODY_FILE"
             PR_URL=$(gh pr view "$EXISTING" --json url -q '.url')
           else
-            PR_URL=$(gh pr create --base main --head "$RELEASE_BRANCH" --title "chore(release): ${TAG_NAME}" --label release --body-file "$BODY_FILE")
+            # Draft: auto-merge.yml arms a Ready PR, and merging this one
+            # publishes a formal release. The owner approves by marking it Ready.
+            PR_URL=$(gh pr create --draft --base main --head "$RELEASE_BRANCH" --title "chore(release): ${TAG_NAME}" --label release --body-file "$BODY_FILE")
           fi
           rm -f "$BODY_FILE"
 

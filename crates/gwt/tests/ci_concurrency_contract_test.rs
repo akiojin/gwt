@@ -856,18 +856,17 @@ fn the_changed_file_classifier_reads_a_merge_group_from_its_own_diff() {
     );
 }
 
-/// Issue #8213: a newer push to the same ref cancels the release run in
-/// flight; the newer tree contains the cancelled one. Cancelling is safe
-/// because the release is created in one final step after every asset is
-/// ready (pinned by release_workflow_contract_test.rs), so a cancelled run
-/// leaves no draft behind.
+/// Issue #8213: a release run in flight is never cancelled. The build takes
+/// longer than the usual gap between merges, so cancelling it on every push
+/// left develop without a finished candidate. GitHub keeps one pending run per
+/// group, the newest, whose tree contains every push that waited.
 #[test]
-fn release_workflow_cancels_a_superseded_release_run() {
+fn release_workflow_finishes_the_run_in_flight() {
     let doc = workflow(RELEASE_WORKFLOW);
     let block = concurrency(RELEASE_WORKFLOW, &doc);
     assert!(
-        cancel_in_progress(RELEASE_WORKFLOW, &block),
-        "{RELEASE_WORKFLOW}: cancel-in-progress must be true"
+        !cancel_in_progress(RELEASE_WORKFLOW, &block),
+        "{RELEASE_WORKFLOW}: cancel-in-progress must be false"
     );
 }
 
