@@ -2176,6 +2176,8 @@ fn sample_runtime_with_events(
         pool_account_logins: HashMap::new(),
         decision_answers_sent: HashSet::new(),
         decision_answers_in_flight: HashMap::new(),
+        overall_pm: Default::default(),
+        known_themes: Default::default(),
         decision_answer_sequence: 0,
         issue_monitor_review_dispatch_windows: HashSet::new(),
         terminal_close_candidates: HashMap::new(),
@@ -12091,6 +12093,7 @@ fn commit_pm_worktree_change(worktree: &Path, file: &str, contents: &str, messag
 
 fn pm_wake_inbox_item(number: u64, state: gwt::MonitorInboxState) -> gwt::IssueMonitorInboxItem {
     gwt::IssueMonitorInboxItem {
+        start_waits: Vec::new(),
         dependency: None,
         issue: gwt::IssueMonitorIssue {
             author_login: None,
@@ -12892,6 +12895,7 @@ fn update_resume_marker_for(
         }],
         attempt: 1,
         helper_pid: None,
+        target_exe: None,
     }
 }
 
@@ -13265,6 +13269,8 @@ mod managed_codex_config_tests;
 mod managed_launch_tests;
 #[cfg(test)]
 mod monitor_feedback_tests;
+#[cfg(test)]
+mod overall_pm_tests;
 #[cfg(test)]
 mod pane_control_tests;
 #[cfg(test)]

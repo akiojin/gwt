@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 
 use crate::protocol::{IndexSearchMatchMode, IndexSearchScope};
 
+use super::pm_overall::OverallPmCommand;
 use super::{
     memory::MemoryAddCommand, perf::PerfCommand, workflow::WorkflowBypassMode, ActionsCommand,
     CliCommand, CliEnv, CliParseError, DaemonCommand, DiagnosticsCommand, HookCommand,
@@ -965,6 +966,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             body: required_string(params, "body")?,
             labels: optional_string_vec(params, "labels")?,
             owner_check: issue_owner_check(params)?,
+            theme_check: issue_theme_check(params)?,
         }),
         "issue.edit" => CliCommand::Issue(IssueCommand::Edit {
             number: required_u64(params, "number")?,
@@ -999,7 +1001,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             )
             .map_err(|error| {
                 CliParseError::InvalidJson(format!(
-                    "criteria must be a list of {{id, met, evidence}}: {error}"
+                    "criteria must be a list of {{id, met, evidence, owner_approval?, handed_to?}}: {error}"
                 ))
             })?,
             confirm_delivered: optional_bool(params, "confirm_delivered")?.unwrap_or(false),
@@ -1923,7 +1925,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "hook.doctor" => hook_doctor(params)?,
         "memory.add" => memory_add(params)?,
         "decision.register" | "decision.list" | "decision.attach" | "decision.merge"
-        | "decision.answer" | "decision.defer" => {
+        | "decision.answer" | "decision.defer" | "decision.withdraw" => {
             decision_operation(envelope.operation.as_str(), params)?
         }
         "discussion.update" => discussion_update(params)?,
@@ -2595,6 +2597,21 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             reject_unknown_params(params, &[], "pm.theme.list")?;
             CliCommand::Pm(crate::cli::pm::PmCommand::ThemeList)
         }
+        "pm.theme.link" => {
+            reject_unknown_params(params, &["theme", "issue", "from"], "pm.theme.link")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::ThemeLink {
+                theme: required_u64(params, "theme")?,
+                issue: required_u64(params, "issue")?,
+                from: optional_u64(params, "from")?,
+            })
+        }
+        "pm.theme.unlink" => {
+            reject_unknown_params(params, &["theme", "issue"], "pm.theme.unlink")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::ThemeUnlink {
+                theme: required_u64(params, "theme")?,
+                issue: required_u64(params, "issue")?,
+            })
+        }
         "pm.report.list" => CliCommand::Pm(crate::cli::pm::PmCommand::ReportList {
             project_root: optional_string(params, "project_root")?,
         }),
@@ -2643,6 +2660,61 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             project_root: optional_string(params, "project_root")?,
             session_id: optional_string(params, "session_id")?,
         }),
+        "pm.projects" => {
+            reject_unknown_params(params, &[], "pm.projects")?;
+            overall_pm(OverallPmCommand::Projects)
+        }
+        "pm.overall.status" => {
+            reject_unknown_params(params, &[], "pm.overall.status")?;
+            overall_pm(OverallPmCommand::Status)
+        }
+        "pm.overall.set" => {
+            reject_unknown_params(params, &["enabled"], "pm.overall.set")?;
+            overall_pm(OverallPmCommand::Set {
+                enabled: optional_bool(params, "enabled")?
+                    .ok_or(CliParseError::MissingFlag("enabled"))?,
+            })
+        }
+        "pm.forward" => {
+            reject_unknown_params(params, &["projects", "messages"], "pm.forward")?;
+            overall_pm(OverallPmCommand::Forward {
+                messages: optional_string_vec(params, "messages")?,
+                projects: forward_targets(params)?,
+            })
+        }
+        "pm.forward.offer" => {
+            reject_unknown_params(params, &["projects", "messages"], "pm.forward.offer")?;
+            overall_pm(OverallPmCommand::Offer {
+                messages: optional_string_vec(params, "messages")?,
+                projects: optional_string_vec(params, "projects")?,
+            })
+        }
+        "pm.conversation.list" => {
+            reject_unknown_params(
+                params,
+                &["project", "before", "limit"],
+                "pm.conversation.list",
+            )?;
+            overall_pm(OverallPmCommand::Conversation {
+                project: optional_string(params, "project")?,
+                before: optional_string(params, "before")?,
+                limit: optional_u64(params, "limit")?,
+            })
+        }
+        "pm.summary.set" => {
+            reject_unknown_params(params, &["text", "theme"], "pm.summary.set")?;
+            overall_pm(OverallPmCommand::Summary {
+                theme: optional_u64(params, "theme")?,
+                text: required_string(params, "text")?,
+            })
+        }
+        "pm.outcome.report" => {
+            reject_unknown_params(params, &["text", "messages"], "pm.outcome.report")?;
+            overall_pm(OverallPmCommand::Outcome {
+                messages: optional_string_vec(params, "messages")?,
+                text: required_string(params, "text")?,
+            })
+        }
         "workflow.bypass" => CliCommand::Workflow(WorkflowCommand::Bypass {
             mode: WorkflowBypassMode::parse(&required_string(params, "mode")?).ok_or(
                 CliParseError::InvalidValue {
@@ -2690,6 +2762,39 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         requested_project_root,
         declared_block,
     })
+}
+
+/// `projects` of `pm.forward`: `["<project>"]`, or
+/// `[{"project":…,"part":…}]` when the message is about several.
+fn forward_targets(
+    params: &Map<String, Value>,
+) -> Result<Vec<(String, Option<String>)>, CliParseError> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Target {
+        Project(String),
+        Part {
+            project: String,
+            part: Option<String>,
+        },
+    }
+    let targets: Vec<Target> = serde_json::from_value(
+        lookup(params, "projects")
+            .cloned()
+            .ok_or(CliParseError::MissingFlag("projects"))?,
+    )
+    .map_err(|error| CliParseError::InvalidJson(format!("invalid projects: {error}")))?;
+    Ok(targets
+        .into_iter()
+        .map(|target| match target {
+            Target::Project(project) => (project, None),
+            Target::Part { project, part } => (project, part),
+        })
+        .collect())
+}
+
+fn overall_pm(command: OverallPmCommand) -> CliCommand {
+    CliCommand::Pm(crate::cli::pm::PmCommand::Overall(command))
 }
 
 fn issue_label(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> {
@@ -2929,12 +3034,14 @@ fn issue_spec_create(params: &Map<String, Value>) -> Result<CliCommand, CliParse
             title: required_string(params, "title")?,
             body: required_json_or_string(params, "body")?,
             labels: optional_string_vec(params, "labels")?,
+            theme_check: issue_theme_check(params)?,
         }));
     }
     Ok(CliCommand::Issue(IssueCommand::SpecCreateBody {
         title: required_string(params, "title")?,
         body: required_string(params, "body")?,
         labels: optional_string_vec(params, "labels")?,
+        theme_check: issue_theme_check(params)?,
     }))
 }
 
@@ -2956,6 +3063,7 @@ fn decision_operation(
                     "question",
                     "materials",
                     "options",
+                    "option_effects",
                     "recommendation",
                     "reason",
                 ],
@@ -2968,6 +3076,7 @@ fn decision_operation(
                 question: optional_string(params, "question")?,
                 materials: optional_string(params, "materials")?,
                 options: optional_string_vec(params, "options")?,
+                option_effects: optional_string_vec(params, "option_effects")?,
                 recommendation: optional_string(params, "recommendation")?,
                 reason: optional_string(params, "reason")?,
                 session_id: None,
@@ -2998,6 +3107,21 @@ fn decision_operation(
             DecisionCommand::Answer {
                 id: required_string(params, "id")?,
                 answer: required_string(params, "answer")?,
+            }
+        }
+        "decision.withdraw" => {
+            reject_unknown_params(params, &["id", "gone", "subject", "reason"], operation)?;
+            let gone = required_string(params, "gone")?;
+            DecisionCommand::Withdraw {
+                id: required_string(params, "id")?,
+                gone: gwt_core::decision_queue::GonePremise::parse(&gone).ok_or_else(|| {
+                    CliParseError::InvalidJson(format!(
+                        "params.gone must be {}",
+                        gwt_core::decision_queue::GonePremise::NAMES
+                    ))
+                })?,
+                subject: required_string(params, "subject")?,
+                reason: required_string(params, "reason")?,
             }
         }
         _ => {
@@ -3353,6 +3477,23 @@ fn issue_owner_check(
         })?;
     evidence.validate().map_err(CliParseError::InvalidJson)?;
     Ok(Some(evidence))
+}
+
+fn issue_theme_check(
+    params: &Map<String, Value>,
+) -> Result<Option<crate::themes::IssueThemeCheck>, CliParseError> {
+    let Some(value) = lookup(params, "theme_check").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let check: crate::themes::IssueThemeCheck =
+        serde_json::from_value(value.clone()).map_err(|error| {
+            CliParseError::InvalidJson(format!(
+                "invalid theme_check: {error}. {}",
+                crate::themes::THEME_CHECK_RECOVERY
+            ))
+        })?;
+    check.validate().map_err(CliParseError::InvalidJson)?;
+    Ok(Some(check))
 }
 
 fn agent_session_or_env(params: &Map<String, Value>) -> Result<Option<String>, CliParseError> {
@@ -8551,6 +8692,8 @@ mod tests {
                     id: "AC-1".into(),
                     met: true,
                     evidence: "CI".into(),
+                    owner_approval: None,
+                    handed_to: None,
                 }],
                 confirm_delivered: false,
             })
@@ -9435,6 +9578,28 @@ mod tests {
         stopped.status = gwt_agent::AgentStatus::Stopped;
         stopped.save(&sessions).unwrap();
         assert_eq!(send(&a, request.clone()).unwrap()["status"], "unavailable");
+        {
+            // With the overall PM in use it waits for its reader instead.
+            crate::overall_pm::prepare_home().unwrap();
+            crate::overall_pm::set_enabled(true).unwrap();
+            let waits = send(&a, request.clone()).unwrap();
+            assert_eq!(waits["status"], "queued");
+            // An exchange ends with its reply: it is shown once.
+            let reply = json!({"project":a,"kind":"reply","text":"All quiet",
+                "reply_to":waits["message"]["id"]});
+            {
+                let _pm_b = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-b");
+                assert!(crate::cli::pm::peer_context(&b)
+                    .unwrap()
+                    .contains("Please checkpoint"));
+                send(&b, reply).unwrap();
+            }
+            assert!(crate::cli::pm::peer_context(&a)
+                .unwrap()
+                .contains("All quiet"));
+            assert!(crate::cli::pm::peer_context(&a).unwrap().is_empty());
+            crate::overall_pm::set_enabled(false).unwrap();
+        }
         stopped.status = gwt_agent::AgentStatus::Running;
         stopped.save(&sessions).unwrap();
         std::fs::remove_file(gwt_agent::runtime_state_path(
@@ -10640,6 +10805,7 @@ mod tests {
             projects: Vec::new(),
             attempt: 1,
             helper_pid: None,
+            target_exe: None,
         })
         .unwrap();
         assert!(

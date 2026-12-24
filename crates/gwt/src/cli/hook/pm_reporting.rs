@@ -321,7 +321,7 @@ fn with_receipt_lock<T>(
     action()
 }
 
-fn registered_pm_session(worktree: &Path, session: Option<&str>) -> Option<String> {
+pub(super) fn registered_pm_session(worktree: &Path, session: Option<&str>) -> Option<String> {
     if !super::is_resident_pm_worktree(worktree) {
         return None;
     }
@@ -424,7 +424,10 @@ pub(crate) fn handle_user_prompt_submit(worktree: &Path, input: &str) -> io::Res
         });
     let requires_qa = prompt.as_deref().is_some_and(|text| {
         !text.trim().is_empty() && !crate::pm_conversation::internal_prompt(text)
-    });
+    })
+    // The overall PM has no Issues to keep these in; its conversation is
+    // recorded as a whole (#8152).
+        && !crate::overall_pm::is_home_worktree(worktree);
     with_receipt_lock(worktree, &session_id, || {
         let identity = QaTurn {
             session_id: session_id.clone(),
@@ -491,6 +494,15 @@ pub(crate) fn capture_qa_turn(repo: &Path) -> io::Result<Option<QaTurn>> {
             .filter(|receipt| receipt.identity.session_id == session_id && receipt.requires_qa)
             .map(|receipt| receipt.identity))
     })
+}
+
+/// Whether a person's own words started the turn the calling PM is in.
+pub(crate) fn owner_started_this_turn(repo: &Path) -> bool {
+    capture_qa_turn(repo).is_ok_and(|turn| turn.is_some())
+        || crate::cli::pm::ambient_session_id().is_some_and(|session| {
+            crate::overall_pm::conversation::overall_turn_is_from_owner(&session)
+                && crate::overall_pm::is_home_worktree(repo)
+        })
 }
 
 /// A PM-authored instruction is authority only when its original matches the
@@ -946,6 +958,92 @@ mod tests {
         assert_eq!(decisions[1]["decision"], "declined");
         assert_eq!(decisions[1]["number"], serde_json::Value::Null);
         assert_eq!(decisions[1]["source"]["message_id"], "native-qa-turn");
+    }
+
+    /// issue-completion-settlement AC-010: the PM alone never completes a
+    /// criterion about how the product looks, and a quote the owner did not
+    /// write is not an approval.
+    #[test]
+    fn only_the_owners_own_message_completes_a_visual_criterion() {
+        use crate::cli::{CriterionJudgment, IssueCommand};
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let worktree = fixture(home.path());
+        let approval = "この見た目でよい";
+        let _native = native_human_fixture(home.path(), &worktree, approval);
+        let mut env = crate::cli::TestEnv::new(home.path().join("repo"));
+        env.client.seed(gwt_github::IssueSnapshot {
+            author_login: None,
+            number: gwt_github::IssueNumber(7),
+            title: "Issue 7".into(),
+            body: "## Acceptance Criteria\n- [x] AC-1: the row is blue (visual)\n".into(),
+            labels: Vec::new(),
+            state: gwt_github::IssueState::Open,
+            updated_at: gwt_github::client::UpdatedAt::new("2026-12-24T00:00:00Z"),
+            comments: Vec::new(),
+        });
+        handle_user_prompt_submit(
+            &worktree,
+            &serde_json::json!({"prompt":approval}).to_string(),
+        )
+        .unwrap();
+        let settle = |env: &mut crate::cli::TestEnv, owner_approval: Option<&str>| {
+            let mut out = String::new();
+            let code = crate::cli::issue::run(
+                env,
+                IssueCommand::Settle {
+                    number: 7,
+                    criteria: vec![CriterionJudgment {
+                        id: "AC-1".into(),
+                        met: true,
+                        evidence: "screenshot".into(),
+                        owner_approval: owner_approval.map(Into::into),
+                        handed_to: None,
+                    }],
+                    confirm_delivered: true,
+                },
+                &mut out,
+            )
+            .unwrap();
+            (code, out)
+        };
+        let state = |env: &crate::cli::TestEnv| {
+            let gwt_github::FetchResult::Updated(issue) =
+                gwt_github::IssueClient::fetch(&env.client, gwt_github::IssueNumber(7), None)
+                    .unwrap()
+            else {
+                unreachable!()
+            };
+            issue
+        };
+
+        let (code, out) = settle(&mut env, None);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("only the project's owner judges it"), "{out}");
+        let (code, out) = settle(&mut env, Some("よい"));
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("exactly match the owner's latest message"),
+            "{out}"
+        );
+        assert!(state(&env).comments.is_empty(), "nothing was written");
+
+        let (code, out) = settle(&mut env, Some(approval));
+        assert_eq!(code, 0, "{out}");
+        let issue = state(&env);
+        assert_eq!(issue.state, gwt_github::IssueState::Closed);
+        assert!(issue.comments[0].body.contains("認定者: オーナー"));
+        assert!(
+            !issue.comments[0].body.contains(approval),
+            "the owner's words stay on this machine"
+        );
     }
 
     #[test]

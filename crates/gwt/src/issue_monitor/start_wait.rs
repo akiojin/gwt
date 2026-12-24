@@ -1,0 +1,522 @@
+//! Why a queued Issue has not started (the scheduler specification,
+//! FR-072), as the queue row and the PM read it.
+//!
+//! The reasons are read from the same gates that hold the launch, so this
+//! never holds or starts anything by itself.
+use super::*;
+
+/// One gate that keeps a queued Issue from starting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueStartWaitCode {
+    /// The Issue only groups other Issues.
+    GroupsIssues,
+    /// The Issue has no usable plan, tasks or source evidence yet.
+    NotReady,
+    /// Somebody outside the project wrote the Issue.
+    SourceReview,
+    /// An agent the scheduler did not start works on the Issue.
+    AlreadyWorking,
+    /// Another host or user holds the claim.
+    ClaimedElsewhere,
+    /// An Issue this one depends on is still open.
+    Dependency,
+    /// The PM has not decided the member yet.
+    Unassigned,
+    /// Starting by itself is off for the project.
+    AutoStartStopped,
+    /// The project window is not open.
+    WindowClosed,
+    /// The project has no agent settings.
+    SettingsMissing,
+    /// GitHub sign-in is missing or expired.
+    GithubSignIn,
+    /// gwt finishes running work before it updates.
+    UpdatePending,
+    /// The tool's sign-in or key is missing or expired.
+    ToolSignIn,
+    /// Every usable tool is at its usage limit.
+    UsageLimit,
+    /// The assigned member cannot start now.
+    MemberUnavailable,
+    /// The Issue waits before its next try.
+    RetryLater,
+    /// This machine is, or just was, about to run out of memory.
+    MemoryLow,
+    /// As many Issues run as the project allows.
+    SlotsFull,
+}
+
+/// One reason, with when it lifts by itself when that is known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueStartWait {
+    pub code: IssueStartWaitCode,
+    /// One English sentence for the screen.
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// The open Issues this one waits for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_by: Vec<u64>,
+    /// The gate's own words, when it has any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl IssueStartWait {
+    fn new(code: IssueStartWaitCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            until: None,
+            blocked_by: Vec::new(),
+            detail: None,
+        }
+    }
+
+    fn detail(mut self, detail: Option<impl Into<String>>) -> Self {
+        self.detail = detail.map(Into::into);
+        self
+    }
+
+    fn until(mut self, until: Option<String>) -> Self {
+        self.until = until.filter(|until| parse_rfc3339_utc(until).is_some());
+        self
+    }
+}
+
+/// FR-040: why an Issue that only groups other Issues is not started.
+/// `open_children` are its open sub-issues.
+pub fn grouping_issue_refusal(issue: &IssueMonitorIssue, open_children: &[u64]) -> Option<String> {
+    let theme = issue
+        .labels
+        .iter()
+        .any(|label| label.eq_ignore_ascii_case(gwt_github::client::THEME_LABEL));
+    // A parent with acceptance criteria or a plan of its own has work to do.
+    let bare_parent = !open_children.is_empty()
+        && !issue.is_spec()
+        && issue.body.as_deref().is_some_and(|body| {
+            !crate::issue_monitor_gate::classify_acceptance_criteria(body).machine_checkable
+        });
+    if !theme && !bare_parent {
+        return None;
+    }
+    let children = if open_children.is_empty() {
+        "the Issues under it".to_string()
+    } else {
+        open_children
+            .iter()
+            .map(|number| format!("#{number}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Some(format!(
+        "{GROUPS_ISSUES}: Issue #{} only groups other Issues and has no work of its own; queue {children} instead",
+        issue.number
+    ))
+}
+
+/// Prefix of the exclusion reason of an Issue that only groups others.
+pub const GROUPS_ISSUES: &str = "groups_issues";
+
+impl IssueMonitorState {
+    pub(super) fn grouping_exclusion(
+        &self,
+        issue: &IssueMonitorIssue,
+    ) -> Option<(MonitorInboxState, String)> {
+        let children = self
+            .issue_parents
+            .iter()
+            .filter(|(_, parent)| **parent == issue.number)
+            .map(|(child, _)| *child)
+            .collect::<Vec<_>>();
+        grouping_issue_refusal(issue, &children).map(|reason| (MonitorInboxState::NotReady, reason))
+    }
+
+    /// Every gate holding the queued Issue `number` now, the ones about the
+    /// Issue itself first. Empty while it runs, starts, or is not queued.
+    pub fn start_waits_at(&self, number: u64, now: &str) -> Vec<IssueStartWait> {
+        self.start_waits_in(&SharedPrefs::new(), number, now)
+    }
+
+    /// The same reasons for the agents' status. The row's
+    /// `exclusion_reason` already carries the gates' own words there.
+    pub(super) fn start_wait_summaries(
+        &self,
+        prefs: &SharedPrefs,
+        number: u64,
+        now: &str,
+    ) -> Vec<IssueStartWait> {
+        self.start_waits_in(prefs, number, now)
+            .into_iter()
+            .map(|wait| IssueStartWait {
+                detail: None,
+                ..wait
+            })
+            .collect()
+    }
+
+    pub(super) fn start_waits_in(
+        &self,
+        prefs: &SharedPrefs,
+        number: u64,
+        now: &str,
+    ) -> Vec<IssueStartWait> {
+        use IssueStartWaitCode as Code;
+        let Some(item) = self.inbox_item(number) else {
+            return Vec::new();
+        };
+        if !self.terminal_queue_contains(number)
+            || item.issue.state != IssueMonitorIssueState::Open
+            || self.active_launches.contains(&number)
+        {
+            return Vec::new();
+        }
+        if self.has_monitor_pane_for_issue(number) {
+            // Starting another one is the PM's decision, not the queue's.
+            return if item.state == MonitorInboxState::Queued {
+                vec![IssueStartWait::new(
+                    Code::AlreadyWorking,
+                    "An agent is already working on this issue.",
+                )]
+            } else {
+                Vec::new()
+            };
+        }
+        let mut waits = Vec::new();
+        match item.state {
+            MonitorInboxState::Queued => {}
+            MonitorInboxState::NotReady => {
+                let reason = item.exclusion_reason.clone();
+                let wait = if reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.starts_with(GROUPS_ISSUES))
+                {
+                    IssueStartWait::new(
+                        Code::GroupsIssues,
+                        "This issue only groups other issues, so it does not start.",
+                    )
+                } else if item.issue.is_spec() && !item.issue.readiness.is_launch_ready() {
+                    IssueStartWait::new(Code::NotReady, "Waiting for a plan and tasks.")
+                } else {
+                    IssueStartWait::new(Code::NotReady, "This issue is not ready to start.")
+                };
+                waits.push(wait.detail(reason));
+            }
+            MonitorInboxState::SourceExcluded => waits.push(
+                IssueStartWait::new(
+                    Code::SourceReview,
+                    "Waiting for a review, because someone outside the project wrote it.",
+                )
+                .detail(item.exclusion_reason.clone()),
+            ),
+            MonitorInboxState::BlockedByClaim => waits.push(
+                IssueStartWait::new(
+                    Code::ClaimedElsewhere,
+                    "Another gwt is working on this issue.",
+                )
+                .until(item.claim_expires_at.clone())
+                .detail(item.blocked_by_owner.clone()),
+            ),
+            _ => return Vec::new(),
+        }
+        self.push_issue_waits(prefs, number, now, &mut waits);
+        self.push_project_waits(prefs, now, &mut waits);
+        waits
+    }
+
+    fn push_issue_waits(
+        &self,
+        prefs: &SharedPrefs,
+        number: u64,
+        now: &str,
+        waits: &mut Vec<IssueStartWait>,
+    ) {
+        use IssueStartWaitCode as Code;
+        if let Some(reason) = self.scan_dependency_exclusion(number) {
+            let blocked_by = self
+                .dependency_status(number, None)
+                .map(|status| {
+                    status
+                        .blocked_by
+                        .iter()
+                        .map(|blocker| blocker.number)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let message = if blocked_by.is_empty() {
+                "Waiting for earlier work to finish.".to_string()
+            } else {
+                format!(
+                    "Waiting for {} to finish.",
+                    blocked_by
+                        .iter()
+                        .map(|number| format!("#{number}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            let mut wait = IssueStartWait::new(Code::Dependency, message).detail(Some(reason));
+            wait.blocked_by = blocked_by;
+            waits.push(wait);
+        }
+        if let Some(wait) = self.assignment_wait(number) {
+            waits.push(
+                IssueStartWait::new(Code::Unassigned, "Waiting for the PM to assign an agent.")
+                    .detail(Some(wait.describe())),
+            );
+        } else if let Some(reason) = self.agent_schedule_launch_exclusion_in(prefs, number) {
+            waits.push(
+                IssueStartWait::new(
+                    Code::MemberUnavailable,
+                    "The assigned agent cannot start right now.",
+                )
+                .detail(Some(reason)),
+            );
+        }
+        let Some(record) = self.autonomous_record(number) else {
+            return;
+        };
+        // A refused start keeps its place and is tried again (FR-043); what
+        // the next try waits for is the tool, not the Issue.
+        if record
+            .last_failure_message
+            .as_deref()
+            .is_some_and(names_missing_tool_sign_in)
+        {
+            waits.push(
+                IssueStartWait::new(
+                    Code::ToolSignIn,
+                    "Sign in to the tool again. Its sign-in or key is missing or expired.",
+                )
+                .detail(record.last_failure_message.clone()),
+            );
+        } else if !self.retry_ready(number, now) {
+            let wait = if record.retry_hold_reason.as_deref() == Some(MEMORY_SUSPEND_REASON) {
+                IssueStartWait::new(
+                    Code::MemoryLow,
+                    "Stopped because this computer was running out of memory. It goes on where it stopped.",
+                )
+            } else {
+                IssueStartWait::new(Code::RetryLater, "Waiting before the next try.")
+            };
+            waits.push(
+                wait.until(
+                    record
+                        .retry_not_before
+                        .as_deref()
+                        .map(|floor| provider_quota_reset_label(floor).to_string()),
+                )
+                .detail(
+                    record
+                        .retry_hold_reason
+                        .clone()
+                        .or_else(|| record.last_failure_message.clone()),
+                ),
+            );
+        }
+    }
+
+    /// The gates the whole project shares. They hold every queued Issue, so
+    /// they follow the Issue's own.
+    fn push_project_waits(&self, prefs: &SharedPrefs, now: &str, waits: &mut Vec<IssueStartWait>) {
+        use IssueStartWaitCode as Code;
+        if !self.config.enabled {
+            waits.push(IssueStartWait::new(
+                Code::AutoStartStopped,
+                "Issues are not started automatically, because it is turned off.",
+            ));
+        } else if !self.gui_connected {
+            waits.push(IssueStartWait::new(
+                Code::WindowClosed,
+                "Open the project window to start issues.",
+            ));
+        }
+        if !self.has_launch_profile() {
+            waits.push(IssueStartWait::new(
+                Code::SettingsMissing,
+                "Agent settings are missing for this project.",
+            ));
+        }
+        if self.launch_auth_required {
+            waits.push(IssueStartWait::new(
+                Code::GithubSignIn,
+                "Sign in to GitHub again.",
+            ));
+        }
+        if self.update_drain().is_some() {
+            waits.push(IssueStartWait::new(
+                Code::UpdatePending,
+                "gwt is about to update. Issues start again after it.",
+            ));
+        }
+        if self.agent_capacity.memory_critical && self.agent_capacity.is_fresh() {
+            waits.push(IssueStartWait::new(
+                Code::MemoryLow,
+                "This computer is running out of memory. Issues start again when it has more.",
+            ));
+        }
+        if let Some(hold) = self.provider_quota_hold_at(now) {
+            waits.push(
+                IssueStartWait::new(Code::UsageLimit, "Every usable tool is at its usage limit.")
+                    .until(Some(hold.reset_at.clone())),
+            );
+        }
+        // Nothing else holds the queue: it waits for a free slot.
+        if waits.is_empty()
+            && self
+                .claim_probe_plan_in(prefs, self.effective_max_active_agents())
+                .0
+                == 0
+        {
+            waits.push(IssueStartWait::new(
+                Code::SlotsFull,
+                "Waiting for a running issue to finish.",
+            ));
+        }
+    }
+}
+
+fn names_missing_tool_sign_in(message: &str) -> bool {
+    message.contains("provider_unauthenticated") || message.contains("reauthentication required")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: &str = "2026-12-24T00:00:00Z";
+
+    fn issue(number: u64, body: &str) -> IssueMonitorIssue {
+        IssueMonitorIssue {
+            author_login: None,
+            number,
+            title: format!("Issue {number}"),
+            labels: Vec::new(),
+            state: IssueMonitorIssueState::Open,
+            body: Some(body.to_string()),
+            url: None,
+            readiness: IssueMonitorReadiness::NotApplicable,
+            updated_at: Some(NOW.to_string()),
+        }
+    }
+
+    fn monitor(numbers: &[u64]) -> IssueMonitorState {
+        let mut monitor = IssueMonitorState::with_prefs(
+            IssueMonitorConfig::default(),
+            IssueMonitorPrefs {
+                enabled: true,
+                autonomous_mode: true,
+                launch_profiles: vec![serde_json::from_value(
+                    serde_json::json!({"agent_id": "codex"}),
+                )
+                .unwrap()],
+                ..IssueMonitorPrefs::default()
+            },
+        );
+        monitor.set_source_repository(Some(("example", "project")));
+        monitor.set_gui_connected(true);
+        monitor.terminal_queue_push(numbers, "pm", NOW);
+        monitor
+    }
+
+    fn codes(monitor: &IssueMonitorState, number: u64) -> Vec<IssueStartWaitCode> {
+        monitor
+            .start_waits_at(number, NOW)
+            .into_iter()
+            .map(|wait| wait.code)
+            .collect()
+    }
+
+    const READY: &str = "## Acceptance Criteria\n- [ ] AC-1: works\n";
+
+    #[test]
+    fn low_memory_is_named_instead_of_a_full_queue() {
+        let mut monitor = monitor(&[41]);
+        monitor.record_candidate(issue(41, READY));
+        monitor.set_agent_capacity(crate::agent_capacity::AgentCapacity {
+            measurement_complete: true,
+            machine_budget: Some(4),
+            recommended_worker_limit: 3,
+            memory_critical: true,
+            ..Default::default()
+        });
+        assert_eq!(codes(&monitor, 41), [IssueStartWaitCode::MemoryLow]);
+    }
+
+    #[test]
+    fn a_startable_issue_has_no_reason_and_an_unqueued_one_is_not_waiting() {
+        let mut monitor = monitor(&[41]);
+        scan_issue_monitor_candidates(&mut monitor, &[issue(41, READY), issue(42, READY)], NOW);
+        assert_eq!(codes(&monitor, 41), []);
+        assert_eq!(codes(&monitor, 42), []);
+    }
+
+    #[test]
+    fn the_projects_gates_are_named_for_every_queued_issue() {
+        let mut monitor = monitor(&[41]);
+        scan_issue_monitor_candidates(&mut monitor, &[issue(41, READY)], NOW);
+        monitor.set_enabled(false);
+        assert_eq!(codes(&monitor, 41), [IssueStartWaitCode::AutoStartStopped]);
+        monitor.set_enabled(true);
+        monitor.set_gui_connected(false);
+        assert_eq!(codes(&monitor, 41), [IssueStartWaitCode::WindowClosed]);
+        let row = &monitor.inbox_view_at(NOW)[0];
+        assert_eq!(row.start_waits, monitor.start_waits_at(41, NOW));
+        let summary = &monitor.agent_status_at(NOW).inbox[0];
+        assert_eq!(
+            summary.start_waits[0].code,
+            IssueStartWaitCode::WindowClosed
+        );
+    }
+
+    #[test]
+    fn an_open_dependency_names_the_issues_it_waits_for() {
+        let mut monitor = monitor(&[41, 42]);
+        scan_issue_monitor_candidates(
+            &mut monitor,
+            &[
+                issue(41, READY),
+                issue(42, &format!("Blocked-by: #41\n\n{READY}")),
+            ],
+            NOW,
+        );
+        let waits = monitor.start_waits_at(42, NOW);
+        assert_eq!(waits[0].code, IssueStartWaitCode::Dependency);
+        assert_eq!(waits[0].blocked_by, [41]);
+        assert_eq!(waits[0].message, "Waiting for #41 to finish.");
+    }
+
+    /// FR-040: a parent without work of its own never starts; one with its own
+    /// acceptance criteria does, and so does the parent once its Issues close.
+    #[test]
+    fn a_bare_parent_is_held_while_an_issue_under_it_is_open() {
+        let mut monitor = monitor(&[10, 20]);
+        let issues = [
+            issue(10, "The parent of the redesign."),
+            issue(20, READY),
+            issue(11, READY),
+            issue(21, READY),
+        ];
+        monitor.observe_issue_parents(&BTreeMap::from([(11, 10), (21, 20)]));
+        scan_issue_monitor_candidates(&mut monitor, &issues, NOW);
+        let waits = monitor.start_waits_at(10, NOW);
+        assert_eq!(waits[0].code, IssueStartWaitCode::GroupsIssues);
+        assert!(waits[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("queue #11 instead"));
+        assert_eq!(
+            monitor.inbox_item(10).unwrap().state,
+            MonitorInboxState::NotReady
+        );
+        assert_eq!(codes(&monitor, 20), []);
+        monitor.observe_issue_parents(&BTreeMap::new());
+        scan_issue_monitor_candidates(&mut monitor, &issues, NOW);
+        assert_eq!(
+            monitor.inbox_item(10).unwrap().state,
+            MonitorInboxState::Queued
+        );
+    }
+}

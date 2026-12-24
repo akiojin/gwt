@@ -248,6 +248,20 @@ pub enum PendingUpdateTarget {
     Unrecorded,
 }
 
+/// Whether a record names another gwt install than the running one. `gwt` and
+/// `gwtd` of one install sit in one directory and update together, so the
+/// directory decides. A record without an owner, or an unknown running
+/// executable, is not another's.
+fn belongs_to_another_install(owner: Option<&Path>) -> bool {
+    let directory = |exe: &Path| {
+        let exe = fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+        exe.parent().map(Path::to_path_buf)
+    };
+    owner
+        .zip(std::env::current_exe().ok().as_deref())
+        .is_some_and(|(owner, current)| directory(owner) != directory(current))
+}
+
 impl PendingUpdateManifest {
     pub fn target_for(&self, exe: &Path) -> PendingUpdateTarget {
         let resolve = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -554,6 +568,44 @@ pub struct UpdateResumeMarker {
     /// The CLI parent during handoff, then the helper until the payload is applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper_pid: Option<u32>,
+    /// Executable that started this apply (Issue #8211). Two gwt installs
+    /// under one HOME share this file, so a launch of the other install must
+    /// not settle it. Absent in markers of older versions and where the
+    /// installer moves the executable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_exe: Option<PathBuf>,
+}
+
+/// How long an apply started by another install is left for that install to
+/// settle. After that it counts as abandoned.
+const FOREIGN_UPDATE_RESUME_GRACE_SECS: i64 = 60 * 60;
+
+impl UpdateResumeMarker {
+    fn started_by_another_install(&self) -> bool {
+        belongs_to_another_install(self.target_exe.as_deref())
+    }
+
+    fn abandoned_by_another_install(&self, now: UtcTimestamp) -> bool {
+        self.started_by_another_install()
+            && UtcTimestamp::parse_rfc3339(&self.started_at).is_none_or(|started| {
+                now.whole_seconds_since(started) >= FOREIGN_UPDATE_RESUME_GRACE_SECS
+            })
+    }
+}
+
+/// The executable a new resume marker belongs to. A legacy Windows install
+/// moves to the per-user location while it updates, so the restarted
+/// executable has another path and the marker names none.
+pub fn update_resume_target() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .filter(|exe| !(cfg!(windows) && is_windows_legacy_program_files_executable(exe)))
+}
+
+/// Whether an apply is still waiting for its restart, so another one must not
+/// start. An abandoned apply of another install blocks nobody.
+pub fn update_awaits_restart(now: UtcTimestamp) -> bool {
+    load_update_resume_marker().is_some_and(|marker| !marker.abandoned_by_another_install(now))
 }
 
 fn default_update_resume_attempt() -> u32 {
@@ -632,6 +684,9 @@ pub struct UpdateApplyResult {
     /// The CLI settled the marker before the GUI could report the outcome.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub notify_on_gui_startup: bool,
+    /// Executable whose apply this is (Issue #8211).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_exe: Option<PathBuf>,
 }
 
 impl UpdateApplyResult {
@@ -667,6 +722,13 @@ pub fn persist_update_apply_result_in(
 /// Load the last apply result, or `None` when absent or malformed.
 pub fn load_update_apply_result() -> Option<UpdateApplyResult> {
     load_update_apply_result_in(&crate::paths::gwt_updates_dir())
+}
+
+/// The last apply result unless another install recorded it. Decisions about
+/// this install (retry, notices) read this one.
+pub fn load_own_update_apply_result() -> Option<UpdateApplyResult> {
+    load_update_apply_result()
+        .filter(|result| !belongs_to_another_install(result.target_exe.as_deref()))
 }
 
 /// Test-friendly variant of [`load_update_apply_result`].
@@ -791,6 +853,10 @@ pub enum UpdateResumeOutcome {
     /// The running binary is not `to_version` (#3807 no-op apply).
     /// The failed attempt is consumed; apply-result retains its diagnostic.
     VersionMismatch { observed_version: String },
+    /// Another install started the apply and did not return within the grace
+    /// period. The marker is removed and no result is recorded: the running
+    /// version says nothing about that apply (Issue #8211).
+    Abandoned,
 }
 
 /// Issue #4038 (AC-4 / AC-5): the marker as it was found plus the outcome of
@@ -811,6 +877,10 @@ impl UpdateResumeSettlement {
                 format!("Updated to v{}; execution resumed", self.marker.to_version)
             }
             UpdateResumeOutcome::VersionMismatch { .. } => self.result.notice(),
+            UpdateResumeOutcome::Abandoned => format!(
+                "Update to v{} started by another gwt install did not finish",
+                self.marker.to_version
+            ),
         }
     }
 }
@@ -867,12 +937,12 @@ fn settle_update_resume_at_startup(
 
 /// Consume a result notification when the CLI already settled its marker.
 pub fn take_cli_update_resume_notice() -> Option<UpdateApplyResult> {
-    let result = load_update_apply_result()?;
+    let result = load_own_update_apply_result()?;
     if !result.notify_on_gui_startup {
         return None;
     }
     let _lock = wait_for_pending_update_manifest_lock(&pending_update_dir()).ok()?;
-    let mut result = load_update_apply_result()?;
+    let mut result = load_own_update_apply_result()?;
     if !result.notify_on_gui_startup {
         return None;
     }
@@ -909,9 +979,17 @@ fn settle_update_resume_marker_for_startup(
     }) {
         return None;
     }
+    let foreign = marker.started_by_another_install();
+    if foreign && (cli_startup || !marker.abandoned_by_another_install(now)) {
+        log_update_event(
+            "resume_left_to_owner",
+            &[("to_version", &marker.to_version)],
+        );
+        return None;
+    }
     let normalize = |v: &str| v.trim().trim_start_matches('v').to_string();
     let observed_version = normalize(current_version);
-    let applied = observed_version == normalize(&marker.to_version);
+    let applied = !foreign && observed_version == normalize(&marker.to_version);
     let (outcome, result) = if applied {
         (
             UpdateResumeOutcome::Applied,
@@ -924,12 +1002,17 @@ fn settle_update_resume_marker_for_startup(
                 recorded_at: now.to_rfc3339(),
                 message: None,
                 notify_on_gui_startup: cli_startup,
+                target_exe: marker.target_exe.clone(),
             },
         )
     } else {
         (
-            UpdateResumeOutcome::VersionMismatch {
-                observed_version: observed_version.clone(),
+            if foreign {
+                UpdateResumeOutcome::Abandoned
+            } else {
+                UpdateResumeOutcome::VersionMismatch {
+                    observed_version: observed_version.clone(),
+                }
             },
             UpdateApplyResult {
                 outcome: UpdateApplyOutcome::Failure,
@@ -943,15 +1026,18 @@ fn settle_update_resume_marker_for_startup(
                     normalize(&marker.to_version)
                 )),
                 notify_on_gui_startup: cli_startup,
+                target_exe: marker.target_exe.clone(),
             },
         )
     };
-    if let Err(err) = persist_update_apply_result_in(updates_dir, &result) {
-        log_update_event(
-            "fail",
-            &[("stage", "record_apply_result"), ("reason", &err)],
-        );
-        return None;
+    if !foreign {
+        if let Err(err) = persist_update_apply_result_in(updates_dir, &result) {
+            log_update_event(
+                "fail",
+                &[("stage", "record_apply_result"), ("reason", &err)],
+            );
+            return None;
+        }
     }
     let marker_write = clear_update_resume_marker_in(resume_dir);
     if let Err(err) = marker_write {
@@ -963,6 +1049,8 @@ fn settle_update_resume_marker_for_startup(
     log_update_event(
         if applied {
             "resume_applied"
+        } else if foreign {
+            "resume_abandoned"
         } else {
             "resume_version_mismatch"
         },
@@ -3972,6 +4060,7 @@ mod tests {
             recorded_at: UtcTimestamp::now().to_rfc3339(),
             message: Some("version mismatch".to_string()),
             notify_on_gui_startup: false,
+            target_exe: None,
         })
         .unwrap();
 
@@ -4044,6 +4133,7 @@ mod tests {
             recorded_at: UtcTimestamp::now().to_rfc3339(),
             message: Some("version mismatch".to_string()),
             notify_on_gui_startup: false,
+            target_exe: None,
         })
         .unwrap();
         let periodic = manager.clone();
@@ -6995,6 +7085,7 @@ mod tests {
             }],
             attempt: 1,
             helper_pid: None,
+            target_exe: None,
         }
     }
 
@@ -7219,6 +7310,78 @@ mod tests {
             // root ignores mode bits; everyone else is refused.
             assert_eq!(writable, unsafe { libc::geteuid() } == 0);
         }
+    }
+
+    /// Issue #8211: a gwt at another path shares `~/.gwt` with the one that is
+    /// updating. Its launch must neither fail nor finish that update.
+    #[test]
+    fn another_install_neither_settles_nor_blocks_an_update() {
+        let home = tempfile::tempdir().expect("home");
+        let _home = crate::test_support::ScopedGwtHome::set(home.path());
+        let started = UtcTimestamp::parse_rfc3339("2026-12-24T10:00:00Z").unwrap();
+        let after = |seconds| UtcTimestamp::from_unix_seconds(started.timestamp() + seconds);
+        let (soon, later) = (after(60).unwrap(), after(3_600).unwrap());
+        let marker = UpdateResumeMarker {
+            started_at: started.to_rfc3339(),
+            target_exe: Some(home.path().join("Other.app/Contents/MacOS/gwt")),
+            ..sample_resume_marker()
+        };
+        persist_update_resume_marker(&marker).unwrap();
+
+        for version in ["9.30.0", "9.31.0"] {
+            assert_eq!(settle_update_resume_marker(version, soon), None);
+            assert_eq!(settle_cli_update_resume_marker(version, later), None);
+        }
+        assert_eq!(load_update_resume_marker(), Some(marker.clone()));
+        assert_eq!(load_update_apply_result(), None);
+        assert!(update_awaits_restart(soon));
+        assert!(!update_awaits_restart(later), "nobody came back for it");
+
+        // Even the requested version proves nothing about the other install.
+        let settled = settle_update_resume_marker("9.31.0", later).expect("abandoned");
+        assert_eq!(settled.outcome, UpdateResumeOutcome::Abandoned);
+        assert_eq!(settled.marker.projects, marker.projects);
+        assert_eq!(load_update_resume_marker(), None);
+        assert_eq!(load_update_apply_result(), None);
+    }
+
+    #[test]
+    fn an_update_of_this_install_records_its_owner() {
+        let home = tempfile::tempdir().expect("home");
+        let _home = crate::test_support::ScopedGwtHome::set(home.path());
+        let now = UtcTimestamp::parse_rfc3339("2026-12-24T10:00:00Z").unwrap();
+        let marker = UpdateResumeMarker {
+            target_exe: update_resume_target(),
+            ..sample_resume_marker()
+        };
+        assert_eq!(marker.target_exe, std::env::current_exe().ok());
+        persist_update_resume_marker(&marker).unwrap();
+        assert!(update_awaits_restart(now), "never abandoned by its owner");
+        let settled = settle_update_resume_marker("9.30.0", now).expect("settled");
+        assert!(matches!(
+            settled.outcome,
+            UpdateResumeOutcome::VersionMismatch { .. }
+        ));
+        assert_eq!(settled.result.target_exe, marker.target_exe);
+
+        // `gwt` settles what the `gwtd` beside it started, and the reverse.
+        let sibling = std::env::current_exe().unwrap().with_file_name("gwtd");
+        persist_update_resume_marker(&UpdateResumeMarker {
+            target_exe: Some(sibling),
+            ..marker.clone()
+        })
+        .unwrap();
+        assert!(settle_update_resume_marker("9.31.0", now).is_some());
+        persist_update_apply_result(&settled.result).unwrap();
+        assert_eq!(load_own_update_apply_result(), Some(settled.result.clone()));
+
+        persist_update_apply_result(&UpdateApplyResult {
+            target_exe: Some(home.path().join("Other.app/Contents/MacOS/gwt")),
+            ..settled.result
+        })
+        .unwrap();
+        assert_eq!(load_own_update_apply_result(), None);
+        assert!(load_update_apply_result().is_some(), "still inspectable");
     }
 
     #[test]

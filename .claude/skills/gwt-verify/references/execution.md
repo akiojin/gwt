@@ -15,7 +15,8 @@ agent → /gwt:gwt-verify [--mode full|pre-pr] [--headed] [--skip-user-check]
 gwt-verify
   1. Establish baseline:
        git diff --name-only $(git merge-base HEAD origin/develop)..HEAD
-     (fall back to origin/main when origin/develop is absent). Also include
+     (fall back to origin/HEAD, the remote default branch, when
+     origin/develop is absent). Also include
      `git diff --name-only` for working-tree changes.
   2. Classify each path into an abstract surface using
      [references/surface-taxonomy.md](surface-taxonomy.md).

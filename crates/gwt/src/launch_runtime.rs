@@ -17,8 +17,6 @@ use crate::{detect_shell_program, ShellLaunchConfig};
 
 mod base_freshness;
 
-const DEFAULT_NEW_BRANCH_BASE_BRANCH: &str = "develop";
-
 fn normalize_child_process_path(path: &Path) -> PathBuf {
     gwt_core::paths::normalize_windows_child_process_path(path)
 }
@@ -330,16 +328,15 @@ fn resolve_launch_worktree_request_locked(
 
     let mut effective_base_branch = base_branch
         .clone()
-        .unwrap_or_else(|| DEFAULT_NEW_BRANCH_BASE_BRANCH.to_string());
+        .unwrap_or_else(|| gwt_git::integration_base_branch(main_repo_path));
     let mut remote_base_ref = origin_remote_ref(&effective_base_branch);
     let remote_branch_ref = origin_remote_ref(branch_name);
     let has_local_branch = local_branch_exists(main_repo_path, branch_name)?;
 
     if start_work_branch && (fresh_start_work_launch || !has_local_branch) {
-        manager
-            .prepare_start_work_remote_develop()
-            .map_err(|err| format!("failed to prepare origin/develop for Start Work: {err}"))?;
-        effective_base_branch = "origin/develop".to_string();
+        effective_base_branch = manager
+            .prepare_start_work_base()
+            .map_err(|err| format!("failed to prepare the base branch for Start Work: {err}"))?;
         remote_base_ref = origin_remote_ref(&effective_base_branch);
         *base_branch = Some(effective_base_branch.clone());
     } else if !has_local_branch {
@@ -356,26 +353,9 @@ fn resolve_launch_worktree_request_locked(
                 format!("failed to verify remote base branch {remote_base_ref}: {err}")
             })?
         {
-            if let Some(fallback_base_branch) =
-                crate::start_work::refallback_start_work_base_branch_with(
-                    branch_name,
-                    &effective_base_branch,
-                    |candidate| {
-                        let candidate_ref = origin_remote_ref(candidate);
-                        manager.remote_branch_exists(&candidate_ref).map_err(|err| {
-                            format!("failed to verify remote base branch {candidate_ref}: {err}")
-                        })
-                    },
-                )?
-            {
-                effective_base_branch = fallback_base_branch;
-                remote_base_ref = origin_remote_ref(&effective_base_branch);
-                *base_branch = Some(effective_base_branch.clone());
-            } else {
-                return Err(format!(
-                    "remote base branch does not exist: {remote_base_ref}"
-                ));
-            }
+            return Err(format!(
+                "remote base branch does not exist: {remote_base_ref}"
+            ));
         }
 
         has_remote_branch = manager
@@ -393,7 +373,7 @@ fn resolve_launch_worktree_request_locked(
         if has_remote_branch {
             recovery_refs.push(remote_branch_ref.as_str());
         }
-        let mut unique_commit_ref = None;
+        let mut unique_commits = false;
         for recovery_ref in recovery_refs {
             let divergence = gwt_git::git_divergence(
                 main_repo_path,
@@ -406,34 +386,32 @@ fn resolve_launch_worktree_request_locked(
                 )
             })?;
             if divergence.ahead > 0 {
-                unique_commit_ref = Some((recovery_ref.to_string(), divergence.ahead));
+                unique_commits = true;
                 break;
             }
         }
         // Issue #4074 AC-2: unique commits are a reason to *inherit* the
-        // existing launch ref, not to park the owner Issue. Refusing here fired
-        // before the Execution Control Record successor route in
-        // `app_runtime/launch.rs` could ever run, so every Monitor relaunch of
-        // an Issue with pushed work fell out as `needs_human` and a human filed
-        // a successor Issue instead. The one loss inheritance cannot prevent is
-        // two agents sharing a worktree, so that — and only that — still
-        // refuses.
-        if let Some((recovery_ref, ahead)) = unique_commit_ref {
-            let residual_path = usable_worktree
+        // existing launch ref, not to park the owner Issue. A Session still
+        // working there does not refuse the launch either: who shares a
+        // worktree is the PM's assignment, never a start condition
+        // (same-worktree-cohabitation FR-002, FR-003).
+        if unique_commits {
+            let holder = usable_worktree
                 .as_deref()
                 .or(observed_worktree_path.as_deref())
-                .unwrap_or(&preferred_worktree_path);
-            if let Some(holder) =
-                live_session_holding_worktree(&gwt_core::paths::gwt_sessions_dir(), residual_path)
-            {
-                return Err(format!(
-                    "needs_human: unique commits present on existing launch ref `{recovery_ref}` for branch `{branch_name}` ({ahead} commit(s) ahead of `{remote_base_ref}`), and its worktree is still held by live Session `{holder}`; refusing automatic fresh-launch recovery to preserve work. Residual worktree location: `{}`. Recommended action: let the live Session finish or stop it, then retry the launch.",
-                    residual_path.display()
-                ));
-            }
-            // A stale local ref would otherwise materialize the worktree behind
-            // the pushed work, which is how #3551 spent ten days off `develop`.
-            if has_local_branch && has_remote_branch {
+                .and_then(|worktree| {
+                    live_session_holding_worktree(&gwt_core::paths::gwt_sessions_dir(), worktree)
+                });
+            if let Some(holder) = holder {
+                tracing::info!(
+                    branch = %branch_name,
+                    %holder,
+                    "launch shares a worktree with a live Session"
+                );
+            } else if has_local_branch && has_remote_branch {
+                // A stale local ref would otherwise materialize the worktree
+                // behind the pushed work, which is how #3551 spent ten days
+                // off `develop`. A shared worktree stays as its agent has it.
                 fast_forward_stale_launch_ref(main_repo_path, branch_name, &remote_branch_ref)?;
             }
         }
@@ -2264,11 +2242,10 @@ mod tests {
         assert!(session_runtime_host_is_alive(temp.path(), "live-child"));
     }
 
-    /// Issue #4074 AC-2: inheritance stops at a worktree an agent is still
-    /// working in. Two agents in one worktree is the only loss the guard has
-    /// left to prevent, so a live holder keeps the `needs_human` refusal.
+    /// same-worktree-cohabitation AC-001: a second agent starts in the worktree
+    /// a live Session works in, and that Session's files stay as they are.
     #[test]
-    fn fresh_launch_refuses_issue_worktree_held_by_live_session() {
+    fn fresh_launch_shares_an_issue_worktree_held_by_live_session() {
         let temp = tempdir().expect("tempdir");
         let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let repo = init_launch_test_repo(temp.path());
@@ -2303,29 +2280,30 @@ mod tests {
         let mut base_branch = Some("origin/develop".to_string());
         let mut working_dir = None;
         let mut env_vars = HashMap::new();
-        let error = resolve_launch_worktree_request(
+        fs::write(worktree.join("draft.txt"), "uncommitted\n").expect("uncommitted file");
+        assert_eq!(
+            live_session_holding_worktree(&sessions_dir, &worktree).as_deref(),
+            Some(session.id.as_str())
+        );
+        resolve_launch_worktree_request(
             &repo,
             Some(branch),
             &mut base_branch,
             &mut working_dir,
             &mut env_vars,
         )
-        .expect_err("a live Session holding the worktree must still refuse");
+        .expect("a second agent may join the worktree of a live Session");
 
-        assert!(error.contains("needs_human"), "{error}");
-        assert!(error.contains("unique commits present"), "{error}");
-        assert!(error.contains(&session.id), "{error}");
-        let reported_worktree = error
-            .split_once("Residual worktree location: `")
-            .and_then(|(_, suffix)| suffix.split_once('`'))
-            .map(|(path, _)| Path::new(path))
-            .expect("diagnostic must identify the residual worktree");
-        assert!(same_worktree_path(reported_worktree, &worktree), "{error}");
-        assert!(working_dir.is_none());
-        assert_eq!(
-            fs::read_to_string(worktree.join("unique.txt")).expect("preserved worktree"),
-            "in progress\n"
-        );
+        assert!(same_worktree_path(
+            working_dir.as_deref().expect("launch worktree"),
+            &worktree
+        ));
+        for (file, text) in [
+            ("unique.txt", "in progress\n"),
+            ("draft.txt", "uncommitted\n"),
+        ] {
+            assert_eq!(fs::read_to_string(worktree.join(file)).unwrap(), text);
+        }
     }
 
     /// A Session record whose Host process is gone holds nothing: the launch
@@ -2425,7 +2403,7 @@ mod tests {
     }
 
     #[test]
-    fn start_work_launch_materialization_prepares_origin_develop_at_launch_time() {
+    fn start_work_launch_without_develop_starts_from_the_default_branch() {
         let temp = tempdir().expect("tempdir");
         let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let origin = temp.path().join("origin.git");
@@ -2479,18 +2457,13 @@ mod tests {
         )
         .expect("resolve Start Work launch worktree");
 
-        assert_eq!(base_branch.as_deref(), Some("origin/develop"));
+        assert_eq!(base_branch.as_deref(), Some("origin/main"));
         assert!(
-            git_status(
-                &repo,
-                &[
-                    "show-ref",
-                    "--verify",
-                    "--quiet",
-                    "refs/remotes/origin/develop"
-                ],
+            !git_status(
+                &origin,
+                &["show-ref", "--verify", "--quiet", "refs/heads/develop"]
             ),
-            "final Start Work launch must prepare origin/develop"
+            "a launch never creates develop on the remote"
         );
         let worktree = working_dir.expect("launch worktree path");
         assert!(

@@ -62,6 +62,95 @@ pub struct CertifiedCriterion {
     pub text: String,
     pub met: bool,
     pub evidence: String,
+    /// The owner's own word on a criterion only the owner judges (FR-013).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_approval: Option<OwnerApproval>,
+    /// The delivery whose required CI and independent review both passed
+    /// (FR-011). gwtd reads both itself; the PM cannot state them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<ProvenDelivery>,
+    /// The one Issue that carries this criterion of a specification Issue on
+    /// (FR-010, FR-014). It closes the specification, not the criterion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_to: Option<u64>,
+}
+
+impl CertifiedCriterion {
+    /// Whether this judgment may complete its criterion.
+    pub fn completes(&self) -> bool {
+        use crate::issue_monitor_gate::{criterion_proof, CriterionProof};
+        self.met
+            && (self.handed_to.is_some()
+                || match criterion_proof(&self.text) {
+                    CriterionProof::Owner => self.owner_approval.is_some(),
+                    CriterionProof::Measurement => true,
+                    CriterionProof::ChecksAndReview => self.delivery.is_some(),
+                })
+    }
+}
+
+/// One PR head whose required CI and independent review passed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProvenDelivery {
+    pub pr_number: u64,
+    pub reviewed_sha: String,
+}
+
+/// One PR head that an independent review passed, with the criteria it judged
+/// as they read then.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PassedReview {
+    pub pr_number: u64,
+    pub reviewed_sha: String,
+    pub criteria: Vec<(String, String)>,
+}
+
+/// Reviews kept per Issue. The oldest go first.
+const PASSED_REVIEWS_KEPT: usize = 20;
+
+fn passed_reviews_path(project_root: &Path, issue_number: u64) -> PathBuf {
+    certification_path(project_root, issue_number)
+        .with_file_name(format!("{issue_number}.reviews.json"))
+}
+
+/// The independent reviews this Issue's deliveries passed, newest last. The
+/// Monitor forgets its own verdict once the work merges, which is when the
+/// certification needs it.
+pub fn passed_reviews(project_root: &Path, issue_number: u64) -> io::Result<Vec<PassedReview>> {
+    match std::fs::read(passed_reviews_path(project_root, issue_number)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Keep the verdict the Monitor just accepted.
+pub(crate) fn record_passed_review(
+    project_root: &Path,
+    issue_number: u64,
+    review: PassedReview,
+) -> io::Result<()> {
+    let mut reviews = passed_reviews(project_root, issue_number)?;
+    if reviews.contains(&review) {
+        return Ok(());
+    }
+    reviews.push(review);
+    let first = reviews.len().saturating_sub(PASSED_REVIEWS_KEPT);
+    let path = passed_reviews_path(project_root, issue_number);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    gwt_core::atomic_file::write_atomic(&path, &serde_json::to_vec(&reviews[first..])?)
+}
+
+/// The message in which the owner approved a criterion: a human turn of the
+/// Project Manager's conversation, read from that Session's own record. The
+/// words stay on this machine; the Issue only says that they exist.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OwnerApproval {
+    pub session_id: String,
+    pub message_id: String,
+    pub words: String,
 }
 
 /// Issue #8528: the durable certification of one Issue, the only input that
@@ -200,10 +289,24 @@ pub fn outstanding_criteria(
             certification
                 .criteria
                 .iter()
-                .any(|judged| judged.met && judged.id == id && judged.text == text)
+                .any(|judged| judged.completes() && judged.id == id && judged.text == text)
         })
     };
-    let mut outstanding = criteria.unchecked.clone();
+    let handed_over = |id: &str| {
+        certification.as_ref().is_some_and(|certification| {
+            certification
+                .criteria
+                .iter()
+                .any(|judged| judged.id == id && judged.handed_to.is_some())
+        })
+    };
+    // Whoever took a criterion over ticks it there, not here.
+    let mut outstanding = criteria
+        .unchecked
+        .iter()
+        .filter(|id| !handed_over(id))
+        .cloned()
+        .collect::<Vec<_>>();
     for (id, text) in &criteria.criterion_texts {
         if !certified(id, text) && !outstanding.contains(id) {
             outstanding.push(id.clone());
@@ -421,7 +524,11 @@ pub fn fetched_issue_owner_delivery(
         gwt_git::worktree::WorktreeManager::new(&repo_path)
             .fetch_origin()
             .map_err(|error| error.to_string())?;
-        undelivered_owner_refs(&repo_path, "develop", &format!("work/issue-{issue_number}"))
+        undelivered_owner_refs(
+            &repo_path,
+            &gwt_git::integration_base_branch(&repo_path),
+            &format!("work/issue-{issue_number}"),
+        )
     };
     check()
 }
@@ -720,11 +827,65 @@ mod tests {
                     text: "done".into(),
                     met: true,
                     evidence: "PR #7".into(),
+                    owner_approval: None,
+                    delivery: Some(ProvenDelivery {
+                        pr_number: 7,
+                        reviewed_sha: "aaa".into(),
+                    }),
+                    handed_to: None,
                 }],
                 settled: false,
             },
         )
         .unwrap();
+    }
+
+    /// FR-013: a saved certification without the owner's approval, such as one
+    /// an earlier version wrote, leaves the criterion outstanding.
+    #[test]
+    fn a_visual_criterion_stays_outstanding_without_the_owners_approval() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = tempfile::tempdir().unwrap();
+        let criteria = crate::issue_monitor_gate::classify_acceptance_criteria(
+            "## Acceptance Criteria\n- [x] AC-1: saves\n- [x] AC-2: blue (visual)\n- [x] AC-3: simple enough (owner)\n",
+        );
+        let certify = |owner_approval: Option<OwnerApproval>| {
+            save_certification(
+                repo.path(),
+                &IssueCertification {
+                    issue_number: 7,
+                    certified_by: "pm".into(),
+                    certified_at: "2026-12-24T00:00:00Z".into(),
+                    criteria: criteria
+                        .criterion_texts
+                        .iter()
+                        .map(|(id, text)| CertifiedCriterion {
+                            id: id.clone(),
+                            text: text.clone(),
+                            met: true,
+                            evidence: "PR #7".into(),
+                            owner_approval: owner_approval.clone(),
+                            delivery: Some(ProvenDelivery {
+                                pr_number: 7,
+                                reviewed_sha: "aaa".into(),
+                            }),
+                            handed_to: None,
+                        })
+                        .collect(),
+                    settled: false,
+                },
+            )
+            .unwrap();
+            outstanding_criteria(repo.path(), 7, &criteria)
+        };
+        assert_eq!(certify(None), ["AC-2", "AC-3"]);
+        assert!(certify(Some(OwnerApproval {
+            session_id: "pm".into(),
+            message_id: "turn".into(),
+            words: "ok".into(),
+        }))
+        .is_empty());
     }
 
     fn seed_open_issue(client: &FakeIssueClient, number: u64, comments: Vec<&str>) {

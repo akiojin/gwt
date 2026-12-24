@@ -9,6 +9,7 @@ pub mod branch_protection;
 pub mod commit;
 pub mod diff;
 pub mod gh_rest;
+pub mod integration_base;
 pub mod issue;
 pub mod merge_conflict;
 mod merge_verdict_cache;
@@ -29,6 +30,9 @@ pub use branch::{
 };
 pub use commit::CommitEntry;
 pub use diff::{FileEntry, FileStatus};
+pub use integration_base::{
+    integration_base_branch, integration_base_ref, known_integration_base_branch,
+};
 pub use issue::{Issue, IssueCache};
 pub use merge_conflict::{
     measure_pr_conflict, remote_tracking_ref, PrConflictReport, CONFLICT_FILE_LIST_CAP,

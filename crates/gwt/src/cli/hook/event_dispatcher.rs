@@ -89,7 +89,20 @@ fn handle_with_observation(
     };
     let result = result.map(|output| match IntentBoundaryEvent::from_name(event) {
         Some(intent_event) => {
-            append_pm_standing_context(output, intent_event, worktree_root, is_pm)
+            let output = append_pm_standing_context(output, intent_event, worktree_root, is_pm);
+            let context = is_pm
+                .then(|| {
+                    run_value(event, "overall-pm-context", || {
+                        super::overall_pm::context(
+                            intent_event,
+                            input,
+                            worktree_root,
+                            current_session,
+                        )
+                    })
+                })
+                .flatten();
+            append_additional_context(output, intent_event, context)
         }
         None => output,
     });
@@ -758,6 +771,11 @@ fn handle_stop(
     current_session: Option<&str>,
     completion: Option<&super::runtime_state::HookCompletionContext>,
 ) -> Result<HookOutput, HookError> {
+    // The app looks for what a PM left behind as soon as it learns that the
+    // turn ended, so the answer is recorded first.
+    run_value(event, "overall-pm-answer", || {
+        super::overall_pm::handle_stop(input, worktree_root, current_session)
+    });
     run_step(event, "runtime-state", || {
         crate::daemon_runtime::handle_runtime_state_owned(event, input, completion).map(|_| ())
     })?;
@@ -2897,6 +2915,113 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Standing user instructions unavailable"));
+    }
+
+    /// #8152: the owner's words go from Home to a project's PM and its answer
+    /// comes back, with nothing but the hooks both PMs already run.
+    #[test]
+    fn an_answer_travels_back_to_the_overall_pm_through_the_hooks() {
+        use crate::overall_pm::{self, conversation, delivery, record::Sent};
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _runtime = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread = ScopedEnvOverride::unset("CODEX_THREAD_ID");
+        let project = home.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let overall = overall_pm::prepare_home().unwrap();
+        let checkout = |root: &Path, session: &str| {
+            let worktree = crate::pm_registry::pm_worktree_path_for_repo_path(root);
+            std::fs::create_dir_all(&worktree).unwrap();
+            register_pm(&worktree, session);
+            worktree
+        };
+        let (project_pm, overall_worktree) = (
+            checkout(&project, "project-pm"),
+            checkout(&overall, "overall-pm"),
+        );
+        let hook = |event: &str, worktree: &Path, session: &str, input: Value| {
+            let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session);
+            let output =
+                handle_with_input(event, &input.to_string(), worktree, Some(session)).unwrap();
+            let mut text = Vec::new();
+            output.serialize_to(&mut text).unwrap();
+            String::from_utf8(text).unwrap()
+        };
+        let prompt = |text: &str| serde_json::json!({"prompt": text});
+        let answer = |text: &str| serde_json::json!({"last_assistant_message": text});
+
+        // While it is off, neither PM notices anything.
+        hook("UserPromptSubmit", &project_pm, "project-pm", prompt("Hi"));
+        hook("Stop", &project_pm, "project-pm", answer("Hello."));
+        assert!(overall_pm::record::conversation()
+            .unwrap()
+            .outcomes
+            .is_empty());
+
+        overall_pm::set_enabled(true).unwrap();
+        let hand_out = |session: &str| {
+            let next = delivery::waiting().unwrap().remove(0);
+            assert!(delivery::claim(&next.id, session).unwrap().is_some());
+            delivery::written(&next.id).unwrap();
+        };
+        let said = conversation::say("Fix the login", None).unwrap();
+        hand_out("overall-pm");
+        let context = hook(
+            "UserPromptSubmit",
+            &overall_worktree,
+            "overall-pm",
+            prompt("Fix the login"),
+        );
+        assert!(context.contains(&said.id), "{context}");
+        let to = Sent {
+            project: overall_pm::project_key(&project),
+            part: None,
+            theme: None,
+        };
+        conversation::forward(Vec::new(), vec![to], |_| false).unwrap();
+        let stop = hook(
+            "Stop",
+            &overall_worktree,
+            "overall-pm",
+            answer("Passed on."),
+        );
+        assert!(
+            !stop.contains("Q&A report") && !stop.contains("theme decision"),
+            "the overall PM has no Issues to keep them in: {stop}"
+        );
+
+        hand_out("project-pm");
+        let context = hook(
+            "UserPromptSubmit",
+            &project_pm,
+            "project-pm",
+            prompt("Fix the login"),
+        );
+        assert!(context.contains("written on Home"), "{context}");
+        hook("Stop", &project_pm, "project-pm", answer("Fixed."));
+
+        let waiting = delivery::waiting().unwrap();
+        assert_eq!(waiting.len(), 1);
+        let notice = waiting[0].prompt().unwrap();
+        let context = hook(
+            "UserPromptSubmit",
+            &overall_worktree,
+            "overall-pm",
+            prompt(&notice),
+        );
+        assert!(context.contains("Fixed."), "{context}");
+        let resumed = hook(
+            "SessionStart",
+            &overall_worktree,
+            "overall-pm",
+            serde_json::json!({"source": "compact"}),
+        );
+        assert!(resumed.contains("Passed on."), "{resumed}");
     }
 
     #[test]

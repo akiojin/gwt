@@ -36,7 +36,8 @@ Ready PR. Preserve that work and continue its delivery or required remediation
 instead of implementing it again.
 
 Evaluate acceptance against the fetched configured base (`origin/develop`
-by default). Commits found only on a work branch remain undelivered and do
+by default, or the remote default branch in a repository without `develop`;
+read `origin/develop` that way throughout this skill). Commits found only on a work branch remain undelivered and do
 not satisfy acceptance. When source remains, verify and deliver it through
 the existing PR; when no source remains, evaluate the base itself before
 deciding that the owner needs no action.
