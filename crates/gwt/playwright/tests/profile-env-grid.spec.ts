@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 test.describe("Profile environment variable grid", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
@@ -637,7 +638,7 @@ test.describe("Profile environment variable grid", () => {
       await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
       await gotoLiveGwt(page, base!);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await page.locator('.op-rail__item[data-cmd="open-profile"]').click();
+      await chooseInNavigation(page, '.op-rail__item[data-cmd="open-profile"]');
       const profile = page.locator('.workspace-window[data-preset="profile"]').first();
       await expect(profile.getByRole("heading", { name: "Environment variables", exact: true })).toBeVisible();
       await expect(profile.getByText("Assigned to 1 project", { exact: true })).toBeVisible();

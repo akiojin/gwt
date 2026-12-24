@@ -8,6 +8,10 @@
 :root {
   color-scheme: light dark;
 
+  /* The navigation beside every page: icons with a small name, and with room
+     for it one row per screen. */
+  --app-side-width: 72px;
+
   /* The terminal body stays dark with both application themes. */
   --color-canvas-dark: #14181f;
   --color-terminal-text: #b9c4cf;
@@ -41,6 +45,12 @@
   --z-system-popover: 10001;
   --z-system-window: 10050;
   --z-system-modal: 10100;
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --app-side-width: 256px;
+  }
 }
 
 :root[data-theme="dark"] {
