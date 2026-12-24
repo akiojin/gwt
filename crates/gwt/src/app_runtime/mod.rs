@@ -10429,19 +10429,29 @@ impl AppRuntime {
         if autonomy_changed {
             events.push(self.hub_state_broadcast());
         }
-        // The daemon repeats an unchanged inbox only occasionally. Its status
-        // arrives on every tick and is the observation PM delivery retries on.
-        let inbox = self
+        events.extend(self.retry_pm_wake_for_cached_inbox_events(project_root));
+        events
+    }
+
+    /// The daemon repeats an unchanged inbox or status only occasionally. One
+    /// of its status observations, full or `status_unchanged`, arrives on
+    /// every tick and is what PM delivery retries on.
+    pub(crate) fn retry_pm_wake_for_cached_inbox_events(
+        &mut self,
+        project_root: &Path,
+    ) -> Vec<OutboundEvent> {
+        let Some(inbox) = self
             .project_state_for_root(project_root)
-            .and_then(|state| state.issue_monitor_inbox_cache.take());
-        if let Some(inbox) = inbox {
-            events.extend(self.pm_wake_events(project_root, &inbox));
-            if let Some(state) = self.project_state_for_root(project_root) {
-                state
-                    .issue_monitor_inbox_cache
-                    .borrow_mut()
-                    .get_or_insert(inbox);
-            }
+            .and_then(|state| state.issue_monitor_inbox_cache.take())
+        else {
+            return Vec::new();
+        };
+        let events = self.pm_wake_events(project_root, &inbox);
+        if let Some(state) = self.project_state_for_root(project_root) {
+            state
+                .issue_monitor_inbox_cache
+                .borrow_mut()
+                .get_or_insert(inbox);
         }
         events
     }
