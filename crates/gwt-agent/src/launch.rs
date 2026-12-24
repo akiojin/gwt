@@ -626,6 +626,10 @@ pub fn worktree_config_env(
     }
 }
 
+/// Read once by the plugin gwt generates for Hermes Agent
+/// (`.gwt/hermes/plugins/gwt-hook-bridge`).
+pub const HERMES_INITIAL_PROMPT_ENV: &str = "GWT_INITIAL_PROMPT";
+
 impl LaunchConfig {
     /// Issue #3910: apply the worktree config env for the resolved
     /// `working_dir`. Keys already present (set by the builder for a known
@@ -642,8 +646,19 @@ impl LaunchConfig {
     /// Append an initial task using the provider's interactive CLI syntax.
     /// File-backed tasks use this same path for their short reading instruction.
     pub fn append_initial_prompt(&mut self, prompt: String) {
-        if self.agent_id == AgentId::Hermes {
-            self.args.push("--query".to_string());
+        match self.agent_id {
+            // A bare argument names the project to open.
+            AgentId::OpenCode => self.args.push("--prompt".to_string()),
+            // A bare argument names the session to open.
+            AgentId::OpenClaw => self.args.push("--message".to_string()),
+            // `--query` answers once and exits. gwt's plugin gives the session
+            // its first prompt instead.
+            AgentId::Hermes => {
+                self.env_vars
+                    .insert(HERMES_INITIAL_PROMPT_ENV.to_string(), prompt);
+                return;
+            }
+            _ => {}
         }
         self.args.push(prompt);
     }

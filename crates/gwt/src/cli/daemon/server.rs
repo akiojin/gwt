@@ -8509,6 +8509,9 @@ fn spawn_issue_monitor_scan_with_deadline(
         #[cfg(not(all(test, unix)))]
         let _ = test_hooks;
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(deadline);
+        let _scan_time = crate::perf::path_budget::OperationTimer::start(
+            crate::perf::path_budget::ISSUE_SCAN_OPERATION,
+        );
         // Issue #4391 AC-1: once free space crosses the threshold the
         // `disk_space` warning reports, reclaim merged, idle worktrees'
         // build caches. The sweep runs on its own thread and never holds the
@@ -21000,6 +21003,8 @@ exit 0
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The claim is what the scan commits, not how fast the disk saves it.
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let home = temp.path().join("home");
         fs::create_dir_all(&home).expect("create gwt home");

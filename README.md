@@ -222,7 +222,7 @@ kept; Codex displays a warning when an unsupported tier is omitted. See [Codex s
   - `OPENAI_API_KEY`
   - `GOOGLE_API_KEY` or `GEMINI_API_KEY`
   - `XAI_API_KEY`
-- Python 3.10+ when gwt needs to bootstrap or repair the shared project index runtime
+- Python 3.10 to 3.14 when gwt needs to bootstrap or repair the shared project index runtime
 
 Linux desktop builds also require WebKitGTK-related system packages. See
 [docs/docker-usage.md](docs/docker-usage.md) for the dependency set used in CI.
@@ -1580,7 +1580,11 @@ To clear accumulated worktrees, open `Issues`, expand `Other`, and use a
 Workspace's `Clean Up` action or `Clean Up Ready` for the eligible group.
 Existing issue worktrees remain listed there after their Work is closed;
 their Work history stays closed and they have no active owner.
-These actions show a confirmation before removal; whole worktrees are not
+These actions show a confirmation before removal. Each worktree is then checked
+again by the conditions of the [worktree cleanup spec](specs/workspace/worktree-cleanup.md):
+it stays, with the reason in the result, when its commits are not in the base
+branch (a squash merge counts as not in it) or when it holds anything that would
+be lost. Whole worktrees are not
 automatically pruned unless you switch on `[worktree_cleanup]`. Live agents/processes and production changes keep a
 Workspace out of the ready group.
 
