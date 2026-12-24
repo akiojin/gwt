@@ -568,7 +568,7 @@ export function renderMemberTuningControls(host, options) {
       }
       const support = document.createElement("p"); support.className = "settings-help"; support.dataset.permissionsSupport = ""; support.setAttribute("role", "status"); host.append(support);
       const scope = document.createElement("p"); scope.className = "settings-help";
-      scope.textContent = "Saved member settings apply to new saved-profile candidate launches. Launch Agent uses its current form and keeps its prompt-free permission policy; Auto uses tier settings. Current work, history and resumed conversations keep their recorded settings. Inherit uses each route's existing defaults; Docker availability is checked at launch."; host.append(scope);
+      scope.textContent = "Saved member settings apply to new saved-profile candidate launches. Launch Agent uses its current form; Auto uses tier settings. Current work, history and resumed conversations keep their recorded settings. Inherit uses each route's existing defaults; Docker availability is checked at launch."; host.append(scope);
       const tools = document.createElement("button"); tools.type = "button"; tools.className = "wizard-button"; tools.dataset.action = "manage-tools"; tools.textContent = "Manage tools";
       tools.title = "Open supported tools to manage installation and updates.";
       tools.addEventListener("click", () => { if (owns(tools) && !tools.disabled) document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { target: "supported-agents" } })); });
@@ -651,9 +651,9 @@ export function renderMemberTuningControls(host, options) {
       control.setAttribute("aria-invalid", String(!!target?.error && (!target.field || target.field === key)));
     }
     const support = host.querySelector('[data-permissions-support]');
-    support.textContent = entry?.supports_skip_permissions === true ? "Work on an Issue starts without permission prompts, whatever Permissions says."
-      : entry ? "This tool does not support skipping permission prompts, so it cannot be used for work on an Issue."
-        : "Whether this tool can skip permission prompts is unknown until the tool catalog loads. A tool that cannot skip them cannot be used for work on an Issue.";
+    support.textContent = entry?.supports_skip_permissions === true ? "A new session that starts undelivered work on an Issue runs without permission prompts, whatever Permissions says."
+      : entry ? "This tool does not support skipping permission prompts, so a new session cannot start undelivered work on an Issue with it."
+        : "Whether this tool can skip permission prompts is unknown until the tool catalog loads.";
   }
   const speed = host.querySelector('[data-member-tuning-field="speed"]');
   if (speed) {

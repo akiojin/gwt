@@ -1255,6 +1255,62 @@ mod delivered_owner_launch_tests {
         );
     }
 
+    // Issue #4777, agent-registry AC-028: a tool that cannot skip permission
+    // prompts is refused only where a new session starts undelivered work on an
+    // Issue. Every other launch starts, and keeps the tool's own prompts.
+    #[test]
+    fn a_tool_without_permission_skipping_is_refused_only_for_new_undelivered_issue_work() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let dir = tempfile::tempdir().unwrap();
+        delivered_worktree(dir.path());
+        let key = gwt_core::daemon::RuntimeScope::from_project_root(
+            dir.path(),
+            gwt_core::daemon::RuntimeTarget::Host,
+        )
+        .unwrap()
+        .repo_hash;
+        // What the Launch Wizard asks for: skip whenever the tool can.
+        let config = |issue: Option<u64>, mode: gwt_agent::SessionMode| {
+            let mut builder = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::OpenClaw)
+                .working_dir(dir.path())
+                .branch("work/issue-3290")
+                .session_mode(mode)
+                .skip_permissions(true);
+            if let Some(number) = issue {
+                builder = builder.linked_issue_number(number);
+            }
+            builder.build()
+        };
+        let refused = |config: &gwt_agent::LaunchConfig| {
+            super::check_launch_permission(
+                dir.path(),
+                &key,
+                "operation",
+                config,
+                &std::sync::atomic::AtomicBool::new(true),
+            )
+            .unwrap()
+            .is_some()
+        };
+        use gwt_agent::SessionMode::{Continue, Normal, Resume};
+
+        cache_owner_state(dir.path(), 3290, "open");
+        assert!(refused(&config(Some(3290), Normal)), "new undelivered work");
+        for mode in [Resume, Continue] {
+            assert!(!refused(&config(Some(3290), mode)), "{mode:?}");
+        }
+        let unlinked = config(None, Normal);
+        assert!(!refused(&unlinked), "no Issue");
+        assert!(!unlinked.permission_decision.effective_skip_permissions);
+
+        cache_owner_state(dir.path(), 3290, "closed");
+        assert!(!refused(&config(Some(3290), Normal)), "delivered Issue");
+        let mut follow_up = config(Some(3290), Normal);
+        follow_up.explicit_follow_up = true;
+        assert!(refused(&follow_up), "a follow-up is new work again");
+    }
+
     // AC-1 / AS-217: an explicit follow-up is the one intent that produces
     // against a delivered owner.
     #[test]
