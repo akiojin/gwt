@@ -141,7 +141,7 @@ fn close(
         let settlement = match reason {
             IssueCloseChoice::NotNeeded => IssueSettlement::NotPlanned,
             IssueCloseChoice::Completed => {
-                let completion = certify_completion(project_root, &current).map_err(|_| {
+                let completion = certify_completion(client, project_root, &current).map_err(|_| {
                     "This issue cannot be closed as done: its acceptance criteria are not all confirmed. Ask the PM to check them, or close it as not needed.".to_string()
                 })?;
                 // Issue #5043: the same check as every other completed close.
@@ -150,9 +150,10 @@ fn close(
                 IssueSettlement::Completed(completion)
             }
         };
+        let completed = matches!(settlement, IssueSettlement::Completed(_));
         settle_issue(client, number, settlement)
             .map_err(|error| refused("close the issue", &error))?;
-        retire_certification(project_root, number.0);
+        retire_certification(project_root, number.0, completed);
     }
     // The Issue is closed on GitHub from here on, so what follows is repaired
     // by the next refresh and never reported as a failed close.

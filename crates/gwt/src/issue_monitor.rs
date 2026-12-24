@@ -7369,6 +7369,10 @@ pub struct MergedEvidenceReview {
     pub previous_fail_id: String,
     verdict_token_hash: String,
     pub outcome: MergedEvidenceReviewOutcome,
+    /// A later delivery passed its own review, so this one holds nothing. It
+    /// stays as the record of what was already judged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    resolved: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -7528,6 +7532,7 @@ impl AutonomousIssueRecord {
     fn unresolved_merged_review(&self) -> Option<&MergedEvidenceReview> {
         self.merged_evidence_reviews.last().filter(|review| {
             review.outcome != MergedEvidenceReviewOutcome::Pass
+                && !review.resolved
                 && !(self.review_passed == Some(true)
                     && self.reviewed_sha.as_deref() != Some(review.reviewed_sha.as_str()))
         })
@@ -11055,15 +11060,16 @@ impl IssueMonitorState {
         let Some(mut record) = self.autonomous_records.remove(&issue_number) else {
             return;
         };
-        if record.unresolved_merged_review().is_none()
-            && record
-                .merged_evidence_reviews
-                .last()
-                .is_some_and(|review| review.outcome != MergedEvidenceReviewOutcome::Pass)
-        {
+        if record.unresolved_merged_review().is_none() {
             // A later delivery passed. Without its verdict, which this reset
             // drops, the old failure would veto the Issue again.
-            record.merged_evidence_reviews.clear();
+            if let Some(review) = record
+                .merged_evidence_reviews
+                .last_mut()
+                .filter(|review| review.outcome != MergedEvidenceReviewOutcome::Pass)
+            {
+                review.resolved = true;
+            }
         }
         record.end_merged_evidence_review(MergedEvidenceReviewOutcome::Interrupted);
         let mut wait_control = record.wait_control;
@@ -15078,7 +15084,7 @@ impl IssueMonitorState {
                     Ok(index) if audit[index].outcome == MergedEvidenceReviewOutcome::Pending => {
                         audit[index] = review
                     }
-                    Ok(_) => {}
+                    Ok(index) => audit[index].resolved |= review.resolved,
                     Err(index) => audit.insert(index, review),
                 }
             }
@@ -18923,6 +18929,7 @@ impl IssueMonitorState {
                     project_root,
                     item.issue.number,
                     &criteria,
+                    item.issue.is_spec(),
                 )
                 .is_empty()
             })
@@ -20921,6 +20928,7 @@ impl IssueMonitorState {
             previous_fail_id,
             outcome: MergedEvidenceReviewOutcome::Pending,
             verdict_token_hash: format!("{:x}", Sha256::digest(verdict_token.as_bytes())),
+            resolved: false,
         };
         let issue_number = dispatch.issue_number;
         dispatch.merged_evidence = Some(MergedEvidenceReviewDispatch {
@@ -21281,6 +21289,7 @@ impl IssueMonitorState {
             return None;
         }
         self.apply_bound_review_verdict(issue_number, reviewed_sha, verdict_raw, true)
+            .map(|(passed, _)| passed)
     }
 
     pub(crate) fn apply_merged_evidence_review_verdict(
@@ -21301,14 +21310,20 @@ impl IssueMonitorState {
         }
         // A merged-evidence review exists to judge the external evidence, so
         // it defers nothing.
-        let passed =
+        let (passed, kept) =
             self.apply_bound_review_verdict(issue_number, reviewed_sha, verdict_raw, false)?;
         let record = self.autonomous_record_mut(issue_number);
-        record.end_merged_evidence_review(if passed {
+        let outcome = if !passed {
+            MergedEvidenceReviewOutcome::Fail
+        } else if kept {
             MergedEvidenceReviewOutcome::Pass
         } else {
-            MergedEvidenceReviewOutcome::Fail
-        });
+            // The certification has no proof to read, so the PM may ask for
+            // the same review again.
+            record.review_passed = None;
+            MergedEvidenceReviewOutcome::Interrupted
+        };
+        record.end_merged_evidence_review(outcome);
         // The source is already merged. Settlement consumes the new verdict;
         // there is no merge to arm or implementation to requeue. A failure
         // ends the decision on who does the work: the PM reads the findings
@@ -21324,13 +21339,14 @@ impl IssueMonitorState {
     }
 
     /// issue-completion-settlement FR-022: the merge clears this record, and
-    /// the certification that follows it still needs the verdict.
-    fn keep_passed_review(&self, issue_number: u64, reviewed_sha: &str, judged: &[String]) {
+    /// the certification that follows it still needs the verdict. `false` when
+    /// it could not be saved.
+    fn keep_passed_review(&self, issue_number: u64, reviewed_sha: &str, judged: &[String]) -> bool {
         let (Some(root), Some(record)) = (
             self.wait_project_root(),
             self.autonomous_record(issue_number),
         ) else {
-            return;
+            return true;
         };
         let criteria = record
             .acceptance_snapshot
@@ -21340,9 +21356,9 @@ impl IssueMonitorState {
             .cloned()
             .collect::<Vec<_>>();
         let Some(pr_number) = record.pr_number.filter(|_| !criteria.is_empty()) else {
-            return;
+            return true;
         };
-        if let Err(error) = crate::issue_monitor_settlement::record_passed_review(
+        let kept = crate::issue_monitor_settlement::record_passed_review(
             root,
             issue_number,
             crate::issue_monitor_settlement::PassedReview {
@@ -21350,18 +21366,21 @@ impl IssueMonitorState {
                 reviewed_sha: reviewed_sha.to_string(),
                 criteria,
             },
-        ) {
+        );
+        if let Err(error) = &kept {
             tracing::warn!(issue_number, %error, "the passed independent review was not saved");
         }
+        kept.is_ok()
     }
 
+    /// Whether the verdict passed, and whether its proof is saved.
     fn apply_bound_review_verdict(
         &mut self,
         issue_number: u64,
         reviewed_sha: &str,
         verdict_raw: &str,
         defer_external: bool,
-    ) -> Option<bool> {
+    ) -> Option<(bool, bool)> {
         let record = self.autonomous_records.get(&issue_number)?;
         // Reject a verdict that is not for the SHA we are reviewing.
         if record.reviewed_sha.as_deref() != Some(reviewed_sha) {
@@ -21411,10 +21430,8 @@ impl IssueMonitorState {
             findings,
             findings_only,
         );
-        if passed {
-            self.keep_passed_review(issue_number, reviewed_sha, &required);
-        }
-        Some(passed)
+        let kept = !passed || self.keep_passed_review(issue_number, reviewed_sha, &required);
+        Some((passed, kept))
     }
 
     /// SPEC #3200: transition Reviewing→Delivering once the strong gate passes
@@ -55763,6 +55780,20 @@ mod tests {
         assert_eq!(view.urgent_count, 1);
         assert_eq!(view.urgent_waiting_for_pm, vec![4]);
 
+        // A closed Issue no longer waits, though its label is never read again.
+        let mut closed = monitor.clone();
+        closed.record_closed(4, None);
+        assert!(closed
+            .urgent_queue_projection(&host)
+            .urgent_waiting_for_pm
+            .is_empty());
+        assert!(closed
+            .prefs()
+            .urgent_projection(&Default::default())
+            .urgent_waiting_for_pm
+            .iter()
+            .all(|number| *number != 4));
+
         monitor.terminal_queue_push(&[4], "project-manager", now);
         monitor.terminal_queue_move(4, 0, now);
         scan_issue_monitor_candidates(
@@ -55792,6 +55823,7 @@ mod tests {
         scan_issue_monitor_candidates(&mut monitor, &[issue(1), third], now);
         assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 3]);
         let status = serde_json::to_value(monitor.status_view()).unwrap();
+        assert_eq!(status["terminal_queue"][1]["priority"], "urgent");
         assert_eq!(status["terminal_queue"][1]["priority_reason"], "pm_demoted");
     }
 
@@ -58639,6 +58671,84 @@ mod tests {
             monitor.merged_issue_close_allowed(42),
             "the old failure does not come back"
         );
+        // It stays on record, so the same evidence is not judged again, and a
+        // daemon that still holds the unresolved one does not bring it back.
+        let audit = |monitor: &IssueMonitorState| {
+            let reviews = &monitor
+                .autonomous_record(42)
+                .unwrap()
+                .merged_evidence_reviews;
+            reviews.last().unwrap().clone()
+        };
+        assert_eq!(audit(&monitor).outcome, MergedEvidenceReviewOutcome::Fail);
+        assert!(monitor
+            .dispatch_merged_evidence_review(
+                dispatch(7, "aaa", &texts),
+                9,
+                "comment:1",
+                "again".into(),
+                now,
+            )
+            .is_err());
+        let mut disk = monitor.prefs();
+        for record in &mut disk.autonomous_records {
+            for review in &mut record.merged_evidence_reviews {
+                review.resolved = false;
+            }
+        }
+        monitor.rebase_daemon_driver_prefs(&disk);
+        assert!(monitor.merged_issue_close_allowed(42));
+    }
+
+    /// A passed verdict whose proof was not saved can be asked for again.
+    #[test]
+    fn an_unsaved_merged_review_is_not_used_up() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = tempfile::tempdir().unwrap();
+        let now = "2026-09-01T00:01:00Z";
+        let mut monitor = test_monitor(IssueMonitorConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        monitor.set_wait_project_root(repo.path());
+        scan_queued_candidates(&mut monitor, &[checked_issue(42)], "2026-09-01T00:00:00Z");
+        let mut dispatch = review_dispatch_for(42, 7);
+        dispatch.reviewed_sha = "aaa".into();
+        dispatch.criterion_texts = vec![("AC-1".into(), "saves".into())];
+        let verdict = r#"{"schema":"gwt-autonomous-review/v1","overall":"pass","criteria":[{"id":"AC-1","verdict":"pass"}]}"#;
+        // A file where the folder of the proofs belongs.
+        let proofs = crate::issue_monitor_prefs_path_for_repo_path(repo.path())
+            .with_file_name("issue-certifications");
+        std::fs::create_dir_all(proofs.parent().unwrap()).unwrap();
+        std::fs::write(&proofs, "").unwrap();
+        for (comment, saved) in [(1, false), (2, true)] {
+            if saved {
+                std::fs::remove_file(&proofs).unwrap();
+            }
+            monitor
+                .dispatch_merged_evidence_review(
+                    dispatch.clone(),
+                    comment,
+                    "comment:1",
+                    "token".into(),
+                    now,
+                )
+                .unwrap();
+            assert_eq!(
+                monitor.apply_merged_evidence_review_verdict(42, "aaa", "token", verdict),
+                Some(true)
+            );
+            assert_eq!(
+                crate::issue_monitor_settlement::passed_reviews(repo.path(), 42)
+                    .map(|reviews| reviews.len())
+                    .unwrap_or_default(),
+                usize::from(saved)
+            );
+        }
+        assert!(monitor
+            .dispatch_merged_evidence_review(dispatch, 3, "comment:2", "token".into(), now)
+            .is_err());
     }
 
     #[test]
@@ -60517,6 +60627,7 @@ mod tests {
                         handed_to: None,
                     }],
                     settled: false,
+                    completed: None,
                 },
             )
             .unwrap();
@@ -60526,7 +60637,7 @@ mod tests {
         certify("an older wording");
         assert!(propose(&mut monitor).is_empty(), "the criterion changed");
         certify("done");
-        retire_certification(repo.path(), 42);
+        retire_certification(repo.path(), 42, true);
         assert!(propose(&mut monitor).is_empty(), "already used once");
 
         certify("done");
