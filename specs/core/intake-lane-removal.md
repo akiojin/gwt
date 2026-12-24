@@ -2,7 +2,7 @@
 id: intake-lane-removal
 title: Intake レーン廃止 — Issue/Execution 単一モデルへの移行
 area: core
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -83,7 +83,7 @@ supersedes_issues:
 - **FR-005**: `gwt-register-issue` / `gwt-register-spec` を全セッションで利用可能にし、owner 未リンクのセッションからも `issue.create` / `issue.spec.create` が通らなければならない（#3356 の解消）。
   - 補足（2026-07-31）: #3273 FR-009（gwt-register-issue への一本化・gwt-register-spec の吸収）が先に実装された場合、本 FR の対象は統一後の登録スキル 1 本に読み替える。
   - 補足（2026-07-31 裁定 8）: 本 SPEC の FR-009（owner guard 全撤去）により登録 operation の開通は撤去で自動達成される。本 FR は「登録スキルが全セッションで配布・案内される」ことの確認に縮退する。
-- **FR-006**: 登録テンプレートは `- [ ] AC-N:` checkbox を必須構造として生成し、auto-merge ラベルを既定付与しなければならない（明示 opt-out 付き）。Issue Monitor の autonomous 適格条件（AC checkbox + auto-merge label）と整合させる。
+- **FR-006**: 登録テンプレートは `- [ ] AC-N:` checkbox を必須構造として生成し、auto-merge ラベルを既定付与しなければならない（明示 opt-out 付き）。Issue Monitor の autonomous 適格条件（AC checkbox + auto-merge label）と整合させる。（一部置き換え、2026-12-25 に明記：`auto-merge` ラベルを付ける部分と、ラベルで適格かどうかを決める部分は廃止済み（オーナー裁定 2026-12-15、裁定68。割当は PM が決める：2026-12-10）。`- [ ] AC-N:` の形の受け入れ条件を必須とする部分は有効。削除せず明記して残す）
 
 ### Stage C — lane 機構の撤去と語彙整理
 
@@ -106,7 +106,7 @@ supersedes_issues:
 
 - **AC-001**: intake セッション種別で起動しても Stop gate・code-edit guard・reduced skill set のいずれも発火しない（全セッション同一挙動）（原典 AC-1）。
 - **AC-002**: owner 未リンクのセッションから issue.create / gwt-register-issue で Issue 登録が完了する（原典 AC-2）。
-- **AC-003**: 登録テンプレート経由の新規 Issue が AC-N checkbox と auto-merge ラベルを持ち、Issue Monitor の適格判定を既定で通過する（opt-out 時は通過しない）（原典 AC-3）。
+- **AC-003**: 登録テンプレート経由の新規 Issue が AC-N checkbox と auto-merge ラベルを持ち、Issue Monitor の適格判定を既定で通過する（opt-out 時は通過しない）（原典 AC-3）。（一部置き換え、2026-12-25 に明記：`auto-merge` ラベルを付ける部分と、ラベルで適格かどうかを決める部分は廃止済み（オーナー裁定 2026-12-15、裁定68。割当は PM が決める：2026-12-10）。`- [ ] AC-N:` の形の受け入れ条件を必須とする部分は有効。削除せず明記して残す）
 - **AC-004**: `GWT_SESSION_KIND` / lane file への参照が非テストコードから 0 になる（grep 検証）（原典 AC-4）。
 - **AC-005**: ephemeral worktree の作成・破棄（単発 Execution）が lane 機構なしで従来どおり動作する（原典 AC-5）。
 - **AC-006**: intake 系テストは削除または全セッション共通挙動のテストへ書き換えられ、workspace 全体（fmt / clippy / doc / test / coverage）が GREEN（原典 AC-6）。
@@ -141,3 +141,4 @@ supersedes_issues:
 
 - v1（2026-12-04、#8148）：Issue #3245 から転記。受け入れ基準 AC-1〜AC-17 へ AC 番号を対応づけた。実装順序（#3393 の binding gate 削除・Stop 鎖再設計が先行し、Stage A はその直後が最小コンフリクト。Stage A/B/C は同一 PR でも段階 PR でもよい）は設計上の記録として原典に残る。本 SPEC は hooks/lane 機構の削除を含むため原典で auto-merge を付与しない運用だった。
 - v2 r1（2026-12-08、#8149）：原典（Issue #3245 のコメント 5454358837）と箇条単位で照合した。原典にあって本ファイルに無かった 2026-08-05 Amendment の Success Criteria 3 件を AC-018〜AC-020 として原文のまま追加し、同 Amendment の Edge Cases のうち落ちていた 3 項目を振る舞いに原文で追記した。差し替え 0 件、追加 3 件。
+- v3 r1（2026-12-25、#8149）：意味変更。`auto-merge` ラベルの廃止（裁定68）に合わせ、FR-006・AC-003 に一部の置き換えを明記した。文面は変えていない。

@@ -67,7 +67,7 @@ pub use permission_mode::{
 };
 pub use prepare::{
     branch_worktree_path, check_codex_config, check_idle_host_runner_health,
-    hook_forward_url_for_launch_runtime, install_launch_gwt_bin_env,
+    docker_bundle_target_arch, hook_forward_url_for_launch_runtime, install_launch_gwt_bin_env,
     install_launch_gwt_bin_env_with_lookup, is_codex_config_preflight_failure,
     is_transient_launch_failure, missing_launcher_binary_detail,
     pane_websocket_url_for_launch_runtime, prepare_agent_launch,

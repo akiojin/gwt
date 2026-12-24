@@ -2,12 +2,14 @@
 id: notification-error-bus
 title: 通知・エラーバス — project-scoped ログ、通知、ランタイム診断イベントサーフェス
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
 issues:
   - 1924
+  - 8149
+  - 8214
 supersedes_issues:
   - 1924
 ---
@@ -130,7 +132,7 @@ Finder／Dock／tray から GUI を起動した利用者として、project が�
 - **FR-030**（#2084）：ログの既定レベルは `info` とし、`RUST_LOG` 環境変数で任意の target（例：`gwt_input_trace=debug`）を debug/trace に昇格できる。`config.toml` の `log_level` 上書きは `RUST_LOG` 未設定時のみ有効とする。
 - **FR-031**: canonical structured runtime log の保存先は `~/.gwt/projects/<repo-hash>/logs/gwt.log.YYYY-MM-DD` のみとし、Git origin がない場合は `project_scope_hash(path)` による `projects/<path-hash>/logs/` を使う。
 - **FR-032**: GUI／CLI／hook／daemon/front-door のすべての `tracing` event は、起動時 project の同一 `LoggingHandles`／subscriber を通じて canonical file に書き込まれる。※US-17 追記により per-event routing（FR-051〜FR-053）へ置き換えられた。
-- **FR-033**: 新しい診断機能や runtime event は独自の `.log`／`.jsonl` writer を追加してはならない。必要な情報は `tracing` target／fields／spans として canonical file に出力する。
+- **FR-033**: 新しい診断機能や runtime event は独自の `.log`／`.jsonl` writer を追加してはならない。必要な情報は `tracing` target／fields／spans として canonical file に出力する。例外は、Developer Mode の「時間を限った採取」の書き出しだけとする（specs/core/developer-mode.md FR-011）。Developer Mode の詳細の段の記録は例外に含めず、canonical file に出力する。（例外はオーナー判断 2026-12-06、#8214）
 - **FR-034**: Logs window は #1924 の canonical log file を読み、frontend 側や #2019 側に独自の永続 log model／storage を作らない。
 - **FR-035**: `gwt-core::logging` は canonical log file の JSONL 行を読み戻す reader（`LogFileEntry` 型と `read_log_file` 関数）を公開する。`LogFileEntry` は `tracing_subscriber::fmt::json` の出力 shape（`timestamp / level / target / fields`）に一致し、`LogEvent` への変換時に以下を行う：`id` を読み出し順で auto-assign（in-memory のみ。disk には書き戻さない）；`level → severity`（LogLevel 既存の `from_tracing` 相当のマッピング）；`target → source`；`fields.message → message`（欠落時は空文字列）；`fields.detail → detail`（Option）；残りの fields は `LogEvent.fields` map に保持；未知の top-level field（`span`／`spans` 等）は `#[serde(default)]` で無視する。
 - **FR-036**: canonical log file の読み戻し中に parse 失敗行が出ても全体読み込みを中断しない。失敗行は skip し、合計件数／file path を含む 1 件の Warning severity event として UI に返却する。空ファイル／未存在ファイル／末尾未終端行は error にせず空または部分結果として返す。
@@ -207,4 +209,5 @@ Finder／Dock／tray から GUI を起動した利用者として、project が�
 
 ## 変更履歴
 
+- v2 r1（2026-12-24、#8149・#8214）：FR-033 に、Developer Mode の「時間を限った採取」の書き出しだけを例外とすることを明記した（オーナー判断 2026-12-06）。ほかの行は変えていない。
 - v1 r1（2026-12-04）：Issue #1924 から転記。原典はコメント格納型で、現行形は 2026-05-20 版（issuecomment-4494569486）に US-16（2026-07-15）・US-17（2026-08-29）・#6678（2026-11-03）の追記を統合したもの。2026-07-28 の棚卸しコメント（issuecomment-5101171037）による状態注記（FR-047／FR-048／AC-016／AC-017 は他に owner のない現行の未完要件、Phase D タスクは実質完了、Tauri 前提は SPEC-2920 により撤回）を転記注記に記録した。番号の対応づけ（SC→AC、NFR→NF、NFR-006 重複の付け替え）は転記注記と `specs/MIGRATION.md` の対応表に記録した。内容の変更はしていない。

@@ -2,7 +2,7 @@
 id: skill-system-and-hooks
 title: スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
 area: skills
-version: 10
+version: 11
 revision: 1
 status: current
 depends_on:
@@ -102,7 +102,7 @@ Issue #4125 Addendum（build lifecycle owner parameter alignment）：FR-014r �
 Issue #4798 Addendum（Codex hook trust の一致と回収。実行 owner は #4798、AC-1〜7 を受け入れ正本とする）：
 
 - **FR-208**: 現行 Codex CLI の隔離実測で trust identity を確定し、gwt の登録値を一致させる。（原典は ID なし。転記時に付番）
-- **FR-209**: 生成 command の厳密一致による所有判定と user opt-out を維持し、disk hook 設定の変更を再登録へ反映する。（同上）
+- **FR-209**: 生成 command の厳密一致による所有判定と user opt-out を維持し、disk hook 設定の変更を再登録へ反映する。（同上）（置き換え、2026-12-25 に明記：所有の判定は、生成した command との一致ではなく、所有台帳の記録との一致で行う。利用者が gwt のフックを消した場合は不足分を登録し直し、この再登録のオプトアウトは設けない。後継は skills/hook-registration-ownership FR-012・FR-013・FR-016。利用者が無効にした状態を保つことは FR-018 が持つ。削除せず明記して残す）
 - **FR-210**: managed worktree の既存 trust revoke/cleanup 経路で、その worktree 固有の hook trust を回収できること。既に path が消失した対象も扱い、別 worktree / root checkout の hook state は保持する。（同上）
 - **FR-211**: 不一致診断は key と expected/stored hash を示し、既存 launch error_message 経路に載せる。（同上）
 - **FR-212**: 1万件規模の config、再登録、回収、不一致を CLI 非依存の回帰試験で検証する。生成 command 本体と他 provider は対象外。 #4798 AC-2 clarification: Codex の hook trust key は発見パスの絶対・字句正規化表記を使い、symlink を canonicalize しない。キーを別 alias へ変えて hash 一致を無効化しない。（同上）
@@ -125,7 +125,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-002**: `build.rs` がコンパイル時に `serde_yaml` を使用してすべての `SKILL.md` の YAML フロントマターを検証する。不正な YAML があればファイルパスとエラー詳細を伴ってビルドが失敗する。（v7 補足：構文に加え、読み込みに必要な `name` と `description` も検証する。FR-230）
 - **FR-003**: TUI 設定画面における `BuiltinSkill` enum、`SKILL_CATALOG` 定数、`register_builtins()` 関数、および `skill_fields()` は削除される。スキルの解釈は gwt ではなく Claude Code / Codex の責務である。
 - **FR-004**: gwt は新規 Agent、手動再開、自動復元、PM の起動準備で、解決した対象の Git 転送と、要求された provider および既存の管理対象をプロセス開始前に整合する。PM の Git は実 checkout、provider は PM runtime を使う。共有 JSON は [登録の所有権](hook-registration-ownership.md) に従い、初回も利用者の登録順、信頼、明示無効を保持する。
-- **FR-004a**: refresh / 起動準備 は、旧 `.claude/hooks/scripts/gwt-*.mjs` または `.codex/hooks/scripts/gwt-*.mjs` が残っている場合、それらを stale managed asset として削除し、再配布してはならない。
+- **FR-004a**: refresh / 起動準備 は、旧 `.claude/hooks/scripts/gwt-*.mjs` または `.codex/hooks/scripts/gwt-*.mjs` が残っている場合、それらを stale managed asset として削除し、再配布してはならない。（2026-12-25 補足：フックの定義の書き換えと削除は、名前の形ではなく所有台帳で決める（skills/hook-registration-ownership FR-012・FR-013）。本行の削除の対象は、gwt が自分で置いたと確かめられるファイルに限る）
 - **FR-004b**: Agent 準備では pristine project でも対象に必要な `info/exclude` と hook を補完する。gwt が worktree を解決して新規シェルを開始する場合は Host / Docker とも対象の Git 転送だけを準備する。provider 設定、trust、スキルには触れず、利用者の Git hook（実行不可を含む）と外部 hooksPath を保全する。再接続、表示、解決失敗、準備前の取消では整備しない。
 - **FR-005**: 配布は refresh のたびに、未追跡の gwt 管理生成ファイルを上書きする。
 - **FR-005a**: 配布は、対象 Worktree において既に Git で追跡されている gwt 管理アセットパスへの書き込みを原則としてスキップしなければならない。ただし、欠落した tracked managed asset は最新 bundle から復旧する例外とする。
@@ -207,7 +207,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-033d**: skills と operator-facing scripts は引き続き `GWT_BIN_PATH -> gwt` を正本の入口として扱い、daemon bootstrap の詳細を知らなくてよい。
 - **FR-033e**: daemon-aware migration によって managed hook entry や settings regeneration が重複または drift を生まないことを `SPEC-2077` と整合させなければならない。
 - **FR-014e の例外**: `Stop` event のみ出力は `{"systemMessage": "<reminder text>"}` に縮退する。`SessionStart` / `UserPromptSubmit` は従来どおり `{"hookSpecificOutput": {"hookEventName": "<event>", "additionalContext": "<text>"}}` を維持。
-- **FR-033f**: AGENTS.md の `<!-- BEGIN gwt managed skills --> ... <!-- END gwt managed skills -->` ブロックは `gwt-*` prefix を持つスキルのみを列挙する。`.claude/skills/` に存在する非 `gwt-*` スキル（例: `tui-design`）は `include_dir` により bundle されるが、managed skill カタログには列挙されず、Skill tool の trigger 経由でのみ呼び出されるローカルスキルとして扱う。
+- **FR-033f**: AGENTS.md の `<!-- BEGIN gwt managed skills --> ... <!-- END gwt managed skills -->` ブロックは `gwt-*` prefix を持つスキルのみを列挙する。`.claude/skills/` に存在する非 `gwt-*` スキル（例: `tui-design`）は `include_dir` により bundle されるが、managed skill カタログには列挙されず、Skill tool の trigger 経由でのみ呼び出されるローカルスキルとして扱う。（廃止済み、2026-12-25 に明記：AGENTS.md へ管理ブロックを書くことをやめた（オーナー裁定 2026-12-08）。スキルの一覧は生成するスキルの側に持つ。後継は skills/hook-registration-ownership FR-036。削除せず明記して残す）
 - **FR-033g**: managed skill catalog に掲載されるスキルは `.claude/commands/<name>.md` を必ず備え、`/gwt:<name>` として呼び出し可能でなければならない。コマンド実体のない skill name を managed catalog に列挙してはならない。
 - **FR-033h**: Managed agent guidance injected by gwt hooks must state that project `AGENTS.md` files are local to the current repository and must not be overwritten by gwt repository guidance.
 - **FR-033i**: Managed agent guidance must preserve target-project instructions as the source of truth while adding only gwt-specific coordination rules needed for Board, Workspace, Start Work, and Launch Agent operation. ※2026-07-28 supersession note により、本項の "Workspace" 語彙はユーザー向け概念についてのみ #3214 FR-036 に supersede される（冒頭の差異注記を参照）。
@@ -232,7 +232,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-HUX2-004**: CLI/Board support must provide a hook status/doctor JSON operation or command that reports the same status model and can run safe repair for gwt-managed entries only.
 - **FR-HUX2-005**: Managed hook recovery must detect missing/stale managed assets, stale temporary/bunx/installed binary paths, Codex trust mismatch, missing enabled `codex_hooks`, linked-worktree discovery mismatch, and delayed or missing `SessionStart`, then either self-heal or surface a precise action.
 - **FR-HUX2-006**: Hook latency/noise budgets must be enforceable: diagnostics stay out of hook stdout, reminders are throttled or aggregated, and opt-in timing records remain in `GWT_HOOK_PROFILE_PATH`; status surfaces show slow handlers from profile data when available.
-- **FR-HUX2-007**: `workflow-policy` blocks must be actionable and consistent with AGENTS/SPEC gates: read-only exploration remains allowed, transport/bookkeeping exceptions stay explicit, and mutating implementation work is blocked until Workspace identity, pending Goal Start state, owner Issue/SPEC, and SPEC plan/tasks readiness are satisfied or an explicit bypass applies.
+- **FR-HUX2-007**: `workflow-policy` blocks must be actionable and consistent with AGENTS/SPEC gates: read-only exploration remains allowed, transport/bookkeeping exceptions stay explicit, and mutating implementation work is blocked until Workspace identity, pending Goal Start state, owner Issue/SPEC, and SPEC plan/tasks readiness are satisfied or an explicit bypass applies.（一部置き換え、2026-12-25 に明記：担当の Issue／SPEC が決まるまで変更を止める部分は廃止済み。gwt は Issue の結び付きを理由に操作を止めない（実装からは #3245 で除去済み。specs/core/execution-gate-removal.md）。読み取りだけの操作を許すことなど、ほかの部分は有効。削除せず明記して残す）
 - **FR-HUX2-008**: Provider/runtime fields that may be missing, especially Codex tool-use session ids and delayed `SessionStart`, must remain fail-open for hook exit behavior and must not create user-visible hook protocol noise when persisted session metadata can preserve continuity.
 - **FR-HUX2-009**: Existing sessions that still call an installed or older `gwtd` binary must be described as release/new-session bounded. The doctor surface must show binary skew rather than silently assuming the running hook path is current.
 - **FR-106**: `discussion.update` は対象 proposal の正規日付見出し（`## YYYY-MM-DD — <title>`）から次の正規日付見出しまでだけを置換境界とする。Summary / Evidence / Discussion TODO 内の任意 H2 は entry 本文として保持する。
@@ -365,8 +365,8 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **AC-040**: `board-reminder` hook は Claude Code / Codex の両方で `additionalContext` による prompt injection が動作する。（原典 SC-026）
 - **AC-041**: 既存の `runtime-state` / `forward` / `coordination-event` / `workflow-policy` hook と `board-reminder` が同一 event 内で重複・順序衝突せずに dispatch される。（原典 SC-027）
 - **AC-042**: Claude Code の `Stop` では `additionalContext` による agent context injection は不可能であり、`systemMessage` の user 向け警告で reminder を代替する。`SessionStart` / `UserPromptSubmit` の context injection は変更なし。Codex 側は従来どおり `additionalContext` envelope で Stop reminder を emit できる場合があるが、バイナリ側は一律 `systemMessage` に切り替える（両 harness で schema-safe な最小公約数）。（原典 SC-026 の緩和）
-- **AC-043**: AGENTS.md の managed skills block 内に列挙された各 skill name は `gwt-*` prefix を持ち、対応する `.claude/commands/<name>.md` が bundle されている。（原典 SC-028）
-- **AC-044**: `.claude/skills/` 配下の非 `gwt-*` skill は managed block に列挙されず、`.claude/skills/<name>/SKILL.md` と `.codex/skills/<name>/SKILL.md` の bundle のみが残る。（原典 SC-029）
+- **AC-043**: AGENTS.md の managed skills block 内に列挙された各 skill name は `gwt-*` prefix を持ち、対応する `.claude/commands/<name>.md` が bundle されている。（原典 SC-028）（廃止済み、2026-12-25 に明記：AGENTS.md へ管理ブロックを書くことをやめた（オーナー裁定 2026-12-08）。スキルの一覧は生成するスキルの側に持つ。後継は skills/hook-registration-ownership FR-036。削除せず明記して残す）
+- **AC-044**: `.claude/skills/` 配下の非 `gwt-*` skill は managed block に列挙されず、`.claude/skills/<name>/SKILL.md` と `.codex/skills/<name>/SKILL.md` の bundle のみが残る。（原典 SC-029）（2026-12-25 補足：管理ブロックは廃止したため、前半は意味を持たない。同梱の部分は有効。skills/hook-registration-ownership FR-036）
 - **AC-045**: `HookOutput::StopBlock { reason }` envelope は Claude Code / Codex の Stop hook で `{"decision":"block","reason":"<reason>"}` + exit 0 として agent を継続させ、既存 `HookSpecificAdditionalContext` / `SystemMessage` / `PreToolUsePermission` と独立に evaluate される。（原典 SC-030）
 - **AC-046**: 3 つの skill-stop-check handler (`skill-discussion-stop-check` / `skill-plan-spec-stop-check` / `skill-build-spec-stop-check`) は、stdin の `stop_hook_active:true`・`session_id` mismatch・state file parse 失敗をいずれも fail-open（Silent）で扱い、Stop を不意に block しない。（原典 SC-031）
 - **AC-047**: `.claude/settings.local.json` / `.codex/hooks.json` の managed Stop チェーンに 3 handler が既存 `runtime-state` / `forward` / `coordination-event` / `board-reminder` の後段として登録され、ユーザー定義 Stop hook と共存する（FR-012 準拠）。短期 skill（`gwt-register-issue` / `gwt-fix-issue` / `gwt-issue-search` / `gwt-search`）用の handler は登録されない。（原典 SC-032）
@@ -456,7 +456,7 @@ US-1: エージェントの起動・再開時に埋め込みスキルを Worktre
 - **AC-115**: Given `# gwt-managed-begin` / `# gwt-managed-end` marker が壊れている、When refresh が走る、Then gwt は `.git/info/exclude` を best-effort で書き換えず、エラーを返して既存ファイルを変更しない。（原典 US-1 受け入れシナリオ 7）
 - **AC-116**: Given gwt バイナリがビルドされる、When build.rs が実行される、Then すべての SKILL.md ファイルが YAML フロントマターの構文エラーについて検証され、いずれかの SKILL.md に不正な YAML があればビルドは明確なエラーで失敗する。（原典 US-1 受け入れシナリオ 8）
 - **AC-117**: Given すべてのスキルがバンドルされている、When バイナリが起動する、Then スキル定義の読み込みにランタイムでのファイル I/O は不要となる。スキルは `include_dir` 経由でバイナリに埋め込まれる。（原典 US-1 受け入れシナリオ 9）
-- **AC-118**: Given `.claude/skills/` 配下に `gwt-*` prefix でないスキル（例: `tui-design`）が存在する、When AGENTS.md の `<!-- BEGIN gwt managed skills --> ... <!-- END gwt managed skills -->` ブロックを確認する、Then そのスキルは managed catalog に列挙されず、Skill tool の trigger 経由でのみ呼び出されるローカルスキルとして扱われる。bundle 対象としては `.claude/skills/<name>/SKILL.md` と `.codex/skills/<name>/SKILL.md` がそのまま残る。（原典 US-1 受け入れシナリオ 10）
+- **AC-118**: Given `.claude/skills/` 配下に `gwt-*` prefix でないスキル（例: `tui-design`）が存在する、When AGENTS.md の `<!-- BEGIN gwt managed skills --> ... <!-- END gwt managed skills -->` ブロックを確認する、Then そのスキルは managed catalog に列挙されず、Skill tool の trigger 経由でのみ呼び出されるローカルスキルとして扱われる。bundle 対象としては `.claude/skills/<name>/SKILL.md` と `.codex/skills/<name>/SKILL.md` がそのまま残る。（原典 US-1 受け入れシナリオ 10）（廃止済み、2026-12-25 に明記：AGENTS.md へ管理ブロックを書くことをやめた（オーナー裁定 2026-12-08）。スキルの一覧は生成するスキルの側に持つ。後継は skills/hook-registration-ownership FR-036。削除せず明記して残す）
 
 US-2: ユーザー hook を保持しつつ管理対象 Claude/Codex hook 設定を生成する の受け入れシナリオ：
 
@@ -643,4 +643,5 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - v7 r1（2026-12-21、#8829）：SKILL.md の `name` と `description` のビルド時検証を、Claude Code と Codex に同じスキルを配る gwt 共通スキルのビルド規則として追加した（FR-230、AC-919）。FR-002 に補足を付けた。根拠は #8829 の試行3、その差分確定時の見直しで見つけた git が使えない場合の検証対象の扱い、監査（#8829）で指摘された検証対象の範囲・非 ASCII のパス・根拠の訂正と、再監査で指摘された走査段階の権限エラーの扱い。ほかの行は変更なし。
 - v8 r1（2026-12-21、#8840）：着手前の下調べで既存の調査とプロジェクト検索を活用し、経路の追跡を根拠が不足する区間に絞った。検索の任意性、未確認点の記録、差異の扱いと監査との境界を明記し、差分確定時の照合範囲は維持した（FR-231・FR-232、AC-920）。
 - v9 r1（2026-12-24、#1935）：Issue #1935 に残っていた T-LC-908（自然に起きたときだけ測れる受け入れの確認）を AC-920 として移した。修復のコードは配送済み。振る舞いの変更はない。
-- v10 r1（2026-12-25、#8152）：OpenCode、OpenClaw、Hermes Agent のつなぎが gwt に届けることと、返事の渡し方を FR-233・AC-921 として追加した。今までのつなぎは、各ツールの今の版と名前や形が合わず、OpenCode ではターンの始まりと終わりが、OpenClaw ではターンの終わりが届かず、Hermes Agent では文脈とツールの停止が効いていなかった（公開されている型とソースで確認）。
+- v10 r1（2026-12-25、#8149）：フックの所有を台帳で決める決定と、AGENTS.md へ書かない裁定（2026-12-08）、担当の Issue による停止の撤去に合わせ、FR-004a・FR-033f・FR-209・FR-HUX2-007、AC-043・AC-044・AC-118 に置き換え・廃止・補足を明記した。文面は変えていない。
+- v11 r1（2026-12-25、#8152）：OpenCode、OpenClaw、Hermes Agent のつなぎが gwt に届けることと、返事の渡し方を FR-233・AC-921 として追加した。今までのつなぎは、各ツールの今の版と名前や形が合わず、OpenCode ではターンの始まりと終わりが、OpenClaw ではターンの終わりが届かず、Hermes Agent では文脈とツールの停止が効いていなかった（公開されている型とソースで確認）。
