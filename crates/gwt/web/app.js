@@ -1800,6 +1800,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         "github-copilot": "GitHub Copilot",
         "github copilot": "GitHub Copilot",
         github_copilot: "GitHub Copilot",
+        muse: "Muse Code",
+        musecode: "Muse Code",
+        "muse-code": "Muse Code",
+        "muse code": "Muse Code",
+        muse_code: "Muse Code",
       });
 
       const GENERIC_AGENT_ROLE_LABELS = new Set(["agent", "window"]);

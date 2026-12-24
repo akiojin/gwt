@@ -174,6 +174,42 @@ impl IssueClient for LazyIssueClient {
     ) -> Result<Vec<gwt_github::client::SpecSummary>, gwt_github::client::ApiError> {
         self.resolve()?.list_spec_issues(filter)
     }
+
+    fn list_themes(
+        &self,
+    ) -> Result<gwt_github::client::ThemeListing, gwt_github::client::ApiError> {
+        self.resolve()?.list_themes()
+    }
+
+    fn fetch_issue_placement(
+        &self,
+        number: IssueNumber,
+    ) -> Result<gwt_github::client::IssuePlacement, gwt_github::client::ApiError> {
+        self.resolve()?.fetch_issue_placement(number)
+    }
+
+    fn add_sub_issue(
+        &self,
+        parent: IssueNumber,
+        issue: IssueNumber,
+        replace_parent: bool,
+    ) -> Result<(), gwt_github::client::ApiError> {
+        self.resolve()?.add_sub_issue(parent, issue, replace_parent)
+    }
+
+    fn remove_sub_issue(
+        &self,
+        parent: IssueNumber,
+        issue: IssueNumber,
+    ) -> Result<(), gwt_github::client::ApiError> {
+        self.resolve()?.remove_sub_issue(parent, issue)
+    }
+
+    fn list_recent_open_issues(
+        &self,
+    ) -> Result<Vec<gwt_github::client::IssueSnapshot>, gwt_github::client::ApiError> {
+        self.resolve()?.list_recent_open_issues()
+    }
 }
 
 /// Default production [`CliEnv`] that defers GitHub auth until a command

@@ -78,7 +78,7 @@ fn decode_stored_project_prefs(
     if let Some(continuity) = value.get("last_auto_max_active_agents").cloned() {
         value["max_active_agents"] = continuity;
     }
-    let mut prefs: IssueMonitorPrefs = serde_json::from_value(value)?;
+    let mut prefs = IssueMonitorPrefs::from_stored(value)?;
     if let Some(drain) = prefs.update_drain.as_mut().filter(|drain| {
         drain.reason == IssueMonitorUpdateDrainReason::Auto && drain.automatic.is_none()
     }) {
@@ -370,6 +370,7 @@ mod tests {
             recorded_at: "2026-10-05T19:12:00Z".into(),
             message: Some("version mismatch".into()),
             notify_on_gui_startup: false,
+            target_exe: None,
         };
         gwt_core::update::persist_update_apply_result(&failure).unwrap();
         let status = super::status(&project_root).unwrap();

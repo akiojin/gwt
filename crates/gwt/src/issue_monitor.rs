@@ -80,7 +80,10 @@ pub use restore_wait::{
     refuse_issue_restores, IssueMonitorRestoreCandidate, IssueMonitorRestoreWait, RestoreHost,
 };
 mod bundle;
+pub(crate) mod closed_history;
 mod retention;
+use closed_history::HistoryIndex;
+pub use closed_history::SharedHistory;
 mod start_wait;
 mod tiers;
 pub use bundle::{
@@ -968,6 +971,13 @@ pub struct IssueCompletionRecord {
 }
 
 impl IssueCompletionRecord {
+    fn supersedes(&self, current: &Self) -> bool {
+        self.generation > current.generation
+            || (self.generation == current.generation
+                && self.state == IssueCompletionState::Reopened
+                && current.state == IssueCompletionState::Completed)
+    }
+
     fn legacy(issue_number: u64) -> Self {
         Self {
             issue_number,
@@ -1317,21 +1327,21 @@ pub struct IssueMonitorPrefs {
     pub failure_release_version: u64,
     /// Compatibility projection of Issue-wide completed records. Kept for old
     /// readers; `completion_records` is the current source of truth.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub merged_issues: Vec<u64>,
+    #[serde(default, skip_serializing_if = "SharedHistory::is_empty")]
+    pub merged_issues: SharedHistory<u64>,
     /// Versioned migration away from bare `merged_issues`. Fresh projects use
     /// the current version; pre-Phase-12 JSON deserializes as zero.
     #[serde(default)]
     pub issue_completion_migration_version: u32,
     /// Issue-generation-bound completion/reopen records. `merged_issues`
     /// remains a compatibility projection for older readers.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub completion_records: Vec<IssueCompletionRecord>,
+    #[serde(default, skip_serializing_if = "SharedHistory::is_empty")]
+    pub completion_records: SharedHistory<IssueCompletionRecord>,
     /// Issue #3602: durable close/reopen facts fence current-action companions
     /// against resurrection by an older process. Additive + serde-defaulted so
     /// pre-#3602 preference files remain readable.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub closure_records: Vec<IssueClosureRecord>,
+    #[serde(default, skip_serializing_if = "SharedHistory::is_empty")]
+    pub closure_records: SharedHistory<IssueClosureRecord>,
     /// SPEC #3200: opt-in autonomous (unattended) resolution mode. Default
     /// `false` preserves SPEC #3165 human-gated behavior exactly (FR-001).
     #[serde(default)]
@@ -1342,8 +1352,8 @@ pub struct IssueMonitorPrefs {
     pub auto_close_merged_issues: Option<bool>,
     /// Issue #3917 AC-4: deliveries already settled (closed / annotated), so
     /// the same merge is never settled twice after a human reopen.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub merged_issue_settlements: Vec<MergedIssueSettlement>,
+    #[serde(default, skip_serializing_if = "SharedHistory::is_empty")]
+    pub merged_issue_settlements: SharedHistory<MergedIssueSettlement>,
     /// SPEC #3200 FR-030: tunable bounds for unattended operation.
     #[serde(default)]
     pub autonomous_tuning: AutonomousTuning,
@@ -1535,13 +1545,13 @@ impl Default for IssueMonitorPrefs {
             requeue_audit: Vec::new(),
             event_history: Vec::new(),
             failure_release_version: 0,
-            merged_issues: Vec::new(),
+            merged_issues: SharedHistory::default(),
             issue_completion_migration_version: ISSUE_COMPLETION_MIGRATION_VERSION,
-            completion_records: Vec::new(),
-            closure_records: Vec::new(),
+            completion_records: SharedHistory::default(),
+            closure_records: SharedHistory::default(),
             autonomous_mode: false,
             auto_close_merged_issues: None,
-            merged_issue_settlements: Vec::new(),
+            merged_issue_settlements: SharedHistory::default(),
             autonomous_tuning: AutonomousTuning::default(),
             autonomous_records: Vec::new(),
             stop_deadline_ms: None,
@@ -6146,13 +6156,13 @@ pub struct IssueMonitorState {
     /// PR when checking whether the work has merged.
     launched_branches: BTreeMap<u64, String>,
     /// Compatibility projection of completed records (state `Merged`).
-    merged_issues: BTreeSet<u64>,
+    merged_issues: HistoryIndex<u64>,
     issue_completion_migration_version: u32,
-    completion_records: BTreeMap<u64, IssueCompletionRecord>,
+    completion_records: HistoryIndex<IssueCompletionRecord>,
     /// Issue #3602: source of truth for whether current-action companions may
     /// exist. Completion records remain separate historical delivery facts.
     #[serde(default)]
-    closure_records: BTreeMap<u64, IssueClosureRecord>,
+    closure_records: HistoryIndex<IssueClosureRecord>,
     /// Process-local fence for a Closed→Reopened transition that has not yet
     /// necessarily reached disk. Baseline Open observations do not enter it.
     #[serde(default, skip)]
@@ -6178,7 +6188,7 @@ pub struct IssueMonitorState {
     auto_close_merged_issues: Option<bool>,
     /// Issue #3917 AC-4: settled deliveries keyed by Issue number.
     #[serde(default)]
-    merged_issue_settlements: BTreeMap<u64, MergedIssueSettlement>,
+    merged_issue_settlements: HistoryIndex<MergedIssueSettlement>,
     /// SPEC #3200 Phase 7: authority generation and durable remote-effect
     /// journal, mirrored losslessly by [`IssueMonitorPrefs`].
     #[serde(default)]
@@ -6463,10 +6473,24 @@ fn is_source_triage_refusal(issue_number: u64, message: &str) -> bool {
 
 const SOURCE_TRIAGE_REQUIRED: &str = "PM triage required";
 
+/// SPEC gui/theme-management FR-018: a theme is a purpose, not a unit of work.
+fn is_theme(issue: &IssueMonitorIssue) -> bool {
+    issue
+        .labels
+        .iter()
+        .any(|label| label.eq_ignore_ascii_case(gwt_github::client::THEME_LABEL))
+}
+
 fn issue_monitor_source_exclusion(
     issue: &IssueMonitorIssue,
     source_repository: IssueMonitorSourceRepository,
 ) -> Option<(MonitorInboxState, String)> {
+    if is_theme(issue) {
+        return Some((
+            MonitorInboxState::NotReady,
+            "a theme groups Issues and is never launched; launch the Issues under it".to_string(),
+        ));
+    }
     if source_repository != IssueMonitorSourceRepository::Other
         && (issue
             .labels
@@ -7712,17 +7736,14 @@ pub enum OwnerBranchDelivery {
 }
 
 /// Issues produce integration work independently of the PM's checked-out
-/// branch. Projects without develop keep the normal Launch Agent selection.
+/// branch: `develop`, or the remote default branch without one. Only a
+/// repository without either keeps the normal Launch Agent selection.
 pub fn issue_monitor_implementation_base_branch(project_root: &Path) -> Result<String, String> {
-    let develop_ref = "refs/remotes/origin/develop";
-    let git_root = gwt_git::worktree::main_worktree_root(project_root)
+    gwt_git::worktree::main_worktree_root(project_root)
         .map_err(|error| format!("Issues integration branch is unavailable: {error}"))?;
-    let refs = gwt_git::list_existing_refs(&git_root, &[develop_ref])
-        .map_err(|error| format!("Issues integration branch is unavailable: {error}"))?;
-    if refs.contains(develop_ref) {
-        Ok("develop".to_string())
-    } else {
-        crate::start_work::resolve_launch_agent_base_branch(project_root)
+    match gwt_git::known_integration_base_branch(project_root) {
+        Some(branch) => Ok(branch),
+        None => crate::start_work::resolve_launch_agent_base_branch(project_root),
     }
 }
 
@@ -8830,7 +8851,7 @@ pub fn clear_issue_monitor_authority_fence(
 }
 
 #[track_caller]
-fn with_issue_monitor_prefs_lock<T>(
+pub(crate) fn with_issue_monitor_prefs_lock<T>(
     path: &Path,
     operation: impl FnOnce(&mut crate::agent_registry::RegistryWrite) -> io::Result<T>,
 ) -> io::Result<T> {
@@ -9728,17 +9749,17 @@ impl IssueMonitorState {
             restore_waits: BTreeMap::new(),
             restore_candidates: BTreeMap::new(),
             launched_branches: BTreeMap::new(),
-            merged_issues: BTreeSet::new(),
+            merged_issues: HistoryIndex::default(),
             issue_completion_migration_version: ISSUE_COMPLETION_MIGRATION_VERSION,
-            completion_records: BTreeMap::new(),
-            closure_records: BTreeMap::new(),
+            completion_records: HistoryIndex::default(),
+            closure_records: HistoryIndex::default(),
             closure_reopen_tombstones: BTreeSet::new(),
             merged_deliveries: BTreeMap::new(),
             newly_certified_issues: BTreeSet::new(),
             closure_held: BTreeSet::new(),
             autonomous_mode: false,
             auto_close_merged_issues: None,
-            merged_issue_settlements: BTreeMap::new(),
+            merged_issue_settlements: HistoryIndex::default(),
             stop_deadline_ms: None,
             effect_authority_epoch: 0,
             pending_effects: Vec::new(),
@@ -9782,6 +9803,7 @@ impl IssueMonitorState {
             IssueMonitorMaxActiveMode::Manual => prefs.max_active_agents.max(1),
             IssueMonitorMaxActiveMode::Auto => prefs.max_active_agents,
         };
+        let completion_records = Self::completion_index(&prefs);
         let mut state = Self::new(config);
         state.agent_registry_revision = prefs.agent_registry_revision;
         state.agent_registry_project_key = prefs.agent_registry_project_key.clone();
@@ -9926,25 +9948,13 @@ impl IssueMonitorState {
         state.merge_requeue_audit(prefs.requeue_audit);
         state.merge_event_history(prefs.event_history);
         state.issue_completion_migration_version = prefs.issue_completion_migration_version;
-        for record in prefs.completion_records {
-            state.merge_completion_record(record);
-        }
-        for issue_number in prefs.merged_issues {
-            if !state.completion_records.contains_key(&issue_number) {
-                state.merge_completion_record(IssueCompletionRecord::legacy(issue_number));
-            }
-        }
+        state.completion_records = completion_records;
+        state.merged_issues = (&prefs.merged_issues).into();
         state.refresh_merged_issue_projection();
-        for record in prefs.closure_records {
-            state.merge_closure_record(record);
-        }
+        state.closure_records = (&prefs.closure_records).into();
         state.autonomous_mode = prefs.autonomous_mode;
         state.auto_close_merged_issues = prefs.auto_close_merged_issues;
-        for settlement in prefs.merged_issue_settlements {
-            state
-                .merged_issue_settlements
-                .insert(settlement.issue_number, settlement);
-        }
+        state.merged_issue_settlements = (&prefs.merged_issue_settlements).into();
         state.stop_deadline_ms = prefs.stop_deadline_ms;
         state.effect_authority_epoch = prefs.effect_authority_epoch;
         state.pending_effects = prefs.pending_effects;
@@ -10117,13 +10127,13 @@ impl IssueMonitorState {
             requeue_audit: self.requeue_audit.clone(),
             event_history: self.event_history.clone(),
             failure_release_version: self.failure_release_version,
-            merged_issues: self.merged_issues.iter().copied().collect(),
+            merged_issues: self.merged_issues.stored(),
             issue_completion_migration_version: self.issue_completion_migration_version,
-            completion_records: self.completion_records.values().cloned().collect(),
-            closure_records: self.closure_records.values().cloned().collect(),
+            completion_records: self.completion_records.stored(),
+            closure_records: self.closure_records.stored(),
             autonomous_mode: self.autonomous_mode,
             auto_close_merged_issues: self.auto_close_merged_issues,
-            merged_issue_settlements: self.merged_issue_settlements.values().cloned().collect(),
+            merged_issue_settlements: self.merged_issue_settlements.stored(),
             stop_deadline_ms: self.stop_deadline_ms,
             effect_authority_epoch: self.effect_authority_epoch,
             pending_effects: self.pending_effects.clone(),
@@ -10155,15 +10165,15 @@ impl IssueMonitorState {
         Ok(())
     }
 
-    fn merge_closure_record(&mut self, incoming: IssueClosureRecord) {
-        let merged = self
-            .closure_records
-            .get(&incoming.issue_number)
-            .map_or_else(
-                || incoming.clone(),
-                |current| Self::merge_closure_pair(current, &incoming),
-            );
-        self.closure_records.insert(incoming.issue_number, merged);
+    fn merge_closure_record(&mut self, incoming: &IssueClosureRecord) {
+        let current = self.closure_records.get(&incoming.issue_number);
+        let merged = current.map_or_else(
+            || incoming.clone(),
+            |current| Self::merge_closure_pair(current, incoming),
+        );
+        if current != Some(&merged) {
+            self.closure_records.insert(incoming.issue_number, merged);
+        }
     }
 
     fn merge_closure_pair(
@@ -10323,26 +10333,24 @@ impl IssueMonitorState {
         }
     }
 
-    fn closure_records_from_prefs(prefs: &IssueMonitorPrefs) -> BTreeMap<u64, IssueClosureRecord> {
-        let mut records = BTreeMap::new();
-        for record in &prefs.closure_records {
-            let merged = records.get(&record.issue_number).map_or_else(
-                || record.clone(),
-                |current: &IssueClosureRecord| Self::merge_closure_pair(current, record),
-            );
-            records.insert(record.issue_number, merged);
-        }
-        records
-    }
-
     fn merge_closure_records_from_prefs(&mut self, disk: &IssueMonitorPrefs) {
-        for record in Self::closure_records_from_prefs(disk).into_values() {
+        let records = disk.closure_records.index();
+        if self.closure_records.is(&records) {
+            return;
+        }
+        for record in records.values() {
             self.merge_closure_record(record);
         }
     }
 
     /// Issue #3917: settlements are monotonic facts; the newest per Issue wins.
     fn merge_merged_issue_settlements_from_prefs(&mut self, disk: &IssueMonitorPrefs) {
+        if self
+            .merged_issue_settlements
+            .is(&disk.merged_issue_settlements.index())
+        {
+            return;
+        }
         for settlement in &disk.merged_issue_settlements {
             // Order by the parsed instant, not the string: a writer that
             // stamps a non-`Z` offset would otherwise sort after a later `Z`
@@ -10363,7 +10371,10 @@ impl IssueMonitorState {
     }
 
     fn local_reopened_closure_fences(&self, disk: &IssueMonitorPrefs) -> BTreeSet<u64> {
-        let disk_records = Self::closure_records_from_prefs(disk);
+        let disk_records = disk.closure_records.index();
+        if self.closure_records.is(&disk_records) {
+            return BTreeSet::new();
+        }
         self.closure_records
             .values()
             .filter(|local| local.state == IssueClosureState::Reopened)
@@ -10703,64 +10714,49 @@ impl IssueMonitorState {
         }
     }
 
-    fn merge_completion_record(&mut self, incoming: IssueCompletionRecord) {
+    fn merge_completion_record(&mut self, incoming: &IssueCompletionRecord) {
         let replace = self
             .completion_records
             .get(&incoming.issue_number)
-            .is_none_or(|current| {
-                incoming.generation > current.generation
-                    || (incoming.generation == current.generation
-                        && incoming.state == IssueCompletionState::Reopened
-                        && current.state == IssueCompletionState::Completed)
-            });
+            .is_none_or(|current| incoming.supersedes(current));
         if replace {
             self.completion_records
-                .insert(incoming.issue_number, incoming);
+                .insert(incoming.issue_number, incoming.clone());
         }
     }
 
-    fn completion_records_from_prefs(
-        prefs: &IssueMonitorPrefs,
-    ) -> BTreeMap<u64, IssueCompletionRecord> {
-        let mut records = BTreeMap::new();
-        for record in &prefs.completion_records {
-            let replace =
-                records
-                    .get(&record.issue_number)
-                    .is_none_or(|current: &IssueCompletionRecord| {
-                        record.generation > current.generation
-                            || (record.generation == current.generation
-                                && record.state == IssueCompletionState::Reopened
-                                && current.state == IssueCompletionState::Completed)
-                    });
-            if replace {
-                records.insert(record.issue_number, record.clone());
-            }
-        }
+    /// The completion records of `prefs`, with a legacy record for each Issue
+    /// that only the older `merged_issues` list names.
+    fn completion_index(prefs: &IssueMonitorPrefs) -> HistoryIndex<IssueCompletionRecord> {
+        let mut records = HistoryIndex::from(&prefs.completion_records);
         for issue_number in &prefs.merged_issues {
-            records
-                .entry(*issue_number)
-                .or_insert_with(|| IssueCompletionRecord::legacy(*issue_number));
+            if !records.contains_key(issue_number) {
+                records.insert(*issue_number, IssueCompletionRecord::legacy(*issue_number));
+            }
         }
         records
     }
 
     fn refresh_merged_issue_projection(&mut self) {
-        self.merged_issues = self
-            .completion_records
-            .values()
-            .filter(|record| record.state == IssueCompletionState::Completed)
-            .map(|record| record.issue_number)
-            .collect();
+        let completed = || {
+            self.completion_records
+                .values()
+                .filter(|record| record.state == IssueCompletionState::Completed)
+                .map(|record| record.issue_number)
+        };
+        if !self.merged_issues.iter().copied().eq(completed()) {
+            let completed = completed().collect::<BTreeSet<_>>();
+            *self.merged_issues = completed;
+        }
     }
 
     fn merge_completion_records_from_prefs(&mut self, disk: &IssueMonitorPrefs) {
-        let disk_records = Self::completion_records_from_prefs(disk);
+        let disk_records = Self::completion_index(disk);
         if disk.issue_completion_migration_version > self.issue_completion_migration_version {
             self.completion_records = disk_records;
             self.issue_completion_migration_version = disk.issue_completion_migration_version;
-        } else {
-            for record in disk_records.into_values() {
+        } else if !self.completion_records.shares(&disk_records) {
+            for record in disk_records.values() {
                 self.merge_completion_record(record);
             }
         }
@@ -10785,7 +10781,7 @@ impl IssueMonitorState {
     /// is durable on disk, a disk launch may be a legitimate successor and is
     /// therefore absorbable again.
     fn local_reopened_completion_fences(&self, disk: &IssueMonitorPrefs) -> BTreeSet<u64> {
-        let disk_records = Self::completion_records_from_prefs(disk);
+        let disk_records = Self::completion_index(disk);
         self.completion_records
             .values()
             .filter(|local| local.state == IssueCompletionState::Reopened)
@@ -10865,7 +10861,9 @@ impl IssueMonitorState {
     }
 
     fn restore_reopened_candidate(&mut self, issue_number: u64) {
-        self.merged_issues.remove(&issue_number);
+        if self.merged_issues.contains(&issue_number) {
+            self.merged_issues.remove(&issue_number);
+        }
         let Some(issue) = self.inbox_item(issue_number).map(|item| item.issue.clone()) else {
             return;
         };
@@ -14842,7 +14840,7 @@ impl IssueMonitorState {
         }
         // Cancellation revisions order only cancellation evidence. Equal
         // revisions retain the normal GUI/daemon phase ownership policy.
-        let disk_completions = Self::completion_records_from_prefs(disk);
+        let disk_completions = Self::completion_index(disk);
         let cancellation_records = self
             .autonomous_records
             .iter()
@@ -22241,6 +22239,11 @@ impl IssueMonitorState {
             ));
         };
         if !has_queue_label(parent) && !self.priority_order.contains(&parent_number) {
+            // Every Issue the PM registers sits under a theme. That alone is
+            // no request to admit it, so there is nothing to explain.
+            if is_theme(parent) {
+                return None;
+            }
             return exclude(format!(
                 "parent #{parent_number} is not an autonomous target (no gwt-queued label and not in the priority order)"
             ));
@@ -26065,7 +26068,9 @@ impl IssueMonitorState {
         self.failed_issues.remove(&issue_number);
         self.failed_launch_started_at.remove(&issue_number);
         self.released_failures.remove(&issue_number);
-        self.merged_issues.insert(issue_number);
+        if !self.merged_issues.contains(&issue_number) {
+            self.merged_issues.insert(issue_number);
+        }
         self.set_inbox_state(
             issue_number,
             if self.released_completed_reason(issue_number).is_some() {
@@ -34901,7 +34906,7 @@ mod tests {
         let mut monitor = test_monitor_with_prefs(
             IssueMonitorConfig::default(),
             IssueMonitorPrefs {
-                merged_issues: vec![44],
+                merged_issues: vec![44].into(),
                 failed_issues: vec![local_failure.clone()],
                 ..IssueMonitorPrefs::default()
             },
@@ -35341,7 +35346,7 @@ mod tests {
                     message: "stale failure".to_string(),
                     window_id: Some("tab-1::agent-44".to_string()),
                 }],
-                merged_issues: vec![77],
+                merged_issues: vec![77].into(),
                 autonomous_mode: true,
                 autonomous_records: vec![
                     autonomous_record(42),
@@ -35376,7 +35381,7 @@ mod tests {
             enabled: true,
             max_active_agents: 5,
             max_active_agents_mode: IssueMonitorMaxActiveMode::Manual,
-            merged_issues: vec![42, 43, 44, 45, 88],
+            merged_issues: vec![42, 43, 44, 45, 88].into(),
             autonomous_mode: true,
             ..IssueMonitorPrefs::default()
         };
@@ -36839,6 +36844,10 @@ mod tests {
         let selection = select_launch_profile(&pool, &BTreeMap::new(), &[], None, now);
         assert_eq!(selection.selected, Some(1));
         assert!(selection.skipped[0].reason.contains("initial prompt"));
+        // Issue #9054 AC-5: Muse Code is never assigned Issue work.
+        let muse = [test_launch_profile("muse"), hermes.clone()];
+        let selection = select_launch_profile(&muse, &BTreeMap::new(), &[], None, now);
+        assert_eq!(selection.selected, Some(1));
 
         for launch_auto in [false, true] {
             let mut prefs = IssueMonitorPrefs {
@@ -40779,7 +40788,8 @@ mod tests {
                 evidence: IssueClosureEvidence::CompleteLiveAbsence,
                 issue_updated_at: Some("2026-09-10T02:52:14Z".to_string()),
                 reopened_after_close: false,
-            }],
+            }]
+            .into(),
             ..IssueMonitorPrefs::default()
         };
         let mut restored = test_monitor_with_prefs(IssueMonitorConfig::default(), prefs);
@@ -46328,7 +46338,7 @@ mod tests {
     #[test]
     fn clear_completion_hold_tombstones_cold_completion_but_never_closed_issue() {
         let completed = IssueMonitorPrefs {
-            merged_issues: vec![42, 43],
+            merged_issues: vec![42, 43].into(),
             issue_completion_migration_version: ISSUE_COMPLETION_MIGRATION_VERSION,
             completion_records: vec![
                 IssueCompletionRecord {
@@ -46347,7 +46357,8 @@ mod tests {
                     evidence: IssueCompletionEvidence::LinkedPr,
                     released_reason: None,
                 },
-            ],
+            ]
+            .into(),
             ..IssueMonitorPrefs::default()
         };
         let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), completed);
@@ -52371,7 +52382,7 @@ mod tests {
     fn issue_4193_prefs_schema_rejects_older_and_newer_stores() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("issue-monitor.json");
-        for actual in [0, 3] {
+        for actual in [0, 2, 4] {
             let mut stored = serde_json::to_value(IssueMonitorPrefs::default()).unwrap();
             stored["schema_version"] = serde_json::json!(actual);
             let original = stored.to_string();
@@ -52442,7 +52453,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("issue-monitor.json");
         let prefs = IssueMonitorPrefs {
-            merged_issues: vec![7, 9],
+            merged_issues: vec![7, 9].into(),
             ..IssueMonitorPrefs::default()
         };
         save_issue_monitor_prefs(&path, &prefs).expect("save");
@@ -56621,6 +56632,47 @@ mod tests {
         assert_eq!(monitor.local_terminal_queue_numbers(), vec![7655]);
         assert_eq!(monitor.queue, VecDeque::from([7655]));
         assert_eq!(monitor.claim_probe_plan(usize::MAX).1, vec![7655]);
+    }
+
+    /// SPEC gui/theme-management AC-013.
+    #[test]
+    fn a_theme_is_never_launched_and_its_priority_goes_to_the_issues_under_it() {
+        let now = "2026-12-24T00:00:00Z";
+        let theme = |number| {
+            let mut theme = issue(number);
+            theme.labels = vec!["gwt-theme".into()];
+            theme
+        };
+        for queued in [false, true] {
+            let mut monitor = test_monitor(IssueMonitorConfig {
+                enabled: true,
+                ..IssueMonitorConfig::default()
+            });
+            monitor.set_autonomous_mode(true);
+            monitor.set_terminal_queue_auto_refill(true, 2);
+            monitor.set_priority_order(vec![10]);
+            if queued {
+                monitor.terminal_queue_push(&[10], "owner", now);
+            }
+            let (ranked, a) = issue_7845_sub_issue(11, 10);
+            let (unranked, b) = issue_7845_sub_issue(21, 20);
+            monitor.observe_issue_parents(&BTreeMap::from([a, b]));
+
+            // A newer backlog Issue comes before the unranked ones.
+            scan_issue_monitor_candidates(
+                &mut monitor,
+                &[theme(10), theme(20), unranked, ranked],
+                now,
+            );
+
+            let probes = monitor.claim_probe_plan(usize::MAX).1;
+            assert_eq!(probes.first(), Some(&11), "queued: {queued}");
+            assert!(!probes.contains(&10) && !probes.contains(&20), "{probes:?}");
+            assert_eq!(monitor.launch_source_exclusion(10).is_some(), queued);
+            // Sitting under a theme changes nothing about an Issue's own
+            // admission, so it is no exclusion to report.
+            assert!(monitor.agent_status_at(now).sub_issue_exclusions.is_empty());
+        }
     }
 
     /// Issue #8169 AC-1: a parent that only groups sub-issues has nothing to

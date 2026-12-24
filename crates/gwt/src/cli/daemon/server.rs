@@ -10864,7 +10864,7 @@ fn scan_issue_monitor_from_source(
         timing.next("branch-prune");
         let prune = crate::issue_monitor_worker::prune_delivered_work_branches(
             &scope.project_root,
-            gwt_git::pr_status::SETTLEMENT_BASE_BRANCH,
+            &gwt_git::integration_base_branch(&scope.project_root),
             &merge_reconciliation,
         );
         for line in prune.log_lines() {
@@ -23892,7 +23892,7 @@ exit 0
             enabled: true,
             max_active_agents: 1,
             priority_order: vec![43],
-            merged_issues: vec![43],
+            merged_issues: vec![43].into(),
             issue_completion_migration_version:
                 crate::issue_monitor::ISSUE_COMPLETION_MIGRATION_VERSION,
             completion_records: vec![crate::issue_monitor::IssueCompletionRecord {
@@ -23902,7 +23902,8 @@ exit 0
                 issue_updated_at: Some("2026-08-15T00:00:00Z".to_string()),
                 evidence: crate::issue_monitor::IssueCompletionEvidence::LinkedPr,
                 released_reason: None,
-            }],
+            }]
+            .into(),
             ..crate::IssueMonitorPrefs::default()
         };
         crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed completion");
@@ -32082,7 +32083,7 @@ exit 1
                 enabled: true,
                 max_active_agents: 4,
                 priority_order: vec![99, 42],
-                merged_issues: vec![88],
+                merged_issues: vec![88].into(),
                 autonomous_mode: true,
                 autonomous_tuning: crate::issue_monitor::AutonomousTuning {
                     max_attempts: 9,
@@ -32100,7 +32101,7 @@ exit 1
                 enabled: false,
                 max_active_agents: 1,
                 priority_order: vec![42],
-                merged_issues: vec![77],
+                merged_issues: vec![77].into(),
                 autonomous_mode: false,
                 autonomous_records: vec![local_same_key.clone()],
                 ..crate::IssueMonitorPrefs::default()

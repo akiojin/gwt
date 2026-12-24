@@ -255,9 +255,8 @@ pub(super) fn run<E: CliEnv>(
             include_unmerged,
             include_protected_workspaces,
         } => {
-            let base =
-                base.unwrap_or_else(|| gwt_git::pr_status::SETTLEMENT_BASE_BRANCH.to_string());
             let repo_path = env.repo_path().to_path_buf();
+            let base = base.unwrap_or_else(|| gwt_git::integration_base_branch(&repo_path));
             let report = run_gc(
                 &repo_path,
                 &base,
@@ -278,9 +277,8 @@ pub(super) fn run<E: CliEnv>(
             base,
             branches,
         } => {
-            let base =
-                base.unwrap_or_else(|| gwt_git::pr_status::SETTLEMENT_BASE_BRANCH.to_string());
             let repo_path = env.repo_path().to_path_buf();
+            let base = base.unwrap_or_else(|| gwt_git::integration_base_branch(&repo_path));
             let report = run_remove_merged(&repo_path, &base, &branches, dry_run)?;
             out.push_str(
                 &serde_json::to_string_pretty(&report).map_err(super::serde_as_api_error)?,
@@ -469,7 +467,9 @@ fn survey_worktrees(repo_path: &Path, base: &str) -> Result<WorktreeSurvey, Spec
         .enumerate()
         .map(|(index, (root, branch))| WorktreeProbe {
             root: root.clone(),
-            is_base_branch_workspace: branch.as_deref().is_some_and(gwt_git::is_protected_branch),
+            is_base_branch_workspace: branch
+                .as_deref()
+                .is_some_and(|branch| branch == base || gwt_git::is_protected_branch(branch)),
             branch: branch.clone(),
             is_main: index == 0,
             has_build_artifacts: root.join(BUILD_ARTIFACT_DIR).is_dir(),

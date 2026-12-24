@@ -12891,6 +12891,7 @@ fn update_resume_marker_for(
         }],
         attempt: 1,
         helper_pid: None,
+        target_exe: None,
     }
 }
 

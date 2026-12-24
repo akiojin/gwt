@@ -110,6 +110,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "agent.registry.restore_closed_history",
+        aliases: &[],
+    },
+    Operation {
         name: "agent.registry.restore_schema3",
         aliases: &[],
     },
@@ -837,6 +841,14 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "pm.theme.list",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.theme.link",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.theme.unlink",
         aliases: &[],
     },
     Operation {
