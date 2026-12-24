@@ -9,17 +9,17 @@ on:
     branches: [main, develop]
   workflow_dispatch:
 
-# Issue #8213: a newer push to the same ref cancels the release run in flight.
-# The newer tree contains the cancelled one, so the newer run publishes what
-# the cancelled run would have. Cancelling leaves no draft: the release is
-# created in the last step of `upload-release`, after every asset is ready.
-# A run cancelled after `create-tag` leaves only its tag. Supersedes the
-# Issue #4119 serialize-only rule. Pinned by
-# crates/gwt/tests/ci_concurrency_contract_test.rs.
+# Issue #8213: one release run per ref at a time, and the run in flight is
+# never cancelled. A build takes about an hour, so with merges closer together
+# than that, cancelling meant that no candidate was ever finished. Pushes that
+# arrive meanwhile collapse into one pending run: GitHub keeps only the newest,
+# and its tree contains the others. A run that fails after `create-tag` leaves
+# only its tag, which `release_candidate.py` does not count as published.
+# Pinned by crates/gwt/tests/ci_concurrency_contract_test.rs.
 # The group is per ref, so a candidate is numbered per build, not per merge.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -74,6 +74,9 @@ jobs:
 
       - name: Get version from Cargo.toml
         id: tag
+        env:
+          # Reads which candidates have a published release.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_REF" = "refs/heads/develop" ]; then
