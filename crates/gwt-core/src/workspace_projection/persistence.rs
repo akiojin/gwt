@@ -12723,8 +12723,9 @@ fn workspace_agent_is_empty_stub(agent: &WorkspaceAgentSummary) -> bool {
 /// When `dry_run` is `true`, the function counts the actions without touching
 /// the filesystem so callers can preview the outcome. When `dry_run` is
 /// `false`, `Archive` entries are persisted via `save_workspace_projection_to_path`
-/// and `Delete` entries are removed via `fs::remove_dir_all` on the workspace
-/// directory.
+/// and `Delete` entries lose the projection files only. The same directory also
+/// holds the scheduler queue, the PM registration, decisions and reports, and a
+/// stale or empty projection says nothing about those.
 pub fn apply_prune_plan(plan: &[ClassifiedProjection], dry_run: bool) -> Result<PruneSummary> {
     let mut summary = PruneSummary::default();
     for item in plan {
@@ -12764,8 +12765,9 @@ pub fn apply_prune_plan(plan: &[ClassifiedProjection], dry_run: bool) -> Result<
                     // Validate immediately before removal. Holding works.lock
                     // inside this directory prevents its deletion on Windows.
                     validate_existing_workspace_state::<WorkspaceProjection>(&current_json)?;
-                    validate_existing_workspace_state::<WorkItemsProjection>(&work_items_path)?;
-                    remove_workspace_dir_and_empty_project_dir(&item.workspace_dir)?;
+                    let works = load_workspace_work_items_from_path(&work_items_path)?;
+                    let has_works = works.is_some_and(|works| !works.work_items.is_empty());
+                    remove_projection_files(&current_json, &work_items_path, has_works)?;
                 }
                 summary.deleted += 1;
             }
@@ -12774,16 +12776,49 @@ pub fn apply_prune_plan(plan: &[ClassifiedProjection], dry_run: bool) -> Result<
     Ok(summary)
 }
 
-fn remove_workspace_dir_and_empty_project_dir(workspace_dir: &Path) -> Result<()> {
-    fs::remove_dir_all(workspace_dir).map_err(|err| {
-        GwtError::Other(format!(
-            "failed to remove workspace dir {}: {}",
-            workspace_dir.display(),
-            err
-        ))
-    })?;
-    if let Some(project_dir) = workspace_dir.parent() {
-        let _ = fs::remove_dir(project_dir);
+fn remove_projection_files(current: &Path, works: &Path, has_works: bool) -> Result<()> {
+    let mut files = vec![current.to_path_buf()];
+    if !has_works {
+        files.extend([
+            works.to_path_buf(),
+            works_overlay::overlay_path(works),
+            workspace_close_projection_proofs_path(works),
+        ]);
+    }
+    for path in files {
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(GwtError::Other(format!(
+                    "failed to remove workspace projection {}: {error}",
+                    path.display()
+                )))
+            }
+        }
+    }
+    let Some(directory) = current.parent() else {
+        return Ok(());
+    };
+    // Lock files carry no data. Drop them only when nothing else is left, so
+    // that an unused project directory still disappears.
+    let leftovers = fs::read_dir(directory)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    if leftovers.iter().all(|path| {
+        path.is_file()
+            && path
+                .extension()
+                .is_some_and(|extension| extension == "lock")
+    }) {
+        for path in leftovers {
+            let _ = fs::remove_file(path);
+        }
+        if fs::remove_dir(directory).is_ok() {
+            if let Some(project_dir) = directory.parent() {
+                let _ = fs::remove_dir(project_dir);
+            }
+        }
     }
     Ok(())
 }
