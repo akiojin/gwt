@@ -49,6 +49,9 @@ pub struct Message {
     /// Line that names the attached files. Every PM gets it with the text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<String>,
+    /// The names of those files, as the owner knows them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sent_to: Vec<Sent>,
     /// The owner chose where the message went, so the PM cannot change it.

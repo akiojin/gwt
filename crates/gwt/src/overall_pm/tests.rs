@@ -5,6 +5,10 @@ use super::{
     *,
 };
 use crate::persistence::{PersistedSessionState, PersistedSessionTabState};
+use crate::pm_conversation::{
+    HomeConversationPage, PmConversationAvailability, PmConversationMessage, PmConversationRole,
+    PmConversationSnapshot,
+};
 use gwt_core::test_support::ScopedGwtHome;
 
 const PM: &str = "session-overall";
@@ -213,6 +217,74 @@ fn a_project_gets_the_owners_exact_words_and_its_answer_comes_back() {
     assert_eq!(conversation.outcomes[0].answers, [said.id]);
     // What was worked through is not told again.
     assert_eq!(begin_turn(&Role::Overall, PM, &woken[0].1).unwrap(), None);
+}
+
+#[test]
+fn home_ties_the_chat_to_the_channels() {
+    let fixture = Fixture::on(&["a"]);
+    let attached = ("File: '/kept/7f-plan.pdf'".into(), vec!["plan.pdf".into()]);
+    let said = conversation::say("Follow the plan", Some(attached)).unwrap();
+    deliver();
+    begin_turn(&Role::Overall, PM, &said.delivered()).unwrap();
+    conversation::forward(Vec::new(), vec![fixture.to("a")], |_| false).unwrap();
+    deliver();
+    begin_turn(&fixture.pm("a"), "pm-a", &said.delivered()).unwrap();
+    answer(&Role::Overall, PM, "I asked a.");
+    answer(&fixture.pm("a"), "pm-a", "The plan is done.");
+    let woken = deliver();
+    begin_turn(&Role::Overall, PM, &woken[0].1).unwrap();
+    answer(&Role::Overall, PM, "a followed the plan.");
+
+    let shown = |id: &str, text: String, timestamp: &str| PmConversationMessage {
+        id: id.into(),
+        role: if id.starts_with('u') {
+            PmConversationRole::User
+        } else {
+            PmConversationRole::Assistant
+        },
+        text,
+        timestamp: Some(timestamp.into()),
+        source_key: None,
+        author: None,
+    };
+    let mut page = HomeConversationPage {
+        latest: PmConversationSnapshot {
+            conversation_id: None,
+            availability: PmConversationAvailability::Ready,
+            messages: vec![
+                shown("u2", said.delivered(), "2999-01-01T00:00:00.000Z"),
+                shown(
+                    "a2",
+                    "The plan is done.\n".into(),
+                    "2999-01-01T00:00:01.000Z",
+                ),
+                shown("u3", said.delivered(), "2999-01-01T00:00:02.000Z"),
+            ],
+            detail: None,
+        },
+        // The owner used the same words in the channel before.
+        older_messages: vec![shown("u1", said.delivered(), "2001-01-01T00:00:00.000Z")],
+        has_older: false,
+    };
+    let project = home::Project {
+        key: fixture.key("a"),
+        name: "a".into(),
+        root: fixture.root("a"),
+        pm_running: true,
+    };
+    let mut view = home::read(&[project], home::PmState::Running, false, None);
+    view.tie_to_channel(&fixture.key("a"), &mut page);
+
+    let passed_on: Vec<_> = page
+        .messages_mut()
+        .filter(|message| message.author.is_some())
+        .map(|message| message.id.clone())
+        .collect();
+    assert_eq!(passed_on, ["u2"], "it was passed on once");
+    assert_eq!(view.messages[0].text, "Follow the plan");
+    assert_eq!(view.messages[0].attachments[0].name, "plan.pdf");
+    let summary = view.messages.last().unwrap().source.as_ref().unwrap();
+    assert_eq!(summary.message_id.as_deref(), Some("a2"));
 }
 
 #[test]

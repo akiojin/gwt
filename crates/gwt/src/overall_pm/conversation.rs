@@ -139,6 +139,7 @@ fn new_message(author: Author, text: &str) -> Message {
         text: text.to_owned(),
         typed: false,
         attachments: None,
+        files: Vec::new(),
         sent_to: Vec::new(),
         sent_by_owner: false,
         candidates: Vec::new(),
@@ -149,10 +150,13 @@ fn new_message(author: Author, text: &str) -> Message {
 }
 
 /// Record what the owner said on Home and queue it for the overall PM.
-/// `attachments` is the line that names the files that came with it.
-pub fn say(text: &str, attachments: Option<String>) -> io::Result<Message> {
+/// `attached` is the line that tells a PM where the files are, and their names.
+pub fn say(text: &str, attached: Option<(String, Vec<String>)>) -> io::Result<Message> {
     let mut message = new_message(Author::Owner, &normalized(text));
-    message.attachments = attachments;
+    if let Some((line, files)) = attached {
+        message.attachments = Some(line);
+        message.files = files;
+    }
     if message.delivered().is_empty() {
         return Err(invalid("the message is empty"));
     }

@@ -5670,6 +5670,7 @@ mod tests {
             decision_answers_sent: Default::default(),
             decision_answers_in_flight: Default::default(),
             overall_pm: Default::default(),
+            known_themes: Default::default(),
             decision_answer_sequence: 0,
             terminal_close_candidates: HashMap::new(),
             terminal_convergence_scan_in_flight: false,

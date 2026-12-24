@@ -503,64 +503,6 @@ impl AppRuntime {
             )],
         }
     }
-
-    /// Every open project's Issue sessions, the newest first. PMs are not
-    /// among them. Nothing here reads a file.
-    pub(super) fn home_sessions(&self, request_id: u64) -> BackendEvent {
-        let mut sessions: Vec<(u64, gwt::HomeSessionView)> = Vec::new();
-        for tab in self.listed_tabs() {
-            let Some(key) = self.project_key_for_tab(&tab.id) else {
-                continue;
-            };
-            for window in &tab.workspace.persisted().windows {
-                if window.is_pm
-                    || window.linked_issue_number.is_none()
-                    || !crate::runtime_support::window_is_agent_pane(window)
-                {
-                    continue;
-                }
-                let id = combined_window_id(&tab.id, &window.id);
-                let started = window.runtime_started_at_ms.unwrap_or_default();
-                sessions.push((
-                    started,
-                    gwt::HomeSessionView {
-                        project_key: key.to_string(),
-                        project_name: tab.title.clone(),
-                        issue_number: window.linked_issue_number,
-                        title: window
-                            .purpose_title
-                            .clone()
-                            .unwrap_or_else(|| window.title.clone()),
-                        theme: None,
-                        agent: gwt::protocol::HomePmView {
-                            name: window
-                                .agent_name
-                                .clone()
-                                .or_else(|| window.agent_id.clone())
-                                .unwrap_or_default(),
-                            avatar: Default::default(),
-                        },
-                        state: self.window_status(&id).unwrap_or(window.status),
-                        window_id: Some(id),
-                        updated_at: (started > 0)
-                            .then(|| {
-                                gwt_core::timestamp::UtcTimestamp::from_unix_seconds(
-                                    (started / 1000) as i64,
-                                )
-                            })
-                            .flatten()
-                            .map(|at| at.to_rfc3339()),
-                    },
-                ));
-            }
-        }
-        sessions.sort_by_key(|(started, _)| std::cmp::Reverse(*started));
-        BackendEvent::HomeSessions {
-            request_id,
-            sessions: sessions.into_iter().map(|(_, session)| session).collect(),
-            unreadable: Vec::new(),
-        }
-    }
 }
 
 /// What a worker reads for the overall PM's chat on Home.
@@ -572,13 +514,22 @@ pub(super) struct HomeRequest {
 }
 
 impl HomeRequest {
-    pub(super) fn read(self) -> home::HomeOverallView {
-        home::read(
+    pub(super) fn read(
+        self,
+        projects: &mut [gwt::HomeProjectConversationView],
+    ) -> home::HomeOverallView {
+        let mut view = home::read(
             &self.projects,
             self.pm_state,
             self.replying,
             self.before.as_deref(),
-        )
+        );
+        for project in projects {
+            if let Some(page) = &mut project.conversation {
+                view.tie_to_channel(&project.project_key, page);
+            }
+        }
+        view
     }
 }
 
@@ -599,7 +550,7 @@ fn overall_attachments(
     worktree: Option<&Path>,
     uploads: &crate::attachment_upload::AttachmentUploadStore,
     files: &[gwt::FileAttachment],
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, Vec<String>)>, String> {
     if files.is_empty() {
         return Ok(None);
     }
@@ -610,9 +561,15 @@ fn overall_attachments(
         .into_iter()
         .map(|(path, name)| path.map_or(name, |path| path.display().to_string()))
         .collect();
-    Ok(Some(super::attachments::format_file_attachment_prompt(
-        &paths,
-    )))
+    let names = files
+        .iter()
+        .filter_map(|file| match file {
+            gwt::FileAttachment::Uploaded { filename, .. } => Some(filename.clone()),
+            _ => None,
+        })
+        .collect();
+    let line = super::attachments::format_file_attachment_prompt(&paths);
+    Ok(Some((line, names)))
 }
 
 #[cfg(test)]

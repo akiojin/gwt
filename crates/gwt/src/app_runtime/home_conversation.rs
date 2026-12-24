@@ -59,7 +59,7 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let reply_client = client_id.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
-            let projects = projects
+            let mut projects: Vec<_> = projects
                 .into_iter()
                 .map(|(project_key, title, root, pm_available, reader)| {
                     let mut project = gwt::HomeProjectConversationView::from_queue(
@@ -102,13 +102,14 @@ impl AppRuntime {
                     project
                 })
                 .collect();
+            let all = overall.map(|request| Box::new(request.read(&mut projects)));
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 &reply_client,
                 BackendEvent::HomeConversation {
                     request_id,
                     pm: home_pm(&open_projects).ok(),
                     projects,
-                    all: overall.map(|request| Box::new(request.read())),
+                    all,
                 },
             )]));
         });

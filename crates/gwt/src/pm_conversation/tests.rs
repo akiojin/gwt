@@ -57,6 +57,7 @@ fn native_record_excerpts_project_only_visible_conversation_text() {
                     text: user_text.into(),
                     timestamp: None,
                     source_key: Some(source_key.clone()),
+                    author: None,
                 },
                 PmConversationMessage {
                     id: assistant_id.into(),
@@ -64,6 +65,7 @@ fn native_record_excerpts_project_only_visible_conversation_text() {
                     text: "Assistant reply".into(),
                     timestamp: None,
                     source_key: None,
+                    author: None,
                 },
             ],
             "{agent:?} must exclude internal records while preserving text block order"

@@ -9,7 +9,10 @@ use super::{
     conversation,
     record::{self, Author, Message},
 };
-use crate::board_remote::markdown_tree::{markdown_to_tree, MarkdownBlock};
+use crate::{
+    board_remote::markdown_tree::{markdown_to_tree, MarkdownBlock},
+    pm_conversation::{HomeConversationPage, PmConversationAuthor, PmConversationRole},
+};
 
 const PAGE: usize = 50;
 
@@ -66,6 +69,11 @@ pub struct Decision {
     pub decision: DecisionItem,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Attachment {
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Entry {
     pub id: String,
@@ -75,6 +83,9 @@ pub struct Entry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_tree: Option<Vec<MarkdownBlock>>,
     pub cancelled: bool,
+    /// The files that came with it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
     pub sent_to: Vec<Target>,
     pub candidates: Vec<Target>,
     pub source: Option<Source>,
@@ -98,6 +109,49 @@ pub struct HomeOverallView {
     pub waiting_total: usize,
     pub unreadable: Vec<Unreadable>,
     pub error: Option<String>,
+}
+
+impl HomeOverallView {
+    /// Tie this chat to one project's channel: name what the overall PM passed
+    /// on there, and find the PM's own message a summary comes from.
+    pub fn tie_to_channel(&mut self, project: &str, page: &mut HomeConversationPage) {
+        let Ok(record) = record::conversation() else {
+            return;
+        };
+        let mut channel: Vec<_> = page.messages_mut().collect();
+        for message in record.messages.iter().filter(|message| {
+            message.author == Author::Owner
+                && message.sent_to.iter().any(|sent| sent.project == project)
+        }) {
+            let words = message.delivered();
+            let arrived = channel.iter_mut().find(|shown| {
+                shown.role == PmConversationRole::User
+                    && shown.author.is_none()
+                    && shown.timestamp.as_ref().is_none_or(|at| *at >= message.at)
+                    && conversation::normalized(&shown.text) == words
+            });
+            if let Some(shown) = arrived {
+                shown.author = Some(PmConversationAuthor::OverallPm);
+            }
+        }
+        for entry in &mut self.messages {
+            let Some(source) = entry.source.as_mut().filter(|s| s.project_key == project) else {
+                continue;
+            };
+            let outcome = record
+                .message(&entry.id)
+                .iter()
+                .flat_map(|message| &message.sources)
+                .find_map(|id| record.outcome(id));
+            source.message_id = outcome.and_then(|outcome| {
+                let said = channel.iter().rev().find(|shown| {
+                    shown.role == PmConversationRole::Assistant
+                        && conversation::normalized(&shown.text) == outcome.text
+                })?;
+                Some(said.id.clone())
+            });
+        }
+    }
 }
 
 /// Read one page for Home. Nothing here fails as a whole: what cannot be read
@@ -166,6 +220,7 @@ pub fn read(
                 text: item.question.clone(),
                 text_tree: None,
                 cancelled: false,
+                attachments: Vec::new(),
                 sent_to: Vec::new(),
                 candidates: Vec::new(),
                 source: None,
@@ -221,6 +276,11 @@ fn page(projects: &[Project], before: Option<&str>) -> io::Result<RecordPage> {
             text: message.text.clone(),
             text_tree: (message.author == Author::Pm).then(|| markdown_to_tree(&message.text)),
             cancelled: message.cancelled,
+            attachments: message
+                .files
+                .iter()
+                .map(|name| Attachment { name: name.clone() })
+                .collect(),
             // A reply stands where the messages it answers stand now.
             sent_to: std::iter::once(message)
                 .chain(

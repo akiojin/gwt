@@ -317,3 +317,52 @@ fn home_lists_the_issue_sessions_of_every_project_without_the_pms() {
     assert_eq!(listed[0]["issue_number"], 42);
     assert_eq!(listed[0]["state"], "idle");
 }
+
+#[test]
+fn home_lists_what_stopped_and_what_is_next_with_their_themes() {
+    use gwt::MonitorInboxState::{Merged, NeedsHuman, Queued};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    let repo = runtime.tabs[0].project_root.clone();
+    let mut inbox: Vec<_> = [(40, NeedsHuman), (41, Merged)]
+        .into_iter()
+        .chain([42, 43, 44, 45, 46].map(|number| (number, Queued)))
+        .map(|(number, state)| pm_wake_inbox_item(number, state))
+        .collect();
+    inbox[0].error_message = Some("The checks kept failing.".into());
+    runtime.replace_knowledge_monitor_snapshot(&repo, &inbox);
+    // The order is the queue's own, and #42 waits outside of it.
+    let queue: Vec<gwt::issue_monitor::IssueMonitorTerminalQueueEntry> = [45, 44, 43, 46]
+        .map(|number| {
+            serde_json::from_value(serde_json::json!({"number": number, "queued_at": ""})).unwrap()
+        })
+        .into();
+    runtime.replace_knowledge_terminal_queue(&repo, &queue);
+    runtime.known_themes.lock().unwrap().insert(
+        repo,
+        crate::app_runtime::home_sessions::ProjectThemes::known(HashMap::from([(
+            45,
+            "Faster start".to_string(),
+        )])),
+    );
+
+    let shown = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "load_home_sessions", "request_id": 3}),
+    )
+    .remove(0);
+    let numbers = |list: &serde_json::Value| -> Vec<u64> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|issue| issue["issue_number"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(numbers(&shown["stopped"]), [40]);
+    assert_eq!(shown["stopped"][0]["reason"], "The checks kept failing.");
+    assert_eq!(numbers(&shown["next"]), [45, 44, 43]);
+    assert_eq!(shown["next"][0]["position"], 1);
+    assert_eq!(shown["next"][0]["theme"], "Faster start");
+    assert_eq!(shown["next"][1]["theme"], serde_json::Value::Null);
+}

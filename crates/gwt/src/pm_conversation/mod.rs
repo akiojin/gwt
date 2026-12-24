@@ -34,6 +34,16 @@ pub struct PmConversationMessage {
     pub timestamp: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_key: Option<String>,
+    /// Who wrote it, when the role does not say. Home alone fills it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<PmConversationAuthor>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PmConversationAuthor {
+    /// The owner's words, passed on by the overall PM.
+    OverallPm,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +63,15 @@ pub struct HomeConversationPage {
     #[serde(serialize_with = "serialize_messages")]
     pub older_messages: Vec<PmConversationMessage>,
     pub has_older: bool,
+}
+
+impl HomeConversationPage {
+    /// Every message the page has, oldest first.
+    pub(crate) fn messages_mut(&mut self) -> impl Iterator<Item = &mut PmConversationMessage> {
+        self.older_messages
+            .iter_mut()
+            .chain(self.latest.messages.iter_mut())
+    }
 }
 
 // The transcript stays text-only. Project and both Home pages share the

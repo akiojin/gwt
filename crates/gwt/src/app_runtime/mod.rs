@@ -1237,6 +1237,7 @@ pub(crate) use launch::LaunchPermissionChecked;
 mod first_run_setup;
 mod gui_slice;
 mod home_conversation;
+mod home_sessions;
 mod launch_errors;
 mod loaders;
 mod migration;
@@ -2498,6 +2499,8 @@ pub struct AppRuntime {
     pub(crate) decision_answer_sequence: u64,
     /// The overall PM and what waits for any PM (#8152).
     pub(crate) overall_pm: overall_pm::OverallPmRuntime,
+    /// Theme names by Issue, as last read, for the work list on Home.
+    pub(crate) known_themes: home_sessions::KnownThemes,
     /// Issue #3927 (SPEC #3340 FR-045): grace candidates for runtime-owned
     /// terminal close, keyed by combined window id. Process-local only.
     /// Issue #4084: agent windows launched as independent review dispatches
@@ -5634,6 +5637,7 @@ impl AppRuntime {
             decision_answers_sent: HashSet::new(),
             decision_answers_in_flight: HashMap::new(),
             overall_pm: Default::default(),
+            known_themes: Default::default(),
             decision_answer_sequence: 0,
             issue_monitor_review_dispatch_windows: HashSet::new(),
             terminal_close_candidates: HashMap::new(),
@@ -12423,10 +12427,7 @@ impl AppRuntime {
                 request_id,
             } => self.home_message_events(client_id, message_id, None, request_id),
             FrontendEvent::LoadHomeSessions { request_id } => {
-                vec![OutboundEvent::reply(
-                    client_id,
-                    self.home_sessions(request_id),
-                )]
+                self.home_sessions_events(client_id, request_id)
             }
             FrontendEvent::HomePmSend {
                 project_key,

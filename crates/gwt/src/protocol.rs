@@ -1980,6 +1980,23 @@ pub struct HomeSessionView {
     pub updated_at: Option<String>,
 }
 
+/// An Issue without a session on Home's work list: what starts next, or what
+/// stopped and waits for the owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HomeIssueView {
+    pub project_key: String,
+    pub project_name: String,
+    pub issue_number: u64,
+    pub title: String,
+    pub theme: Option<String>,
+    /// Its place in this project's queue, counted from 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<usize>,
+    /// Why it stopped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 impl HomeProjectConversationView {
     pub fn from_queue(
         project_key: String,
@@ -3076,6 +3093,10 @@ pub enum BackendEvent {
     HomeSessions {
         request_id: u64,
         sessions: Vec<HomeSessionView>,
+        /// Issues whose work stopped without a session to open.
+        stopped: Vec<HomeIssueView>,
+        /// The first Issues in line, across the open projects.
+        next: Vec<HomeIssueView>,
         unreadable: Vec<crate::overall_pm::home::Unreadable>,
     },
     /// Issue #7654: client-scoped reply to [`FrontendEvent::LoadDecisionCounts`].
@@ -6439,6 +6460,7 @@ mod tests {
                     text: "# not a heading <b>raw</b>".to_owned(),
                     timestamp: None,
                     source_key: Some("b".repeat(64)),
+                    author: None,
                 },
                 PmConversationMessage {
                     id: "a1".to_owned(),
@@ -6446,6 +6468,7 @@ mod tests {
                     text: "# Plan\n\n- **one** `code`\n\n1. ordered\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```sh\ncargo test\n```\n\n<script>alert(1)</script>".to_owned(),
                     timestamp: None,
                     source_key: None,
+                    author: None,
                 },
             ],
             detail: None,
