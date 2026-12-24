@@ -298,6 +298,7 @@ impl PersistedBoardPayloadV1 {
             target_owners: self.target_owners,
             mentions: self.mentions,
             audience: self.audience,
+            discussion: None,
             body_html: None,
         }
     }

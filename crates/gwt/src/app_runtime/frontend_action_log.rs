@@ -306,6 +306,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             .window(id)
             .mode(format!("{entry_kind:?}"))
             .count(body.len()),
+        FrontendEvent::RetryBoardSharing { id } => {
+            FrontendUserActionLog::new("retry_board_sharing", "board").window(id)
+        }
         FrontendEvent::OpenBoardOriginAgent {
             id,
             origin_session_id,
@@ -674,6 +677,10 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::UpdateBoardOauthPort { port } => {
             FrontendUserActionLog::new("update_board_oauth_port", "settings")
                 .target(port.to_string())
+        }
+        FrontendEvent::UpdateBoardDiscussions { enabled, .. } => {
+            FrontendUserActionLog::new("update_board_discussions", "settings")
+                .target(format!("{enabled:?}"))
         }
         FrontendEvent::GetProjectBoardConfig { project_root } => {
             FrontendUserActionLog::new("get_project_board_config", "settings").target(project_root)
