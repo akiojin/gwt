@@ -431,7 +431,7 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
     expect(errors).toEqual([]);
   });
 
-  test("Release Notes opens as a modal-style op-global-window", async ({
+  test("the version label opens the gwt updates screen", async ({
     page,
   }) => {
     const errors: string[] = [];
@@ -449,24 +449,11 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
 
     const release = page.locator("#release-notes-window");
     await expect(release).toBeVisible();
-    await expect(release).toHaveAttribute("role", "dialog");
-    await expect(release).toHaveClass(/op-global-window/);
-
-    const cssPosition = await release.evaluate(
-      (el) => getComputedStyle(el as HTMLElement).position,
-    );
-    expect(cssPosition).toBe("fixed");
-
-    await expect(
-      release.locator(".release-notes-sidebar-item.is-selected"),
-    ).toHaveAttribute("data-version", "9.42.1");
-    await expect(release.locator(".release-notes-content h2")).toHaveText(
-      "v9.42.1",
-    );
+    await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "updates");
+    const current = release.locator('.gwt-updates__release[data-version="9.42.1"]');
+    await expect(current.locator(".gwt-updates__release-head")).toHaveAttribute("aria-expanded", "true");
     // SPEC #5016 AC-019: the typed tree renders as elements; raw HTML stays text.
-    const body = release.locator(
-      ".release-notes-section .knowledge-markdown-body",
-    );
+    const body = current.locator(".knowledge-markdown-body");
     await expect(body.locator("li strong")).toHaveText("ui:");
     await expect(body.locator("li code")).toHaveText("gwt");
     await expect(body.locator("li a")).toHaveAttribute(
@@ -476,8 +463,6 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
     await expect(body.locator("b")).toHaveCount(0);
     await expect(body).toContainText("<b>raw</b>");
 
-    await page.keyboard.press("Escape");
-    await expect(release).toHaveCount(0);
     expect(errors).toEqual([]);
   });
 });

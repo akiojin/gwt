@@ -1066,9 +1066,33 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         stop: uiTraceWiring.stop,
       };
 
+      const {
+        handleUpdateState: applyUpdateState,
+        handleUpdateAutoApply: applyUpdateAutoApply,
+        handleUpdateProgress: applyUpdateProgress,
+        handleUpdateApplyError: applyUpdateApplyError,
+        handleUpdateReady: applyUpdateReady,
+        handleUpdateDownloadStatus: applyUpdateDownloadStatus,
+        handleUpdateApplyPendingPersisted: applyUpdateApplyPendingPersisted,
+        handleUpdateSettings: applyUpdateSettings,
+        ...updateCtaController
+      } = createUpdateCtaController({
+        document,
+        send,
+        setVersionState,
+        confirmUpdate: (version) =>
+          window.confirm(`Apply update to v${version} now?\n\ngwt will restart automatically.`),
+        openReleaseNotes: (version) => releaseNotesWindow.open(version || null),
+        onStagedChange: () => releaseNotesWindow.refreshStaged(),
+      });
+
       const { handlePayload: applyReleaseNotesPayload, handleError: applyReleaseNotesError, ...releaseNotesWindow } = createReleaseNotesWindow({
         document,
         send,
+        show: () => openSurface("updates"),
+        overviewModel: updateCtaController.overviewModel,
+        overviewActions: updateCtaController.overviewActions,
+        getVersions: () => versionState,
         beginUpdateDownloading: (version) =>
           updateCtaController.beginDownloadingFor(version),
       });
@@ -1106,23 +1130,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         });
       }
 
-      const {
-        handleUpdateState: applyUpdateState,
-        handleUpdateAutoApply: applyUpdateAutoApply,
-        handleUpdateProgress: applyUpdateProgress,
-        handleUpdateApplyError: applyUpdateApplyError,
-        handleUpdateReady: applyUpdateReady,
-        handleUpdateDownloadStatus: applyUpdateDownloadStatus,
-        handleUpdateApplyPendingPersisted: applyUpdateApplyPendingPersisted,
-        ...updateCtaController
-      } = createUpdateCtaController({
-        document,
-        send,
-        setVersionState,
-        confirmUpdate: (version) =>
-          window.confirm(`Apply update to v${version} now?\n\ngwt will restart automatically.`),
-        openReleaseNotes: (version) => releaseNotesWindow.open(version || null),
-      });
       const updateRestartImpactModel = createUiStateStore(null);
       updateRestartImpactModel.subscribe(impact => impact, impact => {
         if (impact) updateCtaController.handleUpdateRestartImpact(impact);
@@ -5918,6 +5925,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             break;
           case "update_settings":
             applyGlobalUpdateSettings(event);
+            applyUpdateSettings(event.status);
             updateApplyResultModel.update(() => event.status?.last_apply_result ?? null);
             break;
           case "hook_doctor":
@@ -6444,6 +6452,16 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // Progress is GitHub's, read each time the screen opens.
         if (host && changed) projectThemes.reload();
       }
+      // SPEC release-notes-window FR-026: the "gwt updates" screen.
+      const updatesElement = releaseNotesWindow.element;
+      updatesElement.hidden = true;
+      document.querySelector(".surface-area").appendChild(updatesElement);
+      function setUpdatesHost(host) {
+        updatesElement.hidden = !host;
+        const targetHost = host || document.querySelector(".surface-area");
+        if (updatesElement.parentElement !== targetHost) targetHost.appendChild(updatesElement);
+        releaseNotesWindow.setVisible(Boolean(host));
+      }
       // Telemetry updates keep the current native terminal host.
       worksTelemetryModel.subscribeFrame(state => state, () => worksSurface.sync(false));
       splitSurfaces = createSplitSurfaces({
@@ -6458,6 +6476,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         selectProjectAgents: () => agentsSurface.setView("project"),
         onEnvironmentsHost: setEnvironmentsHost,
         onThemesHost: setThemesHost,
+        onUpdatesHost: setUpdatesHost,
 
         openSurface: (surface) => {
           const preset = surface === "issues" ? "issue" : surface;

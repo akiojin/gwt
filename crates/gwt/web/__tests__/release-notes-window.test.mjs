@@ -1,50 +1,84 @@
-// SPEC #2780 — release-notes-window.js DOM unit tests.
+// SPEC release-notes-window (#2780) — DOM tests of the "gwt updates" screen.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
 import { createReleaseNotesWindow } from "../release-notes-window.js";
+import { createUpdateCtaController } from "../update-cta.js";
 
 const originalWindow = globalThis.window;
 test.afterEach(() => {
   globalThis.window = originalWindow;
 });
 
+const immediate = (callback) => {
+  callback();
+  return () => {};
+};
+
+// The screen with the real update CTA: both read one update state.
 function makeFixture({
   entries = sampleEntries(),
-  focusVersion = null,
-  scheduleFrame = (callback) => {
-    callback();
-    return () => {};
-  },
+  scheduleFrame = immediate,
   sendReceipt,
+  current = null,
+  latest = null,
 } = {}) {
-  const { document } = parseHTML(
-    '<!doctype html><html><body><button id="trigger">Version</button></body></html>',
-  );
+  const { document } = parseHTML("<!doctype html><html><body><div id=\"area\"></div></body></html>");
   globalThis.window = document.defaultView;
   const sent = [];
-  const send = (msg) => {
-    sent.push(msg);
+  const send = (message) => {
+    sent.push(message);
     return sendReceipt;
   };
+  const versions = { current, latest };
   let requestSequence = 0;
+  let shown = 0;
+  let clock = 0;
+  let controller;
+  const cta = createUpdateCtaController({
+    document, send, scheduleFrame, now: () => clock,
+    setVersionState: (next, newest) => {
+      if (next) versions.current = next;
+      versions.latest = newest;
+    },
+    openReleaseNotes: (version) => controller.open(version),
+    onStagedChange: () => controller.refreshStaged(),
+  });
   const downloadingCalls = [];
-  const beginUpdateDownloading = (version) => downloadingCalls.push(version);
-  const controller = createReleaseNotesWindow({
+  controller = createReleaseNotesWindow({
     document,
     send,
     generateId: () => `rn-test-${++requestSequence}`,
-    beginUpdateDownloading,
+    beginUpdateDownloading: (version) => {
+      downloadingCalls.push([version, sent.filter((m) => m.kind === "apply_update_to_version").length]);
+      cta.beginDownloadingFor(version);
+    },
+    show: () => { shown++; controller.setVisible(true); },
+    overviewModel: cta.overviewModel,
+    overviewActions: cta.overviewActions,
+    getVersions: () => versions,
     scheduleFrame,
   });
+  document.getElementById("area").appendChild(controller.element);
+  const q = (selector) => document.querySelector(selector);
   return {
-    document,
-    controller,
-    sent,
-    entries,
-    focusVersion,
-    downloadingCalls,
+    document, controller, cta, sent, entries, downloadingCalls, q,
+    shown: () => shown,
+    advance: (ms) => { clock += ms; },
+    kinds: (kind) => sent.filter((message) => message.kind === kind),
+    row: (version) => q(`.gwt-updates__release[data-version="${version}"]`),
+    head: (version) => q(`.gwt-updates__release[data-version="${version}"] .gwt-updates__release-head`),
+    // Opens the screen and answers its request for the change list.
+    load: (payload = {}) => {
+      controller.open(payload.focus_version ?? null);
+      controller.handlePayload({ id: sent.filter((m) => m.kind === "open_release_notes").at(-1).id, entries, ...payload });
+    },
+    available: (extra = {}) => cta.handleUpdateState({
+      state: "available", current: "9.37.0", latest: "9.38.0",
+      asset_url: "https://example.test/a", release_url: "https://example.test/r",
+      checked_at: "2026-12-25T00:00:00Z", ...extra,
+    }),
   };
 }
 
@@ -121,247 +155,330 @@ function sampleEntries() {
   ]);
 }
 
-test("open() sends open_release_notes with id and focus_version", (t) => {
-  const { document, controller, sent, entries } = makeFixture();
-  Object.defineProperty(document, "activeElement", {
-    configurable: true,
-    writable: true,
-    value: document.getElementById("trigger"),
-  });
+test("the screen opens before the change list arrives and keeps the update state readable", () => {
+  const { controller, sent, shown, q, kinds, entries } = makeFixture({ current: "9.37.0" });
   controller.open("9.37.0");
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].kind, "open_release_notes");
-  assert.equal(sent[0].id, "rn-test-1");
-  assert.equal(sent[0].focus_version, "9.37.0");
-  const focusReturn = controller._state.focusReturn;
-  document.activeElement = document.body;
-  controller.reconnect();
-  assert.deepEqual(sent[1], {
-    kind: "open_release_notes",
-    id: "rn-test-2",
-    focus_version: "9.37.0",
-  });
-  controller.handlePayload({ id: "rn-test-1", entries });
-  controller.handleError("old error", "rn-test-1");
-  assert.equal(
-    controller.isOpen(),
-    false,
-    "old responses cannot settle the replacement read",
-  );
-  controller.handlePayload({ id: "rn-test-2", entries });
-  assert.equal(controller.selectedVersion(), "9.37.0");
-  assert.equal(controller._state.focusReturn, focusReturn);
-  controller.reconnect();
-  assert.equal(sent.length, 2, "completed reads never retry");
-  controller.openAbout("9.38.0");
-  controller.reconnect();
-  controller.handlePayload({ id: "rn-test-4", entries });
-  assert.equal(controller._state.root.getAttribute("aria-label"), "About GWT");
-  controller.open();
-  controller.close();
-  controller.reconnect();
-  controller.handlePayload({ id: "rn-test-5", entries });
-  controller.handleError("cancelled error", "rn-test-5");
-  assert.equal(sent.length, 5);
-  assert.equal(
-    controller.isOpen(),
-    false,
-    "late responses cannot reopen a cancelled read",
-  );
-  t.mock.method(Date, "now", () => 42);
-  const defaultIds = [];
-  const defaults = createReleaseNotesWindow({
-    document,
-    send: (message) => defaultIds.push(message.id),
-    scheduleFrame: (callback) => {
-      callback();
-      return () => {};
-    },
-  });
-  defaults.open();
-  defaults.reconnect();
-  assert.notEqual(
-    defaultIds[0],
-    defaultIds[1],
-    "replacement IDs must differ within the same millisecond",
-  );
-  defaults.handlePayload({ id: defaultIds[0], entries });
-  assert.equal(defaults.isOpen(), false);
+  assert.equal(shown(), 1);
+  assert.deepEqual(kinds("open_release_notes"), [
+    { kind: "open_release_notes", id: "rn-test-1", focus_version: "9.37.0" },
+  ]);
+  assert.equal(kinds("get_update_settings").length, 1, "opening reads the preference and the staged release once");
+  assert.equal(q("[data-updates-version]").textContent, "9.37.0");
+  assert.match(q("[data-updates-status]").textContent, /Not checked yet/);
+  assert.match(q(".gwt-updates__changes").textContent, /Loading release notes…/);
+  assert.equal(q("[data-updates-check]").disabled, false);
+  controller.handlePayload({ id: "rn-test-1", entries, focus_version: "9.37.0", current_version: "9.37.0" });
+  assert.doesNotMatch(q(".gwt-updates__changes").textContent, /Loading/);
+  assert.equal(sent.length, 2);
 });
 
-test("open() with null focus_version sends null, not undefined", () => {
-  const { controller, sent } = makeFixture({ sendReceipt: "queued" });
+test("a lost or queued change list request is repeated once by reconnect", () => {
+  const { controller, sent, entries, kinds, q } = makeFixture({ sendReceipt: "queued" });
+  const requests = () => kinds("open_release_notes");
   controller.open(null);
-  assert.equal(sent[0].focus_version, null);
+  assert.equal(requests()[0].focus_version, null);
   controller.reconnect();
   controller.reconnect("another-request");
-  assert.equal(
-    sent.length,
-    1,
-    "only a matching queue replay can promote this read",
-  );
+  assert.equal(requests().length, 1, "only a matching queue replay can promote this read");
   controller.reconnect("rn-test-1");
-  assert.equal(
-    sent.length,
-    1,
-    "the existing queue sends an offline-first read once",
-  );
+  assert.equal(requests().length, 1, "the existing queue sends an offline-first read once");
   controller.reconnect();
-  assert.equal(sent.length, 2, "a later disconnect replaces the now-sent read");
-  controller.handleError("current error", "rn-test-2");
+  assert.equal(requests().length, 2, "a later disconnect replaces the now-sent read");
+  controller.handlePayload({ id: "rn-test-1", entries });
+  assert.ok(!q(".gwt-updates__releases"), "an old response cannot settle the replacement");
+  controller.handlePayload({ id: "rn-test-2", entries });
+  assert.equal(q(".gwt-updates__releases").children.length, entries.length);
   controller.reconnect();
-  assert.equal(sent.length, 2, "a received error completes the read");
+  assert.equal(requests().length, 2, "a completed read never retries");
+  assert.ok(sent.every((message) => message.kind !== "apply_update_start"));
 });
 
-test("openAbout() requests release notes and renders About GWT chrome", () => {
-  const { document, controller, sent, entries } = makeFixture();
-  controller.openAbout("9.38.0");
+test("showing the screen from the navigation asks for the newest known release", () => {
+  const { controller, available, kinds, entries } = makeFixture();
+  available();
+  controller.setVisible(true);
+  assert.equal(kinds("open_release_notes")[0].focus_version, "9.38.0");
+  controller.handlePayload({ id: "rn-test-1", entries, current_version: "9.37.0" });
+  controller.setVisible(false);
+  controller.setVisible(true);
+  assert.equal(kinds("open_release_notes").length, 1, "the list is kept between visits");
+});
 
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].kind, "open_release_notes");
-  assert.equal(sent[0].focus_version, "9.38.0");
+test("releases are rows that open independently, with the asked one open first", () => {
+  const { load, head, row } = makeFixture();
+  load({ focus_version: "9.38.0", current_version: "9.37.0" });
+  assert.equal(head("9.38.0").getAttribute("aria-expanded"), "true");
+  assert.equal(head("9.37.0").getAttribute("aria-expanded"), "false");
+  assert.match(head("9.38.0").textContent, /New.*Bug Fixes 2 · Features 1.*2026-05-19/);
+  assert.match(head("9.37.0").textContent, /In use/);
+  assert.doesNotMatch(head("9.36.0").textContent, /In use|New/);
+  head("9.36.0").click();
+  assert.equal(head("9.36.0").getAttribute("aria-expanded"), "true");
+  assert.equal(head("9.38.0").getAttribute("aria-expanded"), "true", "another row stays open");
+  assert.match(row("9.36.0").textContent, /Add file content read domain/);
+  head("9.38.0").click();
+  assert.ok(!row("9.38.0").querySelector(".gwt-updates__detail"));
+});
 
-  controller.handlePayload({
-    id: "rn-test-1",
-    entries,
-    focus_version: "9.38.0",
-    current_version: "9.38.0",
+test("without a requested release the newest row is open", () => {
+  const { load, head } = makeFixture();
+  load({ current_version: "9.38.0" });
+  assert.equal(head("9.38.0").getAttribute("aria-expanded"), "true");
+});
+
+test("a release that cannot be read keeps the bundled notes and the update actions", () => {
+  const { controller, available, kinds, entries, q } = makeFixture({ entries: undefined });
+  available();
+  controller.open("9.38.0");
+  controller.handleError("Release notes for v9.38.0 could not be loaded.", "rn-test-1");
+  assert.deepEqual(kinds("open_release_notes").map((m) => m.focus_version), ["9.38.0", null]);
+  controller.handlePayload({ id: "rn-test-2", entries: entries.slice(1), current_version: "9.37.0" });
+  const error = q(".gwt-updates__error");
+  assert.match(error.textContent, /v9\.38\.0 could not be loaded/);
+  assert.match(error.querySelector("a").href, /akiojin\/gwt\/blob\/main\/CHANGELOG\.md$/);
+  assert.equal(q(".gwt-updates__releases").children.length, entries.length - 1);
+  assert.equal(q("[data-updates-apply]").disabled, false);
+  assert.equal(kinds("open_release_notes").length, 2, "a release that failed is not asked for again");
+});
+
+test("a release found while the screen is open is read once", () => {
+  const { load, available, kinds, entries } = makeFixture({ entries: undefined });
+  load({ entries: entries.slice(1), current_version: "9.37.0" });
+  available();
+  assert.deepEqual(kinds("open_release_notes").map((m) => m.focus_version), [null, "9.38.0"]);
+});
+
+test("the change list keeps the committed snapshot when a received payload changes", () => {
+  const { load, entries, row, head } = makeFixture();
+  load({ current_version: "9.38.0" });
+  entries[1].version = "mutated";
+  entries[1].sections[0].heading = "mutated";
+  head("9.37.0").click();
+  assert.equal(row("9.37.0").querySelector("h3").textContent, "Bug Fixes");
+});
+
+test("payload bursts draw only the latest snapshot of a frame", () => {
+  const frames = [];
+  const { controller, q } = makeFixture({ scheduleFrame: (callback) => { frames.push(callback); return () => {}; } });
+  controller.open();
+  frames.splice(0).forEach((frame) => frame());
+  for (let index = 1; index <= 50; index++) {
+    controller.handlePayload({ entries: [{ version: `9.0.${index}`, sections: [] }] });
+  }
+  assert.equal(frames.length, 1);
+  assert.ok(!q(".gwt-updates__releases"));
+  frames.shift()();
+  assert.equal(q(".gwt-updates__release-version").textContent, "9.0.50");
+});
+
+// FR-015 / FR-016: the action of an open release.
+for (const [current, focus, label, tone, disabled] of [
+  ["9.37.0", "9.37.0", "Current version", "is-current", true],
+  ["9.36.0", "9.38.0", "Update to v9.38.0", "is-update", false],
+  ["9.38.0", "9.36.0", "Downgrade to v9.36.0", "is-downgrade", false],
+]) {
+  test(`an open release offers "${label}"`, () => {
+    const { load, row } = makeFixture();
+    load({ focus_version: focus, current_version: current });
+    const button = row(focus).querySelector(".release-notes-update-action");
+    assert.equal(button.textContent.trim(), label);
+    assert.equal(button.disabled, disabled);
+    assert.ok(button.classList.contains(tone));
   });
+}
 
-  const root = document.getElementById("release-notes-window");
-  assert.equal(root.getAttribute("aria-label"), "About GWT");
-  assert.equal(
-    root.querySelector(".op-global-window__title").textContent,
-    "About GWT",
-  );
+test("an unknown running version offers no release action", () => {
+  const { load, q } = makeFixture();
+  load();
+  assert.ok(!q(".release-notes-update-action"));
 });
 
-test("handlePayload mounts the window and renders sidebar entries", () => {
-  const { document, controller, entries } = makeFixture();
-  controller.handlePayload({ id: "rn-test-1", entries, focus_version: null });
-
-  const root = document.getElementById("release-notes-window");
-  assert.ok(root, "window root must be present in the DOM");
-  assert.equal(root.getAttribute("role"), "dialog");
-
-  const sidebarItems = root.querySelectorAll(".release-notes-sidebar-item");
-  assert.equal(sidebarItems.length, entries.length);
-  assert.equal(sidebarItems[0].dataset.version, "9.38.0");
-  assert.equal(sidebarItems[1].dataset.version, "9.37.0");
+test("choosing a release starts its download behind the modal and keeps the screen", () => {
+  const { load, row, kinds, downloadingCalls, q } = makeFixture();
+  load({ focus_version: "9.38.0", current_version: "9.36.0" });
+  row("9.38.0").querySelector(".release-notes-update-action").click();
+  assert.deepEqual(downloadingCalls, [["9.38.0", 0]], "the modal is ready before the request is sent");
+  assert.deepEqual(kinds("apply_update_to_version"), [{ kind: "apply_update_to_version", version: "9.38.0" }]);
+  assert.equal(q("#update-modal").dataset.state, "downloading");
+  assert.ok(q("#release-notes-window"));
 });
 
-test("handlePayload mounts an app-global floating window chrome", () => {
-  const { document, controller, entries } = makeFixture();
-  controller.handlePayload({ id: "rn-test-1", entries, focus_version: null });
-
-  const root = document.getElementById("release-notes-window");
-  assert.ok(root.classList.contains("op-global-window"));
-  assert.ok(root.classList.contains("release-notes-window"));
-  assert.equal(root.getAttribute("data-surface"), "release-notes");
-  assert.ok(root.querySelector(".op-global-window__titlebar"));
-  assert.ok(root.querySelector(".op-global-window__title"));
-  assert.ok(root.querySelector(".op-global-window__actions"));
-  assert.ok(root.querySelector(".op-global-window__body"));
+test("a downgrade is applied only from its confirmation", () => {
+  const { load, row, kinds, downloadingCalls, q } = makeFixture();
+  load({ focus_version: "9.36.0", current_version: "9.38.0" });
+  const downgrade = () => row("9.36.0").querySelector(".release-notes-update-action").click();
+  downgrade();
+  assert.match(q(".release-notes-downgrade-confirm").textContent, /not guaranteed\s+to be backward-compatible/);
+  assert.equal(q(".release-notes-downgrade-confirm .modal-shell").getAttribute("aria-modal"), "true");
+  q(".release-notes-downgrade-confirm__cancel").click();
+  assert.ok(!q(".release-notes-downgrade-confirm"));
+  assert.deepEqual([kinds("apply_update_to_version").length, downloadingCalls.length], [0, 0]);
+  downgrade();
+  q(".release-notes-downgrade-confirm__confirm").click();
+  assert.deepEqual(downloadingCalls, [["9.36.0", 0]]);
+  assert.equal(kinds("apply_update_to_version")[0].version, "9.36.0");
 });
 
-test("handlePayload defaults selection to the first entry when no focus", () => {
-  const { document, controller, entries } = makeFixture();
-  controller.handlePayload({ id: "rn-test-1", entries, focus_version: null });
-  assert.equal(controller.selectedVersion(), "9.38.0");
-  const selected = document.querySelector(
-    ".release-notes-sidebar-item.is-selected",
-  );
-  assert.ok(selected);
-  assert.equal(selected.dataset.version, "9.38.0");
+// FR-028..FR-031: the version card and the update CTA share one state.
+test("an update is downloaded once and restarts only from the confirmed impact", () => {
+  const { load, available, cta, kinds, q } = makeFixture();
+  load({ current_version: "9.37.0" });
+  available();
+  assert.match(q("[data-updates-status]").textContent, /Update available \(9\.38\.0\)/);
+  assert.match(q(".gwt-updates__card").textContent, /running agents stop.*lets you wait until all of them finish/);
+  q("[data-updates-apply]").click();
+  assert.equal(q("[data-updates-apply]").disabled, true);
+  assert.equal(q("#update-modal").dataset.state, "downloading");
+  cta.handleUpdateReady({ version: "9.38.0" });
+  q("[data-update-modal-restart-now]").click();
+  assert.equal(kinds("apply_update_start").length, 1);
+  assert.equal(kinds("get_update_restart_impact").length, 1);
+  assert.equal(kinds("apply_update_restart_now").length, 0, "the impact is shown before anything restarts");
+  const request = kinds("get_update_restart_impact")[0].request_id;
+  cta.handleUpdateRestartImpact({ request_id: request, issue_numbers: [11], blocking: [{ kind: "active_pane", label: "Builder", state: "running" }] });
+  assert.ok(q("[data-update-modal-wait-for-idle]"), "waiting for every agent stays offered");
+  assert.equal(kinds("apply_update_restart_now").length, 0);
 });
 
-test("handlePayload honours backend focus_version", () => {
-  const { controller, entries } = makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
-    entries,
-    focus_version: "9.37.0",
+test("an update dismissed from the corner is still offered on the screen", () => {
+  const { load, available, cta, kinds, q } = makeFixture();
+  load({ current_version: "9.37.0" });
+  available();
+  q("[data-update-cta-dismiss]").click();
+  assert.ok(!q("#update-cta"));
+  q("[data-updates-apply]").click();
+  assert.equal(kinds("apply_update_start").length, 1);
+  cta.handleUpdateReady({ version: "9.38.0" });
+  assert.equal(q("#update-modal").dataset.state, "ready");
+});
+
+test("the next start is promised and withdrawn only by the backend's answer", () => {
+  const { load, available, cta, kinds, q } = makeFixture();
+  load({ current_version: "9.37.0" });
+  available();
+  q("[data-updates-next-start]").click();
+  assert.equal(kinds("apply_update_start").length, 1);
+  cta.handleUpdateReady({ version: "9.38.0" });
+  assert.ok(!q("#update-modal"), "putting it off does not invite a restart");
+  assert.equal(kinds("apply_update_later").length, 1);
+  assert.ok(!q("[data-updates-reserved]"));
+  cta.handleUpdateApplyPendingPersisted({ version: "9.38.0" });
+  const staged = (applies_on_next_start) => cta.handleUpdateSettings({
+    auto_apply_updates_effective: false, staged_update: { version: "9.38.0", applies_on_next_start },
   });
-  assert.equal(controller.selectedVersion(), "9.37.0");
+  staged(false);
+  assert.ok(!q("[data-updates-reserved]"), "a held or automatic release is not promised");
+  staged(true);
+  assert.equal(q("[data-updates-reserved]").textContent, "Updates when gwt next opens");
+  q("[data-updates-discard]").click();
+  assert.deepEqual(kinds("cancel_update_download"), [{ kind: "cancel_update_download", version: "9.38.0" }]);
+  assert.ok(q("[data-updates-reserved]"), "nothing is reported as cancelled before the backend says so");
+  const reads = kinds("get_update_settings").length;
+  cta.handleUpdateDownloadStatus({ version: "9.38.0", cancelled: true });
+  assert.equal(kinds("get_update_settings").length, reads + 1);
+  cta.handleUpdateSettings({ auto_apply_updates_effective: false });
+  assert.ok(!q("[data-updates-reserved]"));
+  assert.ok(q("[data-updates-next-start]"));
 });
 
-test("sidebar marks current version independently from selected version", () => {
-  const { document, controller, entries } = makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
-    entries,
-    focus_version: "9.38.0",
-    current_version: "9.37.0",
-  });
-
-  const selected = document.querySelector(
-    ".release-notes-sidebar-item.is-selected",
-  );
-  assert.ok(selected, "focused latest release should be selected");
-  assert.equal(selected.dataset.version, "9.38.0");
-  assert.equal(
-    selected.querySelector(".release-notes-sidebar-current"),
-    null,
-    "selected latest row should not inherit the current badge",
-  );
-
-  const current = document.querySelector(
-    ".release-notes-sidebar-item.is-current-version",
-  );
-  assert.ok(current, "current version row should be visibly marked");
-  assert.equal(current.dataset.version, "9.37.0");
-  assert.equal(current.getAttribute("aria-current"), "true");
-  assert.equal(
-    current.querySelector(".release-notes-sidebar-current").textContent.trim(),
-    "Current",
-  );
+test("a failed download is not put off later", () => {
+  const { load, available, cta, kinds, q } = makeFixture();
+  load({ current_version: "9.37.0" });
+  available();
+  q("[data-updates-next-start]").click();
+  cta.handleUpdateApplyError({ stage: "Download asset", reason: "connection reset", log_path: "/logs/update.log" });
+  q("[data-update-modal-close]").click();
+  assert.equal(q("[data-updates-error]").textContent, "Download asset: connection reset");
+  q("[data-updates-open-log]").click();
+  assert.deepEqual(kinds("open_update_log"), [{ kind: "open_update_log", log_path: "/logs/update.log" }]);
+  q("[data-updates-apply]").click();
+  assert.ok(!q("[data-updates-error]"), "a new attempt clears the old failure");
+  cta.handleUpdateReady({ version: "9.38.0" });
+  assert.equal(q("#update-modal").dataset.state, "ready");
+  assert.equal(kinds("apply_update_later").length, 0);
 });
 
-test("handlePayload renders heading and **bold** as DOM, not literal markup", () => {
-  const { document, controller, entries } = makeFixture();
-  controller.handlePayload({ id: "rn-test-1", entries, focus_version: null });
-
-  const content = document.querySelector(".release-notes-content");
-  const headings = content.querySelectorAll("h3");
-  const headingTexts = Array.from(headings).map((h) => h.textContent);
-  assert.deepEqual(headingTexts, ["Bug Fixes", "Features"]);
-
-  const firstLi = content.querySelector("li");
-  // No literal '**' should leak through to text.
-  assert.ok(
-    !firstLi.textContent.includes("**"),
-    `bold markers must be consumed, got: ${firstLi.textContent}`,
-  );
-  const strong = firstLi.querySelector("strong");
-  assert.ok(strong, "first item should contain a <strong> element");
-  assert.equal(strong.textContent, "gui:");
+test("the automatic update preference follows the backend", () => {
+  const { load, cta, kinds, q } = makeFixture();
+  load();
+  const toggle = q(".gwt-updates__switch");
+  assert.equal(toggle.disabled, true, "unknown until the backend answers");
+  cta.handleUpdateSettings({ auto_apply_updates_effective: false });
+  assert.equal(toggle.disabled, false);
+  toggle.click();
+  assert.deepEqual(kinds("set_auto_apply_updates"), [{ kind: "set_auto_apply_updates", enabled: true }]);
+  assert.equal(toggle.getAttribute("aria-checked"), "false");
+  cta.handleUpdateSettings({ auto_apply_updates_effective: true });
+  assert.equal(toggle.getAttribute("aria-checked"), "true");
 });
 
-test("does not interpret HTML-like text inside items", () => {
-  const { document, controller } = makeFixture();
-  const entries = withTrees([
-    {
-      version: "1.0.0",
-      date: "2025-01-01",
-      sections: [
-        {
-          heading: "Notes",
-          items: ["payload <script>alert(1)</script> end"],
-        },
-      ],
-    },
-  ]);
-  controller.handlePayload({ id: "rn-test-1", entries, focus_version: null });
-  const content = document.querySelector(".release-notes-content");
-  const li = content.querySelector("li");
-  assert.equal(li.querySelectorAll("script").length, 0);
-  assert.ok(li.textContent.includes("<script>"));
+test("a scheduled update counts down with the CTA and is skipped once", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { load, available, cta, kinds, q, advance } = makeFixture();
+  load({ current_version: "9.37.0" });
+  available();
+  cta.handleUpdateAutoApply({ version: "9.38.0", phase: "scheduled", grace_secs: 45 });
+  assert.equal(q("[data-updates-countdown]").textContent, "gwt updates automatically in 45 s.");
+  assert.ok(!q("[data-updates-apply]"));
+  advance(1000);
+  t.mock.timers.tick(1000);
+  assert.equal(q("[data-updates-countdown]").textContent, "gwt updates automatically in 44 s.");
+  assert.match(q("#update-cta").textContent, /applies in 44 s/);
+  q("[data-updates-skip]").click();
+  assert.equal(q("[data-updates-skip]").disabled, true);
+  assert.equal(kinds("cancel_update_auto_apply").length, 1);
+});
+
+test("a waiting update names what it waits for and can stop waiting", () => {
+  const { load, available, cta, kinds, q } = makeFixture();
+  load({ current_version: "9.37.0" });
+  available();
+  cta.handleIssueMonitorStatus({ update_drain: { version: "9.38.0", reason: "auto", since: "2026-12-25T00:00:00Z",
+    blocking: [{ kind: "active_pane", label: "Builder", state: "running" }] } });
+  assert.match(q(".gwt-updates__notice").textContent, /Waiting for: Builder \(running\)\. New launches are held until then\./);
+  q("[data-updates-stop-waiting]").click();
+  assert.equal(kinds("cancel_update_auto_apply").length, 1);
+});
+
+test("a check that failed and an update that did not take effect stay on the screen", () => {
+  const { load, cta, q } = makeFixture({ current: "9.37.0" });
+  load({ current_version: "9.37.0" });
+  cta.handleUpdateSettings({ auto_apply_updates_effective: false, last_apply_result: {
+    outcome: "failure", from_version: "9.37.0", to_version: "9.38.0", observed_version: "9.37.0",
+    message: "Restart Windows to finish the installation.", recorded_at: "2026-12-25T00:00:00Z",
+  } });
+  assert.match(q("[data-updates-last-failure]").textContent, /expected v9\.38\.0, observed v9\.37\.0.*Restart Windows/);
+  cta.handleUpdateCheckResult({ checking: false, result: { state: "failed", message: "Network unavailable", failed_at: "2026-12-25T00:00:00Z" } });
+  assert.match(q("[data-updates-status]").textContent, /Check failed/);
+  assert.match(q('.gwt-updates__card [role="alert"]').textContent, /Network unavailable/);
+  assert.equal(q("[data-updates-check]").disabled, false);
+});
+
+test("a release without a download for this machine offers its page, not an update", () => {
+  const { load, cta, q } = makeFixture({ current: "9.37.0" });
+  load({ current_version: "9.37.0" });
+  cta.handleUpdateCheckResult({ checking: false, result: { state: "available", current: "9.37.0", latest: "9.38.0", release_url: "https://example.test/r" } });
+  assert.match(q(".gwt-updates__card").textContent, /9\.38\.0 is out.*no download for this machine/);
+  assert.ok(!q("[data-updates-apply]"));
+  assert.equal(q(".gwt-updates__notice a").getAttribute("href"), "https://example.test/r");
+});
+
+test("View release notes leaves the staged release and shows the screen", () => {
+  const { available, cta, kinds, q, shown } = makeFixture();
+  available();
+  q("#update-cta").click();
+  cta.handleUpdateReady({ version: "9.38.0" });
+  q("[data-update-modal-release-notes]").click();
+  assert.ok(!q("#update-modal"));
+  assert.equal(shown(), 1);
+  assert.equal(kinds("open_release_notes")[0].focus_version, "9.38.0");
+  assert.match(q("[data-updates-status]").textContent, /9\.38\.0 is downloaded/);
+  assert.equal(kinds("cancel_update_download").length, 0);
 });
 
 test("renders the typed Markdown tree as elements without parsing HTML", () => {
-  const { document, controller } = makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
+  const { document, load } = makeFixture();
+  load({
     entries: [
       {
         version: "1.0.0",
@@ -403,16 +520,15 @@ test("renders the typed Markdown tree as elements without parsing HTML", () => {
   });
 
   const body = document.querySelector(
-    ".release-notes-section .knowledge-markdown-body",
+    ".gwt-updates__detail .knowledge-markdown-body",
   );
   assert.ok(body, "release notes keep the shared Markdown body styling");
   assert.equal(body.querySelector("li code").textContent, "gwt");
   const link = body.querySelector("li a");
   assert.equal(link.getAttribute("href"), "https://example.com");
   assert.equal(link.getAttribute("rel"), "noopener noreferrer");
-  assert.equal(
-    body.querySelector("b"),
-    null,
+  assert.ok(
+    !body.querySelector("b"),
     "text that looks like HTML stays text",
   );
   assert.ok(body.textContent.includes("<b>raw</b>"));
@@ -424,9 +540,8 @@ test("renders the typed Markdown tree as elements without parsing HTML", () => {
 });
 
 test("a link the host did not allow is not rendered as a link", () => {
-  const { document, controller } = makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
+  const { document, load } = makeFixture();
+  load({
     entries: [
       {
         version: "1.0.0",
@@ -452,16 +567,15 @@ test("a link the host did not allow is not rendered as a link", () => {
     ],
   });
   const body = document.querySelector(
-    ".release-notes-section .knowledge-markdown-body",
+    ".gwt-updates__detail .knowledge-markdown-body",
   );
-  assert.equal(body.querySelector("a"), null);
+  assert.ok(!body.querySelector("a"));
   assert.equal(body.textContent, "label");
 });
 
 test("payload without body_tree keeps list items as plain text", () => {
-  const { document, controller } = makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
+  const { document, load } = makeFixture();
+  load({
     entries: [
       {
         version: "1.0.0",
@@ -476,7 +590,7 @@ test("payload without body_tree keeps list items as plain text", () => {
     ],
   });
 
-  const item = document.querySelector(".release-notes-section li");
+  const item = document.querySelector(".gwt-updates__detail li");
   assert.equal(item.textContent, "**literal** <script>text</script>");
   assert.equal(
     item.children.length,
@@ -485,391 +599,23 @@ test("payload without body_tree keeps list items as plain text", () => {
   );
 });
 
-test("sidebar click selects a different version", () => {
-  const { document, controller, entries } = makeFixture();
-  controller.handlePayload({ id: "rn-test-1", entries, focus_version: null });
-  const second = document.querySelectorAll(".release-notes-sidebar-item")[1];
-  second.click();
-  assert.equal(second.isConnected, true, "keep the clicked version mounted");
-  assert.equal(controller.selectedVersion(), "9.37.0");
-  const content = document.querySelector(".release-notes-content h2");
-  assert.equal(content.textContent, "v9.37.0");
-});
-
-test("close() removes the window from the DOM and isOpen reflects that", () => {
-  const { document, controller, entries } = makeFixture();
-  controller.handlePayload({ id: "rn-test-1", entries, focus_version: null });
-  assert.equal(controller.isOpen(), true);
-  controller.close();
-  assert.equal(controller.isOpen(), false);
-  assert.equal(document.getElementById("release-notes-window"), null);
-});
-
-test("Escape closes Release Notes and restores focus to the trigger", () => {
-  const { document, controller, entries } = makeFixture();
-  const trigger = document.getElementById("trigger");
-  let activeElement = trigger;
-  Object.defineProperty(document, "activeElement", {
-    configurable: true,
-    get: () => activeElement,
-  });
-  trigger.focus = () => {
-    activeElement = trigger;
-  };
-  trigger.focus();
-  controller.open("9.38.0");
-  controller.handlePayload({ id: "rn-test-1", entries, focus_version: null });
-  assert.equal(controller.isOpen(), true);
-
-  const event = new document.defaultView.Event("keydown", { bubbles: true });
-  Object.defineProperty(event, "key", { value: "Escape" });
-  document.dispatchEvent(event);
-
-  assert.equal(controller.isOpen(), false);
-  assert.equal(document.activeElement, trigger);
-});
-
-test("Release Notes open request is app-global and does not require project state", () => {
-  const { controller, sent } = makeFixture();
-  controller.open(null);
-
-  assert.deepEqual(Object.keys(sent[0]).sort(), [
-    "focus_version",
-    "id",
-    "kind",
-  ]);
-  assert.equal(sent[0].kind, "open_release_notes");
-});
-
-test("handleError shows the empty state with the CHANGELOG URL", () => {
-  const { document, controller } = makeFixture();
-  controller.handleError("Release notes could not be loaded.");
-  const empty = document.querySelector(".release-notes-empty");
-  assert.ok(empty);
-  const link = empty.querySelector("a");
-  assert.ok(link);
-  assert.ok(link.href.includes("akiojin/gwt"));
-  assert.ok(link.href.includes("CHANGELOG.md"));
-});
-
-test("sidebar and content keep the committed snapshot when a received payload changes", () => {
-  const { document, controller, entries } = makeFixture();
-  controller.handlePayload({ entries });
-  entries[1].version = "mutated";
-  entries[1].sections[0].heading = "mutated";
-  controller._select("9.37.0");
-  assert.equal(controller.selectedVersion(), "9.37.0");
-  assert.equal(
-    document.querySelector(".release-notes-sidebar-item.is-selected").dataset
-      .version,
-    "9.37.0",
-  );
-  assert.equal(
-    document.querySelector(".release-notes-content h2").textContent,
-    "v9.37.0",
-  );
-  assert.equal(
-    document.querySelector(".release-notes-content h3").textContent,
-    "Bug Fixes",
-  );
-});
-
-test("handlePayload with empty entries falls back to the empty state", () => {
-  const { document, controller } = makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
-    entries: [],
-    focus_version: null,
-  });
-  const empty = document.querySelector(".release-notes-empty");
-  assert.ok(empty);
-});
-
-test("payload bursts keep synchronous lifecycle and render only the latest frame snapshot", () => {
-  const frames = [];
-  const { document, controller, entries, sent } = makeFixture({
-    scheduleFrame: (callback) => {
-      frames.push(callback);
-      return () => {};
+test("does not interpret HTML-like text inside items", () => {
+  const { document, load } = makeFixture();
+  const entries = withTrees([
+    {
+      version: "1.0.0",
+      date: "2025-01-01",
+      sections: [
+        {
+          heading: "Notes",
+          items: ["payload <script>alert(1)</script> end"],
+        },
+      ],
     },
-  });
-  controller.open();
-  assert.equal(sent[0].kind, "open_release_notes");
-  controller.handlePayload({ entries });
-  assert.equal(controller.isOpen(), true, "mount stays synchronous");
-  const content = document.querySelector(".release-notes-content");
-  assert.equal(content.childNodes.length, 0, "body waits for the frame");
-  let renders = 0;
-  const append = content.appendChild.bind(content);
-  content.appendChild = (node) => {
-    if (node.localName === "header") renders++;
-    return append(node);
-  };
-  for (let index = 1; index <= 50; index++) {
-    controller.handlePayload({
-      entries: [{ version: `9.0.${index}`, sections: [] }],
-    });
-  }
-  assert.equal(
-    controller.selectedVersion(),
-    "9.0.50",
-    "model updates synchronously",
-  );
-  assert.equal(frames.length, 1);
-  frames.shift()();
-  assert.equal(renders, 1);
-  assert.equal(content.querySelector("h2").textContent, "v9.0.50");
-  assert.equal(
-    document.querySelector(".release-notes-sidebar-item.is-selected").dataset
-      .version,
-    "9.0.50",
-  );
-
-  controller.handleError("latest error");
-  assert.equal(renders, 1);
-  frames.shift()();
-  assert.match(content.textContent, /latest error/);
-  controller.handlePayload({ entries });
-  controller._select("9.37.0");
-  frames.shift()();
-  assert.equal(content.querySelector("h2").textContent, "v9.37.0");
-  assert.equal(content.querySelector(".release-notes-empty"), null);
-
-  controller.handleError("pending error");
-  controller.close();
-  assert.equal(controller.isOpen(), false);
-  assert.equal(controller._state.keydownHandler, null);
-  frames.shift()();
-  assert.equal(
-    document.getElementById("release-notes-window"),
-    null,
-    "pending frame cannot reopen a closed window",
-  );
-  controller.handlePayload({ entries });
-  controller.close();
-  controller.handlePayload({ entries, focus_version: "9.36.0" });
-  assert.equal(controller.isOpen(), true);
-  assert.equal(frames.length, 1);
-  frames.shift()();
-  assert.equal(
-    document.querySelector(".release-notes-content h2").textContent,
-    "v9.36.0",
-  );
-  controller.close();
-});
-
-// SPEC #2780 v2 Amendment (FR-015): update action button states.
-
-test("content header shows 'Current version' (disabled) for the running version", () => {
-  const { document, controller, entries } = makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
-    entries,
-    focus_version: "9.37.0",
-    current_version: "9.37.0",
-  });
-  const btn = document.querySelector(".release-notes-update-action");
-  assert.ok(btn, "update action button must be rendered");
-  assert.equal(btn.textContent.trim(), "Current version");
-  assert.equal(btn.disabled, true);
-  assert.ok(btn.classList.contains("is-current"));
-});
-
-test("content header shows 'Update to v{x}' (primary) for a newer version", () => {
-  const { document, controller, entries } = makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
-    entries,
-    focus_version: "9.38.0",
-    current_version: "9.36.0",
-  });
-  const btn = document.querySelector(".release-notes-update-action");
-  assert.ok(btn);
-  assert.equal(btn.textContent.trim(), "Update to v9.38.0");
-  assert.equal(btn.disabled, false);
-  assert.ok(btn.classList.contains("is-update"));
-});
-
-test("content header shows 'Downgrade to v{x}' (caution) for an older version", () => {
-  const { document, controller, entries } = makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
-    entries,
-    focus_version: "9.36.0",
-    current_version: "9.38.0",
-  });
-  const btn = document.querySelector(".release-notes-update-action");
-  assert.ok(btn);
-  assert.equal(btn.textContent.trim(), "Downgrade to v9.36.0");
-  assert.equal(btn.disabled, false);
-  assert.ok(btn.classList.contains("is-downgrade"));
-});
-
-test("update button click sends apply_update_to_version with the selected version", () => {
-  const { document, controller, sent, entries } = makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
-    entries,
-    focus_version: "9.38.0",
-    current_version: "9.36.0",
-  });
-  const btn = document.querySelector(".release-notes-update-action");
-  btn.click();
-  const applyMessage = sent.find((m) => m.kind === "apply_update_to_version");
-  assert.ok(applyMessage, "apply_update_to_version message must be sent");
-  assert.equal(applyMessage.version, "9.38.0");
-  // The window should close after apply.
-  assert.equal(controller.isOpen(), false);
-});
-
-test("downgrade button click opens an in-app confirm modal and does NOT send apply yet", () => {
-  const { document, controller, sent, entries } = makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
-    entries,
-    focus_version: "9.36.0",
-    current_version: "9.38.0",
-  });
-  const btn = document.querySelector(".release-notes-update-action");
-  btn.click();
-  const confirmModal = document.querySelector(
-    ".release-notes-downgrade-confirm",
-  );
-  assert.ok(confirmModal, "downgrade confirm modal must appear");
-  assert.equal(
-    sent.find((m) => m.kind === "apply_update_to_version"),
-    undefined,
-    "apply must not fire until user confirms downgrade",
-  );
-});
-
-test("downgrade confirm modal Confirm button sends apply_update_to_version", () => {
-  const { document, controller, sent, entries } = makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
-    entries,
-    focus_version: "9.36.0",
-    current_version: "9.38.0",
-  });
-  document.querySelector(".release-notes-update-action").click();
-  const confirmBtn = document.querySelector(
-    ".release-notes-downgrade-confirm__confirm",
-  );
-  assert.ok(confirmBtn);
-  confirmBtn.click();
-  const applyMessage = sent.find((m) => m.kind === "apply_update_to_version");
-  assert.ok(applyMessage);
-  assert.equal(applyMessage.version, "9.36.0");
-  assert.equal(controller.isOpen(), false);
-});
-
-test("downgrade confirm modal Cancel button does NOT send and keeps Release Notes open", () => {
-  const { document, controller, sent, entries } = makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
-    entries,
-    focus_version: "9.36.0",
-    current_version: "9.38.0",
-  });
-  document.querySelector(".release-notes-update-action").click();
-  const cancelBtn = document.querySelector(
-    ".release-notes-downgrade-confirm__cancel",
-  );
-  cancelBtn.click();
-  assert.equal(
-    sent.find((m) => m.kind === "apply_update_to_version"),
-    undefined,
-  );
-  assert.equal(controller.isOpen(), true);
-  assert.equal(
-    document.querySelector(".release-notes-downgrade-confirm"),
-    null,
-  );
-});
-
-test("button reflects selection changes via sidebar click", () => {
-  const { document, controller, entries } = makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
-    entries,
-    focus_version: "9.38.0",
-    current_version: "9.37.0",
-  });
-  // Initially newer (9.38.0 > 9.37.0) → Update.
-  let btn = document.querySelector(".release-notes-update-action");
-  assert.ok(btn.classList.contains("is-update"));
-
-  // Switch to 9.37.0 (current) → disabled.
-  document.querySelectorAll(".release-notes-sidebar-item")[1].click();
-  btn = document.querySelector(".release-notes-update-action");
-  assert.ok(btn.classList.contains("is-current"));
-  assert.equal(btn.disabled, true);
-
-  // Switch to 9.36.0 (older) → Downgrade.
-  document.querySelectorAll(".release-notes-sidebar-item")[2].click();
-  btn = document.querySelector(".release-notes-update-action");
-  assert.ok(btn.classList.contains("is-downgrade"));
-});
-
-// Codex review on PR #2917: opening the update modal in `downloading`
-// state must happen BEFORE sending `apply_update_to_version`, otherwise
-// update-cta.js drops the subsequent UpdateProgress / UpdateReady events.
-test("update button click calls beginUpdateDownloading before sending apply", () => {
-  const { document, controller, sent, downloadingCalls, entries } =
-    makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
-    entries,
-    focus_version: "9.38.0",
-    current_version: "9.36.0",
-  });
-  document.querySelector(".release-notes-update-action").click();
-  assert.deepEqual(downloadingCalls, ["9.38.0"]);
-  const applyMessage = sent.find((m) => m.kind === "apply_update_to_version");
-  assert.ok(applyMessage);
-  // Verify call order via the recorded arrays' state.
-  assert.equal(downloadingCalls[0], applyMessage.version);
-});
-
-test("downgrade Confirm also calls beginUpdateDownloading before sending apply", () => {
-  const { document, controller, sent, downloadingCalls, entries } =
-    makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
-    entries,
-    focus_version: "9.36.0",
-    current_version: "9.38.0",
-  });
-  document.querySelector(".release-notes-update-action").click();
-  // Confirm modal is shown — no apply, no downloading yet.
-  assert.equal(downloadingCalls.length, 0);
-  document.querySelector(".release-notes-downgrade-confirm__confirm").click();
-  assert.deepEqual(downloadingCalls, ["9.36.0"]);
-  const applyMessage = sent.find((m) => m.kind === "apply_update_to_version");
-  assert.equal(applyMessage.version, "9.36.0");
-});
-
-test("Cancel on downgrade modal does NOT call beginUpdateDownloading", () => {
-  const { document, controller, downloadingCalls, entries } = makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
-    entries,
-    focus_version: "9.36.0",
-    current_version: "9.38.0",
-  });
-  document.querySelector(".release-notes-update-action").click();
-  document.querySelector(".release-notes-downgrade-confirm__cancel").click();
-  assert.equal(downloadingCalls.length, 0);
-});
-
-test("payload without current_version hides the update button (backward-compat)", () => {
-  const { document, controller, entries } = makeFixture();
-  controller.handlePayload({
-    id: "rn-test-1",
-    entries,
-    focus_version: null,
-    // current_version omitted
-  });
-  const btn = document.querySelector(".release-notes-update-action");
-  assert.equal(btn, null, "no current_version → no action button");
+  ]);
+  load({ entries });
+  const content = document.querySelector(".gwt-updates__detail");
+  const li = content.querySelector("li");
+  assert.equal(li.querySelectorAll("script").length, 0);
+  assert.ok(li.textContent.includes("<script>"));
 });

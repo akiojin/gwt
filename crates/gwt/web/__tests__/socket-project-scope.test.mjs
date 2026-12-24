@@ -117,6 +117,7 @@ function fixture({ routeProjectKey = null } = {}) {
     document: parseHTML("<html><body></body></html>").document,
     send: message => context.send(message),
     generateId: () => `release-${++releaseRequestSequence}`,
+    show: () => context.releaseNotesWindow.setVisible(true),
     scheduleFrame: callback => { callback(); return () => {}; },
   });
   for (const name of ["showConnectionStatus", "activeProjectTab", "websocketUrl", "projectionSpliceWebSocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "isProjectConnectionStable", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady", "takeEarlyProjectSocket", "takeEarlyHubSocket"]) {
@@ -469,8 +470,7 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   ], "ordinary reconnect recovers interrupted reads without replaying the pending post");
   context.releaseNotesWindow.handlePayload({ id: "release-2", focus_version: "9.38.0",
     entries: [{ version: "9.38.0", sections: [] }] });
-  assert.equal(context.releaseNotesWindow.isOpen(), true);
-  assert.equal(context.releaseNotesWindow._state.mode, "about");
+  assert.equal(context.releaseNotesWindow.element.querySelector(".gwt-updates__release-version")?.textContent, "9.38.0");
   assert.deepEqual(context.resyncCalls, [
     ["settings"],
     ["board-logs", "board", "logs", "profile", "index"], ["profile", "board", "logs", "profile", "index"], ["index", "board", "logs", "profile", "index"],
