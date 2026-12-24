@@ -748,7 +748,7 @@ fn handle_post_tool_use(
     Ok(HookOutput::Silent)
 }
 
-/// One lazily-evaluated Stop-check in [`handle_stop`]'s chain.
+/// One Stop-check in [`handle_stop`]'s list.
 type StopCheck<'a> = Box<dyn FnOnce() -> HookOutput + 'a>;
 
 fn handle_stop(
@@ -771,8 +771,8 @@ fn handle_stop(
     let reminder = run_step(event, "board-reminder", || {
         board_reminder::handle_with_input(event, input)
     })?;
-    // Evaluate the stop-checks lazily, one at a time: the first StopBlock
-    // wins and the remaining checks must NOT run.
+    // Every check runs once and one response names everything that holds this
+    // Stop, so settling one reason never uncovers the next one.
     let stop_checks: [(&str, StopCheck<'_>); 11] = [
         (
             "pm-reporting-stop-check",
@@ -870,17 +870,27 @@ fn handle_stop(
         ),
     ];
     let mut stop_warnings = Vec::new();
+    let mut stop_reasons = Vec::new();
     for (handler, check) in stop_checks {
-        let output = run_value(event, handler, check);
-        if let HookOutput::SystemMessage(warning) = &output {
-            stop_warnings.push(warning.clone());
+        // The PM loop continues a turn that has nothing left to settle, and
+        // counts that continuation. It never joins another reason.
+        if handler == "pm-loop-stop-check" && !stop_reasons.is_empty() {
+            continue;
         }
-        if matches!(output, HookOutput::StopBlock { .. }) {
-            run_step(event, "blocked-stop-runtime-state", || {
-                crate::daemon_runtime::handle_blocked_stop_runtime_state_owned(input, completion)
-            })?;
-            return Ok(append_stop_warning(output, stop_warnings));
+        match run_value(event, handler, check) {
+            HookOutput::SystemMessage(warning) => stop_warnings.push(warning),
+            HookOutput::StopBlock { reason } => stop_reasons.push(reason),
+            _ => {}
         }
+    }
+    if let Some(reason) = combined_stop_reason(stop_reasons) {
+        run_step(event, "blocked-stop-runtime-state", || {
+            crate::daemon_runtime::handle_blocked_stop_runtime_state_owned(input, completion)
+        })?;
+        return Ok(append_stop_warning(
+            HookOutput::stop_block(reason),
+            stop_warnings,
+        ));
     }
     run_step(event, "completed-stop", || match completion {
         Some(completion) => completion.finish_stop(false).map(|_| ()),
@@ -888,6 +898,23 @@ fn handle_stop(
     })?;
 
     Ok(append_stop_warning(reminder, stop_warnings))
+}
+
+/// One text for every reason that holds a Stop, in the order of the checks.
+fn combined_stop_reason(mut reasons: Vec<String>) -> Option<String> {
+    if reasons.len() < 2 {
+        return reasons.pop();
+    }
+    let count = reasons.len();
+    let list = reasons
+        .iter()
+        .enumerate()
+        .map(|(index, reason)| format!("({}/{count}) {reason}", index + 1))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Some(format!(
+        "{count} checks hold this Stop. Settle all of them, starting with the first:\n\n{list}"
+    ))
 }
 
 fn append_stop_warning(output: HookOutput, warnings: Vec<String>) -> HookOutput {
@@ -3496,6 +3523,18 @@ mod tests {
             !matches!(output, HookOutput::StopBlock { .. }),
             "settled execution must pass Stop, got {output:?}"
         );
+    }
+
+    #[test]
+    fn one_stop_response_names_every_reason_in_order() {
+        assert_eq!(combined_stop_reason(Vec::new()), None);
+        assert_eq!(
+            combined_stop_reason(vec!["only".into()]).as_deref(),
+            Some("only")
+        );
+        let text = combined_stop_reason(vec!["first".into(), "second".into()]).unwrap();
+        assert!(text.starts_with("2 checks hold this Stop."), "{text}");
+        assert!(text.ends_with("(1/2) first\n\n(2/2) second"), "{text}");
     }
 
     #[test]
