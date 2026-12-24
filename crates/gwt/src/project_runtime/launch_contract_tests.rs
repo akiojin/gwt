@@ -78,6 +78,7 @@ mod docker_session_persistence_tests {
             remove_env: config.remove_env,
             cwd: config.working_dir,
             resource_policy: None,
+            worktree_hold: None,
         };
         assert_eq!(process_launch.command, runtime.binary());
         let workdir_index = process_launch
