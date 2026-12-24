@@ -93,16 +93,6 @@ fn remove_branch(
             .is_ok()
         })
         .ok_or_else(|| kept("no base branch on origin to compare with".to_string()))?;
-    // Read before the branch goes: its upstream setting goes with it.
-    let upstream = worktree_gc::git_stdout(
-        &git_root,
-        &[
-            "for-each-ref",
-            "--format=%(upstream:short)",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
-    .map_err(kept)?;
     let idle = || {
         if active_branches.contains(branch) {
             return Err("an agent is working on it".to_string());
@@ -159,25 +149,48 @@ fn remove_branch(
         "Deleted the local branch".to_string()
     };
 
-    if !options.delete_remote || upstream.trim().is_empty() {
+    if !options.delete_remote {
         return Ok((BranchCleanupResultStatus::Success, deleted));
     }
     Ok(
-        match manager.delete_remote_branch(branch, Some(upstream.trim())) {
-            Ok(gwt_git::RemoteDeleteOutcome::Deleted) => (
+        match remove_origin_branch(&manager, &git_root, branch, base) {
+            Ok(remote) => (
                 BranchCleanupResultStatus::Success,
-                format!("{deleted}. Deleted the remote branch"),
+                format!("{deleted}. {remote}"),
             ),
-            Ok(gwt_git::RemoteDeleteOutcome::SkippedMissing) => (
-                BranchCleanupResultStatus::Success,
-                format!("{deleted}. The remote branch was already missing"),
-            ),
-            Err(error) => (
+            Err(reason) => (
                 BranchCleanupResultStatus::Partial,
-                format!("{deleted}. Remote delete failed: {error}"),
+                format!("{deleted}. The remote branch stays: {reason}"),
             ),
         },
     )
+}
+
+/// Delete the branch of the same name on `origin`. The upstream setting is not
+/// read: a branch created from `origin/develop` names `develop` there. Others
+/// may have pushed to the branch, so its own tip is judged.
+fn remove_origin_branch(
+    manager: &gwt_git::WorktreeManager,
+    git_root: &Path,
+    branch: &str,
+    base: &str,
+) -> Result<String, String> {
+    let Some(tip) = manager
+        .origin_branch_tip(branch)
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok("The remote branch was already gone".to_string());
+    };
+    match worktree_gc::commit_is_merged_into(git_root, &tip, base) {
+        Ok(true) => {}
+        Ok(false) => return Err(format!("it has commits that are not in origin/{base}")),
+        // Git does not know a commit that was never fetched.
+        Err(error) => return Err(format!("merge state unknown: {error}")),
+    }
+    manager
+        .delete_origin_branch_at(branch, &tip)
+        .map_err(|error| error.to_string())?;
+    Ok("Deleted the remote branch".to_string())
 }
 
 /// Delete a merged branch no worktree holds, under the lock a launch takes to
@@ -211,10 +224,23 @@ fn remove_bare_branch(
             Ok(false) => return Err(format!("Kept: not merged into origin/{base}")),
             Err(error) => return Err(format!("Kept: merge state unknown: {error}")),
         }
-        manager
-            .cleanup_branch(branch)
-            .map(|_| ())
-            .map_err(|error| format!("Cleanup failed: {error}"))
+        // Only while the branch still is the commit that was judged.
+        worktree_gc::git_stdout(
+            git_root,
+            &[
+                "update-ref",
+                "-d",
+                &format!("refs/heads/{branch}"),
+                tip.trim(),
+            ],
+        )
+        .map_err(|error| format!("Cleanup failed: {error}"))?;
+        // `git branch -D` drops these settings too; there may be none.
+        let _ = worktree_gc::git_stdout(
+            git_root,
+            &["config", "--remove-section", &format!("branch.{branch}")],
+        );
+        Ok(())
     })
 }
 

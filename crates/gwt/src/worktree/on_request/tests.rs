@@ -245,3 +245,79 @@ fn compares_with_main_where_there_is_no_develop() {
     );
     assert!(!ahead.exists());
 }
+
+/// "Also delete matching remote branches" means the branch of that name, and
+/// only what is merged: the upstream may be the base branch itself, and the
+/// remote branch may hold somebody's later push.
+#[test]
+fn deletes_only_the_merged_remote_branch_of_the_same_name() {
+    let fixture = Fixture::new();
+    let origin = fixture.tmp.path().join("origin.git");
+    let origin_path = origin.to_str().expect("utf8");
+    git(
+        &fixture.repo,
+        &["init", "-q", "--bare", "-b", "develop", origin_path],
+    );
+    git(&fixture.repo, &["config", "remote.origin.url", origin_path]);
+    git(
+        &fixture.repo,
+        &[
+            "push",
+            "-q",
+            "origin",
+            "develop",
+            "develop:work/issue-1",
+            "develop:work/issue-2",
+        ],
+    );
+    let tracks_base = fixture.worktree("issue-1");
+    git(
+        &fixture.repo,
+        &["config", "branch.work/issue-1.remote", "origin"],
+    );
+    git(
+        &fixture.repo,
+        &["config", "branch.work/issue-1.merge", "refs/heads/develop"],
+    );
+    let ahead = fixture.worktree("issue-2");
+    git(&ahead, &["commit", "-q", "--allow-empty", "-m", "later"]);
+    git(&ahead, &["push", "-q", "origin", "HEAD:work/issue-2"]);
+    git(&ahead, &["reset", "-q", "--hard", "HEAD~1"]);
+    let never_pushed = fixture.worktree("issue-3");
+
+    let results = remove_branches(
+        &fixture.repo,
+        &["work/issue-1", "work/issue-2", "work/issue-3"].map(String::from),
+        &HashSet::new(),
+        BranchCleanupOptions {
+            delete_remote: true,
+            force_filesystem_delete: false,
+        },
+        |_| {},
+    );
+
+    assert!(!tracks_base.exists() && !ahead.exists() && !never_pushed.exists());
+    let statuses: Vec<_> = results.iter().map(|result| result.status).collect();
+    assert_eq!(
+        statuses,
+        [
+            BranchCleanupResultStatus::Success,
+            BranchCleanupResultStatus::Partial,
+            BranchCleanupResultStatus::Success
+        ],
+        "{results:?}"
+    );
+    assert!(
+        results[1].message.contains("not in origin/develop"),
+        "{results:?}"
+    );
+    assert!(results[2].message.contains("already gone"), "{results:?}");
+    let left = git(
+        &origin,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    );
+    assert_eq!(
+        left.lines().collect::<Vec<_>>(),
+        ["develop", "work/issue-2"]
+    );
+}
