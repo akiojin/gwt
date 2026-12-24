@@ -584,6 +584,10 @@ body {
 .split-pane[data-active="true"] {
   border-color: var(--color-border-strong);
 }
+/* One screen needs no frame to say which side is active. */
+.split-surfaces[data-split="false"] .split-pane {
+  border: 0;
+}
 .split-pane__header {
   display: flex;
   align-items: center;

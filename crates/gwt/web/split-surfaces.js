@@ -296,6 +296,7 @@ export function createSplitSurfaces({
     isOpen: () => opened && split,
     get hasLayout() { return true; },
     activeSurface: () => opened ? selections[active] : null,
+    activeWindowId: () => opened ? selectedWindowIds[active] : null,
     containsWindow: (id) => mounted.has(id),
     focusSurface(surface) {
       const index = selections[active] === surface ? active : split ? selections.indexOf(surface) : -1;
