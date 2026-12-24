@@ -6203,6 +6203,7 @@ def _index_files_full_with_staging(
             "ok": True,
             "scope": scope,
             "yielded": True,
+            "budget_exhausted": _refresh_budget_exhausted(),
             "resumable": True,
             "indexed": staged_count,
             "total": total,
@@ -7466,6 +7467,7 @@ def _index_repo_records_v2(
                     emit_progress({"phase": "yielded", "scope": scope,
                                    "staged": done, "total": expected_count})
                     return {"ok": True, "scope": scope, "yielded": True,
+                            "budget_exhausted": _refresh_budget_exhausted(),
                             "resumable": staging is None,
                             "indexed": embedded, "total": expected_count}
             actual_count = int(collection.count())

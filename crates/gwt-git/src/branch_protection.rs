@@ -121,6 +121,14 @@ pub fn try_classify_branch_protection_fetch(
     if success {
         return Ok(parse_branch_protection(stdout));
     }
+    // GitHub refuses over-quota reads with 403 too. That says nothing about
+    // the branch, so it stays an error and the scan is taken again.
+    if gwt_core::github_quota::is_rate_limit_stderr(stderr) {
+        return Err(gwt_core::GwtError::Git(format!(
+            "gh branch protection: {}",
+            stderr.trim()
+        )));
+    }
     let lower = stderr.to_ascii_lowercase();
     if lower.contains("404") || lower.contains("not found") {
         Ok(BranchProtectionStatus::Absent)
@@ -307,6 +315,18 @@ mod tests {
         // as Absent — fail closed to Unreadable so the gate stays unavailable.
         let status = classify_branch_protection_fetch(false, "", "could not resolve host");
         assert!(matches!(status, BranchProtectionStatus::Unreadable(_)));
+    }
+
+    /// Over quota GitHub answers 403 as well. Read as "not readable", it held
+    /// back a merge until someone looked, though the next scan could read it.
+    #[test]
+    fn checked_fetch_classifier_keeps_a_rate_limit_apart_from_a_403() {
+        for stderr in [
+            "gh: API rate limit exceeded for user ID 1. (HTTP 403)",
+            "gh: You have exceeded a secondary rate limit (HTTP 403)",
+        ] {
+            try_classify_branch_protection_fetch(false, "", stderr).expect_err(stderr);
+        }
     }
 
     #[test]
