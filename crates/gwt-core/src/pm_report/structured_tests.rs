@@ -132,7 +132,7 @@ fn structured_journal_preserves_legacy_and_refuses_old_readers_or_torn_unknown_r
         load_reports(&repo).unwrap(),
         vec![legacy, receipt.reports[0].clone()]
     );
-    for corrupt in ["{", "{\"journal_schema\":99}\n", "{\"journal_schema\":2}\n", "{\"id\":\"one\",\"id\":\"two\",\"kind\":\"progress\",\"body\":\"duplicate key\",\"created_at\":\"2026-11-02T00:00:00Z\"}\n"] {
+    for corrupt in ["{\n", "{\"journal_schema\":99}\n", "{\"journal_schema\":2}\n", "{\"id\":\"one\",\"id\":\"two\",\"kind\":\"progress\",\"body\":\"duplicate key\",\"created_at\":\"2026-11-02T00:00:00Z\"}\n"] {
         fs::write(reports_path(&repo), [&bytes, corrupt.as_bytes()].concat()).unwrap();
         assert!(load_reports(&repo).is_err());
         assert!(post_submission(&repo, &submission("second", 1)).is_err());
@@ -141,6 +141,22 @@ fn structured_journal_preserves_legacy_and_refuses_old_readers_or_torn_unknown_r
             [&bytes, corrupt.as_bytes()].concat()
         );
     }
+    // A last line without its end was never answered: it is shown as unreadable
+    // and the next submission goes on.
+    fs::write(reports_path(&repo), [&bytes[..], &b"{"[..]].concat()).unwrap();
+    let journal = load_report_journal(&repo).unwrap();
+    assert_eq!(
+        journal.unreadable,
+        [UnreadableLine {
+            line: 3,
+            reason: UnreadableReason::Unfinished,
+            depends_on: None,
+        }]
+    );
+    post_submission(&repo, &submission("second", 1)).unwrap();
+    let journal = load_report_journal(&repo).unwrap();
+    assert!(journal.unreadable.is_empty());
+    assert_eq!(journal.receipts.len(), 2);
     for phase in ["hash", "receipt"] {
         let mut entry: serde_json::Value = serde_json::from_str(last).unwrap();
         if phase == "hash" {
