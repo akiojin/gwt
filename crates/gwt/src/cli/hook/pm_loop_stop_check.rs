@@ -653,7 +653,7 @@ fn handle_at(
          Triage every CI-RED, CONFLICTED, READY_TO_PROMOTE, or `escalation_due` open PR; \
          advance one or escalate with the reason. A READY_TO_PROMOTE \
          row is advanced by running `pr.ready` on it, with no user confirmation. \
-         {assignment_clause} {request_task_clause} Run `concern.list`, execute the stored measurement for every `open` and `fix_landed` \
+         {first_order_clause}{assignment_clause} {request_task_clause} Run `concern.list`, execute the stored measurement for every `open` and `fix_landed` \
          Concern, and submit its structured result and owner progress with `concern.measure`. \
          Build a stalled-item inventory covering `needs_human`, decision waits, ownerless PRs, \
          red or escalation-due PRs, and quiet agents; advance at least one item with a concrete \
@@ -694,6 +694,14 @@ fn handle_at(
         execution_clause = pm_registry::PM_GWTD_EXECUTION_CLAUSE,
         request_task_clause = pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE,
         assignment_clause = pm_registry::PM_ASSIGNMENT_WAKE_CLAUSE,
+        first_order_clause = if monitor_prefs
+            .as_ref()
+            .is_some_and(|prefs| prefs.start_gate.waits_for_first_order())
+        {
+            format!("{} ", pm_registry::PM_FIRST_ORDER_WAKE_CLAUSE)
+        } else {
+            String::new()
+        },
         clause = pm_registry::PM_CYCLE_REPORTING_CLAUSE,
     ));
     // Refresh can outlive a Pause toggle. Recheck under Pause's prefs lock

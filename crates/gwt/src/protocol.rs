@@ -3980,6 +3980,9 @@ pub enum BackendEvent {
         request_id: String,
         blocking: Vec<crate::update_drain::UpdateBlocker>,
         issue_numbers: Vec<u64>,
+        /// How many of the running agents have a seat host, and so go on
+        /// while gwt restarts (SPEC core/seat-host FR-024).
+        continuing_agents: usize,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
