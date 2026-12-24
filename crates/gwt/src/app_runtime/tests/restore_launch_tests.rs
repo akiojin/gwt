@@ -2130,6 +2130,43 @@ fn startup_restore_honors_a_cleared_restore_flag_on_a_surviving_placeholder() {
     );
 }
 
+/// AC-018 of SPEC core/agent-interruption-lifecycle: the window stays, says
+/// why, and waits for a person.
+#[test]
+fn startup_restore_leaves_a_repeatedly_interrupted_agent_to_a_person() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let placeholders = vec![("agent".to_string(), "saved".to_string())];
+    let tab = restore_fixture_tab("tab-1", &repo, &placeholders);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    save_restore_fixture_session(
+        &runtime.sessions_dir,
+        "saved",
+        &temp.path().join("restored-worktree"),
+        Some("native"),
+        None,
+    );
+    let mut interrupt = || {
+        gwt_agent::update_session(&runtime.sessions_dir, "saved", |session| {
+            session.record_interruption();
+            Ok(())
+        })
+        .unwrap();
+        runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+        runtime.seed_restored_window_details();
+        (
+            runtime.pending_startup_auto_resume_sessions.len(),
+            runtime.window_details.get("tab-1::agent").cloned(),
+        )
+    };
+    assert_eq!(interrupt(), (1, None));
+    let (restored, detail) = interrupt();
+    assert_eq!(restored, 0);
+    assert!(detail.is_some_and(|detail| detail.contains("interrupted again")));
+}
+
 /// Issue #4143 AC-3: a restore nobody asked for that dies before PTY start
 /// records its reason and leaves no window behind.
 /// Issue #4383 AC-5: the ledger retains its linked Issue after the pane closes.
