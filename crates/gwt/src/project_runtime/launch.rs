@@ -1295,20 +1295,37 @@ mod delivered_owner_launch_tests {
         };
         use gwt_agent::SessionMode::{Continue, Normal, Resume};
 
+        // The base contains every change here, so only the Issue's own state
+        // tells whether the work is delivered.
         cache_owner_state(dir.path(), 3290, "open");
-        assert!(refused(&config(Some(3290), Normal)), "new undelivered work");
-        for mode in [Resume, Continue] {
-            assert!(!refused(&config(Some(3290), mode)), "{mode:?}");
-        }
-        let unlinked = config(None, Normal);
-        assert!(!refused(&unlinked), "no Issue");
-        assert!(!unlinked.permission_decision.effective_skip_permissions);
-
+        assert!(refused(&config(Some(3290), Normal)), "merged, still open");
         cache_owner_state(dir.path(), 3290, "closed");
         assert!(!refused(&config(Some(3290), Normal)), "delivered Issue");
         let mut follow_up = config(Some(3290), Normal);
         follow_up.explicit_follow_up = true;
         assert!(refused(&follow_up), "a follow-up is new work again");
+
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/new.rs"), "pub fn x() {}\n").unwrap();
+        git(dir.path(), &["add", "src/new.rs"]);
+        git(dir.path(), &["commit", "-qm", "undelivered"]);
+        for state in ["open", "closed"] {
+            cache_owner_state(dir.path(), 3290, state);
+            assert!(refused(&config(Some(3290), Normal)), "undelivered: {state}");
+            for mode in [Resume, Continue] {
+                assert!(!refused(&config(Some(3290), mode)), "{mode:?}: {state}");
+            }
+        }
+        let unlinked = config(None, Normal);
+        assert!(!refused(&unlinked), "no Issue");
+        assert!(!unlinked.permission_decision.effective_skip_permissions);
+
+        // Without a readable base a closed Issue is opened to look at.
+        git(
+            dir.path(),
+            &["update-ref", "-d", "refs/remotes/origin/develop"],
+        );
+        assert!(!refused(&config(Some(3290), Normal)), "closed, no base");
     }
 
     // AC-1 / AS-217: an explicit follow-up is the one intent that produces
