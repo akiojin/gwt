@@ -262,6 +262,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           projects: () => window.location.assign(HUB_PROJECTS_URL_PATH),
           agents: () => openAgents("ledger"),
           environments: () => openExecutionEnvironments(),
+          updates: () => openSurface("updates"),
           settings: () => openSurface("settings"),
           // The rail draws the project's screens; a phone's tabs reach two of them.
           issues: () => openSurface("issues"),
