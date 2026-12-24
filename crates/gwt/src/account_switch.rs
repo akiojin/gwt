@@ -169,7 +169,9 @@ pub(crate) fn pool_account_for_launch(
         .or(config.execution_account_id.as_deref());
     // New work starts with the first account that has room, and an agent's
     // leaves the Project Manager its share (Issue #9052).
-    let least = if crate::pm_registry::is_canonical_pm_worktree(cwd) {
+    let least = if crate::pm_registry::is_canonical_pm_worktree(
+        config.working_dir.as_deref().unwrap_or(cwd),
+    ) {
         crate::environment_choice::PROJECT_MANAGER_MOVES_AT
     } else {
         crate::environment_choice::PROJECT_MANAGER_SHARE

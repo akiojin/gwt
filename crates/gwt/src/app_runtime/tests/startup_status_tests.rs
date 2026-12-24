@@ -632,6 +632,10 @@ fn a_live_quota_notice_becomes_a_hold_only_after_the_settle_window() {
         Some(WindowProcessStatus::Waiting),
         "a live but quota-blocked pane must not read as a healthy idle agent"
     );
+    // Issue #9052: the work goes on with another tool, never with a second
+    // session of the limited one.
+    assert!(runtime.pane_is_out_of_quota_on_another_tool(&window_id, "codex"));
+    assert!(!runtime.pane_is_out_of_quota_on_another_tool(&window_id, "claude"));
 }
 
 /// Issue #3616: a hook arrival proves the agent is working, so the candidate is

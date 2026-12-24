@@ -104,6 +104,8 @@ pub(crate) struct Place {
     pub shared_with_project_manager: bool,
     /// The Project Manager would run here now.
     pub project_manager_is_here: bool,
+    /// It works at the agent's speed without a payment on top of the plan.
+    pub gives_the_speed: bool,
 }
 
 /// What agents leave of a limit, in percent.
@@ -124,13 +126,15 @@ impl Place {
 }
 
 /// The place to start work on, out of `places` in the machine's order. The
-/// tool the Project Manager asked for wins while it is open. Then the one with
-/// the most to spare; one that does not say comes after those that do.
+/// tool the Project Manager asked for wins while it is open. Then, of those
+/// that give the agent's speed where any does, the one with the most to spare;
+/// one that does not say comes after those that do.
 pub(crate) fn choose<'a>(places: &'a [Place], wanted: Option<&str>) -> Option<&'a Place> {
     let open = || places.iter().filter(|place| place.open());
     if let Some(place) = open().find(|place| Some(place.tool.as_str()) == wanted) {
         return Some(place);
     }
+    let fast = open().any(|place| place.gives_the_speed);
     let spare = |place: &Place| {
         place.room.map_or(f32::NEG_INFINITY, |room| {
             let taken = f32::from(u8::from(place.project_manager_is_here));
@@ -138,13 +142,15 @@ pub(crate) fn choose<'a>(places: &'a [Place], wanted: Option<&str>) -> Option<&'
         })
     };
     // The first of equals keeps the machine's order.
-    open().reduce(|best, place| {
-        if spare(place) > spare(best) {
-            place
-        } else {
-            best
-        }
-    })
+    open()
+        .filter(|place| place.gives_the_speed == fast)
+        .reduce(|best, place| {
+            if spare(place) > spare(best) {
+                place
+            } else {
+                best
+            }
+        })
 }
 
 /// What is left, in percent, when the Project Manager moves to its next place.
@@ -199,6 +205,7 @@ mod tests {
             }),
             shared_with_project_manager: true,
             project_manager_is_here: false,
+            gives_the_speed: true,
         }
     }
 
@@ -317,5 +324,27 @@ mod tests {
         }
         assert_eq!(chosen(&places, Some("claude")).as_deref(), Some("codex"));
         assert_eq!(chosen(&[], None), None);
+    }
+
+    /// AC-022: a fast agent goes where its speed costs nothing more, also when
+    /// another place has more room.
+    #[test]
+    fn a_fast_agent_prefers_a_place_that_gives_its_speed() {
+        let mut places = [
+            place("claude", Some((90.0, 60.0))),
+            place("codex", Some((60.0, 10.0))),
+        ];
+        assert_eq!(chosen(&places, None).as_deref(), Some("claude"));
+        places[0].gives_the_speed = false;
+        assert_eq!(chosen(&places, None).as_deref(), Some("codex"));
+        places[1].gives_the_speed = false;
+        assert_eq!(chosen(&places, None).as_deref(), Some("claude"));
+        places[1].gives_the_speed = true;
+        places[1].room = Some(Room {
+            left: 5.0,
+            spare: 0.0,
+            resets_at: None,
+        });
+        assert_eq!(chosen(&places, None).as_deref(), Some("claude"), "full");
     }
 }

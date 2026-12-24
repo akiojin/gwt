@@ -138,6 +138,20 @@ fn read(project_root: &Path) -> io::Result<Vec<Line>> {
         .collect())
 }
 
+/// The tool that last started work on this Issue, which a review of that work
+/// stays away from (launch-resolver FR-022).
+pub fn last_tool(project_root: &Path, issue_number: u64) -> Option<String> {
+    read(project_root)
+        .ok()?
+        .into_iter()
+        .rev()
+        .filter(|line| line.issue_number == issue_number)
+        .find_map(|line| match line.event {
+            Event::Started { tool, .. } => Some(tool),
+            Event::Landed => None,
+        })
+}
+
 /// The results of every kind, level, model and tool that has worked on this project,
 /// however few there are.
 pub fn summarize(project_root: &Path) -> io::Result<Vec<WorkResultRow>> {

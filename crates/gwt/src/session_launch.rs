@@ -662,6 +662,9 @@ pub fn apply_resume_identity_to_session(
             .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty());
     }
+    if session.took_over_from.is_none() {
+        session.took_over_from = config.env_vars.get("GWT_AGENT_TOOK_OVER_FROM").cloned();
+    }
     if session.model_rank.is_none() {
         session.model_rank = config.env_vars.get("GWT_AGENT_MODEL_RANK").cloned();
         session.model_substitution =

@@ -234,6 +234,35 @@ pub(crate) fn apply_member_speed(
     }
 }
 
+/// What to say when an agent that is set to work fast starts at the standard
+/// speed (Issue #9052, launch-resolver FR-023).
+pub fn standard_speed_reason(
+    project_root: &Path,
+    member_id: &str,
+    config: &gwt_agent::LaunchConfig,
+) -> Option<String> {
+    if config.fast_mode || config.codex_speed != gwt_agent::CodexSpeed::Off {
+        return None;
+    }
+    let path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
+    let prefs = crate::load_issue_monitor_prefs(&path).ok()?;
+    let speed = member_traits(&prefs, member_id)?.speed?;
+    if speed == TraitSpeed::Normal {
+        return None;
+    }
+    let allowed = crate::execution_environments::load().is_ok_and(|store| store.paid_speed_allowed);
+    let reason = crate::execution_environments::paid_speed(
+        config.agent_id.command(),
+        config.model.as_deref(),
+        allowed,
+    )
+    .map_or_else(
+        || format!("{} has no faster speed", config.agent_id.display_name()),
+        str::to_string,
+    );
+    Some(format!("Working at the standard speed: {reason}."))
+}
+
 /// The fixed traits of a registered agent.
 pub(crate) fn member_traits<'prefs>(
     prefs: &'prefs crate::IssueMonitorPrefs,

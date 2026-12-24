@@ -120,6 +120,14 @@ impl IssueMonitorLaunchProfile {
     }
 }
 
+fn is_fast(member: &crate::agent_names::AgentMember) -> bool {
+    use crate::agent_names::TraitSpeed;
+    member
+        .traits
+        .speed
+        .is_some_and(|speed| speed != TraitSpeed::Normal)
+}
+
 impl IssueMonitorPrefs {
     /// The tools the project's agents start with, in the order they are tried,
     /// or `None` when neither the project nor its agents name one.
@@ -239,6 +247,7 @@ impl IssueMonitorPrefs {
         store: &Store,
         tools: Vec<String>,
         level: Proficiency,
+        fast: bool,
         mut usable: impl FnMut(&str) -> bool,
     ) -> Vec<Place> {
         let now = gwt_core::timestamp::UtcTimestamp::now();
@@ -274,6 +283,9 @@ impl IssueMonitorPrefs {
                     shared_with_project_manager: shared,
                     project_manager_is_here: project_manager
                         .is_some_and(|environment| environment.via_tool == tool),
+                    // Faster speeds of Claude Code are paid; the plans of the
+                    // others include theirs, or they have none.
+                    gives_the_speed: !fast || tool == "codex",
                     tool,
                 }
             })
@@ -290,6 +302,7 @@ impl IssueMonitorPrefs {
         &self,
         store: &Store,
         work: Option<IssueWorkSettings>,
+        fast: bool,
         mut usable: impl FnMut(&str) -> bool,
     ) -> Option<String> {
         let tools = self.environment_tools_in(Some(store))?;
@@ -297,7 +310,7 @@ impl IssueMonitorPrefs {
             return tools.into_iter().find(|tool| usable(tool));
         };
         let known = tools.iter().any(|tool| has_levels(tool));
-        let places = self.places(store, tools.clone(), work.level, &mut usable);
+        let places = self.places(store, tools.clone(), work.level, fast, &mut usable);
         if let Some(place) = environment_choice::choose(&places, work.tool.as_deref()) {
             return Some(place.tool.clone());
         }
@@ -352,7 +365,7 @@ impl IssueMonitorPrefs {
         if !work.level_decided {
             work.level = first_level_offered(&tools, work.level);
         }
-        let places = self.places(&store, tools.clone(), work.level, |_| true);
+        let places = self.places(&store, tools.clone(), work.level, false, |_| true);
         let known = tools.iter().any(|tool| has_levels(tool));
         let mut reasons = Vec::new();
         for tool in &tools {
@@ -414,11 +427,22 @@ impl IssueMonitorPrefs {
             return Vec::new();
         };
         let on_list = self.environment_tools_in(Some(&store)).is_some();
-        let tool = self.agent_environment_tool(&store, work.clone(), usable);
+        let tool_for =
+            |fast| self.agent_environment_tool(&store, work.clone(), fast, |tool| usable(tool));
+        let (tool, fast_tool) = (tool_for(false), tool_for(true));
+        let fast = |candidate: &IssueMonitorLaunchProfile| {
+            self.agent_roster.iter().any(|roster| {
+                roster.members.iter().any(|member| {
+                    Some(&member.agent_member_id) == candidate.agent_member_id.as_ref()
+                        && is_fast(member)
+                })
+            })
+        };
         candidates
             .into_iter()
             .filter_map(|candidate| {
-                if let Some(tool) = &tool {
+                let tool = if fast(&candidate) { &fast_tool } else { &tool };
+                if let Some(tool) = tool {
                     return Some(candidate.on_tool(tool));
                 }
                 (!on_list
@@ -471,7 +495,8 @@ impl IssueMonitorPrefs {
         work: Option<IssueWorkSettings>,
         usable: impl FnMut(&str) -> bool,
     ) -> Option<IssueMonitorLaunchProfile> {
-        if let Some(tool) = self.agent_environment_tool(store, work.clone(), usable) {
+        let fast = is_fast(member);
+        if let Some(tool) = self.agent_environment_tool(store, work.clone(), fast, usable) {
             return Some(self.member_candidate_on_environment(
                 pool,
                 &member.agent_member_id,
@@ -1025,6 +1050,44 @@ mod tests {
         used(&[(Weekly, 85.0)], &[(Weekly, 70.0)]);
         assert_eq!(chosen(&prefs), ["codex", "codex", "codex"]);
         assert_eq!(prefs.unavailable_tools_reason(3), "");
+    }
+
+    /// launch-resolver FR-023, AC-022: no payment on top of a plan before the
+    /// user allows it, and never another model for the sake of speed.
+    #[test]
+    fn a_paid_speed_stays_off_until_it_is_allowed_and_never_changes_the_model() {
+        let home = tempfile::tempdir().unwrap();
+        let _machine = machine(&home, &["claude", "codex"], &["gpt-8-astra", "gpt-8-sol"]);
+        let mut prefs = roster_prefs();
+        prefs.execution_environments = listed(&[("claude", "claude"), ("codex", "codex")]);
+        decide(&mut prefs, 1, serde_json::json!({"level": "level_3"}));
+        let fast = serde_json::json!({"speed": "fast"});
+        prefs.agent_roster.as_mut().unwrap().members[0].traits =
+            serde_json::from_value(fast).unwrap();
+        let start = |prefs: &IssueMonitorPrefs, member: &str, issue: u64| {
+            let candidate = prefs.member_launch_candidate(member, Some(issue)).unwrap();
+            let started =
+                execution_environments::candidate_as_started(prefs, candidate, Some(issue), false);
+            (started.agent_id, started.fast_mode, started.codex_speed)
+        };
+        use gwt_agent::CodexSpeed::{Fast, Off};
+        // The plan of Codex includes the speed.
+        assert_eq!(start(&prefs, "m-claude", 1), ("codex".into(), false, Fast));
+        assert_eq!(start(&prefs, "m-codex", 1), ("claude".into(), false, Off));
+        assert_eq!(
+            tools(&prefs.registered_launch_profiles_for_issue(1)),
+            ["codex", "claude"]
+        );
+        prefs.execution_environments = listed(&[("claude", "claude")]);
+        assert_eq!(start(&prefs, "m-claude", 1), ("claude".into(), false, Off));
+        execution_environments::mutate(|store| {
+            store.paid_speed_allowed = true;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(start(&prefs, "m-claude", 1), ("claude".into(), true, Off));
+        // Level 2 is Opus, which has no fast version now.
+        assert_eq!(start(&prefs, "m-claude", 2), ("claude".into(), false, Off));
     }
 
     /// Issue #7647 AC-3: the tool comes from the project's list, not from

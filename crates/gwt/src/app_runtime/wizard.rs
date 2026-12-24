@@ -981,6 +981,7 @@ fn issue_monitor_preparation_choice(
         request,
         None,
         auth_probe,
+        None,
     )?;
     let preferred_profile = choice.profiles.preferred_profile();
     let config_error = codex_preflight.check(preferred_profile, || {
@@ -995,6 +996,7 @@ fn issue_monitor_preparation_choice(
         request,
         Some(&config_error),
         auth_probe,
+        None,
     )
     .map(Some)
 }
@@ -1083,6 +1085,50 @@ fn prepare_issue_monitor_answer(
     )?
     .resume
     .ok_or_else(|| "answered autonomous handoff requires its exact Session".to_string())
+}
+
+/// Issue #9052 (launch-resolver FR-024): the session this launch takes over
+/// from, when the work goes on with `tool` only because the tool before it
+/// reached its usage limit.
+fn limited_predecessor(
+    prefs: &gwt::IssueMonitorPrefs,
+    cache: &LaunchWizardMemoryCache,
+    project_root: &Path,
+    branch: &str,
+    issue_number: u64,
+    tool: &str,
+) -> Option<gwt_agent::Session> {
+    cache
+        .latest_resumable_branch_session(project_root, branch)
+        .filter(|session| left_at_its_limit(prefs, session, issue_number, tool))
+}
+
+fn left_at_its_limit(
+    prefs: &gwt::IssueMonitorPrefs,
+    session: &gwt_agent::Session,
+    issue_number: u64,
+    tool: &str,
+) -> bool {
+    let before = session.agent_id.command();
+    session.linked_issue_number == Some(issue_number)
+        && !before.eq_ignore_ascii_case(tool.trim())
+        && prefs
+            .launch_admission_provider_quota_holds()
+            .keys()
+            .any(|held| held.eq_ignore_ascii_case(before))
+}
+
+/// A conversation cannot move to another tool, so the next session is told
+/// where the work stands instead.
+fn append_limit_handover(prompt: String, before: Option<&gwt_agent::Session>) -> String {
+    let Some(before) = before else {
+        return prompt;
+    };
+    format!(
+        "{prompt}\n\nThis session takes over unfinished work. {} reached its usage limit while it was working on this Issue (gwt Session {}), and its conversation cannot be carried over. Before you change anything, read the Issue with its latest comments, the commits on this branch, and `git status` and `git diff` in this worktree. Uncommitted changes there are that session's unfinished work: keep them, check them and go on from them. Do not start over or discard them.",
+        before.agent_id.display_name(),
+        before.id,
+    )
 }
 
 /// Carry context from the exact completed slice; launch authority still comes
@@ -1247,28 +1293,44 @@ fn prepare_issue_monitor_launch(
         &base_branch,
         &session.wizard.branch_name,
     );
+    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
     let requeue_reason = gwt::issue_monitor_launch_delivery_requeue_reason(
-        &gwt::issue_monitor_prefs_path_for_repo_path(project_root),
+        &prefs_path,
         request.issue_number,
         request.delivery_id.as_deref(),
     );
-    session
-        .wizard
-        .apply(gwt::LaunchWizardAction::SetInitialPrompt {
-            value: append_issue_monitor_completed_slice_handoff(
-                gwt::append_issue_monitor_requeue_reason(
-                    gwt::issue_monitor_launch_prompt_for_base(
-                        request.linked_issue_kind,
-                        request.issue_number,
-                        &base_branch,
-                        delivery,
-                    ),
-                    requeue_reason.as_deref(),
-                ),
+    let took_over_from = gwt::load_issue_monitor_prefs(&prefs_path)
+        .ok()
+        .and_then(|prefs| {
+            limited_predecessor(
+                &prefs,
+                cache,
                 project_root,
                 &session.wizard.branch_name,
                 request.issue_number,
-                request.launch_session_strategy,
+                &profile.agent_id,
+            )
+        });
+    session
+        .wizard
+        .apply(gwt::LaunchWizardAction::SetInitialPrompt {
+            value: append_limit_handover(
+                append_issue_monitor_completed_slice_handoff(
+                    gwt::append_issue_monitor_requeue_reason(
+                        gwt::issue_monitor_launch_prompt_for_base(
+                            request.linked_issue_kind,
+                            request.issue_number,
+                            &base_branch,
+                            delivery,
+                        ),
+                        requeue_reason.as_deref(),
+                    ),
+                    project_root,
+                    &session.wizard.branch_name,
+                    request.issue_number,
+                    request.launch_session_strategy,
+                ),
+                took_over_from.as_ref(),
             ),
         });
     record_issue_monitor_worker_phase("monitor_prompt", &mut phase_started);
@@ -1283,7 +1345,17 @@ fn prepare_issue_monitor_launch(
         project_root,
         choice.profiles.clone(),
         Some(hydration),
-    );
+    )
+    .map(|mut request| {
+        if let (LaunchWizardLaunchRequest::Agent(config), Some(before)) =
+            (&mut request, &took_over_from)
+        {
+            config
+                .env_vars
+                .insert("GWT_AGENT_TOOK_OVER_FROM".into(), before.id.clone());
+        }
+        request
+    });
     record_issue_monitor_worker_phase("monitor_launch_config", &mut phase_started);
     Ok(IssueMonitorLaunchFacts {
         base_branch,
@@ -4011,15 +4083,28 @@ impl AppRuntime {
     fn issue_monitor_owner_launch_profile_choice(
         &self,
         request: &super::DeferredIssueMonitorLaunch,
+        is_review: bool,
     ) -> Result<IssueMonitorLaunchProfileChoice, String> {
         gwt::agent_names::read_project_roster(&request.project_root, &self.sessions_dir)?;
-        issue_monitor_owner_launch_profile_choice(
-            &self.launch_wizard_cache,
-            &self.provider_usage_accounts,
-            request,
-            None,
-            self.issue_monitor_provider_auth_probe,
-        )
+        let choose = |avoid: Option<&str>| {
+            issue_monitor_owner_launch_profile_choice(
+                &self.launch_wizard_cache,
+                &self.provider_usage_accounts,
+                request,
+                None,
+                self.issue_monitor_provider_auth_probe,
+                avoid,
+            )
+        };
+        // A review looks with other eyes where it can: on another tool than the
+        // one that did the work.
+        let maker = is_review
+            .then(|| gwt::work_results::last_tool(&request.project_root, request.issue_number))
+            .flatten();
+        if let Some(choice) = maker.and_then(|maker| choose(Some(&maker)).ok()) {
+            return Ok(choice);
+        }
+        choose(None)
     }
 
     #[cfg(test)]
@@ -5795,6 +5880,15 @@ impl AppRuntime {
         .next()
     }
 
+    pub(crate) fn pane_is_out_of_quota_on_another_tool(&self, window_id: &str, tool: &str) -> bool {
+        self.provider_quota_holds.contains_key(window_id)
+            && self
+                .active_agent_sessions
+                .get(window_id)
+                .and_then(|session| gwt_agent::resolve_agent_id(&session.agent_id))
+                .is_some_and(|agent| !agent.command().eq_ignore_ascii_case(tool.trim()))
+    }
+
     fn issue_agent_windows_matching(
         &self,
         tab_id: &str,
@@ -6187,14 +6281,17 @@ impl AppRuntime {
             .map(|facts| facts.choice.clone())
             .map(Ok)
             .unwrap_or_else(|| {
-                self.issue_monitor_owner_launch_profile_choice(&super::DeferredIssueMonitorLaunch {
-                    project_root: project_root.clone(),
-                    issue_number,
-                    linked_issue_kind,
-                    delivery_id: delivery_id.clone(),
-                    launch_session_strategy,
-                    reservation_id: reservation_id.clone(),
-                })
+                self.issue_monitor_owner_launch_profile_choice(
+                    &super::DeferredIssueMonitorLaunch {
+                        project_root: project_root.clone(),
+                        issue_number,
+                        linked_issue_kind,
+                        delivery_id: delivery_id.clone(),
+                        launch_session_strategy,
+                        reservation_id: reservation_id.clone(),
+                    },
+                    review_prompt.is_some(),
+                )
             })?;
         let non_head_selection_toast = issue_monitor_non_head_selection_toast(
             &context,
@@ -6270,6 +6367,17 @@ impl AppRuntime {
             if let Some(live_window_id) =
                 self.live_issue_agent_window(&tab_id, issue_number, &target_branch)
             {
+                // Issue #9052: this pane waits for its tool's usage limit and
+                // the work goes on with another tool. Two sessions never write
+                // to one worktree, so this one stops first. Its output and its
+                // conversation stay, and the delivery is tried again.
+                if self.pane_is_out_of_quota_on_another_tool(&live_window_id, &profile_agent_id) {
+                    let events = self.stop_window_events(&live_window_id);
+                    if !events.is_empty() {
+                        self.proxy.send(UserEvent::Dispatch(events));
+                    }
+                    return Err(super::launch::ISSUE_MONITOR_SPAWN_ADMISSION_STALE.to_string());
+                }
                 return Ok(Some(self.adopt_live_issue_agent_window_events(
                     &context,
                     &project_root,
@@ -9190,6 +9298,42 @@ fn select_issue_monitor_profiles_excluding(
 }
 
 #[cfg(test)]
+mod limit_handover_tests {
+    use super::*;
+
+    /// launch-resolver FR-024: only a tool at its limit hands work over, and
+    /// the next session is told to keep what is unfinished in the worktree.
+    #[test]
+    fn work_left_at_a_limit_is_handed_to_the_next_tool() {
+        let mut session =
+            gwt_agent::Session::new("/tmp/repo", "work/issue-42", gwt_agent::AgentId::ClaudeCode);
+        session.linked_issue_number = Some(42);
+        let mut prefs = gwt::IssueMonitorPrefs::default();
+        assert!(
+            !left_at_its_limit(&prefs, &session, 42, "codex"),
+            "no limit"
+        );
+        prefs
+            .provider_quota_holds
+            .insert("claude".into(), "2999-01-01T00:00:00Z".into());
+        assert!(left_at_its_limit(&prefs, &session, 42, "codex"));
+        assert!(!left_at_its_limit(&prefs, &session, 42, "claude"));
+        assert!(!left_at_its_limit(&prefs, &session, 7, "codex"));
+
+        assert_eq!(append_limit_handover("Do it.".into(), None), "Do it.");
+        let prompt = append_limit_handover("Do it.".into(), Some(&session));
+        assert!(prompt.starts_with("Do it."), "{prompt}");
+        for part in [
+            "Claude Code reached its usage limit",
+            &session.id,
+            "Do not start over",
+        ] {
+            assert!(prompt.contains(part), "{prompt}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod codex_config_candidate_tests {
     use super::*;
 
@@ -9324,6 +9468,7 @@ mod execution_environment_choice_tests {
                 },
                 None,
                 auth_probe,
+                None,
             )
         }
     }
@@ -9427,6 +9572,7 @@ mod execution_environment_choice_tests {
                 },
                 None,
                 signed_in,
+                None,
             );
             match expected {
                 Some(member) => assert_eq!(
@@ -9632,6 +9778,7 @@ fn issue_monitor_owner_launch_profile_choice(
     request: &super::DeferredIssueMonitorLaunch,
     codex_config_error: Option<&str>,
     auth_probe: fn(&str) -> gwt::issue_monitor::ProviderAuthState,
+    avoid: Option<&str>,
 ) -> Result<IssueMonitorLaunchProfileChoice, String> {
     use gwt::issue_monitor::ProviderAuthState;
 
@@ -9683,8 +9830,9 @@ fn issue_monitor_owner_launch_profile_choice(
     };
     let options = cache.agent_options();
     let usable = |tool: &str| {
-        gwt_agent::resolve_agent_id(tool)
-            .is_some_and(|agent| agent.supports_monitor_initial_prompt())
+        avoid != Some(tool)
+            && gwt_agent::resolve_agent_id(tool)
+                .is_some_and(|agent| agent.supports_monitor_initial_prompt())
             && options
                 .iter()
                 .find(|option| option.id == tool)

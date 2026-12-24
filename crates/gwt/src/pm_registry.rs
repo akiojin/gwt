@@ -313,6 +313,7 @@ fn project_manager_places(
                 room,
                 shared_with_project_manager: true,
                 project_manager_is_here: false,
+                gives_the_speed: true,
             }
         })
         .collect()
@@ -492,8 +493,14 @@ impl PmLaunchProfile {
         if let Some(traits) = traits.filter(|traits| traits.speed.is_some()) {
             crate::launch_wizard::apply_agent_speed(&mut candidate, traits);
             self.codex_speed = Some(candidate.codex_speed);
-            self.fast_mode = Some(candidate.fast_mode);
         }
+        let allowed =
+            crate::execution_environments::load().is_ok_and(|store| store.paid_speed_allowed);
+        crate::execution_environments::hold_paid_speed(&mut candidate, allowed);
+        self.fast_mode = self
+            .fast_mode
+            .map(|_| candidate.fast_mode)
+            .or(candidate.fast_mode.then_some(true));
         self
     }
 

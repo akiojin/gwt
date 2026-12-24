@@ -116,6 +116,10 @@ pub struct Store {
     /// it too, and a project only says which environments it uses.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pm_environment_ids: Vec<String>,
+    /// The user allowed a speed that is paid on top of the plan (Issue #9052,
+    /// launch-resolver FR-023). Nothing else ever turns it on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paid_speed_allowed: bool,
     /// Kept for the user, never read by a launch: an agent has no tools of
     /// its own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -135,6 +139,7 @@ impl Default for Store {
             accounts: Vec::new(),
             environments: Vec::new(),
             pm_environment_ids: Vec::new(),
+            paid_speed_allowed: false,
             agent_priorities: BTreeMap::new(),
             deleted_environment_ids: BTreeSet::new(),
         }
@@ -967,6 +972,29 @@ pub fn apply_runtime(
     }
 }
 
+/// Why `tool` gives `model` no faster speed within the plan, or `None` when it
+/// does. Claude Code's Fast mode is paid from usage credits even while the plan
+/// has room, and it answers with an older model where the requested one has no
+/// fast version; of the series only Fable has one now.
+pub(crate) fn paid_speed(tool: &str, model: Option<&str>, allowed: bool) -> Option<&'static str> {
+    if tool_command(tool).as_deref() != Some("claude") {
+        return None;
+    }
+    if !allowed {
+        return Some("Fast mode in Claude Code is paid from usage credits, and that is turned off");
+    }
+    (!model.is_some_and(|model| model.to_ascii_lowercase().contains("fable")))
+        .then_some("Claude Code has no Fast mode for the model this work needs")
+}
+
+/// Keep a saved or chosen Fast mode off where [`paid_speed`] forbids it.
+pub(crate) fn hold_paid_speed(
+    profile: &mut crate::issue_monitor::IssueMonitorLaunchProfile,
+    allowed: bool,
+) {
+    profile.fast_mode &= paid_speed(&profile.agent_id, profile.model.as_deref(), allowed).is_none();
+}
+
 /// A launch candidate as its session starts: the model and reasoning of the
 /// Issue's own level (Issue #9052), then the runtime options of the execution
 /// environment it runs on and the project's own Docker values for it. The
@@ -1015,6 +1043,7 @@ pub fn candidate_as_started(
             Some(member.agent_member_id.as_str()) == member_id && member.traits.speed.is_some()
         })
     });
+    let paid_speed_allowed = store.as_ref().is_ok_and(|store| store.paid_speed_allowed);
     match store {
         Ok(store) => {
             // Issue #4777: Docker services differ by project, so these come
@@ -1047,6 +1076,9 @@ pub fn candidate_as_started(
             error = %error,
             "execution environments are unreadable; the launch candidate keeps its own options"
         ),
+    }
+    if is_agent || work.level_decided {
+        hold_paid_speed(&mut profile, paid_speed_allowed);
     }
     profile
 }
@@ -1814,7 +1846,7 @@ mod tests {
             }))
             .unwrap()
         };
-        let prefs = crate::IssueMonitorPrefs {
+        let mut prefs = crate::IssueMonitorPrefs {
             agent_roster: Some(
                 serde_json::from_value(serde_json::json!({
                     "schema_version": 1, "revision": 1, "members": [
@@ -1834,6 +1866,10 @@ mod tests {
             .into(),
             ..Default::default()
         };
+        let level_3 = serde_json::from_value(serde_json::json!({"level": "level_3"})).unwrap();
+        prefs
+            .set_issue_work_settings(4777, level_3, crate::WorkSettingsAuthor::Pm)
+            .unwrap();
         let started = |member: &str| {
             let profile = serde_json::from_value(
                 serde_json::json!({"agent_id": "claude", "agent_member_id": member}),
@@ -1844,7 +1880,11 @@ mod tests {
         };
 
         assert_eq!(started("own"), (true, false), "the agent's speed wins");
-        assert_eq!(started("unset"), (true, true), "earlier launches are kept");
+        assert_eq!(
+            started("unset"),
+            (true, false),
+            "a saved Fast mode is paid, so it waits for the user's word"
+        );
 
         // What the launch really carries, not the profile on the way to it.
         let launch = |member: &str, issue: Option<u64>, tier_row: Option<bool>| {
@@ -1937,16 +1977,22 @@ mod tests {
             );
             config.fast_mode
         };
-        for environment_is_fast in [true, false] {
+        // Fast mode is paid, so it also needs the user's word, and a model that
+        // has it: Issue 4777 is Level 3, work without an Issue is not.
+        for (environment_is_fast, allowed) in
+            [(true, true), (false, true), (true, false), (false, false)]
+        {
             mutate(|store| {
                 store.environments[0].runtime.fast_mode = environment_is_fast;
+                store.paid_speed_allowed = allowed;
                 Ok(())
             })
             .unwrap();
-            for issue in [None, Some(4777)] {
-                assert!(is_fast("fast", issue), "fast: {issue:?}");
-                assert!(!is_fast("own", issue), "normal: {issue:?}");
-                assert_eq!(is_fast("unset", issue), environment_is_fast);
+            assert_eq!(is_fast("fast", Some(4777)), allowed);
+            assert_eq!(is_fast("unset", Some(4777)), environment_is_fast && allowed);
+            assert!(!is_fast("own", Some(4777)));
+            for member in ["fast", "own", "unset"] {
+                assert!(!is_fast(member, None), "{member}");
             }
         }
     }
