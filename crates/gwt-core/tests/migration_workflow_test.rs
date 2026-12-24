@@ -1148,6 +1148,13 @@ mod store_consolidation {
             b"{\"work-orphaned\":[{\"branch\":\"work/reused\"}]}",
         )
         .unwrap();
+        // Updates made since `works.json` was last written whole.
+        let overlay = fixture.canonical_works.with_extension("overlay.jsonl");
+        let updates = format!(
+            "{{\"version\":1,\"base\":\"{}\",\"updated_at\":\"2026-12-01T00:00:00Z\",\"upserts\":[],\"positions\":[],\"proofs\":{{}}}}\n",
+            "0".repeat(64)
+        );
+        std::fs::write(&overlay, &updates).unwrap();
         // Missing replayable source history forces the existing readback gate.
         std::fs::write(
             fixture.orphan_store.join("project-state/work-events.jsonl"),
@@ -1159,6 +1166,7 @@ mod store_consolidation {
             .unwrap_err();
         assert_eq!(error.refusal, StoreConsolidationRefusal::ReadbackFailed);
         assert_eq!(std::fs::read(&receipt).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(&overlay).unwrap(), updates);
         assert!(fixture.orphan_store.exists());
     }
 
