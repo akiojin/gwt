@@ -2060,8 +2060,70 @@ pub fn is_active() -> io::Result<bool> {
         .map(|registry| registry.is_some_and(|registry| registry.phase == RegistryPhase::Active))
 }
 
-/// Shared registration and PM selection do not mutate project execution mirrors.
+/// Issue #4777 AC-CAND6: the only thing holding `member_id` is that these
+/// projects start work with it, and each of them has somebody to take over.
+#[derive(Debug, thiserror::Error)]
+#[error("Agent {member_id} is a launch candidate in {}", projects.join(", "))]
+struct HeldByLaunchCandidates {
+    member_id: String,
+    projects: Vec<String>,
+}
+
+/// Whether the launches of `source_key` name `member_id`. Refuses when nobody
+/// else could start that project's work.
+fn is_replaceable_candidate(
+    registry: &Registry,
+    source_key: &str,
+    source: &Source,
+    prefs: &IssueMonitorPrefs,
+    member: &AgentMember,
+    project_key: &str,
+) -> io::Result<bool> {
+    let member_id = &member.agent_member_id;
+    let selected = decode(Some(&source.after_json))?
+        .launch_profile_pool()
+        .into_iter()
+        .filter_map(|profile| profile.agent_member_id)
+        .any(|id| resolve(registry, source_key, &id).is_ok_and(|id| id == *member_id));
+    if selected && !prefs.clone().release_launch_candidate(member_id) {
+        let project = if source_key == project_key {
+            "this project".to_string()
+        } else {
+            format!("project {source_key}")
+        };
+        return Err(invalid(format!(
+            "Agent {} is the only agent {project} can start work with. Add another agent first.",
+            member.name
+        )));
+    }
+    Ok(selected)
+}
+
+/// Change the shared roster. A member the launches still name hands its
+/// candidate over first; that write takes the project lock before the
+/// registry lock, so it happens between two attempts.
 pub(crate) fn mutate_pm_selection(
+    project_key: &ProjectKey,
+    action: AgentRosterAction,
+    expected_revision: Option<u64>,
+) -> io::Result<IssueMonitorPrefs> {
+    let held = match try_mutate_pm_selection(project_key, action.clone(), expected_revision) {
+        Err(error) => error.downcast::<HeldByLaunchCandidates>()?,
+        saved => return saved,
+    };
+    for source_key in &held.projects {
+        crate::try_mutate_issue_monitor_prefs(&prefs_path(source_key)?, |prefs| {
+            prefs
+                .release_launch_candidate(&held.member_id)
+                .then_some(())
+                .ok_or_else(|| invalid("Agent roster changed; reload before retrying"))
+        })?;
+    }
+    try_mutate_pm_selection(project_key, action, expected_revision)
+}
+
+/// Shared registration and PM selection do not mutate project execution mirrors.
+fn try_mutate_pm_selection(
     project_key: &ProjectKey,
     action: AgentRosterAction,
     expected_revision: Option<u64>,
@@ -2152,6 +2214,7 @@ pub(crate) fn mutate_pm_selection(
         {
             return Err(invalid("The dedicated Project Manager role is fixed"));
         }
+        let mut projects = Vec::new();
         match &action {
             AgentRosterAction::SetPmEligibility {
                 eligible: false, ..
@@ -2193,12 +2256,6 @@ pub(crate) fn mutate_pm_selection(
                     assert_known(&registry, source_key, raw(&source_path)?.as_deref())?;
                     assert_known_floor(source, &source_path)?;
                     let prefs = project(&registry, source_key, Some(&source.after_json))?;
-                    let mut selected = false;
-                    for profile in decode(Some(&source.after_json))?.launch_profile_pool() {
-                        if let Some(id) = profile.agent_member_id {
-                            selected |= resolve(&registry, source_key, &id)? == member_id;
-                        }
-                    }
                     let pinned = prefs
                         .pending_launch_deliveries
                         .iter()
@@ -2211,8 +2268,13 @@ pub(crate) fn mutate_pm_selection(
                         || prefs.agent_switch_intents.values().any(|intent| {
                             intent.has_admission_pin() && intent.request.member_id == member_id
                         });
-                    if selected || pinned {
-                        return Err(invalid(format!("Agent {} is an implementation candidate or pinned in project {source_key}; remove its candidate or wait for its launch before selecting PM", member.name)));
+                    if pinned {
+                        return Err(invalid(format!("Agent {} is starting work in project {source_key}; wait for its launch before selecting PM", member.name)));
+                    }
+                    if is_replaceable_candidate(
+                        &registry, source_key, source, &prefs, member, &key,
+                    )? {
+                        projects.push(source_key.clone());
                     }
                 }
             }
@@ -2240,13 +2302,6 @@ pub(crate) fn mutate_pm_selection(
                 }
                 for (source_key, source) in &registry.sources {
                     let prefs = project(&registry, source_key, Some(&source.after_json))?;
-                    let selected = decode(Some(&source.after_json))?
-                        .launch_profile_pool()
-                        .into_iter()
-                        .filter_map(|profile| profile.agent_member_id)
-                        .any(|id| {
-                            resolve(&registry, source_key, &id).is_ok_and(|id| id == member_id)
-                        });
                     let pinned = prefs
                         .pending_launch_deliveries
                         .iter()
@@ -2260,12 +2315,23 @@ pub(crate) fn mutate_pm_selection(
                             .agent_switch_intents
                             .values()
                             .any(|intent| intent.request.member_id == member_id);
-                    if selected || pinned {
-                        return Err(invalid(format!("Agent {} is an implementation candidate or pinned in project {source_key}; remove its candidate or wait for its launch before deleting this member", member.name)));
+                    if pinned {
+                        return Err(invalid(format!("Agent {} is starting work in project {source_key}; wait for its launch before deleting this member", member.name)));
+                    }
+                    if is_replaceable_candidate(
+                        &registry, source_key, source, &prefs, member, &key,
+                    )? {
+                        projects.push(source_key.clone());
                     }
                 }
             }
             _ => {}
+        }
+        if !projects.is_empty() {
+            return Err(io::Error::other(HeldByLaunchCandidates {
+                member_id: member_id.to_string(),
+                projects,
+            }));
         }
     }
     let before = project_roster(&registry, &key);
@@ -8925,8 +8991,6 @@ mod tests {
             refused.contains("Project Manager") && refused.contains("Birch"),
             "{refused}"
         );
-        let candidate = remove(&cedar).unwrap_err();
-        assert!(candidate.contains("candidate"), "{candidate}");
         let removed = remove(&dogwood).unwrap();
         assert!(removed
             .members
@@ -8951,6 +9015,47 @@ mod tests {
         );
         assert!(remove(&aspen).unwrap_err().contains("Project Manager"));
         assert!(remove(&dogwood).unwrap_err().contains("no longer exists"));
+        // Issue #4777 AC-CAND6: nobody is left to start this project's work.
+        let mirror = fs::read(&a_path).unwrap();
+        let last = remove(&cedar).unwrap_err();
+        assert!(
+            last.contains("Cedar") && last.contains("Add another agent"),
+            "{last}"
+        );
+        assert_eq!(fs::read(&a_path).unwrap(), mirror);
+        ledger_add(&root, "Elm", false);
+        // A refused request leaves the candidates alone.
+        crate::agent_names::mutate_project_roster(
+            &root,
+            &sessions,
+            AgentRosterAction::Remove {
+                member_id: cedar.clone(),
+            },
+            Some(0),
+        )
+        .unwrap_err();
+        let candidates = || -> Vec<Option<String>> {
+            crate::load_issue_monitor_prefs(&a_path)
+                .unwrap()
+                .launch_profile_pool()
+                .into_iter()
+                .map(|profile| profile.agent_member_id)
+                .collect()
+        };
+        assert_eq!(candidates(), [Some(cedar.clone())]);
+        let left = remove(&cedar).expect("a launch candidate can be deleted");
+        let elm = left.members.last().unwrap();
+        assert_eq!(elm.name, "Elm");
+        assert_eq!(candidates(), [Some(elm.agent_member_id.clone())]);
+        // The same holds for making the candidate the Project Manager.
+        let ash = ledger_add(&root, "Ash", false);
+        let ash = ash.members.last().unwrap().agent_member_id.clone();
+        act(AgentRosterAction::SelectPm {
+            member_id: elm.agent_member_id.clone(),
+        })
+        .expect("a launch candidate can become the Project Manager");
+        assert_eq!(candidates(), [Some(ash.clone())]);
+        let cedar = ash;
         let stale = crate::agent_names::mutate_project_roster(
             &root,
             &sessions,
