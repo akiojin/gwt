@@ -168,6 +168,40 @@ function ToolSettings({ environment }) {
   );
 }
 
+const RUNS_ON = [["", "Each launch candidate's own setting"], ["Host", "Host"], ["Docker", "Docker"]];
+const WINDOWS_SHELLS = [
+  ["", "Each launch candidate's own setting"], ["command_prompt", "Command Prompt"],
+  ["windows_power_shell", "Windows PowerShell"], ["power_shell_7", "PowerShell 7"],
+];
+
+// Issue #4777: gwt decides these, so they are set here for every tool.
+function WhereItRuns({ runtime, shellSupported, onSave }) {
+  const select = (label, key, options, disabled) => (
+    <label className="exec-env__field">
+      <span>{label}</span>
+      <select value={runtime[key] || ""} disabled={disabled} onChange={event => onSave({ [key]: event.target.value || null })}>
+        {options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+      </select>
+    </label>
+  );
+  return (
+    <section className="exec-env__detail" aria-label="Where it runs">
+      <h2>Where it runs</h2>
+      <p className="exec-env__hint">
+        These apply only when Issues starts an agent here. Launch Agent keeps its own choices.
+      </p>
+      {select("Runs on", "runtime_target", RUNS_ON, false)}
+      <p className="exec-env__hint">
+        An agent&apos;s own Runtime overrides Runs on. A project without a Docker setup runs on the host.
+      </p>
+      {select("Windows shell", "windows_shell", WINDOWS_SHELLS, !shellSupported)}
+      <p className="exec-env__hint">
+        {shellSupported ? "Windows shell is used when the agent runs on the host." : "Windows shell can be changed only on Windows."}
+      </p>
+    </section>
+  );
+}
+
 export function EditEnvironment({ model, environment, headingRef, onNavigate, onUpdate }) {
   const [name, setName] = useState(environment?.name || "");
   const modelListId = useId();
@@ -188,7 +222,7 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
   const runtime = environment.runtime || {};
   // The wizard's empty Default row is represented by clearing this editable field.
   const choices = (model.definitions?.model_choices?.[environment.viaTool] || []).filter(row => row.value);
-  const saveRuntime = change => onUpdate(environment.id, { runtime: { model: runtime.model || null, skip_permissions: Boolean(runtime.skip_permissions), fast_mode: Boolean(runtime.fast_mode), ...change } });
+  const saveRuntime = change => onUpdate(environment.id, { runtime: { ...runtime, model: runtime.model || null, skip_permissions: Boolean(runtime.skip_permissions), fast_mode: Boolean(runtime.fast_mode), ...change } });
   const saveName = () => {
     const next = name.trim();
     if (next && next !== environment.name) onUpdate(environment.id, { name: next });
@@ -208,7 +242,7 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
         <h1 ref={headingRef} tabIndex={-1}>{readOnly ? environment.name : `Edit ${environment.name}`}</h1>
         <p className="exec-env__lead">
           {readOnly
-            ? "Its runtime options are the current values in the tool's own settings file."
+            ? "Its provider and model are the current values in the tool's own settings file."
             : "Changes are saved as you make them. Running sessions are not affected."}
         </p>
       </div>
@@ -266,6 +300,11 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
           )}
         </section>
       )}
+      <WhereItRuns
+        runtime={runtime}
+        shellSupported={Boolean(model.definitions?.windows_shell_supported)}
+        onSave={saveRuntime}
+      />
       <p className="exec-env__status" role="status">{model.saving ? "Saving…" : model.saved ? "Saved" : ""}</p>
       <RequestError error={model.error} />
       <DeleteAction environment={environment} onNavigate={onNavigate} />

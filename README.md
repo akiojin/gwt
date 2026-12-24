@@ -47,7 +47,11 @@ Issues, SPECs, search, and Board context rather than from branch management.
   automatically; add one for an account reached through Hermes Agent, OpenClaw,
   or OpenCode. Edit an environment to set its model. It applies only when Issues
   starts an agent there, or when you assign an agent to an Issue in Launch
-  Agent; running sessions are not affected. Fast mode is set on each agent,
+  Agent; running sessions are not affected. An environment also sets whether
+  its agents run on the host or in Docker, and the Windows shell. These two
+  apply only when Issues starts an agent there; Launch Agent keeps its own
+  choices. An agent's own Runtime overrides the environment, and a project
+  without a Docker setup runs on the host. Fast mode is set on each agent,
   with Speed on the Agents screen. A new session that starts undelivered work on an Issue runs without
   permission prompts. A tool that cannot skip them, such as OpenClaw or a custom
   agent without skip arguments, is refused there. It is not refused, and keeps

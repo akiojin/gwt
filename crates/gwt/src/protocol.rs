@@ -2840,6 +2840,8 @@ pub struct ExecutionEnvironmentsView {
     pub pm: PmExecutionEnvironmentsView,
     pub agent_priorities:
         std::collections::BTreeMap<String, crate::execution_environments::AgentEnvironmentPriority>,
+    /// Whether this machine has the shells `windows_shell` names.
+    pub windows_shell_supported: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectExecutionEnvironmentsView>,
 }

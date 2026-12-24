@@ -179,6 +179,7 @@ pub(crate) fn execution_environments_view(
             .collect(),
         pm,
         agent_priorities: store.agent_priorities.clone(),
+        windows_shell_supported: cfg!(windows),
         pool_providers: Vec::new(),
         active_sessions: Vec::new(),
         accounts: store

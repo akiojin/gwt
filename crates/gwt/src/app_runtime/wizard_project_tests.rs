@@ -245,6 +245,9 @@ fn an_environments_saved_options_reach_an_assigned_issue_launch_only() {
         store.environments[0].runtime = gwt::execution_environments::RuntimeOptions {
             model: Some("gpt-5.5".into()),
             fast_mode: true,
+            // AC-RUN5: Launch Agent does not read these two.
+            runtime_target: Some(gwt_agent::LaunchRuntimeTarget::Docker),
+            windows_shell: Some(gwt_agent::WindowsShellKind::CommandPrompt),
             ..Default::default()
         };
         Ok(())
@@ -270,6 +273,7 @@ fn an_environments_saved_options_reach_an_assigned_issue_launch_only() {
             BackendEvent::LaunchWizardState { wizard: Some(view) } => {
                 assert_eq!(view.selected_agent_id, "codex");
                 assert_eq!(view.issue_plan.is_some(), issue.is_some());
+                assert_eq!(view.selected_runtime_target, "host");
                 (
                     view.selected_model == "gpt-5.5",
                     view.skip_permissions,

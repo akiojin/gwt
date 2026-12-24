@@ -123,9 +123,15 @@ async function mount(reported, {
     onResumeNextPoolAccount: id => calls.pool.push(["resume", id]),
   })));
   const click = async element => { await act(async () => { element.click(); }); };
+  const change = async (select, value) => {
+    await act(async () => {
+      for (const option of select.options) option.selected = option.value === value;
+      select.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+  };
   const button = label => [...document.querySelectorAll("button")].find(item =>
     item.textContent.trim() === label || item.getAttribute("aria-label") === label);
-  return { document, model, calls, click, button, focused };
+  return { document, model, calls, click, change, button, focused };
 }
 
 test("Issue #8713 keeps the six tool sections in order and marks the parent of each detail", async () => {
@@ -493,6 +499,41 @@ test("an environment through a tool that reads its own settings shows them read-
   assert.match(document.body.textContent, /reads these from its own settings file/);
   assert.match(document.body.textContent, /\/home\/\.hermes\/config\.yaml/);
   assert.match(document.querySelector("[data-used-by]").textContent, /Used by alpha \(priority 2\)/);
+});
+
+// Issue #4777, runtime-environment-model FR-024: where a session runs and the
+// Windows shell are set on the environment, whatever tool it goes through.
+test("an environment sets where it runs and its Windows shell without losing its other options", async () => {
+  const edit = (environment, supported) => mount({ accounts: [claude()] }, {
+    definitions: { ...definitionsOf(environment), windows_shell_supported: supported },
+    view: { name: "edit", key: environment.id },
+  });
+  const field = (document, label) => [...document.querySelectorAll('[aria-label="Where it runs"] label')]
+    .find(item => item.querySelector("span").textContent === label).querySelector("select");
+  const values = select => [...select.options].map(option => option.value);
+
+  const own = await edit(definition("claude", { runtime: { model: "opus", skip_permissions: false, fast_mode: false, windows_shell: "power_shell_7" } }), true);
+  assert.deepEqual(values(field(own.document, "Runs on")), ["", "Host", "Docker"]);
+  assert.equal(field(own.document, "Runs on").value, "");
+  assert.equal(field(own.document, "Windows shell").value, "power_shell_7");
+  await own.change(field(own.document, "Runs on"), "Docker");
+  assert.deepEqual(own.calls.updated, [["claude", { runtime: {
+    model: "opus", skip_permissions: false, fast_mode: false, windows_shell: "power_shell_7", runtime_target: "Docker",
+  } }]]);
+
+  const via = await edit(hermes({ runtime: { runtime_target: "Docker" } }), false);
+  assert.equal(field(via.document, "Runs on").value, "Docker");
+  assert.equal(field(via.document, "Windows shell").disabled, true, "only Windows has these shells");
+  const hints = document => [...document.querySelectorAll('[aria-label="Where it runs"] .exec-env__hint')].map(item => item.textContent);
+  // AC-RUN5: the whole sentences, so the form cannot promise other launches.
+  const scope = "These apply only when Issues starts an agent here. Launch Agent keeps its own choices.";
+  const runsOn = "An agent's own Runtime overrides Runs on. A project without a Docker setup runs on the host.";
+  assert.deepEqual(hints(own.document), [scope, runsOn, "Windows shell is used when the agent runs on the host."]);
+  assert.deepEqual(hints(via.document), [scope, runsOn, "Windows shell can be changed only on Windows."]);
+  await via.change(field(via.document, "Runs on"), "");
+  assert.deepEqual(via.calls.updated, [["claude:hermes", { runtime: {
+    model: null, skip_permissions: false, fast_mode: false, runtime_target: null,
+  } }]]);
 });
 
 // AC-4: the confirmation names the projects that use the environment.
