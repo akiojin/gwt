@@ -78,6 +78,7 @@ pub mod monitor_duplicate_runtime;
 pub mod native_app;
 pub mod native_notification_permission;
 pub mod native_notifications;
+pub mod overall_pm;
 #[doc(hidden)]
 pub mod perf;
 pub mod persistence;
@@ -312,9 +313,9 @@ pub use protocol::{
     AppStateView, AttachmentProgressPhase, BackendEvent, BranchEntriesPhase, ContentLimits,
     ContinueWorkOutcomeKind, CustomAgentErrorCode, DecisionCountView, FileAttachment,
     FocusCycleDirection, FrontendEvent, GitHubRepositorySearchResultView,
-    HomeProjectConversationView, HubProjectView, HubStateView, IndexSearchMatchMode,
-    IndexSearchResult, IndexSearchScope, IndexSearchTarget, LocalAgentActivityAgentView,
-    LocalAgentActivityView, LogScopeSelection, ManagedHookHealthView,
+    HomeProjectConversationView, HomeSessionView, HubProjectView, HubStateView,
+    IndexSearchMatchMode, IndexSearchResult, IndexSearchScope, IndexSearchTarget,
+    LocalAgentActivityAgentView, LocalAgentActivityView, LogScopeSelection, ManagedHookHealthView,
     ManagedHookPendingDiscussionView, ManagedHookPendingGoalView, ManagedHookSlowHandlerView,
     PmAgentOption, ProfileEntryView, ProfileEnvEntryView, ProfileSnapshotView, ProjectAutonomyView,
     ProjectTabView, RecentProjectView, RunningAgentSummary, UiTraceEntry, UiTracePayload,

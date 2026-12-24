@@ -740,6 +740,24 @@ pub enum FrontendEvent {
         request_id: u64,
         #[serde(default)]
         history: std::collections::BTreeMap<String, String>,
+        /// The page of the overall PM's chat before this message (#8152).
+        #[serde(default)]
+        all_before: Option<String>,
+    },
+    /// The owner sends a message of the overall PM's chat to other projects.
+    HomeMessageMove {
+        message_id: String,
+        project_keys: Vec<String>,
+        request_id: u64,
+    },
+    /// The owner takes back a message of the overall PM's chat.
+    HomeMessageCancel {
+        message_id: String,
+        request_id: u64,
+    },
+    /// The Issue sessions of every open project, for Home.
+    LoadHomeSessions {
+        request_id: u64,
     },
     /// Issue #7654: read how many decisions every open project's queue has
     /// waiting, so a project page counts what Home shows without a PM window.
@@ -748,8 +766,9 @@ pub enum FrontendEvent {
     },
     /// Issue #7639: send one message from Home to the PM of an open project.
     /// The host resolves the PM pane from the project; the client never names
-    /// a session or a window.
+    /// a session or a window. Without a project it is for the overall PM.
     HomePmSend {
+        #[serde(default)]
         project_key: String,
         text: String,
         request_id: u64,
@@ -1947,6 +1966,20 @@ pub struct HomePmView {
     pub avatar: crate::agent_names::AgentAvatar,
 }
 
+/// One Issue session on Home, whichever project it belongs to (#8152).
+#[derive(Debug, Clone, Serialize)]
+pub struct HomeSessionView {
+    pub project_key: String,
+    pub project_name: String,
+    pub issue_number: Option<u64>,
+    pub title: String,
+    pub theme: Option<String>,
+    pub agent: HomePmView,
+    pub state: crate::WindowProcessStatus,
+    pub window_id: Option<String>,
+    pub updated_at: Option<String>,
+}
+
 impl HomeProjectConversationView {
     pub fn from_queue(
         project_key: String,
@@ -3027,6 +3060,23 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         pm: Option<Option<HomePmView>>,
         projects: Vec<HomeProjectConversationView>,
+        /// The chat with the overall PM. Omitted while it is off (#8152).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        all: Option<Box<crate::overall_pm::home::HomeOverallView>>,
+    },
+    /// What became of [`FrontendEvent::HomeMessageMove`] or
+    /// [`FrontendEvent::HomeMessageCancel`].
+    HomeMessageResult {
+        request_id: u64,
+        message_id: String,
+        ok: bool,
+        error: Option<String>,
+    },
+    /// Reply to [`FrontendEvent::LoadHomeSessions`].
+    HomeSessions {
+        request_id: u64,
+        sessions: Vec<HomeSessionView>,
+        unreadable: Vec<crate::overall_pm::home::Unreadable>,
     },
     /// Issue #7654: client-scoped reply to [`FrontendEvent::LoadDecisionCounts`].
     DecisionCounts {
@@ -3103,6 +3153,9 @@ pub enum BackendEvent {
         error: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u64>,
+        /// The recorded message, when it went to the overall PM.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
     },
     /// A refused window operation carries no child/PTY lifecycle evidence.
     WindowCommandError {
@@ -4779,6 +4832,8 @@ impl BackendEvent {
             BackendEvent::PmConversation { .. } => "pm_conversation",
             BackendEvent::PmReports { .. } => "pm_reports",
             BackendEvent::HomeConversation { .. } => "home_conversation",
+            BackendEvent::HomeMessageResult { .. } => "home_message_result",
+            BackendEvent::HomeSessions { .. } => "home_sessions",
             BackendEvent::DecisionCounts { .. } => "decision_counts",
             BackendEvent::PmRequestTask { .. } => "pm_request_task",
             BackendEvent::DecisionResult { .. } => "decision_result",
@@ -5604,6 +5659,7 @@ mod tests {
             window_id: None,
             error: Some("no pane bound to session session-1".to_string()),
             request_id: None,
+            message_id: None,
         };
 
         let value = serde_json::to_value(&event).expect("serialize pane_send_result");
@@ -6279,7 +6335,8 @@ mod tests {
         .expect("Home reads every open project's decisions with one request");
         assert!(matches!(
             load,
-            FrontendEvent::LoadHomeConversation { request_id: 3, history } if history.is_empty()
+            FrontendEvent::LoadHomeConversation { request_id: 3, history, all_before: None }
+                if history.is_empty()
         ));
         let send: FrontendEvent = serde_json::from_value(serde_json::json!({
             "kind": "home_pm_send",
@@ -6334,6 +6391,7 @@ mod tests {
                     Err("The decision queue is unreadable.".to_string()),
                 ),
             ],
+            all: None,
         };
         assert_eq!(event.delivery_policy().kind, "home_conversation");
         let value = serde_json::to_value(event).expect("serialize");
