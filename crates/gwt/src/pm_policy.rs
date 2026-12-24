@@ -1032,6 +1032,7 @@ pub struct RoadmapDiagnostic {
 pub struct GoalDiagnostic {
     pub id: String,
     pub roadmap_item_ids: Vec<String>,
+    pub delay_impacts: Option<Vec<DependencyImpactObservation>>,
     pub dependency_observations: Option<Vec<DependencyObservation>>,
     pub dependency_impacts: Option<Vec<DependencyImpactObservation>>,
     pub dependency_reachability: Option<Vec<DependencyImpactObservation>>,
@@ -1427,6 +1428,7 @@ pub fn assess_planning(
             GoalDiagnostic {
                 id: goal.id.clone(),
                 roadmap_item_ids: links.iter().map(|item| item.id.clone()).collect(),
+                delay_impacts: member_dependency_impacts(delay_impacts.as_deref(), &members),
                 dependency_observations: dependency_observations.as_ref().map(|rows| {
                     rows.iter()
                         .filter(|row| members.contains(&row.issue_number))
@@ -3080,6 +3082,48 @@ mod tests {
     }
 
     #[test]
+    fn goal_delay_impacts_filter_global_reachability_to_members() {
+        let state: PmPlanningState = serde_json::from_value(json!({
+            "goals":[{"id":"g"},{"id":"empty"},{"id":"dup"},{"id":"dup"},{"id":""}],
+            "roadmap_items":[
+                {"id":"r","goal_id":"g","issues":[4,3,3]},
+                {"id":"other","goal_id":"empty","issues":[99]},
+                {"id":"ambiguous","goal_id":"dup","issues":[3]},
+                {"id":"blank","goal_id":"","issues":[3]}
+            ]
+        }))
+        .unwrap();
+        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        monitor.inbox = serde_json::from_value(json!([
+            {"issue_number":1,"state":"blocked_by_dependency","attempts":0},
+            {"issue_number":2,"state":"queued","attempts":0,
+             "dependency":{"blocked_by":[{"number":1}],"cycle":false,"bundle_with":[]}},
+            {"issue_number":3,"state":"queued","attempts":0,
+             "dependency":{"blocked_by":[{"number":2}],"cycle":false,"bundle_with":[]}},
+            {"issue_number":4,"state":"queued","attempts":0,
+             "dependency":{"blocked_by":[{"number":2}],"cycle":false,"bundle_with":[]}}
+        ]))
+        .unwrap();
+        let report = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
+        assert_eq!(
+            report["goals"][0]["delay_impacts"],
+            json!([
+                {"issue_number":1,"dependent_issues":[3,4]}
+            ])
+        );
+        for goal in &report["goals"].as_array().unwrap()[1..] {
+            assert_eq!(goal["delay_impacts"], json!([]));
+        }
+        let absent = serde_json::to_value(assess_planning(&state, None)).unwrap();
+        for goal in absent["goals"].as_array().unwrap() {
+            assert_eq!(goal.get("delay_impacts"), Some(&Value::Null));
+        }
+        monitor.inbox.clear();
+        let empty = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
+        assert_eq!(empty["goals"][0]["delay_impacts"], json!([]));
+    }
+
+    #[test]
     fn milestone_delay_impacts_filter_global_reachability_to_members() {
         let state: PmPlanningState = serde_json::from_value(json!({
             "milestones":[{"id":"m","issues":[3,3]}],
@@ -3154,6 +3198,7 @@ mod tests {
             report["goals"][0],
             json!({
                 "id":"g", "roadmap_item_ids":["a","invalid","last"], "issues":[1,2,3,5],
+                "delay_impacts":[{"issue_number":77,"dependent_issues":[1,2]}],
                 "dependency_impacts":[{"issue_number":55,"dependent_issues":[1]},
                     {"issue_number":77,"dependent_issues":[1,2]}],
                 "dependency_reachability":[{"issue_number":44,"dependent_issues":[1,2]},
