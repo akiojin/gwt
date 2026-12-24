@@ -21640,6 +21640,7 @@ exit 0
             wake.notify_one();
             // The clock is paused, so this ends early only when nothing else
             // is left to run: the wait is then still for the interval.
+            // test-hygiene: allow-wall-clock-deadline The runtime's clock is paused, so no real time passes.
             let early = tokio::time::timeout(
                 super::ISSUE_MONITOR_WORKING_SET_INTERVAL / 2,
                 super::wait_for_next_working_set_pass(&repo, read.as_deref(), &shutdown),
