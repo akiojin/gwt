@@ -1,3 +1,5 @@
+use gwt_core::workspace_projection::{WorkEvent, WorkEventKind};
+
 use super::*;
 
 /// A repository with an `origin/develop`, and a closed Issue per worktree.
@@ -102,6 +104,53 @@ impl Fixture {
     }
 }
 
+/// Write `event` the way gwt does; its path inside the worktree.
+fn work_event(root: &Path, event: &WorkEvent) -> PathBuf {
+    let path = gwt_core::paths::gwt_repo_local_work_event_shard_path(root, &event.id);
+    let bytes = gwt_core::workspace_projection::canonical_workspace_work_event_bytes(event, root)
+        .expect("event bytes");
+    std::fs::create_dir_all(path.parent().expect("bucket")).expect("bucket");
+    std::fs::write(&path, bytes).expect("shard");
+    path.strip_prefix(root).expect("inside").to_path_buf()
+}
+
+/// Issue #5767: events the base dropped after the merge survive only here.
+#[test]
+fn keeps_a_worktree_whose_landed_history_left_the_base() {
+    let fixture = Fixture::new();
+    fixture.save_closures(vec![record(1, CLOSED)]);
+    let worktree = fixture.worktree(1);
+    let event = WorkEvent::new(
+        WorkEventKind::Update,
+        "work-1",
+        gwt_core::timestamp::UtcTimestamp::now(),
+    );
+    let shard = work_event(&worktree, &event);
+    let shard = shard.to_str().expect("utf8");
+    git(&worktree, &["add", "-f", shard]);
+    git(&worktree, &["commit", "-q", "-m", "history"]);
+    git(&fixture.repo, &["merge", "-q", "work/issue-1"]);
+    let land = || {
+        git(
+            &fixture.repo,
+            &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+        )
+    };
+    land();
+    let landed = fixture.clean(WorktreeCleanupMode::Propose, 1);
+    assert_eq!(landed.outcome, CleanupOutcome::Proposed, "{landed:?}");
+
+    git(&fixture.repo, &["rm", "-q", shard]);
+    git(&fixture.repo, &["commit", "-q", "-m", "drop"]);
+    land();
+    let kept = fixture.clean(WorktreeCleanupMode::Auto, 1);
+    assert_eq!(kept.outcome, CleanupOutcome::Kept, "{kept:?}");
+    assert!(
+        kept.reason.expect("reason").contains(shard),
+        "names the event"
+    );
+}
+
 fn record(issue: u64, state: IssueClosureState) -> IssueClosureRecord {
     IssueClosureRecord {
         issue_number: issue,
@@ -161,6 +210,15 @@ fn removes_the_worktree_of_a_completed_task_and_keeps_its_records() {
     Fixture::write(&worktree, "tasks/todo.md", "- [ ] still open\n");
     Fixture::write(&worktree, ".gwt/discussion.md", "notes");
     Fixture::write(&worktree, "target/CACHEDIR.TAG", "cache");
+    // The one event gwt leaves uncommitted, when it creates the PR.
+    let created = WorkEvent::new(
+        WorkEventKind::Pr,
+        "work-1",
+        gwt_core::timestamp::UtcTimestamp::now(),
+    );
+    let shard = work_event(&worktree, &created);
+    crate::cli::verification_record::certify_pr_delivery_event(&worktree, &created)
+        .expect("certificate");
     let canonical = dunce::canonicalize(&worktree).expect("canonical");
 
     let proposed = fixture.clean(WorktreeCleanupMode::Propose, 1);
@@ -180,6 +238,7 @@ fn removes_the_worktree_of_a_completed_task_and_keeps_its_records() {
         std::fs::read_to_string(archive.join(".gwt/discussion.md")).expect("copy"),
         "notes"
     );
+    assert!(archive.join(shard).is_file());
     assert!(!archive.join("target").exists());
     assert!(git(&fixture.repo, &["branch", "--list", "work/issue-1"]).is_empty());
     assert!(gwt_core::work_events_intake::read_retired_worktree_sources(
@@ -254,6 +313,19 @@ fn keeps_a_worktree_that_holds_anything_else() {
                 saved.windows[0].status = crate::WindowState::Stopped;
                 crate::save_workspace_state(&crate::workspace_state_path(&fixture.repo), &saved)
                     .expect("saved windows");
+            }),
+        ),
+        (
+            "Work history only here",
+            Box::new(|root| {
+                work_event(
+                    root,
+                    &WorkEvent::new(
+                        WorkEventKind::Update,
+                        "work-x",
+                        gwt_core::timestamp::UtcTimestamp::now(),
+                    ),
+                );
             }),
         ),
         (

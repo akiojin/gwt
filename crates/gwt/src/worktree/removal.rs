@@ -96,6 +96,9 @@ pub(crate) fn judge_content(target: &Target<'_>) -> Result<BTreeSet<PathBuf>, St
         return Err(format!("a window is still open for it: {session_id}"));
     }
     let records = judge_local_files(root)?;
+    if let Some(reason) = undelivered_work_history(target)? {
+        return Err(reason);
+    }
     let reviewed = crate::managed_assets::reviewed_codex_hooks_in_worktree(root)
         .map_err(|error| format!("Codex hook reviews unknown: {error}"))?;
     if !reviewed.is_empty() {
@@ -105,6 +108,42 @@ pub(crate) fn judge_content(target: &Target<'_>) -> Result<BTreeSet<PathBuf>, St
         ));
     }
     Ok(records)
+}
+
+/// The Work events only this worktree holds. The history is derived from the
+/// stores that exist, so the next full rebuild would lose them; a copy in the
+/// archive is not read. The event `pr.create` leaves uncommitted is the one
+/// exception, as it is for the settlement of the task itself.
+fn undelivered_work_history(target: &Target<'_>) -> Result<Option<String>, String> {
+    use crate::cli::verification_record;
+
+    let mut only_here: Vec<String> = verification_record::work_event_dirty_paths(target.root)
+        .map_err(|()| "Work history state unknown".to_string())?
+        .into_iter()
+        .map(|dirty| dirty.path)
+        .collect();
+    // HEAD is merged, but the base may have dropped or rewritten events since.
+    let dropped = worktree_gc::git_stdout(
+        target.root,
+        &[
+            "diff",
+            "--numstat",
+            "--no-renames",
+            "HEAD",
+            &format!("refs/remotes/origin/{}", target.base),
+            "--",
+            verification_record::WORK_EVENT_LOG_RELATIVE,
+            verification_record::WORK_EVENT_STORE_RELATIVE,
+        ],
+    )
+    .map_err(|error| format!("Work history state unknown: {error}"))?;
+    only_here.extend(dropped.lines().filter_map(|line| {
+        let mut fields = line.splitn(3, '\t').skip(1);
+        let (deleted, path) = (fields.next()?, fields.next()?);
+        (deleted != "0").then(|| path.to_string())
+    }));
+    Ok((!only_here.is_empty())
+        .then(|| format!("Work history only here: {}", summarize(&only_here))))
 }
 
 /// The Session of a saved window that works in `root`. The window may have no
