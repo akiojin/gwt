@@ -68,7 +68,9 @@ const ROOT_MODULES = new Set([
   // SPEC-2013 FR-012 — confirm modal shown when closing a project tab
   // while one or more agent panes are still running.
   "close-project-confirm-modal.js",
+  "phone-connection.js",
   "project-autonomy.js",
+  "qr-code.js",
   "project-execution-policy-model.js",
   "time-format.js",
   // Issue #2704 — terminal-focus guard for modal-friendly workspace renders.

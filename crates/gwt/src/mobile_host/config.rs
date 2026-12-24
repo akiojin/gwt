@@ -161,7 +161,9 @@ impl MobileHostConfig {
             registration: Default::default(),
             unsaved_revocation: false,
             authorization: std::sync::Arc::new(std::sync::RwLock::new(authority)),
-            device_store: Some(guard),
+            device_store: Some(std::sync::Arc::new(guard)),
+            link: None,
+            closing: std::sync::Weak::new(),
         };
         Ok((host, self.credential))
     }

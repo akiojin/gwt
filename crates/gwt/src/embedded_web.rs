@@ -181,6 +181,9 @@ root_js_modules! {
     // (image paste / file drop / upload progress) extracted from app.js.
     "terminal-attachments.js" => "createTerminalAttachments",
     "attachment-upload.js" => "uploadAttachmentFile",
+    // Issue #6476 — Settings: connect a phone. app.js imports it.
+    "phone-connection.js" => "createPhoneConnection",
+    "qr-code.js" => "qrPath",
     // SPEC-3064 Phase 3 (E3) — Project Index window surface (index status
     // map + search state/render + Index window mount) extracted from app.js.
     "project-index-search-surface.js" => "createProjectIndexSearchSurface",
