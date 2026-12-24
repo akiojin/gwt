@@ -6227,6 +6227,20 @@ impl AppRuntime {
         }
     }
 
+    /// Issue #8121: whether the last requested build is running, or finished
+    /// with its result still in place. A failed or invalidated build answers
+    /// false, so the next scan result asks again even when nothing changed.
+    pub(crate) fn active_work_projection_covers_inputs(&self, project_root: &Path) -> bool {
+        self.active_work_projection_refresh
+            .borrow()
+            .projects
+            .iter()
+            .any(|(key, project)| {
+                projection_worktree_paths_match(key, project_root)
+                    && (project.running_generation.is_some() || project.close_cache_current)
+            })
+    }
+
     /// Issue #8121: whether the PM status file holds a write no PM-driven
     /// rebuild was requested for yet, recording it as requested.
     ///
