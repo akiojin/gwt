@@ -4697,7 +4697,7 @@ test("Status strip stays on one line, ellipsizes long values and hides secondary
   assert.match(rule(".op-status-strip"), /white-space:\s*nowrap/);
   assert.match(rule(".op-status-strip__cell"), /min-width:\s*0/);
   assert.match(rule(".op-status-strip__value"), /text-overflow:\s*ellipsis/);
-  assert.match(css, /@media \(max-width: 1100px\)\s*\{\s*\.op-status-strip__cell--secondary\s*\{\s*display:\s*none/);
+  assert.match(css, /@container status-strip \(max-width: 1100px\)\s*\{\s*\.op-status-strip__cell--secondary\s*\{\s*display:\s*none/);
   const { document } = parseHTML(indexHtml);
   for (const id of ["op-strip-idle", "op-strip-branches", "op-strip-clock"]) {
     assert.ok(document.getElementById(id).closest(".op-status-strip__cell").classList.contains("op-status-strip__cell--secondary"), id);
