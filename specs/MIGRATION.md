@@ -1771,7 +1771,21 @@ D6（項目3 と共通 PM の関係）：gui-full-refresh（v2 r1 → v3 r1）�
 | #7825 | 見出し無し本文の包み直し | 統合 | #1930 の新規 core/issue-spec-store（仮称）へ束ね。as-built は「repair の wrap_body」と記す | 高 | 新規 operation ではなく `issue.spec.repair` の `wrap_body` 引数として着地している（crates/gwt/src/cli/issue_spec/mod.rs:463-476 → crates/gwt-github/src/spec_ops.rs:545 `wrap_unstructured_body`）。edit のエラー文言が原因と operation を名指しする点は IndexIntegrity の文言（spec_ops.rs:46）で確認、残留コメント掃除の案内は未確認 |
 | #1322 | GitView（Worktree Summary） | 廃止 | 転記しない（不採用／retired）。差分閲覧を GUI で再提供する場合は新規起票（git-view-branch-linkage の注記どおり） | 高 | GUI に Git 表示面は無い。crates/gwt/web/ に git view／diff／stash の surface ファイルは無く（branch-list・branch-cleanup 系のみ）、protocol.rs に stash は grep 0 件。git/git-view-branch-linkage.md:20 の差異注記も「差分・コミット閲覧は TUI 撤去で消滅し GUI に等価機能なし（gwt-git の diff 基盤のみ残存）」と記録。束ね先とされた Unity 系列は不採用 |
 
-### 要確認 8 件（オーナー判断待ち）
+### 要確認 8 件（裁定済み、2026-12-13）
+
+8 件が待っていた 3 つの判断は、どれも 2026-12-10 のオーナー裁定で決まっていた。2026-12-13 の裁定11 が、8 件へのその適用を確定した。
+
+| 判断 | 決まったこと | 当てはまる元 Issue と行き先 |
+|---|---|---|
+| 1. AI ブランチ名サジェスト | 撤回する（2026-12-10 02:32） | #1931・#1333・#1337・#1926 の US-3：廃止。転記しない。持たないことは specs/core/settings-and-profiles.md の対象外に書いた |
+| 2. 音声入力 | gwt は独自に持たず、OS の音声入力に委ねる（2026-12-10 01:55、A08） | #1940・#1334・#1551・#1926 の US-1、`docs/voice-eval-benchmarks.md`：廃止。転記しない。specs/gui/gui-full-refresh.md の対象外に記載済み |
+| 3. Slack／Teams の Board provider | Board の元から外し、GitHub Discussions だけにする（2026-12-10 02:57） | #2963：廃止。転記しない。specs/core/board-remote-discussion-sync.md に記載済み |
+
+- #1926 の US-2（ターミナル貼り付け）は、判断を待たずに specs/terminal/terminal-emulation.md へ束ねる対象である（残作業）。
+- 残っている実装（`crates/gwt-voice`、`crates/gwt-ai` の `branch_suggest`・`issue_classify`、Slack／Teams の provider）の撤去は、仕様の移行とは別に扱う。
+- 下の表と、上の「未判定」の行は、裁定の前の記録として残す。読むときは、この節の結果を優先する。
+
+#### 裁定の前の記録
 
 次の 3 つの判断が出れば確定する。判断が出るまで未判定のままとする。
 

@@ -62,6 +62,7 @@ pub struct DockerLaunchPlan {
     pub(crate) user_override_file: PathBuf,
     pub(crate) managed_override_file: PathBuf,
     pub service: String,
+    pub(crate) service_platform: Option<String>,
     pub container_cwd: String,
 }
 
@@ -401,7 +402,7 @@ pub fn register_codex_managed_hook_trust_in_docker(
     execute_docker_trust_registration(binding, &args)
 }
 
-fn resolve_user_home_dir() -> Result<PathBuf, String> {
+pub(crate) fn resolve_user_home_dir() -> Result<PathBuf, String> {
     let home = if cfg!(windows) {
         gwt_core::env::var("USERPROFILE")
     } else {
@@ -518,21 +519,66 @@ pub fn ensure_docker_gwt_binary_setup_for_runtime(
 ) -> Result<bool, String> {
     let home = resolve_user_home_dir()?;
     let bundle = docker_bundle_mounts_for_home(&home);
-    let override_path = &launch.managed_override_file;
+    ensure_docker_linux_bundle(&bundle, |bundle| {
+        let target_arch = gwt_agent::docker_bundle_target_arch(
+            &launch.service,
+            launch.service_platform.as_deref(),
+        )?;
+        let installed = gwt_core::update::UpdateManager::new().install_latest_docker_linux_bundle(
+            &target_arch,
+            &bundle.host_gwt,
+            &bundle.host_gwtd,
+        )?;
+        tracing::info!(version = %installed.version, %target_arch, "installed the Linux gwt bundle for Docker");
+        Ok(())
+    })?;
+    ensure_docker_bundle_override_file_for_runtime(
+        &launch.managed_override_file,
+        &launch.service,
+        &bundle,
+        runtime,
+    )
+}
 
-    if (!bundle.host_gwt.exists() || !bundle.host_gwtd.exists()) && !override_path.exists() {
-        eprintln!(
-            "Note: Linux gwt bundle not found at {} and {}\n\
-             This is required for Docker agent support.\n\
-             You can either:\n\
-             1. Download the Linux release bundle and place the extracted binaries at these paths\n\
-             2. Run 'gwt setup docker' to set up Docker integration automatically",
-            bundle.host_gwt.display(),
-            bundle.host_gwtd.display()
-        );
+/// Make sure the binaries that the container mounts exist. Without them the
+/// agent would start in a container where no hook and no gwtd command works.
+fn ensure_docker_linux_bundle(
+    bundle: &DockerBundleMounts,
+    install: impl FnOnce(&DockerBundleMounts) -> Result<(), String>,
+) -> Result<(), String> {
+    let binaries = [&bundle.host_gwt, &bundle.host_gwtd];
+    let ready = || {
+        binaries.iter().all(|path| {
+            path.metadata()
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+        })
+    };
+    if ready() {
+        return Ok(());
     }
-
-    ensure_docker_bundle_override_file_for_runtime(override_path, &launch.service, &bundle, runtime)
+    for path in binaries {
+        // Docker creates an empty directory for a mount whose source is
+        // missing. It would stand in the way of the binary. A directory with
+        // content is not removed.
+        if path.is_dir() {
+            let _ = std::fs::remove_dir(path);
+        }
+    }
+    let manual = format!(
+        "Download the Linux release bundle and place its binaries at {} and {}",
+        bundle.host_gwt.display(),
+        bundle.host_gwtd.display()
+    );
+    install(bundle).map_err(|error| {
+        format!("Failed to install the Linux gwt bundle for Docker: {error}\n{manual}")
+    })?;
+    if ready() {
+        Ok(())
+    } else {
+        Err(format!(
+            "The Linux gwt bundle for Docker is still missing after its installation\n{manual}"
+        ))
+    }
 }
 
 fn maybe_inject_docker_sandbox_env(
@@ -894,6 +940,7 @@ pub fn resolve_docker_launch_plan(
         user_override_file: worktree.join("docker-compose.override.yml"),
         managed_override_file: worktree.join(DOCKER_GWT_OVERRIDE_FILE_NAME),
         service: service.name.clone(),
+        service_platform: service.platform.clone(),
         container_cwd,
     })
 }
@@ -996,6 +1043,44 @@ pub fn mount_source_matches_project_root(source: &str, project_root: &Path) -> b
 #[cfg(test)]
 mod docker_exec_env_tests {
     use super::*;
+
+    /// Without the Linux binaries no hook and no gwtd command works in the
+    /// container, so a launch fetches them instead of only printing a note.
+    #[test]
+    fn a_missing_linux_bundle_is_installed_before_the_launch() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let bundle = super::docker_bundle_mounts_for_home(temp.path());
+        // What Docker leaves behind for a mount whose source is missing.
+        std::fs::create_dir_all(&bundle.host_gwtd).unwrap();
+        let installs = std::cell::Cell::new(0);
+        let install = |content: &'static str| {
+            let installs = &installs;
+            move |bundle: &super::DockerBundleMounts| {
+                installs.set(installs.get() + 1);
+                for path in [&bundle.host_gwt, &bundle.host_gwtd] {
+                    std::fs::write(path, content).map_err(|error| error.to_string())?;
+                }
+                Ok(())
+            }
+        };
+
+        assert!(
+            super::ensure_docker_linux_bundle(&bundle, |_| Err("offline".into()))
+                .unwrap_err()
+                .contains("offline")
+        );
+        assert!(
+            super::ensure_docker_linux_bundle(&bundle, install("")).is_err(),
+            "an empty file is not a binary"
+        );
+        super::ensure_docker_linux_bundle(&bundle, install("elf")).unwrap();
+        super::ensure_docker_linux_bundle(&bundle, install("elf")).unwrap();
+        assert_eq!(
+            installs.get(),
+            2,
+            "an installed bundle is not fetched again"
+        );
+    }
 
     #[test]
     fn managed_override_uses_runtime_specific_host_bridge_contract() {
@@ -1148,6 +1233,7 @@ fi
                 user_override_file: compose_files[2].clone(),
                 managed_override_file: compose_files[3].clone(),
                 service: "agent-service".to_string(),
+                service_platform: None,
                 container_cwd: container_cwd.to_string(),
             },
             compose_files,
