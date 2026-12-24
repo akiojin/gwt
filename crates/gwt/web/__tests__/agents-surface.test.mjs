@@ -541,6 +541,20 @@ test("Agents reassigns once with captured revisions and waits for canonical read
   assert.equal(f.surface.element.querySelector('.roster-plan[data-issue-number="5002"]')?.dataset.issueNumber, "5002");
 });
 
+test("Issue #8526: Agents assigns a waiting issue once with the revisions it read", async () => {
+  const schedule = planned();
+  schedule.snapshot = { ...schedule.snapshot, unassigned: [{ issue_number: 6001, cause: "undecided", since: "2026-12-24T00:00:00Z" }] };
+  const f = await fixture({ schedule });
+  const row = f.surface.element.querySelector('[aria-label="Waiting for an assignment"] li');
+  const select = row.querySelector("select");
+  select.querySelector('option[value="m2"]').selected = true;
+  select.dispatchEvent(new f.window.Event("change", { bubbles: true }));
+  await Promise.resolve();
+  const button = row.querySelector("button"); button.click(); button.click();
+  assert.deepEqual(f.reassigned, [{ kind: "assign", issue_number: 6001, member_id: "m2", expected_roster_revision: 3,
+    expected_queue_revision: "queue-v1:one", expected_schedule_revision: 7 }]);
+});
+
 test("Agents refuses stale plan controls and preserves plans with Refresh recovery on errors", async () => {
   const f = await fixture({ schedule: planned() });
   const stale = await chooseTarget(f);

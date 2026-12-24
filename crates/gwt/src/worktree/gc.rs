@@ -305,7 +305,8 @@ fn run_exclusive(project_root: &Path, record_path: &Path, trigger: &str) {
         return;
     }
     let started_at = now_rfc3339();
-    let base = gwt_git::pr_status::SETTLEMENT_BASE_BRANCH;
+    let base = gwt_git::integration_base_branch(project_root);
+    let base = base.as_str();
     let config = current_config();
     let observe_disk = || probe_disk(project_root, &config);
     let initial_pressure_volumes = observe_disk().low_volume_ids();

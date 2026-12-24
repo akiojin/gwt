@@ -280,6 +280,17 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       },
     };
   }
+  // Issue #8526: decide who takes a queued issue that nobody was assigned.
+  function onAssign(issueNumber, memberId) {
+    const { snapshot, pending, error } = scheduleState(), roster = rosterModel.read();
+    if (pending || submittedSnapshot || error || !snapshot || roster.revision !== snapshot.roster_revision) return;
+    const target = roster.members.find(member => member.member_id === memberId && !holdsPmRole(member));
+    if (!target || !snapshot.unassigned?.some(wait => wait.issue_number === issueNumber)) return;
+    submittedSnapshot = snapshot;
+    onReassign({ kind: "assign", issue_number: issueNumber, member_id: target.member_id,
+      expected_roster_revision: snapshot.roster_revision, expected_queue_revision: snapshot.queue_revision, expected_schedule_revision: snapshot.schedule_revision });
+    sync();
+  }
   function memberPlans(member, current) {
     const state = scheduleState(), snapshot = state.snapshot;
     const pending = state.pending || submittedSnapshot === snapshot && snapshot !== null;
@@ -653,7 +664,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     // Commit before selectReview looks up the button and syncPreview clones it.
     const field = selected && memberNameField(selected);
     historyPlans.update({
-      store: historyPlansStore, rowContents, reviewHost, onOpenReview: openReview,
+      store: historyPlansStore, onAssign, rowContents, reviewHost, onOpenReview: openReview,
       pmIdentity: pm && {
         host: identity, name: pm.agent_name || "Project Manager", reason: catalog.waitingDetails?.[pm.id],
         onOpenWork: pmTarget && (() => {
@@ -703,8 +714,10 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     for (const node of element.querySelectorAll(".roster-detail > .roster-plans, .roster-detail > .roster-history")) node.dataset.projectOnly = "";
     for (const node of element.querySelectorAll("[data-ledger-only], .roster-detail-heading")) node.hidden = !ledger;
     for (const node of element.querySelectorAll("[data-project-only]")) node.hidden = ledger;
-    historyPlansStore.update(state => state.members === members && state.schedule === schedule && state.rosterRevision === roster.revision ? state
-      : { members, pmMemberIds: members.filter(holdsPmRole).map(member => member.member_id), rosterRevision: roster.revision, schedule });
+    const assignBlockedReason = schedule.pending || submittedSnapshot ? "Updating plans. Wait before assigning." : undefined;
+    historyPlansStore.update(state => state.members === members && state.schedule === schedule && state.rosterRevision === roster.revision
+      && state.assignBlockedReason === assignBlockedReason ? state
+      : { members, pmMemberIds: members.filter(holdsPmRole).map(member => member.member_id), rosterRevision: roster.revision, schedule, assignBlockedReason });
     for (const button of element.querySelectorAll("[data-tab]")) { const active = button.dataset.tab === tab; button.setAttribute("aria-selected", String(active)); button.tabIndex = active ? 0 : -1; }
     element.querySelector(".roster-team").hidden = tab !== "team"; pastHost.hidden = tab !== "past";
     element.dataset.catalogVersion = String(catalog.version);

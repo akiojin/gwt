@@ -44,6 +44,7 @@ const PROVIDERS = [
   descriptor("openclaw", "OpenClaw", "OW", "openclaw"),
   descriptor("hermes", "Hermes Agent", "HA", "hermes"),
   descriptor("copilot", "GitHub Copilot", "GH", "gh"),
+  descriptor("muse_code", "Muse Code", "MC", "muse"),
 ];
 const agents = [
   { id: "claude", name: "Claude Code", installed: true, installed_version: "2.1.3", update_available: false },

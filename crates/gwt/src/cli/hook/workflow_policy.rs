@@ -406,7 +406,8 @@ fn evaluate_pm_spec_survey_guard(
         "Run JSON operation `issue.spec.list` first, then register.\n\n\
 It returns every open SPEC with its scope in one call, so it cannot miss the owner the way a keyword phrasing can. `gwt-search` is the supporting step: an empty search result does not establish that no spec owns the area, because the result turns on the words you chose.\n\n\
 Read the candidate owner's body, spec/plan/tasks, and all addenda, corrections, and comments. Compare them with current develop, source code, tests, merged PRs, and closed Issues before deciding what remains. Update the existing owner's FR/AC, or justify an independently deliverable child Issue that names its parent.\n\n\
-For `issue.create`, supply `params.owner_check`: `owner_spec` is a positive spec number with a nonempty `reason` for the child, or null with nonempty `search_queries` when no spec owns the area. Record the rationale and search queries in one to three lines. No owner remains a valid outcome; this survey gate asks whether you looked, not what you found."
+For `issue.create`, supply `params.owner_check`: `owner_spec` is a positive spec number with a nonempty `reason` for the child, or null with nonempty `search_queries` when no spec owns the area. Record the rationale and search queries in one to three lines. No owner remains a valid outcome; this survey gate asks whether you looked, not what you found.\n\n\
+Also supply `params.theme_check`: `{\"theme\":123}` for the theme this work belongs to, or `{\"theme\":null,\"reason\":\"...\"}` when it belongs to none."
             .to_string(),
     ))
 }
@@ -505,6 +506,7 @@ fn apply_patch_target_paths(patch: &str) -> Vec<String> {
         "*** Delete File: ",
         "*** Update File: ",
         "*** Move to: ",
+        "*** Move File: ",
     ];
 
     patch
@@ -515,8 +517,10 @@ fn apply_patch_target_paths(patch: &str) -> Vec<String> {
                 .find_map(|prefix| line.strip_prefix(prefix))
                 .map(str::trim)
                 .filter(|path| !path.is_empty())
-                .map(ToOwned::to_owned)
         })
+        // Hermes Agent writes a move as `*** Move File: from -> to`.
+        .flat_map(|path| path.split(" -> "))
+        .map(|path| path.trim().to_owned())
         .collect()
 }
 
@@ -905,7 +909,10 @@ pub(crate) fn json_envelope(command: &str) -> Option<serde_json::Value> {
 }
 
 pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
-    if operation == "pm.approval.status" {
+    if operation == "pm.approval.status"
+        || crate::host_operations::find(operation)
+            .is_some_and(|operation| operation.access == crate::host_operations::Access::Read)
+    {
         return true;
     }
     matches!(

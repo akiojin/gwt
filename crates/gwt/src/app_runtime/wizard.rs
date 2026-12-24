@@ -3238,7 +3238,7 @@ impl AppRuntime {
         let context = self
             .project_context(tab_id)
             .ok_or_else(|| "Project tab not found".to_string())?;
-        let base_branch = gwt::start_work::START_WORK_BASE_BRANCH_CANDIDATES[0].to_string();
+        let base_branch = gwt_git::integration_base_ref(project_root);
         let work_branch = gwt::start_work::reserve_start_work_branch_name_for_project(
             project_root,
             gwt_core::timestamp::UtcTimestamp::now(),
@@ -3931,7 +3931,7 @@ impl AppRuntime {
         previous_profiles: gwt::LaunchWizardPreviousProfiles,
     ) -> LaunchWizardState {
         let saved_agent_id = previous_profiles.preferred_agent_id().map(str::to_string);
-        let base_branch_name = gwt::start_work::START_WORK_BASE_BRANCH_CANDIDATES[0].to_string();
+        let base_branch_name = gwt::start_work::DEFAULT_START_WORK_BASE_BRANCH.to_string();
         let mut wizard = LaunchWizardState::open_start_work_with_previous_profiles(
             LaunchWizardContext {
                 selected_branch: synthetic_branch_entry(&base_branch_name),
