@@ -1417,6 +1417,17 @@ mode = "auto" # "off"（既定）、"propose"（知らせるだけ）、"auto"
 `issue.monitor.status` の `worktree_cleanup` に出ます。条件の詳細は
 [worktree の片付けの仕様](specs/workspace/worktree-cleanup.md) にあります。
 
+作業の履歴は、前回から増えた分だけを取り込みます。取り込んだ出来事は、元のブランチが
+消えても残ります。履歴の全体を毎回畳み直す前の方式に戻すには、`~/.gwt/config.toml` で
+設定します。次の取り込みから効き、どちらの方式も、もう一方が保存したものを消しません。
+
+```toml
+[work_history]
+engine = "full" # "incremental"（既定）または "full"
+```
+
+詳細は[作業履歴の取り込みの仕様](specs/workspace/work-history-intake.md)にあります。
+
 低容量時の自動 GC は、マージ済みの idle キャッシュを先に回収します。それでも
 `[build_artifact_gc]` の設定閾値を下回る場合は、空き容量を1件ごとに確認しながら
 未マージの idle キャッシュを回収します。両段階とも生存プロセスと launch を保護します。
