@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs::OpenOptions,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, Read, Write},
     path::Path,
 };
 
@@ -3525,16 +3525,38 @@ fn locked_history(path: &Path) -> Result<(HistoryLock, HashSet<String>), String>
         .map_err(|error| error.to_string())?;
     file.try_lock_exclusive()
         .map_err(|error| format!("Agent name history is busy: {error}; retry assignment"))?;
-    let file = HistoryLock(file);
+    let mut file = HistoryLock(file);
+    let mut content = Vec::new();
+    file.0
+        .read_to_end(&mut content)
+        .map_err(|error| error.to_string())?;
     let mut used = HashSet::new();
-    for line in BufReader::new(&file.0).lines() {
-        let line = line.map_err(|error| error.to_string())?;
-        let name: String = serde_json::from_str(&line)
-            .map_err(|error| format!("Agent name history is corrupt: {error}"))?;
-        if name.trim().is_empty() {
-            return Err("Agent name history contains an empty identity".into());
+    let mut unreadable = 0;
+    // The file is append-only, so a line that cannot be read never becomes
+    // readable again. Its name is lost either way; refusing the whole history
+    // for it would leave the project without any new name for good.
+    for line in content
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        match serde_json::from_slice::<String>(line) {
+            Ok(name) if !name.trim().is_empty() => {
+                used.insert(name.to_lowercase());
+            }
+            _ => unreadable += 1,
         }
-        used.insert(name.to_lowercase());
+    }
+    if unreadable > 0 {
+        tracing::warn!(
+            path = %path.display(),
+            unreadable,
+            "agent name history has unreadable lines; the other names are kept"
+        );
+    }
+    // A write that was cut short leaves no line end. The next name must not
+    // become part of that line.
+    if content.last().is_some_and(|byte| *byte != b'\n') {
+        file.0.write_all(b"\n").map_err(|error| error.to_string())?;
     }
     Ok((file, used))
 }
@@ -3568,8 +3590,8 @@ pub fn remember(history_path: &Path, names: &HashSet<String>) -> Result<(), Stri
     Ok(())
 }
 
-/// Reserve the name durably before publishing it. Busy/corrupt history fails
-/// closed; callers may retry without inventing or reusing a visible identity.
+/// Reserve the name durably before publishing it. Busy history fails closed;
+/// callers may retry without inventing or reusing a visible identity.
 pub fn allocate(
     history_path: &Path,
     language: &str,
@@ -3589,6 +3611,22 @@ pub fn allocate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One line cut short must not leave the project without names for good.
+    #[test]
+    fn an_unreadable_history_line_costs_only_its_own_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("agent-names.jsonl");
+        let mut content = b"\"Maple\"\n\xff\xfe\n\"  \"\n\"Oak\"\n\"Ced".to_vec();
+        std::fs::write(&path, &content).unwrap();
+
+        remember(&path, &HashSet::from(["Birch".to_string()])).unwrap();
+
+        content.extend_from_slice(b"\n\"Birch\"\n");
+        assert_eq!(std::fs::read(&path).unwrap(), content);
+        let (_lock, used) = locked_history(&path).unwrap();
+        assert_eq!(used, ["maple", "oak", "birch"].map(str::to_string).into());
+    }
 
     #[test]
     fn rename_preserves_member_and_session_facts_and_rejects_invalid_or_stale_drafts() {
@@ -5995,12 +6033,10 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_or_busy_history_refuses_without_reusing_an_identity() {
+    fn busy_history_refuses_without_reusing_an_identity() {
         use fs2::FileExt;
         let temp = tempfile::tempdir().unwrap();
         let history = temp.path().join("names.jsonl");
-        std::fs::write(&history, "broken record\n").unwrap();
-        assert!(allocate(&history, "en", &HashSet::new(), &HashSet::new()).is_err());
         std::fs::write(&history, "").unwrap();
         let lock = std::fs::File::open(&history).unwrap();
         lock.lock_exclusive().unwrap();

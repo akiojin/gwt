@@ -218,13 +218,7 @@ fn setup_search_fixture_with_script(payload: &str, script: &str) -> SearchFixtur
         gwt_core::index_coordinator::coordinator_root(),
     );
 
-    let python = gwt_core::runtime::project_index_python_path();
-    fs::create_dir_all(python.parent().expect("python parent")).expect("create venv dir");
-    fs::write(&python, script).expect("write fake python");
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).expect("chmod");
-    }
+    gwt_core::test_support::write_fake_project_index_python(script);
 
     SearchFixture {
         _tmp: tmp,

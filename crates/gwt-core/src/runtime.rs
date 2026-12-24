@@ -19,8 +19,16 @@ const REQUIREMENTS_FILE: &str = "project_index_requirements.txt";
 const RUNTIME_MANIFEST_FILE: &str = "project_index_runtime_manifest.json";
 const VERSIONED_RUNNER_DIR: &str = "runners";
 const VERSIONED_VENV_DIR: &str = "venvs";
+/// Reports the version, then the executable that is really running.
 const PYTHON_VERSION_SNIPPET: &str =
-    "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')";
+    "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}'); print(sys.executable)";
+/// Python minors that `project_index_requirements.txt` can be installed on.
+///
+/// Issue #8954: the newest interpreter on PATH may have no onnxruntime wheel
+/// yet, and a venv made with it can never become usable. Raise the upper bound
+/// only after every pinned requirement resolves on that Python version.
+const SUPPORTED_PYTHON_MINORS: std::ops::RangeInclusive<u32> = 10..=14;
+const SUPPORTED_PYTHON_VERSIONS: &str = "Python 3.10 to 3.14";
 const PROJECT_INDEX_RUNTIME_ERROR_PREFIX: &str = "[gwt-project-index-runtime]";
 const PROJECT_INDEX_PYTHON_INSTALL_REQUIRED_PREFIX: &str = "[gwt-project-index-python-install]";
 
@@ -575,7 +583,33 @@ fn parse_python_version(version_str: &str) -> std::result::Result<(u32, u32), St
 }
 
 fn supported_project_index_python_version(major: u32, minor: u32) -> bool {
-    major == 3 && minor >= 10
+    major == 3 && SUPPORTED_PYTHON_MINORS.contains(&minor)
+}
+
+/// Read the probe output: the version, and the interpreter that printed it.
+///
+/// A launcher or version-manager shim may be a script, but the interpreter
+/// behind it is a program. A script there means that something replaced it.
+fn parse_python_probe(stdout: &str) -> std::result::Result<(u32, u32, String), String> {
+    let mut lines = stdout.lines().map(str::trim);
+    let version = lines.next().unwrap_or_default().to_string();
+    let (major, minor) = parse_python_version(&version)?;
+    let executable = lines
+        .next()
+        .filter(|line| !line.is_empty())
+        .ok_or_else(|| "the version probe did not name the running interpreter".to_string())?;
+    let mut head = [0_u8; 2];
+    // Windows Store entries cannot be opened as files, so only a script is refused.
+    let is_script = fs::File::open(executable)
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut head))
+        .is_ok()
+        && head == *b"#!";
+    if is_script {
+        return Err(format!(
+            "the version probe named {executable}, which is a script and not Python itself"
+        ));
+    }
+    Ok((major, minor, version))
 }
 
 fn is_windows_store_python_alias(path: &Path) -> bool {
@@ -617,13 +651,11 @@ fn python_version(
         ));
     }
 
-    let version_str = output.stdout.trim().to_string();
-    let (major, minor) = parse_python_version(&version_str)?;
-    Ok((major, minor, version_str))
+    parse_python_probe(&output.stdout)
 }
 
 fn project_index_python_install_guidance() -> String {
-    "Project index runtime requires Python 3.10+ on PATH. Install Python and ensure `python` or `py -3` works before reopening gwt.".into()
+    format!("Project index runtime requires {SUPPORTED_PYTHON_VERSIONS} on PATH. Install one of them and ensure `python` or `py -3` works before reopening gwt.")
 }
 
 fn find_bootstrap_python() -> std::result::Result<BootstrapPython, String> {
@@ -639,7 +671,7 @@ where
     Probe: Fn(&Path, &[&str]) -> std::result::Result<(u32, u32, String), String>,
 {
     let mut saw_candidate = false;
-    let mut last_issue = None;
+    let mut issues: Vec<String> = Vec::new();
 
     for candidate in system_python_candidates() {
         let Some(path) = resolve(candidate.executable.as_str()) else {
@@ -655,7 +687,7 @@ where
                 } else {
                     ""
                 };
-                last_issue = Some(format!(
+                issues.push(format!(
                     "{}{} could not report a usable Python version: {error}",
                     path.display(),
                     alias_note
@@ -664,13 +696,16 @@ where
             }
         };
         if supported_project_index_python_version(major, minor) {
+            for issue in &issues {
+                tracing::warn!(%issue, "skipped a Python that cannot run the project index");
+            }
             return Ok(BootstrapPython {
                 program: path,
                 prefix_args: candidate.prefix_args,
             });
         }
-        last_issue = Some(format!(
-            "{} reported Python {version}; project index requires Python 3.10+",
+        issues.push(format!(
+            "{} reported Python {version}; project index requires {SUPPORTED_PYTHON_VERSIONS}",
             path.display()
         ));
     }
@@ -683,8 +718,8 @@ where
     }
 
     let detail = format!(
-        "No supported Python 3.10+ bootstrap candidate was usable. {}",
-        last_issue.unwrap_or_else(project_index_python_install_guidance)
+        "No supported Python bootstrap candidate was usable ({SUPPORTED_PYTHON_VERSIONS}). {}",
+        issues.join("; ")
     );
     Err(tag_project_index_runtime_error(
         ProjectIndexRuntimeErrorKind::RuntimeUnavailable,
@@ -1152,6 +1187,82 @@ mod tests {
         assert_eq!(selected.program, supported_python);
     }
 
+    /// Issue #8954 AC-3: a Python newer than the pinned requirements support is
+    /// skipped, and the reason stays visible when nothing else is usable.
+    #[test]
+    fn a_python_newer_than_the_requirements_support_is_skipped() {
+        let newest = PathBuf::from("/tmp/python3.15");
+        let supported = PathBuf::from("/tmp/python3.11");
+        let probe = |path: &Path, _: &[&str]| {
+            if path == Path::new("/tmp/python3.15") {
+                Ok((3, 15, "3.15".to_string()))
+            } else {
+                Ok((3, 11, "3.11".to_string()))
+            }
+        };
+        let selected = find_bootstrap_python_with(
+            |name| match name {
+                "python3.13" => Some(newest.clone()),
+                "python3.12" => Some(supported.clone()),
+                _ => None,
+            },
+            probe,
+        )
+        .expect("bootstrap python");
+        assert_eq!(selected.program, supported);
+
+        let error = find_bootstrap_python_with(
+            |name| (name == "python3.13").then(|| newest.clone()),
+            probe,
+        )
+        .expect_err("an unsupported Python must not make a venv");
+        let detail = project_index_runtime_error_detail(&error);
+        assert!(detail.contains("reported Python 3.15"), "{detail}");
+        assert!(detail.contains("Python 3.10 to 3.14"), "{detail}");
+    }
+
+    /// Issue #8954 AC-4: every refused candidate is named, not only the last.
+    #[test]
+    fn every_refused_python_is_named_in_the_diagnostic() {
+        let error = find_bootstrap_python_with(
+            |name| match name {
+                "python3.13" => Some(PathBuf::from("/tmp/replaced-python")),
+                "python3.12" => Some(PathBuf::from("/tmp/python3.9")),
+                _ => None,
+            },
+            |path, _| {
+                if path == Path::new("/tmp/replaced-python") {
+                    parse_python_probe("")
+                } else {
+                    Ok((3, 9, "3.9".into()))
+                }
+            },
+        )
+        .expect_err("no usable candidate");
+        assert!(error.contains("/tmp/replaced-python"), "{error}");
+        assert!(error.contains("/tmp/python3.9"), "{error}");
+    }
+
+    /// Issue #8954 AC-4: a script that claims to be Python is not Python.
+    #[test]
+    fn a_python_that_is_really_a_script_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("python3.12");
+        fs::write(&script, "#!/bin/sh\necho 3.12\n").unwrap();
+        let program = dir.path().join("real-python");
+        fs::write(&program, b"\x7fELF").unwrap();
+
+        let error = parse_python_probe(&format!("3.12\n{}\n", script.display())).unwrap_err();
+        assert!(error.contains("is a script"), "{error}");
+        assert_eq!(
+            parse_python_probe(&format!("3.12\n{}\n", program.display())).unwrap(),
+            (3, 12, "3.12".to_string())
+        );
+        // A fake that answers the version alone, or with some other text.
+        assert!(parse_python_probe("3.12\n").is_err());
+        assert!(parse_python_probe("{\"ok\":false}\n").is_err());
+    }
+
     #[test]
     fn find_bootstrap_python_with_returns_install_guidance_when_missing() {
         let error =
@@ -1163,7 +1274,7 @@ mod tests {
             Some(ProjectIndexRuntimeErrorKind::PythonInstallRequired)
         );
         let detail = project_index_runtime_error_detail(&error);
-        assert!(detail.contains("Python 3.10+"));
+        assert!(detail.contains("Python 3.10 to 3.14"));
         assert!(detail.contains("py -3"));
         assert!(detail.contains("python"));
     }
@@ -1249,7 +1360,7 @@ mod tests {
             Some(ProjectIndexRuntimeErrorKind::PythonInstallRequired)
         );
         let detail = project_index_runtime_error_detail(&wrapped);
-        assert!(detail.contains("Python 3.10+"));
+        assert!(detail.contains("Python 3.10 to 3.14"));
     }
 
     #[test]
@@ -1323,6 +1434,8 @@ mod tests {
         assert!(parse_python_version("3").is_err());
         assert!(supported_project_index_python_version(3, 10));
         assert!(!supported_project_index_python_version(3, 9));
+        assert!(supported_project_index_python_version(3, 14));
+        assert!(!supported_project_index_python_version(3, 15));
 
         assert!(is_windows_store_python_alias(Path::new(
             "/Users/example/AppData/Local/Microsoft/WindowsApps/python.exe"

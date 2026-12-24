@@ -74,7 +74,15 @@ pub fn load_pm_for_restore(
     gwt_agent::validate_session_id_path_component(id).map_err(invalid)?;
     let saved = match Session::load(&sessions.join(format!("{id}.toml"))) {
         Ok(session) => Some(session),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        // A file that is no Session has no conversation to protect either.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+            ) =>
+        {
+            None
+        }
         Err(error) => return Err(error),
     };
     verify_registration(root, registration, saved.as_ref())?;

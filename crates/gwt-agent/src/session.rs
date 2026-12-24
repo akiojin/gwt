@@ -880,10 +880,16 @@ impl Session {
     /// Persist with the existing Session update transaction before retrying.
     pub fn record_interruption(&mut self) {
         self.consecutive_interruptions = self.consecutive_interruptions.saturating_add(1).min(2);
-        if self.consecutive_interruptions == 2 {
+        if self.interrupted_repeatedly() {
             self.restore_window_on_startup = false;
         }
         self.update_status(AgentStatus::Interrupted);
+    }
+
+    /// The conversation was interrupted again right after its one automatic
+    /// resume. Only a person may resume it now.
+    pub fn interrupted_repeatedly(&self) -> bool {
+        self.consecutive_interruptions >= 2
     }
 
     /// Carry the retry budget into an exact automatic-resume successor before spawn.
