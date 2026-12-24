@@ -205,7 +205,7 @@ fn the_release_is_created_only_after_every_build_succeeded() {
         .split("\n  upload-release:\n")
         .nth(1)
         .expect("release.yml must keep the upload-release job");
-    assert!(upload.contains("needs: [create-tag, build-gwt, build-msi, build-dmg]"));
+    assert!(upload.contains("needs: [create-tag, build-gwt, build-msi, build-dmg, "));
     let download = upload
         .find("uses: actions/download-artifact@")
         .expect("upload-release must download every asset first");
