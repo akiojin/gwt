@@ -1713,6 +1713,15 @@ fn run_monitor_question_answer<E: CliEnv>(
         )));
     }
     let project_root = issue_monitor_project_root(env, project_root)?;
+    // The answer is a person's. An agent that parked the question must not be
+    // the one that settles it.
+    if super::pm::ambient_session_id().is_some()
+        && !super::pm::caller_is_registered_pm(&project_root)
+    {
+        return Err(SpecOpsError::Validation(
+            "Questions are answered by the user or the registered project PM. Wait for the answer, or post what you found to the Board.".into(),
+        ));
+    }
     let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
     let (_, issue_number) = crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
@@ -19314,6 +19323,86 @@ command = "my-agent-cli"
             status["autonomous_mode"], true,
             "the PM's autonomous ON must persist"
         );
+    }
+
+    /// The agent that parked a question, or any other one, does not settle it.
+    #[test]
+    fn a_parked_question_is_answered_by_the_user_or_the_registered_pm() {
+        use gwt_core::test_support::ScopedEnvOverride;
+
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        crate::pm_registry::try_register_pm(
+            &crate::pm_registry::pm_prefs_path_for_repo_path(&repo),
+            crate::pm_registry::PmRegistration {
+                session_id: "pm-session".to_string(),
+                agent_id: "claude".to_string(),
+                worktree_path: repo.to_string_lossy().into_owned(),
+                created_at: None,
+                consecutive_crashes: 0,
+                next_not_before: None,
+            },
+            |_| false,
+        )
+        .expect("register PM");
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+
+        for (caller, accepted) in [
+            (Some("asking-session"), false),
+            (Some("pm-session"), true),
+            (None, true),
+        ] {
+            let question = crate::autonomous_handoff::AutonomousQuestionHandoff::new(
+                "handoff-1".to_string(),
+                &crate::autonomous_handoff::AutonomousExecutionContext {
+                    issue_number: 7,
+                    session_id: "asking-session".to_string(),
+                },
+                "codex",
+                "ask_user_question",
+                crate::autonomous_handoff::ExtractedQuestion {
+                    question: "Proceed?".to_string(),
+                    options: Vec::new(),
+                },
+                "2026-12-24T00:00:00Z",
+            );
+            crate::save_issue_monitor_prefs(
+                &prefs_path,
+                &crate::IssueMonitorPrefs {
+                    autonomous_handoffs: vec![question],
+                    ..crate::IssueMonitorPrefs::default()
+                },
+            )
+            .expect("park a question");
+            let _caller = match caller {
+                Some(session) => ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session),
+                None => ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV),
+            };
+
+            let result = run(
+                &mut env,
+                IssueCommand::MonitorQuestionAnswer {
+                    project_root: Some(repo.clone()),
+                    handoff_id: "handoff-1".to_string(),
+                    answer: "Proceed".to_string(),
+                },
+                &mut String::new(),
+            );
+
+            assert_eq!(result.is_ok(), accepted, "{caller:?}: {result:?}");
+            let saved = crate::load_issue_monitor_prefs(&prefs_path).expect("prefs");
+            assert_eq!(
+                saved.autonomous_handoffs[0].answer.is_some(),
+                accepted,
+                "{caller:?}"
+            );
+        }
     }
 
     /// SPEC #4778 AC-1: the exemption is the registered PM and nobody else.
