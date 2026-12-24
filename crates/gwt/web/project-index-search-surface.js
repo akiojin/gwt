@@ -47,6 +47,7 @@ const isFileScope = scope => FILE_SCOPES.includes(scope);
 // - focusOrSpawnPreset / knowledgeKindForPreset / requestKnowledgeDetail:
 //   opening an Issue, owned by app.js.
 // - focusBoardEntry(id): open the Board at one post.
+// - openSpec(id): open the Specs screen at one specification.
 // - showFile({ worktree, branch, path }): show a file of one worktree.
 // - renderIndexPanelInAllSettingsWindows: status fan-out hook of Settings.
 // - requestFullIndexStatusRefresh(): read the status of every worktree.
@@ -59,6 +60,7 @@ export function createProjectIndexSearchSurface({
   activeProjectTab,
   focusOrSpawnPreset,
   focusBoardEntry,
+  openSpec,
   showFile,
   knowledgeKindForPreset,
   requestKnowledgeDetail,
@@ -529,6 +531,7 @@ export function createProjectIndexSearchSurface({
       case "spec":
         return indexResultTargetNumber(target) !== null;
       case "spec_file":
+        return Boolean(target.id);
       case "file":
         return Boolean(target.path);
       case "work":
@@ -542,8 +545,7 @@ export function createProjectIndexSearchSurface({
     }
   }
 
-  // Files were searched in the chosen worktree, specifications in the
-  // project's own folder.
+  // A file opens in the worktree it was searched in.
   function showFileOfWorktree(path, hash) {
     const projectRoot = activeProjectTab()?.project_root || "";
     const found = indexWorktreeEntries(activeIndexStatus())
@@ -562,9 +564,8 @@ export function createProjectIndexSearchSurface({
       case "spec":
         openKnowledgeIndexResultTarget("spec", target);
         break;
-      // The file itself, until specifications have a screen.
       case "spec_file":
-        showFileOfWorktree(target.path, "");
+        openSpec(target.id);
         break;
       case "file":
         showFileOfWorktree(target.path, worktreeHash);

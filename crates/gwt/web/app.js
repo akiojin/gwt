@@ -884,6 +884,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // These live in surfaces whose factories run after this one, so close
         // over the bindings instead of passing consts that are not set yet.
         focusBoardEntry: (entryId) => focusBoardEntry(entryId),
+        openSpec: (id) => {
+          projectSpecs.openSpec(id);
+          openSurface("specs");
+        },
         showFile: (target) => {
           repositoryScreen.showFile(target);
           openSurface("branches");

@@ -993,6 +993,61 @@ test.describe("Project Index status surface", () => {
       expect(errors, "zero console/page errors").toEqual([]);
     });
 
+    // FR-011: a specification opens on the Specs screen.
+    for (const [width, height] of [[1440, 1000], [390, 844]]) {
+      test(`a specification opens on its screen at ${width}px`, async ({ page }, info) => {
+        const errors: string[] = [];
+        page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+        page.on("pageerror", error => errors.push(String(error)));
+        await page.setViewportSize({ width, height });
+        await installEmbeddedRoutes(page);
+        await installIndexStatusBackend(page, {
+          state: "ready", scopes: { specs: { healthy: true, repair_required: false, document_count: 168 } }, worktrees: {},
+        });
+        await page.goto(APP_URL);
+        const { root } = await openIndexSearchPanel(page);
+        await page.evaluate(() => {
+          const socket = window.__gwtFixtureWebSocket;
+          const send = socket.send.bind(socket);
+          const source = { branch: "develop", commit: "0123456789abcdef0123456789abcdef01234567", committed_at: "2026-12-24T10:00:00Z" };
+          const spec = { id: "terminal-pool", area: "terminal", title: "Terminal pool and its limits", version: 2, revision: 1,
+            status: "current", issues: [], depends_on: [], purpose: "Keeps a tenth free.", requirements: 1, acceptance: 0 };
+          const entry = { id: "FR-001", progress: null,
+            nodes: [{ type: "paragraph", children: [{ type: "text", text: "The pool leaves a tenth of the limit free." }] }] };
+          socket.send = raw => {
+            send(raw);
+            const message = JSON.parse(raw);
+            if (message.kind !== "load_specs") return;
+            socket.emit(message.spec
+              ? { kind: "spec_detail", request_id: message.request_id, view: { source, spec, url: null,
+                sections: [{ kind: "requirements", heading: "Requirements", entries: [entry] }] } }
+              : { kind: "specs", request_id: message.request_id, view: { source, specs: [spec], unreadable: [] } });
+          };
+        });
+        await root.locator(".index-search-input").fill("pool limit");
+        const request = await page.waitForFunction(() => window.__gwtFixtureWebSocket.recordedSends.map(raw => JSON.parse(raw))
+          .findLast(message => message.kind === "search_project_index" && message.query === "pool limit")).then(handle => handle.jsonValue());
+        await page.evaluate(payload => window.__gwtFixtureWebSocket.emit(payload), {
+          kind: "project_index_search_results", id: request.id, request_id: request.request_id, query: "pool limit",
+          results: [{ scope: "specs", title: "Terminal pool and its limits", subtitle: "specs/terminal/terminal-pool.md", preview: "The pool",
+            matched_terms: ["pool", "limit"], target: { kind: "spec_file", id: "terminal-pool", path: "specs/terminal/terminal-pool.md" } }],
+        });
+        if (width < 720) await root.locator(".index-result-row").click();
+        else await root.locator("[data-action='open-index-result']").click();
+
+        const detail = page.locator("[data-specs-detail]");
+        await expect(detail.getByRole("heading", { level: 2, name: "Terminal pool and its limits" })).toBeVisible();
+        await expect(detail.locator('[data-spec-item="FR-001"]')).toContainText("a tenth of the limit free");
+        const asked = await page.evaluate(() => window.__gwtFixtureWebSocket.recordedSends.map(raw => JSON.parse(raw))
+          .filter(message => message.kind === "load_specs").map(message => message.spec ?? "list").sort());
+        expect(asked, "the spec and the list are read once").toEqual(["list", "terminal-pool"]);
+        const path = info.outputPath(`search-open-spec-${width}.png`);
+        await page.screenshot({ path });
+        await info.attach(`search-open-spec-${width}`, { path, contentType: "image/png" });
+        expect(errors, "zero console/page errors").toEqual([]);
+      });
+    }
+
     // FR-011, and repository-browser-window.md FR-092 / AC-047.
     for (const [width, height] of [[1440, 1000], [390, 844]]) {
       test(`a file opens in the worktree it was found in at ${width}px`, async ({ page }, info) => {

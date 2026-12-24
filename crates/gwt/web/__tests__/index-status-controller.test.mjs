@@ -55,6 +55,7 @@ async function indexHealthFixture(t, onSettings = () => {}, scheduleFrame, saved
   const controller = createProjectIndexSearchSurface({
     focusOrSpawnPreset: preset => { opened.push(preset); return 'issue-1'; },
     focusBoardEntry: id => opened.push(`board:${id}`),
+    openSpec: id => opened.push(`spec-screen:${id}`),
     showFile: ({ worktree, branch, path }) => opened.push(`${worktree}|${branch}|${path}`),
     knowledgeKindForPreset: preset => preset === 'spec' ? 'issue' : preset,
     requestKnowledgeDetail: (_, kind, number) => opened.push(`${kind}:${number}`),
@@ -362,15 +363,16 @@ test("Up and Down choose, Enter opens, and each kind of result opens its own scr
   press('ArrowDown');
   assert.equal(selected(), '7');
   assert.deepEqual(opened, ['issue', 'issue:1', 'spec', 'issue:2',
+    'spec-screen:logs', 'spec-screen:new', 'issue', 'issue:3', 'board:post',
     // Without an index status only the project's own folder is known.
-    '/repo||specs/gui/logs.md', '/repo||specs/gui/new.md', 'issue', 'issue:3', 'board:post', '/repo||src/main.rs']);
+    '/repo||src/main.rs']);
   click('[data-result-index="0"]');
   assert.equal(opened.length, 10, 'the first press chooses');
   click('[data-result-index="0"]');
   assert.equal(opened.at(-1), 'issue:1', 'a press on the chosen one opens it');
 });
 
-test("a file opens in the worktree it was searched in, a specification in the project's own", async t => {
+test("a file opens in the worktree it was searched in, a specification on its own screen", async t => {
   const { controller, body, submit, answer, flush, click, fire, opened, sent } = await indexHealthFixture(t);
   const files = { wt: HEALTHY, other: HEALTHY };
   controller.setIndexStatus('/repo', {
@@ -395,7 +397,7 @@ test("a file opens in the worktree it was searched in, a specification in the pr
   click('[data-action="open-index-result"]');
   click('[data-result-index="1"]');
   click('[data-action="open-index-result"]');
-  assert.deepEqual(opened, ['/work/7|work/issue-7|src/main.rs', '/repo|develop|specs/ports.md']);
+  assert.deepEqual(opened, ['/work/7|work/issue-7|src/main.rs', 'spec-screen:ports']);
   assert.equal(sent.length, before, 'the search window itself reads no file');
 });
 
