@@ -5,6 +5,7 @@
 //! screens show and applies their requests.
 
 use std::{
+    collections::BTreeSet,
     io::Read,
     sync::{mpsc, Arc},
 };
@@ -161,6 +162,7 @@ pub(crate) fn execution_environments_view(
             |(project, (saved, list))| ProjectExecutionEnvironmentsView {
                 project_root: project.root.display().to_string(),
                 saved: *saved,
+                follows: project.prefs.environments_off.is_some(),
                 entries: list
                     .iter()
                     .map(|entry| ProjectExecutionEnvironmentView {
@@ -175,6 +177,7 @@ pub(crate) fn execution_environments_view(
                     })
                     .collect(),
                 docker_services: Vec::new(),
+                sign_ins_off: project.prefs.sign_ins_off.iter().cloned().collect(),
             },
         );
     let (pm_saved, pm_list) = store.pm_list();
@@ -398,14 +401,34 @@ pub(crate) fn project_list_for_ids(
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let normalized = gwt::normalize_project_execution_environments(list.clone());
-    if normalized.len() != list.len() {
-        return Err(
-            "Two environments on the list start sessions with the same tool. Keep one of them."
-                .into(),
-        );
+    Ok(gwt::normalize_project_execution_environments(list))
+}
+
+/// What the project leaves out of this computer's environments once it uses
+/// `list`, or `None` when it keeps a list of its own: one it saved before, or
+/// one with a tool that is not registered as an environment.
+pub(crate) fn environments_left_out(
+    store: &Store,
+    prefs: &gwt::IssueMonitorPrefs,
+    list: &[ProjectExecutionEnvironment],
+) -> Option<BTreeSet<String>> {
+    let registered = || {
+        list.iter()
+            .all(|entry| store.environment(&entry.environment_id).is_some())
+    };
+    if prefs.environments_off.is_none()
+        && !(prefs.execution_environments.is_empty() && registered())
+    {
+        return None;
     }
-    Ok(normalized)
+    Some(
+        store
+            .environments
+            .iter()
+            .map(|environment| environment.id.clone())
+            .filter(|id| !list.iter().any(|entry| entry.environment_id == *id))
+            .collect(),
+    )
 }
 
 /// `list` with the given Docker values of one entry replaced.
@@ -430,7 +453,8 @@ pub(crate) fn project_list_with_docker(
 
 /// Each project's list once `environment_ids` are deleted, for the projects
 /// whose list has to change. A list that would become empty is left alone:
-/// that project goes back to choosing from its launch candidates.
+/// that project goes back to choosing from its launch candidates. A project
+/// that uses this computer's environments has no list to change.
 pub(crate) fn lists_without_environments(
     store: &Store,
     projects: &[KnownProject],
@@ -438,6 +462,7 @@ pub(crate) fn lists_without_environments(
 ) -> Vec<(PathBuf, Vec<ProjectExecutionEnvironment>)> {
     projects
         .iter()
+        .filter(|project| project.prefs.environments_off.is_none())
         .filter_map(|project| {
             let (_, list) = environments::project_list(store, &project.prefs);
             let kept: Vec<_> = list
@@ -752,20 +777,61 @@ impl AppRuntime {
         project_root: &Path,
         list: Vec<ProjectExecutionEnvironment>,
     ) -> Result<(), String> {
-        let publication = self.publish_issue_monitor_control(
+        self.save_project_environment_control(
             project_root,
             serde_json::json!({ "execution_environments": list }),
-        );
-        match publication {
+            |monitor| {
+                monitor.set_execution_environments(list);
+            },
+        )
+    }
+
+    fn save_project_environment_control(
+        &self,
+        project_root: &Path,
+        control: serde_json::Value,
+        local: impl FnOnce(&mut gwt::IssueMonitorState),
+    ) -> Result<(), String> {
+        match self.publish_issue_monitor_control(project_root, control) {
             Ok(()) => Ok(()),
             Err(error) if error.allows_local_fallback() => self
-                .commit_local_issue_monitor_control_for_project(project_root, |monitor| {
-                    monitor.set_execution_environments(list);
-                })
+                .commit_local_issue_monitor_control_for_project(project_root, local)
                 .map(|_| ())
                 .map_err(|error| error.to_string()),
             Err(error) => Err(error.to_string()),
         }
+    }
+
+    /// Use one sign-in of this computer in the project, or stop using it
+    /// there. The sign-in itself stays.
+    fn set_project_sign_in(
+        &self,
+        project_root: &Path,
+        account_id: &str,
+        on: bool,
+    ) -> Result<(), String> {
+        let store = environments::load().map_err(|error| error.to_string())?;
+        let mut off = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+            project_root,
+        ))
+        .map_err(|error| error.to_string())?
+        .sign_ins_off;
+        off.retain(|id| store.account(id).is_some());
+        if on {
+            off.remove(account_id);
+        } else {
+            if let Some(refusal) = store.sign_in_off_refusal(account_id, &off) {
+                return Err(refusal.0);
+            }
+            off.insert(account_id.to_string());
+        }
+        self.save_project_environment_control(
+            project_root,
+            serde_json::json!({ "sign_ins_off": off }),
+            |monitor| {
+                monitor.set_sign_ins_off(off);
+            },
+        )
     }
 
     pub(super) fn execution_environment_events(
@@ -935,6 +1001,18 @@ impl AppRuntime {
                     },
                 ),
                 None => Err("Open a project to change its execution environments.".into()),
+            },
+            FrontendEvent::UseComputerEnvironments => match context {
+                Some(context) => self.follow_computer_environments(
+                    &context.project_root,
+                    BTreeSet::new(),
+                    Some(BTreeSet::new()),
+                ),
+                None => Err("Open a project to change its execution environments.".into()),
+            },
+            FrontendEvent::SetProjectSignIn { account_id, on } => match context {
+                Some(context) => self.set_project_sign_in(&context.project_root, &account_id, on),
+                None => Err("Open a project to change its sign-ins.".into()),
             },
             FrontendEvent::SetPmExecutionEnvironments { environment_ids } => {
                 environments::mutate(|store| Ok(store.set_pm_list(&environment_ids)?))
@@ -1245,9 +1323,39 @@ impl AppRuntime {
         project_root: &Path,
         environment_ids: &[String],
     ) -> Result<(), String> {
-        self.change_project_execution_environments(project_root, |store, current| {
-            project_list_for_ids(store, &current, environment_ids)
-        })
+        let store = environments::load().map_err(|error| error.to_string())?;
+        let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+            project_root,
+        ))
+        .map_err(|error| error.to_string())?;
+        let (_, current) = environments::project_list(&store, &prefs);
+        let list = project_list_for_ids(&store, &current, environment_ids)?;
+        match environments_left_out(&store, &prefs, &list) {
+            Some(off) => self.follow_computer_environments(project_root, off, None),
+            None => self.save_project_execution_environments(project_root, list),
+        }
+    }
+
+    /// Use this computer's environments without `off`, and without
+    /// `sign_ins_off` when it is given.
+    fn follow_computer_environments(
+        &self,
+        project_root: &Path,
+        off: BTreeSet<String>,
+        sign_ins_off: Option<BTreeSet<String>>,
+    ) -> Result<(), String> {
+        self.save_project_environment_control(
+            project_root,
+            serde_json::json!({
+                "environments_off": { "off": off, "sign_ins_off": sign_ins_off }
+            }),
+            |monitor| {
+                monitor.follow_environments(off);
+                if let Some(ids) = sign_ins_off {
+                    monitor.set_sign_ins_off(ids);
+                }
+            },
+        )
     }
 
     fn change_project_execution_environments(
@@ -1669,7 +1777,48 @@ mod tests {
 
         assert!(save(&[]).unwrap_err().contains("at least one"));
         assert!(save(&["gone"]).unwrap_err().contains("no longer exists"));
-        assert!(save(&["codex", "codex"]).unwrap_err().contains("same tool"));
+        assert_eq!(save(&["codex", "codex"]).unwrap().len(), 1);
+    }
+
+    /// runtime-environment-model FR-015: the first choice leaves out what is
+    /// switched off, and a list saved before stays the project's own.
+    #[test]
+    fn a_first_choice_follows_the_computer_and_a_saved_list_stays() {
+        let left_out = |known: &KnownProject, ids: &[&str]| {
+            let store = store();
+            let (_, current) = environments::project_list(&store, &known.prefs);
+            let ids: Vec<_> = ids.iter().map(|id| id.to_string()).collect();
+            let list = project_list_for_ids(&store, &current, &ids).unwrap();
+            environments_left_out(&store, &known.prefs, &list)
+        };
+        let off = |ids: &[&str]| Some(ids.iter().map(|id| id.to_string()).collect());
+        let mut new = project("new", &["codex"], &[]);
+        assert_eq!(
+            left_out(&new, &["codex", "claude"]),
+            off(&["claude:hermes"])
+        );
+        let own = project("own", &["codex"], &[("codex", "codex")]);
+        assert_eq!(left_out(&own, &["codex", "claude"]), None);
+        // A tool without an environment can only stand on a list.
+        let custom = project("custom", &["my-agent"], &[]);
+        assert_eq!(left_out(&custom, &["my-agent", "codex"]), None);
+
+        new.prefs.environments_off = Some(BTreeSet::from(["claude".to_string()]));
+        assert_eq!(
+            left_out(&new, &["claude"]),
+            off(&["codex", "claude:hermes"])
+        );
+        let shown = view(std::slice::from_ref(&new), Some("/projects/new"))
+            .project
+            .unwrap();
+        assert!(shown.follows);
+        let ids: Vec<_> = shown
+            .entries
+            .iter()
+            .map(|entry| entry.environment_id.as_str())
+            .collect();
+        assert_eq!(ids, ["codex", "claude:hermes"]);
+        assert!(lists_without_environments(&store(), &[new], &["codex".into()]).is_empty());
     }
 
     /// Issue #4777 AC-DK1 and AC-DK2.

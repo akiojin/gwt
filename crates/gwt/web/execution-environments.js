@@ -542,6 +542,8 @@ export function createExecutionEnvironments({
     onUpdate: (id, change) => request({ kind: "update_execution_environment", environment_id: id, ...change }),
     onDelete: id => request({ kind: "delete_execution_environment", environment_id: id }, { name: "environments", key: null }),
     onSetProjectEnvironments: ids => request({ kind: "set_project_execution_environments", environment_ids: ids }),
+    onUseComputerEnvironments: () => request({ kind: "use_computer_environments" }),
+    onSetProjectSignIn: (id, on) => request({ kind: "set_project_sign_in", account_id: id, on }),
     onSetProjectDocker: (id, docker) => request({ kind: "set_project_environment_docker", environment_id: id, ...docker }),
     onMove: (id, direction) => {
       const { rows } = model.read();

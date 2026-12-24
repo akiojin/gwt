@@ -591,6 +591,17 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             },
             "agents",
         ),
+        FrontendEvent::ChangeProjectCrew { change, .. } => FrontendUserActionLog::new(
+            match change.as_ref() {
+                gwt::ProjectCrewChange::Off { .. } => "leave_out_project_agent",
+                gwt::ProjectCrewChange::On { .. } => "use_project_agent",
+                gwt::ProjectCrewChange::Reset { .. } => "reset_project_agent",
+                gwt::ProjectCrewChange::ResetAll => "reset_project_agents",
+                gwt::ProjectCrewChange::Change { .. } => "change_project_agent",
+                gwt::ProjectCrewChange::Save { .. } => "save_project_agent",
+            },
+            "agents",
+        ),
         FrontendEvent::StartToolSignIn { tool } => {
             FrontendUserActionLog::new("start_tool_sign_in", "first_run_setup").agent(tool)
         }
@@ -620,6 +631,18 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             "set_project_execution_environments",
             "execution_environments",
         ),
+        FrontendEvent::UseComputerEnvironments => {
+            FrontendUserActionLog::new("use_computer_environments", "execution_environments")
+        }
+        FrontendEvent::SetProjectSignIn { account_id, on } => FrontendUserActionLog::new(
+            if *on {
+                "use_project_sign_in"
+            } else {
+                "leave_out_project_sign_in"
+            },
+            "execution_environments",
+        )
+        .target(account_id.clone()),
         FrontendEvent::SetProjectEnvironmentDocker { environment_id, .. } => {
             FrontendUserActionLog::new("set_project_environment_docker", "execution_environments")
                 .target(environment_id.clone())

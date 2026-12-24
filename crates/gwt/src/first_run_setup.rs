@@ -257,7 +257,7 @@ impl SetupCrewView {
             pm: view(pm),
             agents: members
                 .iter()
-                .filter(|member| !member.traits.dedicated_pm)
+                .filter(|member| !member.traits.dedicated_pm && member.only_projects.is_empty())
                 .map(view)
                 .collect(),
             created: true,

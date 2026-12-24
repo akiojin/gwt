@@ -212,8 +212,8 @@ pub use index_worker::{
 pub use issue_monitor::{
     acknowledge_autonomous_handoff_user_prompt_submit_from_prefs,
     append_issue_monitor_requeue_reason, bind_autonomous_handoff_delivery_target_from_prefs,
-    claim_alongside_launch, clear_issue_monitor_authority_fence, clear_wait_on_record,
-    decide_merged_issue_settlement, declare_wait_on_record,
+    change_project_crew, claim_alongside_launch, clear_issue_monitor_authority_fence,
+    clear_wait_on_record, decide_merged_issue_settlement, declare_wait_on_record,
     establish_issue_monitor_authority_fence, fail_launch_reservation,
     fail_waiting_alongside_launch, invalidate_wait_on_record, is_auto_improve_candidate,
     is_legacy_git_launch_failure_for_project, issue_monitor_authority_fence_path,
@@ -265,6 +265,7 @@ pub use issue_monitor::{
     IssueMonitorWindowObservation, IssueMonitorWindowSnapshot, IssueReadinessFailure,
     LaunchProfileSelection, LaunchProfileSkip, MergedIssueDelivery, MergedIssueSettlement,
     MergedIssueSettlementAction, MonitorInboxState, NeedsHumanKind, PendingIssueMonitorEffect,
+    ProjectCrew, ProjectCrewChange, ProjectCrewMember, ProjectCrewView,
     ProjectExecutionEnvironment, AUTONOMOUS_WAIT_MAX_SECS, IDLE_WINDOW_SNAPSHOT_MAX_AGE_SECS,
     LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION, STRANDED_LAUNCHED_ROW_GRACE_SECS,
     UPDATE_DRAIN_RELEASE_OPERATION,

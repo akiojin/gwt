@@ -3,7 +3,7 @@
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     fs::OpenOptions,
     io::{self, Read, Write},
     path::Path,
@@ -44,6 +44,14 @@ pub struct AgentMember {
     /// agent, so a tool change never touches it.
     #[serde(default, skip_serializing_if = "AgentAvatar::is_unset")]
     pub avatar: AgentAvatar,
+    /// The only projects that use this agent (settings-and-profiles FR-035).
+    /// Empty for an agent of this computer.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub only_projects: BTreeSet<String>,
+    /// The project this roster was read for does not use this agent. It is
+    /// worked out for each project and never saved with the agent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left_out: bool,
 }
 
 /// Preset avatars an agent can choose (SPEC #7007 item 96). The GUI draws
@@ -248,10 +256,10 @@ pub fn apply_member_traits(
             .members
             .iter()
             .find(|member| member.agent_member_id == member_id)
-            .map(|member| &member.traits)
+            .map(|member| prefs.project_crew.traits(member))
     });
     if let Some(traits) = traits {
-        crate::launch_wizard::apply_agent_traits(profile, traits);
+        crate::launch_wizard::apply_agent_traits(profile, &traits);
     }
 }
 
@@ -368,7 +376,7 @@ impl AgentMemberAssignment {
 }
 
 impl AgentMember {
-    fn holds_pm_role(&self) -> bool {
+    pub(crate) fn holds_pm_role(&self) -> bool {
         self.traits.dedicated_pm
             || self.pm_project_key.is_some()
             || self
@@ -377,12 +385,18 @@ impl AgentMember {
                 .is_some_and(|assignment| assignment.role == AgentAssignmentRole::Pm)
     }
 
+    /// An agent its project leaves out takes nothing new; work it already has
+    /// is finished.
     pub fn implementation_eligible(&self) -> bool {
         !self.holds_pm_role()
-            && self
-                .assignment
-                .as_ref()
-                .is_none_or(|assignment| assignment.role == AgentAssignmentRole::Implementation)
+            && match &self.assignment {
+                Some(assignment) => assignment.role == AgentAssignmentRole::Implementation,
+                None => !self.left_out,
+            }
+    }
+
+    pub fn belongs_to_another_project(&self, key: &str) -> bool {
+        !self.only_projects.is_empty() && !self.only_projects.contains(key)
     }
 }
 
@@ -490,7 +504,19 @@ impl AgentRoster {
         // the workforce cap while excluding it from implementation selection.
         self.members
             .iter()
-            .filter(|member| !member.holds_pm_role())
+            .filter(|member| {
+                !member.holds_pm_role() && (!member.left_out || member.assignment.is_some())
+            })
+            .count()
+    }
+
+    /// Agents a project could use, with the ones it leaves out itself.
+    fn workforce(&self) -> usize {
+        self.members
+            .iter()
+            .filter(|member| {
+                !member.holds_pm_role() && (!member.left_out || member.only_projects.is_empty())
+            })
             .count()
     }
 
@@ -567,6 +593,8 @@ impl AgentRoster {
             assignment: None,
             traits: Default::default(),
             avatar: Default::default(),
+            only_projects: Default::default(),
+            left_out: false,
         });
         Ok(())
     }
@@ -578,7 +606,7 @@ impl AgentRoster {
         history: &Path,
         agent_id: &str,
     ) -> Result<(), String> {
-        while self.implementation_enabled_count() < size {
+        while self.workforce() < size {
             self.add(history, Some(canonical_tool(agent_id)?), None)?;
         }
         self.validate()
@@ -679,9 +707,14 @@ fn synchronize_roster_tools(
         .map(|profile| canonical_tool(&profile.agent_id))
         .collect::<Result<_, _>>()?;
     // Issue #7647: an agent may be running any of the project's environments.
-    let listed = crate::issue_monitor::normalize_project_execution_environments(
-        prefs.execution_environments.clone(),
-    );
+    let listed = crate::execution_environments::load()
+        .ok()
+        .and_then(|store| prefs.followed_environments(&store))
+        .unwrap_or_else(|| {
+            crate::issue_monitor::normalize_project_execution_environments(
+                prefs.execution_environments.clone(),
+            )
+        });
     let Some(roster) = prefs.agent_roster.as_mut() else {
         return Ok(());
     };
@@ -1075,6 +1108,8 @@ pub(crate) fn observed_project_member_seeds(
                 }),
                 traits: Default::default(),
                 avatar: Default::default(),
+                only_projects: Default::default(),
+                left_out: false,
             });
     }
     Ok(members)
@@ -2783,6 +2818,8 @@ pub fn adopt_project_member_session(
             }),
         traits: Default::default(),
         avatar: Default::default(),
+        only_projects: Default::default(),
+        left_out: false,
     };
     let mut seed = initial_project_members(root, &path, sessions_dir)?;
     if !seed

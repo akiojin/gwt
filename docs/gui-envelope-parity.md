@@ -99,6 +99,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `StartToolSignIn` | 人だけ | — | 操作元のブラウザ専用のターミナルで、AI ツールそのもののサインインを始める。初回セットアップの画面からの操作に限る。 |
 | `StartFirstRunSetup` | 人だけ | — | 新しい端末の PM と担当をまとめて作り、始める。初回セットアップの画面からの操作に限る。 |
 | `ChangeCrew` | 人だけ | — | この端末の PM と担当の 1 人について、名前、アイコン、速さ、性格を変える、足す、外す。人の画面操作に限る。 |
+| `ChangeProjectCrew` | 人だけ | — | このプロジェクトだけの担当の変更（外す、戻す、速さと性格、このプロジェクトだけの担当）。人の画面操作に限る。 |
 | `InspectProject` | 読み取り | — | プロジェクトを開く前に、書き込みの権限、ブランチ、必須の検査、課題、指示の文書、フォルダーの形を読む。何も変えない。 |
 | `LoadPmReports` | 一部対応 | `pm.report.list` | 永続化された PM レポートを取得できる。GUI の応答は PM の状態・テーマ・判断待ちと表示 revision を返し、レポートの一覧は載せない。 |
 | `LoadPmRequestTask` | 対応 | `pm.request_tasks.read` | PM への依頼タスクとその詳細を取得する。 |
@@ -190,6 +191,8 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `UpdateExecutionEnvironment` | 後回し | — | 実行環境の名前と実行時指定を変更する。実行環境の画面からの操作に限る（Issue #7741）。 |
 | `DeleteExecutionEnvironment` | 後回し | — | 実行環境を削除し、各プロジェクトのリストから外す。確認画面を経る操作に限る（Issue #7741）。 |
 | `SetProjectEnvironmentDocker` | 後回し | — | プロジェクトの利用可能な実行環境リストの 1 行に、Docker の service と lifecycle を保存する。プロジェクトの実行環境リストの画面からの操作に限る（Issue #4777）。 |
+| `SetProjectSignIn` | 人だけ | — | この端末のサインイン 1 つを、このプロジェクトで使うかどうかを保存する。サインイン自体は消さない。人の画面操作に限る。 |
+| `UseComputerEnvironments` | 人だけ | — | このプロジェクトの実行環境とサインインを、この端末と同じに戻す。人の画面操作に限る。 |
 | `SetProjectExecutionEnvironments` | 後回し | — | プロジェクトの利用可能な実行環境リストを優先度順で保存する。プロジェクト設定からの操作に限る（Issue #7741）。 |
 | `SetPmExecutionEnvironments` | 後回し | — | この端末の PM 専用の実行環境リストを優先度順で保存する。空のリストは保存側で拒否する。アプリ設定からの操作に限る（Issue #7732）。 |
 | `SetAgentExecutionEnvironments` | 後回し | — | エージェント設定から実行環境の優先度を保存する。空のリストはプロジェクト順を使う（Issue #7846）。 |

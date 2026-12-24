@@ -197,7 +197,7 @@ fn assignment_wait(
         roster
             .members
             .iter()
-            .any(|member| member.agent_member_id == id)
+            .any(|member| member.agent_member_id == id && !member.left_out)
     };
     let standing = standing_decision(schedule, host, number, work_failure);
     if standing.is_some_and(|decision| registered(&decision.agent_member_id)) {
@@ -703,7 +703,7 @@ impl IssueMonitorPrefs {
             .as_ref()?
             .members
             .iter()
-            .any(|member| member.agent_member_id == decision.agent_member_id)
+            .any(|member| member.agent_member_id == decision.agent_member_id && !member.left_out)
             .then_some(&decision.agent_member_id)
     }
 
@@ -1355,11 +1355,11 @@ impl IssueMonitorState {
                 .iter()
                 .find(|member| member.agent_member_id == id)
         });
-        let uses_environment =
-            !normalize_project_execution_environments(self.execution_environments.clone())
+        let uses_environment = self.environments_off.is_some()
+            || !normalize_project_execution_environments(self.execution_environments.clone())
                 .is_empty()
-                || crate::execution_environments::load()
-                    .is_ok_and(|store| store.agent_priority_ids(id).is_some());
+            || crate::execution_environments::load()
+                .is_ok_and(|store| store.agent_priority_ids(id).is_some());
         let tool_matches = (!uses_environment
             && self
                 .launch_profiles

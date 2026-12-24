@@ -528,6 +528,13 @@ pub enum FrontendEvent {
         #[serde(default)]
         request_id: Option<String>,
     },
+    /// Change the agents of the current project alone (settings-and-profiles
+    /// FR-035). Answered like [`Self::AgentRoster`].
+    ChangeProjectCrew {
+        project_key: String,
+        request_id: String,
+        change: Box<crate::issue_monitor::ProjectCrewChange>,
+    },
     /// Read or reassign the authenticated project's persistent Agent schedule.
     AgentSchedule {
         action: crate::issue_monitor::AgentScheduleAction,
@@ -1387,6 +1394,15 @@ pub enum FrontendEvent {
     /// order is the priority.
     SetProjectExecutionEnvironments {
         environment_ids: Vec<String>,
+    },
+    /// Use every execution environment and sign-in of this computer in the
+    /// project, also ones added later.
+    UseComputerEnvironments,
+    /// Use one sign-in of this computer in the project, or stop using it there
+    /// (runtime-environment-model FR-020).
+    SetProjectSignIn {
+        account_id: String,
+        on: bool,
     },
     /// Issue #4777: set the Docker service and lifecycle one entry of the
     /// current project's list starts its agents with. `null` clears a value;
@@ -2757,6 +2773,10 @@ pub struct AgentRosterView {
     #[serde(default)]
     pub revision_decimal: String,
     pub members: Vec<AgentRosterMemberView>,
+    /// What this project changes about the agents. The members above keep
+    /// this computer's own values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_crew: Option<crate::issue_monitor::ProjectCrewView>,
     pub capacity: usize,
     #[serde(default)]
     pub total_enabled: usize,
@@ -3010,10 +3030,16 @@ pub struct ProjectExecutionEnvironmentsView {
     /// `false` while the list is still the one derived from the project's
     /// launch candidates and has never been saved.
     pub saved: bool,
+    /// The project uses this computer's environments, also ones added later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows: bool,
     pub entries: Vec<ProjectExecutionEnvironmentView>,
     /// The services of the project's Docker setup, or none without one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docker_services: Vec<String>,
+    /// Sign-ins of this computer the project does not use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sign_ins_off: Vec<String>,
 }
 
 /// Issue #7732 (SPEC #7007 item 194): this machine's Project Manager

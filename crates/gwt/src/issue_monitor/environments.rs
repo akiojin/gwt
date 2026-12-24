@@ -20,9 +20,8 @@ pub struct ProjectExecutionEnvironment {
     pub docker_lifecycle_intent: Option<gwt_agent::DockerLifecycleIntent>,
 }
 
-/// Keep the first entry per tool: a project's launch candidates are unique
-/// per tool, so a second environment through the same tool could never be
-/// told apart from the first.
+/// Keep the first entry per environment. Several environments may start
+/// sessions with the same tool; a launch then takes the first of them.
 pub fn normalize_project_execution_environments(
     list: Vec<ProjectExecutionEnvironment>,
 ) -> Vec<ProjectExecutionEnvironment> {
@@ -35,7 +34,7 @@ pub fn normalize_project_execution_environments(
                 .docker_service
                 .map(|service| service.trim().to_string())
                 .filter(|service| !service.is_empty());
-            (!environment_id.is_empty() && seen.insert(tool.clone())).then_some(
+            (!environment_id.is_empty() && seen.insert(environment_id.clone())).then_some(
                 ProjectExecutionEnvironment {
                     environment_id,
                     tool,
@@ -80,7 +79,7 @@ impl IssueMonitorPrefs {
     /// The saved list's tools in priority order, or `None` when the list was
     /// never saved and launches choose as they always did.
     pub(super) fn environment_tools(&self) -> Option<Vec<String>> {
-        if self.execution_environments.is_empty() {
+        if self.execution_environments.is_empty() && self.environments_off.is_none() {
             return None;
         }
         let store = execution_environments::load().ok();
@@ -88,15 +87,58 @@ impl IssueMonitorPrefs {
     }
 
     fn environment_tools_in(&self, store: Option<&Store>) -> Option<Vec<String>> {
-        let list = normalize_project_execution_environments(self.execution_environments.clone());
-        (!list.is_empty()).then(|| {
+        let followed = store.and_then(|store| self.followed_environments(store));
+        // A project that uses none of this computer's environments waits; it
+        // never goes back to one it leaves out.
+        let follows = self.environments_off.is_some();
+        let list = match followed {
+            Some(list) => list
+                .into_iter()
+                .filter(|entry| {
+                    gwt_agent::resolve_agent_id(&entry.tool)
+                        .is_some_and(|tool| tool.supports_monitor_initial_prompt())
+                })
+                .collect(),
+            None if follows => Vec::new(),
+            None => normalize_project_execution_environments(self.execution_environments.clone()),
+        };
+        let mut seen = BTreeSet::new();
+        (follows || !list.is_empty()).then(|| {
             list.into_iter()
                 .filter(|entry| {
                     store.is_none_or(|store| !store.environment_was_deleted(&entry.environment_id))
                 })
                 .map(|entry| entry.tool)
+                .filter(|tool| seen.insert(tool.clone()))
                 .collect()
         })
+    }
+
+    /// This computer's environments in its order, without the ones the project
+    /// leaves out. `None` while the project keeps a list of its own.
+    pub(crate) fn followed_environments(
+        &self,
+        store: &Store,
+    ) -> Option<Vec<ProjectExecutionEnvironment>> {
+        let off = self.environments_off.as_ref()?;
+        let mut list: Vec<_> = store
+            .environments
+            .iter()
+            .filter(|environment| !off.contains(&environment.id))
+            .map(|environment| {
+                let kept = self
+                    .execution_environments
+                    .iter()
+                    .find(|entry| entry.environment_id == environment.id);
+                ProjectExecutionEnvironment {
+                    environment_id: environment.id.clone(),
+                    tool: environment.via_tool.clone(),
+                    ..kept.cloned().unwrap_or_default()
+                }
+            })
+            .collect();
+        store.order_environments(&mut list);
+        Some(list)
     }
 
     /// The tools launches use today, in the order they are tried. This is the
@@ -226,6 +268,10 @@ impl IssueMonitorPrefs {
     pub(crate) fn member_environment_allows_tool(&self, member_id: &str, tool: &str) -> bool {
         execution_environments::load().is_ok_and(|store| {
             self.member_environment_order(&store, member_id)
+                .or_else(|| {
+                    self.environments_off.as_ref()?;
+                    self.environment_tools_in(Some(&store))
+                })
                 .map_or_else(
                     || {
                         let id = self
@@ -500,6 +546,21 @@ impl IssueMonitorState {
         }
         self.execution_environments = list;
         true
+    }
+
+    /// Use this computer's environments without `off`. The project's Docker
+    /// values stay.
+    pub fn follow_environments(&mut self, off: BTreeSet<String>) -> bool {
+        let changed = self.environments_off.as_ref() != Some(&off);
+        self.environments_off = Some(off);
+        changed
+    }
+
+    /// Replace the sign-ins this project does not use.
+    pub fn set_sign_ins_off(&mut self, account_ids: BTreeSet<String>) -> bool {
+        let changed = self.sign_ins_off != account_ids;
+        self.sign_ins_off = account_ids;
+        changed
     }
 }
 
@@ -888,6 +949,61 @@ mod tests {
         );
     }
 
+    /// runtime-environment-model FR-015: a project that uses this computer's
+    /// environments follows their order and what is added later, and waits
+    /// rather than use one it leaves out.
+    #[test]
+    fn a_project_that_follows_the_computer_uses_its_order_and_what_is_added() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let register = |tool: &str| {
+            execution_environments::mutate(|store| {
+                store.register_account(tool);
+                Ok(())
+            })
+            .unwrap();
+        };
+        register("claude");
+        register("codex");
+        execution_environments::mutate(|store| {
+            Ok(store.set_pm_list(&["codex".into(), "claude".into()])?)
+        })
+        .unwrap();
+        let mut monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), {
+            let mut prefs = roster_prefs();
+            prefs.execution_environments = listed(&[("claude", "claude")]);
+            prefs.execution_environments[0].docker_service = Some("app".into());
+            prefs
+        });
+        let tools = |monitor: &IssueMonitorState| monitor.prefs().environment_tools().unwrap();
+        assert_eq!(tools(&monitor), ["claude"]);
+
+        assert!(monitor.follow_environments(BTreeSet::new()));
+        assert_eq!(tools(&monitor), ["codex", "claude"]);
+        assert_eq!(pick(&monitor.prefs(), 42).as_deref(), Some("codex"));
+        register("grok");
+        assert_eq!(tools(&monitor), ["codex", "claude", "grok"]);
+        let docker = monitor
+            .prefs()
+            .followed_environments(&execution_environments::load().unwrap())
+            .unwrap()[1]
+            .docker_service
+            .clone();
+        assert_eq!(docker.as_deref(), Some("app"), "Docker values stay");
+
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect();
+        monitor.follow_environments(ids(&["codex"]));
+        assert_eq!(tools(&monitor), ["claude", "grok"]);
+        monitor.follow_environments(ids(&["codex", "claude", "grok"]));
+        assert_eq!(pick(&monitor.prefs(), 42), None);
+        let saved = serde_json::to_string(&monitor.prefs()).unwrap();
+        let restored: IssueMonitorPrefs = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.environments_off, monitor.prefs().environments_off);
+    }
+
     #[test]
     fn an_issue_planned_for_an_agent_starts_it_with_the_environment() {
         let mut prefs = roster_prefs();
@@ -986,7 +1102,16 @@ mod tests {
         let prefs = monitor.prefs();
         assert_eq!(
             prefs.execution_environments,
-            listed(&[("claude", "claude"), ("claude:hermes", "hermes")])
+            listed(&[
+                ("claude", "claude"),
+                ("claude:hermes", "hermes"),
+                ("other", "claude"),
+            ])
+        );
+        assert_eq!(
+            prefs.environment_tools_in(None).unwrap(),
+            ["claude", "hermes"],
+            "a tool is tried once"
         );
         assert!(!monitor.set_execution_environments(prefs.execution_environments.clone()));
 

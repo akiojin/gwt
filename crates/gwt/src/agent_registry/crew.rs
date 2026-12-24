@@ -75,7 +75,9 @@ pub(crate) fn change_crew(change: CrewChange) -> io::Result<()> {
             let member = roster
                 .members
                 .iter()
-                .find(|member| member.agent_member_id == member_id)
+                .find(|member| {
+                    member.agent_member_id == member_id && member.only_projects.is_empty()
+                })
                 .ok_or_else(|| invalid("This agent has already been removed."))?;
             if member.traits.dedicated_pm {
                 return Err(invalid("The Project Manager cannot be removed."));
@@ -83,7 +85,7 @@ pub(crate) fn change_crew(change: CrewChange) -> io::Result<()> {
             if roster
                 .members
                 .iter()
-                .filter(|member| !member.traits.dedicated_pm)
+                .filter(|member| !member.traits.dedicated_pm && member.only_projects.is_empty())
                 .count()
                 < 2
             {
@@ -109,11 +111,27 @@ pub(crate) fn change_crew(change: CrewChange) -> io::Result<()> {
                     )));
                 }
             }
-            roster
-                .members
-                .retain(|member| member.agent_member_id != member_id);
+            // A project that changed this agent keeps it as its own.
+            let mut keep = BTreeSet::new();
+            for (key, source) in &registry.sources {
+                let crew = decode(Some(&source.after_json))?.project_crew;
+                if crew.changed.contains_key(&member_id) && !crew.off.contains(&member_id) {
+                    keep.insert(key.clone());
+                }
+            }
+            if keep.is_empty() {
+                roster
+                    .members
+                    .retain(|member| member.agent_member_id != member_id);
+                registry.profiles.remove(&member_id);
+            } else {
+                for member in &mut roster.members {
+                    if member.agent_member_id == member_id {
+                        member.only_projects = std::mem::take(&mut keep);
+                    }
+                }
+            }
             roster.validate().map_err(invalid)?;
-            registry.profiles.remove(&member_id);
         }
     }
     if registry.roster.as_ref() == Some(&roster) {

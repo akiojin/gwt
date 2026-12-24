@@ -36,10 +36,14 @@ async function mount(current, error = null, Component = ProjectExecutionEnvironm
   const store = createUiStateStore({ view: current, error }, { scheduleFrame: callback => { callback(); return () => {}; } });
   const saved = [];
   const docker = [];
+  const signIns = [];
+  let same = 0;
   let managed = 0;
   const root = createRoot(document.body);
   await act(async () => root.render(React.createElement(Component, {
-    store, onSave: ids => saved.push(ids), onSaveDocker: (id, change) => docker.push([id, change]), onManage: () => { managed += 1; },
+    store, onSave: ids => saved.push(ids), onSaveDocker: (id, change) => docker.push([id, change]),
+    onSameAsComputer: () => { same += 1; },
+    onSignIn: (id, on) => signIns.push([id, on]), onManage: () => { managed += 1; },
   })));
   const button = label => [...document.querySelectorAll("button")].find(item =>
     item.textContent.trim() === label || item.getAttribute("aria-label") === label);
@@ -51,7 +55,7 @@ async function mount(current, error = null, Component = ProjectExecutionEnvironm
       select.dispatchEvent(new window.Event("change", { bubbles: true }));
     });
   };
-  return { document, store, saved, docker, button, click, change, managed: () => managed };
+  return { document, store, saved, docker, signIns, button, click, change, managed: () => managed, same: () => same };
 }
 
 const names = document => [...document.querySelectorAll(".project-environments__name")].map(node => node.textContent);
@@ -84,12 +88,11 @@ test("the last one stays on with the reason shown", async () => {
   assert.match(document.getElementById(last.getAttribute("aria-describedby")).textContent, /At least one stays on/);
 });
 
-test("turning on a second environment of one tool says what it turns off, and does", async () => {
+test("a project uses two environments of one tool", async () => {
   const { document, saved } = await mount(view(["codex", "claude:hermes"]));
-  const other = document.querySelector('[data-environment-id="codex:hermes"]');
-  assert.match(other.textContent, /Turning this on turns off "Claude Code 1 \(via Hermes Agent\)"/);
+  assert.doesNotMatch(document.querySelector('[data-environment-id="codex:hermes"]').textContent, /turns off/);
   await toggle(document, "Codex 1 (via Hermes Agent)");
-  assert.deepEqual(saved, [["codex", "codex:hermes"]]);
+  assert.deepEqual(saved, [["codex", "claude:hermes", "codex:hermes"]]);
 });
 
 test("a saved order that differs from this computer's is named until the next change", async () => {
@@ -115,8 +118,50 @@ test("a tool with two sign-ins names them in the order they are tried, and a mis
   current.environments = ENVIRONMENTS.map(item => ({ ...item, tool_installed: item.id !== "codex",
     ...(item.id === "claude" && { kind: "set", account_id: "claude" }) }));
   const { document } = await mount(current);
-  assert.match(document.querySelector('[data-environment-id="claude"]').textContent, /Sign-ins, tried in this order: Claude 1, Claude 2/);
   assert.match(document.querySelector('[data-environment-id="codex"]').textContent, /Codex is not installed on this computer/);
+  assert.match(document.querySelector('[data-environment-id="claude"]').textContent, /tried in this order.*Claude 1.*Claude 2/);
+  current.project = view(["codex"]).project;
+  const off = (await mount(current)).document.querySelector('[data-environment-id="claude"]');
+  assert.match(off.textContent, /Sign-ins, tried in this order: Claude 1, Claude 2/);
+  assert.equal(off.querySelector("[data-sign-in]"), null, "an environment that is off has nothing to choose");
+});
+
+// runtime-environment-model FR-015
+test("a project goes back to this computer's environments after the person confirms it", async () => {
+  const { document, store, same, click, button } = await mount(view(["codex"]));
+  assert.match(document.body.textContent, /keeps its own choice\. An environment added to this computer later stays off here/);
+  await click(button("Same as this computer"));
+  assert.match(document.querySelector('[role="alertdialog"]').textContent, /Use every execution environment and sign-in/);
+  assert.equal(same(), 0);
+  await click(button("Use them all"));
+  assert.equal(same(), 1);
+  const all = view(ENVIRONMENTS.map(item => item.id));
+  all.project.follows = true;
+  await act(async () => { store.update(() => ({ view: all, error: null })); });
+  assert.match(document.body.textContent, /added to this computer later is used here too/);
+  assert.equal(button("Same as this computer"), undefined, "nothing to go back from");
+});
+
+// runtime-environment-model FR-020
+test("a sign-in is left out of the project only after the person confirms it, and one stays on", async () => {
+  const current = view(["claude"]);
+  current.accounts = [{ id: "claude", name: "Claude 1", tool: "claude" }, { id: "claude-2", name: "Claude 2", tool: "claude" }];
+  current.environments = ENVIRONMENTS.map(item => (item.id === "claude" ? { ...item, kind: "set", account_id: "claude" } : item));
+  const { document, store, signIns, click, button } = await mount(current);
+  const signIn = id => document.querySelector(`[data-sign-in="${id}"] input`);
+  await click(signIn("claude-2"));
+  assert.match(document.querySelector('[role="alertdialog"]').textContent, /Stop using Claude 2 in this project\?.*stays on this computer/);
+  await click(button("Cancel"));
+  assert.equal(document.querySelector('[role="alertdialog"]'), null);
+  assert.deepEqual(signIns, []);
+  await click(signIn("claude-2"));
+  await click(button("Stop using it"));
+  assert.deepEqual(signIns, [["claude-2", false]]);
+  await act(async () => { store.update(() => ({ view: { ...current, project: { ...current.project, sign_ins_off: ["claude-2"] } }, error: null })); });
+  assert.equal(signIn("claude-2").checked, false);
+  assert.equal(signIn("claude").hasAttribute("disabled"), true, "the last one stays on");
+  await click(signIn("claude-2"));
+  assert.deepEqual(signIns.at(-1), ["claude-2", true], "using it again asks nothing");
 });
 
 // Issue #4777 AC-DK1 and AC-DK4: the Docker service differs by project, so it

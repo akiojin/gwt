@@ -10,7 +10,7 @@ import { createIslandContainer, mountIsland } from "./react/islands.js";
 // it; this host owns the rules and every string.
 //
 // The project's own changes come with the roster as `project_crew`:
-//   { off: [member_id], changed: { [member_id]: { speed?, personality? } }, own: [member_id] }
+//   { off: [member_id], changed: { [member_id]: { speed?, personality? } }, own: [member_id], unreadable? }
 // A gwt that does not keep them sends none, and then nothing here changes an
 // agent. Each change is one `change_project_crew` request, answered with the
 // roster or with `agent_roster_error` under the same request id.
@@ -19,6 +19,7 @@ const COPY = {
   title: "Agents",
   lead: "This project uses this computer's agents. What you change here applies to this project only.",
   shared: "This project uses this computer's agents. gwt cannot keep a change for one project yet, so a change on the Agents page applies to every project.",
+  unreadable: "gwt cannot read this project's own changes to the agents, so it uses this computer's agents. Nothing was deleted.",
   count: n => `${n} agent${n === 1 ? "" : "s"}`,
   loading: "Loading agents…",
   none: "No agents yet.",
@@ -37,7 +38,8 @@ const plain = member => ({
 });
 
 function projectAgentsView(roster, { editor = null, pending = null, error = "" } = {}) {
-  const crew = roster.project_crew || null;
+  const unreadable = Boolean(roster.project_crew?.unreadable);
+  const crew = unreadable ? null : roster.project_crew || null;
   const members = (roster.members || []).filter(member => !member.is_pm && !member.pm_project_key && !member.traits?.dedicated_pm);
   const changed = crew?.changed || {};
   const agents = members.map(member => {
@@ -53,11 +55,11 @@ function projectAgentsView(roster, { editor = null, pending = null, error = "" }
   const shared = editing && editor.id !== null && !agents.find(agent => agent.id === editor.id)?.own;
   return {
     ...COPY, loaded: roster.revision !== null, canChange: Boolean(crew), busy: Boolean(pending),
-    lead: crew ? COPY.lead : COPY.shared,
+    lead: crew ? COPY.lead : unreadable ? COPY.unreadable : COPY.shared,
     count: COPY.count(used.length),
     status: pending ? COPY.saving : "",
     error,
-    canReset: Boolean(crew) && agents.some(agent => agent.off || agent.own || agent.change),
+    canReset: Boolean(crew) && agents.some(agent => (agent.own ? !agent.off : agent.off || agent.change)),
     rows: agents.map(agent => ({
       ...agentRow(agent.agent), id: agent.id, off: agent.off,
       tag: agent.off ? COPY.offTag : agent.own || agent.change ? COPY.ownTag : "",

@@ -12357,6 +12357,7 @@ impl AppRuntime {
             | FrontendEvent::GetPmRepair { .. }
             | FrontendEvent::RepairPmRegistration { .. }
             | FrontendEvent::AgentRoster { .. }
+            | FrontendEvent::ChangeProjectCrew { .. }
             | FrontendEvent::AgentSchedule { .. }
             | FrontendEvent::AgentSwitch { .. }
             | FrontendEvent::OpenIssueMonitor
@@ -12632,6 +12633,8 @@ impl AppRuntime {
             | FrontendEvent::DeleteExecutionEnvironment { .. }
             | FrontendEvent::SetProjectExecutionEnvironments { .. }
             | FrontendEvent::SetProjectEnvironmentDocker { .. }
+            | FrontendEvent::SetProjectSignIn { .. }
+            | FrontendEvent::UseComputerEnvironments
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
                 self.execution_environment_events(&client_id, None, event)
@@ -13129,6 +13132,25 @@ impl AppRuntime {
                         expected_revision,
                         request_id,
                     )
+                }
+            }
+            FrontendEvent::ChangeProjectCrew {
+                project_key,
+                request_id,
+                change,
+            } => {
+                if project_key == context.project_key.as_str() {
+                    self.change_project_crew_events(context, &client_id, *change, request_id)
+                } else {
+                    vec![OutboundEvent::reply(
+                        &client_id,
+                        BackendEvent::AgentRosterError {
+                            project_key,
+                            message: "This project is not open here. Open it, then try again."
+                                .into(),
+                            request_id: Some(request_id),
+                        },
+                    )]
                 }
             }
             FrontendEvent::AgentSchedule { action } => {
@@ -14107,6 +14129,8 @@ impl AppRuntime {
             | FrontendEvent::DeleteExecutionEnvironment { .. }
             | FrontendEvent::SetProjectExecutionEnvironments { .. }
             | FrontendEvent::SetProjectEnvironmentDocker { .. }
+            | FrontendEvent::SetProjectSignIn { .. }
+            | FrontendEvent::UseComputerEnvironments
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
                 self.execution_environment_events(&client_id, Some(context), event)

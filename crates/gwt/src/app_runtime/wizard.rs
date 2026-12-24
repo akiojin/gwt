@@ -8404,16 +8404,23 @@ fn issue_plan_assignee_candidates(
                 .any(|id| gwt_agent::resolve_agent_id(id).as_ref() == Some(&agent))
         })
     };
+    let project_key = prefs.agent_registry_project_key.as_deref().unwrap_or("");
     roster
         .members
         .iter()
+        .filter(|member| !member.belongs_to_another_project(project_key))
         .map(|member| {
             let profile = prefs
                 .member_launch_candidate_with_tool_filter(&member.agent_member_id, is_installed)
                 .map(|candidate| {
                     gwt::execution_environments::candidate_as_started(&prefs, candidate, false)
                 });
-            let unavailable_reason = if !member.implementation_eligible() {
+            let unavailable_reason = if member.left_out && member.assignment.is_none() {
+                Some(
+                    "This project does not use this agent. Use it again in Settings → This project."
+                        .to_string(),
+                )
+            } else if !member.implementation_eligible() {
                 Some("Reserved as Project Manager.".to_string())
             } else if let Some(assignment) = member.assignment.as_ref() {
                 Some(match assignment.issue_number {
@@ -8442,7 +8449,7 @@ fn issue_plan_assignee_candidates(
             gwt::LaunchWizardAssigneeCandidate {
                 agent_member_id: member.agent_member_id.clone(),
                 name: member.name.clone(),
-                traits: member.traits.clone(),
+                traits: prefs.project_crew.traits(member),
                 unavailable_reason,
                 profile: profile.map(Into::into),
             }

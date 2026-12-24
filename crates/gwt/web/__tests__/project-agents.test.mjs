@@ -104,6 +104,14 @@ test("a project changes only the speed and personality of a shared agent, and gi
   at.restore();
 });
 
+test("changes gwt cannot read are named, and nothing changes them", async () => {
+  const at = page({ crew: { ...CREW, unreadable: true } });
+  await at.settle();
+  assert.match(at.document.body.textContent, /cannot read this project's own changes/);
+  assert.equal(at.find("[data-project-agent-reset]"), null);
+  at.restore();
+});
+
 test("an agent of this project alone is added with a name, and everything can go back", async () => {
   const at = page({ crew: CREW });
   await at.settle();
@@ -121,6 +129,8 @@ test("an agent of this project alone is added with a name, and everything can go
   await at.press("Cancel");
   await at.press("Reset all");
   assert.deepEqual(at.sent.at(-1).change, { kind: "reset_all" });
+  await at.answer({ ...CREW, own: ["b"], off: ["b"] });
+  assert.equal(at.find("[data-project-agent-reset]"), null, "an agent left out is as good as the computer's own list");
   at.restore();
 });
 

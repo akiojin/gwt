@@ -725,6 +725,8 @@ fn store_project_roster(
     let mut selected = None;
     let mut history = BTreeMap::new();
     for member in &mut roster.members {
+        // Which agents a project leaves out is that project's own record.
+        member.left_out = false;
         if registry.store.project_records {
             // Schema 5: the project's own record keeps what its members last did.
             if member
@@ -4098,6 +4100,8 @@ pub(crate) fn ensure_current_pm_identity(root: &Path, sessions: &Path) -> io::Re
                         assignment: None,
                         traits: Default::default(),
                         avatar: Default::default(),
+                        only_projects: Default::default(),
+                        left_out: false,
                     });
                 if !configured {
                     registry
@@ -4773,7 +4777,8 @@ fn project_decoded(
 ) -> io::Result<IssueMonitorPrefs> {
     project_identity(registry, key, &mut prefs)?;
     prefs.agent_roster = project_roster(registry, key);
-    if let Some(roster) = &prefs.agent_roster {
+    if let Some(roster) = &mut prefs.agent_roster {
+        prefs.project_crew.mark(roster, key);
         prefs.max_active_agents = roster.enabled_count();
     }
     prefs.schema_version = 2;
@@ -5362,7 +5367,8 @@ impl RegistryWrite {
             self.core_lock = None;
         }
         candidate.agent_roster = project_roster(&next, key);
-        if let Some(roster) = &candidate.agent_roster {
+        if let Some(roster) = &mut candidate.agent_roster {
+            candidate.project_crew.mark(roster, key);
             candidate.max_active_agents = roster.enabled_count();
         }
         project_profiles(&next, key, &mut candidate);

@@ -234,7 +234,7 @@ impl OwnerState {
         }) {
             return true;
         }
-        let Ok(store) = crate::execution_environments::load() else {
+        let Ok(store) = crate::execution_environments::load_for_project(&self.root) else {
             return false;
         };
         if store
@@ -480,21 +480,29 @@ impl OwnerState {
         let sender = self.sender.clone();
         self.input_jobs += 1;
         super::spawn_owner_worker(move || {
-            let pool = crate::execution_environments::load().map(|store| AccountPoolProbe {
-                other_environments: if list_other_tools {
-                    other_environment_names(&store, &root, &tool, &source_id, member_id.as_deref())
-                } else {
-                    Vec::new()
-                },
-                signed_in: store
-                    .accounts
-                    .iter()
-                    .filter(|account| {
-                        account.tool == tool
-                            && crate::account_homes::pool_sign_in(account).is_some()
-                    })
-                    .map(|account| account.id.clone())
-                    .collect(),
+            let pool = crate::execution_environments::load_for_project(&root).map(|store| {
+                AccountPoolProbe {
+                    other_environments: if list_other_tools {
+                        other_environment_names(
+                            &store,
+                            &root,
+                            &tool,
+                            &source_id,
+                            member_id.as_deref(),
+                        )
+                    } else {
+                        Vec::new()
+                    },
+                    signed_in: store
+                        .accounts
+                        .iter()
+                        .filter(|account| {
+                            account.tool == tool
+                                && crate::account_homes::pool_sign_in(account).is_some()
+                        })
+                        .map(|account| account.id.clone())
+                        .collect(),
+                }
             });
             let _ = sender.send(super::OwnerMessage::AccountPoolProbed {
                 id,
