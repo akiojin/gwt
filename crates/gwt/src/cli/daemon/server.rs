@@ -129,6 +129,9 @@ fn issue_monitor_periodic_read_max_age() -> Option<Duration> {
 }
 const ISSUE_MONITOR_AUTHORITY_RETRY_DELAY: Duration = Duration::from_millis(50);
 const ISSUE_MONITOR_AUTHORITY_RETRY_LIMIT: u32 = 8;
+/// One control advances the authority epoch a few times at most. Below this
+/// floor an unapplied control cannot have failed on an exhausted epoch.
+const ISSUE_MONITOR_AUTHORITY_EPOCH_TERMINAL_FLOOR: u64 = u64::MAX - 8;
 const DAEMON_RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 const ISSUE_MONITOR_AUTHORITY_RECOVERY_GUIDANCE: &str =
     "Recovery: preserve the prefs and authority marker, resolve the reported lock or invalid \
@@ -2325,6 +2328,7 @@ fn spawn_issue_monitor_worker(
         let mut admission_requested = false;
         let mut in_flight_admission: Option<InFlightIssueMonitorScan> = None;
         let mut effect_execution_requested = !monitor.pending_effects().is_empty();
+        let mut effect_turns = IssueMonitorEffectTurns::default();
         let mut in_flight_effect: Option<InFlightIssueMonitorEffect> = None;
         let mut effect_permit = IssueMonitorEffectPermit::new();
         let mut pending_authority_controls: Option<PendingIssueMonitorAuthorityControls> = None;
@@ -2638,21 +2642,44 @@ fn spawn_issue_monitor_worker(
                     let immediate_admission = matches!(&accepted.control, IssueMonitorControl::ScanNow | IssueMonitorControl::LaunchNow(_));
                     let authority_epoch_before_retry = monitor.effect_authority_epoch();
                     let retry_baseline = monitor.clone();
-                    let mut retry_result = try_apply_accepted_issue_monitor_control_with_disk_migration(
+                    let retry_result = try_apply_accepted_issue_monitor_control_with_disk_migration(
                         &prefs_path,
                         &mut monitor,
                         accepted,
                     );
-                    let mut retry_exhausted = false;
+                    let pending = pending_authority_controls
+                        .as_mut()
+                        .expect("authority barrier exists during retry");
+                    let recovering = pending.is_recovering();
                     if retry_result == IssueMonitorControlCommit::RetryableFailure {
-                        let pending = pending_authority_controls
-                            .as_mut()
-                            .expect("authority barrier exists during retry");
-                        pending.retry_failed(Instant::now());
-                        retry_exhausted = pending.is_terminal();
-                        if retry_exhausted {
-                            retry_result = IssueMonitorControlCommit::TerminalFailure;
+                        if recovering {
+                            pending.retry_recovery(Instant::now());
+                        } else {
+                            pending.retry_failed(Instant::now());
+                            if pending.is_terminal() {
+                                // A busy lock or a failed save proves nothing
+                                // about effect authority. Refuse this control
+                                // and keep probing, as startup does, so that
+                                // the lane reopens without a daemon restart.
+                                record_issue_monitor_control_recovery_blocked(
+                                    &prefs_path,
+                                    &mut monitor,
+                                    &pending.front_accepted().expect("pending control").control,
+                                    true,
+                                );
+                                refresh_issue_monitor_agent_status(&hub, &monitor);
+                                hub.mark_issue_monitor_control_recovery_retrying();
+                                pending.begin_recovery(Instant::now(), recovery_retry_delay);
+                                reject_queued_issue_monitor_controls(
+                                    &mut control_rx,
+                                    IssueMonitorControlQueueError::RecoveryBlocked,
+                                );
+                            }
                         }
+                    } else if recovering && retry_result != IssueMonitorControlCommit::TerminalFailure {
+                        monitor.clear_authority_recovery_blocked();
+                        refresh_issue_monitor_agent_status(&hub, &monitor);
+                        hub.resume_issue_monitor_controls();
                     }
                     match retry_result {
                         IssueMonitorControlCommit::Committed {
@@ -2734,7 +2761,7 @@ fn spawn_issue_monitor_worker(
                                 &prefs_path,
                                 &mut monitor,
                                 &pending.front_accepted().expect("pending control").control,
-                                retry_exhausted,
+                                false,
                             );
                             pending_authority_controls
                                 .as_mut()
@@ -3227,11 +3254,12 @@ fn spawn_issue_monitor_worker(
                 effect_execution_requested = false;
                 let current_permit = effect_permit.capture_for_project(&scope.project_root);
                 let selection_now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
-                let effect = select_issue_monitor_effect(
+                let effect = select_issue_monitor_effect_in_turn(
                     &prefs_path,
                     &mut monitor,
                     &current_permit,
                     &selection_now,
+                    &mut effect_turns,
                 );
                 if let Some((effect, allow_submit)) = effect {
                     let authority_current = effect.authority_epoch
@@ -4251,6 +4279,9 @@ struct PendingIssueMonitorAuthorityControls {
     controls: VecDeque<PendingIssueMonitorAuthorityControl>,
     retry_at: Option<Instant>,
     retries_attempted: u32,
+    /// Set once the accepted control has been refused. The queued entry is
+    /// then a probe that reopens the lane, retried at this growing pause.
+    recovery_delay: Option<Duration>,
 }
 
 impl PendingIssueMonitorAuthorityControls {
@@ -4271,6 +4302,7 @@ impl PendingIssueMonitorAuthorityControls {
             }]),
             retry_at: Some(Instant::now() + ISSUE_MONITOR_AUTHORITY_RETRY_DELAY),
             retries_attempted: 0,
+            recovery_delay: None,
         }
     }
 
@@ -4286,6 +4318,7 @@ impl PendingIssueMonitorAuthorityControls {
             }]),
             retry_at: None,
             retries_attempted: 0,
+            recovery_delay: None,
         }
     }
 
@@ -4351,6 +4384,35 @@ impl PendingIssueMonitorAuthorityControls {
             .then(|| now + ISSUE_MONITOR_AUTHORITY_RETRY_DELAY * (1 << self.retries_attempted));
     }
 
+    /// Give up on the accepted controls, but not on the lane: replace them
+    /// with a probe that changes no setting and takes the same transaction.
+    /// An authorizing barrier keeps effects denied until the probe commits.
+    fn begin_recovery(&mut self, now: Instant, delay: Duration) {
+        let authorizing = self.controls.iter().any(|entry| entry.authorizing);
+        self.reject_all(IssueMonitorControlQueueError::RecoveryBlocked);
+        self.controls
+            .push_back(PendingIssueMonitorAuthorityControl {
+                accepted: AcceptedIssueMonitorControl::new(IssueMonitorControl::ScanNow),
+                completion: None,
+                authorizing,
+            });
+        self.recovery_delay = Some(delay);
+        self.retry_at = Some(now + delay);
+    }
+
+    fn is_recovering(&self) -> bool {
+        self.recovery_delay.is_some()
+    }
+
+    fn retry_recovery(&mut self, now: Instant) {
+        let delay = self.recovery_delay.map_or(
+            ISSUE_MONITOR_AUTHORITY_RECOVERY_RETRY_DELAY,
+            next_issue_monitor_authority_recovery_delay,
+        );
+        self.recovery_delay = Some(delay);
+        self.retry_at = Some(now + delay);
+    }
+
     fn terminal_failure(&mut self) {
         self.retry_at = None;
     }
@@ -4387,6 +4449,13 @@ fn close_issue_monitor_control_lane(
     if let Some(mut pending) = pending_authority_controls.take() {
         pending.reject_all(error);
     }
+    reject_queued_issue_monitor_controls(control_rx, error);
+}
+
+fn reject_queued_issue_monitor_controls(
+    control_rx: &mut mpsc::Receiver<IssueMonitorControlRequest>,
+    error: IssueMonitorControlQueueError,
+) {
     while let Ok(request) = control_rx.try_recv() {
         let (_, completion) = request.into_parts();
         completion.reject(error);
@@ -4551,7 +4620,11 @@ fn record_issue_monitor_control_recovery_blocked(
          effect_authority_epoch={epoch}; prefs={} authority_marker={}. {}",
         prefs_path.display(),
         issue_monitor_shutdown_revoke_marker_path(prefs_path).display(),
-        ISSUE_MONITOR_AUTHORITY_RECOVERY_GUIDANCE,
+        if retry_exhausted {
+            ISSUE_MONITOR_AUTHORITY_RETRY_GUIDANCE
+        } else {
+            ISSUE_MONITOR_AUTHORITY_RECOVERY_GUIDANCE
+        },
     ));
 }
 
@@ -5884,11 +5957,14 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
                 return Ok(());
             }
             if applied == Some(None)
-                && matches!(&accepted.control, IssueMonitorControl::ConfigSet { .. })
-                && !issue_monitor_control_is_authorizing(&accepted.control)
+                && authority_epoch_before < ISSUE_MONITOR_AUTHORITY_EPOCH_TERMINAL_FLOOR
             {
-                // An unapplied routine setting is a rejected request, not
-                // ambiguous effect authority. Keep the control lane usable.
+                // Only an exhausted authority epoch leaves effect authority
+                // ambiguous. Any other refusal is about this request alone:
+                // drop its partial changes and keep the control lane usable.
+                candidate = monitor.clone();
+                rebase_daemon_waits(&mut candidate, disk, live, retired)?;
+                rebase_issue_monitor_control_candidate(&mut candidate, disk, &accepted.control);
                 rejected = Some(IssueMonitorControlCommit::Rejected);
                 return Ok(());
             }
@@ -6169,6 +6245,119 @@ mod profiles_patch_contract_tests {
         }
         pending.retry_failed(now);
         assert!(pending.is_terminal());
+    }
+
+    #[test]
+    fn exhausted_control_retries_become_a_recovery_probe_that_backs_off() {
+        for (control, authorizing) in [
+            (IssueMonitorControl::Enabled(false), true),
+            (IssueMonitorControl::PriorityOrder(vec![42]), false),
+        ] {
+            let mut pending = PendingIssueMonitorAuthorityControls::after_accepted_failure(
+                AcceptedIssueMonitorControl::new(control),
+                None,
+            );
+            let now = Instant::now();
+            let mut delay = ISSUE_MONITOR_AUTHORITY_RECOVERY_RETRY_DELAY;
+            pending.begin_recovery(now, delay);
+            assert!(pending.is_recovering() && !pending.is_terminal());
+            assert!(matches!(
+                pending.front_accepted().map(|accepted| &accepted.control),
+                Some(IssueMonitorControl::ScanNow)
+            ));
+            assert_eq!(pending.front_is_authorizing(), authorizing);
+            assert_eq!(pending.retry_at(), Some(now + delay));
+            for _ in 0..6 {
+                delay = next_issue_monitor_authority_recovery_delay(delay);
+                pending.retry_recovery(now);
+                assert_eq!(pending.retry_at(), Some(now + delay));
+            }
+            assert_eq!(delay, ISSUE_MONITOR_AUTHORITY_RECOVERY_RETRY_CEILING);
+        }
+    }
+
+    /// Issue #3200 observation 3: a request the scheduler cannot accept is
+    /// refused on its own. It must not close the lane for every other control.
+    #[cfg(unix)]
+    #[test]
+    fn refused_requests_keep_the_control_lane_open() {
+        let _prefs_budget = pin_prefs_hang_guard();
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let path = temp.path().join("issue-monitor.json");
+        let prefs = crate::IssueMonitorPrefs {
+            enabled: true,
+            effect_authority_epoch: 7,
+            ..initial_prefs()
+        };
+        crate::save_issue_monitor_prefs(&path, &prefs).expect("seed prefs");
+        let mut monitor =
+            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+        let hub = BroadcastHub::new();
+        let mut permit = IssueMonitorEffectPermit::new();
+        let mut pending = None;
+        let sha = "a".repeat(40);
+        for control in [
+            IssueMonitorControl::ReviewVerdict {
+                issue_number: 42,
+                reviewed_sha: sha.clone(),
+                verdict_raw: "PASS".into(),
+                evidence_review_token: Some("stale-token".into()),
+            },
+            IssueMonitorControl::ProfilesSet {
+                profiles: Vec::new(),
+                usage_threshold_percent: Some(0),
+            },
+            // The enabled change alone would be accepted. The unknown tool
+            // refuses the whole request, so neither part may survive.
+            IssueMonitorControl::ConfigSet {
+                expected_config_token: None,
+                allowed_labels: None,
+                enabled: Some(false),
+                autonomous_mode: None,
+                max_active_agents: Some(0),
+                max_active_auto: false,
+                auto_close_merged_issues: None,
+                launch_agent: None,
+                update_drain: None,
+            },
+        ] {
+            let label = format!("{control:?}");
+            let before = std::fs::read(&path).expect("read prefs");
+            let outcome = apply_or_queue_issue_monitor_control(
+                &hub,
+                &path,
+                &mut monitor,
+                control,
+                &mut permit,
+                &mut pending,
+                None,
+            );
+            assert_eq!(outcome, IssueMonitorControlCommit::Rejected, "{label}");
+            assert!(pending.is_none(), "{label}");
+            assert!(permit.capture().load(Ordering::Acquire), "{label}");
+            assert!(monitor.config.enabled, "{label}");
+            assert!(
+                !monitor
+                    .agent_status()
+                    .last_error
+                    .is_some_and(|error| error.contains("authority recovery is blocked")),
+                "{label}"
+            );
+            assert_eq!(std::fs::read(&path).expect("read prefs"), before, "{label}");
+        }
+        let accepted = apply_or_queue_issue_monitor_control(
+            &hub,
+            &path,
+            &mut monitor,
+            IssueMonitorControl::PriorityOrder(vec![42]),
+            &mut permit,
+            &mut pending,
+            None,
+        );
+        assert!(matches!(
+            accepted,
+            IssueMonitorControlCommit::Committed { .. }
+        ));
     }
 
     #[test]
@@ -8919,11 +9108,23 @@ fn fence_next_issue_monitor_effect(
     )
 }
 
+#[cfg(all(test, unix))]
 fn fence_next_issue_monitor_effect_with_permit(
     prefs_path: &Path,
     monitor: &mut crate::IssueMonitorState,
     permit: &IssueMonitorEffectPermitToken,
     now: &str,
+) -> Option<crate::PendingIssueMonitorEffect> {
+    let turns = IssueMonitorEffectTurns::default();
+    fence_next_issue_monitor_effect_in_turn(prefs_path, monitor, permit, now, &turns)
+}
+
+fn fence_next_issue_monitor_effect_in_turn(
+    prefs_path: &Path,
+    monitor: &mut crate::IssueMonitorState,
+    permit: &IssueMonitorEffectPermitToken,
+    now: &str,
+    turns: &IssueMonitorEffectTurns,
 ) -> Option<crate::PendingIssueMonitorEffect> {
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
         gwt_core::operation_deadline::now() + issue_monitor_prefs_timeout(),
@@ -8948,8 +9149,9 @@ fn fence_next_issue_monitor_effect_with_permit(
                     effect.state == crate::IssueMonitorEffectState::Prepared
                         && issue_monitor_effect_permitted(effect, permit)
                         && candidate.effect_attempt_is_ready(effect, now)
+                        && IssueMonitorEffectTurns::may_go(effect, candidate.pending_effects())
                 })
-                .min_by_key(|effect| issue_monitor_effect_priority(effect))
+                .min_by_key(|effect| turns.order(effect))
                 .cloned();
             let Some(effect) = effect else {
                 return Ok(());
@@ -9128,6 +9330,50 @@ fn issue_monitor_effect_priority(effect: &crate::PendingIssueMonitorEffect) -> u
     }
 }
 
+/// How often an effect may be served ahead of the others without settling.
+const ISSUE_MONITOR_EFFECT_PRIORITY_TURNS: u32 = 3;
+
+/// Turns given to each pending effect in this daemon. One effect runs at a
+/// time and an unsettled one waits for the next scan, so without this a
+/// cleanup that can never settle (its Issue was deleted or moved) takes every
+/// turn and no claim is ever acquired.
+#[derive(Debug, Default)]
+struct IssueMonitorEffectTurns(std::collections::HashMap<String, u32>);
+
+impl IssueMonitorEffectTurns {
+    /// Service order. An effect that used up its turns yields to the others
+    /// and is retried when none of them is ready.
+    fn order(&self, effect: &crate::PendingIssueMonitorEffect) -> (u8, u32) {
+        match self.0.get(&effect.effect_id).copied().unwrap_or(0) {
+            turns if turns >= ISSUE_MONITOR_EFFECT_PRIORITY_TURNS => (u8::MAX, turns),
+            _ => (issue_monitor_effect_priority(effect), 0),
+        }
+    }
+
+    /// Yielding is between Issues. A grant never overtakes the cleanup of its
+    /// own Issue: re-arming a PR before it is disarmed would lose the disarm.
+    fn may_go(
+        effect: &crate::PendingIssueMonitorEffect,
+        pending: &[crate::PendingIssueMonitorEffect],
+    ) -> bool {
+        issue_monitor_effect_is_safety(effect)
+            || !pending.iter().any(|other| {
+                issue_monitor_effect_is_safety(other)
+                    && other.payload.issue_number() == effect.payload.issue_number()
+            })
+    }
+
+    fn record(
+        &mut self,
+        effect: &crate::PendingIssueMonitorEffect,
+        pending: &[crate::PendingIssueMonitorEffect],
+    ) {
+        self.0
+            .retain(|id, _| pending.iter().any(|effect| effect.effect_id == *id));
+        *self.0.entry(effect.effect_id.clone()).or_default() += 1;
+    }
+}
+
 fn issue_monitor_effect_permitted(
     effect: &crate::PendingIssueMonitorEffect,
     permit: &IssueMonitorEffectPermitToken,
@@ -9199,11 +9445,23 @@ fn log_claim_project_policy_holds(monitor: &crate::IssueMonitorState) {
     }
 }
 
+#[cfg(all(test, unix))]
 fn select_issue_monitor_effect(
     prefs_path: &Path,
     monitor: &mut crate::IssueMonitorState,
     permit: &IssueMonitorEffectPermitToken,
     now: &str,
+) -> Option<(crate::PendingIssueMonitorEffect, bool)> {
+    let mut turns = IssueMonitorEffectTurns::default();
+    select_issue_monitor_effect_in_turn(prefs_path, monitor, permit, now, &mut turns)
+}
+
+fn select_issue_monitor_effect_in_turn(
+    prefs_path: &Path,
+    monitor: &mut crate::IssueMonitorState,
+    permit: &IssueMonitorEffectPermitToken,
+    now: &str,
+    turns: &mut IssueMonitorEffectTurns,
 ) -> Option<(crate::PendingIssueMonitorEffect, bool)> {
     log_claim_project_policy_holds(monitor);
     let effect = monitor
@@ -9220,15 +9478,16 @@ fn select_issue_monitor_effect(
                     )
                     && !issue_monitor_project_submission_permitted(effect, permit))
                 && monitor.effect_attempt_is_ready(effect, now)
+                && IssueMonitorEffectTurns::may_go(effect, monitor.pending_effects())
         })
         .min_by_key(|effect| {
             (
-                issue_monitor_effect_priority(effect),
+                turns.order(effect),
                 effect.state != crate::IssueMonitorEffectState::Attempting,
             )
         })
         .cloned()?;
-    if effect.state == crate::IssueMonitorEffectState::Attempting {
+    let selected = if effect.state == crate::IssueMonitorEffectState::Attempting {
         // These operations read back their stable claim/settlement identity
         // before writing. Other uncertain effects retain read-only recovery.
         let allow_submit = matches!(
@@ -9238,9 +9497,13 @@ fn select_issue_monitor_effect(
         ) && issue_monitor_project_submission_permitted(&effect, permit);
         Some((effect, allow_submit))
     } else {
-        fence_next_issue_monitor_effect_with_permit(prefs_path, monitor, permit, now)
+        fence_next_issue_monitor_effect_in_turn(prefs_path, monitor, permit, now, turns)
             .map(|effect| (effect, true))
+    };
+    if let Some((effect, _)) = &selected {
+        turns.record(effect, monitor.pending_effects());
     }
+    selected
 }
 
 fn expire_issue_monitor_effect_at_watchdog(
@@ -13059,6 +13322,123 @@ mod scan_failure_contract_tests {
             "scan commit did not write machine settings"
         );
         assert_eq!(std::fs::read(&machine_path).unwrap(), settings_before);
+    }
+
+    /// A busy settings lock outlasts every quick retry of one control. The
+    /// worker refuses that control, reports it, and accepts controls again by
+    /// itself once the lock is free.
+    #[cfg(unix)]
+    #[test]
+    #[allow(clippy::await_holding_lock)]
+    fn exhausted_control_retries_reopen_the_lane_without_a_daemon_restart() {
+        use std::sync::Arc;
+
+        use gwt_core::daemon::{DaemonFrame, RuntimeScope, RuntimeTarget};
+        use gwt_core::deadline_budget::HANG_GUARD;
+        use gwt_core::test_support::ScopedGwtHome;
+
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _prefs_budget = super::pin_prefs_hang_guard();
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let project = tempfile::tempdir().unwrap();
+        let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host).unwrap();
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&scope.project_root);
+        crate::save_issue_monitor_prefs(
+            &prefs_path,
+            &crate::IssueMonitorPrefs {
+                enabled: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let control = |body: serde_json::Value| DaemonFrame::Event {
+            channel: crate::runtime_daemon_events::ISSUE_MONITOR_CONTROL_CHANNEL.into(),
+            payload: crate::runtime_daemon_events::issue_monitor_payload(
+                "control",
+                body,
+                std::process::id(),
+            ),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let hub = super::BroadcastHub::new();
+            let shutdown = Arc::new(super::DaemonShutdown::new());
+            let worker = super::spawn_issue_monitor_worker_with_lease(
+                scope,
+                hub.clone(),
+                shutdown.clone(),
+                crate::IssueMonitorConfig::default(),
+                HANG_GUARD,
+                super::IssueMonitorWorkerTestHooks {
+                    scan_override: Some(Arc::new(|mut monitor| {
+                        crate::scan_issue_monitor_candidates(
+                            &mut monitor,
+                            &[],
+                            "2026-11-06T00:00:00Z",
+                        );
+                        Ok(monitor)
+                    })),
+                    hold_effects: true,
+                    recovery_retry_delay: Some(std::time::Duration::from_millis(100)),
+                    ..Default::default()
+                },
+                None,
+            );
+            assert!(hub.wait_for_issue_monitor_control_ready().await);
+            let retry_budget =
+                super::ScopedIssueMonitorPrefsTimeout::set(std::time::Duration::from_millis(100));
+            let durable_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+                &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+                std::time::Duration::from_millis(100),
+            );
+            let prefs_lock = gwt_core::operation_deadline::NamedFileLock::acquire(
+                &prefs_path.with_extension("lock"),
+                "test project prefs holder",
+            )
+            .unwrap();
+            let refused = hub
+                .publish_issue_monitor_control(control(serde_json::json!({"heartbeat": {
+                    "issue_number": 5390, "at": "2026-11-06T00:00:01Z"
+                }})))
+                .await;
+            let blocked = hub.issue_monitor_status();
+            let while_blocked = hub
+                .publish_issue_monitor_control(control(serde_json::json!({"scan_now": true})))
+                .await;
+            drop(prefs_lock);
+            drop((retry_budget, durable_budget));
+            let ready = hub.wait_for_issue_monitor_control_ready().await;
+            let recovered = hub.issue_monitor_status();
+            let accepted = hub
+                .publish_issue_monitor_control(control(serde_json::json!({"scan_now": true})))
+                .await;
+            shutdown.request();
+            worker.await.expect("worker exits cleanly");
+
+            assert_eq!(
+                refused,
+                Err(super::IssueMonitorControlQueueError::RecoveryBlocked)
+            );
+            assert!(blocked.expect("blocked status")["last_error"]
+                .as_str()
+                .is_some_and(|error| error.contains("retry limit exhausted")
+                    && error.contains("retries automatically")));
+            assert_eq!(
+                while_blocked,
+                Err(super::IssueMonitorControlQueueError::RecoveryBlocked)
+            );
+            assert!(ready, "the lane reopens without a restart");
+            assert!(!recovered.expect("recovered status")["last_error"]
+                .as_str()
+                .is_some_and(|error| error.contains("authority recovery is blocked")));
+            assert_eq!(accepted, Ok(()));
+        });
     }
 
     #[test]
@@ -27734,6 +28114,91 @@ exit 1
             monitor.pending_effects()[0].state,
             crate::IssueMonitorEffectState::Prepared
         );
+    }
+
+    #[test]
+    fn a_cleanup_that_never_settles_does_not_starve_the_claims() {
+        let _prefs_budget = pin_prefs_hang_guard();
+        let temp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let prefs_path = temp.path().join("issue-monitor.json");
+        let claim = |issue_number: u64| {
+            crate::PendingIssueMonitorEffect::prepared(
+                format!("claim:{issue_number}"),
+                7,
+                crate::IssueMonitorEffectPayload::AcquireClaim {
+                    issue_number,
+                    claim_id: format!("claim-{issue_number}"),
+                    owner: "host/session".into(),
+                    heartbeat_at: "2026-07-27T00:00:00Z".into(),
+                    expires_at: "2026-07-27T00:30:00Z".into(),
+                    launched_work_id: None,
+                },
+            )
+        };
+        // The Issue of this release was deleted. Issue 41 also has a new claim.
+        let release = crate::PendingIssueMonitorEffect::prepared(
+            "release:41",
+            7,
+            crate::IssueMonitorEffectPayload::ReleaseClaim {
+                issue_number: 41,
+                claim_id: "claim-41".into(),
+                owner: "host/session".into(),
+            },
+        );
+        // Unsettled before submission (retried), and with an unknown outcome
+        // (read back in the same attempt).
+        for retried in [true, false] {
+            let prefs = scheduled_issue_monitor_prefs(
+                crate::IssueMonitorPrefs {
+                    enabled: true,
+                    effect_authority_epoch: 7,
+                    pending_effects: vec![release.clone(), claim(41), claim(42)],
+                    ..Default::default()
+                },
+                &[41, 42],
+            );
+            crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed prefs");
+            let mut monitor = test_monitor_with_prefs(Default::default(), prefs);
+            for issue in [41, 42] {
+                monitor.record_candidate(sample_issue_monitor_issue(issue));
+            }
+            let permit = super::IssueMonitorEffectPermitToken::always_open();
+            let mut turns = super::IssueMonitorEffectTurns::default();
+            let mut serve = |monitor: &mut crate::IssueMonitorState| {
+                super::select_issue_monitor_effect_in_turn(
+                    &prefs_path,
+                    monitor,
+                    &permit,
+                    "2026-07-27T00:01:00Z",
+                    &mut turns,
+                )
+                .expect("something is ready")
+                .0
+            };
+            for _ in 0..super::ISSUE_MONITOR_EFFECT_PRIORITY_TURNS {
+                let effect = serve(&mut monitor);
+                assert_eq!(effect.effect_id, release.effect_id);
+                if retried {
+                    assert!(monitor.retry_pending_effect(&effect.attempt_key()));
+                    crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs())
+                        .expect("persist the retry");
+                }
+            }
+            let effect = serve(&mut monitor);
+            assert_eq!(
+                effect.effect_id, "claim:42",
+                "the other Issue gets its turn"
+            );
+            assert!(monitor
+                .complete_pending_effect(&effect.attempt_key())
+                .is_some());
+            assert_eq!(
+                serve(&mut monitor).effect_id,
+                release.effect_id,
+                "the cleanup is still retried, and before the claim of its own Issue"
+            );
+        }
     }
 
     #[test]
