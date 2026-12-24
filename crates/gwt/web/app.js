@@ -4550,6 +4550,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
       notificationCenter.onUnreadChange(syncNotificationBell);
       notificationCenter.onOpenChange(syncNotificationBell);
+      // The kept history is there from the start.
+      syncNotificationBell();
 
       // SPEC #3206 — one shared bottom-right `alerts` stack for the transient
       // notifications that used to be three hand-offset systems (agent
