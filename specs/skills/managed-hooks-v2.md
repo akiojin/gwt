@@ -2,7 +2,7 @@
 id: managed-hooks-v2
 title: gwt Managed-Hooks v2（Execution Control / Evidence / Gate 契約）
 area: skills
-version: 6
+version: 7
 revision: 1
 status: current
 depends_on: []
@@ -442,7 +442,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-298: Pre-versioned records retain their historical struct ordering and omission rules, including embedded plan snapshots. Binaries predating this compatibility protocol cannot be retrofitted by a new writer alone; rollout requires compatible readers/writers. Session, owner, generation, source freshness, trusted-store and continuation validation remain authoritative.（原典「Issue #5064: Verification record wire compatibility」、元は ID なし）
 - FR-299: The canonical runner persists complete sanitized stdout/stderr for both passing and failing commands before cleaning up each command temporary directory. Per-command records reference the saved streams and their content hashes, sanitized byte lengths and UTF-8-safe tail-start offsets. Bounded envelope output and failure output_tail remain diagnostics; command success, quarantine eligibility, evidence authority and freshness semantics remain unchanged. Deferred responses after completed commands identify the current saved run record and the retained stream references, so Test Inventory does not require out-of-band log readers or reruns. Additive metadata preserves legacy record hashes and continuation references.（原典「Issue #4915: Complete canonical command output」、元は ID なし）
 - FR-300: Direct owner: #5197; extends T-130/T-131 core. If a changed source path has no known classification or no matching Node tests, derive and register the workspace full Rust matrix instead of rejecting the entire plan. Record fallback(workspace:<path>) for each such path in the integrity-covered surfaces and plan output. Keep the host-specific Windows target/nextest policy and all known Rust/frontend/Node/rustdoc commands. Explicit generated outputs remain excluded.（原典「Issue #5197: Conservative derivation for unknown changed surfaces」、元は ID なし）
-- FR-301: The fallback must cover the same workspace Rust tests, feature selection, format, strict clippy and rustdoc gates as a workspace manifest change. CI-backed pre-PR delegation remains governed by the validated required-context contract; an unknown path cannot bypass that contract. No new extension allowlist or runner is introduced.（原典「Issue #5197: Conservative derivation for unknown changed surfaces」、元は ID なし）
+- FR-301: The fallback must cover the same workspace Rust tests, feature selection and strict clippy gate as a workspace manifest change. CI-backed pre-PR delegation remains governed by the validated required-context contract; an unknown path cannot bypass that contract. No new extension allowlist or runner is introduced.（原典「Issue #5197: Conservative derivation for unknown changed surfaces」、元は ID なし）
 - FR-302: The Windows controller split applies only when crates/gwt/Cargo.toml exists, matching the existing repository marker. Other Rust projects keep the full workspace test targets and must not require a nonexistent gwt package.（原典「Issue #5197: Conservative derivation for unknown changed surfaces」、元は ID なし）
 - FR-303: Direct owner: #5060; Spec Status: ALIGNED with FR-035 / FR-044. Headed verification attachments (PNG and trace) must remain readable after the temporary Playwright runner and web symlink are cleaned up. The runner uses an explicit, unique per-run output directory under checkout test-results; canonical headed evidence records absolute paths to actual file attachments. Empty artifact metadata is omitted so pre-existing record serialization and integrity remain compatible. PASS/FAIL, runtime headed/theme measurement, console/pageerror detection and existing Ready gates retain their meanings.（原典「Issue #5060: Persist headed E2E attachments」、元は ID なし）
 - FR-304: Primary Execution Owner: #4214. PM decision: Board c403c49c-da5e-4746-afa9-2231c4cd6366. This addendum defines the sole limited exception to AS-33 and FR-243 for Ready PR creation; it does not alter general completion, reopen, or verification semantics.（原典「2026-10-13 Issue #4214: Typed CI delivery evidence (normative)」、元は ID なし）
@@ -539,7 +539,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - AC-5064-3: Edits to known or opaque fields still fail integrity; legacy record hashes remain unchanged.
 - AC-5064-4: Format, strict workspace clippy, regression tests and nextest pass.
 - AC-5197-1: Unknown paths register with a workspace fallback diagnostic (Issue AC-1).
-- AC-5197-2: Workspace CI Rust/lint/rustdoc floor is pinned by tests (Issue AC-2).
+- AC-5197-2: Workspace CI Rust/lint floor is pinned by tests (Issue AC-2).
 - AC-5197-3: Baseline JSON and .spec.cjs derive/registration are RED then GREEN (Issue AC-3).
 - AC-5197-4: Existing Rust/frontend/Node/rustdoc regressions remain passing (Issue AC-4).
 - AC-7494-1: Direct JavaScript and headed wrappers use the CI Node major through both spawn routes without caller PATH edits.
@@ -951,4 +951,5 @@ Edge Cases（原典）: lane file が破損／未知 lane id の場合は execut
 - v3 r1（2026-12-09、#8149）：原典（Issue #3248 の spec コメント 7176659995／7176660559／7176660869／7176661258／7176661575）に同じ ID の定義が無い行 41 件と、原典の ID なしの規範的な箇条を照合した。要約になっていた 12 行（AC-001〜AC-007、AC-032〜AC-035、AC-037）を原典の箇条の全文へ差し替えた。原典に在って仕様に無かった受け入れシナリオ 11 件（AS-0804-233・234、AS-0815-235〜238、AS-0819-239〜243）、ID なしの成功基準・受け入れの箇条 9 件（AC-039〜AC-047）、Issue 別の節・Amendment の節の ID なしの要件 61 件（FR-269〜FR-329）を足した。対象外の節に原典の Out of Scope・Scope boundary の項目 24 件を足した。AC-008〜AC-031、AC-036、AC-038、NF-001〜NF-003 と既存の機能要件の行は変更なし。
 - v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 2 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-180、FR-182。文面は変えていない。
 - v5 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定 H02 を反映し、FR-H02-1〜FR-H02-3 と AC-H02-1 を追加した（フックの規則は順序に依存しない前提で統一、拒否は最終決定、書き換えの競合だけ後勝ち）。FR-006 の「順序付き gate pipeline」は 1 つのフックの中の処理順であり、フックどうしの順序ではないので変えていない。 既存の文面は変えていない。
-- v6 r1（2026-12-25、#8149）：意味変更。Draft での PR の作成を必須とする FR-261・FR-265・FR-267 と、仕様の版の変化で作業を止める FR-058〜FR-105・FR-134 に、後の決まりによる置き換えを明記した。FR-4237-003 に Draft の範囲の補足を付けた。文面は変えていない。
+- v6 r1（2026-12-24、#5170）：整形と rustdoc の検査をやめる決定（pr-ci-throughput FR-027）に合わせ、FR-301 と AC-5197-2 から両方を外した。
+- v7 r1（2026-12-25、#8149）：意味変更。Draft での PR の作成を必須とする FR-261・FR-265・FR-267 と、仕様の版の変化で作業を止める FR-058〜FR-105・FR-134 に、後の決まりによる置き換えを明記した。FR-4237-003 に Draft の範囲の補足を付けた。文面は変えていない。

@@ -31,6 +31,19 @@ const TEST_WORKFLOW: &str = "test.yml";
 const RELEASE_WORKFLOW: &str = "release.yml";
 /// The workflows that run post-merge CI on a develop push (Issue #5169).
 const POST_MERGE_CALLERS: &[&str] = &["test.yml", "lint.yml", "build.yml", "coverage-ci.yml"];
+/// `(release.yml job, workflow it calls, whether the candidate waits for it)`
+/// (pr-ci-throughput FR-024): the three that a develop push runs through the
+/// release run, so a candidate is published only from a tree that passed.
+const CANDIDATE_CHECKS: &[(&str, &str, bool)] = &[
+    ("verify-build", "build.yml", true),
+    ("verify-test", "test.yml", true),
+    ("verify-lint", "lint.yml", false),
+];
+/// FR-023: true for every event but a pull request to develop.
+const NOT_A_DEVELOP_PULL_REQUEST: &str = "github.base_ref != 'develop'";
+/// Also true for a dependency update, which only `Check (Windows)` runs for.
+const UNLESS_A_DEPENDENCY_UPDATE: &str =
+    "(github.base_ref != 'develop' || github.event.pull_request.user.login == 'dependabot[bot]')";
 const PUSH_KEEPS_RUNNING: &str = "${{ github.event_name != 'push' }}";
 /// Issue #5170: the file classification lives in the one Test gate job. A
 /// separate gate job waited for its own runner and enqueued the jobs reading
@@ -559,21 +572,206 @@ fn gates_develop_pull_requests(doc: &Value) -> bool {
 /// together before merge. Run the same gates on the resulting develop tree.
 #[test]
 fn required_ci_workflows_run_on_develop_pushes() {
-    for name in ["test.yml", "lint.yml", "build.yml", "coverage-ci.yml"] {
+    let release = workflow(RELEASE_WORKFLOW);
+    for name in POST_MERGE_CALLERS {
         let doc = workflow(name);
-        let branches = triggers(&doc)
-            .get("push")
-            .and_then(|event| event.get("branches"))
-            .and_then(Value::as_sequence)
-            .unwrap_or_else(|| panic!("{name}: develop pushes must run post-merge CI"));
-        assert_eq!(branches, &vec![Value::String("develop".into())]);
+        let push = triggers(&doc).get("push");
+        if let Some((id, _, _)) = CANDIDATE_CHECKS.iter().find(|(_, file, _)| file == name) {
+            assert!(
+                push.is_none() && triggers(&doc).get("workflow_call").is_some(),
+                "{name}: the release run already runs it for the develop push"
+            );
+            assert_eq!(
+                job(&release, id)["uses"].as_str(),
+                Some(format!("./.github/workflows/{name}").as_str())
+            );
+        } else {
+            let branches = push
+                .and_then(|event| event.get("branches"))
+                .and_then(Value::as_sequence)
+                .unwrap_or_else(|| panic!("{name}: develop pushes must run post-merge CI"));
+            assert_eq!(branches, &vec![Value::String("develop".into())]);
+        }
         for (id, body) in jobs(&doc) {
             let condition = condition(body);
+            if id.as_str() == Some("flake-detection") {
+                // FR-023: it compares the targets one change touched, and a
+                // push has no such change.
+                assert!(condition.contains("github.event_name != 'push'"));
+                continue;
+            }
             assert!(
                 !condition.contains("github.event_name") || condition.contains("push"),
                 "{name}/{id:?}: an event condition must not skip post-merge CI"
             );
+            assert!(
+                !condition.contains("github.event_name != 'push'"),
+                "{name}/{id:?}: post-merge CI runs every job"
+            );
         }
+    }
+}
+
+/// pr-ci-throughput FR-024 / AC-026: installations update themselves to a
+/// release candidate, so it is published only after the checks that a develop
+/// pull request skips have passed on the merged tree.
+#[test]
+fn a_release_candidate_waits_for_the_checks_pull_requests_skip() {
+    let release = workflow(RELEASE_WORKFLOW);
+    let upload = job(&release, "upload-release");
+    let gate = condition(upload);
+    assert!(gate.contains("needs.create-tag.outputs.prerelease != 'true' ||"));
+    for build in ["build-gwt", "build-msi", "build-dmg"] {
+        // `!cancelled()` replaces the implicit success(), so every build has
+        // to be named.
+        assert!(gate.contains(&format!("needs.{build}.result == 'success' &&")));
+        assert!(needs(upload).iter().any(|need| need == build));
+    }
+    let mut groups = Vec::new();
+    for (id, file, blocks) in CANDIDATE_CHECKS {
+        let check = job(&release, id);
+        assert_eq!(
+            condition(check),
+            "needs.create-tag.outputs.prerelease == 'true'"
+        );
+        assert!(needs(check).iter().any(|need| need == "create-tag"));
+        assert!(check.get("continue-on-error").is_none());
+        assert_eq!(
+            check["permissions"]["contents"].as_str(),
+            Some("read"),
+            "{id}: the checks must not inherit the release run's write access"
+        );
+        assert_eq!(
+            gate.contains(&format!("needs.{id}.result == 'success'")),
+            *blocks
+        );
+        assert_eq!(needs(upload).iter().any(|need| need == id), *blocks);
+
+        // Called workflows share the caller's `github.workflow`. Without a
+        // literal of their own they would cancel each other's pending run.
+        let called = workflow(file);
+        let policy = concurrency(file, &called);
+        let group = policy["group"].as_str().unwrap();
+        let prefix = group.split("${{").next().unwrap().to_string();
+        assert!(
+            !prefix.is_empty() && !groups.contains(&prefix),
+            "{file}: {group:?}"
+        );
+        groups.push(prefix);
+
+        // They upload to the run whose gwt-* artifacts become release assets.
+        for (job_id, body) in jobs(&called) {
+            for step in body["steps"].as_sequence().into_iter().flatten() {
+                if step["uses"]
+                    .as_str()
+                    .is_some_and(|uses| uses.starts_with("actions/upload-artifact@"))
+                {
+                    assert!(
+                        !step["with"]["name"].as_str().unwrap().starts_with("gwt-"),
+                        "{file}/{job_id:?}: the artifact would be published as a release asset"
+                    );
+                }
+            }
+        }
+    }
+    let download = upload["steps"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|step| {
+            step["uses"]
+                .as_str()
+                .is_some_and(|uses| uses.starts_with("actions/download-artifact@"))
+        })
+        .unwrap();
+    assert_eq!(download["with"]["pattern"].as_str(), Some("gwt-*"));
+}
+
+/// pr-ci-throughput FR-026 / AC-029: a develop pull request that changes no
+/// frontend file skips the browser suite. Only the literal `false` skips, so
+/// a failed or conservative classification measures.
+#[test]
+fn an_unrelated_change_skips_only_the_checks_it_cannot_affect() {
+    let doc = workflow(TEST_WORKFLOW);
+    let gate = job(&doc, CHANGES_JOB);
+    for surface in ["python", "webview"] {
+        assert_eq!(
+            gate["outputs"][surface].as_str(),
+            Some(format!("${{{{ steps.classify.outputs.{surface} }}}}").as_str())
+        );
+    }
+    let script = run_scripts(gate);
+    assert!(script.contains(
+        "python3 scripts/ci_changed_surface.py <<<\"$files\" | tee -a \"$GITHUB_OUTPUT\""
+    ));
+    let frontend = job(&doc, "test-frontend");
+    let mut conditional = Vec::new();
+    for step in frontend["steps"].as_sequence().unwrap() {
+        let condition = step["if"].as_str().unwrap_or_default();
+        if condition.contains("source-sync") {
+            conditional.push(step["name"].as_str().unwrap());
+            assert_eq!(
+                condition,
+                "${{ github.base_ref != 'develop' || \
+                 needs.source-sync.outputs.webview != 'false' || \
+                 contains(github.event.pull_request.body, 'Headed Evidence: CI') }}"
+            );
+        }
+    }
+    assert_eq!(conditional, ["Measure headed WebView E2E"]);
+}
+
+/// pr-ci-throughput FR-023 / AC-025: the exact jobs a develop pull request
+/// runs. Everything else skips there, under its protected name, and only
+/// there: a pull request to main and the release candidate run it.
+#[test]
+fn a_develop_pull_request_runs_only_the_checks_that_stop_changes() {
+    let expected: &[(&str, &[&str])] = &[
+        ("build.yml", &[]),
+        ("lint.yml", &["audit", "lint"]),
+        (
+            "test.yml",
+            &["source-sync", "test-python-runner", "test-frontend"],
+        ),
+        ("coverage.yml", &["rust-coverage"]),
+    ];
+    // They run only after a job that skips, or decide whether others may skip.
+    let follow = [
+        SPECS_GATE_JOB,
+        "report-post-merge-failure",
+        "test-windows-core-stability",
+        "test-windows-index-stability",
+        "test-index-e2e",
+    ];
+    for (file, expected) in expected {
+        let doc = workflow(file);
+        let mut running = Vec::new();
+        for (id, body) in jobs(&doc) {
+            let id = id.as_str().unwrap();
+            if follow.contains(&id) {
+                continue;
+            }
+            let condition = condition(body);
+            if id == "test-python-runner" {
+                // FR-026: skipped only when the change cannot affect it.
+                assert!(condition.contains(
+                    "(github.base_ref != 'develop' || needs.source-sync.outputs.python != 'false')"
+                ));
+                running.push(id);
+            } else if condition.contains("github.base_ref") {
+                assert!(
+                    condition == format!("${{{{ {NOT_A_DEVELOP_PULL_REQUEST} }}}}")
+                        || condition.contains(&format!("() && {NOT_A_DEVELOP_PULL_REQUEST} && "))
+                        || (id == "check-windows"
+                            && condition
+                                .contains(&format!("() && {UNLESS_A_DEPENDENCY_UPDATE} && "))),
+                    "{file}/{id}: only a develop pull request may skip it, got {condition:?}"
+                );
+            } else {
+                running.push(id);
+            }
+        }
+        assert_eq!(running, *expected, "{file}");
     }
 }
 
@@ -759,6 +957,8 @@ fn post_merge_failures_are_reported_to_a_bug_issue() {
             report["uses"].as_str(),
             Some("./.github/workflows/post-merge-ci.yml")
         );
+        // Inside the release run `github.workflow` is Release for all three.
+        assert_eq!(report["with"]["check"], caller["name"], "{name}");
         for (id, _) in jobs(&caller) {
             let id = id.as_str().unwrap();
             if id != "report-post-merge-failure" {
@@ -808,7 +1008,9 @@ fn develop_pull_request_workflows_also_run_for_the_merge_queue() {
             }
             let condition = condition(body);
             assert!(
-                !condition.contains("github.event_name") || condition.contains("merge_group"),
+                !condition.contains("github.event_name")
+                    || condition.contains("merge_group")
+                    || condition.contains("github.event_name != 'push'"),
                 "{name}: job `{id}` is limited by event name and skips the merge queue, got {condition:?}"
             );
         }
@@ -1002,15 +1204,11 @@ const SPECS_SKIPPED_JOBS: &[(&str, &str, &[&str])] = &[
         SPECS_GATE_JOB,
         &["build", "check-windows", "check-macos"],
     ),
-    (
-        "coverage.yml",
-        SPECS_GATE_JOB,
-        &["coverage-shard", "rust-coverage"],
-    ),
+    ("coverage.yml", SPECS_GATE_JOB, &["rust-coverage"]),
 ];
 
-/// Files allowed to mention `specs/`. The spec checks (`validate-specs`,
-/// `spec-bindings` and Markdownlint, all in the always-running
+/// Files allowed to mention `specs/`. The spec checks (`validate-specs` and
+/// `spec-bindings`, both in the always-running
 /// `Clippy & Rustfmt` job) are the only readers of the repository's spec
 /// files; the rest name another project's directory or a retired path in a
 /// comment. A new entry means a new reader: keep its job running on
@@ -1095,10 +1293,12 @@ fn a_specs_only_change_skips_the_jobs_that_never_read_a_spec() {
             // clause on the gate's result would skip a required check, and so
             // pass it, when the gate fails.
             if *gate == SPECS_GATE_JOB {
-                let status = if *id == "rust-coverage" {
-                    "always()"
-                } else {
-                    "!cancelled()"
+                let status = match *id {
+                    "audit" | "rust-coverage" => "!cancelled()".to_string(),
+                    // FR-023: a dependency update can break Windows alone.
+                    "check-windows" => format!("!cancelled() && {UNLESS_A_DEPENDENCY_UPDATE}"),
+                    // FR-023: skipped on every develop pull request.
+                    _ => format!("!cancelled() && {NOT_A_DEVELOP_PULL_REQUEST}"),
                 };
                 assert_eq!(
                     condition,
@@ -1181,17 +1381,18 @@ fn the_spec_checks_run_on_every_change() {
             "lint.yml: `lint` must run `{needle}`"
         );
     }
-    let markdownlint = lint
-        .get("steps")
-        .and_then(Value::as_sequence)
-        .expect("lint steps")
+    // FR-027: the job checks behaviour and specs, not style.
+    for style in ["cargo fmt", "cargo doc", "markdownlint"] {
+        assert!(!scripts.contains(style), "lint.yml: `lint` runs `{style}`");
+    }
+    assert!(!lint["steps"]
+        .as_sequence()
+        .unwrap()
         .iter()
-        .any(|step| {
-            step.get("uses")
-                .and_then(Value::as_str)
-                .is_some_and(|uses| uses.contains("markdown-cli"))
-        });
-    assert!(markdownlint, "lint.yml: `lint` must run Markdownlint");
+        .any(|step| step["uses"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("markdown")));
 }
 
 /// The whole decision, command for command. A pathspec on the diff, a dropped
@@ -1244,10 +1445,8 @@ const SPECS_SKIPPED_LINT_STEPS: &[&str] = &[
     "Install cargo-machete",
     "Check unused dependencies",
     "Run Clippy",
-    "Check formatting",
     "Compile coverage build stamp tests",
     "Check coverage build stamps",
-    "Check rustdoc warnings",
 ];
 
 /// FR-021 / FR-022: `Clippy & Rustfmt` always runs, but on a specs-only pull

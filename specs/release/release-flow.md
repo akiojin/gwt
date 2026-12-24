@@ -2,7 +2,7 @@
 id: release-flow
 title: リリースフロー — ビルド配布・/release プロセス・CI 自動化・健全性チェック
 area: release
-version: 9
+version: 10
 revision: 1
 status: current
 depends_on: []
@@ -194,6 +194,7 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - **FR-RC2**: RC リリースと正式リリースは、チャンネルを分ける。RC は正式リリースの最新版として扱わない。RC は GitHub のプレリリースとして公開する。GitHub は、プレリリースを最新のリリースとして返さない。（Issue #8213「正式リリースとのチャンネルの切り分け」）
 - **FR-RC3**: RC リリースの版番号は、どのビルドから作られたかを 1 つに特定できる形で付ける。形は `vX.Y.Z-rc.N` とする。`X.Y.Z` は、直前の正式リリースからそのコミットまでの変更で決まる、次の正式リリースの版番号である（FR-RA2 の `bump=auto` と同じ決め方）。`N` は、その `X.Y.Z` の RC に 1 から順に付ける連番である。RC のタグは、その RC を作った develop のコミットに付ける。（Issue #8213「マージ／ビルド単位の採番」）
 - **FR-RC4**: RC はビルド単位で出す。Release ワークフローは develop への push ごとに起動し、同じブランチでは 1 つずつ実行する。実行中のビルドは、新しい push が来ても取り消さない。待っている間に来た push は最新の 1 つにまとまり、その実行がまとめて含める。タグ作成後、公開の前に止まった実行はタグだけを残す。プレリリースが公開されていないタグは、直前の RC と数えない。次の場合は RC を出さない。(1) 直前に公開した RC（その版番号の RC がまだ無ければ直前の正式リリース）から、変更ファイルが 1 つも無いか、すべて `specs/` 配下の Markdown である。(2) Prepare Release が版番号を上げたコミットが develop にあり、その版番号の正式タグがまだ無い。（Issue #8213）
+- **FR-RC11**: RC は、そのコミットで Build と Test の検査がすべて成功した後に限り公開する。検査は Release ワークフローの中で実行する（`specs/ci/pr-ci-throughput.md` FR-024）。検査に落ちた場合はタグだけが残り、FR-RC4 の「公開の前に止まった実行」と同じに扱う。正式リリースは、main 向けの Release PR が同じ検査を通っているため、繰り返さない。（Issue #5170）
 - **FR-RC5**: RC の配布物は、正式リリースと同じ資産（FR-001、installer-and-update の asset 契約）を持つ。RC のバイナリは、自分の版番号として RC の版番号を返す。develop の `Cargo.toml` の版番号は正式リリースの版番号のままにし、RC の版番号はビルド用の作業コピーの中だけで当てる。Windows の MSI の版番号は数字だけなので `X.Y.Z` とし、同じ版番号の MSI による置き換え（RC から次の RC、RC から正式リリース）を許す。（Issue #8213）
 - **FR-RC6**: 正式リリースは、RC からの昇格として作る。昇格する RC は、その時点で最新の RC とする。昇格の操作は、リリースを起動する人（オーナー）が Prepare Release を実行し、作られた Release PR を main へマージすることである。Prepare Release は、次のすべてを満たす場合に限り、版番号の更新へ進む。(1) 直前の正式リリースより後の RC が 1 つ以上ある。(2) 最新の RC が公開済みで、資産を持つ。(3) 最新の RC のコミットから develop の先頭までの変更ファイルが 1 つも無いか、すべて `specs/` 配下の Markdown である。満たさない場合は、版番号のファイルを変える前に、理由を示して失敗する。版番号の更新を develop へ push する直前にも (3) を確かめ直す。（Issue #8213）
 - **FR-RC7**: 正式リリースの版番号は、昇格する RC の `X.Y.Z` 以上とする。それより低い版番号（`bump` の明示で下がる場合）の Prepare Release は失敗する。RC を使っている利用者が、その正式リリースへ進めなくなるためである。（Issue #8213）
@@ -233,6 +234,7 @@ FR-020 との関係：`release.yml` は main への push に加えて develop �
 - **AC-020**: 最新の RC が公開されていない場合と、最新の RC より後に配布物を変えるマージが develop にある場合、Prepare Release は版番号のファイルを変える前に失敗する。最新の RC が develop を覆っている場合は、その RC の名前を Release PR の本文に記して進む。（検証方法：`scripts/test_release_candidate.py` の昇格のテストと、`release_workflow_contract_test` の `prepare_release_promotes_a_published_candidate_that_covers_develop`。実走はオーナーの確認）（Issue #8213、FR-RC6・FR-RC7）
 - **AC-021**: `HOME` を分けた 2 つの gwt（インストール済みに見立てた実行ファイルと、checkout の実行ファイル）を同時に起動すると、待受ポートが重ならず、一方の起動・更新の適用・終了の後も、他方のプロセス、ブラウザとの接続、`~/.gwt` 配下の保存ファイル、実行ファイルが変わらない。`HOME` を共有した 2 つ目の起動は、起動済みである旨を表示して終了する。（検証方法：2 つの実行ファイルを別々の `HOME` で起動し、待受の一覧、保存ファイルのハッシュ、実行ファイルの inode、更新ログを前後で比べる。2026-12-10 の実施結果は Issue #8213 に記録）（Issue #8213 AC-7、FR-RC9）
 - **AC-022**: Prepare Release と、中断したリリースの復旧が作る Release PR は Draft であり、オーナーが Ready にするまで、必須 CI がすべて成功してもマージされず、正式リリースは公開されない。（検証方法：`release_workflow_contract_test` と `release_status` のテスト）（FR-RA10）
+- **AC-023**: Build か Test の検査が失敗した develop の push では、RC が公開されない。（検証方法：`ci_concurrency_contract_test` の `a_release_candidate_waits_for_the_checks_pull_requests_skip`）（FR-RC11）
 - **AC-I04-1**: リリースの成果物にシンボルが含まれず、そのリリースのシンボルが保管場所から取り出せる。（検証方法：配布物の中身と保管場所の確認）（FR-I04-1）
 
 ## 非機能要件
@@ -264,4 +266,5 @@ FR-020 との関係：`release.yml` は main への push に加えて develop �
 - v5 r1（2026-12-13、#8213）：FR-022・FR-RC4・AC-016 に、#8542 で配信した実行取り消しと公開工程の動作を反映した。
 - v7 r1（2026-12-24、#1932）：意味変更。Release PR を Draft で作り、オーナーが Ready にすることを正式リリースの承認とする規則を FR-RA10・AC-022 に追加した。自動マージが Ready の PR すべてを対象にする現行の運用では、Release PR も承認なしにマージされるため。
 - v8 r1（2026-12-24、#8213）：意味変更。FR-RC4 と AC-016 を、実行中の RC のビルドを取り消さない定めと、公開されていないタグを直前の RC と数えない定めに変えた。約 1 時間のビルドがマージのたびに取り消され、RC も昇格の対象も作られない時間が続いたためである。
-- v9 r1（2026-12-25、#8149）：npm・bunx での配布に関わる部分（US-1、FR-002・FR-004・FR-015・FR-023、AC-002・AC-004、NF-001）に「廃止済み」と明記した。Prepare Release の実装が develop へ直接 push していて FR-RA5〜FR-RA8 と食い違うことを、各行に記録した（どちらへ合わせるかは未決）。文面は変えていない。
+- v9 r1（2026-12-24、#5170）：意味変更。RC の公開に、Build と Test の検査の成功を条件として加えた（FR-RC11・AC-023）。develop 向け PR から Mac と Windows のテストを外すのに合わせ、壊れた RC が自動更新で配られないようにするためである。
+- v10 r1（2026-12-25、#8149）：npm・bunx での配布に関わる部分（US-1、FR-002・FR-004・FR-015・FR-023、AC-002・AC-004、NF-001）に「廃止済み」と明記した。Prepare Release の実装が develop へ直接 push していて FR-RA5〜FR-RA8 と食い違うことを、各行に記録した（どちらへ合わせるかは未決）。文面は変えていない。
