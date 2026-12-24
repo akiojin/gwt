@@ -1382,7 +1382,7 @@ test("T-7a: current labels explain themselves with keyboard focus and hover", as
   const autonomous = page.getByRole("switch", { name: "Autonomous mode" });
   await expect(autonomous).toBeFocused();
   await expect(popup).toBeVisible();
-  await expect(popup).toHaveText("Allow eligible issues to run without waiting for human approval.");
+  await expect(popup).toHaveText(/^Allow eligible issues to run without waiting for human approval\. .*Anyone can read them on GitHub\./);
   await expect(autonomous).toHaveAttribute("aria-describedby", await popup.getAttribute("id") as string);
   await autonomous.hover();
   // Capture can refresh native hover, so finish the keyboard checks first.

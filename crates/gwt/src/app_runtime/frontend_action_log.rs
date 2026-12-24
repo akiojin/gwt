@@ -637,6 +637,18 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::GetUpdateSettings => {
             FrontendUserActionLog::new("get_update_settings", "update")
         }
+        // The text of a report never enters the action log.
+        FrontendEvent::BugReport { request, .. } => {
+            use gwt::cli::user_report::BugReportRequest;
+            FrontendUserActionLog::new("bug_report", "feedback").mode(match request {
+                BugReportRequest::Open => "open",
+                BugReportRequest::Preview { .. } => "preview",
+                BugReportRequest::Send { .. } => "send",
+                BugReportRequest::Show { .. } => "show",
+                BugReportRequest::Resend { .. } => "resend",
+                BugReportRequest::Check { .. } => "check",
+            })
+        }
         FrontendEvent::GetHookDoctor { repair, .. } => {
             FrontendUserActionLog::new("get_hook_doctor", "settings").mode(if *repair {
                 "repair"

@@ -18,6 +18,7 @@ import { IndexSettings } from "../surfaces/IndexSettings.jsx";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
 export { focusWithoutScroll, revealNotification } from "../hosts/focus.js";
+import { BugReport } from "../surfaces/BugReport.jsx";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
 import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
 import { WorkspaceResumePicker } from "../surfaces/WorkspaceResumePicker.jsx";
@@ -61,6 +62,7 @@ const islands = Object.freeze({
   "hook-center": HookCenter,
   "index-settings": IndexSettings,
   "release-notes": ReleaseNotesWindow,
+  "bug-report": BugReport,
   "workspace-state-notice": WorkspaceStateNotice,
   "logs-window": LogsWindow,
   "agent-kanban": AgentKanban,
