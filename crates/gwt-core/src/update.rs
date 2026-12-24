@@ -44,6 +44,9 @@ const DOCKER_LINUX_PRIMARY_BINARY_NAME: &str = "gwt";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a payload download may go without receiving anything. The whole
+/// transfer has no limit: its length depends on the connection, not on health.
+const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct UpdateCacheFile {
@@ -1378,7 +1381,7 @@ impl UpdateManager {
         let client = reqwest::Client::builder()
             .default_headers(headers)
             .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
+            .read_timeout(DOWNLOAD_STALL_TIMEOUT)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
@@ -2270,7 +2273,9 @@ pub fn internal_apply_update_with_executor(
     executor: &dyn ProcessExecutor,
 ) -> Result<(), String> {
     log_helper_stages("apply-update", target_exe, || {
-        internal_apply_update_stages(old_pid, target_exe, source_exe, args_file, executor)
+        wait_for_pid_exit(old_pid, Duration::from_secs(300), executor)?;
+        internal_apply_update_stages(target_exe, source_exe, args_file, executor)
+            .inspect_err(|_| reopen_after_failed_apply(target_exe, args_file, executor))
     })
 }
 
@@ -2307,14 +2312,41 @@ fn log_swap<T>(target_exe: &Path, swap: impl FnOnce() -> Result<T, String>) -> R
     Ok(value)
 }
 
+/// The old gwt has exited to be replaced. When the replacement fails, bring it
+/// back: an unattended device would otherwise stay without gwt. The version it
+/// reports at startup settles the attempt as failed, so the same update is not
+/// applied again (FR-6757-2). `gwt update` returns to its terminal instead.
+fn reopen_after_failed_apply(target_exe: &Path, args_file: &Path, executor: &dyn ProcessExecutor) {
+    let Ok(args) = UpdateManager::read_restart_args_file(args_file) else {
+        return;
+    };
+    if is_cli_update_restart(&args) || !target_exe.exists() {
+        return;
+    }
+    let target = target_exe.to_string_lossy();
+    match executor.run(
+        ProcessRequest::new(target_exe)
+            .args(&args)
+            .mode(ExecutionMode::Spawn),
+    ) {
+        Ok(_) => log_update_event("reopened_previous", &[("target", &target)]),
+        Err(error) => log_update_event(
+            "fail",
+            &[
+                ("phase", "reopen_previous"),
+                ("target", &target),
+                ("reason", &error.to_string()),
+            ],
+        ),
+    }
+}
+
 fn internal_apply_update_stages(
-    old_pid: u32,
     target_exe: &Path,
     source_exe: &Path,
     args_file: &Path,
     executor: &dyn ProcessExecutor,
 ) -> Result<(), String> {
-    wait_for_pid_exit(old_pid, Duration::from_secs(300), executor)?;
     let args = UpdateManager::read_restart_args_file(args_file)?;
     let cli_marker = owned_cli_update_marker(&args)?;
     log_swap(target_exe, || {
@@ -2360,27 +2392,19 @@ pub fn internal_run_installer_with_executor(
     executor: &dyn ProcessExecutor,
 ) -> Result<(), String> {
     log_helper_stages("run-installer", target_exe, || {
-        internal_run_installer_stages(
-            old_pid,
-            target_exe,
-            installer,
-            installer_kind,
-            args_file,
-            executor,
-        )
+        wait_for_pid_exit(old_pid, Duration::from_secs(300), executor)?;
+        internal_run_installer_stages(target_exe, installer, installer_kind, args_file, executor)
+            .inspect_err(|_| reopen_after_failed_apply(target_exe, args_file, executor))
     })
 }
 
 fn internal_run_installer_stages(
-    old_pid: u32,
     target_exe: &Path,
     installer: &Path,
     installer_kind: InstallerKind,
     args_file: &Path,
     executor: &dyn ProcessExecutor,
 ) -> Result<(), String> {
-    wait_for_pid_exit(old_pid, Duration::from_secs(300), executor)?;
-
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let restart = UpdateManager::read_restart_args_file_config(args_file)?;
@@ -2468,7 +2492,7 @@ fn internal_run_installer_stages(
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (target_exe, installer, installer_kind, args_file);
+        let _ = (target_exe, installer, installer_kind, args_file, executor);
         Err("installer updates are not supported on this platform".to_string())
     }
 }
@@ -5110,6 +5134,7 @@ mod tests {
         let mock = MockProcessExecutor::new();
         mock.push_program_response("kill", ProcessOutput::failed(1));
         mock.push_program_response("powershell", ProcessOutput::failed(1));
+        mock.push_program_response(target_exe.to_string_lossy(), ProcessOutput::spawned());
 
         let missing_source = temp.path().join("missing").join("gwt");
         let err = internal_apply_update_with_executor(
@@ -5131,8 +5156,63 @@ mod tests {
             .iter()
             .filter_map(|entry| entry["stage"].as_str())
             .collect();
-        assert_eq!(stages, ["apply_start", "swap_start", "fail"]);
-        assert_eq!(entries[2]["reason"], err.as_str());
+        assert_eq!(
+            stages,
+            ["apply_start", "swap_start", "reopened_previous", "fail"]
+        );
+        assert_eq!(entries[3]["reason"], err.as_str());
+    }
+
+    #[test]
+    fn a_failed_apply_reopens_the_old_gwt_only_after_it_has_exited() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::ScopedGwtHome::set(temp.path());
+        let target_exe = temp.path().join("install").join("gwt");
+        fs::create_dir_all(target_exe.parent().unwrap()).unwrap();
+        fs::write(&target_exe, b"old-gwt").unwrap();
+        let args_file = temp.path().join("restart-args.json");
+        let apply = |args: &[&str]| {
+            write_json_atomic(
+                &args_file,
+                &RestartArgsFile {
+                    args: args.iter().map(|arg| arg.to_string()).collect(),
+                    cwd: String::new(),
+                    allow_elevation: false,
+                },
+            )
+            .unwrap();
+            let mock = MockProcessExecutor::new();
+            // The probe finds no process.
+            mock.set_default_response(ProcessOutput::failed(1));
+            mock.push_program_response(target_exe.to_string_lossy(), ProcessOutput::spawned());
+            let payload = temp.path().join("missing").join("gwt");
+            internal_apply_update_with_executor(4242, &target_exe, &payload, &args_file, &mock)
+                .expect_err("missing payload must fail");
+            mock.requests_for(&target_exe.to_string_lossy())
+        };
+
+        let reopened = apply(&["--no-tray"]);
+        assert_eq!(reopened.len(), 1);
+        assert_eq!(reopened[0].mode, ExecutionMode::Spawn);
+        assert_eq!(reopened[0].args_lossy(), ["--no-tray"]);
+        assert!(
+            apply(&["update"]).is_empty(),
+            "`gwt update` has no app to bring back"
+        );
+    }
+
+    #[test]
+    fn payload_downloads_are_limited_by_silence_not_by_duration() {
+        // A 10-second limit on the whole transfer failed every slow connection.
+        let client = format!("{:?}", UpdateManager::new().client);
+        assert!(
+            client.contains(&format!("read_timeout: {DOWNLOAD_STALL_TIMEOUT:?}")),
+            "{client}"
+        );
+        assert!(
+            !client.contains(&format!("timeout: {REQUEST_TIMEOUT:?}")),
+            "{client}"
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@
 id: installer-and-update
 title: インストーラとアップデート — 配布 asset 契約・自動更新・更新 CTA・プラットフォーム別 installer
 area: release
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on:
@@ -280,6 +280,8 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **FR-7247-1**（Issue #7247、installer と CLI の適用結果回収）: installer と GUI なし CLI は、ヘルパー起動前に適用対象を resume marker に記録する。次回起動で実行中の版と照合し、apply-result に成否を保存する。
 - **FR-7247-2**（Issue #7247）: CLI が先に精算した場合も次回 GUI 起動時に結果を通知する。失敗通知から既存の Release Notes による明示的な再試行を案内する。
 - **FR-7247-3**（Issue #7247）: ヘルパーが稼働中は、別の CLI や GUI の起動から適用失敗を確定せず、使用中の payload を保持する。CLI の --check は精算を行わない。
+- **FR-2041-1**（Issue #2041、更新の失敗からの復帰）: 元の gwt が終了した後に、置き換えまたは installer が失敗した場合、ヘルパーは元の実行ファイルを元の引数で起動し直す。起動した版は FR-6757-2 のとおり失敗を記録し、同じ更新を繰り返さない。元の gwt が期限までに終了しない場合と、`gwt update` による更新では起動しない。
+- **FR-2041-2**（Issue #2041、遅い回線での取得）: 更新 payload の取得は、転送の全体の時間では打ち切らない。何も受信しない時間が 30 秒続いた場合に失敗とする。取消はいつでもできる。
 
 ### Part 2: Issue 参照型追補（参照のみ記録するもの）
 
@@ -461,6 +463,11 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **AC-5351-3**: two-project runtime regression verifies admission and persisted stale-drain removal; existing genuine pending-update holds remain covered.
 - **AC-5351-4**: spec, plan and tasks record this change and its verification evidence.
 
+### Issue #2041: 更新の失敗からの復帰と、遅い回線での取得
+
+- **AC-2041-1**: 置き換える payload が無い更新は失敗として記録され、元の実行ファイルが元の引数で 1 回だけ起動する。`gwt update` の更新では起動しない。
+- **AC-2041-2**: payload の取得には転送の全体の時間の上限が無く、受信が 30 秒途切れた場合の上限だけがある。
+
 ### Issue #6757: failed update state is terminal
 
 - **AC-6757-1**: older/equal normal candidates are excluded; explicit confirmed rollback remains available.
@@ -537,3 +544,4 @@ macOS authorization helper の legacy fallback は、frontend が `apply_update_
 - v3 r1（2026-12-09、#8149）：原典（Issue #2041 の spec コメント 7467245315／7467245566）と箇条単位で照合した。原典に同じ ID の無い行（AC-001〜AC-038 ほか）に語句の欠落は無く、差し替えは 0 件。原典が ID を付けていない規範の文で本ファイルに無かった 95 件を原文で追加した：Part 1 の成功基準 51 件（AC-053〜AC-103）、FR-010 refinement（FR-093）、Issue ごとの節の本文 29 件（FR-094〜FR-122）、Issue ごとの節の受け入れの記述 14 件（AC-104〜AC-117）。対象外に原典の Out of Scope 11 項目を原文で追記した。（差し替え 0 件、追加 95 件）
 - v4 r1（2026-12-10、#8149）：意味変更。オーナー指示（2026-12-05、Issue #8213）を反映し、RC チャンネルを前提にした自動更新の定め（FR-RC1〜FR-RC3、AC-118〜AC-120）を追加した（起草 2026-12-08）。実施は再設計・再構築の後。FR-RC1・FR-RC2 は Issue #8213 のオーナー指示の文面どおり。FR-RC3 と受け入れ基準の文面は、Issue #8213 の背景から起こした起草時の案である。適用のタイミングの条件、透明適用との関係、通知の頻度、正式チャンネルの選択は未整理（本文に記録）。2026-12-10 のオーナー裁定の要点 12 点と突き合わせ、食い違いは無い（12 点にリリース方式を扱う項は無い）。決定の原文（DECISIONS.md「リリース方式」）との突き合わせは未了で、Issue #8213 が引く文面までを確かめた。
 - v5 r1（2026-12-10、#8213）：意味変更。2026-12-10 のオーナー決定（RC フローの実施の前倒し）を受けて、RC を前提にした自動更新の定めを確定した。FR-RC3 を起草時の案から確定の文面（取得した実行ファイルの起動でだけ起動時に適用する）へ書き換え、FR-RC4（チャンネルの決め方）と FR-RC5（妨げないタイミングの定義）を追加し、AC-118〜AC-120 の文面と検証方法を確定した。FR-RC1・FR-RC2 はオーナー指示の文面のまま。全利用者の既定を RC チャンネルにするか、RC の通知の頻度、GUI からのチャンネルの選択は未整理（本文に記録）。
+- v6 r1（2026-12-24、#2041）：意味変更。更新の適用に失敗したときに元の gwt を起動し直す規則と、payload の取得を受信の途切れだけで打ち切る規則を FR-2041-1・FR-2041-2・AC-2041-1・AC-2041-2 に追加した。
