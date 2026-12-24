@@ -23,9 +23,9 @@ pub mod worktree;
 mod worktree_inventory;
 
 pub use branch::{
-    delete_local_branch, detect_cleanable_target, detect_cleanable_target_with_remote_names,
+    delete_local_branch_at, detect_cleanable_target, detect_cleanable_target_with_remote_names,
     git_divergence, is_branch_merged_into, is_protected_branch, list_gone_branches,
-    list_remote_names, Branch, DivergenceInfo, MergeTarget, MergeTargetRef,
+    list_remote_names, Branch, BranchDeletion, DivergenceInfo, MergeTarget, MergeTargetRef,
 };
 pub use commit::CommitEntry;
 pub use diff::{FileEntry, FileStatus};

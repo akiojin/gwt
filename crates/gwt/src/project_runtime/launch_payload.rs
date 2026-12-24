@@ -88,6 +88,8 @@ pub struct ProcessLaunch {
     /// through the start gate before the target runs. `None` keeps the direct
     /// spawn route (Shell panes, or isolation disabled).
     pub resource_policy: Option<gwt_terminal::pty::ProcessPolicy>,
+    /// Keeps the worktree until the process that works in it exists.
+    pub worktree_hold: Option<crate::launch_runtime::LaunchWorktreeHold>,
 }
 
 fn private_launch_env_key(key: &str) -> bool {

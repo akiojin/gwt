@@ -218,10 +218,9 @@ fn removes_a_branch_without_a_worktree_only_when_it_is_merged() {
     assert_eq!(results[2].message, "Branch not found");
 }
 
-/// What is judged is what goes: a name can lead Git to another branch, and
-/// another program can check the branch out meanwhile.
+/// What is judged is what goes: a name can lead Git to another branch.
 #[test]
-fn deletes_the_judged_branch_itself_and_nothing_checked_out() {
+fn deletes_the_judged_branch_itself_and_not_one_of_a_similar_name() {
     let fixture = Fixture::new();
     let repo = &fixture.repo;
     git(
@@ -245,14 +244,145 @@ fn deletes_the_judged_branch_itself_and_nothing_checked_out() {
     );
     assert!(!fixture.has_branch("work/alias") && fixture.has_branch("develop"));
     assert!(results[1].message.contains("not merged"), "{results:?}");
+}
 
-    let held = fixture.worktree("issue-8");
-    let tip = git(repo, &["rev-parse", "work/issue-8"]);
-    let manager = gwt_git::WorktreeManager::new(repo);
-    let kept = delete_bare_branch_at(&manager, repo, "work/issue-8", tip.trim())
-        .expect_err("it is checked out");
-    assert!(kept.starts_with("Kept: it was just checked out"), "{kept}");
-    assert_eq!(git(&held, &["rev-parse", "HEAD"]), tip);
+/// Issue #9053: Git outside gwt takes no gwt lock. A commit it makes in the
+/// worktree after the check was never judged, so it must not go with the branch.
+#[test]
+fn a_commit_made_after_the_check_is_not_deleted() {
+    let fixture = Fixture::new();
+    let worktree = fixture.worktree("issue-9");
+    let late = worktree.clone();
+    removal::after_judging::once(move || {
+        git(&late, &["commit", "-q", "--allow-empty", "-m", "late"]);
+    });
+
+    let results = fixture.remove(&["work/issue-9"], &[]);
+
+    assert_eq!(
+        results[0].status,
+        BranchCleanupResultStatus::Failed,
+        "{results:?}"
+    );
+    assert!(results[0].message.contains("moved from"), "{results:?}");
+    assert_eq!(
+        git(&fixture.repo, &["log", "-1", "--format=%s", "work/issue-9"]).trim(),
+        "late"
+    );
+    assert!(worktree.is_dir());
+
+    // The new commit is judged like any other.
+    let results = fixture.remove(&["work/issue-9"], &[]);
+    assert!(results[0].message.contains("not merged"), "{results:?}");
+}
+
+/// Issue #9053: a launch has chosen the worktree, and neither its process nor
+/// its Session exists yet.
+#[test]
+fn keeps_the_worktree_a_launch_is_being_prepared_in() {
+    use crate::project_runtime::launch::{
+        prepare_agent_launch, AgentLaunchEvent, AgentLaunchInput,
+    };
+    use std::sync::{Arc, Mutex};
+
+    let fixture = Fixture::new();
+    let worktree = fixture.worktree("issue-10");
+    let config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::ClaudeCode)
+        .branch("work/issue-10")
+        .build();
+    let during = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&during);
+    let repo = fixture.repo.clone();
+
+    // Whether this host can start the agent does not matter here.
+    let launch = prepare_agent_launch(
+        AgentLaunchInput {
+            sessions_dir: gwt_core::paths::gwt_sessions_dir(),
+            project_root: fixture.repo.display().to_string(),
+            window_id: "window".to_string(),
+            config,
+            profile_config_path: gwt_core::paths::gwt_config_path(),
+            agent_capability_issuer: None,
+            prepared_manual_launch_claim: None,
+            issue_monitor_trust_candidate: None,
+            issue_monitor_launch: false,
+            pm_restore_prior: None,
+        },
+        move |event| {
+            if matches!(
+                event,
+                AgentLaunchEvent::Stage(crate::launch_stage::LaunchStage::Configuration)
+            ) {
+                seen.lock().expect("results").extend(remove_branches(
+                    &repo,
+                    &["work/issue-10".to_string()],
+                    &HashSet::new(),
+                    LOCAL_ONLY,
+                    |_| {},
+                ));
+            }
+        },
+    );
+
+    let during = during.lock().expect("results");
+    assert_eq!(during.len(), 1, "the launch chose its worktree");
+    assert!(
+        during[0].message.contains("an agent is being started"),
+        "{during:?}"
+    );
+    assert!(worktree.is_dir());
+
+    // The hold ends with the launch, not with the gwt that made it.
+    drop(launch);
+    assert!(
+        crate::launch_runtime::exclude_launches_from_worktree(&worktree)
+            .expect("lock")
+            .is_some()
+    );
+}
+
+/// The other order: the cleanup had started when the launch chose the same
+/// worktree. The launch waits, sees that it is gone and creates it anew.
+#[test]
+fn a_launch_that_chose_a_worktree_being_removed_creates_it_anew() {
+    let fixture = Fixture::new();
+    let worktree = fixture.worktree("issue-11");
+    let removal = crate::launch_runtime::exclude_launches_from_worktree(&worktree)
+        .expect("lock")
+        .expect("no launch holds it");
+    let repo = fixture.repo.clone();
+    let gone = worktree.clone();
+    crate::launch_runtime::before_worktree_hold::once(move || {
+        git(
+            &repo,
+            &[
+                "worktree",
+                "remove",
+                "--force",
+                gone.to_str().expect("utf8"),
+            ],
+        );
+        drop(removal);
+    });
+    let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::ClaudeCode)
+        .branch("work/issue-11")
+        .build();
+
+    let hold = crate::launch_runtime::resolve_and_hold_launch_worktree(&fixture.repo, &mut config)
+        .expect("resolved")
+        .expect("held");
+
+    let chosen = config.working_dir.expect("a worktree");
+    assert_eq!(
+        git(&chosen, &["branch", "--show-current"]).trim(),
+        "work/issue-11"
+    );
+    assert!(
+        crate::launch_runtime::exclude_launches_from_worktree(&chosen)
+            .expect("lock")
+            .is_none()
+    );
+    drop(hold);
 }
 
 /// Projects that ship from `main` have no `origin/develop`.

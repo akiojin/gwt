@@ -8178,6 +8178,7 @@ impl AppRuntime {
             config.as_mut(),
             false,
         )
+        .map(drop)
     }
 
     pub(super) fn save_issue_monitor_profile_from_launch_request(

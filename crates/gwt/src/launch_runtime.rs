@@ -1,7 +1,10 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
+
+use gwt_core::operation_deadline::NamedFileLock;
 
 use crate::docker_launch::{
     docker_binary_for_launch, docker_compose_exec_env_args, ensure_docker_launch_service_ready,
@@ -143,6 +146,100 @@ pub(crate) fn with_launch_worktree_materialization_lock<T>(
         (Err(error), _) => Err(error),
         (Ok(_), Err(error)) => Err(error),
     }
+}
+
+/// Keeps the cleanup of finished worktrees (`worktree::removal`) away from the
+/// worktree a launch has chosen. The launch writes into it long before the
+/// agent process and the Session exist by which the cleanup recognizes a
+/// worktree in use (Issue #9053).
+///
+/// A shared file lock: any number of launches may hold one worktree, and the
+/// hold of a gwt that crashed is gone with its process.
+#[derive(Debug, Clone)]
+pub struct LaunchWorktreeHold {
+    _lock: Arc<NamedFileLock>,
+}
+
+fn launch_worktree_hold_path(worktree: &Path) -> std::io::Result<PathBuf> {
+    let dir = gwt_core::paths::gwt_home().join("locks/launch-worktree-hold");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir.join(format!(
+        "{}.lock",
+        gwt_core::repo_hash::compute_path_hash(worktree)
+    )))
+}
+
+/// Waits while a cleanup is removing `worktree`; the caller checks afterwards
+/// that it is still there.
+fn hold_launch_worktree(worktree: &Path) -> Result<LaunchWorktreeHold, String> {
+    #[cfg(test)]
+    before_worktree_hold::run();
+    launch_worktree_hold_path(worktree)
+        .and_then(|path| NamedFileLock::acquire_shared(&path, "launch_worktree_hold"))
+        .map(|lock| LaunchWorktreeHold {
+            _lock: Arc::new(lock),
+        })
+        .map_err(|error| format!("failed to hold worktree {}: {error}", worktree.display()))
+}
+
+/// Shut launches out of `worktree` while it is removed, or `None` when one is
+/// being prepared in it.
+pub(crate) fn exclude_launches_from_worktree(
+    worktree: &Path,
+) -> Result<Option<NamedFileLock>, String> {
+    match launch_worktree_hold_path(worktree)
+        .and_then(|path| NamedFileLock::try_acquire(&path, "worktree_removal"))
+    {
+        Ok(lock) => Ok(Some(lock)),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Causal test boundary: a cleanup that finishes between the moment a launch
+/// chose a worktree and the moment it holds it.
+#[cfg(test)]
+pub(crate) mod before_worktree_hold {
+    use std::cell::RefCell;
+
+    type Action = Box<dyn FnOnce()>;
+    thread_local! {
+        static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn once(action: impl FnOnce() + 'static) {
+        ACTION.with(|slot| *slot.borrow_mut() = Some(Box::new(action)));
+    }
+
+    pub(super) fn run() {
+        if let Some(action) = ACTION.with(|slot| slot.borrow_mut().take()) {
+            action();
+        }
+    }
+}
+
+/// Resolve a worktree with `resolve` and hold it. When a cleanup removed it
+/// between the two, `resolve` runs again and creates it anew. A directory the
+/// caller had `chosen` itself is not replaced.
+fn resolve_and_hold<C: Clone>(
+    config: &mut C,
+    chosen: bool,
+    resolve: impl Fn(&mut C) -> Result<(), String>,
+    working_dir: impl Fn(&C) -> Option<&Path>,
+) -> Result<Option<LaunchWorktreeHold>, String> {
+    const ATTEMPTS: usize = 3;
+    for _ in 0..ATTEMPTS {
+        let mut resolved = config.clone();
+        resolve(&mut resolved)?;
+        let hold = working_dir(&resolved)
+            .map(hold_launch_worktree)
+            .transpose()?;
+        if chosen || working_dir(&resolved).is_none_or(Path::is_dir) {
+            *config = resolved;
+            return Ok(hold);
+        }
+    }
+    Err("the worktree was removed each time this launch chose it".to_string())
 }
 
 pub fn resolve_launch_worktree_request(
@@ -698,6 +795,35 @@ pub fn resolve_launch_worktree(
     Ok(())
 }
 
+/// [`resolve_launch_worktree`], and keep the cleanup away from the worktree
+/// for as long as the returned hold lives.
+pub(crate) fn resolve_and_hold_launch_worktree(
+    repo_path: &Path,
+    config: &mut gwt_agent::LaunchConfig,
+) -> Result<Option<LaunchWorktreeHold>, String> {
+    let chosen = config.working_dir.is_some();
+    resolve_and_hold(
+        config,
+        chosen,
+        |config| resolve_launch_worktree(repo_path, config),
+        |config| config.working_dir.as_deref(),
+    )
+}
+
+/// [`resolve_and_hold_launch_worktree`] for a shell window.
+pub(crate) fn resolve_and_hold_shell_launch_worktree(
+    repo_path: &Path,
+    config: &mut ShellLaunchConfig,
+) -> Result<Option<LaunchWorktreeHold>, String> {
+    let chosen = config.working_dir.is_some();
+    resolve_and_hold(
+        config,
+        chosen,
+        |config| resolve_shell_launch_worktree(repo_path, config),
+        |config| config.working_dir.as_deref(),
+    )
+}
+
 pub fn resolve_shell_launch_worktree(
     repo_path: &Path,
     config: &mut ShellLaunchConfig,
@@ -785,6 +911,7 @@ pub fn build_shell_process_launch_with_stages(
             cwd: Some(worktree),
             // Shell panes keep the direct spawn route (SPEC #1921 FR-237).
             resource_policy: None,
+            worktree_hold: None,
         });
     }
 
@@ -821,6 +948,7 @@ pub fn build_shell_process_launch_with_stages(
         remove_env: Vec::new(),
         cwd: Some(worktree),
         resource_policy: None,
+        worktree_hold: None,
     })
 }
 

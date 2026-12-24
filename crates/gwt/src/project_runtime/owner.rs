@@ -6940,7 +6940,7 @@ impl OwnerState {
                         }
                         _ => None,
                     };
-                    preparation.map_err(AgentLaunchError::from)?;
+                    let _worktree_hold = preparation.map_err(AgentLaunchError::from)?;
                     let phase = super::launch::LaunchPhaseTimer::start("owner_admission");
                     let reservation = metadata.launch_reservation_id.clone();
                     let mut admitted = super::installation::prepare_owner_agent_admission(
