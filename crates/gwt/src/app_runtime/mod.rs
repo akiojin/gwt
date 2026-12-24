@@ -5491,7 +5491,7 @@ impl AppRuntime {
             &legacy_target.project_root,
             legacy_target.kind,
         )?;
-        let persisted = load_session_state(&session_state_path)?;
+        let persisted = gwt::persistence::load_startup_session_state(&session_state_path)?;
         gwt::profile_dispatch::migrate_environment_assignments(
             &gwt_core::paths::gwt_config_path(),
             persisted
