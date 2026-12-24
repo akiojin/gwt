@@ -40,8 +40,8 @@ mod switch_checkpoint;
 pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
     AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,
-    AgentMemberSchedule, AgentScheduleAction, AgentScheduleReason, AgentScheduleSnapshot,
-    AgentScheduledIssue, ASSIGNMENT_REQUIRED,
+    AgentMemberSchedule, AgentQueuedWork, AgentScheduleAction, AgentScheduleReason,
+    AgentScheduleSnapshot, AgentScheduledIssue, ASSIGNMENT_REQUIRED,
 };
 pub use switch::{
     mutate_project_agent_switch, AgentSwitchAction, AgentSwitchCheckpoint, AgentSwitchDisposition,

@@ -1203,8 +1203,17 @@ body cannot hold `plan` / `tasks` sections.
   moves an Issue from a busy member to an idle one. An Issue without your
   assignment waits, however many members are idle.
 - When an Issue is ready to run, queue it and assign it in one call:
-  `issue.monitor.queue.push` with `numbers`, `position` and `agent_member_id`.
-  Without `agent_member_id` it is queued unassigned.
+  `issue.monitor.queue.push` with `numbers`, `position` and `agent_member_id`,
+  and with what its work needs: `kind`, `level` and `reasoning`. Without
+  `agent_member_id` it is queued unassigned.
+- Choose `level` and `reasoning` for each Issue; they matter more than which
+  member takes it. `kind` is `implementation`, `bug_fix`, `design` or
+  `verification`. `level` runs from `level_1` to `level_3` and names the strength
+  of the model: use a lower one for routine work with a clear answer, and
+  `level_3`, the default, when a mistake is expensive or the approach is open.
+  `reasoning` is `low`, `standard`, `high` or `max`. Left out, it follows the
+  kind: `high` for design, verification and bug fixes, `standard` for
+  implementation. gwt picks an AI tool of that level that is usable now.
 - Every cycle, read `assignment_waits` in `issue.monitor.status`. Each entry is
   a queued Issue that waits for you (a wake names it as `assign:N`), with
   `since` and a `cause`: `undecided`,
@@ -1214,17 +1223,21 @@ body cannot hold `plan` / `tasks` sections.
   three revisions from that read as `expected_roster_revision`,
   `expected_queue_revision` and `expected_schedule_revision`. On conflict,
   re-read and reconsider. The same call changes a decision that has not started.
-- Give the work to a free member who can do it, as you would with people. Weigh what
-  `schedule.read` shows for each member: `proficiency`, `reasoning_level`, `busy`
-  with `busy_issue_number`, the Issues already planned, and `unavailable_reason`.
-- A member's name and kind are labels. Any member can take any kind of Issue,
-  and a project may have only one member, so never hold or refuse an Issue
-  because of a member's kind. The kind of work belongs to the Issue.
-- `recommended_member_id` is only a suggestion: the member that last worked on
-  the same SPEC, otherwise the least loaded one. Nobody acts on it but you. Give
-  hard work to a proficient member even when that means waiting for them.
+- Give the Issue to a free member. A member is a name, an icon and a personality,
+  and none of them says what they can do: any member can take any Issue, and a
+  project may have only one. Read `busy` with `busy_issue_number`, the Issues
+  already planned and `unavailable_reason` in `schedule.read`.
+  `recommended_member_id` is only a suggestion: the member that last worked on
+  the same SPEC, otherwise the least loaded one. Nobody acts on it but you.
+- `queued_work` in `schedule.read` shows what each queued Issue starts with, and
+  whether `level` and `reasoning` were decided or are first values. To change
+  them, call `issue.monitor.schedule.assign` again with the same member and the
+  new values; the ones you leave out stay. They belong to the Issue, so they stay
+  when another member takes over, and a running session keeps what it started
+  with.
 - For `work_failed`, read the failure first. Then decide whether the same member
-  retries, another member takes over, or the Issue itself needs a correction.
+  retries, another member takes over, the Issue needs a higher `level` or
+  `reasoning`, or its text needs a correction. gwt never raises them by itself.
   Host, network and vanished-window failures are not yours to assign: they
   return to the same member by themselves after a backoff.
 - Dependencies need no action from you. Issues reads the markers itself and
@@ -1234,7 +1247,7 @@ body cannot hold `plan` / `tasks` sections.
 - Attempts are limited. When they are spent, the Issue moves to `needs_human`
   with the last failure. You may resume it twice with `issue.monitor.requeue`;
   if it still does not merge, only a person can resume it. Before you resume,
-  change something: the member, the scope or the cause.
+  change something: the level, the reasoning, the scope or the cause.
 - Use `issue.monitor.priority.move` to set an Issue's order, including before it
   has an inbox row. Read fresh status, pass `expected_priority_order` and a
   reason, then read back the applied order. Priority grants no readiness or claim

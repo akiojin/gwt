@@ -252,6 +252,7 @@ pub enum IssueCommand {
         position: Option<usize>,
         force: bool,
         agent_member_id: Option<String>,
+        settings: crate::issue_monitor::IssueWorkSettingsChange,
     },
     MonitorQueueRemove {
         project_root: Option<std::path::PathBuf>,

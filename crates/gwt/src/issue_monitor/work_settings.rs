@@ -26,6 +26,12 @@ pub struct IssueWorkSettingsChange {
     pub reasoning: Option<TraitReasoningLevel>,
 }
 
+impl IssueWorkSettingsChange {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueWorkSettingsRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -40,7 +46,7 @@ pub struct IssueWorkSettingsRecord {
 
 /// What a session of the Issue starts with, with the first value of anything
 /// nobody decided.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueWorkSettings {
     pub kind: Option<PresetKind>,
     pub level: Proficiency,
@@ -72,7 +78,7 @@ impl IssueMonitorPrefs {
         if issue_number == 0 {
             return Err("Issue number must be positive".into());
         }
-        if change == IssueWorkSettingsChange::default() {
+        if change.is_empty() {
             return Err("Give at least one of kind, level or reasoning".into());
         }
         let before = self.work_settings.get(&issue_number);
