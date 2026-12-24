@@ -388,7 +388,7 @@ impl IssueMonitorPrefs {
         ) {
             return Some(reason);
         }
-        self.member_launch_candidate(member_id)
+        self.member_launch_candidate(member_id, Some(issue_number))
             .is_none()
             .then(|| format!("member {member_id} has no usable launch profile"))
     }

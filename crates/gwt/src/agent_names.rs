@@ -161,7 +161,7 @@ pub enum PresetKind {
     Verification,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Proficiency {
     #[serde(rename = "level_1")]
     Level1,
@@ -215,15 +215,13 @@ impl AgentTraits {
     }
 }
 
-/// Start a registered agent's candidate with that agent's fixed reasoning and
-/// speed.
+/// Start a registered agent's candidate with that agent's fixed speed. The
+/// reasoning belongs to the Issue (Issue #9052).
 ///
-/// The reasoning step depends on the model, so set the candidate's model
-/// first (`execution_environments::candidate_as_started`).
 /// Call it before the execution environment's runtime options and before any
 /// value chosen for one launch, which wins over the traits (item 189). A
 /// candidate that names no registered agent is left as it is.
-pub fn apply_member_traits(
+pub(crate) fn apply_member_speed(
     prefs: &crate::IssueMonitorPrefs,
     profile: &mut crate::IssueMonitorLaunchProfile,
 ) {
@@ -232,7 +230,7 @@ pub fn apply_member_traits(
         .as_deref()
         .and_then(|member_id| member_traits(prefs, member_id));
     if let Some(traits) = traits {
-        crate::launch_wizard::apply_agent_traits(profile, traits);
+        crate::launch_wizard::apply_agent_speed(profile, traits);
     }
 }
 
@@ -2125,7 +2123,7 @@ fn reserve_project_member_inner(
             !requested_tool.as_ref().is_some_and(|tool| {
                 prefs.launch_profile_pool().iter().any(|profile| {
                     profile.agent_member_id.as_deref() == Some(id) && runs(profile, tool)
-                }) || prefs.member_launch_candidate(id).is_some_and(|profile| runs(&profile, tool))
+                }) || prefs.member_launch_candidate(id, issue_number).is_some_and(|profile| runs(&profile, tool))
             })
         }) {
             return Err(std::io::Error::other("Selected registered Agent profile changed; wait and reload before launching"));

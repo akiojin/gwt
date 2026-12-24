@@ -1,0 +1,200 @@
+//! What an Issue's work starts with: its kind, level and reasoning.
+//!
+//! The Project Manager decides these per Issue; an agent carries none of them
+//! (the model-capability-mapping and agent-presets specifications). They are
+//! kept apart from the assignment, so they stay when another agent takes over.
+
+use super::*;
+use crate::agent_names::{PresetKind, Proficiency, TraitReasoningLevel};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkSettingsAuthor {
+    Pm,
+    Person,
+}
+
+/// The values decided for one Issue. A value nobody decided is `None`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IssueWorkSettingsChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<PresetKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<Proficiency>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<TraitReasoningLevel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueWorkSettingsRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<PresetKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<Proficiency>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<TraitReasoningLevel>,
+    pub decided_by: WorkSettingsAuthor,
+    pub decided_at: String,
+}
+
+/// What a session of the Issue starts with, with the first value of anything
+/// nobody decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct IssueWorkSettings {
+    pub kind: Option<PresetKind>,
+    pub level: Proficiency,
+    pub reasoning: TraitReasoningLevel,
+    pub level_decided: bool,
+    pub reasoning_decided: bool,
+}
+
+/// The first level of a kind. Work starts low and the Project Manager raises it
+/// when the work is returned; only design starts at the top (the agent-presets
+/// specification, FR-031). Small and clear work gets Level 1 from the Project
+/// Manager, never from here.
+pub fn first_level(kind: Option<PresetKind>) -> Proficiency {
+    match kind {
+        Some(PresetKind::Design) => Proficiency::Level3,
+        Some(PresetKind::Implementation | PresetKind::BugFix | PresetKind::Verification) | None => {
+            Proficiency::Level2
+        }
+    }
+}
+
+/// The first reasoning of a kind: thinking work starts high, writing work
+/// starts at the standard step.
+pub fn first_reasoning(kind: Option<PresetKind>) -> TraitReasoningLevel {
+    match kind {
+        Some(PresetKind::BugFix | PresetKind::Design | PresetKind::Verification) => {
+            TraitReasoningLevel::High
+        }
+        Some(PresetKind::Implementation) | None => TraitReasoningLevel::Standard,
+    }
+}
+
+impl IssueMonitorPrefs {
+    /// Record what the Project Manager or a person decided. An omitted value
+    /// keeps the one decided before.
+    pub fn set_issue_work_settings(
+        &mut self,
+        issue_number: u64,
+        change: IssueWorkSettingsChange,
+        decided_by: WorkSettingsAuthor,
+    ) -> Result<(), String> {
+        if issue_number == 0 {
+            return Err("Issue number must be positive".into());
+        }
+        if change == IssueWorkSettingsChange::default() {
+            return Err("Give at least one of kind, level or reasoning".into());
+        }
+        let before = self.work_settings.get(&issue_number);
+        let record = IssueWorkSettingsRecord {
+            kind: change.kind.or(before.and_then(|record| record.kind)),
+            level: change.level.or(before.and_then(|record| record.level)),
+            reasoning: change
+                .reasoning
+                .or(before.and_then(|record| record.reasoning)),
+            decided_by,
+            decided_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        };
+        self.work_settings.insert(issue_number, record);
+        Ok(())
+    }
+
+    /// The tools whose usage limit is in force now.
+    pub(crate) fn tools_at_limit(&self) -> Vec<String> {
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        self.provider_quota_holds
+            .keys()
+            .filter(|tool| hold_reset_after(&self.provider_quota_holds, tool, now).is_some())
+            .cloned()
+            .collect()
+    }
+
+    pub fn issue_work_settings(&self, issue_number: u64) -> IssueWorkSettings {
+        let record = self.work_settings.get(&issue_number);
+        let kind = record.and_then(|record| record.kind);
+        let level = record.and_then(|record| record.level);
+        let reasoning = record.and_then(|record| record.reasoning);
+        IssueWorkSettings {
+            kind,
+            level: level.unwrap_or_else(|| first_level(kind)),
+            reasoning: reasoning.unwrap_or_else(|| first_reasoning(kind)),
+            level_decided: level.is_some(),
+            reasoning_decided: reasoning.is_some(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_undecided_value_starts_from_the_kind_and_an_omitted_one_is_kept() {
+        let mut prefs = IssueMonitorPrefs::default();
+        let first = prefs.issue_work_settings(42);
+        assert_eq!(first.level, Proficiency::Level2);
+        assert_eq!(first.reasoning, TraitReasoningLevel::Standard);
+        assert!(!first.level_decided && !first.reasoning_decided);
+
+        let decide = |prefs: &mut IssueMonitorPrefs, change: serde_json::Value| {
+            prefs
+                .set_issue_work_settings(
+                    42,
+                    serde_json::from_value(change).unwrap(),
+                    WorkSettingsAuthor::Pm,
+                )
+                .unwrap();
+            prefs.issue_work_settings(42)
+        };
+        for (kind, level, reasoning) in [
+            ("implementation", 2, TraitReasoningLevel::Standard),
+            ("bug_fix", 2, TraitReasoningLevel::High),
+            ("design", 3, TraitReasoningLevel::High),
+            ("verification", 2, TraitReasoningLevel::High),
+        ] {
+            let settings = decide(&mut prefs, serde_json::json!({ "kind": kind }));
+            assert_eq!(settings.reasoning, reasoning, "{kind}");
+            assert_eq!(settings.level as usize + 1, level, "{kind}");
+        }
+        decide(
+            &mut prefs,
+            serde_json::json!({"level": "level_1", "reasoning": "low"}),
+        );
+        let kept = decide(&mut prefs, serde_json::json!({"kind": "design"}));
+        assert_eq!(
+            (kept.level, kept.reasoning, kept.level_decided),
+            (Proficiency::Level1, TraitReasoningLevel::Low, true)
+        );
+        assert_eq!(prefs.issue_work_settings(7), first, "another Issue");
+        assert!(prefs
+            .set_issue_work_settings(42, Default::default(), WorkSettingsAuthor::Person)
+            .is_err());
+    }
+
+    /// A running monitor writes its whole state back. A decision made on disk
+    /// since it was read must survive that.
+    #[test]
+    fn a_monitor_that_read_older_prefs_keeps_a_newer_decision() {
+        let mut disk = IssueMonitorPrefs::default();
+        let mut monitor =
+            IssueMonitorState::with_prefs(IssueMonitorConfig::default(), disk.clone());
+        disk.set_issue_work_settings(
+            42,
+            IssueWorkSettingsChange {
+                level: Some(Proficiency::Level2),
+                ..Default::default()
+            },
+            WorkSettingsAuthor::Pm,
+        )
+        .unwrap();
+        monitor.refresh_disk_owned_prefs(&disk);
+        let written = monitor.prefs();
+        assert_eq!(written.work_settings, disk.work_settings);
+        let saved = serde_json::to_string(&written).unwrap();
+        let read: IssueMonitorPrefs = serde_json::from_str(&saved).unwrap();
+        assert_eq!(read.issue_work_settings(42).level, Proficiency::Level2);
+    }
+}

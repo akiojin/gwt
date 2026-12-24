@@ -3364,11 +3364,11 @@ fn runs_where_selected(
 /// (Issue #9052).
 fn record_model_rank(
     config: &mut gwt_agent::LaunchConfig,
-    member: &crate::agent_names::AgentMember,
+    level: Option<crate::agent_names::Proficiency>,
 ) {
     config.env_vars.remove("GWT_AGENT_MODEL_RANK");
     config.env_vars.remove("GWT_AGENT_MODEL_SUBSTITUTED_FOR");
-    let Some(record) = member.traits.proficiency.and_then(|level| {
+    let Some(record) = level.and_then(|level| {
         crate::launch_wizard::model_ranks::rank_record(
             config.agent_id.command(),
             level,
@@ -3563,12 +3563,17 @@ pub(crate) fn prepare_owner_agent_admission(
                 // already that environment's tool, traits and runtime options.
                 let tool = config.agent_id.command();
                 let matches = prefs
-                    .member_launch_candidate_with_tool_filter(member_id, |candidate| {
-                        candidate.eq_ignore_ascii_case(tool)
-                    })
+                    .member_launch_candidate_with_tool_filter(
+                        member_id,
+                        Some(issue_number),
+                        |candidate| candidate.eq_ignore_ascii_case(tool),
+                    )
                     .is_some_and(|profile| {
                         let profile = crate::execution_environments::candidate_as_started(
-                            prefs, profile, false,
+                            prefs,
+                            profile,
+                            Some(issue_number),
+                            false,
                         );
                         if !profile
                             .agent_id
@@ -3759,6 +3764,7 @@ pub(crate) fn prepare_owner_agent_admission(
                         let profile = crate::execution_environments::candidate_as_started(
                             prefs,
                             profile.clone(),
+                            Some(issue_number),
                             true,
                         );
                         profile
@@ -3961,7 +3967,7 @@ pub(crate) fn prepare_owner_agent_admission(
                 },
             )
             .map_err(|error| error.to_string())?;
-            record_model_rank(config, &prepared.member);
+            record_model_rank(config, prepared.member.traits.proficiency);
             config.env_vars.insert(
                 "GWT_AGENT_MEMBER_ID".into(),
                 prepared.member.agent_member_id,
@@ -4128,7 +4134,44 @@ pub(crate) fn prepare_owner_agent_admission(
             )?
         };
         let assignment = member.assignment.as_ref().expect("reserved assignment");
-        record_model_rank(config, &member);
+        let worked_issue = issue_monitor_issue_number.or(config.linked_issue_number);
+        let work = worked_issue.and_then(|number| {
+            let path = crate::issue_monitor_prefs_path_for_repo_path(input.project_root);
+            let prefs = crate::load_issue_monitor_prefs(&path).ok()?;
+            Some((prefs.issue_work_settings(number), prefs.tools_at_limit()))
+        });
+        // A session without an Issue has no level to record.
+        record_model_rank(config, work.as_ref().map(|(work, _)| work.level));
+        // Only a session that starts work counts: a resumed conversation goes
+        // on with its own, and a review judges somebody else's.
+        if let Some(number) = worked_issue.filter(|_| {
+            !review_dispatch
+                && !input.is_continue_work
+                && input.restore_source.is_none()
+                && saved_switch_source.is_none()
+                && config.session_mode == gwt_agent::SessionMode::Normal
+        }) {
+            let sent_back = crate::issue_monitor_launch_delivery_requeue_reason(
+                &crate::issue_monitor_prefs_path_for_repo_path(input.project_root),
+                number,
+                launch_feedback_context
+                    .as_ref()
+                    .and_then(|feedback| feedback.issue_monitor_delivery_id.as_deref()),
+            )
+            .is_some();
+            let start = crate::work_results::WorkStart {
+                tool: config.agent_id.command(),
+                model: config.model.as_deref(),
+                kind: work.as_ref().and_then(|(work, _)| work.kind),
+                level: work.as_ref().map(|(work, _)| work.level),
+                sent_back,
+                limited: work.map(|(_, limited)| limited).unwrap_or_default(),
+            };
+            if let Err(error) = crate::work_results::record_start(input.project_root, number, start)
+            {
+                tracing::warn!(%error, number, "the start of this work could not be recorded");
+            }
+        }
         config
             .env_vars
             .insert("GWT_AGENT_MEMBER_ID".into(), member.agent_member_id);
@@ -5299,8 +5342,8 @@ mod owner_admission_tests {
     }
 
     /// Issue #7647 AC-3: a registered agent starts with the project's
-    /// environment, not the tool saved with it, and its traits hold in an
-    /// automatic tier.
+    /// environment, not the tool saved with it, at the Issue's level and
+    /// reasoning, in an automatic tier too (Issue #9052).
     #[test]
     fn owner_admits_a_registered_agent_on_the_project_environment() {
         let _env_lock = crate::env_test_lock()
@@ -5335,8 +5378,8 @@ mod owner_admission_tests {
             crate::agent_names::AgentRosterAction::SetTraits {
                 member_id: id.clone(),
                 traits: crate::agent_names::AgentTraits {
-                    proficiency: Some(crate::agent_names::Proficiency::Level2),
-                    reasoning_level: Some(crate::agent_names::TraitReasoningLevel::High),
+                    proficiency: Some(crate::agent_names::Proficiency::Level1),
+                    reasoning_level: Some(crate::agent_names::TraitReasoningLevel::Low),
                     ..Default::default()
                 },
             },
@@ -5354,6 +5397,14 @@ mod owner_admission_tests {
                 tool: "claude".into(),
                 ..Default::default()
             }];
+            let work = serde_json::json!({"level": "level_2", "reasoning": "high"});
+            prefs
+                .set_issue_work_settings(
+                    43,
+                    serde_json::from_value(work).unwrap(),
+                    crate::issue_monitor::WorkSettingsAuthor::Pm,
+                )
+                .unwrap();
             prefs.launch_tiers = vec![vec![serde_json::from_value(serde_json::json!({
                 "agent_id":"claude", "model":"sonnet", "reasoning":"low"
             }))
@@ -5380,12 +5431,13 @@ mod owner_admission_tests {
             let started = crate::execution_environments::candidate_as_started(
                 &prefs,
                 candidate,
+                Some(43),
                 tier.is_some(),
             );
             assert_eq!(
                 started.reasoning.as_deref(),
                 Some("high"),
-                "the trait decides"
+                "the Issue decides"
             );
             let (model, reasoning) =
                 crate::launch_wizard::default_launch_tuning("claude", started.model.as_deref());
@@ -5545,8 +5597,8 @@ mod owner_admission_tests {
         let admit = |mode: gwt_agent::SessionMode| {
             let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
                 .working_dir(&root)
-                .model("m")
-                .reasoning_level("high")
+                .model("gpt-6.1-sol")
+                .reasoning_level("medium")
                 .build();
             config.branch = Some("work/issue-43".into());
             let result = prepare_owner_agent_admission(
@@ -5699,13 +5751,14 @@ mod owner_admission_tests {
         let prefs = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
         // The launch Issues selects for this member.
         let selected = prefs
-            .member_launch_candidate(&id)
+            .member_launch_candidate(&id, Some(44))
             .expect("the member is selectable on the project environment");
         assert!(
             !selected.skip_permissions,
             "selected with the tool's defaults"
         );
-        let selected = crate::execution_environments::candidate_as_started(&prefs, selected, false);
+        let selected =
+            crate::execution_environments::candidate_as_started(&prefs, selected, Some(44), false);
         let agent = gwt_agent::resolve_agent_id(&selected.agent_id).expect("registered tool");
         let (default_model, default_reasoning) = crate::launch_wizard::default_launch_tuning(
             &selected.agent_id,
@@ -5800,14 +5853,14 @@ mod owner_admission_tests {
         let id = roster.members[0].agent_member_id.clone();
         let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&root);
         crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-            let profile = serde_json::from_value(serde_json::json!({"agent_id":"codex", "agent_member_id":id, "model":"old-model", "reasoning":"high"})).unwrap();
+            let profile = serde_json::from_value(serde_json::json!({"agent_id":"codex", "agent_member_id":id, "model":"saved-model", "reasoning":"low"})).unwrap();
             prefs.set_launch_profile_pool(vec![profile]);
             Ok(())
         }).unwrap();
         let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
             .working_dir(&root)
-            .model("old-model")
-            .reasoning_level("high")
+            .model("gpt-6.1-sol")
+            .reasoning_level("medium")
             .build();
         config.branch = Some("work/issue-43".into());
         let feedback = LaunchFeedbackContext {
@@ -5857,17 +5910,21 @@ mod owner_admission_tests {
         let reservation = config.env_vars.remove("GWT_AGENT_RESERVATION_ID").unwrap();
         crate::agent_names::release_project_member(&root, &sessions, &id, &reservation).unwrap();
         crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-            let mut profiles = prefs.launch_profile_pool();
-            profiles[0].model = Some("new-model".into());
-            profiles[0].reasoning = Some("medium".into());
-            prefs.set_launch_profile_pool(profiles);
-            Ok(())
+            // The Issue decides, not what is saved with the agent.
+            let work = serde_json::json!({"level": "level_1", "reasoning": "high"});
+            prefs
+                .set_issue_work_settings(
+                    43,
+                    serde_json::from_value(work).unwrap(),
+                    crate::issue_monitor::WorkSettingsAuthor::Pm,
+                )
+                .map_err(std::io::Error::other)
         })
         .unwrap();
         let mut stale = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
             .working_dir(&root)
-            .model("old-model")
-            .reasoning_level("high")
+            .model("gpt-6.1-sol")
+            .reasoning_level("medium")
             .build();
         stale.branch = Some("work/issue-43".into());
         let result = prepare_owner_agent_admission(make_input(), &mut stale);
@@ -5883,8 +5940,8 @@ mod owner_admission_tests {
         .unwrap();
         let mut fresh = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
             .working_dir(&root)
-            .model("new-model")
-            .reasoning_level("medium")
+            .model("gpt-6.1-terra")
+            .reasoning_level("high")
             .build();
         fresh.branch = Some("work/issue-43".into());
         let result = prepare_owner_agent_admission(make_input(), &mut fresh);
@@ -5897,8 +5954,8 @@ mod owner_admission_tests {
         crate::agent_names::release_project_member(&root, &sessions, &id, &reservation).unwrap();
         let mut stale_speed = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
             .working_dir(&root)
-            .model("new-model")
-            .reasoning_level("medium")
+            .model("gpt-6.1-terra")
+            .reasoning_level("high")
             .codex_speed(gwt_agent::CodexSpeed::Ultrafast)
             .build();
         stale_speed.branch = Some("work/issue-43".into());
@@ -5911,8 +5968,8 @@ mod owner_admission_tests {
         );
         let mut stale_permissions = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
             .working_dir(&root)
-            .model("new-model")
-            .reasoning_level("medium")
+            .model("gpt-6.1-terra")
+            .reasoning_level("high")
             .skip_permissions(true)
             .build();
         stale_permissions.branch = Some("work/issue-43".into());
@@ -5947,8 +6004,8 @@ mod owner_admission_tests {
             let profile = crate::agent_registry::member_profile(&prefs, &id).unwrap();
             let mut configured = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
                 .working_dir(&root)
-                .model(profile.model.unwrap())
-                .reasoning_level(profile.reasoning.unwrap())
+                .model("gpt-6.1-terra")
+                .reasoning_level("high")
                 .runtime_target(profile.runtime_target)
                 .skip_permissions(profile.skip_permissions)
                 .build();
@@ -5998,6 +6055,13 @@ mod owner_admission_tests {
                 Ok(())
             })
             .unwrap();
+            let prefs = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+            let profile = crate::execution_environments::candidate_as_started(
+                &prefs,
+                profile,
+                Some(43),
+                false,
+            );
             let context = crate::LaunchWizardContext {
                 selected_branch: crate::BranchListEntry {
                     name: "work/issue-43".into(),
@@ -6079,8 +6143,8 @@ mod owner_admission_tests {
         }).unwrap();
         let mut grok = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::GrokBuild)
             .working_dir(&root)
-            .model("  grok-model  ")
-            .reasoning_level("auto")
+            .model("  ")
+            .reasoning_level("high")
             .build();
         grok.branch = Some("work/issue-43".into());
         let mut input = make_input();
@@ -6088,7 +6152,7 @@ mod owner_admission_tests {
         let result = prepare_owner_agent_admission(input, &mut grok);
         assert!(
             result.is_ok(),
-            "canonical Grok normalization must remain admissible: {:?}",
+            "a tool without a level table starts on its own model, not a saved one: {:?}",
             result.err()
         );
     }

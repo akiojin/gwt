@@ -80,11 +80,16 @@ pub use restore_wait::{
 };
 mod retention;
 mod tiers;
+mod work_settings;
 pub(crate) use tiers::record_work_done_tier_landing;
 pub use tiers::{
     IssueMonitorConfirmedLaunchTier, IssueMonitorTierFacts, IssueMonitorTierLandingStats,
     IssueMonitorTierProfileProjection, IssueMonitorTierRecord, IssueMonitorTierSelection,
     IssueMonitorTierSelectionProjection,
+};
+pub use work_settings::{
+    first_reasoning, IssueWorkSettings, IssueWorkSettingsChange, IssueWorkSettingsRecord,
+    WorkSettingsAuthor,
 };
 mod environments;
 mod quota;
@@ -1162,6 +1167,9 @@ pub struct IssueMonitorPrefs {
     pub issue_tiers: BTreeMap<u64, IssueMonitorTierRecord>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tier_overrides: BTreeMap<u64, u8>,
+    /// What each Issue's work starts with, decided per Issue.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub work_settings: BTreeMap<u64, IssueWorkSettingsRecord>,
 
     /// Legacy in-memory compatibility field. Old JSON values are ignored and
     /// the retired threshold is never written back to preferences.
@@ -1493,6 +1501,7 @@ impl Default for IssueMonitorPrefs {
             launch_tiers: Vec::new(),
             issue_tiers: BTreeMap::new(),
             tier_overrides: BTreeMap::new(),
+            work_settings: BTreeMap::new(),
             launch_usage_threshold_percent: DEFAULT_LAUNCH_USAGE_THRESHOLD_PERCENT,
             provider_quota_holds: BTreeMap::new(),
             provider_quota_hold_evidence: BTreeMap::new(),
@@ -1670,6 +1679,10 @@ impl IssueMonitorPrefs {
         let pool = self.launch_profile_pool();
         let host = crate::process::current_hostname();
         let saved = self.saved_switch_resume(issue_number);
+        // Saved work resumes its own conversation on the tool it ran on.
+        let work = saved
+            .is_none()
+            .then(|| self.issue_work_settings(issue_number));
         let allowed = |tool: &str| {
             usable(tool)
                 && saved.is_none_or(|intent| intent.source_agent_id.as_deref() == Some(tool))
@@ -1706,8 +1719,8 @@ impl IssueMonitorPrefs {
                         self.registered_member_can_take(member, scheduled, issue_number)
                     })
                     .filter_map(|member| {
-                        let candidate =
-                            self.member_candidate_with_store(&store, &pool, member, &allowed)?;
+                        let candidate = self
+                            .member_candidate_with_store(&store, &pool, member, work, &allowed)?;
                         (project_order
                             || scheduled.is_some()
                             || store.agent_priority_ids(&member.agent_member_id).is_some()
@@ -1726,7 +1739,7 @@ impl IssueMonitorPrefs {
                 .iter()
                 .flat_map(|roster| &roster.members)
                 .filter(|member| self.registered_member_can_take(member, scheduled, issue_number))
-                .filter_map(|member| self.legacy_member_candidate(&pool, member))
+                .filter_map(|member| self.legacy_member_candidate(&pool, member, work))
                 .filter(|profile| {
                     intent.source_agent_id.as_deref() == Some(profile.agent_id.as_str())
                         && allowed(&profile.agent_id)
@@ -1746,7 +1759,7 @@ impl IssueMonitorPrefs {
             .iter()
             .flat_map(|roster| &roster.members)
             .filter(|member| self.registered_member_can_take(member, scheduled, issue_number))
-            .filter_map(|member| self.legacy_member_candidate(&pool, member))
+            .filter_map(|member| self.legacy_member_candidate(&pool, member, work))
             .filter(|profile| {
                 scheduled.is_some()
                     || normalize_issue_monitor_provider(&profile.agent_id) == primary_tool
@@ -6035,6 +6048,7 @@ pub struct IssueMonitorState {
     issue_tiers: BTreeMap<u64, IssueMonitorTierRecord>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     tier_overrides: BTreeMap<u64, u8>,
+    work_settings: BTreeMap<u64, IssueWorkSettingsRecord>,
 
     #[serde(skip, default = "default_launch_usage_threshold_percent")]
     launch_usage_threshold_percent: u8,
@@ -9605,6 +9619,7 @@ impl IssueMonitorState {
             launch_tiers: Vec::new(),
             issue_tiers: BTreeMap::new(),
             tier_overrides: BTreeMap::new(),
+            work_settings: BTreeMap::new(),
             launch_usage_threshold_percent: DEFAULT_LAUNCH_USAGE_THRESHOLD_PERCENT,
             provider_quota_holds: BTreeMap::new(),
             provider_quota_hold_evidence: BTreeMap::new(),
@@ -9700,6 +9715,7 @@ impl IssueMonitorState {
         state.launch_tiers = prefs.launch_tiers.clone();
         state.issue_tiers = prefs.issue_tiers.clone();
         state.tier_overrides = prefs.tier_overrides.clone();
+        state.work_settings = prefs.work_settings.clone();
         state.launch_usage_threshold_percent = prefs.launch_usage_threshold_percent;
         state.allowed_labels = normalize_issue_monitor_allowed_labels(prefs.allowed_labels);
         state.priority_order = prefs.priority_order;
@@ -9924,6 +9940,7 @@ impl IssueMonitorState {
             launch_tiers: self.launch_tiers.clone(),
             issue_tiers: self.issue_tiers.clone(),
             tier_overrides: self.tier_overrides.clone(),
+            work_settings: self.work_settings.clone(),
             launch_usage_threshold_percent: self.launch_usage_threshold_percent,
             provider_quota_holds: self.provider_quota_holds.clone(),
             provider_quota_hold_evidence: self.provider_quota_hold_evidence.clone(),
@@ -13653,6 +13670,7 @@ impl IssueMonitorState {
         self.launch_auto = disk.launch_auto;
         self.launch_tiers = disk.launch_tiers.clone();
         self.tier_overrides = disk.tier_overrides.clone();
+        self.work_settings = disk.work_settings.clone();
         for (number, record) in &disk.issue_tiers {
             self.issue_tiers.entry(*number).or_default().merge(record);
         }

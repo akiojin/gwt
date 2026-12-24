@@ -292,7 +292,7 @@ impl PmSettings {
                     .find(|member| member.traits.dedicated_pm)
                     .and_then(|pm| pm.traits.proficiency)
                     .is_some_and(|level| {
-                        model_for(&profile.agent_id, level, false) != RankedModel::ToolChooses
+                        model_for(&profile.agent_id, level) != RankedModel::ToolChooses
                     });
                 if ranked {
                     defaults.model = None;
@@ -352,7 +352,7 @@ impl PmLaunchProfile {
         // PM starts in any case, so a level its tool does not list leaves the
         // model to the tool.
         if let (None, Some(level)) = (&self.model, traits.proficiency) {
-            match model_for(&self.agent_id, level, false) {
+            match model_for(&self.agent_id, level) {
                 RankedModel::Model(model) => self.model = Some(model),
                 RankedModel::ToolChooses => {}
                 RankedModel::Unavailable { series } => tracing::warn!(
