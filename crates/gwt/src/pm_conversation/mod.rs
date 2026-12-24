@@ -82,6 +82,7 @@ fn serialize_messages<S: serde::Serializer>(
 
 mod claude;
 mod codex;
+pub(crate) mod recorded;
 
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_MESSAGES: usize = 200;
@@ -121,9 +122,10 @@ struct ConversationKey {
 impl ConversationKey {
     fn from_session(session: &Session) -> Result<Self, PmConversationSnapshot> {
         let id = session.exact_resume_session_id();
-        if !matches!(session.agent_id, AgentId::ClaudeCode | AgentId::Codex)
-            || session.runtime_target != gwt_agent::LaunchRuntimeTarget::Host
-        {
+        let supported = matches!(session.agent_id, AgentId::ClaudeCode | AgentId::Codex)
+            || (recorded::is_recorded(&session.agent_id)
+                && recorded::directory(&session.worktree_path).is_some());
+        if !supported || session.runtime_target != gwt_agent::LaunchRuntimeTarget::Host {
             return Err(PmConversationSnapshot::empty(
                 id,
                 PmConversationAvailability::Unsupported,
@@ -139,10 +141,7 @@ impl ConversationKey {
         };
         // Locators accept path fragments or filename matches. Only native IDs
         // can select a store; no client-supplied path crosses this boundary.
-        if !id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        {
+        if !recorded::is_plain_id(id) {
             return Err(PmConversationSnapshot::empty(
                 Some(id),
                 PmConversationAvailability::Unavailable,
@@ -156,7 +155,7 @@ impl ConversationKey {
                 .as_ref()
                 .map(|root| root.path.clone())
                 .or_else(gwt_core::usage::codex::codex_home),
-            _ => None,
+            _ => recorded::directory(&session.worktree_path),
         };
         Ok(Self {
             agent: session.agent_id.clone(),
@@ -171,7 +170,7 @@ impl ConversationKey {
         match self.agent {
             AgentId::ClaudeCode => gwt_core::usage::claude::transcript_for_session(home, &self.id),
             AgentId::Codex => gwt_core::usage::codex::rollout_for_session(home, &self.id),
-            _ => None,
+            _ => Some(recorded::file(home, &self.id)).filter(|path| path.is_file()),
         }
     }
 
@@ -640,7 +639,10 @@ fn scan_records(
                 *identity_seen |= codex::validate_identity(&value, &key.id, &key.cwd)?;
                 codex::message(&value)?
             }
-            _ => return Err("This conversation format is unsupported."),
+            _ => {
+                *identity_seen |= value["conversation"] == key.id.as_str();
+                recorded::message(&value, &key.id)?
+            }
         };
         let Some(mut message) = message else {
             continue;
@@ -730,7 +732,9 @@ fn single_internal_prompt(text: &str) -> bool {
     {
         return true;
     }
-    if text == "$gwt-pm" || crate::pm_registry::parse_protected_pm_delivery_prompt(text).is_some() {
+    if crate::pm_registry::is_pm_bootstrap_prompt(text)
+        || crate::pm_registry::parse_protected_pm_delivery_prompt(text).is_some()
+    {
         return true;
     }
     let suffix = format!(

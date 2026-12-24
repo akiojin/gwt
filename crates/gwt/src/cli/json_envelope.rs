@@ -967,6 +967,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             body: required_string(params, "body")?,
             labels: optional_string_vec(params, "labels")?,
             owner_check: issue_owner_check(params)?,
+            theme_check: issue_theme_check(params)?,
         }),
         "issue.edit" => CliCommand::Issue(IssueCommand::Edit {
             number: required_u64(params, "number")?,
@@ -1001,7 +1002,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             )
             .map_err(|error| {
                 CliParseError::InvalidJson(format!(
-                    "criteria must be a list of {{id, met, evidence}}: {error}"
+                    "criteria must be a list of {{id, met, evidence, owner_approval?}}: {error}"
                 ))
             })?,
             confirm_delivered: optional_bool(params, "confirm_delivered")?.unwrap_or(false),
@@ -1365,6 +1366,16 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             project_root: optional_path(params, "project_root")?,
             action: crate::issue_monitor::AgentScheduleAction::Read,
         }),
+        "issue.monitor.schedule.assign" => CliCommand::Issue(IssueCommand::MonitorSchedule {
+            project_root: optional_path(params, "project_root")?,
+            action: crate::issue_monitor::AgentScheduleAction::Assign {
+                issue_number: required_u64(params, "issue_number")?,
+                member_id: required_string(params, "agent_member_id")?,
+                expected_roster_revision: required_u64(params, "expected_roster_revision")?,
+                expected_queue_revision: required_string(params, "expected_queue_revision")?,
+                expected_schedule_revision: required_u64(params, "expected_schedule_revision")?,
+            },
+        }),
         "issue.monitor.schedule.reassign" => CliCommand::Issue(IssueCommand::MonitorSchedule {
             project_root: optional_path(params, "project_root")?,
             action: crate::issue_monitor::AgentScheduleAction::Reassign {
@@ -1389,6 +1400,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             issue_numbers: required_u64_vec(params, "numbers")?,
             position: optional_usize(params, "position")?,
             force: optional_bool(params, "force")?.unwrap_or(false),
+            agent_member_id: optional_string(params, "agent_member_id")?,
         }),
         "issue.monitor.queue.remove" => CliCommand::Issue(IssueCommand::MonitorQueueRemove {
             project_root: optional_path(params, "project_root")?,
@@ -1456,6 +1468,38 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 &envelope.operation,
                 &envelope.params,
             )?)
+        }
+        "agent.backend.delete"
+        | "agent.backend.list"
+        | "agent.custom.delete"
+        | "agent.custom.list"
+        | "agent.tool.auto_update.set"
+        | "agent.tool.list"
+        | "agent.tool.maintain"
+        | "metrics.landed"
+        | "pm.loop_interval.set"
+        | "pm.theme.delete"
+        | "project.clone"
+        | "project.environment_set.read"
+        | "project.environment_set.set"
+        | "repository.labels"
+        | "repository.search"
+        | "settings.agent_resource.set"
+        | "settings.autostart.read"
+        | "settings.autostart.set"
+        | "settings.board_auth.read"
+        | "settings.board_provider.set"
+        | "settings.system.read"
+        | "settings.system.set"
+        | "update.apply_when_idle"
+        | "update.auto_apply.cancel"
+        | "update.download"
+        | "update.download.cancel"
+        | "update.restart_impact"
+        | "usage.claude_account.set"
+        | "usage.refresh" => {
+            params.keys().for_each(|key| param_audit::note(key));
+            CliCommand::HostOperation(super::host_operation::parse(&envelope.operation, params)?)
         }
         "issue.monitor.config.set" | "issue.monitor.config-set" => {
             let expected_config_token = lookup(params, "expected_config_token")
@@ -2554,6 +2598,21 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             reject_unknown_params(params, &[], "pm.theme.list")?;
             CliCommand::Pm(crate::cli::pm::PmCommand::ThemeList)
         }
+        "pm.theme.link" => {
+            reject_unknown_params(params, &["theme", "issue", "from"], "pm.theme.link")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::ThemeLink {
+                theme: required_u64(params, "theme")?,
+                issue: required_u64(params, "issue")?,
+                from: optional_u64(params, "from")?,
+            })
+        }
+        "pm.theme.unlink" => {
+            reject_unknown_params(params, &["theme", "issue"], "pm.theme.unlink")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::ThemeUnlink {
+                theme: required_u64(params, "theme")?,
+                issue: required_u64(params, "issue")?,
+            })
+        }
         "pm.report.list" => CliCommand::Pm(crate::cli::pm::PmCommand::ReportList {
             project_root: optional_string(params, "project_root")?,
         }),
@@ -2909,12 +2968,14 @@ fn issue_spec_create(params: &Map<String, Value>) -> Result<CliCommand, CliParse
             title: required_string(params, "title")?,
             body: required_json_or_string(params, "body")?,
             labels: optional_string_vec(params, "labels")?,
+            theme_check: issue_theme_check(params)?,
         }));
     }
     Ok(CliCommand::Issue(IssueCommand::SpecCreateBody {
         title: required_string(params, "title")?,
         body: required_string(params, "body")?,
         labels: optional_string_vec(params, "labels")?,
+        theme_check: issue_theme_check(params)?,
     }))
 }
 
@@ -3333,6 +3394,23 @@ fn issue_owner_check(
         })?;
     evidence.validate().map_err(CliParseError::InvalidJson)?;
     Ok(Some(evidence))
+}
+
+fn issue_theme_check(
+    params: &Map<String, Value>,
+) -> Result<Option<crate::themes::IssueThemeCheck>, CliParseError> {
+    let Some(value) = lookup(params, "theme_check").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let check: crate::themes::IssueThemeCheck =
+        serde_json::from_value(value.clone()).map_err(|error| {
+            CliParseError::InvalidJson(format!(
+                "invalid theme_check: {error}. {}",
+                crate::themes::THEME_CHECK_RECOVERY
+            ))
+        })?;
+    check.validate().map_err(CliParseError::InvalidJson)?;
+    Ok(Some(check))
 }
 
 fn agent_session_or_env(params: &Map<String, Value>) -> Result<Option<String>, CliParseError> {
@@ -7061,6 +7139,53 @@ mod tests {
         ok("actions.release_policy.rollback", rollback);
     }
 
+    /// Issue #7518: the call is checked before gwt is contacted, and nobody
+    /// but the registered PM gets that far.
+    #[test]
+    fn host_operations_check_the_call_and_require_the_registered_pm() {
+        for (operation, params) in [
+            ("settings.system.set", json!({"language":"en"})),
+            ("usage.refresh", json!({})),
+            ("pm.theme.delete", json!({"number":12,"reason":"Finished"})),
+        ] {
+            assert!(matches!(
+                ok(operation, params),
+                CliCommand::HostOperation(_)
+            ));
+        }
+        for (operation, params) in [
+            ("pm.theme.delete", json!({"number":12})),
+            ("pm.theme.delete", json!({"number":12,"reason":" "})),
+            (
+                "pm.theme.delete",
+                json!({"number":12,"reason":"Finished","approved":true}),
+            ),
+            ("usage.refresh", json!({"reason":"not asked for"})),
+        ] {
+            err(operation, params);
+        }
+        for operation in crate::host_operations::TABLE {
+            assert_eq!(
+                crate::cli::hook::workflow_policy::is_read_only_json_envelope_operation(
+                    operation.name
+                ),
+                operation.access == crate::host_operations::Access::Read,
+                "{}",
+                operation.name
+            );
+        }
+        let temp = tempfile::TempDir::new().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "implementation-agent",
+        );
+        let mut env = TestEnv::new(temp.path().to_path_buf());
+        env.stdin = envelope("settings.system.set", json!({"language":"en"}));
+        assert_ne!(super::dispatch(&mut env, "gwtd"), 0);
+        assert!(String::from_utf8_lossy(&env.stderr).contains("registered PM"));
+    }
+
     #[test]
     fn update_settings_status_is_read_only_and_does_not_write_config() {
         let temp = tempfile::TempDir::new().unwrap();
@@ -7939,6 +8064,31 @@ mod tests {
                 action: crate::issue_monitor::AgentScheduleAction::Read,
             })
         );
+        let assignment = json!({
+            "issue_number": 42,
+            "agent_member_id": "member-b",
+            "expected_roster_revision": 3,
+            "expected_queue_revision": "observed-queue",
+            "expected_schedule_revision": 2,
+        });
+        assert_eq!(
+            ok("issue.monitor.schedule.assign", assignment.clone()),
+            CliCommand::Issue(IssueCommand::MonitorSchedule {
+                project_root: None,
+                action: crate::issue_monitor::AgentScheduleAction::Assign {
+                    issue_number: 42,
+                    member_id: "member-b".into(),
+                    expected_roster_revision: 3,
+                    expected_queue_revision: "observed-queue".into(),
+                    expected_schedule_revision: 2,
+                },
+            })
+        );
+        for required in assignment.as_object().unwrap().keys() {
+            let mut incomplete = assignment.clone();
+            incomplete.as_object_mut().unwrap().remove(required);
+            let _ = err("issue.monitor.schedule.assign", incomplete);
+        }
         let reassignment = json!({
             "project_root": "/tmp/project",
             "issue_number": 42,
@@ -8491,6 +8641,7 @@ mod tests {
                     id: "AC-1".into(),
                     met: true,
                     evidence: "CI".into(),
+                    owner_approval: None,
                 }],
                 confirm_delivered: false,
             })
@@ -10580,6 +10731,7 @@ mod tests {
             projects: Vec::new(),
             attempt: 1,
             helper_pid: None,
+            target_exe: None,
         })
         .unwrap();
         assert!(

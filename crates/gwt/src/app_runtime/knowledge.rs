@@ -565,6 +565,7 @@ mod monitor_snapshot_cache_tests {
         exclusion_reason: Option<&str>,
     ) -> gwt::IssueMonitorInboxItem {
         gwt::IssueMonitorInboxItem {
+            start_waits: Vec::new(),
             dependency: None,
             issue: gwt::IssueMonitorIssue {
                 author_login: None,

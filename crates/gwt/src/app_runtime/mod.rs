@@ -11169,7 +11169,7 @@ impl AppRuntime {
     /// a version whose apply already failed, is refused unattended and falls
     /// back to the manual button with a notice.
     pub(crate) fn update_staged_events(&mut self, version: &str) -> Vec<OutboundEvent> {
-        let last_failed_version = gwt_core::update::load_update_apply_result()
+        let last_failed_version = gwt_core::update::load_own_update_apply_result()
             .filter(|result| result.outcome == gwt_core::update::UpdateApplyOutcome::Failure)
             .map(|result| result.to_version);
         let refusal = gwt::update_drain::auto_apply_refusal(

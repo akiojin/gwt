@@ -48,6 +48,14 @@ const MISSING_BINARY_INSTALL_HINTS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "muse",
+        concat!(
+            "Muse Code (`muse`) was not found in PATH. ",
+            "Install it with: curl -fsSL https://dev.meta.ai/install.sh | bash. ",
+            "If it is already installed, ensure the install directory is on PATH and restart gwt."
+        ),
+    ),
+    (
         "opencode",
         concat!(
             "OpenCode (`opencode`) was not found in PATH. ",

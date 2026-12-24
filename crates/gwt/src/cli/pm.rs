@@ -85,6 +85,17 @@ pub enum PmCommand {
     },
     /// Issue #7644: the project's themes, so a decision can update one.
     ThemeList,
+    /// Put an existing Issue under a theme, or move it out of `from`.
+    ThemeLink {
+        theme: u64,
+        issue: u64,
+        from: Option<u64>,
+    },
+    /// Take an Issue out from under a theme.
+    ThemeUnlink {
+        theme: u64,
+        issue: u64,
+    },
     /// Read the project's reports in posting order.
     ReportList {
         project_root: Option<String>,
@@ -292,6 +303,9 @@ pub enum CapabilityGapReason {
     // Retain the FR-003 reason schema even when every current gap is implemented.
     #[allow(dead_code)]
     MissingOperation,
+    /// The PM must not have it: sign-ins, keys, who the PM is, stopping
+    /// running agents at once. The user does it on the screen.
+    OwnerOnly,
 }
 
 /// One row of `pm.capabilities`.
@@ -333,9 +347,21 @@ pub(crate) fn capabilities_report() -> CapabilitiesReport {
         executable: true,
         reason: None,
         owner_action: None,
-        permission_stage: None,
+        permission_stage: gwt_core::pm_authorization::needs_confirmation(name)
+            .then(|| gwt_core::pm_authorization::CONFIRMED.into()),
         alternative_operation: None,
     });
+    let owner_only = crate::host_operations::OWNER_ONLY
+        .iter()
+        .map(|(event, owner_action)| Capability {
+            operation: format!("gui.{}", crate::host_operations::event_kind(event)),
+            params: None,
+            executable: false,
+            reason: Some(CapabilityGapReason::OwnerOnly),
+            owner_action: Some((*owner_action).to_string()),
+            permission_stage: None,
+            alternative_operation: None,
+        });
     let gaps = CAPABILITY_GAPS
         .iter()
         .map(|(operation, params, reason, owner_action)| Capability {
@@ -350,7 +376,7 @@ pub(crate) fn capabilities_report() -> CapabilitiesReport {
         });
     CapabilitiesReport {
         schema_version: 1,
-        capabilities: executable.chain(gaps).chain([
+        capabilities: executable.chain(gaps).chain(owner_only).chain([
             "actions.diagnostic.request",
             "actions.diagnostic.cancel",
         ].into_iter().map(|operation| Capability {
@@ -755,6 +781,13 @@ pub(super) fn run<E: CliEnv>(
                         "summary": crate::themes::theme_summary(&theme.body),
                         "url": theme.url,
                         "issues_total": theme.sub_issues_total,
+                        "issues_completed": theme.sub_issues_completed,
+                        "issues": theme
+                            .sub_issues
+                            .iter()
+                            .filter(|issue| issue.in_repository)
+                            .map(|issue| issue.number.0)
+                            .collect::<Vec<_>>(),
                     })
                 })
                 .collect();
@@ -763,6 +796,16 @@ pub(super) fn run<E: CliEnv>(
             );
             out.push('\n');
             Ok(0)
+        }
+        PmCommand::ThemeLink { theme, issue, from } => {
+            theme_link_reply(env, out, "pm.theme.link", |client| {
+                crate::themes::link_issue(client, theme, issue, from)
+            })
+        }
+        PmCommand::ThemeUnlink { theme, issue } => {
+            theme_link_reply(env, out, "pm.theme.unlink", |client| {
+                crate::themes::unlink_issue(client, theme, issue)
+            })
         }
         PmCommand::ReportList { project_root } => {
             let repo_path = resolve_repo_path(env, project_root);
@@ -1571,16 +1614,18 @@ pub(crate) fn ambient_session_id() -> Option<String> {
 /// repository's PM registrations — so a stray envelope from any other process
 /// still cannot flip the switch.
 pub(crate) fn caller_is_registered_pm(repo_path: &Path) -> bool {
-    let Some(caller_session) = ambient_session_id() else {
-        return false;
-    };
+    ambient_session_id().is_some_and(|session| session_is_registered_pm(repo_path, &session))
+}
+
+/// The same authority for a session identity another gwt process passed on.
+pub(crate) fn session_is_registered_pm(repo_path: &Path, caller_session: &str) -> bool {
     // Two stores answer this question and neither covers the other: the
     // per-path prefs file is the one a plain directory has, and the
     // repository-scoped registry is the one that still resolves when the PM
     // runs from a sibling worktree. Either registration is authority.
     if pm_registry::session_is_registered_pm(
         &pm_registry::pm_prefs_path_for_repo_path(repo_path),
-        &caller_session,
+        caller_session,
     ) {
         return true;
     }
@@ -1676,6 +1721,24 @@ fn stop_pm(
         registration_cleared,
         session_record_updated,
     })
+}
+
+/// The theme an Issue sits under is the registered PM's decision.
+fn theme_link_reply<E: CliEnv>(
+    env: &E,
+    out: &mut String,
+    operation: &str,
+    request: impl FnOnce(
+        &dyn gwt_github::IssueClient,
+    ) -> Result<crate::themes::ThemeLink, crate::themes::ThemeRefusal>,
+) -> Result<i32, SpecOpsError> {
+    if !caller_is_registered_pm(env.repo_path()) {
+        return Err(refusal(format!("{operation} requires the registered PM")));
+    }
+    let link = request(env.client()).map_err(|error| SpecOpsError::Validation(error.0))?;
+    out.push_str(&serde_json::json!({"schema_version":1,"ok":true,"link":link}).to_string());
+    out.push('\n');
+    Ok(0)
 }
 
 fn refusal(message: String) -> SpecOpsError {
@@ -2924,8 +2987,27 @@ mod tests {
                     "{} is dispatched now; drop it from the missing list",
                     gap.operation
                 ),
+                Some(CapabilityGapReason::OwnerOnly) => assert!(
+                    gap.operation.starts_with("gui.") && !dispatched(&gap.operation),
+                    "{} stays with the user, so it has no operation",
+                    gap.operation
+                ),
                 None => panic!("{} is not executable without a reason", gap.operation),
             }
+        }
+
+        // Issue #7518: the PM reads from here which runs wait for the user.
+        for (operation, stage) in [
+            ("pm.theme.delete", Some("confirmation")),
+            ("settings.system.set", None),
+        ] {
+            let row = report
+                .capabilities
+                .iter()
+                .find(|row| row.operation == operation)
+                .unwrap();
+            assert!(row.executable);
+            assert_eq!(row.permission_stage.as_deref(), stage, "{operation}");
         }
 
         for operation in ["issue.monitor.config.set", "workspace.close"] {
