@@ -157,7 +157,8 @@ test.describe("Specs", () => {
 
     for (const [width, height] of [[1440, 900], [1024, 768], [390, 844], [360, 800]]) {
       await page.setViewportSize({ width, height });
-      const narrow = width < 700;
+      // The screen measures itself: the navigation stands beside it.
+      const narrow = await screen.evaluate(node => node.clientWidth <= 720);
       await expect(list).toBeVisible();
       const fits = (pane: typeof list) => pane.evaluate(node => node.scrollWidth <= node.clientWidth);
       expect(await fits(list), `the list does not scroll sideways at ${width}px`).toBe(true);

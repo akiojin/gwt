@@ -855,7 +855,7 @@ test.describe("Surface rail", () => {
     const entry = (surface: string) => rail.locator(`[data-surface='${surface}']`);
 
     await expect(windowById(page, "board-window")).toBeVisible({ timeout: 10_000 });
-    await expect(surfaces.locator(".op-rail__surface-label")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board", "Notifications"]);
+    await expect(surfaces.locator(".op-rail__surface-label")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board", "Specs", "Notifications"]);
     await expect(page.locator("#app-tools .op-rail__surface-label")).toHaveText(["Settings", "Logs", "Env vars"]);
     await expect(entry("pm")).toHaveCount(0);
     for (const surface of ["themes", "issues", "works", "agents", "board", "notifications", "settings"]) {
@@ -1144,7 +1144,9 @@ test.describe("Surface rail", () => {
     const desktop = await minHeights();
     expect(desktop).not.toContain("44px");
     await page.setViewportSize({ width: 601, height: 900 });
-    await expect.poll(minHeights, { message: "601px keeps the desktop control sizes" }).toEqual(desktop);
+    // The narrow Board shows its title field only while a post is written.
+    await expect.poll(minHeights, { message: "601px keeps the desktop control sizes" })
+      .toEqual(desktop.filter(size => size !== "0px"));
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });
       const measured = await sizes();

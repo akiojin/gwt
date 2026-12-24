@@ -24,6 +24,7 @@ async function open(page: Page, theme: string) {
       static CLOSING = 2;
       static CLOSED = 3;
       readyState = 0;
+      windows: unknown[] = [];
       constructor(readonly url: string) {
         super();
         setTimeout(() => { this.readyState = 1; this.dispatchEvent(new Event("open")); }, 0);
@@ -35,10 +36,12 @@ async function open(page: Page, theme: string) {
         if (message.kind === "get_notification_settings") this.emit({ kind: "notification_settings", settings, error: null });
         if (message.kind === "update_notification_settings") this.emit({ kind: "notification_settings", settings: message.settings, error: null });
         if (message.kind === "native_notification_permission") this.emit({ kind: "native_notification_permission", state: "unavailable" });
-        if (message.kind !== "frontend_ready") return;
+        if (message.kind === "create_window") this.windows.push({ id: `p::${message.preset}`, title: message.preset, preset: message.preset,
+          geometry: { x: 0, y: 0, width: 900, height: 700 }, z_index: this.windows.length + 1, status: "running", persist: true, minimized: false, maximized: false });
+        else if (message.kind !== "frontend_ready") return;
         this.emit({ kind: "workspace_state", workspace: { app_version: "playwright", active_tab_id: "p", recent_projects: [],
           tabs: [{ id: "p", project_key: projectKey, title: "gwt", project_root: "/fixture", kind: "git",
-            workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [] } }] } });
+            workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [...this.windows] } }] } });
       }
       close() { this.readyState = 3; }
     }

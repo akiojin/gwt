@@ -677,6 +677,9 @@ test.describe("toast-host alerts region (real browser, SPEC #3206 P1)", () => {
       expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.viewportWidth);
     }
 
+    // A phone shows the newest two cards; the rest wait in Notifications.
+    await expect(page.locator(".toast-alerts__item:visible")).toHaveCount(2);
+    await page.setViewportSize({ width: 1280, height: 900 });
     const stickyAlert = page.locator(
       '.toast-alerts__item[data-toast-id="sticky-error"]',
     );
@@ -753,7 +756,7 @@ async function installNotificationCenterBackend(page, theme: "dark" | "light") {
     const workspaceState = {
       kind: "workspace_state",
       workspace: {
-        app_version: "playwright",
+        app_version: "9.98.0",
         tabs: [
           {
             id: "tab-issue",

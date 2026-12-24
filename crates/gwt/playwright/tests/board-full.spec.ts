@@ -118,8 +118,11 @@ test("an empty Board says what appears here", async ({ page }, info) => {
   await open(page, info.project.name, { entries: [], works: [] });
   await expect(board(page).getByRole("heading", { name: "No posts yet" })).toBeVisible();
   await expect(board(page).locator(".board-source-copy")).toHaveCount(0);
+  await page.evaluate(entry => (window as any).__emit({ kind: "board_entries", id: "board-window", has_more_before: false, entries: [entry] }),
+    { ...boardEntries[1], id: "only", kind: "status", parent_id: null });
+  await expect(card(page, "only")).toBeVisible();
   await board(page).locator(".board-question-filter").click();
   await expect(board(page).getByRole("heading", { name: "No posts of this type" })).toBeVisible();
   await board(page).getByRole("button", { name: "Show all posts" }).click();
-  await expect(board(page).getByRole("heading", { name: "No posts yet" })).toBeVisible();
+  await expect(card(page, "only")).toBeVisible();
 });
