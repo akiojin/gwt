@@ -1490,6 +1490,8 @@ test("T-7a: current labels explain themselves with keyboard focus and hover", as
   await expect(popup).toBeVisible();
   await page.mouse.move(cardPopup!.x + 20, cardPopup!.y + 10);
   await expect(popup).toBeVisible();
+  // Whatever lies under the popup would explain itself once the popup moves.
+  await page.mouse.move(1590, 1090);
   await source.focus();
   await expect(popup).toContainText("Auto-refill added this issue");
   await expect(popup).toBeVisible();
