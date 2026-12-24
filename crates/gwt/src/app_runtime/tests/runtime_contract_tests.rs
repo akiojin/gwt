@@ -1640,6 +1640,7 @@ fn decision_registration(session_id: &str, target: &str) -> gwt_core::decision_q
         question: Some("Which storage should the queue use?".into()),
         materials: Some("Both options pass the existing tests.".into()),
         options: vec!["Keep JSON".into(), "Move to SQLite".into()],
+        option_effects: Vec::new(),
         recommendation: Some("Keep JSON".into()),
         reason: None,
         session_id: Some(session_id.into()),

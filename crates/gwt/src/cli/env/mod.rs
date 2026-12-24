@@ -109,6 +109,9 @@ pub trait CliEnv {
         &mut self,
         number: u64,
     ) -> io::Result<gwt_git::pr_status::PrCompletionSnapshot>;
+    /// Whether this PR merged `reviewed_sha` with every required check passed.
+    /// The error names what is missing.
+    fn merged_required_ci_passed(&mut self, number: u64, reviewed_sha: &str) -> Result<(), String>;
     /// Fresh evidence pinned to this project's canonical GitHub repository.
     fn fetch_auto_merge_pr(
         &mut self,
@@ -377,6 +380,42 @@ impl<'a, C: IssueClient> IssueClient for ClientRef<'a, C> {
         filter: &SpecListFilter,
     ) -> Result<Vec<gwt_github::client::SpecSummary>, gwt_github::client::ApiError> {
         self.inner.list_spec_issues(filter)
+    }
+
+    fn list_themes(
+        &self,
+    ) -> Result<gwt_github::client::ThemeListing, gwt_github::client::ApiError> {
+        self.inner.list_themes()
+    }
+
+    fn fetch_issue_placement(
+        &self,
+        number: IssueNumber,
+    ) -> Result<gwt_github::client::IssuePlacement, gwt_github::client::ApiError> {
+        self.inner.fetch_issue_placement(number)
+    }
+
+    fn add_sub_issue(
+        &self,
+        parent: IssueNumber,
+        issue: IssueNumber,
+        replace_parent: bool,
+    ) -> Result<(), gwt_github::client::ApiError> {
+        self.inner.add_sub_issue(parent, issue, replace_parent)
+    }
+
+    fn remove_sub_issue(
+        &self,
+        parent: IssueNumber,
+        issue: IssueNumber,
+    ) -> Result<(), gwt_github::client::ApiError> {
+        self.inner.remove_sub_issue(parent, issue)
+    }
+
+    fn list_recent_open_issues(
+        &self,
+    ) -> Result<Vec<gwt_github::client::IssueSnapshot>, gwt_github::client::ApiError> {
+        self.inner.list_recent_open_issues()
     }
 }
 

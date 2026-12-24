@@ -85,7 +85,7 @@ pub fn detect_provider_api_error(screen: &str) -> Option<ProviderApiError> {
     // Last wins: a pane that failed twice is reporting the newer failure.
     let (line, rest) = lines[start..].iter().rev().find_map(|(line, native)| {
         split_prefix(line)
-            .or_else(|| native.then(|| split_codex_capacity(line)).flatten())
+            .or_else(|| native.then(|| split_codex_stop(line)).flatten())
             .map(|rest| (*line, rest))
     })?;
 
@@ -110,7 +110,11 @@ pub fn detect_provider_api_error(screen: &str) -> Option<ProviderApiError> {
 /// Render one line for a reader who will not see the pane, naming the account
 /// when the caller knows it.
 pub fn describe_provider_api_error(error: &ProviderApiError, provider: Option<&str>) -> String {
-    let mut out = String::from("Provider API error");
+    let mut out = String::from(if error.is_codex_interrupted() {
+        "Turn stopped"
+    } else {
+        "Provider API error"
+    });
     if let Some(provider) = provider.filter(|provider| !provider.is_empty()) {
         out.push_str(&format!(" ({provider})"));
     }
@@ -154,10 +158,31 @@ fn split_prefix(line: &str) -> Option<&str> {
         .or_else(|| rest.starts_with('(').then_some(rest))
 }
 
-fn split_codex_capacity(line: &str) -> Option<&str> {
+const CODEX_AT_CAPACITY: &str = "Selected model is at capacity";
+const CODEX_INTERRUPTED: &str = "Conversation interrupted";
+
+/// Codex says in a line of its own why a turn stopped before its end.
+fn split_codex_stop(line: &str) -> Option<&str> {
     let message = line.strip_prefix("■ ")?;
-    let suffix = message.strip_prefix("Selected model is at capacity")?;
-    matches!(suffix.chars().next(), None | Some('.' | ',')).then_some(message)
+    let whole = |sentence: &str, ends: &[char]| {
+        message
+            .strip_prefix(sentence)
+            .is_some_and(|rest| rest.is_empty() || rest.trim_start().starts_with(ends))
+    };
+    (whole(CODEX_AT_CAPACITY, &['.', ',']) || whole(CODEX_INTERRUPTED, &['.', '-', '–', '—']))
+        .then_some(message)
+}
+
+impl ProviderApiError {
+    /// A retry later is enough.
+    pub fn is_codex_at_capacity(&self) -> bool {
+        self.transient && self.summary.starts_with(CODEX_AT_CAPACITY)
+    }
+
+    /// The turn was cut off and nothing goes on by itself.
+    pub fn is_codex_interrupted(&self) -> bool {
+        self.summary.starts_with(CODEX_INTERRUPTED)
+    }
 }
 
 /// Whether this line is prose *about* an error rather than the error itself.
@@ -237,6 +262,29 @@ fn is_transient(http_status: Option<u16>, summary: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// pm-agent FR-3431-R7.
+    #[test]
+    fn an_interrupted_codex_turn_is_a_stop_and_talk_about_it_is_not() {
+        for native in [
+            "■ Conversation interrupted - use /feedback if something went wrong",
+            "■ Conversation interrupted - tell the model what to do differently.",
+            "■ Conversation interrupted",
+        ] {
+            let stopped = detect_provider_api_error(&pane(native)).expect(native);
+            assert!(stopped.is_codex_interrupted() && !stopped.is_codex_at_capacity());
+            let told = describe_provider_api_error(&stopped, Some("codex"));
+            assert!(told.starts_with("Turn stopped (codex): Conversation interrupted"));
+            assert!(told.contains("resumes when told to continue"));
+        }
+        for prose in [
+            "Conversation interrupted - use /feedback if something went wrong",
+            "⏺ ■ Conversation interrupted - use /feedback",
+            "■ Conversation interrupted twice today, says the log",
+        ] {
+            assert_eq!(detect_provider_api_error(&pane(prose)), None, "{prose}");
+        }
+    }
 
     #[test]
     fn codex_capacity_turn_end_is_native_not_quoted_prose() {

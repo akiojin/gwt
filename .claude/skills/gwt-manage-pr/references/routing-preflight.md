@@ -101,8 +101,8 @@ impossible.**
 
 1. **Repo + branches:**
    - `git rev-parse --show-toplevel` / `git rev-parse --abbrev-ref HEAD`
-   - Base defaults to `develop` unless user specifies.
-2. **Branch protection:** `main` accepts `develop` or same-repository `release/vX.Y.Z` snapshots whose source tree matches their merge base with `develop`. The required `check-source-branch` workflow proves the snapshot; a release branch name alone is insufficient. Refuse other source branches. Never create or advance release branches locally; Prepare Release owns them.
+   - Base is `develop` when `origin` has it, otherwise the remote default branch (`origin/HEAD`), unless the user specifies. Never create `develop` to have a base.
+2. **Branch protection:** in a repository with `develop`, `main` accepts `develop` or same-repository `release/vX.Y.Z` snapshots whose source tree matches their merge base with `develop`. The required `check-source-branch` workflow proves the snapshot; a release branch name alone is insufficient. Refuse other source branches. Never create or advance release branches locally; Prepare Release owns them.
 3. **Working tree state:** `git status --porcelain`. If dirty, pause and present options (continue / abort / cleanup). Do not auto-commit/stash.
 4. **Fetch:** `git fetch origin`
 5. **Commit count against base (mandatory first check):**
@@ -113,7 +113,7 @@ impossible.**
    > (the PR target branch, default `origin/develop`). NEVER use
    > `origin/<head>` (the remote tracking branch of the current
    > branch) — that only tells you if commits are pushed, not
-   > whether develop has your work. Confusing the two is the root
+   > whether the base has your work. Confusing the two is the root
    > cause of the MERGED-state false NO ACTION bug.
 6. **PR lookup + open-PR check:**
    - Prefer JSON operation `pr.current` as the normal read path for the current branch.

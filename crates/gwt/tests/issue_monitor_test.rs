@@ -349,7 +349,8 @@ fn queue_label_inbox_coverage_keeps_confirmed_closure_observable() {
             evidence: IssueClosureEvidence::ExplicitRevision,
             issue_updated_at: open.updated_at.clone(),
             reopened_after_close: false,
-        }],
+        }]
+        .into(),
         ..IssueMonitorPrefs::default()
     };
     let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), prefs);
@@ -2368,7 +2369,8 @@ fn rebase_rejects_an_older_explicit_reopen_above_an_absence_revision_floor() {
             evidence: IssueClosureEvidence::ExplicitRevision,
             issue_updated_at: Some("2026-08-03T00:00:00Z".to_string()),
             reopened_after_close: false,
-        }],
+        }]
+        .into(),
         ..IssueMonitorPrefs::default()
     };
     let disk_prefs = IssueMonitorPrefs {
@@ -2379,7 +2381,8 @@ fn rebase_rejects_an_older_explicit_reopen_above_an_absence_revision_floor() {
             evidence: IssueClosureEvidence::CompleteLiveAbsence,
             issue_updated_at: Some("2026-08-04T00:00:00Z".to_string()),
             reopened_after_close: false,
-        }],
+        }]
+        .into(),
         ..IssueMonitorPrefs::default()
     };
     let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), local_prefs);
@@ -2410,7 +2413,8 @@ fn higher_generation_absence_closes_open_even_when_its_floor_is_older() {
             evidence: IssueClosureEvidence::ExplicitRevision,
             issue_updated_at: Some("2026-08-05T00:00:00Z".to_string()),
             reopened_after_close: false,
-        }],
+        }]
+        .into(),
         ..IssueMonitorPrefs::default()
     };
     let disk_prefs = IssueMonitorPrefs {
@@ -2421,7 +2425,8 @@ fn higher_generation_absence_closes_open_even_when_its_floor_is_older() {
             evidence: IssueClosureEvidence::CompleteLiveAbsence,
             issue_updated_at: Some("2026-08-04T00:00:00Z".to_string()),
             reopened_after_close: false,
-        }],
+        }]
+        .into(),
         ..IssueMonitorPrefs::default()
     };
     let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), local_prefs);
@@ -2554,7 +2559,7 @@ fn rebase_keeps_a_newer_generation_reopen_at_the_absence_floor_revision() {
         (absence.clone(), reopened.clone()),
     ] {
         let prefs = |record: IssueClosureRecord| IssueMonitorPrefs {
-            closure_records: vec![record],
+            closure_records: vec![record].into(),
             ..IssueMonitorPrefs::default()
         };
         let mut monitor =
@@ -2587,7 +2592,8 @@ fn revision_winner_preserves_the_highest_merged_generation() {
             evidence: IssueClosureEvidence::ExplicitRevision,
             issue_updated_at: Some("2026-08-04T00:00:00Z".to_string()),
             reopened_after_close: false,
-        }],
+        }]
+        .into(),
         ..IssueMonitorPrefs::default()
     };
     let disk_prefs = IssueMonitorPrefs {
@@ -2598,7 +2604,8 @@ fn revision_winner_preserves_the_highest_merged_generation() {
             evidence: IssueClosureEvidence::ExplicitRevision,
             issue_updated_at: Some("2026-08-05T00:00:00Z".to_string()),
             reopened_after_close: false,
-        }],
+        }]
+        .into(),
         ..IssueMonitorPrefs::default()
     };
     let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), local_prefs);
@@ -2629,7 +2636,8 @@ fn equal_explicit_revision_conflict_prefers_closed_over_higher_generation_reopen
             evidence: IssueClosureEvidence::ExplicitRevision,
             issue_updated_at: Some("2026-08-05T00:00:00Z".to_string()),
             reopened_after_close: false,
-        }],
+        }]
+        .into(),
         ..IssueMonitorPrefs::default()
     };
     let disk_prefs = IssueMonitorPrefs {
@@ -2640,7 +2648,8 @@ fn equal_explicit_revision_conflict_prefers_closed_over_higher_generation_reopen
             evidence: IssueClosureEvidence::ExplicitRevision,
             issue_updated_at: Some("2026-08-05T00:00:00Z".to_string()),
             reopened_after_close: false,
-        }],
+        }]
+        .into(),
         ..IssueMonitorPrefs::default()
     };
     let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), local_prefs);
@@ -2667,7 +2676,8 @@ fn explicit_closed_evidence_survives_equivalent_timestamp_absence_rebase() {
             evidence,
             issue_updated_at: Some(revision.to_string()),
             reopened_after_close: false,
-        }],
+        }]
+        .into(),
         ..IssueMonitorPrefs::default()
     };
     let mut monitor = test_monitor_with_prefs(
@@ -2919,6 +2929,9 @@ fn migration_preserves_windows_needs_human_and_all_unrelated_prefs() {
         review_dispatch_hold: None,
         last_failure_message: None,
         transient_retry_streak: 0,
+        work_failure: None,
+        started_ahead_of: Vec::new(),
+        pm_resumes: 0,
         delivering_since: None,
         deliver_fix_loops: 0,
         review_attempts: None,

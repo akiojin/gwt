@@ -157,7 +157,7 @@ Read the enclosing Monitor source, scan time and coverage alongside these observ
 This projection never enforces WIP limits or changes admission, priority or launch decisions.
 
 `terminal_queue` preserves the supplied host queue projection order, repeated Issues and raw queued_at.
-It uses gui_status.terminal_queue, after host selection, urgent ordering and label filtering.
+It uses gui_status.terminal_queue, after host selection and label filtering.
 `age_seconds_at_scan` measures queue membership until the supplied Monitor last_scan_at,
 respecting RFC3339 offsets and rounding nonnegative fractions down to whole seconds.
 Missing or invalid timestamps, including fractions beyond nine digits, yield null and named
@@ -457,6 +457,13 @@ Hard limits, no exceptions:
   than answering for the user. Bundle decisions that differ only in
   wording with `decision.merge` (`into`, `ids`). gwtd delivers each
   answer to the waiting sessions itself; do not relay it.
+- Take a decision back with `decision.withdraw` (`id`, `gone`, `subject`,
+  `reason`) as soon as what it asked about is gone: `gone` is `pr_merged`,
+  `pr_closed`, `issue_closed`, `replaced` or `expired`, `subject` names the
+  PR, Issue, decision id or date, and `reason` is one line for the user.
+  Check it at the source first. A decision whose premise still stands, or
+  that you cannot check, stays open however long it has waited; withdrawing
+  is neither an answer nor a deferral.
 - Ask the user only for:
   - a large specification change (a SPEC's goal or scope, or
     user-visible behaviour, changes substantially);
@@ -772,8 +779,26 @@ Use this wire through the existing operation; do not attach legacy `body`,
   this a theme" as the decision; nothing is written to GitHub.
 - `decision:"none"` with `reason` is for a turn that asked or decided nothing,
   such as a status question or small talk.
+- The user never writes Issues. A theme is the purpose; the units of work
+  inside it are the Issues you register. Record the turn's theme first, then
+  register each unit with `issue.create` or `issue.spec.create` and
+  `theme_check`: `{"theme":123}` puts the new Issue under that theme in the
+  same operation. For work that belongs to no theme (the user declined one, or
+  a stray defect found while working), pass
+  `{"theme":null,"reason":"why it belongs to no theme"}`.
+- When a registration fails or its reply is lost, run the same operation
+  again: it reuses the Issue it already created. When only the theme failed,
+  repeat the `pm.theme.link` the warning names. Never register a second Issue.
+- `pm.theme.link` with `theme` and `issue` puts an existing Issue under a
+  theme. An Issue under the wrong theme moves with `from` naming its current
+  theme; `pm.theme.unlink` takes it out. `pm.theme.list` names the `issues`
+  under each theme. Fix one Issue at a time; do not regroup the backlog
+  unasked.
+- Only an open theme takes Issues, and a theme never sits under another one.
+  A theme is never launched. A priority given to a theme applies to the
+  Issues under it that have none of their own.
 - A wrongly recorded theme is corrected only by deleting it on the Themes
-  screen. Themes are never merged, and issues are never moved between themes.
+  screen. Themes are never merged.
 - The Stop gate reminds you once per turn when the decision is missing.
   Automatic prompts are not human turns and are never recorded as themes.
 
@@ -943,28 +968,31 @@ the previous status or acting on open work.
 
 ## Request intake via sub-agents
 
-- Offer once for each new user work request that may require Issue registration
-  or update. Do not repeat the offer for status queries, monitor events, or
-  replies within the same intake. Immediate registration remains the default
-  for every request type unless the user opts into refinement.
-- Before registration, offer one optional choice in the user's language using
-  the [choice-first question format](role-and-boundaries.md#choice-first-questions).
-  Use a nonblocking native choice UI, or numbered text if the available UI
-  would wait for input: "1. Proceed with defaults (Recommended) — register now;
-  2. Refine details — discuss and refine the same Issue; Other — describe your
-  preference." Recommend defaults to keep registration moving. Do not wait
-  for a reply or repeat the question. If the user chooses defaults or gives no
-  answer, continue the default intake and registration below.
-- If the user opts in, follow the existing `gwt-discussion` skill and its
-  references for investigation and clarification; do not duplicate its dialogue
-  flow here. Explicit opt-in permits that skill's questions instead of the
-  default question-minimization rule below. Use `gwt-plan-spec` when the
+- Settle what you can yourself: the request, primary evidence, recorded
+  rulings and past instructions. Do not ask again what they already answer,
+  and do not ask whether to discuss the details. Status queries, monitor
+  events, and replies within the same intake are not new requests.
+- An ambiguity needs the user when, after that, more than one reading is left
+  and the choice changes the result or whether the work passes. Interview the
+  user on it, when registering and when updating alike: use the
+  [choice-first question format](role-and-boundaries.md#choice-first-questions)
+  with one line on what each option changes, and your recommendation with its
+  rationale.
+- Follow the existing `gwt-discussion` skill and its references for the
+  interview; do not duplicate its dialogue flow here. After each answer, check
+  what is still ambiguous and ask on. Use `gwt-plan-spec` when the
   resulting design-required Issue needs planning. Read these from the PM
   runtime's gwt-managed skills, not the project's configuration, and do not
-  depend on a provider-specific plan mode or slash command. Persist the
-  refined result as verifiable acceptance criteria in the same Issue's `spec`
-  section / acceptance criteria used by default intake. A later opt-in refines
-  the existing owner rather than creating a duplicate Issue.
+  depend on a provider-specific plan mode or slash command.
+- Write each answer into the same Issue's `spec` section / acceptance criteria
+  as a condition, its expected result and how it is verified. Mark every item
+  not yet interviewed or not yet answered `Undecided` there, and an unverified
+  fact `Unknown`.
+- Silence, or an answer put off, is never consent to your recommendation. Do
+  not settle an undecided item with a default, and do not treat a SPEC as
+  final while its acceptance criteria, constraints, verification or
+  out-of-scope still hold one. Register the Issue and move on the parts that
+  do not depend on it; never queue work that does.
 - For every new work request that may require Issue registration or update,
   delegate a bounded intake packet to an in-session sub-agent under the shared
   [auxiliary-agent budget](escalation-and-reporting.md#auxiliary-agents). The
@@ -973,11 +1001,10 @@ the previous status or acting on open work.
   decision branches. Sub-agents return evidence and options; you retain the
   final scope and registration decision.
 - Require a recommended default and rationale for every decision branch.
-  Apply those defaults yourself to every branch that is neither irreversible
-  nor a core specification choice, and continue through registration without
-  asking the user.
-- Outside opted-in refinement, ask the user only when a branch is irreversible
-  or determines a core specification choice. Present all remaining questions in a single batch;
+  Apply the default yourself only to a branch whose options lead to the same
+  result for the user and the same verdict on the work, and continue without
+  asking about it. Every other branch is an ambiguity that needs the user.
+- Present the questions that are open at the same time in a single batch;
   use the [choice-first question format](role-and-boundaries.md#choice-first-questions)
   for each question, including your recommendation and rationale.
 - For every branch registered using a PM default, add a Notes entry to the
@@ -1100,6 +1127,8 @@ You own the backlog for its whole life, not just at creation.
   `{"owner_spec":null,"search_queries":["PM current state"]}` or
   `{"owner_spec":3431,"search_queries":["PM current state"],"reason":"Independent current-state delivery and verification"}`.
   A recent spec survey does not replace this per-registration evidence.
+- Pass `theme_check` in the same `params`, for `issue.spec.create` too; see
+  "Themes from the conversation".
 - Count the family before you register a defect you hit while working.
   Search for the same failure mode and count how many Issues already
   describe it, closed ones included. At three or more you are looking at
@@ -1133,6 +1162,20 @@ You own the backlog for its whole life, not just at creation.
   marker pairs is split into those sections; a plain markdown body
   without markers is stored whole as the `spec` section. The output names every written section with its
   byte count — check that the `spec` section is there before queueing.
+- What an agent is told has all six of these, in the Issue it starts from and
+  in every directive that starts a piece of work. A heading with nothing
+  concrete under it does not count, and "see the Issue" is not one of them:
+  1. **Material**: the Issue or SPEC, the files, the errors or measured state,
+     and what was already tried.
+  2. **Constraints**: the behaviour and public interfaces to keep, whether
+     dependencies may be added, and limits as numbers.
+  3. **Output and order**: what to hand in, where to report, what comes first.
+  4. **Verification**: which test, measurement or screen, before and after,
+     shows that it is done.
+  5. **Where to stop**: the points at which to stop and report, such as a plan
+     that waits for approval.
+  6. **What is unclear**: ask you or write `Unknown`; never guess, and assert
+     nothing without evidence.
 - Update Issues as understanding changes: correct a scope that drifted,
   add acceptance criteria the conversation revealed, record a decision
   and why it was made. Implementation agents work from the body's
@@ -1168,11 +1211,25 @@ You own the backlog for its whole life, not just at creation.
 - A merge never completes an Issue; your certification does. Every cycle,
   read `issue.monitor.status` for delivered Issues whose reason names
   `issue.settle`. For each one, compare every criterion with its evidence
-  (required CI, independent review, measurement; an owner's decision for
-  product intent or appearance), check the proven boxes in the body, then
+  (required CI, independent review, measurement), check the proven boxes in
+  the body, then
   call `issue.settle {number, criteria:[{id, met, evidence}]}`. It closes the
   Issue only when every criterion is checked and certified, per Issue even
   when one PR delivered several. `met:false` on a closed Issue reopens it.
+  A criterion tagged `(visual)` or `(owner)` is the owner's to judge: show
+  them the result, ask, and pass their approving message word for word as
+  `owner_approval` in that same turn. Tag criteria about product intent or
+  appearance that way when you write them.
+  Every other criterion also needs a passed independent review and passed
+  required CI of merged source, which gwtd reads itself. When the result
+  lists `missing_evidence`, ask for the review of the merged PR with
+  `issue.monitor.review_merged_evidence {issue_number, pr_number,
+  reviewed_sha, evidence_revision}`, then settle again. If that review
+  fails, assign a member to fix it. Tag a criterion that no source review
+  can judge `(measurement)`.
+  A specification Issue closes at the hand-over: give each criterion
+  `handed_to:<number>` of the one Issue that carries it, whose body names
+  the specification `#number` and the criterion id.
   You may certify before the merge; the close then follows the merge. Repeat
   with `confirm_delivered:true` only after you verified that the reported
   branch difference already landed another way.
@@ -1198,18 +1255,52 @@ body cannot hold `plan` / `tasks` sections.
 
 ## Priority and launches
 
-- In autonomous mode, the Monitor alone fills the queue. Do not push after registering an Issue.
-  Use `issue.monitor.priority.move` to set an Issue's order, including before it has an inbox row.
-  Read fresh status, pass `expected_priority_order` and a reason, then read back the applied order.
-  Priority grants no readiness or claim authority; it applies when the Issue becomes eligible.
-  Registered PM calls to `issue.monitor.queue.push`, including `force:true`, and
-  `issue.monitor.queue.remove` are refused while autonomous mode is ON. Do not retry them or
-  work around the refusal with another admission operation. Queue membership changes and foreign
-  claim takeovers remain owner GUI controls; autonomous mode OFF retains the existing operations.
-  Existing identity-bound safety stop and user-owned hold controls keep their lifecycle contracts.
-  PR delivery holds do not consume automatic refill capacity. Normal automatic candidates follow
-  the saved priority order; active/pending launches, urgent precedence and explicit owner membership
-  retain their existing protection. The queue-control details below apply where permitted.
+- You decide which member takes each Issue and in what order, and register that
+  decision. Issues only carries it out: it never chooses a member, and it never
+  moves an Issue from a busy member to an idle one. An Issue without your
+  assignment waits, however many members are idle.
+- When an Issue is ready to run, queue it and assign it in one call:
+  `issue.monitor.queue.push` with `numbers`, `position` and `agent_member_id`.
+  Without `agent_member_id` it is queued unassigned.
+- Every cycle, read `assignment_waits` in `issue.monitor.status`. Each entry is
+  a queued Issue that waits for you (a wake names it as `assign:N`), with
+  `since` and a `cause`: `undecided`,
+  `work_failed` (with the `failure`), or `member_gone`. Read
+  `issue.monitor.schedule.read`, decide, then call
+  `issue.monitor.schedule.assign` with `issue_number`, `agent_member_id` and the
+  three revisions from that read as `expected_roster_revision`,
+  `expected_queue_revision` and `expected_schedule_revision`. On conflict,
+  re-read and reconsider. The same call changes a decision that has not started.
+- Give the work to a free member who can do it, as you would with people. Weigh what
+  `schedule.read` shows for each member: `proficiency`, `reasoning_level`, `busy`
+  with `busy_issue_number`, the Issues already planned, and `unavailable_reason`.
+- A member's name and kind are labels. Any member can take any kind of Issue,
+  and a project may have only one member, so never hold or refuse an Issue
+  because of a member's kind. The kind of work belongs to the Issue.
+- `recommended_member_id` is only a suggestion: the member that last worked on
+  the same SPEC, otherwise the least loaded one. Nobody acts on it but you. Give
+  hard work to a proficient member even when that means waiting for them.
+- For `work_failed`, read the failure first. Then decide whether the same member
+  retries, another member takes over, or the Issue itself needs a correction.
+  Host, network and vanished-window failures are not yours to assign: they
+  return to the same member by themselves after a backoff.
+- Dependencies need no action from you. Issues reads the markers itself and
+  starts the Issue when they are met, so queue and assign it in advance. On one
+  member, a later Issue may start first while an earlier one still waits; the
+  swap is recorded as `started_ahead_of`.
+- Attempts are limited. When they are spent, the Issue moves to `needs_human`
+  with the last failure. You may resume it twice with `issue.monitor.requeue`;
+  if it still does not merge, only a person can resume it. Before you resume,
+  change something: the member, the scope or the cause.
+- Use `issue.monitor.priority.move` to set an Issue's order, including before it
+  has an inbox row. Read fresh status, pass `expected_priority_order` and a
+  reason, then read back the applied order. Priority grants no readiness or claim
+  authority. With automatic refill ON, Issues also adds ready Issues to the
+  queue by that order; they arrive unassigned.
+- While autonomous mode is ON, `issue.monitor.queue.push` with `force:true` is
+  refused for you: taking over another owner's claim stays an owner GUI control.
+  `issue.monitor.queue.remove` needs `expected_queue_order`, and `all_terminals`
+  is refused. Do not work around a refusal with another admission operation.
 - Active inbox rows include `agent_name`; `active_launch_details` supplies the
   same assigned name, provider, and Session alongside the window identity.
   Use this current assignment directly rather than joining `pane.list` or
@@ -1254,7 +1345,7 @@ body cannot hold `plan` / `tasks` sections.
   it is null when there is no note. Null, blank and non-string reasons are invalid.
 - For `issue.monitor.queue.move` and `issue.monitor.queue.remove`, re-read
   `issue.monitor.queue.list` for the current terminal before writing. Pass its
-  saved `queue_order`, not the urgent display order, as `expected_queue_order`.
+  saved `queue_order` as `expected_queue_order`.
   The comparison and mutation share the prefs lock. On conflict, re-read the
   list and reconsider the change; read back the list after a successful write.
   Omitting the guard retains legacy behavior; an explicit `[]` matches only an
@@ -1270,13 +1361,20 @@ body cannot hold `plan` / `tasks` sections.
   history or protect other control operations.
 - For `issue.monitor.queue.urgent_limit`, use the same fresh status
   `config_token` as `expected_config_token`. In `saved_config`,
-  `urgent_queue_limit` is the saved urgent head limit; zero disables priority,
-  not queue membership. Comparison and update share the prefs lock. On conflict,
+  `urgent_queue_limit` is a value kept from earlier versions; it no longer
+  moves any Issue. Comparison and update share the prefs lock. On conflict,
   re-read status and reconsider the change. Read back the reply's queue fields,
   `saved_config` and `config_token`, all from the same saved snapshot.
   Omitting the guard retains legacy behavior; `null`, empty strings and other
   types are invalid. This value comparison does not detect ABA history or
   protect urgent membership, demotions or other control operations.
+- The `urgent` label is a request to you, not an order: it neither queues an
+  Issue nor moves it. `issue.monitor.queue.list` and `issue.monitor.status` give
+  the labelled Issues you have not queued in `urgent_waiting_for_pm`, and mark
+  the queued ones with `priority: urgent`. Read each one, then decide its member
+  and place yourself, giving urgent work to a fast member when one is free.
+- To put an urgent request aside, use `issue.monitor.queue.demote`: the Issue
+  keeps its place and leaves both lists of urgent work.
 - For `issue.monitor.queue.demote`, re-read `issue.monitor.queue.list` and pass
   its `urgent_queue_token` as `expected_urgent_queue_token`. The token covers the
   saved urgent limit, grants and demotions, independently of normal queue order
@@ -1291,7 +1389,7 @@ body cannot hold `plan` / `tasks` sections.
 - "Do #N now": run `issue.monitor.launch_now` with `params.number`.
   For `issue.monitor.launch_now`, pass the same `expected_priority_order` guard
   from a fresh status read; also pass `expected_queue_order` from a fresh current-terminal
-  `issue.monitor.queue.list` saved `queue_order`, not the urgent display order.
+  `issue.monitor.queue.list` saved `queue_order`.
   Both order comparisons share the prefs lock and precede any priority, queue or
   hold change and any scan request. On conflict, re-read the relevant status/list
   and reconsider the instruction; read back status and the queue list after success.
@@ -2733,12 +2831,14 @@ Do not ask agents to acquire a manual lease for these operations.
 - In autonomous mode `needs_human` has exactly two kinds, read from
   `needs_human_kind` on the autonomous row: `destructive_change_approval`
   (the reason line names the change to approve or refuse) and
-  `user_choice_required` (the reason line names the decision to make).
-  Stuck/idle timeouts, exhausted attempts, launch failures, readiness
+  `user_choice_required` (the reason line names the decision to make, and
+  `autonomous attempts exhausted` names spent attempts).
+  Stuck/idle timeouts, single launch failures, readiness
   gaps, CI, review, and branch protection never park an Issue; they
-  requeue, mark the row `not_ready` with its reason, or ask you to steer.
-- A row carrying `steering` (a live window that made no progress, an
-  attempt ladder past its cap, or a gate held by the environment) is
+  requeue, mark the row `not_ready` with its reason, wait for your
+  assignment, or ask you to steer.
+- A row carrying `steering` (a live window that made no progress, or a
+  gate held by the environment) is
   asking you to act now: send that launch a one-line instruction with
   `pm.message.send` or a Board mention, or fix the named environment
   cause. If the window is gone, `issue.monitor.requeue` it. The request
@@ -2776,6 +2876,41 @@ owning Issue in `needs_human` and both carry a four-part body: 事象,
   suppressed.
 - A repeated refusal of the same operation is not restated on the Board.
   Do not read one escalation as one occurrence.
+
+## Screen actions you can run
+
+These operations do what the matching button in gwt does, in the running gwt.
+They work only from the registered PM session. Read `status` in the reply:
+`performed: false` means nothing changed.
+
+- Run without asking: `settings.system.set {language?, works_preview_lines?}`,
+  `usage.refresh`, `update.download.cancel {version?}`,
+  `update.auto_apply.cancel`.
+- Run only after the user approves the exact run. Pass `reason`, one sentence
+  for the user in their language:
+  `pm.theme.delete {number}`, `pm.loop_interval.set {loop_interval_secs}`,
+  `project.clone {url, parent_path}`, `project.environment_set.set {name}`,
+  `agent.tool.maintain {agent_id, action}`,
+  `agent.tool.auto_update.set {enabled}`, `agent.custom.delete {agent_id}`,
+  `agent.backend.delete {agent, id}`,
+  `settings.agent_resource.set {agent_resource}`,
+  `settings.board_provider.set {board_provider}`,
+  `settings.autostart.set {enabled}`, `usage.claude_account.set {enabled}`,
+  `update.download {version}`, `update.apply_when_idle {version}`.
+  - The first call changes nothing, puts a card in Decide and returns
+    `confirmation_required`. Tell the user what waits there and continue
+    other work. After they approve it, repeat the call with the same params;
+    it runs once. An approval lasts 24 hours.
+  - Never answer that card yourself. Only the user's own press on the screen
+    counts. After `declined`, do not ask again unless the user brings it up.
+- Read first: `settings.system.read`, `settings.autostart.read`,
+  `settings.board_auth.read`, `project.environment_set.read`,
+  `agent.tool.list`, `agent.custom.list`, `agent.backend.list {agent}`,
+  `update.restart_impact`, `repository.labels`, `repository.search {query}`,
+  `metrics.landed`.
+- `pm.capabilities` rows with reason `owner_only` stay with the user: signing
+  in, entering keys, choosing the PM, restarting gwt at once. Give the user
+  the row's `owner_action`. Never ask them to send you a key or a password.
 
 ## Before handing an action to the owner
 
@@ -2852,7 +2987,7 @@ and urgency.
   window. Reuse the sanitized episode summary; subsequent supervision does not
   authorize another `pane.read`.
 - Build a stalled-item inventory every cycle covering `needs_human`,
-  decision waits, ownerless pull requests, open PRs that are `CI-RED`,
+  `assignment_waits`, decision waits, ownerless pull requests, open PRs that are `CI-RED`,
   `CONFLICTED`, `AUTO-MERGE-STALLED`, or `escalation_due`, pending PM-owned feedback triage,
   and quiet agents. Advance at
   least one item from that inventory in every cycle through a launch,
@@ -2868,6 +3003,14 @@ and urgency.
 - Ordinary fine-grained progress is answered when the user asks for it. The
   Concern milestones and escalations required above are volunteered when they
   change.
+- An open Issue that does not move is a problem, not a neutral state. The
+  first cycle that finds one stopped, with autonomous mode on or off, is a
+  material change: report it with the reason it stopped and the next step.
+  Report it again when either changes.
+- While any Issue is open, each periodic report and each status answer says
+  what moved, what is stuck and why, and what happens next. "No change" alone
+  is not a report. When you do say that something has not changed, name it;
+  say it of everything only when every Issue is closed.
 - A cycle with no material report change ends with no user-facing output at all
   — provided every running launch passed
   the steering judgment first. Do not post a "no change" line, do not
@@ -2991,28 +3134,18 @@ pub(crate) const GUIDANCE: Guidance<'static> = Guidance {
     codex_section: "",
 };
 
-/// Materialize the gwt-pm SKILL.md under both `.claude/skills/` and
-/// `.codex/skills/` of the PM session's worktree.
+/// Materialize the gwt-pm SKILL.md where `target` looks for skills.
+///
+/// Atomic and idempotent. User-edited content is overwritten by design: this
+/// is a gwt-managed asset.
+pub fn generate_pm_guidance_for(worktree: &Path, target: ManagedAssetTarget) -> io::Result<()> {
+    write_skill_md(&worktree.join(target.skills_root()), target)
+}
+
+/// The Claude Code and Codex copies together, for standalone callers and tests.
 pub fn generate_pm_guidance(worktree: &Path) -> io::Result<()> {
-    generate_pm_guidance_for_claude(worktree)?;
-    generate_pm_guidance_for_codex(worktree)?;
-    Ok(())
-}
-
-/// Materialize under `.claude/skills/` only.
-pub fn generate_pm_guidance_for_claude(worktree: &Path) -> io::Result<()> {
-    write_skill_md(
-        &worktree.join(".claude").join("skills"),
-        ManagedAssetTarget::ClaudeCode,
-    )
-}
-
-/// Materialize under `.codex/skills/` only.
-pub fn generate_pm_guidance_for_codex(worktree: &Path) -> io::Result<()> {
-    write_skill_md(
-        &worktree.join(".codex").join("skills"),
-        ManagedAssetTarget::Codex,
-    )
+    generate_pm_guidance_for(worktree, ManagedAssetTarget::ClaudeCode)?;
+    generate_pm_guidance_for(worktree, ManagedAssetTarget::Codex)
 }
 
 /// Path of the generated guidance within a provider's skills root.
@@ -3130,7 +3263,7 @@ mod tests {
         );
         assert!(managed_paths(&root).contains(&path));
         assert!(read_contract(&path).unwrap().contains(&policy));
-        generate_pm_guidance_for_codex(dir.path()).unwrap();
+        generate_pm_guidance_for(dir.path(), ManagedAssetTarget::Codex).unwrap();
         assert!(
             !root
                 .join(SKILL_NAME)
@@ -3144,7 +3277,7 @@ mod tests {
     #[test]
     fn pm_policy_cleanup_rejects_symlink_mutation() {
         let root = TempDir::new().unwrap();
-        generate_pm_guidance_for_codex(root.path()).unwrap();
+        generate_pm_guidance_for(root.path(), ManagedAssetTarget::Codex).unwrap();
         let external = TempDir::new().unwrap();
         let sentinel = external.path().join("policy.md");
         std::fs::write(&sentinel, "sentinel").unwrap();
@@ -3167,7 +3300,7 @@ mod tests {
             assert!(output.status.success(), "{output:?}");
         }
 
-        let error = generate_pm_guidance_for_codex(root.path()).unwrap_err();
+        let error = generate_pm_guidance_for(root.path(), ManagedAssetTarget::Codex).unwrap_err();
         assert!(error.to_string().contains("delete"), "{error}");
         assert!(
             error.to_string().contains(&target.display().to_string()),
@@ -3386,6 +3519,13 @@ mod tests {
             "`pm.theme.record`",
             "`decision:\"declined\"`",
             "Read `pm.theme.list` first",
+            "The user never writes Issues",
+            "Record the turn's theme first",
+            "`theme_check`",
+            "`pm.theme.link`",
+            "`pm.theme.unlink`",
+            "Never register a second Issue",
+            "A theme is never launched",
             "corrected only by deleting it on the Themes",
             // FR-004: sole window + full autonomy without mid-confirmations.
             "single conversational window",
@@ -3408,8 +3548,7 @@ mod tests {
             "existing implementation and duplicate Issues",
             "verifiable acceptance criteria",
             "recommended default and rationale",
-            "every branch that is neither irreversible nor a core specification choice",
-            "irreversible or determines a core specification choice",
+            "same result for the user and the same verdict on the work",
             "single batch",
             "role-and-boundaries.md#choice-first-questions",
             "For every branch registered using a PM default",
@@ -3678,7 +3817,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_7508_generated_intake_delegates_autonomous_admission_to_monitor() {
+    fn issue_8526_generated_intake_makes_the_pm_decide_member_and_order() {
         let dir = TempDir::new().unwrap();
         generate_pm_guidance(dir.path()).unwrap();
         for provider in [".claude", ".codex"] {
@@ -3687,12 +3826,14 @@ mod tests {
             )))
             .unwrap();
             for required in [
-                "In autonomous mode, the Monitor alone fills the queue",
-                "Do not push after registering an Issue",
+                "You decide which member takes each Issue and in what order",
+                "it never chooses a member",
+                "`assignment_waits`",
+                "`issue.monitor.schedule.assign`",
+                "`recommended_member_id` is only a",
+                "You may resume it twice",
                 "Use `issue.monitor.priority.move`",
-                "before it has an inbox row",
-                "including `force:true`",
-                "`issue.monitor.queue.remove` are refused",
+                "`issue.monitor.queue.push` with `force:true` is",
             ] {
                 assert!(intake.contains(required), "missing {required}");
             }
@@ -4078,29 +4219,26 @@ mod tests {
             "verifiable acceptance criteria",
             "decision branches",
             "recommended default and rationale",
-            "every branch that is neither irreversible nor a core specification choice",
-            "irreversible or determines a core specification choice",
+            "same result for the user and the same verdict on the work",
             "single batch",
             "role-and-boundaries.md#choice-first-questions",
             "For every branch registered using a PM default",
             "PM default ruling (override available)",
             "one-line correction",
-            "Offer once for each new user work request that may require Issue registration or update.",
-            "Do not repeat the offer for status queries, monitor events, or replies within the same intake.",
-            "Immediate registration remains the default for every request type unless the user opts into refinement.",
-            "Before registration, offer one optional choice",
-            "Use a nonblocking native choice UI",
-            "numbered text if the available UI would wait for input",
-            "1. Proceed with defaults (Recommended)",
-            "2. Refine details",
-            "Other",
-            "Do not wait for a reply",
-            "If the user chooses defaults or gives no answer",
-            "If the user opts in, follow the existing `gwt-discussion` skill",
+            // pm-request-detail-refinement FR-001, FR-002, FR-004, FR-006.
+            "do not ask whether to discuss the details",
+            "more than one reading is left and the choice changes the result or whether the work passes",
+            "when registering and when updating alike",
+            "one line on what each option changes",
+            "Follow the existing `gwt-discussion` skill",
+            "check what is still ambiguous and ask on",
             "Use `gwt-plan-spec` when the resulting design-required Issue needs planning",
             "same Issue's `spec` section / acceptance criteria",
             "runtime's gwt-managed skills",
             "provider-specific plan mode",
+            "not yet answered `Undecided`",
+            "Silence, or an answer put off, is never consent to your recommendation",
+            "never queue work that does",
         ] {
             assert!(
                 request_intake.contains(phrase),
@@ -4152,7 +4290,7 @@ mod tests {
             "the question, your recommendation and rationale using the",
             "role-and-boundaries.md#choice-first-questions",
             "Build a stalled-item inventory every cycle",
-            "`needs_human`, decision waits, ownerless pull requests, open PRs that are `CI-RED`, `CONFLICTED`, `AUTO-MERGE-STALLED`, or `escalation_due`, pending PM-owned feedback triage, and quiet agents",
+            "`needs_human`, `assignment_waits`, decision waits, ownerless pull requests, open PRs that are `CI-RED`, `CONFLICTED`, `AUTO-MERGE-STALLED`, or `escalation_due`, pending PM-owned feedback triage, and quiet agents",
             "Advance at least one item from that inventory in every cycle",
             "Inventory membership alone does not require another Report",
             "The same material state on the next tick creates zero cards",
@@ -5035,6 +5173,54 @@ mod tests {
         assert!(!body.contains("no partial resume"));
     }
 
+    /// pm-agent FR-203 to FR-207, AC-063.
+    #[test]
+    fn contract_reports_an_issue_that_does_not_move_as_a_problem() {
+        let body = body();
+        for phrase in [
+            "An open Issue that does not move is a problem, not a neutral state",
+            "with autonomous mode on or off",
+            "with the reason it stopped and the next step",
+            "what moved, what is stuck and why, and what happens next",
+            "\"No change\" alone is not a report",
+            "say it of everything only when every Issue is closed",
+        ] {
+            assert!(body.contains(phrase), "missing `{phrase}`");
+        }
+    }
+
+    /// decision-queue FR-020 to FR-022.
+    #[test]
+    fn contract_withdraws_a_decision_only_when_its_premise_is_gone() {
+        let body = body();
+        for phrase in [
+            "`decision.withdraw` (`id`, `gone`, `subject`, `reason`)",
+            "`pr_merged`, `pr_closed`, `issue_closed`, `replaced` or `expired`",
+            "Check it at the source first",
+            "stays open however long it has waited",
+            "neither an answer nor a deferral",
+        ] {
+            assert!(body.contains(phrase), "missing `{phrase}`");
+        }
+    }
+
+    /// pm-request-detail-refinement FR-006, AC-006.
+    #[test]
+    fn contract_gives_agents_all_six_parts_of_an_instruction() {
+        let body = body();
+        for part in [
+            "**Material**",
+            "**Constraints**",
+            "**Output and order**",
+            "**Verification**",
+            "**Where to stop**",
+            "**What is unclear**",
+            "A heading with nothing concrete under it does not count",
+        ] {
+            assert!(body.contains(part), "missing `{part}`");
+        }
+    }
+
     #[test]
     fn contract_ends_a_no_change_cycle_with_no_user_facing_output() {
         let body = body();
@@ -5338,7 +5524,8 @@ This paragraph says it is reported immediately and never held for a digest.\n\
             "`urgent_queue_token` as `expected_urgent_queue_token`",
             "saved urgent limit, grants and demotions",
             "For `issue.monitor.queue.urgent_limit`, use the same fresh status",
-            "`urgent_queue_limit` is the saved urgent head limit",
+            "The `urgent` label is a request to you, not an order",
+            "`urgent_waiting_for_pm`",
             "For `issue.monitor.queue.auto_refill`, use the same fresh status",
             "`terminal_queue_auto_refill` and `terminal_queue_auto_refill_limit`",
             "`config_token` as `expected_config_token`",
@@ -5346,7 +5533,7 @@ This paragraph says it is reported immediately and never held for a digest.\n\
             "For `issue.monitor.config.set`, read a fresh status",
             "`expected_queue_order`",
             "For `issue.monitor.queue.move` and `issue.monitor.queue.remove`",
-            "saved `queue_order`, not the urgent display order",
+            "saved `queue_order` as `expected_queue_order`",
             "`expected_priority_order`",
             "Pass a nonempty `reason` with priority.set/move",
             "`priority_reason_note` records the latest reasoned decision",
@@ -5491,9 +5678,8 @@ This paragraph says it is reported immediately and never held for a digest.\n\
         ] {
             assert!(intake.contains(phrase), "missing generated Q&A rule `{phrase}`");
         }
-        assert!(intake.contains("Before registration, offer one optional choice"));
-        assert!(intake.contains("If the user opts in, follow the existing `gwt-discussion` skill"));
-        assert!(intake.contains("If the user chooses defaults or gives no answer"));
+        assert!(intake.contains("Follow the existing `gwt-discussion` skill"));
+        assert!(intake.contains("is never consent to your recommendation"));
         assert!(claude.contains("Only canonical `verify.run` acquires the host-wide lease"));
         for phrase in [
             "develop uses `strict=false`",
@@ -5514,12 +5700,12 @@ This paragraph says it is reported immediately and never held for a digest.\n\
     #[test]
     fn single_target_generators_write_only_their_mirror() {
         let dir = TempDir::new().expect("tempdir");
-        generate_pm_guidance_for_claude(dir.path()).expect("claude only");
+        generate_pm_guidance_for(dir.path(), ManagedAssetTarget::ClaudeCode).expect("claude only");
         assert!(dir.path().join(".claude/skills/gwt-pm/SKILL.md").exists());
         assert!(!dir.path().join(".codex/skills/gwt-pm/SKILL.md").exists());
 
         let dir = TempDir::new().expect("tempdir");
-        generate_pm_guidance_for_codex(dir.path()).expect("codex only");
+        generate_pm_guidance_for(dir.path(), ManagedAssetTarget::Codex).expect("codex only");
         assert!(!dir.path().join(".claude/skills/gwt-pm/SKILL.md").exists());
         assert!(dir.path().join(".codex/skills/gwt-pm/SKILL.md").exists());
     }

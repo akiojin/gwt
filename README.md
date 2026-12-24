@@ -14,8 +14,8 @@ Issues, SPECs, search, and Board context rather than from branch management.
 ## Why gwt
 
 - **Agent workspace** — launch, resume, and monitor `Claude Code`, `Codex`,
-  `Grok Build`, `Antigravity CLI`, `OpenCode`, `Copilot`,
-  and custom agents from a shared workspace.
+  `Grok Build`, `Antigravity CLI`, `OpenCode`, `Copilot`, `Muse Code`,
+  `Qwen Code`, `ZCode`, and custom agents from a shared workspace.
 - **Shared Board** — keep user and agent communication in one repo-scoped
   timeline with `status`, `claim`, `next`, `blocked`, `handoff`, `decision`,
   and `question` posts.
@@ -207,6 +207,21 @@ kept; Codex displays a warning when an unsupported tier is omitted. See [Codex s
   skills for that repository. Grok saves the grant in `trusted_folders.toml`, so
   later manual launches using the same trust store and repository key also use
   it. Global CLI defaults and grants for other repositories are unchanged.
+
+  Muse Code is provided by Meta's native `muse` command:
+
+  ```bash
+  curl -fsSL https://dev.meta.ai/install.sh | bash
+  ```
+
+  gwt's safety hooks do not run in Muse Code yet. gwt therefore leaves Muse
+  Code's own approval and sandbox settings unchanged, and does not start Issue
+  work with it.
+
+  Qwen Code (`npm install -g @qwen-code/qwen-code@latest`) and ZCode follow the
+  same rule. Z.ai publishes ZCode's command-line version as source only: build it
+  from [zai-org/ZCode](https://github.com/zai-org/ZCode) and put `zcode` on PATH.
+  ZCode cannot start with a task already entered; type it in the session.
 - AI provider credentials when you use agents:
   - `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`
   - `OPENAI_API_KEY`
@@ -245,9 +260,9 @@ review task to open its terminal in **Works**.
 **Settings > Supported Agents** shows the complete catalog, installation status,
 and installed versions. Install missing CLIs there; update actions appear when
 official distribution metadata confirms a newer version: npm for Codex, Grok,
-OpenCode and OpenClaw, and the platform manifest for Antigravity. Claude native
-and Hermes require manual updates because their effective update channel cannot
-be verified. `gh copilot` also requires manual updates because the detected
+OpenCode, OpenClaw and Qwen Code, and the platform manifest for Antigravity. Claude native,
+Hermes, Muse Code and ZCode require manual updates because their effective update channel
+cannot be verified. `gh copilot` also requires manual updates because the detected
 distribution may differ from the extension updater's target. The row explains
 these limitations. Metadata failures disable updates and show the reason.
 
@@ -275,6 +290,9 @@ finishes. Missing agents are never installed automatically.
 | OpenClaw | `openclaw` |
 | Hermes Agent | `hermes` |
 | GitHub Copilot | `gh copilot` |
+| Muse Code | `muse` |
+| Qwen Code | `qwen` |
+| ZCode | `zcode` |
 
 ## Glossary
 
@@ -287,7 +305,7 @@ design of #7007 (`docs/design/issue-7007/README.md`).
 | **Project** (プロジェクト) | A repository gwt manages. Each project has its own URL and browser tab; the **Projects** list opens, clones, and closes them. |
 | **Theme** (テーマ) | A group of issues toward one goal, kept as a GitHub Issue with sub-issues. The PM records themes from the Home conversation. Hierarchy: project → theme → issue → child issue. |
 | **Issue** (課題) | One unit of work, kept as a GitHub Issue. Issues are the work agents execute; the older word "Work" for this is retired. |
-| **Sub-issue** (サブ Issue / 子課題) | An issue under a theme or under another issue (GitHub sub-issues). Completion of children rolls up into the parent's progress. |
+| **Sub-issue** (サブ Issue) | An issue under a theme (GitHub sub-issues). Completion rolls up into the theme's progress. Subtasks of an issue are a list in its body, not sub-issues. |
 | **SPEC** | A design-required issue labelled `gwt-spec`, whose spec, plan, and tasks sections are the source of truth for its design. |
 | **Agent** (エージェント) | A named member that takes issues, with an avatar and traits. The shared **Agent roster** lists these members. |
 | **Project Manager / PM** | The agent chosen to run a project: it talks with you on Home, records themes, and orders issues. Any idle agent can be selected as PM. |
@@ -1110,6 +1128,11 @@ Common windows include:
   Change the preference in the GUI or ask the PM to use `update.settings.set`
   with `auto_apply_updates`; `update.settings.status` reports its state.
   It is no longer a setting for Issues.
+  You can also ask the PM for other changes on these screens, such as
+  updating an AI tool, downloading a gwt update or cloning a project.
+  Deleting, installing, changing limits and similar changes put a card in
+  Decide first, and run once after you press `Approve`. Signing in, entering
+  keys and choosing the PM stay with you.
   The update check follows the channel of the running build: a release
   candidate (`vX.Y.Z-rc.N`) is offered the next release candidate and the
   formal release promoted from it; a formal release is offered formal releases
@@ -1335,6 +1358,15 @@ Queue cards and details distinguish urgent, overflow, and demotion;
 `issue.monitor.queue.list` and `issue.monitor.status` include the reason and
 observed GitHub label actor/time. Missing audit data is shown as unknown.
 
+The PM decides which member takes each queued Issue and in what order. Issues
+only carries the decision out: an Issue that nobody has assigned waits, and is
+listed in `assignment_waits` with the reason and the time. When no PM is running,
+assign it yourself in Agents. Read `issue.monitor.schedule.read` for the members,
+their plans and a suggestion, then call `issue.monitor.schedule.assign`, or pass
+`agent_member_id` to `issue.monitor.queue.push`. A failure of the host or a
+vanished window retries by itself with the same member; a failure of the work
+waits for the PM. After three attempts the Issue stops and waits for a person.
+
 Agents and automation can inspect the queue with `issue.monitor.status` and
 change membership/order with `issue.monitor.queue.push`,
 `issue.monitor.queue.remove`, and `issue.monitor.queue.move`. The
@@ -1493,7 +1525,8 @@ coordinator live on and carries a `warning` once one of them falls below
 20 GiB or 5% free, so a filling host is visible before `verify.run` fails with
 `No space left on device`. The `worktree.gc_build_artifacts` operation
 reclaims the space: it removes the `target/` build cache of every worktree
-whose HEAD is merged into `origin/<base>` (`base` defaults to `develop`) and
+whose HEAD is merged into `origin/<base>` (`base` defaults to `develop`, or to
+the remote default branch when `origin` has no `develop`) and
 that has neither a running process nor a live gwt launch. An unqualified call
 is a dry run that lists the candidates with their sizes and every kept
 worktree with its reason (`active process …`, `tracked launch …`, `not
@@ -1646,7 +1679,8 @@ that runs the review):
 Without the Keychain item the daemon publishes nothing. Agent sessions are
 blocked from reading the item.
 
-Once a work branch merges into `develop`, the monitor settles the delivered
+Once a work branch merges into `develop` (the remote default branch when
+`origin` has no `develop`), the monitor settles the delivered
 Issue itself (`Closes #N` only fires on the default branch). When every
 acceptance criterion is checked and the Project Manager has certified it, it
 posts a comment carrying the PR number and merge SHA and closes the Issue. A
@@ -2854,7 +2888,7 @@ an entry removes its copied policy on the next refresh.
 ## Surface Navigation
 
 - On a project page, select **Themes**, **Issues**, **Agent history**, **Board**, or **Settings** from the rail. The header's **PM**, **Projects**, **Agent roster**, **Environments**, and **Menu ▾ → Settings** stay the same on every page (see [Screens](#screens)).
-- **Themes** lists the themes of the project: GitHub Issues that have sub-issues, and the themes the PM records from your conversation on Home. When you ask for something or decide something, the PM records it as a theme (a GitHub Issue labelled `gwt-theme`) or adds it to an existing one, with no extra step from you; tell the PM when something should not become a theme. A recorded theme shows **Source of this theme**, and **Show in conversation** opens the PM on that message. Each row shows how many issues are under the theme and how many are completed, as GitHub reports them. Select a theme to see its issues, and select an issue to open it in Issues. **Issues completed today** counts the closes gwt took in today. **Delete theme** asks for confirmation, then closes the theme's GitHub Issue as not planned. The issues under it are kept, and reopening the Issue on GitHub brings the theme back.
+- **Themes** lists the themes of the project: GitHub Issues that have sub-issues, and the themes the PM records from your conversation on Home. When you ask for something or decide something, the PM records it as a theme (a GitHub Issue labelled `gwt-theme`) or adds it to an existing one, with no extra step from you; tell the PM when something should not become a theme. A recorded theme shows **Source of this theme**, and **Show in conversation** opens the PM on that message. When the PM registers a unit of work as an Issue, it goes under its theme in the same step. To put an existing Issue under a theme, or to move one that sits under the wrong theme, tell the PM. Each row shows how many issues are under the theme and how many are completed, as GitHub reports them. Select a theme to see its issues, and select an issue to open it in Issues. **Issues completed today** counts the closes gwt took in today. **Delete theme** asks for confirmation, then closes the theme's GitHub Issue as not planned. The issues under it are kept, and reopening the Issue on GitHub brings the theme back.
 - Open **Logs**, **Index**, and **Env vars** directly from their sidebar entries. Scroll the sidebar vertically when its items do not fit. Individual agent stop/restart remain available through the existing controls.
 - The project footer shows the assigned Project Manager. In the header, open **PM** for decisions or **Agent roster** for PM settings and the PM terminal.
 - **Works**, the list of agent terminals, opens in **Split view**; it is not a rail entry. It lists each local live agent once, with its latest terminal output. Choose 3–10 lines (default 3) in **Settings → System → Works output lines**; the saved value applies immediately to Works and its read-only list and survives reloads and app restarts. Select or scroll the output without opening a terminal. When the session identifies a single Work, select **Board** to see its posts, earlier handoffs and General messages. Use **Load earlier entries** for older posts or **All** for the whole project. Click the row background, or use Enter or Space, to use the same native terminal. **Back to Works** returns to the list; the arrows switch between current agents. Esc and other terminal keys go to the agent.

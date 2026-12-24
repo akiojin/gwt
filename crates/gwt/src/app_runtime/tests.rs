@@ -2166,6 +2166,8 @@ fn sample_runtime_with_events(
         pool_account_logins: HashMap::new(),
         decision_answers_sent: HashSet::new(),
         decision_answers_in_flight: HashMap::new(),
+        overall_pm: Default::default(),
+        known_themes: Default::default(),
         decision_answer_sequence: 0,
         issue_monitor_review_dispatch_windows: HashSet::new(),
         terminal_close_candidates: HashMap::new(),
@@ -2846,6 +2848,9 @@ fn issue_monitor_autonomous_record(
         review_dispatch_hold: None,
         last_failure_message: None,
         transient_retry_streak: 0,
+        work_failure: None,
+        started_ahead_of: Vec::new(),
+        pm_resumes: 0,
         delivering_since: None,
         deliver_fix_loops: 0,
         review_attempts: None,
@@ -7966,12 +7971,7 @@ fn owner_monitor_fixture_with_prefs(
         issue,
         &serde_json::json!({"state": "OPEN", "updatedAt": now}).to_string(),
     );
-    gwt::issue_monitor::mutate_project_agent_schedule(
-        &root,
-        &gwt_core::paths::gwt_sessions_dir(),
-        gwt::issue_monitor::AgentScheduleAction::Read,
-    )
-    .unwrap();
+    assign_recommended_members(&root, &gwt_core::paths::gwt_sessions_dir());
     let owner = owner_fixture_block_on(
         gwt::project_runtime::test_support::ProjectOwnerHarness::start_with_monitor_control_budget(
             &root,
@@ -8112,6 +8112,29 @@ fn owner_monitor_fresh_fixture(
         gwt_core::deadline_budget::HANG_GUARD,
         |_| {},
     )
+}
+
+/// Issue #8526: decide each queued Issue's member as a PM does, so the owner
+/// fixtures reach the launch they exercise.
+fn assign_recommended_members(root: &Path, sessions: &Path) {
+    use gwt::issue_monitor::{mutate_project_agent_schedule, AgentScheduleAction};
+    let mut read =
+        mutate_project_agent_schedule(root, sessions, AgentScheduleAction::Read).unwrap();
+    for wait in read.unassigned.clone() {
+        let assigned = mutate_project_agent_schedule(
+            root,
+            sessions,
+            AgentScheduleAction::Assign {
+                issue_number: wait.issue_number,
+                member_id: wait.recommended_member_id.unwrap(),
+                expected_roster_revision: read.roster_revision,
+                expected_queue_revision: read.queue_revision.clone(),
+                expected_schedule_revision: read.schedule_revision,
+            },
+        )
+        .unwrap();
+        read = assigned;
+    }
 }
 
 fn owner_monitor_fresh_fixture_with_control_budget(
@@ -9237,12 +9260,7 @@ fn start_monitor_relaunch_owner_with_monitor(
         &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
     )
     .unwrap();
-    gwt::issue_monitor::mutate_project_agent_schedule(
-        &fixture.project_root,
-        &fixture.sessions_dir,
-        gwt::issue_monitor::AgentScheduleAction::Read,
-    )
-    .unwrap();
+    assign_recommended_members(&fixture.project_root, &fixture.sessions_dir);
     let owner = Arc::new(
         owner_fixture_block_on(async {
             if with_monitor {
@@ -12062,6 +12080,7 @@ fn commit_pm_worktree_change(worktree: &Path, file: &str, contents: &str, messag
 
 fn pm_wake_inbox_item(number: u64, state: gwt::MonitorInboxState) -> gwt::IssueMonitorInboxItem {
     gwt::IssueMonitorInboxItem {
+        start_waits: Vec::new(),
         dependency: None,
         issue: gwt::IssueMonitorIssue {
             author_login: None,
@@ -12863,6 +12882,7 @@ fn update_resume_marker_for(
         }],
         attempt: 1,
         helper_pid: None,
+        target_exe: None,
     }
 }
 
@@ -13236,6 +13256,8 @@ mod managed_codex_config_tests;
 mod managed_launch_tests;
 #[cfg(test)]
 mod monitor_feedback_tests;
+#[cfg(test)]
+mod overall_pm_tests;
 #[cfg(test)]
 mod pane_control_tests;
 #[cfg(test)]

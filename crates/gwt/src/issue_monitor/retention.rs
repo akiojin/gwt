@@ -114,7 +114,11 @@ impl IssueMonitorPrefs {
             self.claim_identities.len(),
             self.claim_diagnostics.len(),
             self.open_pr_observations.len(),
+            self.agent_issue_schedule.decisions.len(),
         );
+        self.agent_issue_schedule
+            .decisions
+            .retain(|decision| !retired.contains(&decision.issue_number));
         self.claim_identities
             .retain(|identity| !retired.contains(&identity.issue_number));
         self.claim_diagnostics
@@ -129,6 +133,7 @@ impl IssueMonitorPrefs {
                 self.claim_identities.len(),
                 self.claim_diagnostics.len(),
                 self.open_pr_observations.len(),
+                self.agent_issue_schedule.decisions.len(),
             )
     }
 }
@@ -196,7 +201,8 @@ mod tests {
                 closure(2, IssueClosureState::Closed),
                 closure(3, IssueClosureState::Closed),
                 closure(4, IssueClosureState::Reopened),
-            ],
+            ]
+            .into(),
             launched_issues: vec![IssueMonitorLaunchedIssue {
                 issue_number: 2,
                 window_id: "window-2".into(),

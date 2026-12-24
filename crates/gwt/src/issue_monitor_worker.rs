@@ -2630,7 +2630,7 @@ fn load_open_pr_launch_observations(
         .iter()
         .filter(|issue| {
             // Queue labels alone are observations, not local launch admission.
-            // Retain candidates that urgent/refill or settlement recovery may
+            // Retain candidates that refill or settlement recovery may
             // admit during this scan, even before they have local membership.
             issue.state == IssueMonitorIssueState::Open
                 && (prefs.terminal_queue_auto_refill
@@ -2640,15 +2640,6 @@ fn load_open_pr_launch_observations(
                             .iter()
                             .any(|entry| entry.number == issue.number)
                     })
-                    || issue
-                        .labels
-                        .iter()
-                        .any(|label| label.eq_ignore_ascii_case("urgent"))
-                    || prefs
-                        .urgent_queue
-                        .grants
-                        .get(&issue.number)
-                        .is_some_and(|grant| grant.label_present)
                     || prefs
                         .merged_issue_settlements
                         .iter()
@@ -6425,8 +6416,9 @@ pub(crate) mod tests {
                 .iter()
                 .map(|entry| entry.number)
                 .collect::<Vec<_>>(),
-            vec![2, 1]
+            vec![1, 2]
         );
+        assert_eq!(projection.entries[0].assigned_by.as_deref(), Some("other"));
     }
 
     #[test]
@@ -6589,7 +6581,8 @@ pub(crate) mod tests {
         );
         assert_eq!(
             linked.keys().copied().collect::<Vec<_>>(),
-            vec![42, 44, 45, 46]
+            vec![42, 46],
+            "an urgent label does not nominate local PR reads either"
         );
         assert!(observations.get(&42).is_some_and(Option::is_some));
         assert!(
@@ -6721,6 +6714,7 @@ pub(crate) mod tests {
             issue_parents: Default::default(),
         };
         let mut monitor = test_monitor(Default::default());
+        monitor.terminal_queue_push(&[7], "operator", "2026-10-03T00:00:00Z");
         scan_loaded_issue_monitor_candidates(&mut monitor, &loaded, &repo, "2026-10-03T00:00:00Z");
         let status = monitor.status_view();
         let entry = status
@@ -7536,6 +7530,7 @@ pub(crate) mod tests {
             },
         );
         monitor.inbox.push(crate::IssueMonitorInboxItem {
+            start_waits: Vec::new(),
             dependency: None,
             issue: issue(42),
             state: MonitorInboxState::Launched,
