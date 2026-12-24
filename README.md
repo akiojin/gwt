@@ -3418,9 +3418,9 @@ authorize completion or a PR and requires a new run. The diagnostic copy at
 remains authoritative. The interruption reason says `signal unknown` when the
 exact signal cannot be observed.
 
-The `pre-push` hook deliberately runs only checks that do not compile the
-workspace: `cargo fmt --all -- --check`, Markdownlint, and the SKILL.md
-frontmatter validation. A Git hook runs under `git push` rather than under
+The `pre-push` hook deliberately runs only a check that does not compile the
+workspace: the SKILL.md frontmatter validation. Formatting and Markdown style
+are not checked. A Git hook runs under `git push` rather than under
 `gwtd`, so it cannot take the verification lease, and a heavy Cargo job
 started there saturates the host while another worktree holds the lease.
 Clippy, the test suites, and the 90% coverage threshold are enforced per
@@ -3579,9 +3579,9 @@ develop merges leave the release head and its CI unchanged. You can release from
 switching to `develop` locally. The `bump` input is `auto` (default),
 `patch`, `minor`, or `major`. `auto` never produces a major release:
 breaking markers in commits are only listed in the Release PR body, and a
-major bump requires choosing `major` explicitly. Review and merge the
-generated Release PR;
-merging to `main` then runs the release pipeline (tag, GitHub Release,
+major bump requires choosing `major` explicitly. The Release PR opens as a
+draft: review it and mark it Ready, and it merges once the required checks pass.
+Merging to `main` then runs the release pipeline (tag, GitHub Release,
 cross‑platform binaries). Release recovery instructions live in
 `.claude/commands/release.md`.
 
@@ -3615,12 +3615,6 @@ bash scripts/check-release-flow.sh
 
 ```bash
 cargo clippy --all-targets --all-features -- -D warnings
-```
-
-### Format
-
-```bash
-cargo fmt
 ```
 
 ## Project Structure
