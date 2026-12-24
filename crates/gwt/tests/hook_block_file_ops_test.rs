@@ -214,3 +214,48 @@ fn flags_are_not_treated_as_file_paths() {
     );
     assert!(decision.is_none(), "flags must not be treated as paths");
 }
+
+#[test]
+fn equivalent_spellings_of_an_outside_operation_are_blocked() {
+    let outside = outside_root().display().to_string();
+    let inside = root().display().to_string();
+    for command in [
+        format!("/bin/rm -rf {outside}"),
+        format!("\"rm\" -rf {outside}"),
+        format!("rm 2>/dev/null -rf {outside}"),
+        format!("FORCE=1 rm -rf {outside}"),
+        format!("(rm -rf {outside})"),
+        format!("env rm -rf {outside}"),
+        format!("bash -c 'rm -rf {outside}'"),
+        format!("cd {inside} && rm -rf ../../gwt-test-outside"),
+    ] {
+        assert!(
+            block_file_ops::evaluate_bash_command(&command, &root()).is_some(),
+            "expected block: {command}"
+        );
+    }
+    for command in [
+        format!("rm -rf \"{inside}/a b\" 2>/dev/null"),
+        format!("echo 'rm -rf {outside}'"),
+        format!("rm {inside}/a > {inside}/log"),
+    ] {
+        assert!(
+            block_file_ops::evaluate_bash_command(&command, &root()).is_none(),
+            "expected allow: {command}"
+        );
+    }
+}
+
+/// A tool call can select the directory its command runs in.
+#[test]
+fn relative_operands_resolve_from_the_selected_directory() {
+    for (workdir, blocked) in [(outside_root(), true), (root(), false)] {
+        let event = serde_json::from_value(serde_json::json!({
+            "tool_name": "exec_command",
+            "tool_input": {"cmd": "rm -rf build", "workdir": workdir},
+        }))
+        .unwrap();
+        let decision = gwt::cli::hook::block_bash_policy::evaluate(&event, &root()).unwrap();
+        assert_eq!(decision != HookOutput::Silent, blocked, "{workdir:?}");
+    }
+}
