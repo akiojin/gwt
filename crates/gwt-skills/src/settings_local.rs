@@ -1834,7 +1834,12 @@ mod tests {
         assert!(config.contains("pre_llm_call"));
         assert!(config.contains("pre_tool_call"));
         assert!(config.contains("post_tool_call"));
-        assert!(config.contains("on_session_end"));
+        // The plugin reports the end of a turn, so that it can start one.
+        assert!(!config.contains("on_session_end"));
+        let plugin = dir.path().join(".gwt/hermes/plugins/gwt-hook-bridge");
+        assert!(plugin.join("plugin.yaml").exists());
+        let plugin = fs::read_to_string(plugin.join("__init__.py")).unwrap();
+        assert!(plugin.contains("on_session_end"));
         assert!(config.contains("gwt-hook.sh' on_session_start"));
         assert!(config.contains("gwt-hook.sh' pre_tool_call"));
         let script = fs::read_to_string(&script_path).unwrap();

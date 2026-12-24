@@ -456,12 +456,12 @@ pub(crate) struct ClosingRuntime {
 fn escalate_pm_account_dialog(
     root: &std::path::Path,
     session: &str,
-    is_current: impl FnOnce() -> bool,
+    is_current: impl Fn() -> bool,
 ) -> Result<(), String> {
     use gwt_core::coordination::{self, AuthorKind, BoardEntry, BoardEntryKind};
-    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-        gwt_core::operation_deadline::now() + std::time::Duration::from_secs(5),
-    );
+    use gwt_core::operation_deadline::{self, ScopedOperationDeadline};
+    let budget = std::time::Duration::from_secs(5);
+    let deadline = ScopedOperationDeadline::enter(operation_deadline::now() + budget);
     let path = crate::pm_registry::pm_prefs_path_for_repo_path(root);
     let prefs = crate::pm_registry::load_pm_prefs(&path).map_err(|error| error.to_string())?;
     if prefs.registration.is_none_or(|pm| pm.session_id != session) {
@@ -472,10 +472,33 @@ fn escalate_pm_account_dialog(
         "Symptom: PM is waiting for Claude account confirmation.\nCause: The conversation belongs to another account.\nRequest: Sign in with the original account or start a fresh PM conversation.\nResume condition: Claude accepts input without the account dialog.",
         None, None, vec![], vec![],
     ).with_origin_session_id(session);
+    let entry_id = entry.id.clone();
     // A committed entry survives a failed snapshot refresh. Never repost it.
-    coordination::post_entry_if_current(root, entry, is_current)
+    let posted = coordination::post_entry_if_current(root, entry, &is_current)
+        .map_err(|error| error.to_string())?;
+    if posted.is_none() || is_current() {
+        return Ok(());
+    }
+
+    // The episode ended between the locked check and the durable append.
+    // Give the resolution its own I/O budget on this same worker.
+    drop(deadline);
+    let _deadline = ScopedOperationDeadline::enter(operation_deadline::now() + budget);
+    let mut resolution = BoardEntry::new(
+        AuthorKind::Agent,
+        "Claude Code",
+        BoardEntryKind::Status,
+        "The PM account confirmation is no longer waiting for input.",
+        None,
+        None,
+        vec![],
+        vec![],
+    )
+    .with_origin_session_id(session);
+    resolution.resolves_entry_ids.push(entry_id);
+    coordination::post_entry_outcome(root, resolution)
         .map(|_| ())
-        .map_err(|error| error.to_string())
+        .map_err(|error| format!("Could not resolve the stale PM account escalation: {error}"))
 }
 
 fn runtime_uses_pm_worktree(runtime: &WindowRuntime) -> bool {
@@ -1488,6 +1511,8 @@ pub(crate) struct OwnerState {
     pub(crate) continue_work_outcomes:
         HashMap<String, super::continuation::CachedContinueWorkOutcome>,
     pub(crate) continue_work_waiters: HashMap<String, HashSet<String>>,
+    /// Words for the launch this very command admits; empty between commands.
+    first_message: Option<String>,
     deferred_readiness_closes: HashMap<String, DeferredReadinessClose>,
 }
 impl OwnerState {
@@ -1591,6 +1616,7 @@ impl OwnerState {
             close_replies: HashMap::new(),
             continue_work_outcomes: HashMap::new(),
             continue_work_waiters: HashMap::new(),
+            first_message: None,
             deferred_readiness_closes: HashMap::new(),
         };
         spawn_owner_worker(move || {
@@ -2524,7 +2550,7 @@ impl OwnerState {
                 } => {
                     self.input_jobs -= 1;
                     if let Err(error) = result {
-                        tracing::warn!(%error, "PM account escalation was not committed");
+                        tracing::warn!(%error, "PM account escalation worker failed");
                         if let Some(runtime) = self
                             .runtimes
                             .get_mut(&id)
@@ -3762,6 +3788,27 @@ impl OwnerState {
             let _ = reply.send(Err("project key mismatch".into()));
             return;
         }
+        if let OwnerCommand::WithFirstMessage { text, command } = request.command {
+            if !matches!(
+                *command,
+                OwnerCommand::RestoreSavedSession { .. } | OwnerCommand::ContinueWork { .. }
+            ) {
+                let _ = reply.send(Err("only a resumed agent takes a first message".into()));
+                return;
+            }
+            // A launch is admitted within this call. Whatever did not start an
+            // agent here must not hand these words to a later launch.
+            self.first_message = Some(text);
+            self.request(
+                OwnerRequest {
+                    command: *command,
+                    ..request
+                },
+                reply,
+            );
+            self.first_message = None;
+            return;
+        }
         if let OwnerCommand::InvalidateProjectObservation {
             host_pid,
             host_started_at,
@@ -4619,6 +4666,7 @@ impl OwnerState {
             | OwnerCommand::CancelPmWake { .. }
             | OwnerCommand::PendingCancel { .. }
             | OwnerCommand::PendingCancelExact { .. }
+            | OwnerCommand::WithFirstMessage { .. }
             | OwnerCommand::ContinueWork { .. } => unreachable!(),
         };
         let _ = reply.send(result);
@@ -5845,12 +5893,13 @@ impl OwnerState {
                     &root,
                     &mut config,
                     &current,
-                    |message| {
+                    |stage| {
                         let _ = events.send(OwnerEvent::LaunchProgress {
                             operation_id: operation_id.clone(),
                             id: id.clone(),
                             incarnation,
-                            message: message.into(),
+                            message: stage.message().into(),
+                            stage: Some(stage),
                         });
                     },
                 )
@@ -6137,6 +6186,7 @@ impl OwnerState {
         restore_predecessor: Option<String>,
     ) {
         let started = std::time::Instant::now();
+        let first_message = self.first_message.take();
         if let Err(error) = &self.agent_registry {
             let _ = reply.send(Err(error.clone()));
             return;
@@ -6930,6 +6980,11 @@ impl OwnerState {
                         .filter(|path| crate::pm_registry::is_canonical_pm_worktree(path))
                         .map(|_| root.clone());
                     purpose_title = admitted.purpose_title.take();
+                    if let Some(text) = first_message {
+                        let after_handoff = input.is_continue_work
+                            && config.session_mode == gwt_agent::SessionMode::Normal;
+                        super::launch::append_first_message(&mut config, text, after_handoff);
+                    }
                     if let Some(restore) = restore.as_mut() {
                         restore.launch_started = true;
                     }
@@ -6967,12 +7022,22 @@ impl OwnerState {
                         },
                         move |event| {
                             let event = match event {
+                                super::launch::AgentLaunchEvent::Stage(stage) => {
+                                    OwnerEvent::LaunchProgress {
+                                        operation_id: output_operation_id.clone(),
+                                        id: output_id.clone(),
+                                        incarnation,
+                                        message: stage.message().into(),
+                                        stage: Some(stage),
+                                    }
+                                }
                                 super::launch::AgentLaunchEvent::Progress { message } => {
                                     OwnerEvent::LaunchProgress {
                                         operation_id: output_operation_id.clone(),
                                         id: output_id.clone(),
                                         incarnation,
                                         message,
+                                        stage: None,
                                     }
                                 }
                                 super::launch::AgentLaunchEvent::TerminalOutput { data } => {
@@ -8657,6 +8722,9 @@ impl OwnerState {
             let result = close_runtime(&id, &mut runtime, cause)
                 .and(registry_result)
                 .and_then(|()| publish_closed_monitor_census(&monitor_runtime_scan, &runtime));
+            if result.is_ok() {
+                keep_final_output(&runtime);
+            }
             let _ = sender.send(OwnerMessage::Closed {
                 id,
                 incarnation,
@@ -10155,6 +10223,7 @@ impl OwnerState {
                 workspace: crate::WorkspaceView {
                     windows: wire_rows,
                     work_items: Vec::new(),
+                    launches: Vec::new(),
                 },
                 running_agent_count: running_agents.len() as u32,
                 running_agents,
@@ -13769,6 +13838,25 @@ pub(crate) fn close_runtime(
     close_runtime_inner(id, runtime, cause, None)
 }
 
+/// Keep what the ended agent showed, for a reader who comes after its window.
+fn keep_final_output(runtime: &WindowRuntime) {
+    let Some(agent) = runtime.agent.as_ref() else {
+        return;
+    };
+    let snapshot = runtime
+        .pane
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .snapshot_bytes();
+    if let Err(error) = crate::session_output::save(
+        &gwt_core::paths::gwt_sessions_dir(),
+        &agent.snapshot.id,
+        &snapshot,
+    ) {
+        tracing::warn!(%error, session_id = %agent.snapshot.id, "the agent's last output was not kept");
+    }
+}
+
 fn close_runtime_inner(
     id: &str,
     runtime: &mut WindowRuntime,
@@ -14264,6 +14352,7 @@ fn owner_fixture(
         close_replies: HashMap::new(),
         continue_work_outcomes: HashMap::new(),
         continue_work_waiters: HashMap::new(),
+        first_message: None,
         deferred_readiness_closes: HashMap::new(),
     };
     (state, receiver, handle)
@@ -14280,7 +14369,7 @@ mod worker_tests {
         let root = home.path().join("repo");
         std::fs::create_dir_all(&root).unwrap();
         let path = crate::pm_registry::pm_prefs_path_for_repo_path(&root);
-        let prefs = crate::pm_registry::PmPrefs {
+        let mut prefs = crate::pm_registry::PmPrefs {
             registration: Some(crate::pm_registry::PmRegistration {
                 session_id: "pm".into(),
                 agent_id: "claude".into(),
@@ -14305,6 +14394,25 @@ mod worker_tests {
         escalate_pm_account_dialog(&root, "pm", || true).unwrap();
         assert_eq!(open().len(), 1);
         gwt_core::board_escalation::validate_escalation_body(&open()[0].body).unwrap();
+        let earlier_id = open()[0].entry_id.clone();
+
+        // Give the next incident a different session. The Board intentionally
+        // treats same-session posts about the same owners as restatements.
+        let replacement = "replacement-pm";
+        prefs.registration.as_mut().unwrap().session_id = replacement.into();
+        crate::pm_registry::save_pm_prefs(&path, &prefs).unwrap();
+        // The check observes waiting, then the episode is cancelled before
+        // the append proceeds. Any resolution must target only this append.
+        let waiting = std::cell::Cell::new(true);
+        escalate_pm_account_dialog(&root, replacement, || waiting.replace(false)).unwrap();
+        let remaining = open();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].entry_id, earlier_id);
+        let store = gwt_core::coordination::load_escalation_store(&root).unwrap();
+        assert_eq!(store.escalations.len(), 2);
+        assert!(store.escalations.iter().any(
+            |escalation| escalation.entry_id != earlier_id && escalation.resolved_at.is_some()
+        ));
     }
 
     #[test]
@@ -17416,6 +17524,7 @@ mod tests {
             close_replies: HashMap::new(),
             continue_work_outcomes: HashMap::new(),
             continue_work_waiters: HashMap::new(),
+            first_message: None,
             deferred_readiness_closes: HashMap::new(),
         };
         let owner_thread = thread::spawn(move || run_fixture_owner(state, receiver));

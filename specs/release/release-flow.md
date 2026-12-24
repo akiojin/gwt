@@ -2,7 +2,7 @@
 id: release-flow
 title: リリースフロー — ビルド配布・/release プロセス・CI 自動化・健全性チェック
 area: release
-version: 9
+version: 10
 revision: 1
 status: current
 depends_on: []
@@ -48,6 +48,8 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 ## 振る舞い
 
 ### US-1: bunx/npx および GitHub Releases 経由で gwt を配布する（P0）
+
+> 廃止済み（2026-12-25 に明記）：この節のうち npm・bunx に関わる部分。npm の配布は製品から無くなっており、GitHub Releases からの配布だけが有効である。
 
 ユーザーとして、`bunx @akiojin/gwt` または GitHub Releases からバイナリをダウンロードして gwt を使いたい。
 
@@ -125,9 +127,9 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 ### ビルドと配布
 
 - **FR-001**: GitHub Release ワークフローが 5 プラットフォーム（linux-x86_64、linux-aarch64、macos-x86_64、macos-aarch64、windows-x86_64）のバイナリを生成する。
-- **FR-002**: npm パッケージ `@akiojin/gwt` の postinstall スクリプトが GitHub Releases からバイナリをダウンロードする。postinstall がスキップされた場合（bunx 等）、`bin/gwt.cjs` ラッパーが初回実行時にオンデマンドでダウンロードする。
+- **FR-002**: npm パッケージ `@akiojin/gwt` の postinstall スクリプトが GitHub Releases からバイナリをダウンロードする。postinstall がスキップされた場合（bunx 等）、`bin/gwt.cjs` ラッパーが初回実行時にオンデマンドでダウンロードする。（廃止済み：npm と bunx での配布は 2026-05-21 の変更（コミット c8d269c072「npm の配布経路を外す」）で製品から無くなった。配布は GitHub Releases の installer と portable archive で行う。削除せず明記して残す）
 - **FR-003**: Conventional Commits を解析してバージョンを判定する（feat→minor、fix→patch、!→major、それ以外→patch）。※転記注記 (1) 参照：現行規約と FR-RA2 により major 判定は置き換えられている。
-- **FR-004**: `Cargo.toml` の `workspace.package.version` がバージョンの唯一のソース。全 crate は `version.workspace = true` で統一される。`package.json` のバージョンも同期する。
+- **FR-004**: `Cargo.toml` の `workspace.package.version` がバージョンの唯一のソース。全 crate は `version.workspace = true` で統一される。`package.json` のバージョンも同期する。（廃止済み：この行のうち、npm・bunx・`package.json` に関わる部分。npm の配布は 2026-05-21 に製品から無くなった。ほかの部分は有効）
 - **FR-005**: commitlint により Conventional Commits 形式が CI およびローカル（husky commit-msg hook）で強制される。
 
 ### /release プロセス
@@ -137,7 +139,7 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - **FR-012**: 前回リリースタグから HEAD までのコミット数を確認し、リリース対象がなければエラーで中断。
 - **FR-013**: 最新タグからの相対バージョン判定を行う。`git-cliff --bumped-version` は使用しない（全履歴再計算によるバージョン後退を防止）。
 - **FR-014**: バージョン・変更ログ・コミット一覧をユーザーに提示し、承認を得てから続行。メジャーバージョン更新時は追加警告。
-- **FR-015**: 以下のファイルを更新：ルート `Cargo.toml`（workspace version）、`package.json`、`Cargo.lock`（`cargo update -w`）、`CHANGELOG.md`（git-cliff）。
+- **FR-015**: 以下のファイルを更新：ルート `Cargo.toml`（workspace version）、`package.json`、`Cargo.lock`（`cargo update -w`）、`CHANGELOG.md`（git-cliff）。（廃止済み：この行のうち、npm・bunx・`package.json` に関わる部分。npm の配布は 2026-05-21 に製品から無くなった。ほかの部分は有効）
 - **FR-016**: `chore(release): v{VERSION}` のコミットを作成し develop に push。
 - **FR-017**: リリース対象の Issue を収集し、本文先頭に現行または旧 SPEC ヘッダーを持つ Issue を自動クローズの対象から除外する。akiojin/gwt では仕様ファイルの supersedes_issues に記録した移行元も除外する。issues のみにある番号や他リポジトリの同番号にはこの追加除外を適用しない。
   - 廃止済み（裁定69） `scripts/release_issue_refs.py` で Closing Issue を収集。gwt-spec ラベル付き Issue は自動クローズ対象から除外。
@@ -149,7 +151,7 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - **FR-020**: `release.yml` は main への push と develop への push で発動する。main への push では、`Cargo.toml` からバージョンを読み取り、タグを作成し GitHub Release を作成する（正式リリース）。develop への push では、FR-RC1〜FR-RC5 に従って RC のタグとプレリリースを作成する。（Issue #8213 で develop の経路を追加）
 - **FR-021**: 5 プラットフォームの並列ビルドマトリックス（fail-fast: false）。
 - **FR-022**: 全ビルドが成功し、公開に必要な成果物がそろった後、最後の公開工程で GitHub Release を作成する。全アセットのアップロードが完了してから公開する。再実行時に同じタグの既存ドラフトがあれば、アセットをそろえて公開する。
-- **FR-023**: npm publish を実行（`@akiojin/gwt`）。
+- **FR-023**: npm publish を実行（`@akiojin/gwt`）。（廃止済み：npm と bunx での配布は 2026-05-21 の変更（コミット c8d269c072「npm の配布経路を外す」）で製品から無くなった。配布は GitHub Releases の installer と portable archive で行う。削除せず明記して残す）
 - **FR-024**: `pr-source-check.yml` が main への PR を develop からのみ許可。※転記注記 (2) 参照：FR-RS2 により versioned release PR が条件付きで追加された。
 
 ### 健全性チェック
@@ -165,12 +167,12 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 
 ### Protected develop mediation（2026-07-19 改訂の追加要件、Issue #3268）
 
-- **FR-RA5**: `prepare-release.yml` は `git push origin develop` を含まず、一意な release preparation branch を head とする develop 向け PR で release commit を搬送する。
-- **FR-RA6**: develop PR は required status checks を通過して auto-merge され、workflow は merged state を bounded polling で確認してから Release PR 作成へ進む。
-- **FR-RA7**: `PERSONAL_ACCESS_TOKEN` は develop 向け preparation PR の CI 起動と PR 操作に限定し、protected branch への直接 push credential または最終 Release PR の主体として使用しない。
+- **FR-RA5**: `prepare-release.yml` は `git push origin develop` を含まず、一意な release preparation branch を head とする develop 向け PR で release commit を搬送する。（食い違いの記録、2026-12-25：いまの `prepare-release.yml` は、保護を越えられる `PERSONAL_ACCESS_TOKEN` で develop へ直接 push しており、本行のとおりになっていない。仕様と実装のどちらへ合わせるかは決まっていない。決まるまで本行は現行の定めとして残す）
+- **FR-RA6**: develop PR は required status checks を通過して auto-merge され、workflow は merged state を bounded polling で確認してから Release PR 作成へ進む。（食い違いの記録、2026-12-25：いまの `prepare-release.yml` は、保護を越えられる `PERSONAL_ACCESS_TOKEN` で develop へ直接 push しており、本行のとおりになっていない。仕様と実装のどちらへ合わせるかは決まっていない。決まるまで本行は現行の定めとして残す）
+- **FR-RA7**: `PERSONAL_ACCESS_TOKEN` は develop 向け preparation PR の CI 起動と PR 操作に限定し、protected branch への直接 push credential または最終 Release PR の主体として使用しない。（食い違いの記録、2026-12-25：いまの `prepare-release.yml` は、保護を越えられる `PERSONAL_ACCESS_TOKEN` で develop へ直接 push しており、本行のとおりになっていない。仕様と実装のどちらへ合わせるかは決まっていない。決まるまで本行は現行の定めとして残す）
 - **FR-RA9**: 最終 develop→main Release PR は `GITHUB_TOKEN` で作成し、既存の手動 review/merge gate を迂回する auto-merge 対象にしない。
 - **FR-RA10**: Release PR は Draft で作成する。オーナーが内容を確認して Ready にすることを、正式リリースの承認とする。Ready になった後は、他の PR と同じく必須 CI の成功で自動マージする。gwt、workflow、agent は、オーナーの承認なしに Ready にしない。中断したリリースの復旧で作る Release PR（FR-RA9 の対象）も同じとする。FR-RA9 のうち「auto-merge 対象にしない」はこの要件で置き換え、Draft の間だけ対象外とする。FR-RC6 の「main へマージする」操作は、Ready にする操作を指す。
-- **FR-RA8**: `scripts/check-release-flow.sh` は direct develop push の不在、一時 branch PR、auto-merge、merged-state gate、token preflight の契約を検証する。
+- **FR-RA8**: `scripts/check-release-flow.sh` は direct develop push の不在、一時 branch PR、auto-merge、merged-state gate、token preflight の契約を検証する。（食い違いの記録、2026-12-25：いまの `prepare-release.yml` は、保護を越えられる `PERSONAL_ACCESS_TOKEN` で develop へ直接 push しており、本行のとおりになっていない。仕様と実装のどちらへ合わせるかは決まっていない。決まるまで本行は現行の定めとして残す）
 
 ### worktree の必須 Git hook materialization（Issue #4339）
 
@@ -211,9 +213,9 @@ FR-020 との関係：`release.yml` は main への push に加えて develop �
 ## 受け入れ基準
 
 - **AC-001**: GitHub Release が 5 プラットフォームのダウンロード可能なバイナリを生成する。（検証方法：リリース確認。原典 SC-001）
-- **AC-002**: `bunx @akiojin/gwt` が macOS、Linux で gwt を正常にダウンロードして起動する。（検証方法：実機検証。原典 SC-002）
+- **AC-002**: `bunx @akiojin/gwt` が macOS、Linux で gwt を正常にダウンロードして起動する。（検証方法：実機検証。原典 SC-002）（廃止済み：npm と bunx での配布は 2026-05-21 の変更（コミット c8d269c072「npm の配布経路を外す」）で製品から無くなった。配布は GitHub Releases の installer と portable archive で行う。削除せず明記して残す）
 - **AC-003**: `/release` コマンドが develop でバージョン更新・CHANGELOG 生成・Release PR 作成を完了する。（検証方法：実機検証。原典 SC-003）
-- **AC-004**: Release PR の main マージ後、CI がタグ・GitHub Release・バイナリ・npm publish を自動実行する。（検証方法：CI 確認。原典 SC-004）
+- **AC-004**: Release PR の main マージ後、CI がタグ・GitHub Release・バイナリ・npm publish を自動実行する。（検証方法：CI 確認。原典 SC-004）（廃止済み：この行のうち、npm・bunx・`package.json` に関わる部分。npm の配布は 2026-05-21 に製品から無くなった。ほかの部分は有効）
 - **AC-005**: `scripts/check-release-flow.sh` が全チェックをパスする。（検証方法：スクリプト実行。原典 SC-005）
 - **AC-006**: develop 以外の worktree からワークフロー起動だけで develop→main Release PR が作成される。（検証方法：ワークフロー実行。原典 SC-RA1）
 - **AC-007**: フォーマット不一致時に検証ゲートが workflow を失敗させ、壊れた bump コミットを作らない。（検証方法：ワークフロー実行。原典 SC-RA2）
@@ -237,7 +239,7 @@ FR-020 との関係：`release.yml` は main への push に加えて develop �
 
 ## 非機能要件
 
-- **NF-001**: postinstall／on-demand を介したバイナリダウンロードは典型的な接続環境で 60 秒以内に完了する。（測定条件：ダウンロード時間計測。原典 NFR-001）
+- **NF-001**: postinstall／on-demand を介したバイナリダウンロードは典型的な接続環境で 60 秒以内に完了する。（測定条件：ダウンロード時間計測。原典 NFR-001）（廃止済み：この行のうち、npm・bunx・`package.json` に関わる部分。npm の配布は 2026-05-21 に製品から無くなった。ほかの部分は有効）
 - **NF-002**: `/release` コマンドは LLM エージェントが実行する前提で設計され、各ステップの判定条件とエラーメッセージが明示的に定義される。（測定条件：手順定義の確認。原典 NFR-002）
 
 ## 依存仕様
@@ -265,3 +267,4 @@ FR-020 との関係：`release.yml` は main への push に加えて develop �
 - v7 r1（2026-12-24、#1932）：意味変更。Release PR を Draft で作り、オーナーが Ready にすることを正式リリースの承認とする規則を FR-RA10・AC-022 に追加した。自動マージが Ready の PR すべてを対象にする現行の運用では、Release PR も承認なしにマージされるため。
 - v8 r1（2026-12-24、#8213）：意味変更。FR-RC4 と AC-016 を、実行中の RC のビルドを取り消さない定めと、公開されていないタグを直前の RC と数えない定めに変えた。約 1 時間のビルドがマージのたびに取り消され、RC も昇格の対象も作られない時間が続いたためである。
 - v9 r1（2026-12-24、#5170）：意味変更。RC の公開に、Build と Test の検査の成功を条件として加えた（FR-RC11・AC-023）。develop 向け PR から Mac と Windows のテストを外すのに合わせ、壊れた RC が自動更新で配られないようにするためである。
+- v10 r1（2026-12-25、#8149）：npm・bunx での配布に関わる部分（US-1、FR-002・FR-004・FR-015・FR-023、AC-002・AC-004、NF-001）に「廃止済み」と明記した。Prepare Release の実装が develop へ直接 push していて FR-RA5〜FR-RA8 と食い違うことを、各行に記録した（どちらへ合わせるかは未決）。文面は変えていない。

@@ -2,7 +2,7 @@
 id: coordination-domain
 title: Coordination ドメイン — Shared Board・Agent Card・repo-local Provider
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -20,13 +20,13 @@ supersedes_issues:
 
 ## 目的と対象範囲
 
-Coordination ドメイン（Shared Board、Agent Card、repo-local Provider）の契約を定める。本仕様は Coordination contract、cross-owner readback、acceptance reconciliation の owner である。特に現行形では、Board / recovery record が worktree origin と recovery identity を保持すること、Board append の deterministic identity による冪等性、Recovery Store との連携、Recovery Center の public-safe projection を扱う。
+Coordination ドメイン（Shared Board、Agent Card、repo-local Provider）の契約を定める。（読み替え、2026-12-25：掲示板の正本は GitHub Discussions であり、repo-local の保存は控えと、届くまでの投稿の置き場である）本仕様は Coordination contract、cross-owner readback、acceptance reconciliation の owner である。特に現行形では、Board / recovery record が worktree origin と recovery identity を保持すること、Board append の deterministic identity による冪等性、Recovery Store との連携、Recovery Center の public-safe projection を扱う。
 
 ## 対象外
 
 - Recovery Store / Board outbox の第2実装を本仕様に作ること（実装 owner は #1921）。
 - Intake / Execution の behavioral lane や `SessionKind` を復活させること。
-- Slack / Teams 固有 delivery implementation（#2963）。
+- Slack / Teams 固有 delivery implementation（#2963）。（2026-12-25 補足：Slack・Teams は掲示板の元から外れた（オーナー裁定 2026-12-10）。掲示板の正本は GitHub Discussions で、持ち主は specs/core/board-remote-discussion-sync.md）
 - Board 本体への独立 facet 追加（PM裁定 2026-10-21、Board 8a042d22 で範囲外と確定。受入面は Recovery Center 側の2 facet）。
 - GUI、provider/storage projection（#4406）、archive pagination、board.show 以外の operation の validation（#4444 amendment の範囲外事項）。
 - Store-format migration、Recovery Center layout redesign（#4252 amendment の範囲外事項。原典：No Store-format migration or Recovery Center layout redesign is included）。
@@ -103,7 +103,7 @@ A running implementation Session can receive repeated SessionStart events after 
 - エージェント管理（#1921）：Recovery Store / durable Board outbox / acknowledgement / Recovery Center の implementation owner。
 - Issue #3384：worktree-form vocabulary / backward-compatible presentation prerequisite。
 - Workspace / Start Work（#2359）：Work / Session projection owner（本 recovery store の実装 owner ではない）。
-- Board remote provider（#2963）：Slack / Teams 固有 delivery implementation の owner。
+- Board remote provider（#2963）：Slack / Teams 固有 delivery implementation の owner。（廃止済み：オーナー裁定 2026-12-10 で不採用。GitHub Discussions との同期の持ち主は `board-remote-discussion-sync`。削除せず明記して残す）
 - スキルシステムとフック（skill-system-and-hooks）：hook integration の参照先（#6906 amendment）。
 - PM エージェント（#3431）：PM authority の参照先（#6906 amendment）。
 
@@ -116,3 +116,4 @@ A running implementation Session can receive repeated SessionStart events after 
 - v1（2026-12-04、#8148）：Issue #1974 から転記。原典は本文格納型で、本文の上書きにより現行形は 2026-08-07 baseline reconstruction と後続 Amendment 群であることを転記注記に記録した。
 - v2 r1（2026-12-08、#8149）：原典（Issue #1974 の本文の spec 節）と箇条単位で照合した。FR 17 件と AC-001〜AC-007 は原典と同文。原典にあって本ファイルに無かった 2026-09-18 Amendment（#4444）の Success criteria を AC-008、Issue #4252 amendment の Success criteria を AC-009 として原文のまま追加し、対象外に #4252 amendment の「Store-format migration、Recovery Center layout redesign を含まない」を追加した。差し替え 0 件、追加 2 件。
 - v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 3 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-066、FR-4252-3、AC-002。文面は変えていない。
+- v4 r1（2026-12-25、#8149）：掲示板の正本を GitHub Discussions とする決定（2026-12-04、2026-12-10）に合わせ、目的・対象外・依存仕様に読み替えと廃止を明記した。要件の文面は変えていない。

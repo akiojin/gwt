@@ -5679,6 +5679,7 @@ mod tests {
         assert_eq!(project_status, HttpStatusCode::OK);
         assert_eq!(project, hub, "Hub and Project share one route bootstrap");
 
+        // home-seam: allow only checks that no response names the real home
         let home = std::env::var("HOME").unwrap_or_default();
         for path in [
             "p/ZZZ",
