@@ -3631,7 +3631,7 @@ summary.profile-group-title:focus-visible {
     flex: 0 0 auto;
   }
 
-  :root[data-theme] .settings-tab-group .settings-tab {
+  :root[data-theme] .settings-tabs .settings-tab-group .settings-tab {
     min-height: 44px;
   }
 
