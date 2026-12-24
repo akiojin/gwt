@@ -2,7 +2,7 @@
 id: self-improvement-feedback-loop
 title: Self-Improvement Feedback Loop（自己改善ループ）
 area: core
-version: 3
+version: 4
 revision: 1
 status: retired
 depends_on: []
@@ -228,7 +228,7 @@ This amendment registers no transcript scanner and creates no new owner-resoluti
 - AC-047:（原典 AC-R4）`execution_control_stop_check` の integrity 違反ブロックと `execution_state` の settlement 拒否が、削除前と同じ理由文と repair guidance で発火する（候補 capture の note だけが消える。既存テストから "Self-improvement candidate" 断言を外して GREEN）
 - AC-048:（原典 AC-R5）`provider_hooks` が生成する OpenCode／Hermes／OpenClaw の hook に `gwt-self-improvement-stop` が含まれないことを、akiojin/gwt origin の fixture でも検証する
 - AC-049:（原典 AC-R6）`index.html` に `data-preset="improvement"` が無く、`socket-receive-dispatcher.js` の許可イベントに `improvement_*` が無く、Playwright headed（dark／light）でプリセット一覧に Improvement が出ず console／page error が無い
-- AC-050:（原典 AC-R7）AGENTS.md と `coordination_guidance.rs` に Board → PM → `gwt-register-issue` の起票経路が明文化され、generated `gwt-coordination` SKILL.md に反映される
+- AC-050:（原典 AC-R7）AGENTS.md と `coordination_guidance.rs` に Board → PM → `gwt-register-issue` の起票経路が明文化され、generated `gwt-coordination` SKILL.md に反映される（置き換え、2026-12-25 に明記：gwt の摩擦と不具合は、掲示板から PM を通さず、担当と PM のどちらからも同じ経路で直接報告する。後継は specs/core/gwt-feedback-reporting-path.md（AC-5「PM 専用にしない」）。削除せず明記して残す）
 - AC-051:（原典 AC-R8）`cargo test -p gwt-core -p gwt --all-features`、`cargo test -p gwt-skills`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo doc --workspace -D warnings`、`cargo fmt --check`、frontend unit テストが GREEN で、カバレッジ 90% 以上を維持する
 
 ## 非機能要件
@@ -288,3 +288,4 @@ Retirement の削除対象（原典 2026-09-05 Addendum。原典は「正本は 
 - 2026-12-04: Issue #3164 から転記（version 1, revision 1）。Retirement Addendum により retired として登録
 - v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #3164 のコメント 4898984616）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001〜FR-017・FR-026〜FR-042、AC-002〜AC-043、AC-047〜AC-048 の欠落句、目的・対象外・用語・振る舞い・依存仕様。原典に無い NF-001〜NF-003 は削除）。FR-018・FR-025・AC-001・AC-044〜AC-046・AC-049〜AC-051 は v1 のまま。
 - v3 r1（2026-12-09、#8149）：原典に同じ ID の無い行（AC-001〜AC-051）と ID なしの規範的な箇条を、原典（Issue #3164 の spec コメント 4898984616、2026-09-05 更新）と箇条単位で照合した。要約になっていた 2 行（AC-001＝原典 AS-1、FR-025）を原典の全文（英語）に差し替え、FR-018 を、和訳に原典の欠落部分の推測（「手動報告と同じ」）が入っていたため、原典に残る原文（切り詰めの印まで）に差し替えた（差し替え 3 件、追加 0 件）。ほかの行は変更なし。
+- v4 r1（2026-12-25、#8149）：存続する正本として残していた AC-050 に、gwt-feedback-reporting-path による置き換えを明記した。文面は変えていない。
