@@ -11399,6 +11399,7 @@ fn main() -> std::io::Result<()> {
                     tracing::warn!(%error, "agent capacity observation failed");
                 }
                 previous.retain(|root, _| roots.contains(root));
+                let census = gwt::agent_capacity::CapacityCensus::read();
                 for (context, revision, accepted) in projects {
                     let root = context.project_root.clone();
                     // Never consume a notification before the initial full
@@ -11412,7 +11413,11 @@ fn main() -> std::io::Result<()> {
                     let prior = previous
                         .get(&root)
                         .filter(|(old_context, _, _)| old_context == &context);
-                    let update = gwt::agent_capacity::CapacityUpdate::read(&root, Some(&accepted));
+                    let update = gwt::agent_capacity::CapacityUpdate::read_from(
+                        &census,
+                        &root,
+                        Some(&accepted),
+                    );
                     let changed = prior
                         .is_none_or(|(_, (control_revision, _), _)| *control_revision != revision.0)
                         || update.changed_from(prior.map(|(_, _, update)| update))
