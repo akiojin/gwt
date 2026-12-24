@@ -31,7 +31,6 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 - 開発: `cargo run -p gwt --bin gwt`
 - テスト: `cargo nextest run -p gwt-core -p gwt --all-features --test-threads=1`（doctest は `cargo test --workspace --all-features --doc`）
 - Lint: `cargo clippy --all-targets --all-features -- -D warnings`
-- フォーマット: `cargo fmt`
 - カバレッジ: `node scripts/coverage-summary.mjs --output-path target/coverage-summary.json -- --workspace --all-features` の後に閾値判定（「検証と完了条件」参照）。`cargo llvm-cov` を直接呼ばない。
 - デバッグ用サーバーは [browser-check](.claude/skills/browser-check/SKILL.md) に従い、HTTP 200 確認後に URL を共有する。
 
@@ -115,7 +114,7 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 - 利用者向けドキュメントは README.md / README.ja.md に集約し、両言語の内容を同等レベルに保つ。設計判断の正本は `specs/` の仕様ファイルであり、README には設計を書かずリンクする。運用ルールは README に入れない。
 - 回答は必ず日本語。TUI のユーザー向け表示は英語のみ（日本語の文言を表示しない）。スキルを新規作成・更新する場合、SKILL.md 等のスキル本体は英語で記述する。
 - ログ（`~/.gwt/logs/` 等）はこの環境から直接読み取って調査する。
-- Markdown ファイルは markdownlint でエラー・警告がない状態にし、設計ドキュメントにはソースコードを書かない。
+- Rust の整形と Markdown の書式は検査しない。整形だけの変更を作らず、`cargo fmt` で変更していないファイルを書き換えない。設計ドキュメントにはソースコードを書かない。
 
 ## 詳細資料
 
