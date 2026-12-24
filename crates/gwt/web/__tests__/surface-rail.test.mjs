@@ -138,12 +138,13 @@ test("installSurfaceRail asks the host to open the clicked surface", async () =>
   assert.deepEqual(opened, ["settings", "agents", "board", "issues"]);
 });
 
-test("the rail is 64px wide and turns into a top strip at 860px and below", () => {
-  assert.match(componentsCss, /grid-template-columns:\s*64px 1fr;/);
+test("the navigation is one column beside the page and a sheet above the tabs at 860px and below", () => {
+  assert.match(componentsCss, /grid-template-columns:\s*var\(--app-side-width\) 1fr;/);
   const narrow = componentsCss.match(/@media \(max-width: 860px\) \{([\s\S]*?)\n\}/);
   assert.ok(narrow, "expected a max-width: 860px block in components.css");
-  assert.match(narrow[1], /grid-template-areas:[\s\S]*"rail"/);
-  assert.match(narrow[1], /\.workspace-tools \{[^}]*flex-direction: row;/);
+  assert.match(narrow[1], /grid-template-areas:[\s\S]*"tabs"/);
+  assert.match(narrow[1], /\.workspace-tools \{\s*display: none;/);
+  assert.match(narrow[1], /\.workspace-tools:has\(~ \.app-tabs \[aria-expanded="true"\]\) \{[^}]*position: fixed;/);
 });
 
 test("the selected surface is marked by a 2px accent edge, not only by color", () => {

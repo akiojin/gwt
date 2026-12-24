@@ -6,6 +6,7 @@ import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { withNativeHiddenPage } from "./_helpers/native-chromium";
 import { gotoLiveGwt, openLiveDedicatedPm, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
 import { openWorks } from "./_helpers/works-entry";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 if (process.env.GWT_CI_HEADED_EVIDENCE === "1") {
   test.use({ trace: { mode: "on", screenshots: false, snapshots: false, sources: false } });
@@ -16,7 +17,7 @@ const appUrl = liveBase ? new URL(new URL(APP_URL).pathname, liveBase).href : AP
 const PM = "pm-terminal";
 
 async function openPmTerminal(page: Page): Promise<void> {
-  await page.locator(".app-head [data-destination=agents]").click();
+  await chooseInNavigation(page, "[data-destination=agents]");
   await page.getByRole("button", { name: "Open PM terminal", exact: true }).click();
 }
 
@@ -29,7 +30,7 @@ test("Issue #8552 Agents shows the PM account wait until input resumes", async (
   if (!liveBase) await installEmbeddedRoutes(page);
   await installPmBackend(page);
   await page.goto(appUrl);
-  await page.locator(".app-head [data-destination=agents]").click();
+  await chooseInNavigation(page, "[data-destination=agents]");
   const waiting = page.locator(".roster-pm-identity .roster-pm-wait");
   const reason = "Claude Code requires confirmation to continue a session from another account";
   await page.evaluate(detail => (window as any).__pmTerminalFixture.emit({
@@ -160,8 +161,8 @@ test("Issue #7558 PM execution log survives a native page hide and return after 
     await nativePage.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
     await installPmBackend(nativePage);
     await nativePage.goto(appUrl);
-    await expect.poll(() => nativePage.evaluate(() => !!(window as any).__pmTerminalFixture && !!document.querySelector(".app-head [data-destination=agents]"))).toBe(true);
-    await nativePage.evaluate(click, ".app-head [data-destination=agents]");
+    await expect.poll(() => nativePage.evaluate(() => !!(window as any).__pmTerminalFixture && !!document.querySelector("[data-destination=agents]"))).toBe(true);
+    await nativePage.evaluate(click, "[data-destination=agents]");
     const openTerminal = () => {
       const button = document.querySelector<HTMLButtonElement>('[data-action="pm-terminal"]');
       if (!button || !button.getClientRects().length) return false;
@@ -174,7 +175,7 @@ test("Issue #7558 PM execution log survives a native page hide and return after 
     await expect.poll(async () => (await nativePage.evaluate(state)).log).toContain("PM initial snapshot");
     await openWorks(nativePage);
     await expect.poll(() => nativePage.evaluate(() => !!document.querySelector('.work-row[data-window-id="pm-terminal"]'))).toBe(true);
-    await nativePage.evaluate(click, ".app-head [data-destination=agents]");
+    await nativePage.evaluate(click, "[data-destination=agents]");
     await expect.poll(() => nativePage.evaluate(openTerminal)).toBe(true);
     await expect.poll(async () => (await nativePage.evaluate(state)).log).toContain("PM initial snapshot");
     // Output is still flowing when the page returns.
@@ -995,7 +996,7 @@ exit 67
     expect(ownedGuiPid).toBeGreaterThan(0);
     await page.setViewportSize({ width: 400, height: 1000 });
     await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-    await page.locator('.app-head [data-destination=agents]').click();
+    await chooseInNavigation(page, '[data-destination=agents]');
     const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
     await openLiveDedicatedPm(page, "Owned Codex PM");
     const detail = surface.locator(".roster-detail");
@@ -1004,9 +1005,9 @@ exit 67
       paused: JSON.parse(await readFile(join(preferences, "agents.json"), "utf8")).settings.paused,
     });
     const selectedPmSettings = await pmSettings();
-    await page.locator('.op-rail__surface[data-surface="agents"]').click();
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
     await surface.locator('[data-tab="past"]').click();
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     await expect(surface.locator('[data-tab="team"]')).toHaveAttribute("aria-selected", "true");
     await expect(surface.locator('[data-role="pm-project-operations"]')).toBeVisible();
     await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
@@ -1331,7 +1332,7 @@ exit 67
     // A real resize lets the native TUI clear and redraw its width-dependent
     // decorations. Its complete response must remain in scrollback exactly once.
     await expect.poll(responseState).toEqual(expectedResponseState);
-    await page.locator('.op-rail__surface[data-surface="agents"]').click();
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
     await openWorks(page);
     await expect(page.locator(".works-full")).toBeVisible();
     await expect.poll(responseState).toEqual(expectedResponseState);

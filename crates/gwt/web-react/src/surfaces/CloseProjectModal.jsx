@@ -1,8 +1,39 @@
+import { useState } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { useFallbackFocus } from "../hosts/useFallbackFocus.js";
 
 const selectState = state => state;
+
+const CHOICES = [
+  { value: "continue", label: "Let the agents keep working", detail: "Work already asked for runs to the end." },
+  { value: "stop", label: "Stop the work too", detail: "gwt saves the work and lets it wind down." },
+];
+
+function ClosePreview({ preview, onCancel, onConfirm }) {
+  const [choice, setChoice] = useState("continue");
+  const agents = preview.running_agents;
+  return <>
+    <div className="modal-body close-project">
+      <p>{preview.title}: {preview.project_wide ? `close all ${preview.view_count ?? "observed"} project views` : "close the last project view"}. The files and conversations stay.</p>
+      <fieldset className="close-project__choices">
+        <legend>{agents.length ? `${agents.length} ${agents.length === 1 ? "agent is" : "agents are"} working` : "The project's work"}</legend>
+        {CHOICES.map(item => <label key={item.value} className="close-project__choice">
+          {/* A click, or an arrow key's click, chooses; onChange only keeps the input controlled. */}
+          <input type="radio" name="close-project-choice" value={item.value} data-role={`close-project-${item.value}`}
+            checked={choice === item.value} onChange={() => {}} onClick={() => setChoice(item.value)} />
+          <span><b>{item.label}</b><small>{item.detail}</small></span>
+        </label>)}
+      </fieldset>
+      {agents.length > 0 && <ul>{agents.map((agent, index) => <li key={index}>{agent.display_name}{agent.branch ? ` (${agent.branch})` : ""}</li>)}</ul>}
+    </div>
+    <footer className="modal-footer">
+      <button type="button" className="text-button" data-role="close-project-cancel" onClick={onCancel}>Cancel</button>
+      <button type="button" className={`wizard-button ${choice === "stop" ? "destructive" : "primary"}`} data-role="close-project-confirm"
+        onClick={() => onConfirm(choice)}>{choice === "stop" ? "Stop and close" : "Close project"}</button>
+    </footer>
+  </>;
+}
 
 export function CloseProjectModal({ store, onCancel, onConfirm, onReconcile, onRetry }) {
   const { preview, intent, unknown, absent, retrySameIntent } = useStoreSelector(store, selectState);
@@ -15,19 +46,13 @@ export function CloseProjectModal({ store, onCancel, onConfirm, onReconcile, onR
     aria-hidden={open ? undefined : "true"} onClick={event => { if (event.target === event.currentTarget && showPreview) onCancel(); }}>
     {open && <div className="modal-shell" role="dialog" aria-modal="true" aria-labelledby="close-project-title" tabIndex={-1} ref={dialog}>
       <header className="modal-header"><h2 id="close-project-title">{showPreview ? "Close Project?" : "Check Project Choice"}</h2></header>
-      <div className="modal-body">{showPreview ? <>
-        <p>{preview.title}: {preview.project_wide ? `close all ${preview.view_count ?? "observed"} project views` : "close the last project view"}.</p>
-        <p>Continue keeps requested work running. Stop saves and drains this project. Cancel keeps this view open.</p>
-        <ul>{preview.running_agents.map((agent, index) => <li key={index}>{agent.display_name}{agent.branch ? ` (${agent.branch})` : ""}</li>)}</ul>
-      </> : <p>{absent ? "No saved receipt was observed. The request may still be in flight. Check status before continuing." : "The result is unconfirmed. Check the saved choice before retrying."}</p>}</div>
-      <footer className="modal-footer">{showPreview ? <>
-        <button type="button" className="text-button" data-role="close-project-cancel" onClick={onCancel}>Cancel</button>
-        <button type="button" className="wizard-button primary" data-role="close-project-continue" onClick={() => onConfirm("continue")}>Continue</button>
-        <button type="button" className="wizard-button destructive" data-role="close-project-stop" onClick={() => onConfirm("stop")}>Stop</button>
-      </> : <>
-        <button type="button" className="wizard-button" ref={fallback} onClick={onReconcile}>Check status</button>
-        {retrySameIntent && <button type="button" className="wizard-button" ref={optionalRef} onClick={() => onRetry(intent)}>Retry same choice</button>}
-      </>}</footer>
+      {showPreview ? <ClosePreview key={preview.token?.nonce} preview={preview} onCancel={onCancel} onConfirm={onConfirm} /> : <>
+        <div className="modal-body"><p>{absent ? "No saved receipt was observed. The request may still be in flight. Check status before continuing." : "The result is unconfirmed. Check the saved choice before retrying."}</p></div>
+        <footer className="modal-footer">
+          <button type="button" className="wizard-button" ref={fallback} onClick={onReconcile}>Check status</button>
+          {retrySameIntent && <button type="button" className="wizard-button" ref={optionalRef} onClick={() => onRetry(intent)}>Retry same choice</button>}
+        </footer>
+      </>}
     </div>}
   </div>;
 }

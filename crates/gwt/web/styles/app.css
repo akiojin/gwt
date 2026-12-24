@@ -2121,6 +2121,12 @@ body {
   overflow: hidden;
 }
 
+.issue-detail-state {
+  color: var(--color-text-strong);
+  font-size: var(--type-sm);
+  font-weight: 600;
+}
+
 .issue-detail-status {
   display: flex;
   align-items: center;
@@ -3767,6 +3773,13 @@ body {
   gap: var(--space-2);
   width: min(440px, calc(100vw - var(--space-8)));
   pointer-events: none;
+}
+
+/* A phone's tabs stay free. */
+@media (max-width: 860px) {
+  .operator-notice-stack {
+    bottom: calc(57px + var(--space-4) + env(safe-area-inset-bottom));
+  }
 }
 
 /* SPEC #3206 — unified bottom-right alerts toast stack. Replaces the three
@@ -6409,30 +6422,33 @@ body {
   white-space: nowrap;
 }
 
-/* Issue #4538: Hub (`/`) and route not-found pages. They replace the
-   Operator shell, so the body owns scrolling and the canvas background. */
+/* Issue #4538: Hub (`/`) and route not-found pages. They replace the Operator
+   shell, so the body lays out the same frame: the header, the navigation, the
+   footer and a phone's tabs stay put and only the page scrolls. */
 body.route-body {
-  display: flex;
-  flex-direction: column;
-  min-height: 100vh;
+  display: grid;
+  grid-template-columns: var(--app-side-width) minmax(0, 1fr);
+  grid-template-rows: 52px minmax(0, 1fr) auto;
+  grid-template-areas: "rail head" "rail page" "rail appfoot";
+  height: 100vh;
+  height: 100dvh;
   margin: 0;
-  overflow: auto;
+  overflow: hidden;
   background: var(--color-canvas);
   color: var(--color-text);
   font-family: var(--font-body);
 }
 
-/* Issue #7740: the shared header and footer keep their height when the page
-   is taller than the screen, and the footer rests at the bottom of a short
-   page. Their island wrappers are `display: contents`, so both are flex
-   items of the body. */
-.route-body .app-head,
-.route-body .app-foot {
-  flex-shrink: 0;
-}
+.route-body .app-head { grid-area: head; }
+.route-body > .gwt-hub-page { grid-area: page; }
+.route-body > .route-not-found { grid-area: page; align-self: start; }
 
-.route-body .app-foot {
-  margin-top: auto;
+@media (max-width: 860px) {
+  body.route-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 52px minmax(0, 1fr) auto auto;
+    grid-template-areas: "head" "page" "appfoot" "tabs";
+  }
 }
 
 .gwt-hub,
@@ -6538,6 +6554,81 @@ body.route-body {
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-md);
   background: var(--color-surface-elevated);
+}
+
+/* Mock v4: under the name, one quiet line that wraps as a whole. */
+.gwt-hub__facts {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+  min-width: 0;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--type-caption);
+}
+
+.gwt-hub__facts:empty {
+  display: none;
+}
+
+.gwt-hub__fact[data-fact="said"] {
+  flex: 1 1 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gwt-hub__fact[data-fact="waiting"] {
+  color: var(--color-state-needs-input);
+  font-weight: 600;
+}
+
+.gwt-hub__screens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.gwt-hub__screens a.text-button {
+  text-decoration: none;
+}
+
+.close-project__choices {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+  padding: 0;
+  border: 0;
+}
+
+.close-project__choices legend {
+  margin-bottom: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--type-caption);
+}
+
+.close-project__choice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.close-project__choice:has(input:checked) {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.close-project__choice small {
+  display: block;
+  color: var(--color-text-muted);
+  font-size: var(--type-caption);
 }
 
 .gwt-hub__project-status {
@@ -6740,7 +6831,7 @@ a.gwt-hub__project:hover,
     min-height: 44px;
   }
   .issue-bridge-root .workspace-toolbar-main { flex-basis: 100%; grid-template-columns: minmax(0, 1fr) max-content; }
-  .issue-bridge-root .issue-list-filters { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(4, minmax(0, 1fr)); justify-self: stretch; }
+  .issue-bridge-root .issue-list-filters { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); justify-self: stretch; }
   .issue-bridge-root .issue-list-filters button { padding-inline: var(--space-1); }
   .issue-bulk-bar button { min-height: 44px; }
   .issue-bridge-root .issue-queue-select { min-width: 44px; }
@@ -6961,26 +7052,16 @@ a.gwt-hub__project:hover,
 /* Issue #7639 (SPEC #7007 T-021): Home, the conversation with the Project
    Manager, and the Projects view of the same page. Home fills the screen:
    its head and composer stay put and only the timeline scrolls. */
-body.route-body--chat {
-  height: 100vh;
-  overflow: hidden;
-}
-
 .gwt-hub-page {
   display: flex;
-  flex: 1;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 
-/* Keep Projects between the shared header and footer. Other non-chat
-   routes still scroll the body. */
-.gwt-hub-page[data-hub-view="projects"] {
+/* Every view but the conversation scrolls between the header and the footer. */
+.route-body:not(.route-body--chat) > .gwt-hub-page {
   overflow: auto;
-}
-
-.route-body:not(.route-body--chat) > .gwt-hub-page:not([data-hub-view="projects"]) {
-  flex: 1 0 auto;
 }
 
 .gwt-hub-page > .gwt-hub__notice,
