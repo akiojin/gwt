@@ -14,8 +14,11 @@ pub enum WorkSettingsAuthor {
     Person,
 }
 
+/// Given as the tool, this takes an earlier choice back.
+const ANY_TOOL: &str = "any";
+
 /// The values decided for one Issue. A value nobody decided is `None`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IssueWorkSettingsChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -24,6 +27,16 @@ pub struct IssueWorkSettingsChange {
     pub level: Option<Proficiency>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<TraitReasoningLevel>,
+    /// The coding tool to prefer, for a kind whose record favors one. Normally
+    /// left out: gwt picks where to run at the moment the work starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+}
+
+impl IssueWorkSettingsChange {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,17 +47,23 @@ pub struct IssueWorkSettingsRecord {
     pub level: Option<Proficiency>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<TraitReasoningLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
     pub decided_by: WorkSettingsAuthor,
     pub decided_at: String,
 }
 
 /// What a session of the Issue starts with, with the first value of anything
 /// nobody decided.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueWorkSettings {
     pub kind: Option<PresetKind>,
     pub level: Proficiency,
     pub reasoning: TraitReasoningLevel,
+    /// A preference, not a limit: at its usage limit another tool of the same
+    /// level does the work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
     pub level_decided: bool,
     pub reasoning_decided: bool,
 }
@@ -85,9 +104,17 @@ impl IssueMonitorPrefs {
         if issue_number == 0 {
             return Err("Issue number must be positive".into());
         }
-        if change == IssueWorkSettingsChange::default() {
-            return Err("Give at least one of kind, level or reasoning".into());
+        if change.is_empty() {
+            return Err("Give at least one of kind, level, reasoning or tool".into());
         }
+        let tool = match change.tool.as_deref() {
+            Some(ANY_TOOL) => Some(None),
+            Some(tool) => {
+                crate::agent_names::validate_registration_tool(tool)?;
+                Some(normalize_issue_monitor_provider(tool))
+            }
+            None => None,
+        };
         let before = self.work_settings.get(&issue_number);
         let record = IssueWorkSettingsRecord {
             kind: change.kind.or(before.and_then(|record| record.kind)),
@@ -95,6 +122,7 @@ impl IssueMonitorPrefs {
             reasoning: change
                 .reasoning
                 .or(before.and_then(|record| record.reasoning)),
+            tool: tool.unwrap_or_else(|| before.and_then(|record| record.tool.clone())),
             decided_by,
             decided_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         };
@@ -121,6 +149,7 @@ impl IssueMonitorPrefs {
             kind,
             level: level.unwrap_or_else(|| first_level(kind)),
             reasoning: reasoning.unwrap_or_else(|| first_reasoning(kind)),
+            tool: record.and_then(|record| record.tool.clone()),
             level_decided: level.is_some(),
             reasoning_decided: reasoning.is_some(),
         }
@@ -169,6 +198,25 @@ mod tests {
             (Proficiency::Level1, TraitReasoningLevel::Low, true)
         );
         assert_eq!(prefs.issue_work_settings(7), first, "another Issue");
+
+        let named = decide(&mut prefs, serde_json::json!({"tool": "Codex"}));
+        assert_eq!(named.tool.as_deref(), Some("codex"));
+        let kept = decide(&mut prefs, serde_json::json!({"level": "level_2"}));
+        assert_eq!(kept.tool.as_deref(), Some("codex"));
+        assert_eq!(
+            decide(&mut prefs, serde_json::json!({"tool": "any"})).tool,
+            None
+        );
+        assert!(prefs
+            .set_issue_work_settings(
+                42,
+                IssueWorkSettingsChange {
+                    tool: Some("no-such-tool".into()),
+                    ..Default::default()
+                },
+                WorkSettingsAuthor::Pm,
+            )
+            .is_err());
         assert!(prefs
             .set_issue_work_settings(42, Default::default(), WorkSettingsAuthor::Person)
             .is_err());

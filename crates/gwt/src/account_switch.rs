@@ -167,7 +167,22 @@ pub(crate) fn pool_account_for_launch(
     let preferred = resume_account
         .map(|account| account.account_id.as_str())
         .or(config.execution_account_id.as_deref());
-    let selected = choose_account(&store, tool, previous, preferred, |account| {
+    // New work starts with the first account that has room, and an agent's
+    // leaves the Project Manager its share (Issue #9052).
+    let least = if crate::pm_registry::is_canonical_pm_worktree(cwd) {
+        crate::environment_choice::PROJECT_MANAGER_MOVES_AT
+    } else {
+        crate::environment_choice::PROJECT_MANAGER_SHARE
+    };
+    let (roomy, _) = crate::usage_reading::account_with_room(
+        &crate::usage_reading::accounts(),
+        &store,
+        tool,
+        config.model.as_deref().unwrap_or_default(),
+        least,
+        UtcTimestamp::now(),
+    );
+    let selected = choose_account(&store, tool, previous, preferred, roomy, |account| {
         if resume_account.is_some_and(|saved| {
             saved.account_id != account.id || saved.credential_home != account.credential_home
         }) {
@@ -252,6 +267,7 @@ fn choose_account<'a, T>(
     tool: &str,
     previous: Option<&ExecutionAccount>,
     explicit: Option<&str>,
+    first: &str,
     usable: impl FnMut(&Account) -> Option<T>,
 ) -> Result<Option<(&'a Account, T)>, String> {
     if explicit.is_some_and(|id| store.account(id).is_none_or(|account| account.tool != tool)) {
@@ -259,7 +275,7 @@ fn choose_account<'a, T>(
             "The selected execution account is unavailable for {tool}."
         ));
     }
-    let account = store.select_pool_account(tool, explicit, usable);
+    let account = store.select_pool_account(tool, explicit.or(Some(first)), usable);
     if account.is_none()
         && (explicit.is_some()
             || previous.is_some()

@@ -1359,12 +1359,61 @@ impl AppRuntime {
         client_id: &crate::ClientId,
         new_conversation: bool,
     ) -> Vec<OutboundEvent> {
-        let refuse = |reason: &str| {
-            vec![OutboundEvent::reply(
-                client_id,
-                restart_rejected(context.project_key.as_str(), reason),
-            )]
-        };
+        self.restart_pm(context, new_conversation)
+            .unwrap_or_else(|reason| {
+                vec![OutboundEvent::reply(
+                    client_id,
+                    restart_rejected(context.project_key.as_str(), &reason),
+                )]
+            })
+    }
+
+    /// Issue #9052 (launch-resolver FR-022): between two replies, take the
+    /// Project Manager off a tool that is about to reach its limit, or that
+    /// already answers with a smaller model, while another one has room.
+    fn move_pm_off_its_limit(&mut self, project_root: &Path) -> Option<Vec<OutboundEvent>> {
+        let prefs =
+            pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(project_root))
+                .ok()?;
+        let registration = prefs.registration.as_ref()?;
+        let lowered = gwt_agent::Session::load(
+            &self
+                .sessions_dir
+                .join(format!("{}.toml", registration.session_id)),
+        )
+        .is_ok_and(|session| {
+            session
+                .model_substitution
+                .is_some_and(|substitution| substitution.used.is_some())
+        });
+        let next = pm_registry::project_manager_next_tool(
+            project_root,
+            &prefs.settings.launch_profile_or_default().agent_id,
+            &registration.agent_id,
+            lowered,
+        )?;
+        let context = self.project_context_for_root(project_root)?;
+        tracing::info!(
+            from = %registration.agent_id,
+            to = %next,
+            lowered,
+            "the Project Manager moves before its usage limit stops it"
+        );
+        match self.restart_pm(&context, false) {
+            Ok(events) => Some(events),
+            Err(reason) => {
+                tracing::warn!(reason, "the Project Manager could not move to another tool");
+                None
+            }
+        }
+    }
+
+    fn restart_pm(
+        &mut self,
+        context: &super::ProjectContext,
+        new_conversation: bool,
+    ) -> Result<Vec<OutboundEvent>, String> {
+        let refuse = |reason: &str| Err(reason.to_string());
         let Some(project_root) = self.pm_project_root(context) else {
             return refuse("The active project changed. Reopen Agents and try again.");
         };
@@ -1435,7 +1484,7 @@ impl AppRuntime {
         events.extend(
             self.ensure_pm_agent_for_tab(&tab_id, PmEnsureTrigger::Restart(restart_source)),
         );
-        events
+        Ok(events)
     }
 
     /// SPEC-3431 T-093 (FR-012): decide whether this inbox snapshot must wake
@@ -2095,6 +2144,9 @@ impl AppRuntime {
                     .unwrap_or_default();
             }
         };
+        if let Some(events) = self.move_pm_off_its_limit(project_root) {
+            return events;
+        }
         match self.write_pm_wake_prompt(&decision) {
             Ok(PmWakeWrite::Queued) => Vec::new(),
             Ok(PmWakeWrite::Discarded) => {
@@ -3397,17 +3449,42 @@ impl AppRuntime {
         let profile = prefs
             .settings
             .launch_profile_with_agent_defaults(project_root);
-        // Issue #7647: the selected agent's traits decide reasoning and speed.
-        let profile = match &member {
-            Some(member) => profile.with_traits(&member.traits),
-            None => profile,
-        };
+        // Issue #9052: the first environment in the machine's order that has
+        // Level 3 left. A restarted conversation stays where it is until then.
+        let running = restart.and_then(|(sessions, id)| {
+            let session = gwt_agent::Session::load(&sessions.join(format!("{id}.toml"))).ok()?;
+            Some(session.agent_id.command().to_string())
+        });
+        let tool =
+            pm_registry::project_manager_tool(project_root, &profile.agent_id, running.as_deref());
+        let profile =
+            profile.for_project_manager(&tool, member.as_ref().map(|member| &member.traits));
         // T-052: the `$gwt-pm` bootstrap prompt resolves against the guidance
         // skill that managed-asset materialization writes into this worktree.
         // Writing it here instead would be futile — the launch's own asset
         // refresh prunes unbundled `gwt-*` skills right after.
-        let (mut config, fallback) =
-            Self::pm_launch_config_with_restart(worktree, &profile, restart);
+        let moved = running.as_deref().filter(|before| *before != tool);
+        let (mut config, mut fallback) = Self::pm_launch_config_with_restart(
+            worktree,
+            &profile,
+            restart.filter(|_| moved.is_none()),
+        );
+        if let (Some(before), Some((_, session_id))) = (moved, restart) {
+            let name = |tool: &str| {
+                gwt_agent::resolve_agent_id(tool)
+                    .map_or(tool.to_string(), |agent| agent.display_name().to_string())
+            };
+            fallback = Some(format!(
+                "It moves from {} to {}.",
+                name(before),
+                name(&tool)
+            ));
+            for arg in &mut config.args {
+                if arg == PM_BOOTSTRAP_PROMPT {
+                    *arg = pm_registry::pm_handover_prompt(&name(before), session_id);
+                }
+            }
+        }
         let member = if config.predecessor_session_id.is_some() {
             snapshot
                 .pm_launch_member(&key, restart)

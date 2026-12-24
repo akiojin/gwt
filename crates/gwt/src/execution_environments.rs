@@ -111,8 +111,13 @@ pub struct Store {
     pub environments: Vec<ExecutionEnvironment>,
     /// Issue #7732 (SPEC #7007 item 194): the Project Manager's own list of
     /// environment ids, in priority order. Empty while it was never saved.
+    /// It is the machine's one order (Issue #9052, the
+    /// runtime-environment-model specification, FR-013): agents fall back on
+    /// it too, and a project only says which environments it uses.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pm_environment_ids: Vec<String>,
+    /// Kept for the user, never read by a launch: an agent has no tools of
+    /// its own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_priorities: BTreeMap<String, AgentEnvironmentPriority>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -204,11 +209,6 @@ impl Store {
 
     pub(crate) fn environment_was_deleted(&self, id: &str) -> bool {
         self.deleted_environment_ids.contains(id) && self.environment(id).is_none()
-    }
-
-    pub(crate) fn agent_priority_ids(&self, member_id: &str) -> Option<&[String]> {
-        let ids = &self.agent_priorities.get(member_id)?.environment_ids;
-        (!ids.is_empty()).then_some(ids)
     }
 
     pub fn kind(&self, environment: &ExecutionEnvironment) -> EnvironmentKind {
@@ -586,6 +586,21 @@ impl Store {
         Ok(())
     }
 
+    /// Put `list` in the machine's order.
+    pub(crate) fn order_environments(
+        &self,
+        list: &mut [crate::issue_monitor::ProjectExecutionEnvironment],
+    ) {
+        let registered = self.environments.iter().map(|environment| &environment.id);
+        let order: Vec<_> = self.pm_environment_ids.iter().chain(registered).collect();
+        list.sort_by_key(|entry| {
+            order
+                .iter()
+                .position(|id| **id == entry.environment_id)
+                .unwrap_or(usize::MAX)
+        });
+    }
+
     fn record_environment_deletions(&mut self, deleted: &[String]) {
         self.deleted_environment_ids.extend(deleted.iter().cloned());
         for priority in self.agent_priorities.values_mut() {
@@ -952,37 +967,14 @@ pub fn apply_runtime(
     }
 }
 
-/// Why `tool` cannot start work of `level` now, or `None` when it can. A model
-/// saved on the environment is the user's own choice and is used at any level.
-/// A tool with no row in the table is no reason here: its level is unknown.
-pub(crate) fn level_unavailable(
-    store: &Store,
-    prefs: &crate::issue_monitor::IssueMonitorPrefs,
-    level: crate::agent_names::Proficiency,
-    tool: &str,
-) -> Option<String> {
-    let RankedModel::Unavailable { series } = model_for(tool, level) else {
-        return None;
-    };
-    if environment_for_candidate(store, &prefs.execution_environments, tool)
-        .is_some_and(|environment| environment.runtime.model.is_some())
-    {
-        return None;
-    }
-    let tool = gwt_agent::resolve_agent_id(tool)?;
-    Some(format!(
-        "{} lists no {series} model, which Level {} needs",
-        tool.display_name(),
-        level as usize + 1
-    ))
-}
-
 /// A launch candidate as its session starts: the model and reasoning of the
 /// Issue's own level (Issue #9052), then the runtime options of the execution
 /// environment it runs on and the project's own Docker values for it. The
 /// agent's own Runtime wins over what that environment saved (Issue #4777).
 ///
-/// The level and reasoning saved on the agent are not read, only its speed.
+/// The level and reasoning saved on the agent are not read, only its speed. A
+/// model saved on an environment is kept for the user and not read either:
+/// nobody chooses a model.
 /// Work without an Issue starts at the values nobody decided. A candidate that
 /// names no agent keeps its saved model until someone decides the Issue's
 /// level. Definitions that cannot be read change nothing, so a damaged file
@@ -991,13 +983,17 @@ pub fn candidate_as_started(
     prefs: &crate::issue_monitor::IssueMonitorPrefs,
     mut profile: crate::issue_monitor::IssueMonitorLaunchProfile,
     issue_number: Option<u64>,
-    mut model_chosen_by_tier: bool,
+    mut model_is_chosen: bool,
 ) -> crate::issue_monitor::IssueMonitorLaunchProfile {
     let store = load();
-    let work = prefs.issue_work_settings(issue_number.unwrap_or_default());
+    let work = prefs.work_to_start(
+        store.as_ref().ok(),
+        issue_number.unwrap_or_default(),
+        Some(&profile.agent_id),
+    );
     let is_agent = profile.agent_member_id.is_some();
     if is_agent || work.level_decided {
-        model_chosen_by_tier = false;
+        model_is_chosen = true;
         profile.model = match model_for(&profile.agent_id, work.level) {
             RankedModel::Model(model) => Some(model),
             // Selection skips an environment without the level's model, so only
@@ -1005,18 +1001,6 @@ pub fn candidate_as_started(
             // refuses it as stale.
             RankedModel::ToolChooses | RankedModel::Unavailable { .. } => None,
         };
-    }
-    // The reasoning step is one the final model has, so the model the
-    // environment saved comes first.
-    if !model_chosen_by_tier {
-        if let Some(model) = store.as_ref().ok().and_then(|store| {
-            environment_for_candidate(store, &prefs.execution_environments, &profile.agent_id)?
-                .runtime
-                .model
-                .clone()
-        }) {
-            profile.model = Some(model);
-        }
     }
     if is_agent || work.reasoning_decided || work.kind.is_some() {
         crate::launch_wizard::apply_reasoning(&mut profile, work.reasoning);
@@ -1056,7 +1040,7 @@ pub fn candidate_as_started(
                 runtime.runtime_target = runtime
                     .runtime_target
                     .map(|environment| own_runtime.unwrap_or(environment));
-                apply_runtime(&mut profile, &runtime, model_chosen_by_tier);
+                apply_runtime(&mut profile, &runtime, model_is_chosen);
             }
         }
         Err(error) => tracing::warn!(
@@ -1712,7 +1696,7 @@ mod tests {
 
     /// Issue #9052 (model-capability-mapping AC-001, AC-003, AC-004): the
     /// Issue's level chooses the model, the reasoning step fits that model,
-    /// and a model saved on the environment stays the user's choice.
+    /// and a model saved on the environment earlier changes nothing.
     #[test]
     fn an_issue_starts_with_the_model_of_its_level() {
         let home = tempfile::tempdir().unwrap();
@@ -1773,7 +1757,11 @@ mod tests {
             of("sonnet", "high"),
             "the step fits the chosen model, not the saved one"
         );
-        // No row: the tool chooses.
+        assert_eq!(
+            started("grok", max("level_1")).0.as_deref(),
+            Some("grok-4.7")
+        );
+        // Never chosen for work it has no model for, so it gets none.
         assert_eq!(started("grok", max("level_3")).0, None);
         // Nobody decided: an agent starts at the first values, and a saved
         // candidate that names no agent starts as it was saved.
@@ -1791,7 +1779,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(started("claude", max("level_3")), of("sonnet", "high"));
+        assert_eq!(started("claude", max("level_3")), of("fable", "max"));
     }
 
     /// Issue #4777, agent-registry FR-042 / AC-028: two agents on one environment

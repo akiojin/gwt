@@ -9708,7 +9708,7 @@ fn issue_monitor_owner_launch_profile_choice(
             && pool.is_empty()
         {
             let mut waiting = "Waiting for the selected Agent: its fixed tool, enabled slot or exact member is unavailable".to_string();
-            let tools = prefs.unavailable_models_reason(issue_number, None);
+            let tools = prefs.unavailable_tools_reason(issue_number);
             if !tools.is_empty() {
                 waiting.push_str(&format!(". {tools}"));
             }

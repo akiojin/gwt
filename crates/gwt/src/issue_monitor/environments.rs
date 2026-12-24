@@ -1,5 +1,10 @@
 use super::*;
+use crate::agent_names::Proficiency;
+use crate::environment_choice::{self, kept_from_agents, Place, PROJECT_MANAGER_MOVES_AT};
 use crate::execution_environments::{self, Store};
+use crate::launch_wizard::model_ranks::{
+    first_level_offered, has_levels, level_unavailable, model_for, RankedModel,
+};
 
 /// Issue #7741 (SPEC #7007 item 82): one entry of a project's "available
 /// execution environments" list. The order of the list is the priority.
@@ -53,6 +58,45 @@ fn environment_candidate(tool: &str) -> IssueMonitorLaunchProfile {
     IssueMonitorLaunchProfile::for_tool(tool)
 }
 
+/// The tools a project's agents may start with, in the machine's order. A
+/// saved list says which environments the project uses, never their order (the
+/// runtime-environment-model specification, FR-015). A project that saved none
+/// uses every environment of the machine that work can be handed to.
+pub(super) fn agent_environment_tools(
+    saved: &[ProjectExecutionEnvironment],
+    store: Option<&Store>,
+) -> Option<Vec<String>> {
+    let mut list = normalize_project_execution_environments(saved.to_vec());
+    if let Some(store) = store {
+        if list.is_empty() {
+            let mut seen = BTreeSet::new();
+            list = store
+                .environments
+                .iter()
+                .filter(|environment| {
+                    gwt_agent::resolve_agent_id(&environment.via_tool)
+                        .is_some_and(|tool| tool.supports_monitor_initial_prompt())
+                        && seen.insert(environment.via_tool.clone())
+                })
+                .map(|environment| ProjectExecutionEnvironment {
+                    environment_id: environment.id.clone(),
+                    tool: environment.via_tool.clone(),
+                    ..Default::default()
+                })
+                .collect();
+        }
+        store.order_environments(&mut list);
+    }
+    (!list.is_empty()).then(|| {
+        list.into_iter()
+            .filter(|entry| {
+                store.is_none_or(|store| !store.environment_was_deleted(&entry.environment_id))
+            })
+            .map(|entry| entry.tool)
+            .collect()
+    })
+}
+
 impl IssueMonitorLaunchProfile {
     /// A candidate that starts `tool` with the tool's own defaults.
     pub fn for_tool(tool: &str) -> Self {
@@ -77,26 +121,22 @@ impl IssueMonitorLaunchProfile {
 }
 
 impl IssueMonitorPrefs {
-    /// The saved list's tools in priority order, or `None` when the list was
-    /// never saved and launches choose as they always did.
+    /// The tools the project's agents start with, in the order they are tried,
+    /// or `None` when neither the project nor its agents name one.
     pub(super) fn environment_tools(&self) -> Option<Vec<String>> {
-        if self.execution_environments.is_empty() {
-            return None;
-        }
-        let store = execution_environments::load().ok();
-        self.environment_tools_in(store.as_ref())
+        self.environment_tools_in(execution_environments::load().ok().as_ref())
     }
 
     fn environment_tools_in(&self, store: Option<&Store>) -> Option<Vec<String>> {
-        let list = normalize_project_execution_environments(self.execution_environments.clone());
-        (!list.is_empty()).then(|| {
-            list.into_iter()
-                .filter(|entry| {
-                    store.is_none_or(|store| !store.environment_was_deleted(&entry.environment_id))
-                })
-                .map(|entry| entry.tool)
-                .collect()
-        })
+        agent_environment_tools(&self.execution_environments, store)
+    }
+
+    /// The saved list's tools, or `None` when the list was never saved and a
+    /// pool that names no agent chooses as it always did.
+    fn saved_environment_tools(&self, store: Option<&Store>) -> Option<Vec<String>> {
+        (!self.execution_environments.is_empty())
+            .then(|| self.environment_tools_in(store))
+            .flatten()
     }
 
     /// The tools launches use today, in the order they are tried. This is the
@@ -128,7 +168,9 @@ impl IssueMonitorPrefs {
         &self,
         pool: Vec<IssueMonitorLaunchProfile>,
     ) -> Vec<IssueMonitorLaunchProfile> {
-        let Some(tools) = self.environment_tools() else {
+        let Some(tools) =
+            self.saved_environment_tools(execution_environments::load().ok().as_ref())
+        else {
             return pool;
         };
         tools
@@ -158,141 +200,205 @@ impl IssueMonitorPrefs {
         {
             return self.agent_candidates_on_environment(
                 pool,
-                Some(self.issue_work_settings(issue_number.unwrap_or_default())),
+                Some(self.work_to_start(
+                    execution_environments::load().ok().as_ref(),
+                    issue_number.unwrap_or_default(),
+                    None,
+                )),
                 |_| true,
             );
         }
         self.environment_candidates(pool)
     }
 
-    /// Issue #7647 (SPEC #7007 items 82 and 243): a registered agent is not
-    /// tied to a tool. Its sessions start with the first of the project's
-    /// environments that is not held by a refused launch; when every one is
-    /// held, the first is kept so the wait names it. `None` when the project
-    /// never saved a list, where an agent keeps the tool it was registered
-    /// with.
-    fn first_environment_tool(
+    /// The Issue's work settings as its next session starts. `own_tool` is the
+    /// agent's registered tool, used where neither the project nor the machine
+    /// has a list.
+    pub(crate) fn work_to_start(
         &self,
+        store: Option<&Store>,
+        issue_number: u64,
+        own_tool: Option<&str>,
+    ) -> IssueWorkSettings {
+        let mut work = self.issue_work_settings(issue_number);
+        if !work.level_decided {
+            let tools = self
+                .environment_tools_in(store)
+                .unwrap_or_else(|| own_tool.map(str::to_string).into_iter().collect());
+            work.level = first_level_offered(&tools, work.level);
+        }
+        work
+    }
+
+    /// The environments that can start this work now, in the machine's order:
+    /// not held by a limit, and with a model of the Issue's level. A tool that
+    /// chooses its own model may run any, so it is taken only where the
+    /// project has no other kind.
+    fn places(
+        &self,
+        store: &Store,
         tools: Vec<String>,
+        level: Proficiency,
+        mut usable: impl FnMut(&str) -> bool,
+    ) -> Vec<Place> {
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let limits = crate::usage_reading::accounts();
+        let model_at = |tool: &str, level| match model_for(tool, level) {
+            RankedModel::Model(model) => Some(model),
+            _ => None,
+        };
+        let room = |tool: &str, model: &str, least| {
+            crate::usage_reading::account_with_room(&limits, store, tool, model, least, now).1
+        };
+        let project_manager = store.pm_list().1.into_iter().find(|environment| {
+            let tool = &environment.via_tool;
+            model_at(tool, Proficiency::Level3).is_some_and(|model| {
+                room(tool, &model, PROJECT_MANAGER_MOVES_AT)
+                    .is_none_or(|room| room.left > PROJECT_MANAGER_MOVES_AT)
+            })
+        });
+        let known = tools.iter().any(|tool| has_levels(tool));
+        tools
+            .into_iter()
+            .filter(|tool| {
+                hold_reset_after(&self.provider_quota_holds, tool, now).is_none()
+                    && level_unavailable(tool, level).is_none()
+                    && has_levels(tool) == known
+                    && usable(tool)
+            })
+            .map(|tool| {
+                let shared = model_at(&tool, Proficiency::Level3).is_some();
+                Place {
+                    room: model_at(&tool, level)
+                        .and_then(|model| room(&tool, &model, kept_from_agents(shared))),
+                    shared_with_project_manager: shared,
+                    project_manager_is_here: project_manager
+                        .is_some_and(|environment| environment.via_tool == tool),
+                    tool,
+                }
+            })
+            .collect()
+    }
+
+    /// The tool any of the project's agents starts this work with. Without
+    /// known work nothing is asked about a level.
+    ///
+    /// Issue #7647 (SPEC #7007 items 82 and 243): a registered agent is not
+    /// tied to a tool. When every environment is held, the first is kept so
+    /// the wait names it.
+    pub(super) fn agent_environment_tool(
+        &self,
+        store: &Store,
+        work: Option<IssueWorkSettings>,
         mut usable: impl FnMut(&str) -> bool,
     ) -> Option<String> {
-        let now = gwt_core::timestamp::UtcTimestamp::now();
-        let mut held = None;
-        for tool in tools {
-            if hold_reset_after(&self.provider_quota_holds, &tool, now).is_some() {
-                held.get_or_insert(tool);
-            } else if usable(&tool) {
-                return Some(tool);
-            }
-        }
-        held.filter(|tool| usable(tool))
-    }
-
-    fn member_environment_order(&self, store: &Store, member_id: &str) -> Option<Vec<String>> {
-        let priority = store.agent_priority_ids(member_id)?;
-        let (_, allowed) = execution_environments::project_list(store, self);
-        let allowed_tool = |id: &str| {
-            let entry = allowed.iter().find(|entry| entry.environment_id == id)?;
-            let environment = store.environment(id)?;
-            (entry.tool == environment.via_tool).then(|| entry.tool.clone())
+        let tools = self.environment_tools_in(Some(store))?;
+        let Some(work) = work else {
+            return tools.into_iter().find(|tool| usable(tool));
         };
-        Some(priority.iter().filter_map(|id| allowed_tool(id)).collect())
+        let known = tools.iter().any(|tool| has_levels(tool));
+        let places = self.places(store, tools.clone(), work.level, &mut usable);
+        if let Some(place) = environment_choice::choose(&places, work.tool.as_deref()) {
+            return Some(place.tool.clone());
+        }
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        tools.into_iter().find(|tool| {
+            hold_reset_after(&self.provider_quota_holds, tool, now).is_some()
+                && level_unavailable(tool, work.level).is_none()
+                && has_levels(tool) == known
+                && usable(tool)
+        })
     }
 
+    /// The environment this work would have started on without a limit, and
+    /// the one it starts on; `None` when no limit moved it.
     pub(crate) fn environment_switch(
         &self,
         store: &Store,
-        member_id: &str,
+        issue_number: u64,
         selected: &str,
     ) -> Option<(String, String)> {
-        let order = self
-            .member_environment_order(store, member_id)
-            .or_else(|| self.environment_tools_in(Some(store)))?;
-        let (preferred, alternatives) = order.split_first()?;
-        alternatives
-            .iter()
-            .any(|tool| tool == selected)
-            .then(|| (preferred.clone(), selected.to_string()))
-    }
-
-    pub(super) fn member_environment_tool(
-        &self,
-        store: &Store,
-        member_id: &str,
-        work: Option<IssueWorkSettings>,
-        mut usable: impl FnMut(&str) -> bool,
-    ) -> Option<String> {
-        // Issue #9052: an environment that cannot start the Issue at its
-        // level is passed over like any other it cannot use.
-        let mut usable =
-            |tool: &str| self.work_refusal(store, work, tool).is_none() && usable(tool);
-        let Some(tools) = self.member_environment_order(store, member_id) else {
-            return self.first_environment_tool(self.environment_tools_in(Some(store))?, usable);
-        };
+        let work = self.work_to_start(Some(store), issue_number, None);
         let now = gwt_core::timestamp::UtcTimestamp::now();
-        tools.into_iter().find(|tool| {
-            hold_reset_after(&self.provider_quota_holds, tool, now).is_none() && usable(tool)
-        })
+        let tools = self.environment_tools_in(Some(store))?;
+        let limited = |tool: &&String| {
+            hold_reset_after(&self.provider_quota_holds, tool, now).is_some()
+                && level_unavailable(tool, work.level).is_none()
+        };
+        let preferred = tools
+            .iter()
+            .filter(limited)
+            .find(|tool| Some(*tool) == work.tool.as_ref())
+            .or_else(|| tools.iter().find(limited))?;
+        (preferred != selected).then(|| (preferred.clone(), selected.to_string()))
     }
 
-    /// Why `tool` cannot start work of these settings (Issue #9052). `None`
-    /// settings ask nothing about the level: the work is not known yet.
-    fn work_refusal(
-        &self,
-        store: &Store,
-        work: Option<IssueWorkSettings>,
-        tool: &str,
-    ) -> Option<String> {
-        execution_environments::level_unavailable(store, self, work?.level, tool)
-    }
-
-    /// Which tools do not offer the level of this Issue (Issue #9052), for the
-    /// agent it is planned for or for every implementation agent; empty when
-    /// all of them do.
-    pub fn unavailable_models_reason(&self, issue_number: u64, member_id: Option<&str>) -> String {
+    /// Why each of the project's tools cannot start this Issue now; empty when
+    /// one can. The level is never changed instead.
+    pub fn unavailable_tools_reason(&self, issue_number: u64) -> String {
         let Ok(store) = execution_environments::load() else {
             return String::new();
         };
-        let work = Some(self.issue_work_settings(issue_number));
-        let reasons: BTreeSet<_> = self
-            .agent_roster
-            .iter()
-            .flat_map(|roster| &roster.members)
-            .filter(|member| {
-                member.implementation_eligible()
-                    && member_id.is_none_or(|id| id == member.agent_member_id)
-            })
-            .flat_map(|member| {
-                self.member_environment_order(&store, &member.agent_member_id)
-                    .or_else(|| self.environment_tools_in(Some(&store)))
-                    .unwrap_or_else(|| member.agent_id.iter().cloned().collect())
-            })
-            .filter_map(|tool| self.work_refusal(&store, work, &tool))
-            .collect();
-        reasons.into_iter().collect::<Vec<_>>().join("; ")
+        let mut work = self.work_to_start(Some(&store), issue_number, None);
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let tools = self.environment_tools_in(Some(&store)).unwrap_or_else(|| {
+            let agents = self.agent_roster.iter().flat_map(|roster| &roster.members);
+            let tools: BTreeSet<_> = agents
+                .filter(|member| member.implementation_eligible())
+                .filter_map(|member| normalize_issue_monitor_provider(member.agent_id.as_deref()?))
+                .collect();
+            tools.into_iter().collect()
+        });
+        if !work.level_decided {
+            work.level = first_level_offered(&tools, work.level);
+        }
+        let places = self.places(&store, tools.clone(), work.level, |_| true);
+        let known = tools.iter().any(|tool| has_levels(tool));
+        let mut reasons = Vec::new();
+        for tool in &tools {
+            let name = gwt_agent::resolve_agent_id(tool)
+                .map_or(tool.clone(), |agent| agent.display_name().to_string());
+            let reason = level_unavailable(tool, work.level)
+                .or_else(|| {
+                    (has_levels(tool) != known)
+                        .then(|| format!("{name} chooses its own model, so its level is unknown"))
+                })
+                .or_else(|| {
+                    let reset = hold_reset_after(&self.provider_quota_holds, tool, now)?;
+                    Some(format!("{name} is at its usage limit until {reset}"))
+                })
+                .or_else(|| {
+                    let place = places.iter().find(|place| place.tool == *tool)?;
+                    let room = place.room.filter(|_| !place.open())?;
+                    let until = room
+                        .resets_at
+                        .map(|reset| format!(" until {}", reset.to_rfc3339()))
+                        .unwrap_or_default();
+                    Some(if room.left <= 0.0 {
+                        format!("{name} has nothing left of the limit for this model{until}")
+                    } else {
+                        format!(
+                            "{name} has {:.0}% left, which is kept for the Project Manager{until}",
+                            room.left
+                        )
+                    })
+                });
+            match reason {
+                Some(reason) => reasons.push(reason),
+                None => return String::new(),
+            }
+        }
+        reasons.join("; ")
     }
 
-    pub(crate) fn member_environment_allows_tool(&self, member_id: &str, tool: &str) -> bool {
+    pub(crate) fn environment_allows_tool(&self, tool: &str) -> bool {
         execution_environments::load().is_ok_and(|store| {
-            self.member_environment_order(&store, member_id)
-                .map_or_else(
-                    || {
-                        let id = self
-                            .execution_environments
-                            .iter()
-                            .find(|entry| entry.tool == tool)
-                            .map_or(tool, |entry| &entry.environment_id);
-                        !store.environment_was_deleted(id)
-                    },
-                    |tools| tools.iter().any(|candidate| candidate == tool),
-                )
-        })
-    }
-
-    pub(crate) fn member_environment_overrides_tool(&self, member_id: &str, tool: &str) -> bool {
-        execution_environments::load().ok().is_some_and(|store| {
-            self.member_environment_order(&store, member_id)
-                .is_some_and(|tools| tools.iter().any(|candidate| candidate == tool))
+            let id = self
+                .execution_environments
+                .iter()
+                .find(|entry| entry.tool == tool)
+                .map_or(tool, |entry| &entry.environment_id);
+            !store.environment_was_deleted(id)
         })
     }
 
@@ -307,19 +413,19 @@ impl IssueMonitorPrefs {
         let Ok(store) = execution_environments::load() else {
             return Vec::new();
         };
+        let on_list = self.environment_tools_in(Some(&store)).is_some();
+        let tool = self.agent_environment_tool(&store, work.clone(), usable);
         candidates
             .into_iter()
             .filter_map(|candidate| {
-                let id = candidate.agent_member_id.as_deref().unwrap_or_default();
-                if let Some(tool) = self.member_environment_tool(&store, id, work, &usable) {
-                    return Some(candidate.on_tool(&tool));
+                if let Some(tool) = &tool {
+                    return Some(candidate.on_tool(tool));
                 }
-                (self.environment_tools_in(Some(&store)).is_none()
-                    && store.agent_priority_ids(id).is_none()
+                (!on_list
                     && !store.environment_was_deleted(&candidate.agent_id)
-                    && self
-                        .work_refusal(&store, work, &candidate.agent_id)
-                        .is_none())
+                    && work.as_ref().is_none_or(|work| {
+                        level_unavailable(&candidate.agent_id, work.level).is_none()
+                    }))
                 .then_some(candidate)
             })
             .collect()
@@ -353,7 +459,7 @@ impl IssueMonitorPrefs {
             .members
             .iter()
             .find(|member| member.agent_member_id == member_id)?;
-        let work = self.issue_work_settings(issue_number.unwrap_or_default());
+        let work = self.work_to_start(Some(&store), issue_number.unwrap_or_default(), None);
         self.member_candidate_with_store(&store, &pool, member, Some(work), usable)
     }
 
@@ -365,13 +471,14 @@ impl IssueMonitorPrefs {
         work: Option<IssueWorkSettings>,
         usable: impl FnMut(&str) -> bool,
     ) -> Option<IssueMonitorLaunchProfile> {
-        let member_id = &member.agent_member_id;
-        if let Some(tool) = self.member_environment_tool(store, member_id, work, usable) {
-            return Some(self.member_candidate_on_environment(pool, member_id, &tool));
+        if let Some(tool) = self.agent_environment_tool(store, work.clone(), usable) {
+            return Some(self.member_candidate_on_environment(
+                pool,
+                &member.agent_member_id,
+                &tool,
+            ));
         }
-        if store.agent_priority_ids(member_id).is_some()
-            || self.environment_tools_in(Some(store)).is_some()
-        {
+        if self.environment_tools_in(Some(store)).is_some() {
             return None;
         }
         self.legacy_member_candidate(pool, member, work)
@@ -408,12 +515,17 @@ impl IssueMonitorPrefs {
         if normalize_issue_monitor_provider(&profile.agent_id) != tool {
             return None;
         }
-        // Issue #9052: this agent has no other environment to pass on to.
-        if work.is_some()
-            && execution_environments::load().map_or(true, |store| {
-                self.work_refusal(&store, work, &profile.agent_id).is_some()
-            })
-        {
+        // Issue #9052: there is no other environment to pass on to.
+        let missing = |work: IssueWorkSettings| {
+            let own = [profile.agent_id.clone()];
+            let level = if work.level_decided {
+                work.level
+            } else {
+                first_level_offered(&own, work.level)
+            };
+            level_unavailable(&profile.agent_id, level).is_some()
+        };
+        if work.is_some_and(missing) {
             return None;
         }
         let mut candidate = if profile
@@ -440,6 +552,17 @@ impl IssueMonitorPrefs {
         let mut candidate = pool
             .iter()
             .find(|profile| profile.agent_member_id.as_deref() == Some(member_id))
+            // A project that never saved a list keeps what its general
+            // profile for the tool allows.
+            .or_else(|| {
+                pool.iter().find(|profile| {
+                    self.execution_environments.is_empty()
+                        && profile.agent_member_id.is_none()
+                        && profile.prefer_for.is_empty()
+                        && normalize_issue_monitor_provider(&profile.agent_id).as_deref()
+                            == Some(tool)
+                })
+            })
             .cloned()
             .map_or_else(
                 || self.default_member_candidate(member_id, tool),
@@ -472,7 +595,9 @@ impl IssueMonitorPrefs {
         &self,
         tier: Vec<IssueMonitorLaunchProfile>,
     ) -> Vec<IssueMonitorLaunchProfile> {
-        let Some(tools) = self.environment_tools() else {
+        let Some(tools) =
+            self.saved_environment_tools(execution_environments::load().ok().as_ref())
+        else {
             return tier;
         };
         let position = |profile: &IssueMonitorLaunchProfile| {
@@ -694,8 +819,8 @@ mod tests {
         Some((tool.into(), Some(model.into()), Some(reasoning.into())))
     }
 
-    /// Issue #9052 (agent-presets AC-019, AC-021): the Issue decides, whoever
-    /// takes it and whatever is saved on the agent.
+    /// Issue #9052 (agent-presets AC-019, AC-021, launch-resolver AC-013): the
+    /// Issue decides, whoever takes it and whatever is saved on the agent.
     #[test]
     fn the_issue_decides_the_model_and_reasoning_not_the_agent() {
         let home = tempfile::tempdir().unwrap();
@@ -736,8 +861,8 @@ mod tests {
         assert_eq!(serde_json::to_value(&member.traits).unwrap(), saved);
     }
 
-    /// A limit moves the Issue to the same level on the next tool, and no level
-    /// ever stands in for another.
+    /// launch-resolver AC-014: a limit moves the Issue to the same level on
+    /// the next tool, and no level ever stands in for another.
     #[test]
     fn a_tool_that_cannot_start_the_level_is_passed_over_and_the_level_never_changes() {
         let home = tempfile::tempdir().unwrap();
@@ -759,34 +884,147 @@ mod tests {
             (next.0.as_str(), next.1.as_deref()),
             ("codex", Some("gpt-8-sol"))
         );
-        assert_eq!(prefs.unavailable_models_reason(1, None), "");
+        assert_eq!(prefs.unavailable_tools_reason(1), "");
         assert_eq!(pick(&prefs, 1).as_deref(), Some("codex"));
 
         // Codex lists no Level 3 model, so that Issue waits for the limit.
         assert_eq!(pick(&prefs, 2), None);
-        assert_eq!(
-            prefs.unavailable_models_reason(2, None),
-            "Codex lists no astra model, which Level 3 needs"
+        let reason = prefs.unavailable_tools_reason(2);
+        assert!(
+            reason.contains("Claude Code is at its usage limit until 2999"),
+            "{reason}"
+        );
+        assert!(
+            reason.contains("Codex lists no astra model, which Level 3 needs"),
+            "{reason}"
         );
         prefs.provider_quota_holds.clear();
         assert_eq!(pick(&prefs, 2).as_deref(), Some("claude"));
 
         prefs.execution_environments = listed(&[("codex", "codex")]);
         assert!(prefs.registered_launch_profiles_for_issue(2).is_empty());
-        // A model the user saved on the environment is used at any level.
-        execution_environments::mutate(|store| {
-            store
-                .environments
-                .iter_mut()
-                .find(|environment| environment.id == "codex")
-                .unwrap()
-                .runtime
-                .model = Some("gpt-8-sol".into());
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(pick(&prefs, 2).as_deref(), Some("codex"));
-        assert_eq!(prefs.unavailable_models_reason(2, None), "");
+    }
+
+    /// launch-resolver FR-016: the machine has one order. A project says which
+    /// environments it uses, and nothing about an agent changes either.
+    #[test]
+    fn projects_try_the_environments_they_use_in_the_machines_order() {
+        let home = tempfile::tempdir().unwrap();
+        let _machine = machine(
+            &home,
+            &["claude", "codex", "grok"],
+            &["gpt-8-astra", "gpt-8-sol"],
+        );
+        let order = |ids: &[&str]| {
+            let ids: Vec<_> = ids.iter().map(|id| id.to_string()).collect();
+            execution_environments::mutate(|store| {
+                store
+                    .set_pm_list(&ids)
+                    .map_err(|refusal| std::io::Error::other(refusal.to_string()))
+            })
+            .unwrap();
+        };
+        let tools_for = |prefs: &IssueMonitorPrefs| {
+            tools(&prefs.registered_launch_profiles_for_issue(1))
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        // Never saved a list: every environment of the machine is used.
+        let mut prefs = roster_prefs();
+        assert_eq!(tools_for(&prefs), ["claude", "claude"]);
+        order(&["codex"]);
+        assert_eq!(tools_for(&prefs), ["codex", "codex"]);
+        prefs
+            .provider_quota_holds
+            .insert("codex".into(), LATER.into());
+        assert_eq!(tools_for(&prefs), ["claude", "claude"]);
+        let switched = |prefs: &IssueMonitorPrefs, selected: &str| {
+            prefs.environment_switch(&execution_environments::load().unwrap(), 1, selected)
+        };
+        assert_eq!(
+            switched(&prefs, "claude"),
+            Some(("codex".into(), "claude".into()))
+        );
+        // The queue is held only while every one of those tools is.
+        let held = |prefs: &IssueMonitorPrefs| {
+            let mut prefs = prefs.clone();
+            prefs.set_launch_profile_pool(vec![candidate("codex", Some("m-codex"))]);
+            IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs)
+                .provider_quota_hold_at(NOW)
+                .is_some()
+        };
+        assert!(!held(&prefs));
+        for tool in ["claude", "grok"] {
+            prefs.provider_quota_holds.insert(tool.into(), LATER.into());
+        }
+        assert_eq!(pick(&prefs, 1), None);
+        assert!(held(&prefs));
+        prefs.provider_quota_holds.clear();
+        assert_eq!(switched(&prefs, "claude"), None, "no limit moved it");
+
+        // A project's list chooses among them and does not order them.
+        prefs.execution_environments = listed(&[("claude", "claude"), ("codex", "codex")]);
+        assert_eq!(tools_for(&prefs), ["codex", "codex"]);
+        prefs.execution_environments = listed(&[("claude", "claude")]);
+        assert_eq!(tools_for(&prefs), ["claude", "claude"]);
+    }
+
+    /// launch-resolver FR-019 to FR-021, AC-018 to AC-020.
+    #[test]
+    fn work_starts_where_its_model_has_room_and_leaves_the_project_managers_share() {
+        use gwt_core::usage::{snapshot_store, ProviderUsage, UsageState, UsageWindow, WindowKind};
+        let home = tempfile::tempdir().unwrap();
+        let _machine = machine(&home, &["claude", "codex"], &["gpt-8-astra", "gpt-8-sol"]);
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let used = |claude: &[(WindowKind, f32)], codex: &[(WindowKind, f32)]| {
+            let reset = gwt_core::timestamp::UtcTimestamp::parse_rfc3339(LATER);
+            let rows = [
+                (gwt_core::usage::UsageProvider::ClaudeCode, claude),
+                (gwt_core::usage::UsageProvider::Codex, codex),
+            ]
+            .map(|(provider, windows)| ProviderUsage {
+                windows: windows
+                    .iter()
+                    .map(|(kind, used)| UsageWindow::new(*kind, *used, reset))
+                    .collect(),
+                ..ProviderUsage::degraded(provider, UsageState::Ok)
+            });
+            snapshot_store::write_provider_usage_snapshot(
+                &snapshot_store::provider_usage_snapshot_path(),
+                &rows,
+                now,
+            )
+            .unwrap();
+        };
+        let mut prefs = roster_prefs();
+        decide(&mut prefs, 1, serde_json::json!({"level": "level_3"}));
+        decide(&mut prefs, 2, serde_json::json!({"level": "level_2"}));
+        decide(
+            &mut prefs,
+            3,
+            serde_json::json!({"level": "level_2", "tool": "claude"}),
+        );
+        let chosen = |prefs: &IssueMonitorPrefs| {
+            [1, 2, 3].map(|issue| pick(prefs, issue).unwrap_or_default())
+        };
+        use WindowKind::{FableWeekly, Weekly};
+        used(&[(Weekly, 60.0)], &[(Weekly, 10.0)]);
+        assert_eq!(chosen(&prefs), ["codex", "codex", "claude"]);
+        // Fable has a limit of its own: only Level 3 leaves Claude Code.
+        used(&[(Weekly, 10.0), (FableWeekly, 100.0)], &[(Weekly, 60.0)]);
+        assert_eq!(chosen(&prefs), ["codex", "claude", "claude"]);
+        // Below the share, new work waits although something is left.
+        used(&[(Weekly, 85.0)], &[(Weekly, 85.5)]);
+        assert_eq!(chosen(&prefs), ["", "", ""]);
+        let reason = prefs.unavailable_tools_reason(2);
+        assert!(
+            reason.contains("Claude Code has 15% left, which is kept for the Project Manager"),
+            "{reason}"
+        );
+        used(&[(Weekly, 85.0)], &[(Weekly, 70.0)]);
+        assert_eq!(chosen(&prefs), ["codex", "codex", "codex"]);
+        assert_eq!(prefs.unavailable_tools_reason(3), "");
     }
 
     /// Issue #7647 AC-3: the tool comes from the project's list, not from
@@ -853,68 +1091,11 @@ mod tests {
     fn an_environment_no_agent_was_registered_with_is_used() {
         let mut prefs = roster_prefs();
         prefs.execution_environments = listed(&[("grok", "grok"), ("codex", "codex")]);
+        decide(&mut prefs, 42, serde_json::json!({"level": "level_1"}));
         assert_eq!(pick(&prefs, 42).as_deref(), Some("grok"));
         assert!(prefs.environment_lists_tool("grok"));
         assert!(!prefs.environment_lists_tool("claude"));
         assert!(!IssueMonitorPrefs::default().environment_lists_tool("codex"));
-    }
-
-    #[test]
-    fn a_members_priority_intersects_each_projects_allowed_environment_ids() {
-        let mut prefs = roster_prefs();
-        let mut store = crate::execution_environments::Store::default();
-        for tool in ["claude", "codex", "grok"] {
-            store.register_account(tool).unwrap();
-        }
-        prefs.execution_environments = listed(&[("claude", "claude"), ("codex", "codex")]);
-        store
-            .set_agent_list(
-                "m-claude",
-                &["grok".into(), "codex".into(), "claude".into()],
-            )
-            .unwrap();
-        let choice = |prefs: &IssueMonitorPrefs, member: &str| {
-            prefs.member_environment_tool(&store, member, None, |_| true)
-        };
-        assert_eq!(choice(&prefs, "m-codex").as_deref(), Some("claude"));
-        // #8552 D-4: the project order is the member's default order.
-        assert_eq!(
-            prefs
-                .member_environment_tool(&store, "m-codex", None, |tool| tool != "claude")
-                .as_deref(),
-            Some("codex")
-        );
-        assert_eq!(
-            prefs.member_environment_tool(&store, "m-codex", None, |_| false),
-            None
-        );
-        assert_eq!(choice(&prefs, "m-claude").as_deref(), Some("codex"));
-        assert_eq!(
-            prefs
-                .member_environment_tool(&store, "m-claude", None, |tool| tool != "codex")
-                .as_deref(),
-            Some("claude")
-        );
-        assert_eq!(
-            prefs.environment_switch(&store, "m-claude", "claude"),
-            Some(("codex".into(), "claude".into()))
-        );
-        assert_eq!(prefs.environment_switch(&store, "m-claude", "codex"), None);
-        assert_eq!(prefs.environment_switch(&store, "m-claude", "grok"), None);
-        let mut other = prefs.clone();
-        other
-            .execution_environments
-            .insert(0, listed(&[("grok", "grok")]).remove(0));
-        assert_eq!(choice(&other, "m-claude").as_deref(), Some("grok"));
-        prefs
-            .execution_environments
-            .retain(|entry| entry.tool != "codex");
-        assert_eq!(choice(&prefs, "m-claude").as_deref(), Some("claude"));
-        assert_eq!(choice(&other, "m-claude").as_deref(), Some("grok"));
-        assert_eq!(
-            store.agent_priorities["m-claude"].environment_ids,
-            ["grok", "codex", "claude"]
-        );
     }
 
     #[test]
@@ -925,31 +1106,40 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let mut prefs = roster_prefs();
-        prefs.execution_environments = listed(&[("codex", "codex"), ("claude:hermes", "hermes")]);
+        prefs.execution_environments = listed(&[
+            ("claude:hermes", "hermes"),
+            ("claude", "claude"),
+            ("codex", "codex"),
+        ]);
         execution_environments::mutate(|store| {
-            store.register_account("codex").unwrap();
             store.register_account("claude").unwrap();
             store.register_via("claude", "hermes", None)?;
+            store.register_account("codex").unwrap();
             Ok(())
         })
         .unwrap();
-        assert_eq!(pick(&prefs, 42).as_deref(), Some("codex"));
+        assert_eq!(pick(&prefs, 42).as_deref(), Some("claude"));
 
-        execution_environments::mutate(|store| {
-            store.set_agent_list("m-claude", &["claude:hermes".into()])?;
-            Ok(())
-        })
-        .unwrap();
+        // Hermes Agent chooses its own model, so gwt cannot say which level it
+        // works at. It starts work only where there is nothing else.
+        prefs
+            .provider_quota_holds
+            .insert("claude".into(), LATER.into());
+        assert_eq!(pick(&prefs, 42).as_deref(), Some("codex"));
+        prefs
+            .provider_quota_holds
+            .insert("codex".into(), LATER.into());
+        assert_eq!(pick(&prefs, 42), None);
+        assert!(prefs
+            .unavailable_tools_reason(42)
+            .contains("Hermes Agent chooses its own model"));
+        prefs.execution_environments = listed(&[("claude:hermes", "hermes")]);
         assert_eq!(pick(&prefs, 42).as_deref(), Some("hermes"));
 
         execution_environments::mutate(|store| Ok(store.delete_environment("claude:hermes")?))
             .unwrap();
-        assert_eq!(pick(&prefs, 42).as_deref(), Some("codex"));
-        assert!(!prefs.member_environment_allows_tool("m-claude", "hermes"));
-        assert!(
-            execution_environments::load().unwrap().agent_priorities["m-claude"]
-                .reverted_to_project
-        );
+        assert_ne!(pick(&prefs, 42).as_deref(), Some("hermes"));
+        assert!(!prefs.environment_allows_tool("hermes"));
     }
 
     #[test]

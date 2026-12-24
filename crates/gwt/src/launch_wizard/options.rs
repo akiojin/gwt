@@ -411,17 +411,6 @@ pub(crate) fn apply_agent_speed(
     }
 }
 
-/// Give a Project Manager's candidate its saved reasoning and speed.
-pub(crate) fn apply_agent_traits(
-    profile: &mut crate::issue_monitor::IssueMonitorLaunchProfile,
-    traits: &crate::agent_names::AgentTraits,
-) {
-    if let Some(level) = traits.reasoning_level {
-        apply_reasoning(profile, level);
-    }
-    apply_agent_speed(profile, traits);
-}
-
 pub(super) const EXECUTION_MODE_OPTIONS: [ExecutionModeOption; 3] = [
     ExecutionModeOption {
         label: "Normal",
@@ -1363,13 +1352,7 @@ mod tests {
         use crate::agent_names::{AgentTraits, TraitReasoningLevel as Level, TraitSpeed as Speed};
         let reasoning = |agent: &str, model: Option<&str>, level: Level| {
             let mut profile = traits_candidate(agent, model);
-            apply_agent_traits(
-                &mut profile,
-                &AgentTraits {
-                    reasoning_level: Some(level),
-                    ..AgentTraits::default()
-                },
-            );
+            apply_reasoning(&mut profile, level);
             profile.reasoning
         };
         for (level, expected) in [
@@ -1417,7 +1400,7 @@ mod tests {
             let mut profile = traits_candidate(agent, None);
             profile.fast_mode = true;
             profile.codex_speed = gwt_agent::CodexSpeed::Fast;
-            apply_agent_traits(
+            apply_agent_speed(
                 &mut profile,
                 &AgentTraits {
                     speed: Some(speed),
@@ -1442,14 +1425,14 @@ mod tests {
         let mut untouched = traits_candidate("codex", Some("unlisted-model"));
         untouched.codex_speed = Fast;
         let before = untouched.clone();
-        apply_agent_traits(
+        apply_agent_speed(
             &mut untouched,
             &AgentTraits {
                 personality: Some("Verify first.".into()),
                 ..AgentTraits::default()
             },
         );
-        assert_eq!(untouched, before, "an unset level or speed changes nothing");
+        assert_eq!(untouched, before, "an unset speed changes nothing");
     }
 
     #[test]

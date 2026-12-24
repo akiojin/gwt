@@ -1159,7 +1159,8 @@ fn pm_process_launch_isolates_discovery_and_keeps_project_data_readable() {
                     model: None,
                     reasoning: None,
                     version: None,
-                },
+                }
+                .for_project_manager("codex", None),
             )
         };
         assert_eq!(config.working_dir.as_deref(), Some(worktree.as_path()));

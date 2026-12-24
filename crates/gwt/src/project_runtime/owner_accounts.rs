@@ -411,7 +411,6 @@ impl OwnerState {
         let tool = source.agent_id.command().to_owned();
         let root = self.root.clone();
         let source_id = source.id.clone();
-        let member_id = source.agent_member_id.clone();
         let allow_fresh_start = request.reason == AccountSwitchReason::RateLimit
             && self
                 .runtimes
@@ -460,7 +459,7 @@ impl OwnerState {
         super::spawn_owner_worker(move || {
             let pool = crate::execution_environments::load().map(|store| AccountPoolProbe {
                 other_environments: if list_other_tools {
-                    other_environment_names(&store, &root, &tool, &source_id, member_id.as_deref())
+                    other_environment_names(&store, &root, &tool, &source_id)
                 } else {
                     Vec::new()
                 },
@@ -769,26 +768,12 @@ fn other_environment_names(
     root: &std::path::Path,
     tool: &str,
     session_id: &str,
-    member_id: Option<&str>,
 ) -> Vec<String> {
     let pm = crate::pm_registry::session_is_registered_pm(
         &crate::pm_registry::pm_prefs_path_for_repo_path(root),
         session_id,
     );
-    let explicit = if pm {
-        Some(store.pm_list().1)
-    } else {
-        member_id
-            .and_then(|id| store.agent_priorities.get(id))
-            .filter(|priority| !priority.environment_ids.is_empty())
-            .map(|priority| {
-                priority
-                    .environment_ids
-                    .iter()
-                    .filter_map(|id| store.environment(id))
-                    .collect()
-            })
-    };
+    let explicit = pm.then(|| store.pm_list().1);
     if let Some(list) = explicit {
         return list
             .into_iter()

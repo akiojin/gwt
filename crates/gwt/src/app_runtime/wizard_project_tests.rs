@@ -285,7 +285,8 @@ fn an_environments_saved_options_reach_an_assigned_issue_launch_only() {
     };
 
     for saved_skip in [true, false] {
-        assert_eq!(configured(saved_skip, Some(42)), (true, true, true));
+        // The Issue's level chooses the model, never a saved one (Issue #9052).
+        assert_eq!(configured(saved_skip, Some(42)), (false, true, true));
         assert_eq!(configured(saved_skip, None), (false, true, false));
     }
 }

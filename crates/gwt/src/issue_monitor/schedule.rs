@@ -272,7 +272,6 @@ fn reconcile_with_history(
         && pool
             .first()
             .is_some_and(|profile| profile.agent_member_id.is_some());
-    let store = crate::execution_environments::load().ok();
     let mut ineligible = BTreeMap::new();
     let mut members = Vec::new();
     for member in roster.members.iter().filter(|member| {
@@ -285,12 +284,9 @@ fn reconcile_with_history(
             .get(&member.agent_member_id)
             .cloned()
             .or_else(|| {
-                (bound
-                    && store.as_ref().is_none_or(|store| {
-                        store.agent_priority_ids(&member.agent_member_id).is_none()
-                    }))
-                .then(|| automatic_member_ineligibility(&pool, member))
-                .flatten()
+                bound
+                    .then(|| automatic_member_ineligibility(&pool, member))
+                    .flatten()
             }) {
             Some(reason) if member.assignment.is_none() => {
                 ineligible.insert(member.agent_member_id.clone(), reason);
@@ -674,8 +670,7 @@ fn mutate_project_agent_schedule_with_probe(
             if !target.implementation_eligible() || target.assignment.as_ref().is_some_and(|assignment| !assignment.host_id.is_empty() && assignment.host_id != host) {
                 return Err(io::Error::other("Target Agent must be eligible for implementation and belong to this host; read issue.monitor.schedule.read and choose a local member"));
             }
-            let override_set = crate::execution_environments::load().is_ok_and(|store| store.agent_priority_ids(target_member_id).is_some());
-            let tool_exclusion = if source_member_id != target_member_id && prefs.environment_tools().is_none() && !override_set {
+            let tool_exclusion = if source_member_id != target_member_id && prefs.environment_tools().is_none() {
                 selected_member_tool_exclusion(&prefs.launch_profile_pool(), Some(target), target_member_id)
             } else {
                 None
@@ -974,11 +969,7 @@ impl IssueMonitorState {
                 .iter()
                 .find(|member| member.agent_member_id == id)
         });
-        let uses_environment =
-            !normalize_project_execution_environments(self.execution_environments.clone())
-                .is_empty()
-                || crate::execution_environments::load()
-                    .is_ok_and(|store| store.agent_priority_ids(id).is_some());
+        let uses_environment = self.shared_prefs(prefs).environment_tools().is_some();
         let tool_matches = (!uses_environment
             && self
                 .launch_profiles
@@ -1039,12 +1030,10 @@ impl IssueMonitorState {
                 )
             })
             .unwrap_or_else(|| "absent".into());
-        let tools = self
-            .shared_prefs(prefs)
-            .unavailable_models_reason(number, Some(id));
+        let tools = self.shared_prefs(prefs).unavailable_tools_reason(number);
         let tools = match tools.as_str() {
             "" => String::new(),
-            reason => format!("; this Issue cannot start on its tools now: {reason}"),
+            reason => format!("; no tool can start this Issue now: {reason}"),
         };
         let current = format!("{current}{own}{tools}");
         let excluded = self

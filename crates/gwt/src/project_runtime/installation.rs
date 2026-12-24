@@ -3503,7 +3503,7 @@ pub(crate) fn prepare_owner_agent_admission(
             let prefs = crate::load_issue_monitor_prefs(
                 &crate::issue_monitor_prefs_path_for_repo_path(input.project_root),
             ).map_err(|error| error.to_string())?;
-            if !prefs.member_environment_allows_tool(member_id, config.agent_id.command()) {
+            if !prefs.environment_allows_tool(config.agent_id.command()) {
                 return Err("The execution environment is no longer available for the selected Agent. Reload and try again.".into());
             }
             Ok::<_, String>((member_id, prefs))
@@ -3967,7 +3967,7 @@ pub(crate) fn prepare_owner_agent_admission(
                 },
             )
             .map_err(|error| error.to_string())?;
-            record_model_rank(config, prepared.member.traits.proficiency);
+            record_model_rank(config, Some(crate::pm_registry::PM_LEVEL));
             config.env_vars.insert(
                 "GWT_AGENT_MEMBER_ID".into(),
                 prepared.member.agent_member_id,
@@ -4138,7 +4138,10 @@ pub(crate) fn prepare_owner_agent_admission(
         let work = worked_issue.and_then(|number| {
             let path = crate::issue_monitor_prefs_path_for_repo_path(input.project_root);
             let prefs = crate::load_issue_monitor_prefs(&path).ok()?;
-            Some((prefs.issue_work_settings(number), prefs.tools_at_limit()))
+            let store = crate::execution_environments::load().ok();
+            let own = Some(config.agent_id.command());
+            let work = prefs.work_to_start(store.as_ref(), number, own);
+            Some((work, prefs.tools_at_limit()))
         });
         // A session without an Issue has no level to record.
         record_model_rank(config, work.as_ref().map(|(work, _)| work.level));
@@ -6139,11 +6142,13 @@ mod owner_admission_tests {
         crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
             let profile = serde_json::from_value(serde_json::json!({"agent_id":"grok", "agent_member_id":grok_id, "model":"  grok-model  ", "reasoning":"auto"})).unwrap();
             prefs.set_launch_profile_pool(vec![profile]);
+            let small = serde_json::from_value(serde_json::json!({"level":"level_1"})).unwrap();
+            prefs.set_issue_work_settings(43, small, crate::WorkSettingsAuthor::Pm).unwrap();
             Ok(())
         }).unwrap();
         let mut grok = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::GrokBuild)
             .working_dir(&root)
-            .model("  ")
+            .model("grok-4.7")
             .reasoning_level("high")
             .build();
         grok.branch = Some("work/issue-43".into());
@@ -6152,7 +6157,7 @@ mod owner_admission_tests {
         let result = prepare_owner_agent_admission(input, &mut grok);
         assert!(
             result.is_ok(),
-            "a tool without a level table starts on its own model, not a saved one: {:?}",
+            "the level's model starts, not a saved one: {:?}",
             result.err()
         );
     }
