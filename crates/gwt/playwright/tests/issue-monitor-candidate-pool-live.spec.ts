@@ -88,7 +88,7 @@ test.describe("Issues candidate pool", () => {
         body: await issues.screenshot({ path: info.outputPath(`issues-settings-${theme}.png`) }), contentType: "image/png",
       });
 
-      // The order of the list is what the next assignment reads.
+      // The order of the list is the order members are recommended to the PM.
       await page.locator(".app-head [data-destination=agents]").click();
       const row = (id: string) => page.locator(`.agents-surface:not(.agents-surface--preview) .roster-row[data-member-id="${id}"]`);
       const before = await members();

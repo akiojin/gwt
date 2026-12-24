@@ -1110,7 +1110,7 @@ Common windows include:
   in `~/.gwt/config.toml`. UI labels stay English (see SPEC-1933 NFR-005).
   Application settings and project settings are labeled separately. Open
   `Issues execution settings` for Autonomous, Monitoring, queue refill, and allowed
-  labels. The order of members in **Agent roster** decides who takes a new Issue first.
+  labels. The PM decides who takes a new Issue; the order of members in **Agent roster** sets who is recommended first.
   Settings has grouped Application/Project navigation and names the target project.
   `System > Auto-apply updates` applies across all projects
   when at least one open project has Autonomous enabled. Legacy project
@@ -1224,8 +1224,8 @@ a linked capacity notice, Auto-refill beside Autonomous, Start / Stop, and
 Only current failures appear red; error details and history stay in the notification center.
 Use **Issues settings** to open **Settings → Project → Issues execution settings**.
 It contains **Launch control** (Autonomous, Monitoring), **Refill**
-(Auto-refill and its limit), and **Target** (Allowed labels). The order of members
-in **Agent roster** decides who takes a new Issue first. Issues and Settings have independent views and can appear side by side
+(Auto-refill and its limit), and **Target** (Allowed labels). The PM decides who takes
+a new Issue; the order of members in **Agent roster** sets who is recommended first. Issues and Settings have independent views and can appear side by side
 in Split view, preserving Issue search/selection and unfinished settings edits.
 Auto-apply updates is in **System**. Register members in **Agent roster**.
 Project settings does not edit member counts or machine capacity.
@@ -1445,8 +1445,8 @@ provider's latest usage reading under `provider_usage`, or why there is none.
 Every rate-limit refusal immediately holds its provider. If all candidates
 are held, the queue resumes at the earliest known reset; if every reset is
 unknown, `needs_human_fleet` reports `launch_candidates_exhausted` instead
-of periodically retrying. The GUI has no editor for this pool; change who starts
-first with the order of members in **Agent roster**.
+of periodically retrying. The GUI has no editor for this pool. The PM decides
+assignments; change who is recommended first with the order in **Agent roster**.
 All operations accept an optional
 `project_root` and otherwise target the current worktree. Priority and
 daemon-absent configuration changes become visible to running instances on the
@@ -2885,7 +2885,7 @@ an entry removes its copied policy on the next refresh.
 - Use **Agent roster** to register members and edit their display names and traits. Use **Agent history** in the project rail for its assignment plans and session history.
 - **Switch to next issue** waits for current activity to finish, then asks the agent to save and push a coherent checkpoint before the same member starts the selected issue. The current task stays open when activity or saved state cannot be confirmed. Use **Cancel switch** before stopping begins; after a launch failure, **Continue saved work** uses the saved task's normal continuation flow. A Host restart discards an unexecuted switch request.
 - **Register** adds one member to the shared roster. Machine safety limits can lower the effective allocation.
-- **Agent roster** in the header opens the agent ledger. On each member row, **▲** / **▼** change the member's position; an idle member nearer the top is assigned first. **Delete** removes a member from this machine for every project after confirmation. The current Project Manager and a member with assigned work cannot be deleted until that role or work is moved. When a project's saved launch profile names the member, another member with the same tool takes it over. The only member a project can start work with cannot be deleted until you add another agent. **Settings → System → Open agent ledger** leads to the same ledger. On Home, **Agent roster** opens the ledger on the first open project; with no project open it shows **Projects**.
+- **Agent roster** in the header opens the agent ledger. On each member row, **▲** / **▼** change the member's position; an idle member nearer the top is recommended to the PM first. **Delete** removes a member from this machine for every project after confirmation. The current Project Manager and a member with assigned work cannot be deleted until that role or work is moved. When a project's saved launch profile names the member, another member with the same tool takes it over. The only member a project can start work with cannot be deleted until you add another agent. **Settings → System → Open agent ledger** leads to the same ledger. On Home, **Agent roster** opens the ledger on the first open project; with no project open it shows **Projects**.
 - Any idle member can be made the Project Manager: select the member and click **Select as Project Manager**. The project page's footer names the chosen member at once, and the project's Project Manager settings show it as **Project Manager for this project**. The ledger order is not used to pick the Project Manager.
 - Each member's **Traits** in the ledger are fixed for that agent on every tool. **Reasoning level** (Low / Standard / High / Max) and **Speed** (Normal / Fast / Fastest) are steps common to all tools: a session that Issues starts for the agent takes the nearest step its tool has at or below the chosen one, and **Tool default** leaves the tool's own setting in place. Speed applies to Claude Code and Codex. They apply to the agent serving as Project Manager too, over the reasoning and speed of its launch profile, from its next new conversation. **Personality** is instructions of up to 4,000 characters that the agent reads when a session starts on Claude Code, Codex or Grok. **Save traits** stores them; a launch can override a value for that session, and never changes the saved traits.
 - **Agent history** in the sidebar lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it. The ledger shows neither.
