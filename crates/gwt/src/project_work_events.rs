@@ -1225,7 +1225,10 @@ where
         if !source_discovery_failed {
             let _ = std::fs::remove_file(shard_snapshot_path(&shard_snapshots_dir, &name));
         }
-        if store.group(&name).is_some_and(|group| group.sources > 0) {
+        // Issue #5767: a worktree gwt removed itself leaves the ledger on the
+        // removal's own record; the projection keeps what it had folded.
+        let removed_by_gwt = retired.resolve_removed_worktree(&name);
+        if !removed_by_gwt && store.group(&name).is_some_and(|group| group.sources > 0) {
             rebuild_required = true;
             summary.note_rebuild_trigger(WorkEventsRebuildCause::WorktreeVanished, Some(&name));
         }
@@ -1922,13 +1925,28 @@ impl RetiredSources {
             })
             .collect::<HashSet<_>>();
         for row in &self.rows {
-            if row.worktree != worktree {
+            if row.worktree != worktree || row.path.is_empty() {
                 continue;
             }
             if !present.contains(Path::new(&row.path)) {
                 self.resolved.insert(row.clone());
             }
         }
+    }
+
+    /// Whether a worktree removal recorded the vanished `group`, settling its
+    /// row (Issue #5767). A directory that still exists was not removed yet,
+    /// or was created again: its row says nothing about this pass.
+    fn resolve_removed_worktree(&mut self, group: &str) -> bool {
+        let Some(worktree) = group.strip_prefix(SOURCE_WORKTREE).map(Path::new) else {
+            return false;
+        };
+        let row = gwt_core::work_events_intake::RetiredWorktreeSource::whole_worktree(worktree);
+        if !self.rows.contains(&row) || worktree.exists() {
+            return false;
+        }
+        self.resolved.insert(row);
+        true
     }
 
     fn forget_resolved(&self) {
@@ -5056,6 +5074,61 @@ mod tests {
         let again = ingest_project_work_events_paths(&repo, &works, &state);
         assert!(!again.projection_rebuilt, "{again:?}");
         assert_eq!(again.sources_ingested, 0, "{again:?}");
+    }
+
+    /// Issue #5767: a worktree gwt removed itself is dropped from the intake
+    /// cache on the removal's record, without the full rebuild an unrecorded
+    /// disappearance costs, and the folded history stays.
+    #[test]
+    fn removed_worktree_rebuilds_only_without_its_record() {
+        for recorded in [true, false] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+            let repo = temp.path().join("repo");
+            std::fs::create_dir_all(&repo).expect("repo dir");
+            init_repo(&repo);
+            write_shard(&repo, "evt-main", "work-main");
+            let worktree = temp.path().join("work-issue-1");
+            let manager = gwt_git::WorktreeManager::new(&repo);
+            manager
+                .create_from_base("HEAD", "work/issue-1", &worktree)
+                .expect("worktree");
+            write_shard(&worktree, "evt-issue", "work-issue");
+            let works = temp.path().join("state/works.json");
+            let state = temp.path().join("state/work-events-intake.json");
+            assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+            let folded = folded_work_items(&works);
+
+            let canonical = dunce::canonicalize(&worktree).expect("canonical worktree");
+            if recorded {
+                gwt_core::work_events_intake::retire_worktree_source(
+                    &state,
+                    &gwt_core::work_events_intake::RetiredWorktreeSource::whole_worktree(
+                        &canonical,
+                    ),
+                )
+                .expect("removal row");
+                let before = ingest_project_work_events_paths(&repo, &works, &state);
+                assert!(!before.projection_rebuilt, "{before:?}");
+                assert_eq!(retired_rows(&state), 1, "the worktree is still there");
+            }
+            manager.remove_force(&worktree).expect("remove worktree");
+            let summary = ingest_project_work_events_paths(&repo, &works, &state);
+
+            assert_eq!(summary.projection_rebuilt, !recorded, "{summary:?}");
+            if recorded {
+                assert!(summary.rebuild_trigger.is_none(), "{summary:?}");
+                assert_eq!(folded_work_items(&works), folded, "folded history is kept");
+                assert_eq!(retired_rows(&state), 0, "a settled row leaves the list");
+                let again = ingest_project_work_events_paths(&repo, &works, &state);
+                assert!(!again.projection_rebuilt, "{again:?}");
+            } else {
+                assert_eq!(
+                    summary.rebuild_trigger.expect("trigger").cause,
+                    WorkEventsRebuildCause::WorktreeVanished
+                );
+            }
+        }
     }
 
     /// Issue #8121: the recovery can retire a shard while a pass that already

@@ -288,6 +288,19 @@ pub fn cleanup_worktree_with_codex_project_trust<T>(
     })
 }
 
+/// Codex hooks below `worktree` whose review by a person would be lost with
+/// it (Issue #5767). A relative process home is a config gwt never locates,
+/// so nothing is known to be lost there.
+pub fn reviewed_codex_hooks_in_worktree(worktree: &Path) -> io::Result<Vec<String>> {
+    match process_stable_codex_config_path_with(
+        gwt_core::env::var_os("CODEX_HOME").as_deref(),
+        gwt_core::paths::home_dir().as_deref(),
+    ) {
+        Some(config_path) => gwt_skills::reviewed_codex_hooks_in_worktree(worktree, &config_path),
+        None => Ok(Vec::new()),
+    }
+}
+
 /// Collect missing generated hooks in the process-stable shared Codex config.
 /// Relative process homes keep their existing user-owned lifecycle.
 pub fn garbage_collect_shared_codex_hook_trust() -> io::Result<usize> {

@@ -40,9 +40,9 @@ pub use codex_hook_trust::{
     inspect_codex_managed_hook_trust_for_mode_with_expected_bin, register_codex_managed_hook_trust,
     register_codex_managed_hook_trust_for_mode,
     register_codex_managed_hook_trust_for_mode_with_expected_bin,
-    register_codex_managed_project_trust, revoke_codex_managed_project_trust,
-    revoke_codex_managed_project_trust_with_cleanup, CodexHookTrustEntry,
-    CodexHookTrustExpectation, CodexHookTrustReport, CodexProjectTrustReport,
+    register_codex_managed_project_trust, reviewed_codex_hooks_in_worktree,
+    revoke_codex_managed_project_trust, revoke_codex_managed_project_trust_with_cleanup,
+    CodexHookTrustEntry, CodexHookTrustExpectation, CodexHookTrustReport, CodexProjectTrustReport,
 };
 pub use codex_managed_config::{
     ensure_codex_context_management_experimental_mode, CodexFeaturesSchema,
