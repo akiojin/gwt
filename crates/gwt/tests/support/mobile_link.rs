@@ -506,6 +506,7 @@ fn project_tab() -> ProjectTabView {
         project_scope: PROJECT.into(),
         kind: ProjectKind::Git,
         workspace: WorkspaceView {
+            launches: Default::default(),
             windows: default_workspace_state().windows,
             work_items: Vec::new(),
         },
