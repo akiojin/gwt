@@ -627,11 +627,14 @@ fn assert_owner_continue_cancellation(
         let selected_work = work_id.clone();
         let launch = tokio::spawn(async move {
             client
-                .command(OwnerCommand::ContinueWork {
-                    client_id: "client-1".into(),
-                    operation_id: "owner-cancel-operation".into(),
-                    work_id: selected_work,
-                })
+                .command(
+                    OwnerCommand::ContinueWork {
+                        client_id: "client-1".into(),
+                        operation_id: "owner-cancel-operation".into(),
+                        work_id: selected_work,
+                    }
+                    .with_first_message(Some("Also cover the empty list.".into())),
+                )
                 .await
         });
         // test-hygiene: allow-wall-clock-deadline hang guard for the actual owner preparation checkpoint; the checkpoint establishes ordering
@@ -639,6 +642,14 @@ fn assert_owner_continue_cancellation(
             .await
             .expect("actual candidate prepared");
         let session = captured.session.as_ref().expect("actual candidate Session");
+        // SPEC #3340 FR-013: the written words follow the handoff of a new
+        // conversation in the one prompt a tool takes.
+        let prompt = session.launch_args.last().expect("actual first prompt");
+        assert!(
+            prompt.ends_with("\n\nAlso cover the empty list."),
+            "{prompt}"
+        );
+        assert!(prompt.contains(&work_id), "{prompt}");
         let binding = session
             .execution_binding
             .clone()
