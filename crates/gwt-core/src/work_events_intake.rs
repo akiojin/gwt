@@ -2338,7 +2338,8 @@ fn remove_file_if_present(path: &Path) {
 const RETIRED_SOURCES_FILE: &str = "retired-sources.jsonl";
 
 /// One retired source: the canonical worktree and the store-relative path
-/// (`/` separated) the recovery removed.
+/// (`/` separated) the recovery removed. An empty path stands for the whole
+/// worktree, retired by a worktree removal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RetiredWorktreeSource {
     pub worktree: String,
@@ -2351,6 +2352,12 @@ impl RetiredWorktreeSource {
             worktree: worktree.display().to_string(),
             path: relative.replace('\\', "/"),
         }
+    }
+
+    /// The whole worktree is about to be removed (Issue #5767). `worktree` is
+    /// the canonical path its event group is named after.
+    pub fn whole_worktree(worktree: &Path) -> Self {
+        Self::new(worktree, "")
     }
 }
 

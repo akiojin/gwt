@@ -147,13 +147,7 @@ impl BuildArtifactGcRecord {
 /// The `[build_artifact_gc]` settings, or the defaults when the settings
 /// file is missing or unreadable: a typo must not switch the reclaim off.
 pub fn current_config() -> gwt_config::BuildArtifactGcConfig {
-    let path = gwt_core::paths::gwt_config_path();
-    if !path.is_file() {
-        return gwt_config::BuildArtifactGcConfig::default();
-    }
-    gwt_config::Settings::load_from_path(&path)
-        .map(|settings| settings.build_artifact_gc)
-        .unwrap_or_default()
+    super::current_settings().build_artifact_gc
 }
 
 /// Free space where the worktrees live and where the verification
@@ -239,12 +233,14 @@ fn within_cooldown(last_finished_at: Option<UtcTimestamp>, now: UtcTimestamp) ->
 /// run: one free-space query per volume and one small file read. The sweep
 /// itself — which walks every worktree and may delete hundreds of gigabytes —
 /// runs on its own thread so it never holds the scan.
-pub fn maybe_spawn(project_root: &Path) -> AutoGcDecision {
-    let config = current_config();
-    let disk = probe_disk(project_root, &config);
+pub fn maybe_spawn(
+    project_root: &Path,
+    config: &gwt_config::BuildArtifactGcConfig,
+) -> AutoGcDecision {
+    let disk = probe_disk(project_root, config);
     let record_path = record_path(project_root);
     let decision = decide(
-        &config,
+        config,
         &disk,
         last_finished_at(&record_path),
         gwt_core::timestamp::UtcTimestamp::now(),

@@ -2,8 +2,8 @@
 id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
-version: 2
-revision: 2
+version: 3
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -2670,7 +2670,7 @@ Acceptance scenarios:
 
 - FR-3447-1: Workspace cleanup-readiness must ignore normal .gwt runtime bookkeeping and the canonical agent work log tasks/todo.md when the local work branch is merged or change-free against origin/develop (or the existing canonical base). Enumerate untracked files individually so other files in tasks/ still block cleanup. This narrow interpretation preserves projects that place production code in tasks/.
 
-- FR-3447-2: Preserve rejection of unmerged source, production changes, unreadable status, and live agents/processes. A deleted origin/work/issue-* ref must not be required for the local branch/base verdict. Do not change ephemeral intake retention or automatically delete existing worktrees.【注記（v2 r2）：2026-12-24 のオーナー発言により、利用者が有効にしたプロジェクトでは、完了したタスクの worktree を自動で片付ける。specs/workspace/worktree-cleanup.md が正本】
+- FR-3447-2: Preserve rejection of unmerged source, production changes, unreadable status, and live agents/processes. A deleted origin/work/issue-* ref must not be required for the local branch/base verdict. Do not change ephemeral intake retention or automatically delete existing worktrees.【注記（v3 r1）：2026-12-24 のオーナー発言により、利用者が `auto` を選んだプロジェクトでは、完了したタスクの worktree を自動で片付ける。specs/workspace/worktree-cleanup.md が正本】
 
 ### Issue #8111: close proof base store (history-independent publication)
 
@@ -3625,3 +3625,4 @@ Acceptance scenarios:
 - v1 r1（2026-12-07、#8149）：Issue #2359 から転記。原典はコメント格納型（`artifact:spec` 6 分割、2026-12-05）で、index マップが指す版を現行形とした。原典の節を保ったまま、項目を ID の種類で固定見出しへ機械的に振り分けた。基底（US-1〜US-50、2026-05-06 のコメント）は転記していない。現行との食い違い 4 件を差異注記として記録し、内容は原文どおりとした。
 - v1 r2（2026-12-10、#8149）：位置づけを明記した（オーナー裁定：本ファイルは移行元の記録、正本は新仕様）。条文は変えていない。
 - v2 r2（2026-12-24、#5767）：FR-352・FR-464・FR-3447-2 に、完了したタスクの worktree の片付けの正本が specs/workspace/worktree-cleanup.md であることを注記した。条文は変えていない。
+- v3 r1（2026-12-24、#5767）：意味変更。FR-3447-2 の「自動では消さない」に、利用者が `auto` を選んだプロジェクトの完了したタスクという例外を認めた。`propose` では消さない。
