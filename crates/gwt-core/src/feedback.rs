@@ -323,6 +323,7 @@ impl PrivacyMasks {
                 .insert("commit hashes, branches and issue references");
         }
         let masked = mask_environment(&masked, &mut self.removed);
+        let masked = self.mask_personal_values(masked);
         static BEARER: OnceLock<Regex> = OnceLock::new();
         let bearer =
             BEARER.get_or_init(|| Regex::new(r"(?i)\bBearer[ \t]+[^\s]+").expect("bearer values"));
@@ -346,6 +347,53 @@ impl PrivacyMasks {
             public.push_str(ending);
         }
         public
+    }
+}
+
+impl PrivacyMasks {
+    /// Values that only a public report has to hide. Local diagnostics keep
+    /// them, so they do not belong to the shared credential redaction.
+    fn mask_personal_values(&mut self, text: String) -> String {
+        use regex::{Captures, Regex};
+        static PRIVATE_KEYS: OnceLock<Regex> = OnceLock::new();
+        static NAMED_SECRETS: OnceLock<Regex> = OnceLock::new();
+        static MAIL: OnceLock<Regex> = OnceLock::new();
+        let private_keys = PRIVATE_KEYS.get_or_init(|| {
+            Regex::new(
+                r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)",
+            )
+            .expect("private key blocks")
+        });
+        let named_secrets = NAMED_SECRETS.get_or_init(|| {
+            Regex::new(r#"(?i)(?P<key>\b[A-Z0-9_.-]*(?:password|passwd|passphrase|secret|token|credentials?|(?:api|access|private)[_-]?key)["']?[ \t]*:[ \t]*)(?:"(?:\\.|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s,;}\]]+)"#)
+                .expect("named secret values")
+        });
+        let mail = MAIL.get_or_init(|| {
+            Regex::new(r"[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}\b")
+                .expect("mail addresses")
+        });
+        let mut text = text;
+        if private_keys.is_match(&text) {
+            self.removed.insert("credentials");
+            text = private_keys
+                .replace_all(&text, |c: &Captures<'_>| {
+                    let breaks: String =
+                        c[0].chars().filter(|c| matches!(c, '\r' | '\n')).collect();
+                    format!("[REDACTED]{breaks}")
+                })
+                .into_owned();
+        }
+        if named_secrets.is_match(&text) {
+            self.removed.insert("credentials");
+            text = named_secrets
+                .replace_all(&text, "${key}[REDACTED]")
+                .into_owned();
+        }
+        if mail.is_match(&text) {
+            self.removed.insert("mail addresses");
+            text = mail.replace_all(&text, "[REDACTED MAIL]").into_owned();
+        }
+        text
     }
 }
 

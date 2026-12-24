@@ -243,7 +243,7 @@ fn t030_backup_create_copies_tree_into_backup_dir() {
 
 #[cfg(unix)]
 #[test]
-fn t030_backup_create_skips_symlinks_in_project_and_nested_dirs() {
+fn t030_backup_round_trip_keeps_symlinks_in_project_and_nested_dirs() {
     use std::os::unix::fs::symlink;
 
     let tmp = tempfile::tempdir().unwrap();
@@ -257,26 +257,33 @@ fn t030_backup_create_skips_symlinks_in_project_and_nested_dirs() {
     )
     .unwrap();
 
-    let snapshot = backup::create(tmp.path()).expect("backup::create");
+    // A link to a directory outside the project, and one to nowhere: neither
+    // may be followed, and both must come back as links.
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("outside.txt"), "outside").unwrap();
+    symlink(outside.path(), tmp.path().join("outside")).unwrap();
+    symlink("missing.txt", tmp.path().join("nested").join("dangling")).unwrap();
 
-    assert!(snapshot.backup_dir.join("target.txt").is_file());
-    assert!(
-        !snapshot.backup_dir.join("link.txt").exists(),
-        "top-level symlinks must not be copied into the backup"
-    );
-    assert!(snapshot
-        .backup_dir
-        .join("nested")
-        .join("inner.txt")
-        .is_file());
-    assert!(
-        !snapshot
-            .backup_dir
-            .join("nested")
-            .join("inner-link.txt")
-            .exists(),
-        "nested symlinks must not be copied into the backup"
-    );
+    let snapshot = backup::create(tmp.path()).expect("backup::create");
+    std::fs::remove_file(tmp.path().join("link.txt")).unwrap();
+    backup::restore(&snapshot).expect("backup::restore");
+
+    for (link, target) in [
+        ("link.txt", std::path::PathBuf::from("target.txt")),
+        ("nested/inner-link.txt", "inner.txt".into()),
+        ("nested/dangling", "missing.txt".into()),
+        ("outside", outside.path().to_path_buf()),
+    ] {
+        for root in [&snapshot.backup_dir, &tmp.path().to_path_buf()] {
+            assert_eq!(
+                std::fs::read_link(root.join(link)).expect(link),
+                target,
+                "{link} under {}",
+                root.display()
+            );
+        }
+    }
+    assert!(outside.path().join("outside.txt").is_file());
 }
 
 #[test]
