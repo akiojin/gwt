@@ -38,6 +38,7 @@ import {
   readLiveHubCatalog,
   sendLiveGwtEvent,
 } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const execFileAsync = promisify(execFile);
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
@@ -673,7 +674,7 @@ async function currentBranchName(projectRoot: string): Promise<string> {
 }
 
 async function selectTheme(page: Page, theme: "light" | "dark"): Promise<void> {
-  await page.locator(`#op-theme-toggle [data-theme-value="${theme}"]`).click();
+  await chooseInNavigation(page, `#op-theme-toggle [data-theme-value="${theme}"]`);
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 }
 

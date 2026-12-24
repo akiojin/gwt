@@ -7,6 +7,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { APP_PROJECT_KEY, APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { startWorksManagedSource } from "./_helpers/works-managed-source";
 import { openWorks } from "./_helpers/works-entry";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const appUrl = process.env.GWT_PLAYWRIGHT_BASE_URL
   ? new URL(new URL(APP_URL).pathname, process.env.GWT_PLAYWRIGHT_BASE_URL).href
@@ -365,7 +366,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(page.locator("#op-strip-waiting")).toHaveText("1");
     await page.evaluate(() => (window as any).__worksAgentsFixture.output("agent-one", "Waiting for background terminal\r\n"));
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 2 / Team 3");
     await expect(roster(page).locator('.roster-row[data-member-id="m-one"] .roster-state')).toContainText("Working");
     await page.screenshot({ path: info.outputPath("issue-6362-background-busy.png") });
@@ -387,7 +388,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(works(page).locator(".work-row")).toHaveCount(1);
     await expect(workRow(page, "pm-window").locator(".window-role-badge")).toHaveText("PM");
     await expect(page.locator("#op-strip-running")).toHaveText("3");
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 0 / Team 3");
 
     // An assigned idle child is still Busy while its runtime is counted as IDLE.
@@ -409,7 +410,7 @@ test.describe("Works and Agents approved baseline", () => {
     await page.evaluate(() => (window as any).__worksAgentsFixture.status("agent-one", "running"));
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(works(page).locator('[data-count="running"]')).toHaveText("3");
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 1 / Team 3");
 
     // A Issues reservation retains its slot without inventing a live member.
@@ -427,7 +428,7 @@ test.describe("Works and Agents approved baseline", () => {
   });
 
   test("Issue #7035 Agents lists slot-occupying review windows and counts them as busy", async ({ page }, info) => {
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 2 / Team 3");
     const reviews = roster(page).getByRole("list", { name: "Review windows" });
     await expect(reviews).toBeHidden();
@@ -1029,7 +1030,7 @@ test.describe("Works and Agents approved baseline", () => {
   test("Team/Past, revision readback, idle-safe links and 400px layouts retain the approved roster", async ({ page }, info) => {
     await openRail(page, "agents");
     await expect(roster(page).getByRole("tab", { name: "Team", exact: true })).toHaveAttribute("aria-selected", "true");
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     await expect(roster(page).locator(".roster-count")).toHaveText("3");
     await expect(roster(page).locator(".roster-capacity-value")).toHaveText("3");
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Recommended capacity 6");
@@ -1069,7 +1070,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-past tbody tr")).toContainText("2026-10-20");
     await page.screenshot({ path: info.outputPath("agents-approved-past.png") });
     await roster(page).getByRole("tab", { name: "Team", exact: true }).click();
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     await roster(page).getByLabel("Name for new member", { exact: true }).fill("Dahlia");
     await roster(page).locator('.roster-capacity [data-action="add"]').click();
     await expect(roster(page).locator(".roster-count")).toHaveText("4");
@@ -1147,7 +1148,7 @@ test.describe("Works and Agents approved baseline", () => {
     await added.click();
     await expect(added).toHaveAttribute("aria-selected", "true");
     await page.reload();
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     await expect(added).toBeVisible();
     await expect(added.locator(".roster-state")).toHaveText("Waiting");
     expect(await page.evaluate(() => (window as any).__worksAgentsFixture.members.find(member => member.agent_member_id === "m-added"))).toEqual(registeredRecord);
@@ -1212,7 +1213,7 @@ test.describe("Works and Agents approved baseline", () => {
   // 31-32px), below a 44px tap target. Below 601px every control on Team and
   // Past is at least 44px; wider layouts keep their sizes.
   test("Agents controls are 44px tap targets on a phone and keep their desktop size", async ({ page }, info) => {
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     await expect(roster(page).locator(".roster-count")).toHaveText("3");
     const controls = ".agents-surface:not(.agents-surface--preview) :is(button, input, select, textarea):visible";
     const sizes = () => page.locator(controls).evaluateAll(nodes => nodes.filter(node => node.isConnected).map(node => {
@@ -1229,7 +1230,7 @@ test.describe("Works and Agents approved baseline", () => {
       await page.setViewportSize({ width, height: 844 });
       await openRail(page, "agents");
       for (const tab of ["Past", "Team", "Roster"]) {
-        if (tab === "Roster") await page.locator(".app-head [data-destination=agents]").click();
+        if (tab === "Roster") await chooseInNavigation(page, "[data-destination=agents]");
         else await roster(page).getByRole("tab", { name: tab, exact: true }).click();
         const measured = await sizes();
         if (tab === "Past") expect(measured.map(control => control.name)).toEqual(["Team", "Past"]);
@@ -1280,7 +1281,7 @@ test.describe("Works and Agents approved baseline", () => {
 
   test("Agents registration needs no tool catalog and keeps the name draft across a reconnect", async ({ page }, info) => {
     await page.evaluate(() => (window as any).__worksAgentsFixture.holdCatalogs());
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     const name = roster(page).getByLabel("Name for new member", { exact: true });
     const register = roster(page).locator('.roster-capacity [data-action="add"]');
     await name.fill("Maple");
@@ -1295,7 +1296,7 @@ test.describe("Works and Agents approved baseline", () => {
   });
 
   test("inline member names preserve drafts, IME, current work and history through conflict retry", async ({ page }, info) => {
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     const name = roster(page).getByRole("textbox", { name: "Display name", exact: true });
     const status = roster(page).locator(".roster-name-status");
     const writes = async () => (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind === "rename");
@@ -1362,7 +1363,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(workRow(page, "agent-one").locator(".work-name")).toHaveText("Draft after conflict");
     await workRow(page, "agent-one").getByRole("button", { name: "Open terminal", exact: true }).click();
     await expect(full(page).locator(".works-full-name")).toContainText("Draft after conflict");
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     await page.setViewportSize({ width: 400, height: 1000 });
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
     await name.scrollIntoViewIfNeeded();
@@ -1478,7 +1479,7 @@ test.describe("Works and Agents approved baseline", () => {
   // Issue #7646: the header opens the ledger, its order is the assignee
   // priority, and deletion follows the live Project Manager assignment.
   test("Issue #7646 header opens the agent ledger with reorder and guarded deletion", async ({ page }, info) => {
-    await page.locator('.project-bar [data-destination="agents"]').click();
+    await chooseInNavigation(page, '[data-destination="agents"]');
     await expect(main(page)).toHaveAttribute("data-surface", "agents");
     const order = () => roster(page).locator('.roster-list[aria-label="Team members"] .roster-row').evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.memberId));
     const mutations = async () => (await sent(page)).filter(message => message.kind === "agent_roster" && !["read", "set_pm_eligibility", "select_pm", "add"].includes(message.action.kind)).map(message => message.action);
@@ -1541,7 +1542,7 @@ test.describe("Works and Agents approved baseline", () => {
   });
 
   test("Issue #8623 offers a new PM conversation after a restore failure", async ({ page }, info) => {
-    await page.locator('.project-bar [data-destination="agents"]').click();
+    await chooseInNavigation(page, '[data-destination="agents"]');
     await page.evaluate(() => (window as any).__worksAgentsFixture.pmRestoreFailure());
     const panel = roster(page).locator('[data-role="pm-project-operations"]');
     const status = panel.locator('[data-role="pm-running-as"]');
@@ -1558,7 +1559,7 @@ test.describe("Works and Agents approved baseline", () => {
 
   test("#8521 strip and Agent roster follow PM and project changes without another Monitor event", async ({ page }, info) => {
     await page.setViewportSize({ width: 1278, height: 800 });
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     const strip = page.locator("#op-strip-issue-monitor");
     const value = page.locator("#op-strip-issue-monitor-value");
     const patrol = roster(page).locator('[data-role="pm-autonomy-status"]');
@@ -1598,7 +1599,7 @@ test.describe("Works and Agents approved baseline", () => {
   test("Issue #8506 keeps PM status in the operations panel across launch failure and reassignment", async ({ page }) => {
     await page.setViewportSize({ width: 1278, height: 800 });
     await openRail(page, "agents");
-    await expect(page.locator('.project-bar [data-destination="agents"]')).toHaveText("Agent roster");
+    await expect(page.locator('[data-destination="agents"]')).toHaveText("Agent roster");
     const agents = roster(page);
     const row = agents.locator('.roster-row[data-member-id="m-idle"]');
     const panel = agents.locator('[data-role="pm-project-operations"]');
@@ -1617,7 +1618,7 @@ test.describe("Works and Agents approved baseline", () => {
   });
 
   test("Issue #8530 shows the PM restart refusal next to the repair action", async ({ page }, info) => {
-    await page.locator('.project-bar [data-destination="agents"]').click();
+    await chooseInNavigation(page, '[data-destination="agents"]');
     await page.evaluate(() => (window as any).__worksAgentsFixture.pmRestoreFailure());
     const panel = roster(page).locator('[data-role="pm-project-operations"]');
     page.once("dialog", dialog => dialog.accept());
@@ -1630,7 +1631,7 @@ test.describe("Works and Agents approved baseline", () => {
   });
 
   test("Issue #8553 repairs only the selected PM Session and confirms an overdue force stop", async ({ page }, info) => {
-    await page.locator('.project-bar [data-destination="agents"]').click();
+    await chooseInNavigation(page, '[data-destination="agents"]');
     await page.evaluate(() => (window as any).__worksAgentsFixture.pmRecovery());
     const panel = roster(page).locator('[data-role="pm-project-operations"]');
     await panel.getByRole("button", { name: "Repair PM registration" }).click();
@@ -1686,7 +1687,7 @@ test.describe("Works and Agents approved baseline", () => {
   });
 
   test("Issue #7647 the ledger shows and saves an agent's fixed traits", async ({ page }, info) => {
-    await page.locator('.project-bar [data-destination="agents"]').click();
+    await chooseInNavigation(page, '[data-destination="agents"]');
     await expect(main(page)).toHaveAttribute("data-surface", "agents");
     const row = roster(page).locator('.roster-row[data-member-id="m-idle"]');
     await row.click();
@@ -1737,7 +1738,7 @@ test.describe("Works and Agents approved baseline", () => {
   });
 
   test("Issue #7846 an agent can order environments and sees when deletion restores the project order", async ({ page }) => {
-    await page.locator('.project-bar [data-destination="agents"]').click();
+    await chooseInNavigation(page, '[data-destination="agents"]');
     const row = roster(page).locator('.roster-row[data-member-id="m-idle"]');
     await row.click();
     const panel = roster(page).getByRole("group", { name: "Execution environment priority" });
@@ -1774,7 +1775,7 @@ test.describe("Works and Agents approved baseline", () => {
   });
 
   test("Issue #7635 the ledger draws each agent's avatar and saves a chosen preset", async ({ page }, info) => {
-    await page.locator('.project-bar [data-destination="agents"]').click();
+    await chooseInNavigation(page, '[data-destination="agents"]');
     await expect(main(page)).toHaveAttribute("data-surface", "agents");
     const row = roster(page).locator('.roster-row[data-member-id="m-idle"]');
     const saved = async () => (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind === "set_avatar").map(message => message.action);
@@ -1807,10 +1808,10 @@ test.describe("Works and Agents approved baseline", () => {
 
   test("Issue #7636 the ledger uploads an avatar image, refuses a bad file and returns to a preset", async ({ page }, info) => {
     await page.evaluate(() => (window as any).__worksAgentsFixture.setRunningPmName("Cedar"));
-    await page.locator('.project-bar [data-destination="agents"]').click();
+    await chooseInNavigation(page, '[data-destination="agents"]');
     await expect(main(page)).toHaveAttribute("data-surface", "agents");
     const row = roster(page).locator('.roster-row[data-member-id="m-idle"]');
-    const headerAvatar = page.locator('.project-bar [data-destination="pm"] .app-head__avatar');
+    const headerAvatar = page.locator('[data-destination="pm"] .app-head__avatar');
     const saved = async () => (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind === "set_avatar").map(message => message.action);
     await row.click();
     const picker = roster(page).locator(".roster-detail [data-member-avatar]");
@@ -1855,7 +1856,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page)).toHaveAttribute("data-view", "project");
     await expect(row.locator(".roster-avatar img")).toBeVisible();
     await expect(row.locator(".roster-avatar img")).toHaveAttribute("src", upload.avatar.image);
-    await page.locator('.project-bar [data-destination="agents"]').click();
+    await chooseInNavigation(page, '[data-destination="agents"]');
     await expect(roster(page)).toHaveAttribute("data-view", "ledger");
     if (!(await picker.isVisible())) await row.click();
 
@@ -1876,7 +1877,7 @@ test.describe("Works and Agents approved baseline", () => {
   });
 
   test("shared member and PM tuning retain identity, history and narrow layout", async ({ page }, info) => {
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     await roster(page).locator('.roster-row[data-member-id="m-idle"]').click();
     const detail = roster(page).locator('.roster-detail');
     // Issue #7647 AC-3: an implementation member's ledger entry offers where
@@ -1913,7 +1914,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(detail.locator('[data-member-tuning-field="model"]')).toBeEnabled();
     await openRail(page, "agents");
     await expect(detail.locator('.roster-history').filter({ hasText: "Assignment history" })).toBeVisible();
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     await page.setViewportSize({ width: 400, height: 1000 });
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
     await detail.locator('[data-trait="reasoning_level"]').scrollIntoViewIfNeeded();
@@ -1925,7 +1926,7 @@ test.describe("Works and Agents approved baseline", () => {
     await page.setViewportSize({ width: 400, height: 1000 });
     await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-idle"));
     await openRail(page, "agents");
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     await roster(page).locator('.roster-row[data-member-id="m-idle"]').click();
     const detail = roster(page).locator('.roster-detail');
     const speed = detail.locator('[data-member-tuning-field="speed"]');

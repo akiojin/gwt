@@ -14,6 +14,7 @@
 import { expect, test } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { gotoLiveGwt, readLiveHubCatalog } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 test("Issue #5333: Issues naming across Issues, Settings and notifications (isolated checkout)", async ({ page }, info) => {
   test.setTimeout(120_000);
@@ -35,7 +36,7 @@ test("Issue #5333: Issues naming across Issues, Settings and notifications (isol
     await info.attach(`${surface}-${theme}`, { path, contentType: "image/png" });
   };
 
-  await page.locator('#op-rail [data-surface="issues"]').click();
+  await chooseInNavigation(page, '#op-rail [data-surface="issues"]');
   await expect(page.locator('.workspace-window[data-preset="issue"]')).toBeVisible({ timeout: 30_000 });
   await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /^Open Issues \| Auto-run:/);
   await capture("issues");
